@@ -348,6 +348,144 @@ pub fn write_string(out: &mut String, s: &str) {
 }
 
 #[cfg(test)]
+mod number_bound_tests {
+    use super::*;
+
+    /*
+     * Item 2558: `write_number`'s hot path emits an integral `f64` under `1e15` with `x as i64`,
+     * skipping the `{:e}` round trip, and its comment claims that "matches `js_number` for this
+     * range". That bound is a CORRECTNESS claim and nothing tested it.
+     *
+     * Measured, each mutant run against this crate AND its engine consumer:
+     *
+     *     the bound LOWERED  1e15 -> 1e14      core 0  engine 0   answer-equivalent
+     *     the bound RAISED   1e15 -> 1e22      core 0  engine 0   A WRONG ANSWER
+     *
+     * Raising it makes an integral value in [1e21, 1e22) take the shortcut and emit
+     * `1000000000000000000000`, where ECMA-262 and this module's own `js_number` both say `1e+21`.
+     * The cliff is exactly 1e21 — `String(1e20)` is full digits, so the shortcut is safe there, and
+     * `String(1e21)` is not — while the code sits at 1e15 with nothing in between asserted.
+     *
+     * Lowering the bound is only a ROUTE change, so its survival said nothing; the defect shows up
+     * solely in the raising direction. The line is live either way: panicking in the shortcut fails
+     * 2 tests here and 17 in the engine.
+     *
+     * The oracle is a real JS engine, not `js_number` — an internal cross-check cannot see an error
+     * the two paths would share.
+     */
+    #[test]
+    fn write_number_agrees_with_real_javascript_on_integral_magnitudes() {
+        // (f64 bits, `String(x)` as a real JS engine printed it)
+        const JS: &[(u64, &str)] = &[
+            (0x42d6_bcc4_1e90_0000, "100000000000000"),
+            (0x430c_6bf5_2634_0000, "1000000000000000"),
+            (0x4341_c379_37e0_8000, "10000000000000000"),
+            (0x4376_3457_85d8_a000, "100000000000000000"),
+            (0x43ab_c16d_674e_c800, "1000000000000000000"),
+            (0x43e1_58e4_6091_3d00, "10000000000000000000"),
+            (0x4415_af1d_78b5_8c40, "100000000000000000000"),
+            // The cliff: at and above 1e21 JS switches to exponential, so the integer shortcut
+            // MUST NOT be taken here. This is the row a raised bound fails.
+            (0x444b_1ae4_d6e2_ef50, "1e+21"),
+            (0x4480_f0cf_064d_d592, "1e+22"),
+            (0x44b5_2d02_c7e1_4af6, "1e+23"),
+            (0xc44b_1ae4_d6e2_ef50, "-1e+21"),
+            (0xc415_af1d_78b5_8c40, "-100000000000000000000"),
+            // 2^53 and its representable neighbour — the last exactly-spaced integers.
+            (0x4340_0000_0000_0000, "9007199254740992"),
+            (0x4340_0000_0000_0001, "9007199254740994"),
+            (0x437b_69b4_ba63_0f35, "123456789012345680"),
+            (0x430c_6bf5_2634_0008, "1000000000000001"),
+        ];
+
+        for &(bits, expected) in JS {
+            let x = f64::from_bits(bits);
+            let mut out = String::new();
+            write_number(&mut out, x);
+
+            assert_eq!(
+                out, expected,
+                "diverged from JS at bits {bits:#018x} ({x:?})",
+            );
+        }
+
+        // Anti-vacuity: the table must straddle the cliff, or a formatter that only ever emits
+        // full digits would pass it.
+        let exponential = JS.iter().filter(|(_, s)| s.contains('e')).count();
+
+        assert!(exponential >= 4, "only {exponential} exponential rows");
+        assert!(JS.len() - exponential >= 8, "too few fixed-notation rows");
+    }
+
+    /// The shortcut and the general formatter must never disagree — the module's own documented
+    /// claim, swept across the magnitudes either side of the bound rather than only below it.
+    #[test]
+    fn the_integer_shortcut_and_the_general_formatter_never_disagree() {
+        let mut xs: Vec<f64> = Vec::new();
+
+        for e in 0..23 {
+            let p = 10f64.powi(e);
+            xs.push(p);
+            xs.push(-p);
+            xs.push(p + 1.0);
+            xs.push(p * 3.0);
+        }
+        xs.extend([0.0, 1.0, -1.0, 42.0, 9.007_199_254_740_992e15]);
+
+        for x in xs {
+            if !x.is_finite() || x.fract() != 0.0 {
+                continue;
+            }
+
+            let mut shortcut = String::new();
+            write_number(&mut shortcut, x);
+
+            assert_eq!(
+                shortcut,
+                js_number(x),
+                "the two number paths disagree at {x:?} (bits {:#018x})",
+                x.to_bits(),
+            );
+        }
+    }
+
+    /*
+     * Item 2558: the two non-finite contracts are DELIBERATELY different — `write_number` emits the
+     * JSON `null` token because JSON has no NaN, while `js_str` emits the JS `String` spelling for
+     * `CAST(x AS STRING)`. Both docstrings say so, and a mutant collapsing either into the other
+     * survived both crates, so nothing pinned it. Each half is the other's control here.
+     */
+    #[test]
+    fn a_non_finite_is_null_in_json_and_its_js_string_spelling_in_js_str() {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut out = String::new();
+            write_number(&mut out, x);
+            assert_eq!(
+                out, "null",
+                "JSON egress must spell {x:?} as the null token"
+            );
+        }
+
+        assert_eq!(js_str(&Value::Num(f64::NAN)), "NaN");
+        assert_eq!(js_str(&Value::Num(f64::INFINITY)), "Infinity");
+        assert_eq!(js_str(&Value::Num(f64::NEG_INFINITY)), "-Infinity");
+
+        // And a real null is still `null` in BOTH, so the rows above pin the non-finite spelling
+        // rather than just "these two functions differ".
+        let mut json_null = String::new();
+        write_value(&mut json_null, &Value::Null);
+        assert_eq!(json_null, "null");
+        assert_eq!(js_str(&Value::Null), "null");
+
+        // The control: an ordinary number is untouched by either contract.
+        let mut ordinary = String::new();
+        write_number(&mut ordinary, 2.5);
+        assert_eq!(ordinary, "2.5");
+        assert_eq!(js_str(&Value::Num(2.5)), "2.5");
+    }
+}
+
+#[cfg(test)]
 mod js_number_tests {
     use super::js_number;
 

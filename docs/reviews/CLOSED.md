@@ -133527,3 +133527,76 @@ together.
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **45** (was 39),
 core 51, engine 1373 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2558 — **A WRONG ANSWER BEHIND AN UNGUARDED NUMERIC BOUND.** Running 2557's mutants against the OTHER `jsonfmt` — the twin is RUST, not TypeScript — found the escape surface already pinned and two NEW survivors, one of which emits a number ECMA-262 says is wrong
+
+### THE TWIN WAS NOT WHERE THE LEVER SAID
+
+`lenke-codec/src/jsonfmt.rs`'s header says it is "byte-identical to the TS engine's `jsonfmt`". A
+repo-wide count of `jsonfmt` / `jsonFmt` / `json_fmt` finds **no such TypeScript module anywhere** —
+the name exists only in Rust, in two files: the codec's `jsonfmt.rs` (item 2557) and
+`lenke-engine-core/src/json_fmt.rs` (item 2553). The TS reference is to the retired `lenke-core`.
+
+So the twin direction was sideways, not cross-language. Running 2557's five mutants there:
+
+```text
+      K1  the escape fast path forgets the backslash   core 1  engine 0   caught
+      K2  a newline is emitted RAW                     core 2  engine 1   caught
+      K3  a non-finite emits `0` instead of `null`     core 1  engine 1   caught
+      K4  a temporal loses its `@` sigil               core 0  engine 1   consumer only
+      K5  `js_str`'s NaN becomes `null`                core 0  engine 0   SURVIVED
+      K6  the integer shortcut bound 1e15 -> 1e14      core 0  engine 0   SURVIVED
+```
+
+**K1-K3 are caught here, by item 2553's `serde_json` round-trip oracle** — the same three that
+survived in the codec crate. That is the lever paying in the useful direction: 2557 was the genuinely
+missing half, not a duplicate, and the twin is now verified rather than assumed. K4 is consumer-only
+in BOTH files, an identical one-sided pin.
+
+### THE WRONG ANSWER
+
+`write_number` has a hot-path shortcut: an integral `f64` under `1e15` is emitted with `x as i64`,
+skipping the `{:e}` round trip, with a comment claiming it "matches `js_number` for this range". K6
+moved the bound DOWN, which is answer-equivalent — a route change, so surviving says little on its own.
+The interesting direction is UP:
+
+```text
+      K7  the bound RAISED to 1e22                     core 0  engine 0   SURVIVED
+```
+
+**That is a wrong answer.** An integral `f64` in `[1e21, 1e22)` then takes the shortcut and emits
+`1000000000000000000000`, where ECMA-262 — and this module's own `js_number` — emit **`1e+21`**.
+Confirmed against a real JS engine: `String(1e20)` is `100000000000000000000` (full digits, so the
+shortcut is safe there) and `String(1e21)` is `1e+21` (where it is not). **The cliff is exactly at
+1e21, the code sits at 1e15, and nothing tests anywhere in between.**
+
+Reachability leaves no doubt the line is live: panicking in the shortcut fails **2 core + 17 engine**
+tests, `write_number` 2 + 18, `js_str` 1 + 1.
+
+### THE OTHER SURVIVOR IS A DELIBERATE CONTRACT SPLIT
+
+`write_number` renders a non-finite as the **`null`** token (JSON has no NaN); `js_str` renders it as
+**`"NaN"` / `"Infinity"` / `"-Infinity"`** (JS `String` semantics, for `CAST(x AS STRING)`). Both are
+correct for their own caller and the docstrings say so — but a mutant collapsing one into the other
+survived both crates, so nothing pinned the distinction.
+
+### THE FIX
+
+Three tests. `write_number` is checked against a **real JS engine** across integral magnitudes from
+1e14 to 1e23 plus 2^53 and its neighbour, keyed by f64 BITS so each input is rebuilt bit-exactly —
+this is the row that fails on K7, and it is a third implementation rather than an internal
+cross-check (rule lii). A sweep then asserts the shortcut and the general formatter never disagree on
+an integral value, which is the module's own documented claim, with the boundary rows included. And
+the two non-finite contracts are pinned side by side, each with the other as its control, so
+collapsing either direction fails.
+
+**K6 still survives the fix, and that is the correct outcome.** Lowering the bound routes values
+through the general formatter instead of the shortcut and both emit identical bytes — an
+answer-equivalent route change, with no correctness consequence to assert. Pinning it would need an
+observable route marker (rule xlv), which is worth adding when a route choice has a cost worth
+defending and is noise when it does not. After the fix: K7 fails 2 tests (the JS table and the
+agreement sweep), K5 fails 1, and the K3 control fails 2.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-engine-core, lenke-codec and both engine configurations;
+core **54** (was 51), codec 45, engine 1373 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check`
+0; `bun run fuzz` 57.
