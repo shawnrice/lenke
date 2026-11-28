@@ -133758,3 +133758,57 @@ corrupt a label a host is allowed to store.
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **50** (was 45),
 core 54, engine 1375 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2561 — **(C4) DEMONSTRATED IN ITS PUREST FORM.** `decstream.rs` had 0 tests, and its inverse pair splits perfectly: **every one-sided mutant is caught, every SELF-INVERSE mutant applied to BOTH halves survives both crates**. Also: the half only the ENGINE calls is caught only by the CODEC
+
+### THE TABLE
+
+`value_to_decval` / `decval_to_value` convert the codec's owned `Value` to a borrowed `DecVal` and
+back, seven variants each, 0 tests in the file. Mutating per arm, against the codec crate AND its
+engine consumer:
+
+```text
+      tag/iso swapped, value_to_decval ONLY          codec 1  engine 0   caught
+      tag/iso swapped, decval_to_value ONLY          codec 1  engine 0   caught
+      tag/iso swapped in BOTH                        codec 0  engine 0   SURVIVED
+      Bool negated, value_to_decval ONLY             codec 1  engine 0   caught
+      Bool negated, decval_to_value ONLY             codec 1  engine 0   caught
+      Bool negated in BOTH                           codec 0  engine 0   SURVIVED
+      every Str becomes empty, value_to_decval       codec 7  engine 0   caught
+```
+
+**The split is exact.** Boolean negation and a tag/iso transposition are **self-inverse**, so applying
+either to both halves composes to the identity — and the only thing testing this pair is a
+composition (csv's streaming decode runs a value through both). That is rule (lvi) in its purest
+form: not two implementations that happen to share a dependency, but one function and its exact
+inverse, where a matched error **cancels by construction**.
+
+A transposed temporal is not cosmetic: every consumer reading a `DecVal::Temporal` gets the ISO
+string as the kind tag and vice versa, and nothing anywhere would fail.
+
+### AND A CONSUMER-SIDE GAP, FROM THE SAME TABLE
+
+The engine column is **0 for every row**, including the one that empties every string. Yet
+`decval_to_value` is called **5 times in `crates/lenke-engine/src/codec.rs`** and nowhere else outside
+this file — so the half that ONLY the engine uses is caught only by the CODEC's csv tests, which
+exercise it through composition. **Nothing in the engine notices a negated boolean or a transposed
+temporal arriving through its own decode path.** Pinning the pair at the codec level closes the drift
+for both, which is why no engine-side test is added (rule: do not add a test where every mutant is now
+caught).
+
+**A claim I carried in was wrong and is corrected here:** my own earlier note said "nothing in the
+crate calls them". `value_to_decval` has 3 call sites in `csv.rs` — the same crate — and that is
+exactly why the one-sided mutants are caught at all.
+
+### THE FIX
+
+Each arm's mapping is asserted LITERALLY, in both directions, against a test-local renderer rather
+than against the other half: `DecVal` derives neither `Debug` nor `PartialEq`, so a `describe` helper
+in the test spells out variant and payload and the expectations are plain strings. The temporal row
+reads `temporal:tag=date,iso=2024-01-15`, which a transposition cannot satisfy, and the boolean rows
+name `true` and `false` explicitly. The reverse direction constructs a `DecVal` directly and asserts
+the resulting `Value`, which `Value`'s own `PartialEq` makes exact. Nesting is covered both ways so
+the recursive arms cannot drift either.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **52** (was 50), core 54,
+engine 1375 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
