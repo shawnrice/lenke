@@ -133224,3 +133224,87 @@ second anchor by its surrounding `if !x.is_finite()` context.
 
 GATES. `cargo fmt` 0; clippy 0; **`lenke-engine-core` 47 tests** (44 + 3); engine untouched;
 `bun run fmt`/`check`/`fmt:check` 0, run AFTER this entry was written.
+
+## Item 2554 — DOUBLE CLEAN NULL, closing `lenke-engine-core`: `error_codes.rs`'s zero tests are CORRECT (the file cannot drift from itself), and `gstr.rs`'s "5 tests" are a 196-pair property check. **The test COUNT misled me in both directions this session**
+
+### `error_codes.rs` — 94 lines, 0 in-file tests, and that is right
+
+It is `@generated`, and its header claims "the error-codes.gen drift test fails if this file is
+stale". Both halves of that were checked rather than trusted (items 2545 and 2546's lessons):
+
+- **The drift test exists** — `packages/errors/error-codes.gen.test.ts` — and it is a **whole-file
+  byte comparison** (`expect(onDisk).toBe(renderRustModule())`), so ANY hand edit fails it, including
+  dropping a single `ErrorCode::ALL` entry. A second test asserts every TS code appears as an
+  `as_str()` arm, covering TS→Rust completeness.
+- **`ALL` is exhaustive**: 17 enum variants, 17 entries, nothing missing in either direction.
+
+That left one residual I could name precisely: a GENERATOR bug that omits a code from `ALL` only
+would keep the file matching the generator AND keep every TS code's `as_str` arm, so both tests
+would pass. **Measured: impossible by construction.** `gen-rust.ts` derives `variants`, `arms` and
+`all` from the SAME `Object.entries(ErrorCode)` array by one `.map` each — the three lists cannot
+differ in length or names. Intra-file drift has no mechanism.
+
+### `gstr.rs` — 385 lines, 5 tests, and the count is badly misleading
+
+`GStr` is the riskiest shape in the crate: a hand-written 16-byte "German string" union where ≤12
+bytes live inline and longer strings keep a refcounted pointer in the tail, with **`PartialEq`, `Eq`,
+`Ord`, `PartialOrd`, `Hash`, `Clone` and `Drop` all hand-written** — no derives. Exactly where an
+`Eq`/`Hash` disagreement silently breaks a `HashMap`.
+
+Reading the five tests instead of counting them:
+
+- `eq_and_ord_match_str_bytewise` is a **14x14 = 196-pair cross product** against `str`'s own `==`
+  and `cmp`, and the samples include `key0005`/`key0006`/`key0999` — same length, same 4-byte
+  prefix, differing only PAST the prefix, which is precisely the case a prefix-only compare would
+  call equal.
+- `roundtrips_every_length_class` hits the empty string, 4 bytes (prefix boundary), **exactly 12 and
+  13** (the inline/heap boundary), unicode, and 5,000 bytes.
+- `hash_matches_str_so_borrow_lookup_works` checks hash equality against `str` across length classes
+  AND probes a real `HashMap<GStr, u32>` by `&str` through `Borrow<str>`.
+- `layout_is_16_bytes` pins the size and alignment the whole union trick rests on.
+
+Every claim in the module header has a test. **Five tests, but one of them is a property check with
+196 cases.**
+
+### WHAT IS UNCOVERED, AND WHY NO TEST WAS ADDED
+
+`PartialEq<str>`, `From<String>`, `From<&String>`, `From<Arc<str>>` and `Default` have no test. Read,
+they are all ONE-LINE DELEGATIONS — `self.as_str() == other`, `Self::new(&s)`, `Self::new("")` — to
+the two most-tested functions in the module. A mutant there would test deliberate sabotage, not a
+plausible defect (rule xvii), and rule 2550 says not to add a test where the behaviour is already
+caught.
+
+A multi-byte character straddling the 12-byte inline boundary is also absent from the corpus, and
+also needs no row: the inline/heap split is **by byte count with byte copies**, so a char boundary
+cannot interact with it. That is a structural reason, not an assumption.
+
+### THE METHODOLOGICAL RESULT
+
+The "N tests" count misled me in **both** directions this session: item 2550 found a gate with ZERO
+name mentions and NINE route assertions, and this item found 5 tests that are really a 196-pair
+property check plus full boundary coverage. Neither direction is readable from a number — the only
+reliable move is to open the tests and read what they assert.
+
+### THE ANCHOR-COUNT ASSERT, THIRTEENTH SAVE
+
+A mutant on `PartialEq<str>` never applied: my regex assumed the impl body's shape and did not match.
+The run printed "47 passed", which reads exactly like a survival. The assert turned it into a loud
+failure, and reading the impl verbatim is what showed it to be a one-line delegation — which changed
+the conclusion from "unpinned, write a test" to "safe by delegation, write nothing".
+
+### THE CRATE IS NOW ACCOUNTED FOR
+
+```text
+      temporal.rs    1014 lines   10 tests   (temporal.ts was FIXED at 2529; Rust twin not yet swept)
+      value.rs        653          20 in value/tests.rs
+      batch.rs        584          7          (item 2552 — first tests)
+      json_fmt.rs     498          5          (item 2553 — first independent oracle)
+      gstr.rs         385          5          (this item — read, not counted: well covered)
+      error_codes.rs   94          0          (this item — generated + byte-compared; correct)
+```
+
+**Still open in the crate:** `temporal.rs`, the largest file, whose TypeScript twin had real
+civil-calendar defects fixed at 2529 — the TS side is the independent oracle for it.
+
+GATES. No code changed. `cargo fmt` 0; clippy 0; core 47 tests, engine 1373 unchanged; `bun run
+fmt`/`check`/`fmt:check` 0, run AFTER this entry was written; tree verified clean.
