@@ -133863,3 +133863,74 @@ surviving mutants now fail against TS's answer rather than against lenke's own i
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **54** (was 52), core 54,
 engine 1375 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2563 — **DOUBLE CLEAN NULL finishing `lenke-codec`, and the inverse-pair rule gets a PREDICTIVE criterion**: a pair is blind only when its two halves are used SOLELY by each other. `pg_json`'s consistent swap IS caught, and the reason says where to stop looking
+
+### MY PREDICTION WAS WRONG, WHICH IS THE FINDING
+
+`pg_json.rs` is the canonical format — every other codec's `sample()` is a `pg_json::decode` of a
+literal document — so its `encode`/`decode` looked like the most load-bearing inverse pair left. I
+expected the 2560/2561/2562 pattern: one-sided caught, consistent edit invisible. Measured:
+
+```text
+      encode swaps from/to (one side)              codec 2  engine 1   caught
+      owned decode swaps from/to (one side)        codec 2  engine 1   caught
+      encode + owned decode swap (CONSISTENT)      codec 2  engine 2   CAUGHT
+      all THREE sites swap (both decoders too)     codec 2  engine 2   CAUGHT
+      the `nodes` field renamed on encode only     codec 2  engine 1   caught
+      `undirected` emitted as TRUE                 codec 2  engine 1   caught
+      is_id_value always true                      codec 1  engine 0   caught
+      is_string_array always true                  codec 1  engine 0   caught
+      is_object_field always true                  codec 1  engine 0   caught
+      encode reserves +1 GB (resource direction)   codec 0  engine 0   survived, see below
+```
+
+**Nine of ten.** And the reason the consistent swap is caught here is structural, not luck:
+`pg_json::decode` is the FIXTURE SOURCE for csv, graphson and pg_text. Those tests decode a pg_json
+literal and then assert fields, or re-encode through a **different** format whose encoder is not
+pg_json's inverse. That one-directional consumption breaks the symmetry the blindness depends on.
+
+**So rule (lvi) gains a predictive criterion: an inverse pair is blind only when its two halves are
+used SOLELY by each other.** `graphson_type`/`graphson_tag`, `value_to_decval`/`decval_to_value` and
+`escape_record_key`/`unescape_record_key` each qualified — every consumer went through the pair.
+`pg_json::encode`/`decode` does not, and is correspondingly well guarded. That is a test you can
+apply BEFORE building a mutant, and it says where to stop looking.
+
+Two expectations of mine were also wrong and are worth recording. `undirected` is written as a
+hardcoded `false` and **`.get("undirected")` appears zero times** — a write-only wire field, which I
+expected to be unpinned. It is pinned, by a test asserting a literal document. And the three shape
+validators are each caught by `strict_shape_is_rejected`, so the file's one negative test has real
+teeth.
+
+### `stream.rs`, AND THE LIMIT OF (C1)
+
+`stream.rs`'s single test is the byte-identity comparison item 2557 showed is blind to primitives the
+two writers SHARE. Its own decision points are a different matter:
+
+```text
+      sep() always emits a comma (leading comma)   codec 1  engine 5   caught
+      sep() never emits a comma                    codec 1  engine 4   caught
+      begin_edges forgets the separator reset      codec 1  engine 4   caught
+      the sink starts with any = true              codec 1  engine 5   caught
+```
+
+All four, because the other side of that comparison is `pg_json::encode`, which does **not** share
+`sep()` or the `begin_edges` transition. **(C1) is specific to what the two sides SHARE** — the same
+test that cannot see a broken `push_json_str` sees every stream-only decision immediately. A
+byte-identity test is not weak; it is weak in exactly one place.
+
+### THE ONE SURVIVOR IS NOT A 2559
+
+`String::with_capacity(nodes * 64 + edges * 64)` plus a gigabyte survives, and that is correct rather
+than a gap. Item 2559's `MAX_SPAN` guarded `vec![false; span + 1]` where `span` came from the DATA and
+was unbounded; here the size is derived from the element COUNT, so a wrong constant wastes memory
+proportionally and cannot blow up. **The 2559 class needs a DATA-DERIVED, unbounded size** — a
+pre-allocation hint computed from the input's length is a performance choice, not a correctness claim.
+
+No test is added: every mutant that represents a real claim is already caught (rule: do not add a test
+where every mutant is already caught). **`lenke-codec` is now swept end to end** — csv and pg_text
+(2556), jsonfmt (2557), graphson (2560), decstream (2561), json (2562), pg_json and stream (2563),
+with `lib.rs` and `model.rs` covered through their callers.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec 54, core 54,
+engine 1375 + 4 + 13 + 725 all unchanged (no code change this item); `bun run fmt`/`check`/`fmt:check` 0.
