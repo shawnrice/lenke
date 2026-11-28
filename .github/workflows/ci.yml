@@ -154,6 +154,15 @@ jobs:
       - name: cargo clippy (lenke-engine-core)
         run: cargo clippy --all-targets --manifest-path crates/lenke-engine-core/Cargo.toml -- -D warnings
 
+      # Item 2556: `lenke-codec` appeared ZERO times in this file. Its 39 tests never ran in CI
+      # and its clippy errors could never fail it — which is how a real `needless_borrow` error,
+      # in code added at item 2538, sat unnoticed until a local `-D warnings` run surfaced it.
+      # Same shape as item 2542's capi blind spot, for a different crate.
+      - name: cargo test (lenke-codec)
+        run: cargo test --manifest-path crates/lenke-codec/Cargo.toml
+      - name: cargo clippy (lenke-codec)
+        run: cargo clippy --all-targets --manifest-path crates/lenke-codec/Cargo.toml -- -D warnings
+
       - name: cargo fmt --check
         run: |
           cargo fmt --check --manifest-path crates/lenke-engine/Cargo.toml

@@ -133376,3 +133376,90 @@ claimed. The four mutants each failing exactly two tests is the evidence that st
 
 GATES. `cargo fmt` 0; clippy 0; **core 51 tests** (47 + 4); engine **1373 + 4 + 13 + 725** unchanged;
 `bun run fmt`/`check`/`fmt:check` 0, run AFTER this entry was written.
+
+## Item 2556 — **SIX MORE ONE-SIDED GAPS, same lever as 2555.** Item 2530 verified csv/pg-text quoting CLEAN 7-for-7 on the TypeScript side; on the RUST side three of csv's quoting triggers and all four pg-text token mutants SURVIVE — including 2530's own CONTROL
+
+### THE LEVER, SECOND CONSECUTIVE TICK
+
+Item 2555 established that a fix (or a verification) on one side leaves the twin unexamined, and that
+the earlier item's entry already contains the mutant list. Item 2530 ran seven mutants on
+`packages/serialization`'s csv and pg-text encoders and caught **all seven**. Re-running the same
+seven against `crates/lenke-codec`:
+
+```text
+      csv — quote_field_into's five triggers and its escape convention
+      M1  a comma no longer forces a quote        codec 0  engine 0   SURVIVED   (TS: 1 FAIL)
+      M2  LIST_SEP no longer forces a quote       codec 0  engine 0   SURVIVED   (TS: 1 FAIL)
+      M3  a bare CR no longer forces a quote      codec 0  engine 0   SURVIVED   (TS: 4 FAIL)
+      M4  backslash-escape, not RFC doubling      codec 1  engine 0   caught
+
+      pg-text — the scalar token writers
+      P2a booleans swapped, ValueRef writer       codec 0  engine 0   SURVIVED
+      P2b booleans swapped, Value writer          codec 0  engine 0   SURVIVED   (TS: 7 FAIL — the CONTROL)
+      P3a null token uppercased, ValueRef writer  codec 0  engine 0   SURVIVED
+      P3b null token uppercased, Value writer     codec 0  engine 0   SURVIVED
+```
+
+**Six survivors.** M4 is the one that is pinned, which is itself informative: the escape CONVENTION is
+guarded and only the TRIGGERS are not.
+
+### RULE (x) EXCLUDED, AND THE TWO WRITERS DISAMBIGUATED
+
+- `quote_field_into` panicking fails **12 codec + 4 engine** tests — heavily reached.
+- `scalar_token` panicking fails **3 codec + 3 engine**.
+- `scalar_token_ref` panicking fails **0 codec + 3 engine** — reached only by the CONSUMER, the same
+  owner-vs-consumer asymmetry item 2555 found for February.
+
+So every surviving mutant sits on a line the tests execute. They are blind spots, not dead code.
+
+### WHY ROUND-TRIP CATCHES THESE IN TYPESCRIPT AND NOT IN RUST
+
+Item 2530 explained its own result: the TS decoder follows RFC 4180 strictly rather than mirroring the
+encoder, so a wrong quote decision breaks INVERTIBILITY and round-trip catches it. The Rust decoder is
+RFC-strict too — so the difference is not the decoder, it is the **FIXTURES**. No Rust csv test
+round-trips a string containing a comma, a bare CR, or the LIST_SEP; and `round_trip_scalars_and_lists`
+DECODES `active:true` and asserts `Bool(true)`, then round-trips only the list and the edge count — so
+a boolean never makes the encoder→decoder trip at all.
+
+That is item 2530's own refinement applied to itself: **what hides a mutant is a fixture that does not
+span the rule's decision boundary**, and this is the same gap in the other language.
+
+### THE FIX
+
+Byte-level assertions on the emitted text, plus round trips through the values that were missing:
+
+- csv: a field containing a comma, one containing the LIST_SEP, one containing a bare CR, and one
+  containing a quote are each asserted QUOTED in the output and recovered intact by `decode`;
+- pg-text: `null`, `true`, `false` and a non-finite are each asserted as their exact emitted TOKEN and
+  round-tripped, through BOTH writers (the `Value` path and the `ValueRef` sink path), since a mutant
+  in either survived on its own.
+
+### AND THE LARGER FINDING, WHICH THE LINT GATE HANDED ME
+
+Running `cargo clippy --all-targets -- -D warnings` on `lenke-codec` — which this session had never
+done, because the per-crate gate rule says "per crate TOUCHED" and no earlier tick touched it — failed
+on a real `needless_borrow` in `require_fixed_columns`, **code I added at item 2538**.
+
+It had been failing since then, and the reason it went unnoticed is the headline:
+
+```text
+      ci.yml mentions of lenke-codec, before this item:  0
+```
+
+CI runs `cargo test` and `cargo clippy --all-targets -- -D warnings` for `lenke-engine` (both
+configurations) and `lenke-engine-core`. **It has never run either for `lenke-codec`** — so the
+crate's 39 tests never execute in CI, and a clippy error there cannot fail it. `cargo test` on a
+package does not run its dependencies' tests, and clippy on a dependent does not report the
+dependency's lints, so nothing covered it transitively.
+
+That is item 2542's blind spot in a different crate, and the sitting lint error is the proof the gate
+was absent rather than merely redundant. Two CI steps added, the same remedy 2542 used, with the
+reason recorded in the workflow.
+
+**And it exposes a hole in my own gate rule**: "clippy per crate TOUCHED" means a crate no tick
+touches is a crate no tick lints. When a crate appears for the first time, check `ci.yml` for it by
+name before trusting that a local green means anything.
+
+GATES. `cargo fmt` 0; clippy 0 per crate and in both engine configurations — **including
+`lenke-codec` for the first time**; codec **39** (was 32), core 51, engine 1373 + 4 + 13 + 725
+unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57 (a codec change).

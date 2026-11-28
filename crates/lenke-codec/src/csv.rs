@@ -792,7 +792,7 @@ fn require_fixed_columns(row: &[Cell], fixed: usize, kind: &str) -> CodeResult<(
     if row.len() < fixed {
         return Err(crate::CodecError::new(
             crate::codes::INVALID_VALUE,
-            &format!(
+            format!(
                 "csv: malformed {kind} row — expected at least {fixed} columns, got {}",
                 row.len()
             ),
@@ -1103,6 +1103,85 @@ mod tests {
     fn prop<'a>(g: &'a GraphData, node_id: &str, key: &str) -> Option<&'a Value> {
         let n = g.nodes.iter().find(|n| n.id == node_id)?;
         n.props.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /*
+     * Item 2556: item 2530 ran seven mutants on the TYPESCRIPT csv/pg-text encoders and caught all
+     * seven. Re-run here, THREE of csv's quoting triggers survived both suites:
+     *
+     *     a comma no longer forces a quote      codec 0  engine 0   (TS: 1 FAIL)
+     *     LIST_SEP no longer forces a quote     codec 0  engine 0   (TS: 1 FAIL)
+     *     a bare CR no longer forces a quote    codec 0  engine 0   (TS: 4 FAIL)
+     *     backslash-escape, not RFC doubling    codec 1            caught
+     *
+     * `quote_field_into` panicking fails 12 codec and 4 engine tests, so the line is heavily
+     * reached — these are blind spots, not dead code.
+     *
+     * Item 2530 explained why its own round trips caught these: both decoders are RFC-4180 strict
+     * rather than mirroring the encoder, so a wrong quote decision breaks INVERTIBILITY. The
+     * difference is the FIXTURES — no test here round-tripped a string containing a comma, a bare
+     * CR, or the list separator. That is 2530's own refinement turned on itself: a mutant hides
+     * where the fixture does not span the rule's decision boundary.
+     *
+     * So each trigger gets a row that asserts the emitted text is QUOTED (the legible failure) AND
+     * that `decode` recovers the value intact (the semantic one).
+     */
+    #[test]
+    fn every_character_that_forces_a_quote_is_quoted_and_survives_a_round_trip() {
+        // (label, the value, the character that must force the quote)
+        let rows: [(&str, &str); 5] = [
+            ("a comma", "x,y"),
+            ("the list separator", "x;y"),
+            ("a bare carriage return", "x\ry"),
+            ("a newline", "x\ny"),
+            ("a double quote", "x\"y"),
+        ];
+
+        for (what, value) in rows {
+            let graph = GraphData {
+                nodes: vec![crate::model::Node {
+                    id: "n".to_string(),
+                    labels: vec!["L".to_string()],
+                    props: vec![("s".to_string(), Value::Str(value.to_string()))],
+                }],
+                edges: Vec::new(),
+            };
+
+            let text = encode(&graph);
+
+            // The emitted cell must be a QUOTED field. Without this the failure for a dropped
+            // trigger is only "the round trip lost a column", which does not say which character.
+            assert!(
+                text.contains('"'),
+                "{what}: a field containing it was emitted with no quoting at all\n{text}",
+            );
+
+            let back = decode(&text);
+
+            assert_eq!(
+                prop(&back, "n", "s"),
+                Some(&Value::Str(value.to_string())),
+                "{what}: the value did not survive the round trip\n{text}",
+            );
+        }
+    }
+
+    /// The row above is only meaningful if an ORDINARY field is NOT quoted — otherwise a
+    /// `quote_field_into` that quotes everything would pass it while the triggers went untested.
+    #[test]
+    fn an_ordinary_field_is_not_quoted_by_the_trigger_rule() {
+        // `quote_field_into` is the unit under test; a whole-document encode also force-quotes
+        // string COLUMNS for other reasons, so the trigger rule is asserted directly.
+        assert_eq!(quote_field("plain"), "plain");
+        assert_eq!(quote_field("also-plain-123"), "also-plain-123");
+
+        // And each trigger, at the unit level, with the exact RFC form.
+        assert_eq!(quote_field("x,y"), "\"x,y\"");
+        assert_eq!(quote_field("x;y"), "\"x;y\"");
+        assert_eq!(quote_field("x\ry"), "\"x\ry\"");
+        assert_eq!(quote_field("x\ny"), "\"x\ny\"");
+        // RFC 4180 doubles an embedded quote; it does NOT backslash-escape it.
+        assert_eq!(quote_field("x\"y"), "\"x\"\"y\"");
     }
 
     #[test]

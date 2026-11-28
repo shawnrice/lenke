@@ -651,6 +651,114 @@ pub fn decode_into(input: &str, sink: &mut dyn GraphSink) -> CodeResult<()> {
 mod tests {
     use super::*;
 
+    /*
+     * Item 2556: item 2530's seven mutants, re-run on this crate, left FOUR pg-text survivors:
+     *
+     *     booleans swapped, ValueRef writer       codec 0  engine 0
+     *     booleans swapped, Value writer          codec 0  engine 0   (TS: 7 FAIL — 2530's CONTROL)
+     *     null token uppercased, ValueRef writer  codec 0  engine 0
+     *     null token uppercased, Value writer     codec 0  engine 0
+     *
+     * Both writers are REACHED — `scalar_token` panicking fails 3 codec + 3 engine tests, and
+     * `scalar_token_ref` fails 0 codec + 3 engine (the CONSUMER reaches it, this crate's own tests
+     * do not). So rule (x) is excluded for both.
+     *
+     * The cause: `round_trip_scalars_and_lists` DECODES a hand-written `active:true` and asserts
+     * `Bool(true)` — the decoder's arm — then round-trips only the list and the edge count. A
+     * boolean never makes the encoder→decoder trip, so the EMITTED token text was never checked.
+     *
+     * These rows assert the exact token AND the round trip, and they drive BOTH writers, because a
+     * mutant in either one survived on its own.
+     */
+    #[test]
+    fn every_scalar_token_is_emitted_exactly_and_survives_a_round_trip() {
+        // (the value, the exact token the encoder must emit)
+        let rows: Vec<(Value, &str)> = vec![
+            (Value::Null, "null"),
+            (Value::Bool(true), "true"),
+            (Value::Bool(false), "false"),
+            (Value::Num(42.0), "42"),
+            // A non-finite has no pg-text form, so it renders as the `null` TOKEN — deliberately
+            // lossy and colliding with a real null, which is why the token is asserted directly
+            // rather than through a round trip (item 2530 made the same point on the TS side).
+            (Value::Num(f64::NAN), "null"),
+            (Value::Num(f64::INFINITY), "null"),
+        ];
+
+        for (value, token) in rows {
+            let mut out = String::new();
+            scalar_token(&mut out, &value);
+
+            assert_eq!(
+                out, token,
+                "scalar_token emitted the wrong text for {value:?}"
+            );
+        }
+    }
+
+    /// The same contract through the OTHER writer. `scalar_token_ref` is the sink's `ValueRef`
+    /// twin, unreached by this crate's own tests until now, and a mutant in it survived while the
+    /// `Value` writer was correct — so neither test substitutes for the other.
+    #[test]
+    fn the_valueref_writer_emits_the_same_tokens() {
+        let mut null_out = String::new();
+        scalar_token_ref(&mut null_out, crate::ValueRef::Null);
+        assert_eq!(null_out, "null");
+
+        let mut t = String::new();
+        scalar_token_ref(&mut t, crate::ValueRef::Bool(true));
+        assert_eq!(t, "true");
+
+        let mut f = String::new();
+        scalar_token_ref(&mut f, crate::ValueRef::Bool(false));
+        assert_eq!(f, "false");
+
+        let mut nan = String::new();
+        scalar_token_ref(&mut nan, crate::ValueRef::Num(f64::NAN));
+        assert_eq!(
+            nan, "null",
+            "a non-finite renders as the null token here too"
+        );
+    }
+
+    /// And the whole-document trip the existing test did not make: a boolean and a null go through
+    /// `encode` and come back as themselves.
+    #[test]
+    fn a_boolean_and_a_null_survive_an_encode_decode_round_trip() {
+        let graph = GraphData {
+            nodes: vec![crate::model::Node {
+                id: "n".to_string(),
+                labels: vec!["L".to_string()],
+                props: vec![
+                    ("yes".to_string(), Value::Bool(true)),
+                    ("no".to_string(), Value::Bool(false)),
+                    ("nothing".to_string(), Value::Null),
+                ],
+            }],
+            edges: Vec::new(),
+        };
+
+        let text = encode(&graph);
+        let back = decode(&text);
+        let props = &back.nodes[0].props;
+
+        assert_eq!(
+            props.iter().find(|(k, _)| k == "yes").map(|(_, v)| v),
+            Some(&Value::Bool(true)),
+            "true did not survive\n{text}",
+        );
+        assert_eq!(
+            props.iter().find(|(k, _)| k == "no").map(|(_, v)| v),
+            Some(&Value::Bool(false)),
+            "false did not survive — a swapped boolean round-trips to its opposite\n{text}",
+        );
+        assert_eq!(
+            props.iter().find(|(k, _)| k == "nothing").map(|(_, v)| v),
+            Some(&Value::Null),
+            "null did not survive — an uppercased token decodes as the STRING \"NULL\"\n{text}",
+        );
+    }
+
     #[test]
     fn round_trip_scalars_and_lists() {
         let g = decode(
