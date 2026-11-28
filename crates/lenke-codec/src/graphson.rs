@@ -663,11 +663,227 @@ mod tests {
         assert_eq!(g2.edges[0].props, g.edges[0].props);
     }
 
+    /*
+     * Item 2560: the row below asserted only that both type strings APPEAR somewhere in the
+     * document. Swapping `g:Int64` and `g:Double` leaves both present — each merely attached to the
+     * wrong value — so it passed, and the codec caught neither writer (the engine caught 1 each).
+     * An existence assertion over a document is not a type assertion.
+     *
+     * It is kept as a cheap smoke row and the real contract is below it, tying each type name to
+     * the VALUE it describes.
+     */
     #[test]
     fn int_vs_float_typed() {
         let s = encode(&sample());
         assert!(s.contains("g:Int64"));
         assert!(s.contains("g:Double"));
+    }
+
+    /// Each numeric type name must sit on the value it describes. `sample()` has `n: 42` (whole →
+    /// `g:Int64`) and `w: 3.5` (fractional → `g:Double`), so the two are distinguishable.
+    #[test]
+    fn a_numeric_type_name_is_attached_to_the_value_it_describes() {
+        let s = encode(&sample());
+
+        // A vertex property is wrapped in `g:VertexProperty`, so the type sits under `"value"`.
+        assert!(
+            s.contains(r#""value":{"@type":"g:Int64","@value":42}"#),
+            "a whole number must carry g:Int64\n{s}",
+        );
+        assert!(
+            s.contains(r#""value":{"@type":"g:Double","@value":3.5}"#),
+            "a fractional number must carry g:Double\n{s}",
+        );
+
+        // And the swap is excluded in both directions, so neither writer can drift alone. These
+        // name the VALUE rather than the property key, so they hold wherever the number appears.
+        assert!(
+            !s.contains(r#"{"@type":"g:Double","@value":42}"#),
+            "42 was typed as a double\n{s}",
+        );
+        assert!(
+            !s.contains(r#"{"@type":"g:Int64","@value":3.5}"#),
+            "3.5 was typed as an int\n{s}",
+        );
+    }
+
+    /*
+     * Item 2560: `graphson_type` and `graphson_tag` are two hand-written tables that are each
+     * other's INVERSE, and all three swap mutants survived BOTH crates:
+     *
+     *     OffsetTime/OffsetDateTime swapped, ENCODE table only   codec 0  engine 0   SURVIVED
+     *     the same swap, DECODE table only                       codec 0  engine 0   SURVIVED
+     *     swapped CONSISTENTLY in BOTH tables                    codec 0  engine 0   SURVIVED
+     *
+     * The one-sided swaps surviving was a fixture gap — nothing round-tripped a `zoned_time` or
+     * `zoned_datetime` through GraphSON anywhere. The consistent swap is the structural one: mutual
+     * inverses, so a round trip is blind to it BY CONSTRUCTION. A document reading `gx:OffsetTime`
+     * for a zoned_datetime round-trips perfectly and is wrong against the spec.
+     *
+     * GraphSON is a SPEC, so the oracle is TinkerPop. The table below is what TinkerPop 3.7.3
+     * actually emits for the corresponding `java.time` types, via
+     *
+     *     GraphSONMapper.build().version(GraphSONVersion.V3_0)
+     *         .addCustomModule(GraphSONXModuleV3.build()).create().createMapper()
+     *
+     * then `writeValueAsString` on each value. lenke's mapping matched all six when this was
+     * written; the point is that a future edit is now checked against TinkerPop's answer rather
+     * than against lenke's own inverse table.
+     *
+     * NOT a defect, and deliberately not asserted here: TinkerPop renders `LocalTime` as "10:30",
+     * dropping zero seconds, where lenke passes through its own canonical ISO string. That is an
+     * `@value` formatting difference in the HOST's string, not a type-name question.
+     */
+    #[test]
+    fn the_temporal_type_names_are_the_ones_tinkerpop_emits() {
+        // (lenke tag, the @type TinkerPop 3.7.3 emits for the matching java.time type)
+        let tinkerpop: [(&str, &str); 6] = [
+            ("date", "gx:LocalDate"),
+            ("localtime", "gx:LocalTime"),
+            ("datetime", "gx:LocalDateTime"),
+            ("zoned_time", "gx:OffsetTime"),
+            ("zoned_datetime", "gx:OffsetDateTime"),
+            ("duration", "gx:Duration"),
+        ];
+
+        for (tag, ty) in tinkerpop {
+            assert_eq!(
+                crate::model::graphson_type(tag),
+                Some(ty),
+                "{tag} must encode as the type TinkerPop uses",
+            );
+            assert_eq!(
+                crate::model::graphson_tag(ty),
+                Some(tag),
+                "{ty} must decode back to {tag}",
+            );
+        }
+
+        // The two tables are mutual inverses, so assert that directly too: it catches a one-sided
+        // edit that keeps both tables individually plausible.
+        for (tag, _) in tinkerpop {
+            let ty = crate::model::graphson_type(tag).expect("every tag maps");
+            assert_eq!(
+                crate::model::graphson_tag(ty),
+                Some(tag),
+                "{tag} is not a fixed point"
+            );
+        }
+
+        // Anti-vacuity: the names must be DISTINCT, or a table mapping everything to one type
+        // would satisfy every row above.
+        let mut names: Vec<&str> = tinkerpop.iter().map(|(_, t)| *t).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before, "two tags share a GraphSON type name");
+
+        // And an unknown tag is refused rather than given a plausible default.
+        assert_eq!(crate::model::graphson_type("not_a_temporal"), None);
+        assert_eq!(crate::model::graphson_tag("gx:NotAType"), None);
+    }
+
+    /*
+     * Item 2560: this module has FOUR parallel pairs — `push_typed`/`push_typed_ref`,
+     * `decode_typed`/`decode_typed_ref`, `split_labels`/`split_labels_ref`, and `LabelJoin`. The
+     * `_ref` halves are the streaming path, reached only by the engine CONSUMER, so after the rows
+     * above were added two mutants still survived this crate:
+     *
+     *     Int64/Double swapped, REF writer    codec 0  engine 1
+     *     split_labels_ref splits on ':'      codec 0  engine 2
+     *
+     * Same owner-vs-consumer asymmetry as `scalar_token_ref` at item 2556. The fix is to drive the
+     * borrowed path directly — and against LITERAL expected bytes, not against the owned twin,
+     * because an equivalence test between the two would share every decision they both make.
+     */
+    #[test]
+    fn the_borrowed_writers_emit_the_same_literal_bytes() {
+        let mut whole = String::new();
+        push_typed_ref(&mut whole, ValueRef::Num(42.0));
+        assert_eq!(whole, r#"{"@type":"g:Int64","@value":42}"#);
+
+        let mut fractional = String::new();
+        push_typed_ref(&mut fractional, ValueRef::Num(3.5));
+        assert_eq!(fractional, r#"{"@type":"g:Double","@value":3.5}"#);
+
+        let mut temporal = String::new();
+        push_typed_ref(
+            &mut temporal,
+            ValueRef::Temporal {
+                tag: "zoned_datetime",
+                iso: "2024-01-15T10:30:00+02:00",
+            },
+        );
+        assert_eq!(
+            temporal,
+            r#"{"@type":"gx:OffsetDateTime","@value":"2024-01-15T10:30:00+02:00"}"#,
+        );
+
+        // The untyped arms, so a mutant wrapping them in a g: type fails too.
+        let mut plain = String::new();
+        push_typed_ref(&mut plain, ValueRef::Bool(true));
+        push_typed_ref(&mut plain, ValueRef::Null);
+        push_typed_ref(&mut plain, ValueRef::Str("x"));
+        assert_eq!(plain, r#"truenull"x""#);
+    }
+
+    /// The borrowed label splitter, on the separator that matters: a two-label join splits in two,
+    /// and a single-colon label is NOT a separator.
+    #[test]
+    fn the_borrowed_label_splitter_uses_the_full_separator() {
+        assert_eq!(split_labels_ref("P::Q"), vec!["P", "Q"]);
+        assert_eq!(split_labels_ref("P"), vec!["P"]);
+        assert_eq!(split_labels_ref(""), Vec::<&str>::new());
+
+        // A single colon is legal inside a label (the engines reject only `::`), so splitting on
+        // ":" would break a label a host is allowed to store.
+        assert_eq!(split_labels_ref("A:B"), vec!["A:B"]);
+        assert_eq!(split_labels_ref("A:B::C:D"), vec!["A:B", "C:D"]);
+    }
+
+    /// The fixture gap the swap mutants exposed: a temporal of each kind makes the whole encode →
+    /// decode trip, so a one-sided table edit breaks a round trip rather than passing quietly.
+    #[test]
+    fn every_temporal_kind_round_trips_through_graphson() {
+        let kinds: [(&str, &str); 6] = [
+            ("date", "2024-01-15"),
+            ("localtime", "10:30:00"),
+            ("datetime", "2024-01-15T10:30:00"),
+            ("zoned_time", "10:30:00+02:00"),
+            ("zoned_datetime", "2024-01-15T10:30:00+02:00"),
+            ("duration", "PT1H"),
+        ];
+
+        for (tag, iso) in kinds {
+            let g = GraphData {
+                nodes: vec![Node {
+                    id: "t".to_string(),
+                    labels: vec!["T".to_string()],
+                    props: vec![(
+                        "when".to_string(),
+                        Value::Temporal {
+                            tag: tag.to_string(),
+                            iso: iso.to_string(),
+                        },
+                    )],
+                }],
+                edges: Vec::new(),
+            };
+
+            let text = encode(&g);
+
+            assert!(
+                text.contains(crate::model::graphson_type(tag).expect("every tag maps")),
+                "{tag}: its GraphSON type name is not in the document\n{text}",
+            );
+
+            let back = decode(&text).unwrap_or_else(|e| panic!("{tag}: {text} ({e:?})"));
+
+            assert_eq!(
+                back.nodes[0].props, g.nodes[0].props,
+                "{tag} did not survive the round trip\n{text}",
+            );
+        }
     }
 
     #[test]

@@ -133662,3 +133662,99 @@ directions" but: an answer-equivalent route is unpinnable only while the route i
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1375** (was 1373; two tests, not the three I first wrote down)
 
 - 4 + 13 + 725, core 54, codec 45; `bun run fmt`/`check`/`fmt:check` 0.
+
+## Item 2560 — **THE GRAPHSON TEMPORAL TYPE NAMES WERE COMPLETELY UNPINNED**, including a swap no round-trip test can ever catch, and `int_vs_float_typed` asserted only that both type strings APPEAR somewhere. TinkerPop 3.7.3 is now the oracle for all six
+
+### TWO CANDIDATES THAT TURNED OUT TO BE PROPERLY CLOSED
+
+`graphson.rs` joins a vertex's label SET into GraphSON's single `label` string with `::` and splits
+it back, with **no escaping anywhere**. So `["A::B"]` should decode as two labels, and `[""]` should
+vanish. Both are closed at the engine boundary, in **both** engines, with the same message:
+
+```text
+      ["A::B"]  TS: a label / edge type cannot contain '::' (the GraphSON multi-…)   Rust: same
+      [""]      TS: a label / edge type must be non-empty                            Rust: same
+```
+
+The error text names the GraphSON separator, so the coupling is deliberate and enforced where it can
+be enforced once. Likewise `graphson_type(tag).unwrap_or("gx:LocalDate")` looked like a silent
+mislabel, and is **unreachable**: the engine's `Temporal::tag()` has exactly the six arms
+`graphson_type` maps, so no real temporal falls through.
+
+### WHAT WAS ACTUALLY OPEN
+
+`graphson_type` and `graphson_tag` are two hand-written tables that are each other's inverse.
+Mutating them, against the codec crate AND its engine consumer:
+
+```text
+      OffsetTime/OffsetDateTime swapped, ENCODE table only   codec 0  engine 0   SURVIVED
+      the same swap, DECODE table only                       codec 0  engine 0   SURVIVED
+      swapped CONSISTENTLY in BOTH tables                    codec 0  engine 0   SURVIVED
+```
+
+**Three for three, in both crates.** The one-sided swaps surviving is a plain fixture gap — nothing
+round-trips a `zoned_time` or `zoned_datetime` through GraphSON anywhere. The consistent swap is the
+structural one: the tables are mutual inverses, so a round trip is **blind to it by construction**
+(rule lii, and the sharpest instance yet — the two sides are not merely sharing a dependency, they
+are definitionally each other's inverse). A document reading `{"@type":"gx:OffsetTime"}` for a
+zoned_datetime round-trips perfectly and is wrong against the spec.
+
+The same shape explains the other two survivors:
+
+```text
+      Int64/Double swapped, VALUE writer   codec 0  engine 1   consumer only
+      Int64/Double swapped, REF writer     codec 0  engine 1   consumer only
+      split_labels splits on ':'  (value)  codec 1  engine 1   caught
+      split_labels_ref on ':'     (ref)    codec 0  engine 2   consumer only
+```
+
+`int_vs_float_typed` is why the codec catches neither: it asserts `s.contains("g:Int64")` and
+`s.contains("g:Double")` — **both strings still appear after a swap**, each merely attached to the
+wrong value. An existence assertion over a document is not a type assertion (rule xxxvi).
+
+### THE ORACLE
+
+GraphSON is a SPEC, so the third implementation exists. Asked TinkerPop 3.7.3 directly, through
+`GraphSONMapper` + `GraphSONXModuleV3` over the `java.time` types:
+
+```text
+      date            {"@type":"gx:LocalDate","@value":"2024-01-15"}
+      localtime       {"@type":"gx:LocalTime","@value":"10:30"}
+      datetime        {"@type":"gx:LocalDateTime","@value":"2024-01-15T10:30"}
+      zoned_time      {"@type":"gx:OffsetTime","@value":"10:30+02:00"}
+      zoned_datetime  {"@type":"gx:OffsetDateTime","@value":"2024-01-15T10:30+02:00"}
+      duration        {"@type":"gx:Duration","@value":"PT1H"}
+```
+
+**lenke's live mapping matches all six.** The names are now baked in from that run, with the
+provenance in the test, so a future edit is checked against TinkerPop's answer rather than against
+lenke's own inverse table. The bijection is asserted in both directions as well, which catches the
+one-sided swaps, and the value writers each get a row tying `g:Int64`/`g:Double` to the VALUE it
+describes rather than to the document.
+
+**Noted, not a defect:** TinkerPop renders `LocalTime` as `"10:30"`, dropping zero seconds, where
+lenke passes through its own canonical ISO string. That is an `@value` formatting difference in the
+HOST's string, not a codec type question, and `numeric-model-f64`'s displayed-vs-ingested split
+already covers the shape.
+
+### AND THE BORROWED TWINS NEEDED THEIR OWN ROWS
+
+After the rows above were added, TWO mutants still survived this crate — the `_ref` halves, which the
+owned `encode`/`decode` never touch:
+
+```text
+      Int64/Double swapped, REF writer    codec 0  engine 1
+      split_labels_ref splits on ':'      codec 0  engine 2
+```
+
+The same owner-vs-consumer asymmetry as `scalar_token_ref` at item 2556, found the same way: by
+re-running the mutants AFTER the fix rather than assuming the fix reached everything. Both now fail 1
+test each, driven directly and asserted against LITERAL bytes — not against their owned twins, since
+an equivalence test between the two would share every decision they both make.
+
+One of those rows is worth its own line: `split_labels_ref("A:B")` must stay a SINGLE label. The
+engines reject only `::`, so a single colon is legal inside a label, and splitting on `":"` would
+corrupt a label a host is allowed to store.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **50** (was 45),
+core 54, engine 1375 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
