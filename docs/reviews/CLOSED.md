@@ -133463,3 +133463,67 @@ name before trusting that a local green means anything.
 GATES. `cargo fmt` 0; clippy 0 per crate and in both engine configurations — **including
 `lenke-codec` for the first time**; codec **39** (was 32), core 51, engine 1373 + 4 + 13 + 725
 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57 (a codec change).
+
+## Item 2557 — **A BYTE-IDENTITY TEST IS BLIND TO ITS WRITERS' SHARED PRIMITIVES, AND A TRANSCRIPTION ORACLE IS BLIND TO AN ERROR IN THE ORIGINAL.** `jsonfmt.rs` — the JSON primitives every codec writes through — had **5 surviving mutants, 4 of them in both crates**, behind two tests that each look strong
+
+### THE TWO TESTS THAT LOOK LIKE COVERAGE
+
+`stream.rs`'s single test drives `PgJsonSink` and `pg_json::encode` over one fixture spanning all
+seven `Value` variants and asserts the output is **byte-identical**. `jsonfmt.rs`'s single test
+compares `push_js_number` against a `reference` across **20,026 values**. Both are real tests. Both
+are blind in the same structural way.
+
+- The byte-identity test compares **two writers against each other** — `push_value` and
+  `push_value_ref` — and both delegate to the same `push_json_str` / `push_num` / `push_temporal`.
+  A defect in a shared primitive moves both sides equally, so the bytes still match.
+- The 20,026-value sweep's oracle is a **transcription of the algorithm under test** (its comment
+  says so: "the ORIGINAL allocating implementation"). For the question it was written to answer —
+  does the non-allocating rewrite equal the allocating original — a copy is the correct oracle. It
+  cannot check the stated contract, "exactly JS `Number.prototype.toString` (ECMA-262)".
+
+### THE MUTANTS
+
+```text
+      J1  the escape fast path forgets the backslash   codec 0  engine 0   SURVIVED
+      J2  a newline is emitted RAW                     codec 0  engine 0   SURVIVED
+      J3  a non-finite emits `0` instead of `null`     codec 0  engine 0   SURVIVED
+      J5  a map key is not @-escaped                   codec 0  engine 0   SURVIVED
+      J4  a temporal loses its `@` sigil               codec 0  engine 1   consumer only
+      J6  the ECMA 21-digit bound, SHIPPED side only   codec 1  engine 0   caught
+```
+
+**J1 and J2 emit text that is not JSON.** J3 is a wrong value where `null` is the documented answer.
+J5 makes a map key read back as a temporal. Rule (x) is excluded for all of them: panicking in
+`push_json_str` fails 4 codec + 7 engine tests, `push_num` 4 + 6, `push_value` 2 + 5, `push_temporal`
+1 + 4.
+
+J6 is caught **only because a single site moved**. The circularity itself is now measured: moving the
+ECMA small-number bound `-6 < n` → `-5 < n` in BOTH the shipped function and its transcription leaves
+the 20,026-value sweep **PASSING** and fails only the new JS test. (The `n <= 21` bound is unusable
+for that demonstration — in both arms it makes `digits[..21]` index out of range, so it panics rather
+than diverging. The first attempt at this experiment was inconclusive for exactly that reason and the
+code comment records the working form.)
+
+### THE FIX, AND A SECOND INDEPENDENT ORACLE
+
+Six tests. The escaper's output is decoded by **`serde_json`** and compared to the input, so "valid
+JSON that decodes back to itself" is checked by a reader nobody here wrote; the short escape forms and
+lowercase `\u` hex are pinned literally; `push_num`'s non-finite arm asserts the **token** with an
+ordinary-number control beside it; the `@` sigil and the escaped map key each get their round trip.
+
+For the number formatter the oracle is **a real JS engine**: 91 rows of `(f64 bits, String(x))`
+generated with bun and baked in, keyed by BITS so each input is rebuilt bit-exactly with no parsing in
+between. It spans the boundaries the transcription leaves unexamined — `1e20` fixed against `1e21`
+exponential, `1e-6` against `1e-7` — and an anti-vacuity check asserts the table reaches both regimes.
+**The shipped formatter agrees with real JavaScript on all 91 rows**, so the ECMA-262 claim is
+verified for the first time rather than assumed.
+
+`serde_json` enters as a **`[dev-dependencies]`** line only. The crate ships serde-free — that is what
+`jsonfmt` is for — and the claim is about the published artifact, which a test dependency does not
+touch (the same reasoning as item 2553).
+
+All six mutants now fail 1–2 tests each; J6 fails 2, the transcription sweep and the JS table
+together.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **45** (was 39),
+core 51, engine 1373 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.

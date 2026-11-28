@@ -17,3 +17,8 @@ crate-type = ["lib"]
 [dependencies]
 
 [dev-dependencies]
+# An INDEPENDENT JSON reader, for TESTS only (item 2557). This crate ships serde-free — that is
+# the point of `jsonfmt` — and the claim is about the published artifact, which this does not
+# touch. Validating a hand-rolled encoder against its own reader proves only self-consistency,
+# so the oracle has to be an implementation nobody here wrote.
+serde_json = "1"
