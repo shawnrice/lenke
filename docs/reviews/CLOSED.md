@@ -133812,3 +133812,54 @@ the recursive arms cannot drift either.
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **52** (was 50), core 54,
 engine 1375 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2562 — **THE INVERSE-PAIR PATTERN HOLDS A THIRD TIME**, and this time the named cross-language twin EXISTS, so the wire spelling has a real oracle. `escape_record_key`/`unescape_record_key` had ZERO test mentions in their own file
+
+### THE PAIR
+
+A record key that looks like a tagged temporal gets one extra `@` so `{"@date": …}` cannot be read
+back as a temporal. The guard is subtle and correct: `is_temporal_shaped` strips EVERY leading `@`
+and requires at least one to have been stripped, so the pair is a bijection on `@ⁿ + tag` — `@date` ↔
+`@@date`, `@@date` ↔ `@@@date` — while `@user` is left alone because `user` is not a tag.
+
+`escape_record_key` and `unescape_record_key` have **zero mentions in json.rs's six tests**. Their
+only exercise is item 2557's map-key test, through a round trip.
+
+### THE TABLE, AND THE PATTERN AGAIN
+
+```text
+      escape prepends TWO @ (one side)              codec 1  engine 0   caught
+      unescape strips TWO chars (one side)          codec 1  engine 0   caught
+      BOTH use two (consistent)                     codec 0  engine 0   SURVIVED
+      a bare tag key becomes "shaped" (collision)   codec 1  engine 0   caught
+      any @-leading key is "shaped"                 codec 0  engine 0   SURVIVED
+```
+
+Third tick running, the same split: one-sided edits caught, the **consistent** edit invisible. Both
+survivors change the WIRE and leave the round trip perfect:
+
+- using two `@` on both sides round-trips every key and emits a different document;
+- treating any `@`-leading key as shaped sends `@user` out as `@@user` and reads it back correctly —
+  while the docstring says in as many words that "`@user` is left alone". **That sentence was
+  unpinned.**
+
+The engine column is 0 throughout: this is codec-internal, and `is_temporal_shaped` has 3 shipped
+call sites.
+
+### THE ORACLE EXISTS THIS TIME
+
+The docstring claims the wire is "byte-identical" to the TS `escapeRecordKey`. Item 2558's warning
+was that a named twin may not exist at all — here it does: `escapeRecordKey`/`unescapeRecordKey`
+appear in `packages/core/src/core/LenkeRecord.ts`, re-exported through `packages/core/src/index.ts`,
+with `packages/serialization/src/value.ts` using them. TS's own `isTemporalShaped` is structurally
+the same test, `bare.length < key.length && TEMPORAL_TAG_KEYS.has('@' + bare)`.
+
+So the contract is checkable rather than mirrored. Running the TS functions over 16 keys gives the
+table now baked into the Rust test — `date` → `date`, `@date` → `@@date`, `@@date` → `@@@date`,
+`@user` → `@user`, `@id` → `@id`, `@notatag` → `@notatag`, `@` → `@`, `""` → `""` — each with what
+`unescape` returns for both the escaped and the raw form. **The Rust implementation agrees with every
+row**, so the byte-identity claim is verified for the first time instead of asserted, and the two
+surviving mutants now fail against TS's answer rather than against lenke's own inverse.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **54** (was 52), core 54,
+engine 1375 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.

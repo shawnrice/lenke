@@ -399,6 +399,113 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
+
+    /*
+     * Item 2562: `escape_record_key` and `unescape_record_key` are exact inverses, and neither was
+     * mentioned anywhere in this file's tests — their only exercise was item 2557's map-key round
+     * trip. The mutant table shows why that is not enough:
+     *
+     *     escape prepends TWO @ (one side)              codec 1  engine 0   caught
+     *     unescape strips TWO chars (one side)          codec 1  engine 0   caught
+     *     BOTH use two (consistent)                     codec 0  engine 0   SURVIVED
+     *     a bare tag key becomes "shaped" (collision)   codec 1  engine 0   caught
+     *     any @-leading key is "shaped"                 codec 0  engine 0   SURVIVED
+     *
+     * Both survivors change the WIRE and leave the round trip perfect: two `@` on each side still
+     * cancels, and escaping `@user` to `@@user` reads back correctly — while the docstring says in
+     * as many words that `@user` is left alone.
+     *
+     * The docstring also claims the wire is byte-identical to the TS `escapeRecordKey`, and that
+     * twin really exists: `packages/core/src/core/LenkeRecord.ts`, re-exported from
+     * `packages/core/src/index.ts`. So the table below is what THOSE functions returned, captured by
+     * importing `@lenke/core` and printing `(key, escape, unescape(escape), unescape(key))` for each
+     * row — an outside implementation, not this module's own inverse.
+     */
+    #[test]
+    fn the_record_key_escape_matches_the_typescript_wire() {
+        // (key, escape(key), unescape(escape(key)), unescape(key)) as @lenke/core returned them
+        const TS: &[(&str, &str, &str, &str)] = &[
+            ("date", "date", "date", "date"),
+            ("@date", "@@date", "@date", "date"),
+            ("@@date", "@@@date", "@@date", "@date"),
+            ("@@@date", "@@@@date", "@@@date", "@@date"),
+            ("duration", "duration", "duration", "duration"),
+            ("@duration", "@@duration", "@duration", "duration"),
+            // Not a temporal tag, so untouched by both — the docstring's own example.
+            ("@user", "@user", "@user", "@user"),
+            ("@@user", "@@user", "@@user", "@@user"),
+            ("@id", "@id", "@id", "@id"),
+            ("user", "user", "user", "user"),
+            ("@localtime", "@@localtime", "@localtime", "localtime"),
+            (
+                "@zoned_datetime",
+                "@@zoned_datetime",
+                "@zoned_datetime",
+                "zoned_datetime",
+            ),
+            ("", "", "", ""),
+            ("@", "@", "@", "@"),
+            ("@@", "@@", "@@", "@@"),
+            ("@notatag", "@notatag", "@notatag", "@notatag"),
+        ];
+
+        for &(key, escaped, unescaped_escaped, unescaped_raw) in TS {
+            assert_eq!(
+                escape_record_key(key).as_ref(),
+                escaped,
+                "escaping {key:?} must emit the bytes TypeScript emits",
+            );
+            assert_eq!(
+                unescape_record_key(escaped),
+                unescaped_escaped,
+                "unescaping {escaped:?} must return what TypeScript returns",
+            );
+            // The raw key through `unescape` alone — the direction a decoder actually takes, and
+            // the one a consistent both-sides edit hides.
+            assert_eq!(
+                unescape_record_key(key),
+                unescaped_raw,
+                "unescaping the raw {key:?} must return what TypeScript returns",
+            );
+        }
+
+        // Anti-vacuity: the table must contain keys that ARE escaped and keys that are NOT, or a
+        // pair of identity functions would satisfy every row.
+        let changed = TS.iter().filter(|(k, e, _, _)| k != e).count();
+
+        assert!(changed >= 6, "only {changed} rows actually escape");
+        assert!(TS.len() - changed >= 8, "too few untouched rows");
+    }
+
+    /// The round trip holds for every row too — but on its own it proves nothing about the SPELLING,
+    /// which is why it sits beside the table above rather than instead of it.
+    #[test]
+    fn escaping_a_record_key_is_always_reversible() {
+        for key in [
+            "date",
+            "@date",
+            "@@date",
+            "@@@date",
+            "@user",
+            "@@user",
+            "@id",
+            "",
+            "@",
+            "@@",
+            "@notatag",
+            "@duration",
+            "@localtime",
+            "user",
+        ] {
+            let escaped = escape_record_key(key);
+
+            assert_eq!(
+                unescape_record_key(escaped.as_ref()),
+                key,
+                "{key:?} did not survive escape -> unescape",
+            );
+        }
+    }
     use super::*;
 
     fn ok(s: &str) -> Json<'_> {
