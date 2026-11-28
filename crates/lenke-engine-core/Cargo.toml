@@ -15,3 +15,10 @@ crate-type = ["lib"]
 
 [dependencies]
 # None — std-only.
+
+[dev-dependencies]
+# Test-only: `json_fmt`'s round-trip differential needs an INDEPENDENT JSON implementation
+# to say whether what this crate emits is valid and decodes back to the value it came from
+# (item 2553). A dev-dependency, so the shipped crate stays std-only and the layering claim
+# above is untouched — the same arrangement `lenke-engine` uses for its conformance corpora.
+serde_json = "1"

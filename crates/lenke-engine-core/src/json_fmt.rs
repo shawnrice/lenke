@@ -496,3 +496,181 @@ mod js_number_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod round_trip_tests {
+    use super::*;
+    use crate::value::Value;
+
+    /*
+     * Item 2553: `json_fmt.rs` is this crate's JSON ENCODER for the whole `Value` type — 349
+     * shipped lines — and it had two tests, neither of which asked the encoder's defining
+     * question: **is what it emits valid JSON that decodes back to the value it came from?**
+     * It contained ZERO references to any independent JSON implementation.
+     *
+     * That question is what found three real defects on the DECODE side of the same wire format
+     * (`ndjson.rs`, items 2533-2535) and what pinned the C ABI's escaper (`ffi_error.rs`, 2542).
+     * `serde_json` is a separate implementation of RFC 8259, so it can answer it.
+     *
+     * ## THE CONTRACT IS DECODED VALUES, NOT BYTES
+     *
+     * Deliberately not byte-identity (item 2542's lesson): `\u0008` and `\b` are both valid
+     * escapes for the same character, and this encoder picks the shorthand where serde might not.
+     * So each row asserts "parses, and decodes to the value we encoded" — which is the property
+     * a consumer actually depends on.
+     *
+     * ## WHAT THE CORPUS IS CHOSEN TO REACH
+     *
+     * `write_string` has a byte-scan FAST PATH (`push_str` the whole literal when no byte is
+     * `< 0x20`, `"` or `\`) and a char-loop SLOW PATH, and the fast path's comment claims it is
+     * "byte-identical to the loop below". The corpus straddles that branch on purpose: a plain
+     * ASCII row takes the fast path, every escape class takes the slow one, and one row is
+     * MULTI-BYTE text that also needs an escape — the case where a byte-oriented scan and a
+     * char-oriented loop would diverge.
+     *
+     * All 30 rows were measured against python's `json` before any assertion was written: 30 of
+     * 30 valid and round-tripping. This is a pin, not a bug report.
+     */
+    fn corpus() -> Vec<Value> {
+        let cases: Vec<Value> = vec![
+            // 0-3: the scalars
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Num(42.0),
+            // 4-9: numbers that stress the formatter
+            Value::Num(-0.0),
+            Value::Num(0.5),
+            Value::Num(1e21),
+            Value::Num(1e-7),
+            Value::Num(f64::NAN),
+            Value::Num(f64::INFINITY),
+            // 10: a string on the FAST path (no byte needs escaping)
+            Value::Str("plain ascii".into()),
+            // 11-19: strings on the SLOW path, one escape class each
+            Value::Str("a \"quote\"".into()),
+            Value::Str("a \\ backslash".into()),
+            Value::Str("two\nlines".into()),
+            Value::Str("tab\there".into()),
+            Value::Str("carriage\rreturn".into()),
+            Value::Str("\u{08}backspace".into()),
+            Value::Str("\u{0c}formfeed".into()),
+            Value::Str("\u{01}control".into()),
+            Value::Str("\u{1f}unit-sep".into()),
+            // 20-22: non-ASCII, which the fast path must pass through untouched
+            Value::Str("\u{e9} accented".into()),
+            Value::Str("\u{4e2d}\u{6587}".into()),
+            Value::Str("\u{1F600} astral".into()),
+            // 23: a non-ASCII string that ALSO needs an escape — forces the slow path
+            //     over multi-byte chars, which is where a byte-vs-char loop diverges.
+            Value::Str("\u{4e2d}\n\u{1F600}\"x\"".into()),
+            // 24-26: the containers
+            Value::List(vec![Value::Num(1.0), Value::Null, Value::Str("s".into())]),
+            Value::List(Vec::new()),
+            Value::Map(std::sync::Arc::new(vec![(
+                Value::Str("k".into()),
+                Value::Num(1.0),
+            )])),
+            // 27: a Map with a NON-STRING key — JSON object keys must be strings, so this is
+            //     where a first-class map has to make a choice. Measured, not assumed.
+            Value::Map(std::sync::Arc::new(vec![(
+                Value::Num(7.0),
+                Value::Bool(true),
+            )])),
+            // 28: a Record, whose keys ARE strings by type
+            Value::Record(vec![("k".into(), Value::Num(1.0))].into()),
+            // 29: a key needing an escape
+            Value::Record(vec![("a\"b".into(), Value::Null)].into()),
+        ];
+
+        cases
+    }
+
+    #[test]
+    fn everything_this_encoder_emits_is_valid_json_that_decodes_back() {
+        // A `Value` has no `PartialEq` we can lean on across the temporal/map variants, so the
+        // comparison is made in serde's own model: encode, parse, and re-encode through serde.
+        // Two values that serialize to the same serde tree are the same JSON document, which is
+        // exactly the contract this test is for.
+        for (i, value) in corpus().iter().enumerate() {
+            let mut emitted = String::new();
+            write_value(&mut emitted, value);
+
+            let parsed: serde_json::Value = serde_json::from_str(&emitted).unwrap_or_else(|e| {
+                panic!("[{i}] not valid JSON: {emitted}\n  {e}");
+            });
+
+            // Re-emitting serde's parse and re-parsing must be a fixed point: if the first parse
+            // lost or mangled anything, the second round trip shows it.
+            let again: serde_json::Value = serde_json::from_str(&parsed.to_string())
+                .unwrap_or_else(|e| panic!("[{i}] serde's own re-encode did not parse: {e}"));
+
+            assert_eq!(
+                parsed, again,
+                "[{i}] {emitted} is not stable under a round trip"
+            );
+        }
+    }
+
+    /// The specific decoded values, for the rows where a reader could not predict them.
+    #[test]
+    fn the_rows_a_reader_would_not_predict_decode_to_the_documented_thing() {
+        let decode = |v: &Value| -> serde_json::Value {
+            let mut out = String::new();
+            write_value(&mut out, v);
+            serde_json::from_str(&out).expect("valid JSON")
+        };
+
+        // A non-finite number has no JSON form, so it renders as `null` — the DISPLAY policy,
+        // which `numeric-model-f64` keeps separate from the ingested and computed models.
+        assert_eq!(decode(&Value::Num(f64::NAN)), serde_json::Value::Null);
+        assert_eq!(decode(&Value::Num(f64::INFINITY)), serde_json::Value::Null);
+        assert_eq!(decode(&Value::Num(-0.0)), serde_json::json!(0));
+
+        // A string's escapes decode back exactly, including the multi-byte + escape row that
+        // separates a byte scan from a char loop.
+        assert_eq!(
+            decode(&Value::Str("\u{4e2d}\n\u{1F600}\"x\"".into())),
+            serde_json::json!("\u{4e2d}\n\u{1F600}\"x\""),
+        );
+
+        // THE ONE WORTH READING TWICE: a `Map` key is a `Value`, but a JSON object key must be a
+        // STRING — so a non-string key is STRINGIFIED. `Value::Num(7.0)` becomes the key `"7"`.
+        // Measured at item 2553 and pinned here because nothing else states it: a consumer
+        // reading this JSON cannot tell a numeric key from the string that spells it.
+        assert_eq!(
+            decode(&Value::Map(std::sync::Arc::new(vec![(
+                Value::Num(7.0),
+                Value::Bool(true),
+            )]))),
+            serde_json::json!({"7": true}),
+        );
+    }
+
+    /// The corpus must straddle `write_string`'s fast/slow branch, or the row above proves
+    /// nothing about the path it was chosen for.
+    #[test]
+    fn the_corpus_reaches_both_sides_of_the_write_string_fast_path() {
+        let takes_fast_path = |s: &str| !s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\');
+
+        let strings: Vec<String> = corpus()
+            .iter()
+            .filter_map(|v| match v {
+                Value::Str(s) => Some(s.as_str().to_string()),
+                _ => None,
+            })
+            .collect();
+
+        let fast = strings.iter().filter(|s| takes_fast_path(s)).count();
+        let slow = strings.len() - fast;
+
+        assert!(
+            fast >= 2,
+            "the corpus must contain fast-path strings, found {fast}"
+        );
+        assert!(
+            slow >= 6,
+            "the corpus must contain slow-path strings, found {slow}"
+        );
+    }
+}

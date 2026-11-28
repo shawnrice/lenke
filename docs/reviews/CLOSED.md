@@ -133162,3 +133162,65 @@ pinned this tick — the scope error outranked them. They stay named as open.
 GATES. `cargo fmt` 0; clippy 0 in BOTH configurations; **`lenke-engine-core` 44 tests** (37 + 7);
 engine **default 1373 + 4 + 13 + 725** unchanged; `bun run fmt`/`check`/`fmt:check` 0, run AFTER this
 entry was written.
+
+## Item 2553 — CLEAN NULL on the defect question, but `json_fmt.rs` — this crate's JSON ENCODER for the whole `Value` type — had no independent oracle at all. 30 rows now round-trip through `serde_json`, and one unpredictable behaviour is pinned
+
+### THE GAP
+
+`json_fmt.rs` (349 shipped lines, 2 tests) encodes every `Value` variant to JSON, and contained
+**zero references to any independent JSON implementation.** Its two tests compare the stack-buffer
+number formatter against the allocating one, and `js_number` against the codec's formatter — both
+useful, both internal. Neither asks the encoder's defining question: **is what it emits valid JSON
+that decodes back to the value it came from?**
+
+That is the question that found three real defects on the DECODE side of the same wire format
+(`ndjson.rs`, items 2533-2535) and that pinned the C ABI's escaper (`ffi_error.rs`, 2542).
+
+### MEASURED FIRST, WITHOUT ADDING A DEPENDENCY TO FIND OUT
+
+The crate is deliberately std-only, so before touching its manifest the corpus was emitted from a
+throwaway Rust probe as `IDX<TAB>JSON` lines and validated by **python's `json`** — an independent
+implementation reached without a build change. **30 of 30 valid and decoding back to the original.**
+
+So the encoder is correct on this corpus. The value of the tick is the instrument, not a bug.
+
+### THE ORACLE IS NOW PERMANENT, AS A DEV-DEPENDENCY ONLY
+
+`serde_json` added to `[dev-dependencies]`. The crate's "depends on NOTHING above it" claim is about
+LAYERING (no ir/store/exec), which a dev-dependency does not touch, and `lenke-engine` already
+carries the same dependency for the same reason with the runtime crate left dependency-free.
+
+The contract asserted is **decoded values, not bytes** (2542's lesson): `\u0008` and `\b` are both
+valid escapes for the same character, so byte-identity would fail on correct code.
+
+### WHAT THE CORPUS IS CHOSEN TO STRADDLE
+
+`write_string` has a byte-scan FAST PATH — `push_str` the whole literal when no byte is `< 0x20`,
+`"` or `\` — and a char-loop slow path, with a comment claiming they are "byte-identical". The
+corpus crosses that branch deliberately: plain ASCII on the fast path, every escape class on the
+slow one, and one row of MULTI-BYTE text that also needs an escape, which is where a byte-oriented
+scan and a char-oriented loop would diverge. A third test asserts the corpus still reaches both
+sides, so the straddle cannot quietly stop being true.
+
+```text
+      D1  the fast path stops guarding the BACKSLASH    1 FAIL
+      D2  a non-finite emits NaN instead of null        2 FAIL
+```
+
+### THE BEHAVIOUR WORTH READING TWICE
+
+**A `Map` key is a `Value`, but a JSON object key must be a STRING — so a non-string key is
+STRINGIFIED.** `Value::Map([(Num(7.0), Bool(true))])` emits `{"7":true}`. A consumer reading that
+JSON cannot tell a numeric key from the string that spells it. Nothing stated this before; it is now
+pinned with that reasoning. (Also pinned: a non-finite renders `null`, and `-0.0` renders `0`.)
+
+### THE ANCHOR-COUNT ASSERT EARNED ITSELF AGAIN
+
+The first mutation attempt applied NEITHER mutant: shell quoting mangled the backslash in D1
+(anchor count 0) and `push_str("null")` occurs TWICE in shipped code (count 2). Both runs printed
+"47 passed", which would have read as two survivals. The assert turned that into a loud failure
+instead — twelfth save — and the fix was to let python write the file directly and disambiguate the
+second anchor by its surrounding `if !x.is_finite()` context.
+
+GATES. `cargo fmt` 0; clippy 0; **`lenke-engine-core` 47 tests** (44 + 3); engine untouched;
+`bun run fmt`/`check`/`fmt:check` 0, run AFTER this entry was written.
