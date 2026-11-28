@@ -133600,3 +133600,65 @@ agreement sweep), K5 fails 1, and the K3 control fails 2.
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine-core, lenke-codec and both engine configurations;
 core **54** (was 51), codec 45, engine 1373 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check`
 0; `bun run fuzz` 57.
+
+## Item 2559 — **A CLEAN NULL on correctness and a REAL gap on the RESOURCE guard.** The 2558-class bound sweep found 521 numeric thresholds in shipped Rust; the one unpinned decision is `low_card_int_bitset`'s `MAX_SPAN`, where only the RAISING direction is a defect and nothing sees it
+
+### THE SWEEP
+
+Item 2558's lever generalized: a numeric literal threshold deciding a fast path is a correctness
+claim. Counting candidate sites in SHIPPED Rust (`[<>]=` against a literal, `.abs() <`,
+`with_capacity`, `u32::MAX`, `saturating_*`, `MAX_*`) gives **521 across 77 files**, led by
+`exec/fastpath.rs` with **80**.
+
+Most are `Vec::with_capacity(x.len())` — a hint, not a claim. Of the 63 distinct shapes in
+`fastpath.rs`, two are real routing bounds, and the name-based survey was **misleading in both
+directions**:
+
+- **`set_reachability_is_exact`'s `max <= 1 || (max == u32::MAX && min <= 1)`** looked like a bare
+  bound under a long comment. It is one of the best-pinned decisions in the repo: item 1256 wrote a
+  full truth table **because two mutants survived**, and the docstring names the counterexample
+  (`a -> a -> a` at `min >= 2`) and the TS bug it closes. `level_cap` next to it has 10 test
+  mentions and a docstring explaining why it is its own function. **Correctly not a target.**
+- **`low_card_int_bitset`'s `MAX_SPAN`** has **zero mentions in any test file** — only its
+  definition, its caller in `distinct.rs`, and a probe.
+
+### THE ZERO-MENTION FUNCTION IS MOSTLY WELL COVERED, WHICH IS THE POINT
+
+Predicate (10) — "is the name mentioned" — is wrong, and here is the measurement. Mutating the
+route's own decisions, against the whole engine suite:
+
+```text
+      a NULL cell no longer recorded        1371 passed   2 failed   caught
+      bitset one bit too small              1366 passed   7 failed   caught
+      the low end of the range is wrong     1366 passed   7 failed   caught
+      MAX_SPAN LOWERED  1<<20 -> 1<<2       1373 passed   0 failed   answer-equivalent
+      MAX_SPAN RAISED   1<<20 -> 1<<40      1373 passed   0 failed   UNGUARDED
+```
+
+Three correctness mutants are caught by the caller's `DISTINCT` tests even though nothing names the
+function — so no test is owed for them (rule: do not add a test where every mutant is already
+caught). Lowering the cap is answer-equivalent: it falls back to hashing and returns the same
+answer, so surviving is the correct outcome, exactly as at 2558.
+
+### THE GAP
+
+**Raising the cap survives because no fixture has a wide-spanning integer column.** At `1 << 40`
+a column spanning that far asks for a **1 TiB** `vec![false; span + 1]`. The cap is the only thing
+preventing it, it is load-bearing, and deleting it would pass every one of 1,373 tests. This repo
+has already lost a machine to an unbounded allocation (the 192 GB swapfile incident in CLAUDE.md),
+so an untested resource ceiling is not a hypothetical.
+
+The route has no observable marker in its output — a fallback returns the same rows — so the test
+calls the function directly and asserts WHICH arm answers (rule xlvi), pinning the bound at its
+exact boundary: span `MAX_SPAN - 1` is served, span `MAX_SPAN` is refused.
+
+**And BOTH directions are now caught, 1 test each — which is the contrast with 2558 worth keeping.**
+There, the answer-equivalent direction stayed uncaught and that was correct, because only values were
+available to assert. Here the direct call IS the marker (rule xlvi), so the route itself is
+observable and the cheap route change becomes assertable too. The lesson is not "always pin both
+directions" but: an answer-equivalent route is unpinnable only while the route is unobservable, and a
+`pub(super)` predicate is already observable to a test in the same module tree.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1375** (was 1373; two tests, not the three I first wrote down)
+
+- 4 + 13 + 725, core 54, codec 45; `bun run fmt`/`check`/`fmt:check` 0.

@@ -35190,6 +35190,107 @@ fn fused_hop_project_is_reached() {
     }
 }
 
+/*
+ * Item 2559: `low_card_int_bitset`'s `MAX_SPAN` guards a `vec![false; span + 1]`. Nothing named the
+ * function in any test file, but mutating its own decisions showed the CORRECTNESS surface is
+ * already covered by the caller's `DISTINCT` tests — a dropped NULL cell fails 2, an off-by-one
+ * bitset fails 7, a wrong range low end fails 7. So none of those is tested again here.
+ *
+ * What nothing covered is the CAP, and only in one direction:
+ *
+ *     MAX_SPAN LOWERED  1<<20 -> 1<<2     0 failures   answer-equivalent (falls back to hashing)
+ *     MAX_SPAN RAISED   1<<20 -> 1<<40    0 failures   UNGUARDED
+ *
+ * Raising it survives because no fixture has a wide-spanning integer column — and at `1 << 40` such
+ * a column asks for a 1 TiB allocation. The cap is the only thing preventing it, and deleting it
+ * passed all 1,373 engine tests. A resource ceiling is its own mutant direction: the failure is an
+ * allocation rather than a wrong row, so no result assertion can see it.
+ *
+ * The route has no marker in its output — the fallback returns the same rows — so this calls the
+ * function directly and asserts WHICH arm answers, at the exact boundary.
+ */
+#[test]
+fn the_low_cardinality_bitset_refuses_a_span_wider_than_its_cap() {
+    // `MAX_SPAN` is private to `fastpath`, so the boundary is written out here. If the constant
+    // moves, the `served` row below starts failing rather than silently testing nothing.
+    const MAX_SPAN: usize = 1 << 20;
+
+    // (what, the two extreme values present in the column, is the bitset expected to serve it)
+    let cases: [(&str, f64, f64, bool); 6] = [
+        ("a tiny span", 0.0, 5.0, true),
+        ("a single value", 7.0, 7.0, true),
+        ("negative through zero", -4.0, 4.0, true),
+        // Exactly at the boundary: span = MAX_SPAN - 1 is served, span = MAX_SPAN is refused.
+        ("one inside the cap", 0.0, (MAX_SPAN - 1) as f64, true),
+        ("exactly at the cap", 0.0, MAX_SPAN as f64, false),
+        ("far past the cap", 0.0, 50_000_000.0, false),
+    ];
+
+    for (what, lo, hi, served) in cases {
+        let mut b = Builder::default();
+        b.node(&["B"], &[("k", n(lo))]);
+        b.node(&["B"], &[("k", n(hi))]);
+        let st = b.build();
+
+        let label = Some("B".to_string());
+        let data = vec![lo, hi];
+        let present = vec![true, true];
+        let got = crate::exec::fastpath::low_card_int_bitset(&st, &label, &data, &present);
+
+        assert_eq!(
+            got.is_some(),
+            served,
+            "{what}: span {} against a cap of {MAX_SPAN}",
+            (hi - lo) as usize,
+        );
+
+        if let Some((got_lo, bits, saw_absent)) = got {
+            assert_eq!(got_lo, lo, "{what}: the range base is wrong");
+            assert_eq!(
+                bits.len(),
+                (hi - lo) as usize + 1,
+                "{what}: the bitset must cover both endpoints inclusively",
+            );
+            assert!(bits[0], "{what}: the low endpoint is not marked");
+            assert!(
+                bits[(hi - lo) as usize],
+                "{what}: the high endpoint is not marked",
+            );
+            assert!(!saw_absent, "{what}: no cell is absent in this fixture");
+        }
+    }
+}
+
+/// The cap's other half: a column the bitset CANNOT serve for a reason other than width still
+/// declines, so the row above pins the SPAN rather than "sometimes returns None".
+#[test]
+fn the_low_cardinality_bitset_refuses_a_non_integer_or_empty_column() {
+    let mut b = Builder::default();
+    b.node(&["B"], &[("k", n(1.5))]);
+    b.node(&["B"], &[("k", n(2.0))]);
+    let st = b.build();
+    let label = Some("B".to_string());
+
+    assert!(
+        crate::exec::fastpath::low_card_int_bitset(&st, &label, &[1.5, 2.0], &[true, true])
+            .is_none(),
+        "a fractional value must fall back to hashing",
+    );
+
+    assert!(
+        crate::exec::fastpath::low_card_int_bitset(&st, &label, &[1.0, 2.0], &[false, false])
+            .is_none(),
+        "a column with no present cell has nothing to build a bitset over",
+    );
+
+    // And the NULL flag the caller needs: one absent cell among present integers is reported.
+    let (_, _, saw_absent) =
+        crate::exec::fastpath::low_card_int_bitset(&st, &label, &[1.0, 2.0], &[true, false])
+            .expect("integers with one absent cell are still served");
+
+    assert!(saw_absent, "the absent cell was not reported to the caller");
+}
+
 /// The TRUTH TABLE for `set_reachability_is_exact` (item 1256).
 ///
 /// THIS EXISTS BECAUSE TWO MUTANTS SURVIVED THE WHOLE SUITE. Reverting item 1256's refinement
