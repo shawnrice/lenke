@@ -133308,3 +133308,71 @@ civil-calendar defects fixed at 2529 — the TS side is the independent oracle f
 
 GATES. No code changed. `cargo fmt` 0; clippy 0; core 47 tests, engine 1373 unchanged; `bun run
 fmt`/`check`/`fmt:check` 0, run AFTER this entry was written; tree verified clean.
+
+## Item 2555 — **THE SAME THREE WRONG CALENDAR ANSWERS, IN THE OTHER LANGUAGE.** Item 2529 fixed `temporal.ts`; the Rust twin still had the identical blind spot, and three wrong answers survived ~2,145 tests
+
+### THE PRE-REGISTERED HYPOTHESIS, CONFIRMED
+
+Item 2529 found three wrong calendar answers surviving ~10,800 tests in `core/temporal.ts` — the
+`/400` rule, the `/100` rule, and November's length — because its fixtures used 1600 and 2000, **both
+leap by `/400`**, and never 1900 or 2100, the only years that decide the `% 100` clause. **It fixed
+the TypeScript side only.** Rule (xiii) says a test in one language cannot pin the other
+implementation, so the twin was the obvious next target, with 2529's four mutants already named.
+
+```text
+      MUTANT                                      core   engine   verdict
+      February never has 29 days                   0       1      caught, DOWNSTREAM only
+      drop the /400 rule (1600, 2000 not leap)     0       0      SURVIVED EVERYTHING
+      drop the /100 rule (1900, 2100 leap)         0       0      SURVIVED EVERYTHING
+      November has 31 days                         0       0      SURVIVED EVERYTHING
+```
+
+Three WRONG ANSWERS across ~2,145 Rust tests (47 core + 1373 + 725 engine). **And the February row
+reproduces 2529's other finding exactly**: the rule is caught only by the crate that CONSUMES the
+calendar, never by the one that owns it.
+
+**Reachability checked, so rule (x) is excluded**: making `days_in_month` panic fails 1 core and 2
+engine tests, so the lines are not dead, the build is not stale, and the mutants are not equivalent.
+
+### THE ORACLE IS PYTHON'S `calendar`, AND THE TABLE WAS PRINTED FIRST
+
+Every expectation came from `calendar.isleap` and `calendar.monthrange` — an independent
+implementation of the same proleptic-Gregorian rules — generated and printed before a single
+assertion was written, using the pattern item 2553 established to keep this crate dependency-free.
+
+The year list is chosen so **each clause has at least one year that decides it**: `/400` leap years
+(1600, 2000, 2400, 0, 400, -400), `/100` NON-leap years (1700, 1800, 1900, 2100, 2200, 2300, 100,
+-100), plain `/4` years, and non-multiples. Pre-epoch years are included and pinned rather than
+assumed: `== 0` comparisons are sign-insensitive, so the rule holds for negative years in both
+languages.
+
+### FOUR TESTS, AND ONE OF THEM GUARDS THE FIXTURE
+
+- the leap rule against the 19-row oracle table;
+- **the year list still DECIDES every clause** — at least three `/400`, three `/100`-but-not-`/400`,
+  three plain `/4`, and a non-leap control. Without this a future edit could drop every `/100` year
+  and the first test would still pass while testing two rules instead of three, which is exactly the
+  state the TypeScript side was in;
+- all twelve month lengths for a leap and a common year;
+- the four 30-day months and February's three leap clauses **pinned BY NAME**, so a failure says
+  which month moved — what made 2529's November mutant legible rather than just "an array differs".
+
+```text
+      M1  February never has 29 days      2 FAIL   (was core 0)
+      M2  drop the /400 rule              2 FAIL   (survived ~2,145)
+      M3  drop the /100 rule              2 FAIL   (survived ~2,145)
+      M4  November has 31 days            2 FAIL   (survived ~2,145)
+```
+
+Each fails exactly two tests — the rule test and the month test — rather than the whole module, so
+the coverage is specific rather than wholesale.
+
+### ONE CONTROL I DID NOT GET TO RUN
+
+I intended a null control — a comment-only edit that must change nothing — and its anchor failed
+because my mutation helper only searches SHIPPED code, above `#[cfg(test)]`, while the comment lives
+in the test module. The anchor-count assert caught it (fourteenth save) and the control is not
+claimed. The four mutants each failing exactly two tests is the evidence that stands.
+
+GATES. `cargo fmt` 0; clippy 0; **core 51 tests** (47 + 4); engine **1373 + 4 + 13 + 725** unchanged;
+`bun run fmt`/`check`/`fmt:check` 0, run AFTER this entry was written.
