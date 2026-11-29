@@ -693,11 +693,23 @@ pub(super) fn try_fused_hop_mask_agg(
         }
         (AggFn::Sum, AggCol::Num(data, present)) => {
             let mut total = 0f64;
+            let mut cnt = 0usize;
             for (i, &t) in targets.iter().enumerate() {
                 let j = t as usize;
                 if is_true(i) && present[j] {
                     total += data[j];
+                    cnt += 1;
                 }
+            }
+            // `null_on_empty` IS CARRIED BY THE `Agg` NODE AND THIS ARM USED TO DROP IT, which
+            // is a WRONG ANSWER: Gremlin's `sum()` of nothing is NULL, so
+            // `g.V().out('KNOWS').has('age', eq('')).values('age').sum()` answered 0 here while
+            // the TS engine — and this engine's own general fold, and its two sibling fastpaths
+            // at `AggFn::Sum if agg.null_on_empty && cnt == 0` — answered null. Found by
+            // `gremlin-fuzz` at `FUZZ_SEED=2813624533` and fixed at item 2619; the `Min`/`Max`
+            // arms below already answer NULL through `map_or`, which is why only `sum` diverged.
+            if agg.null_on_empty && cnt == 0 {
+                return Some(Batch::single(Col::Gen(vec![Value::Null])));
             }
             Some(scalar_num(total))
         }

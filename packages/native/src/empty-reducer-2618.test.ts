@@ -5,6 +5,7 @@ import { Graph } from '@lenke/core';
 import {
   count,
   eq,
+  gt,
   has,
   max,
   mean,
@@ -21,7 +22,7 @@ import { deserialize as tsDeserialize } from '@lenke/serialization';
 import { createFfiEngineBackend } from './backend-ffi-engine.js';
 
 /*
- * Item 2618: what the two engines do when a Gremlin REDUCER is handed an EMPTY stream.
+ * Items 2618-2619: what the two engines do when a Gremlin REDUCER is handed an EMPTY stream.
  *
  * `gremlin-fuzz.test.ts` failed CI on `FUZZ_SEED=2813624533` with
  * `g.V().out('KNOWS').has('missing', gte(0)).has('age', eq('')).values('age').sum()` answering
@@ -44,25 +45,26 @@ import { createFfiEngineBackend } from './backend-ffi-engine.js';
  * emit exactly one row. **That shared deviation is a CONTRACT question and is NOT settled here**; the
  * rows below pin what the engines do today, which is the thing a refactor can silently change.
  *
- * **THE MECHANISM OF THE TS/NATIVE SPLIT, and it is not a bug in one engine — it is one evaluator
- * serving two surface languages whose contracts differ.** `null_on_empty` exists in `ir.rs`
- * explicitly for Gremlin ("Gremlin numeric-agg semantics: sum() of nothing is NULL"), and
- * `gremlin.rs` sets it on the `Agg` plan node for `Sum`/`Avg`. But a third Gremlin site builds an
- * `Expr::AggSubquery` instead — a different node with no such flag — and that evaluator implements
- * the GQL rule on purpose:
+ * **THE MECHANISM — AND ITEM 2618's FIRST DIAGNOSIS OF IT WAS WRONG, WHICH ITEM 2619 CORRECTED BY
+ * BUILDING THE FIX AND WATCHING IT CHANGE NOTHING.** 2618 read the code and concluded that Gremlin's
+ * `sum()` reached `Expr::AggSubquery`, whose evaluator implements GQL's "empty SUM is 0" on purpose,
+ * and that the flag `ir.rs` carries for Gremlin (`Agg::null_on_empty`, "sum() of nothing is NULL")
+ * was being dropped there. That story was coherent, cited real code, and was not the cause: adding
+ * the flag to `AggSubquery` moved nothing, and an ORACLE that cannot decline — making that arm
+ * return NULL for EVERY empty sum, GQL included — moved nothing either. **This query never reaches
+ * `AggSubquery`.** The speculative change was reverted rather than shipped unexercised.
  *
- *     // GQL `SUM` of an empty / all-null set is 0 (not SQL's NULL) — matching
- *     // pure-TS and the engine's ordinary aggregate.
- *     AggFn::Sum => Value::Num(total),
+ * The real path is `exec/fastpath.rs`'s `try_fused_hop_mask_agg`, a FUSED one-hop aggregate that
+ * recognizes exactly this shape — a typed hop, an endpoint-only predicate on slot 1, and
+ * `sum` over `Prop { slot: 1, key }`. Its `Sum` arm accumulated `total = 0f64` and returned
+ * `scalar_num(total)` unconditionally, **ignoring the `null_on_empty` its own `Agg` node carries** —
+ * while its `Min`/`Max` neighbours answer NULL through `map_or`, and TWO SIBLING FASTPATHS in the
+ * same file already wrote `AggFn::Sum if agg.null_on_empty && cnt == 0 => Value::Null`. So the fix
+ * is one `cnt` and that same line, in the file's own idiom.
  *
- * Both comments are right about their own language. The defect is that Gremlin's `sum()` reaches the
- * GQL-contract evaluator through the subquery path and loses the flag the plan-node path sets — so
- * the native engine also disagrees WITH ITSELF, `g.V().values('nope').sum()` being `[null]`.
- *
- * The fix therefore belongs on `AggSubquery` (carry `null_on_empty`), NOT on the `AggFn::Sum` arm,
- * which would break the documented GQL contract. It is a Rust `ir` change and is not made here; the
- * divergent row below is `test.failing` so it flips green when it lands. A `value` divergence may
- * never be excused by a registry entry, which is why this is a failing test and not an entry.
+ * That also explains why `g.V().values('nope').sum()` agreed all along: with no hop there is no
+ * fused shape, so it took the general fold, which honours the flag. **The hop before the filter was
+ * the fixture precondition, and without it the bug is invisible.**
  */
 const LIB_EXT = process.platform === 'darwin' ? 'dylib' : 'so';
 const LIB = new URL(
@@ -178,16 +180,23 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     expect(native("g.V().values('nope').sum()")).toEqual([null]);
   });
 
-  test.failing('sum over a stream emptied by a FILTER AFTER A HOP diverges', () => {
-    // THE CI DIVERGENCE. ts `[null]`, native `[0]` — the subquery path drops `null_on_empty`.
-    // Remove `.failing` when `AggSubquery` carries the flag.
+  test('THE FIXED DIVERGENCE: sum over a stream emptied by a FILTER AFTER A HOP', () => {
+    // Was ts `[null]` against native `[0]` until item 2619 gave `try_fused_hop_mask_agg`'s `Sum`
+    // arm the `null_on_empty` check its siblings already had. Asserted as a PAIR and as the
+    // VALUE, so neither a regression in one engine nor a drift in both can pass.
     expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual(
       ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never),
     );
+    expect(ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never)).toEqual([null]);
+    expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual([null]);
   });
 
-  test('and the divergence is exactly those two values, so the fix has a target', () => {
-    expect(ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never)).toEqual([null]);
-    expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual([0]);
+  test('the fused arm still SUMS when rows survive — the fix is not a blanket NULL', () => {
+    // A predicate that keeps SOME rows must still fold them: `josh` (32) and `vadas` (27) are
+    // marko's `KNOWS` neighbours, so `> 30` keeps one of the two.
+    expect(native(`g.V().out('KNOWS').has('age', gt(30)).values('age').sum()`)).toEqual([32]);
+    expect(
+      ts(traversal(V(), out('KNOWS'), has('age', gt(30)), values('age'), sum()) as never),
+    ).toEqual([32]);
   });
 });

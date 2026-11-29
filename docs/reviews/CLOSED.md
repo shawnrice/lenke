@@ -134150,7 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2618: a red CI run was a real divergence — one evaluator, two languages' contracts
+## Item 2619: the empty-`sum()` divergence FIXED — and item 2618's mechanism was wrong
+
+**⚠️ THIS ITEM CORRECTS ITEM 2618's ENTRY BELOW.** That entry names `Expr::AggSubquery` as the
+mechanism, states it as fact, and it is NOT the cause. The characterization, the TinkerPop table and
+the test it shipped are all correct; only the mechanism paragraph is wrong. Read this item's version.
+
+**WHAT ITEM 2618 CLAIMED.** That Gremlin's `sum()` reached `Expr::AggSubquery`, whose evaluator
+implements GQL's "empty SUM is 0" on purpose, and that `ir.rs`'s Gremlin-only `Agg::null_on_empty`
+("sum() of nothing is NULL") was dropped there — one evaluator serving two languages.
+
+**HOW IT WAS REFUTED, and this is the method rather than the luck.** The fix was BUILT: the flag
+threaded onto `AggSubquery` in `ir.rs`, both `gql.rs` callers (`false`, the GQL contract), the
+`gremlin.rs` caller (`matches!(func, AggFn::Sum | AggFn::Avg)`, the same expression its two
+plan-node siblings use) and the evaluator. **Nothing moved.** Then an ORACLE THAT CANNOT DECLINE —
+that arm returning NULL for EVERY empty sum, GQL included — **also moved nothing**, which proves the
+query never reaches `AggSubquery` at all. An A/B of the flag at the Gremlin site was byte-identical
+across eight nested shapes (`union`, `coalesce` and `group().by(k).by(<traversal>)` reach that node;
+`local(<traversal>)` beyond one step, `map(...)`, `project(k).by(...)` and `groupCount().by(<trav>)`
+do not even parse). **The whole speculative change was REVERTED rather than shipped unexercised.**
+
+**THE REAL MECHANISM: `exec/fastpath.rs`'s `try_fused_hop_mask_agg`.** It recognizes exactly this
+shape — a typed hop, an endpoint-only predicate on slot 1, and `sum` over `Prop { slot: 1, key }` —
+and its `Sum` arm accumulated `total = 0f64` and returned `scalar_num(total)` unconditionally,
+**ignoring the `null_on_empty` its own `Agg` node carries.** Its `Min`/`Max` neighbours already answer
+NULL through `map_or`, and **two sibling fastpaths in the same file already wrote the exact missing
+line**, `AggFn::Sum if agg.null_on_empty && cnt == 0 => Value::Null`. The fix is one `cnt` plus that
+line, in the file's own idiom: **12 inserted lines in one file, comment included.**
+
+That also explains why `g.V().values('nope').sum()` agreed all along: with no hop there is no fused
+shape, so it took the general fold, which honours the flag. **The HOP BEFORE THE FILTER is the
+fixture precondition — without it the bug is invisible, which is why the first reduction attempt at
+item 2618 failed to reproduce it.**
+
+**VERIFIED.** The original failing seed `FUZZ_SEED=2813624533` now passes (45 pass / 0 fail, was
+44/1). Engine `cargo test` 1423 + 4 + 13 + 727 + 0; all seven byte-identity fuzzers 57 pass / 0 fail
+(`values(k).sum()/.mean()` fired on 21 of 400 generated plans, so the branch is reached);
+`LENKE_OPT_FUZZ_SEEDS=500000 rewrite_fuzz` ok in 99 s; `cargo clippy --all-targets -D warnings` 0;
+`bun run fmt`/`check`/`fmt:check` 0. Byte-compared: `ir.rs`, `gremlin.rs`, `gql.rs` and
+`evaluator.rs` are UNCHANGED against `crates/lenke-engine/target/2619/`.
+
+**THE TEST** (`packages/native/src/empty-reducer-2618.test.ts`) had its `test.failing` row promoted
+and its pinning row flipped to `[null]` on both sides, asserted BOTH as a pair and as the value — so
+neither a one-engine regression nor a drift in both can pass. **Plus a new control: a predicate that
+keeps SOME rows must still fold them** (`has('age', gt(30))` → `[32]`), because a fix that returns a
+special value on empty needs a row where rows survive or a blanket NULL would pass.
+
+**OWNER DECISION #16 IS UNCHANGED BY THIS FIX.** TinkerPop 3.7.3 emits NOTHING (`[]`) for `sum`,
+`mean`, `max` and `min` over an empty stream and `[0]` for `count`; both engines now agree with each
+other on one row (`null`, `null`, `null`, `null`, `0`) and both still differ from TinkerPop. Same
+shape as item 417's `inject`+`limit(0)`.
+
+## Item 2618: a red CI run was a real divergence — ~~one evaluator, two languages' contracts~~ ⚠️ MECHANISM WRONG, corrected by item 2619 (the cause is `try_fused_hop_mask_agg`, not `AggSubquery`)
 
 `c3ccd77d`'s CI failed on `gremlin-fuzz.test.ts` at `FUZZ_SEED=2813624533`:
 `g.V().out('KNOWS').has('missing', gte(0)).has('age', eq('')).values('age').sum()` answered `[null]`
