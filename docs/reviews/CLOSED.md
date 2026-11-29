@@ -134150,6 +134150,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2592: the arity sweep's GQL twin — FIVE live wrong answers in one pass
+
+2591 built the variadic-arity sweep against the Gremlin parser and found two wrong answers. The GQL
+parser spells every list ONE way:
+
+      loop { <element> ; if !self.eat(&Tok::Comma) { break } }
+
+37 `Tok::Comma` sites, ~30 of them that loop. So the arity mutant is uniform too — parse the whole
+list, then TRUNCATE the vector to one element — and it can be applied by function name rather than by
+a globally unique string, which is what made nine of them cheap to run (anchor uniqueness checked
+INSIDE each function's own span).
+
+      G1  sort_keys keeps one key                 0 failed   <-- WRONG ANSWER
+      G2  standalone_sort_keys keeps one key      0 failed   <-- WRONG ANSWER
+      G3  order_keys keeps one key                1 failed
+      G4  OPTIONAL MATCH inline filters keep one  0 failed   <-- WRONG ANSWER
+      G5  CONTROL inline property map keeps one  38 failed
+      G6  CONTROL return_items keeps one item   113 failed
+      G7  assign_list keeps one assignment        0 failed   <-- WRONG ANSWER
+      G8  assign_list_slotted keeps one           0 failed   <-- WRONG ANSWER
+      G9  CONTROL CALL … YIELD keeps one column  17 failed
+
+**THREE ORDER BY PATHS, AND ONLY THE MOST-USED ONE IS COVERED.** `order_keys` parses the
+RETURN-position `ORDER BY`, and a test does spell `ORDER BY age DESC, name` over a fixture with ties
+— so G3 is caught. The other two paths are the same syntax in different clause positions:
+`sort_keys` for a `WITH …`/`HAVING …` ORDER BY (keys are OUTPUT aliases) and `standalone_sort_keys`
+for a statement-position `ORDER BY` before the RETURN. Neither had a multi-key spelling anywhere, so
+each silently sorted on its first key only. Row order under an explicit ORDER BY is contracted — it
+is the one ordering the engine does promise — so this is a wrong answer, not a cost.
+
+**THE TIE IS THE PROPERTY THAT MAKES AN ORDER BY ROW NON-VACUOUS**, and it is 2591's rule (xcvii) in
+its second form: a multi-key `ORDER BY` whose FIRST key is unique cannot see the second key at all.
+The new row therefore ties two rows per group and asserts the two-key order against the ONE-key order
+with `assert_ne!`. What the one-key order IS stays unasserted, because the order through a tie is
+implementation-dependent.
+
+`OPTIONAL MATCH (m:M {a: 1, b: 2})` dropping its second inline filter admits rows that should not
+match — and the ordinary `MATCH` inline map, which 38 tests cover, is a DIFFERENT function. Both
+`_MERGE` write lists (`_ON_CREATE SET u.x = 1, u.y = 2`, and the edge form that keeps each
+assignment's slot) silently applied one assignment: every pre-existing merge row writes exactly one
+property. Each `_MERGE` arm has two call sites, create and update; the new row exercises all four.
+
+**WHAT WAS SHIPPED.** Three rows in `crates/lenke-engine/src/gql/tests.rs`, each with the control
+that makes it non-vacuous (the `assert_ne!` single-key order; the decoy M node satisfying the FIRST
+filter only; both the create and update arms of both `_MERGE` forms). Each caught its mutants on the
+re-run, 0 -> 1.
+
+**MY OWN FIXTURE FAILED TWICE ON THE FIRST RUN, BOTH TIMES ON `_MERGE`'s PRECONDITIONS**, which are
+not arity at all: `_MERGE` needs a unique constraint on the keyed label
+(`E_INVALID_GRAPH_OP: _MERGE on `User` has no applicable unique constraint`) and an edge `_MERGE`
+needs BOTH endpoints to exist already (`_MERGE endpoint (:Team {…}) not found`). The existing merge
+tests declare the constraint in a shared `user_store()` helper, which is where to look first.
+
+**NO SHIPPED CODE CHANGED**: three tests and the log. `gql.rs` was byte-compared against its pristine
+copy before the final run.
+
+GATES. cargo fmt 0; clippy 0 for lenke-engine in both configurations; engine **1423** (was 1420) + 4
+
+- 13 + 727; core 55; codec 57; bun run fmt/check/fmt:check 0. No `opt.rs` change, so no rewrite_fuzz
+  is owed.
+
 ## Item 2591: the variadic-arity sweep — TWO wrong answers behind a vacuous multi-key fixture
 
 A new instrument, and the first one aimed at a PARSER rather than a rewrite or an executor.

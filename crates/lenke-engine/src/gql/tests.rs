@@ -8212,3 +8212,171 @@ fn an_out_of_range_percentile_fraction_is_clamped() {
         }
     }
 }
+
+/// Item 2592: the GQL arity sweep. The parser spells every list the same way —
+/// `loop { <element> ; if !self.eat(&Tok::Comma) { break } }` — so "does a test spell
+/// the MULTI-element form?" is mechanical, and truncating the parsed vector to ONE
+/// element is the arity mutant. Nine sites, FIVE survived with zero failures, all
+/// wrong answers: `sort_keys` (a `WITH`/`HAVING` ORDER BY), `standalone_sort_keys`
+/// (a statement-position ORDER BY), `optional_match`'s inline filter map, and both
+/// `_MERGE` assignment lists. The four that were caught: `order_keys` (the
+/// RETURN-position ORDER BY, 1), the ordinary inline property map (38), `return_items`
+/// (113), the `CALL … YIELD` column list (17).
+///
+/// THE TIE IS THE WHOLE POINT. A multi-key ORDER BY whose first key is unique cannot
+/// see the second key at all, so each row below ties on the first key and is asserted
+/// against the SINGLE-key order with `assert_ne!` — without that the test would pass
+/// against a parser that read one key.
+#[test]
+fn a_with_order_by_reads_every_sort_key() {
+    let mut st = Builder::default().build();
+    // Insertion order disagrees with name order INSIDE each `g` group.
+    exec_gql(
+        &mut st,
+        "INSERT (:P {g: 1, name: 'b'}), (:P {g: 2, name: 'd'}), \
+         (:P {g: 1, name: 'a'}), (:P {g: 2, name: 'c'})",
+    );
+    let seq = |st: &Store, q: &str| -> Vec<String> {
+        let p = crate::opt::optimize_indexed(super::parse(q).unwrap(), st);
+        run(&p, st)
+            .rows
+            .iter()
+            .map(|r| format!("{:?}", r[0]))
+            .collect()
+    };
+    let want: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|x| format!("{:?}", s(x)))
+        .collect();
+
+    // `WITH … ORDER BY` goes through `sort_keys` (keys are OUTPUT aliases).
+    let two = seq(
+        &st,
+        "MATCH (p:P) WITH p.g AS g, p.name AS name ORDER BY g, name RETURN name",
+    );
+    assert_eq!(two, want);
+    // The fixture's own property: one key alone does NOT produce that order, so the
+    // row above is really about the second key. (What the one-key order IS stays
+    // unasserted — a tie's order is implementation-dependent.)
+    let one = seq(
+        &st,
+        "MATCH (p:P) WITH p.g AS g, p.name AS name ORDER BY g RETURN name",
+    );
+    assert_ne!(one, want, "the first key alone must not settle the order");
+
+    // A statement-position ORDER BY goes through `standalone_sort_keys` (full
+    // expressions over the bindings, no output aliases).
+    let standalone = seq(
+        &st,
+        "MATCH (p:P) ORDER BY p.g, p.name RETURN p.name AS name",
+    );
+    assert_eq!(standalone, want);
+    let standalone_one = seq(&st, "MATCH (p:P) ORDER BY p.g RETURN p.name AS name");
+    assert_ne!(standalone_one, want);
+}
+
+/// Item 2592: `OPTIONAL MATCH (m:M {a: 1, b: 2})` must apply BOTH inline filters.
+/// Truncating that list to one failed nothing: no test anywhere spelled a two-key
+/// inline filter map on an OPTIONAL MATCH. The decoy row is the node that satisfies
+/// the FIRST key only — without it the second filter is unobservable.
+#[test]
+fn an_optional_match_applies_every_inline_filter() {
+    let mut st = Builder::default().build();
+    exec_gql(
+        &mut st,
+        "INSERT (:P {name: 'p'}), (:M {a: 1, b: 2, tag: 'both'}), (:M {a: 1, b: 9, tag: 'first only'})",
+    );
+    let tags = |st: &Store, q: &str| -> Vec<String> {
+        let p = crate::opt::optimize_indexed(super::parse(q).unwrap(), st);
+        let out = run(&p, st);
+        let mut v: Vec<String> = out.rows.iter().map(|r| format!("{:?}", r[0])).collect();
+        v.sort();
+        v
+    };
+    // Both keys: only the `both` node matches, so ONE row.
+    assert_eq!(
+        tags(
+            &st,
+            "MATCH (p:P) OPTIONAL MATCH (m:M {a: 1, b: 2}) RETURN m.tag AS tag"
+        ),
+        vec![format!("{:?}", s("both"))]
+    );
+    // The first key alone matches TWO — the control that makes the row above mean
+    // "every filter was read" rather than "the pattern matched something".
+    assert_eq!(
+        tags(
+            &st,
+            "MATCH (p:P) OPTIONAL MATCH (m:M {a: 1}) RETURN m.tag AS tag"
+        )
+        .len(),
+        2
+    );
+}
+
+/// Item 2592: a `_MERGE` write list — `_ON_CREATE SET u.x = 1, u.y = 2` — must apply
+/// every assignment. `assign_list` (the node form) and `assign_list_slotted` (the edge
+/// form, which keeps each target's slot) both survived truncation to one assignment
+/// with zero failures: every existing row writes exactly one property. Each arm has
+/// TWO call sites, create and update, and both are exercised here.
+#[test]
+fn a_merge_write_list_applies_every_assignment() {
+    let mut st = Builder::default().build();
+    // `_MERGE` requires a unique constraint on the keyed label (and on the edge
+    // form's other endpoint), exactly as the existing merge tests declare.
+    st.create_unique_constraint("User", &["email"]).unwrap();
+    st.create_unique_constraint("Team", &["id"]).unwrap();
+    let pair = |st: &Store, q: &str| -> String {
+        let p = crate::opt::optimize_indexed(super::parse(q).unwrap(), st);
+        let out = run(&p, st);
+        format!("{:?}/{:?}", out.rows[0][0], out.rows[0][1])
+    };
+
+    exec_gql(
+        &mut st,
+        "_MERGE (u:User {email: 'a'}) _ON_CREATE SET u.x = 1, u.y = 2",
+    );
+    assert_eq!(
+        pair(&st, "MATCH (u:User) RETURN u.x AS x, u.y AS y"),
+        format!("{:?}/{:?}", n(1.0), n(2.0)),
+        "the create arm must write both"
+    );
+    exec_gql(
+        &mut st,
+        "_MERGE (u:User {email: 'a'}) _ON_UPDATE SET u.x = 3, u.y = 4",
+    );
+    assert_eq!(
+        pair(&st, "MATCH (u:User) RETURN u.x AS x, u.y AS y"),
+        format!("{:?}/{:?}", n(3.0), n(4.0)),
+        "the update arm must write both"
+    );
+
+    // The edge form, through `assign_list_slotted`. Both endpoints must already
+    // exist — an edge `_MERGE` keys on them rather than creating them.
+    exec_gql(&mut st, "INSERT (:Team {id: 't1'})");
+    exec_gql(
+        &mut st,
+        "_MERGE (u:User {email: 'a'})-[m:MEMBER]->(t:Team {id: 't1'}) \
+         _ON_CREATE SET m.role = 'admin', m.rank = 1",
+    );
+    assert_eq!(
+        pair(
+            &st,
+            "MATCH ()-[m:MEMBER]->() RETURN m.role AS role, m.rank AS rank"
+        ),
+        format!("{:?}/{:?}", s("admin"), n(1.0)),
+        "the edge create arm must write both"
+    );
+    exec_gql(
+        &mut st,
+        "_MERGE (u:User {email: 'a'})-[m:MEMBER]->(t:Team {id: 't1'}) \
+         _ON_UPDATE SET m.role = 'owner', m.rank = 2",
+    );
+    assert_eq!(
+        pair(
+            &st,
+            "MATCH ()-[m:MEMBER]->() RETURN m.role AS role, m.rank AS rank"
+        ),
+        format!("{:?}/{:?}", s("owner"), n(2.0)),
+        "the edge update arm must write both"
+    );
+}
