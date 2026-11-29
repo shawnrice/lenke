@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2593: the arity sweep's TS twin — TWO more wrong answers, and the SAME shape as 2592
+
+Third tick for the arity sweep, first on the TypeScript side. `packages/gql/src/parser.ts` builds
+every list the same way:
+
+      const items = [parseX()];
+      while (check('comma')) { advance(); items.push(parseX()); }
+
+25 such loops. So the arity mutant is uniform again, and cheaper than the Rust one — parse the
+element and DISCARD it (`items.push(parseX())` -> `parseX()`), which consumes the tokens and keeps
+only the first. Anchored BY LINE, because three sites share the identical `orderBy.push(…)` text.
+Nine run against the package's 5672 tests:
+
+      the SELECT statement's ORDER BY key list     0 fail   <-- WRONG ANSWER
+      the REMOVE item list                         0 fail   <-- WRONG ANSWER
+      RETURN's ORDER BY                           16 fail
+      the MATCH statement's ORDER BY                2 fail
+      GROUP BY, both clause positions               2 fail each
+      the SET item list                             1 fail
+      multi-pattern MATCH                          21 fail
+      CONTROL: the RETURN item list               618 fail
+
+**THIS IS 2592's SHAPE REPEATED IN A SECOND IMPLEMENTATION: three ORDER BY parse paths, one well
+covered and the others not.** In Rust the covered one was the RETURN-position `order_keys` (1
+failure) and the gaps were the `WITH`/`HAVING` and statement-position paths; in TS the covered one
+is again RETURN's (16) and the gap is the SELECT statement's. Neither engine's gap was the same
+clause position, which is the useful part: the clause position is what varies, and coverage does not
+follow the syntax. Row order under an explicit ORDER BY is contracted, so a dropped key is a wrong
+answer in both.
+
+`REMOVE n.a, n.b` dropping everything after the first leaves properties present that the query
+said to remove — a WRITE whose effect is silently halved. Nothing in any TS suite spelled a
+multi-item REMOVE; the seven apparent hits in a grep are prose and `REMOVE n:Label`.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/arity-2593.test.ts`, two tests. The sort row ties two rows
+per group and compares the two-key order against the ONE-key order with `not.toEqual` (what the
+one-key order IS stays unasserted — a tie's order is implementation-dependent), and it asserts BOTH
+spellings of the same parse path: output aliases (`ORDER BY g, n`) and expressions
+(`ORDER BY p.grp, p.nm`). The REMOVE row needs its own control, because reading a removed property
+yields `null`: a one-key REMOVE must leave the other key non-null, otherwise "both are null" would
+pass against a parser that removed nothing at all. Each caught its mutant on the re-run, 0 -> 1.
+
+**THE OFF-BY-ONE WAS CAUGHT BY THE PRECHECK, WHICH IS WHY THE PRECHECK EXISTS.** My site list
+recorded the `while (check('comma'))` line, and the `push` is TWO lines below it (`advance()` sits
+between). All nine anchors failed to match on the first run, loudly, before anything was built.
+
+**NO SHIPPED CODE CHANGED**: one test file and the log. A temporary probe (`zz-probe-2593.test.ts`)
+printed the three SELECT spellings and the REMOVE readback before any assertion was written, and was
+deleted the same tick. `parser.ts` was byte-compared against its pristine copy afterwards.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5674** (was 5672). No Rust crate was touched,
+so no cargo gate and no rewrite_fuzz is owed.
+
 ## Item 2592: the arity sweep's GQL twin — FIVE live wrong answers in one pass
 
 2591 built the variadic-arity sweep against the Gremlin parser and found two wrong answers. The GQL
