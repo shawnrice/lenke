@@ -134150,6 +134150,96 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2584: TWO live wrong answers in the prefix/interval seeds — a name guard and an unflipped mirror
+
+`opt.rs`'s prefix-seek family (`prefix_seek_target`, `prefix_upper`, `prefix_interval`, `seek_cap`) and
+`interval_side`, the edge-interval recognizer. Twelve mutants:
+
+```text
+      prefix_upper: byte slice instead of `len_utf8()`        1 failed
+      prefix_upper: the `+ 1` bump removed                    1 failed
+      prefix_upper: `char::from_u32` replaced by an `as u8`    1 failed
+      prefix_upper: the empty-prefix `None` defaulted          2 failed
+      seek_cap: the cheap-scan and bool arms SWAPPED           1 failed
+      seek_cap: collapsed to the default constant              2 failed
+      interval_side: the Le/Ge axes SWAPPED                    7 failed
+      prefix_interval: `.min(seek_cap)` -> `.max`              SURVIVED
+      prefix_interval: `<=` narrowed to `<`                    SURVIVED
+      prefix_interval: the whole fraction cap dropped          SURVIVED
+      prefix_seek_target: the `starts_with` NAME guard dropped SURVIVED  <-- WRONG ANSWER
+      interval_side: the MIRROR arm does not flip the operator SURVIVED  <-- WRONG ANSWER
+```
+
+**`prefix_upper`'s hazards are all pinned.** Its docstring names three — a byte increment that "can land
+mid-sequence and produce invalid UTF-8", the empty prefix, and `char::MAX` — and every one is caught.
+Worth recording, because the same docstring says "the surrounding family has shipped two wrong-answer
+bugs from clever bound arithmetic": that arithmetic is now defended.
+
+### THE TWO SURVIVORS ARE BOTH WRONG ANSWERS, MEASURED
+
+Two probe rounds were needed, and the first was wrong in both halves — the honest part of the tick.
+A `contains('b')` over a 4-value fixture covers 50% of rows, so the FRACTION GATE declined the seed and
+the answer never moved; and `interval_side` works on an EDGE slot behind an interval index, which a
+node-property query never reaches at all. With the fixtures rebuilt — 100 nodes where `qx` prefixes
+exactly 5 (0.05, on the cap) while `contains`/`ends_with` match 10, and 8 edges with an interval index
+on `(lo, hi)`:
+
+```text
+      query                                      live   mutant
+      starts_with(k, 'qx')                          5      5
+      contains(k, 'qx')        [name guard gone]   10      5
+      ends_with(k, 'qx')       [name guard gone]   10      5
+      e.lo <= 5 AND e.hi >= 5                       5      5
+      5 >= e.lo AND 5 <= e.hi  [mirror unflipped]   5      0
+      e.lo <= 5 AND 5 <= e.hi                       5      5
+```
+
+**The name guard is the only thing stopping `contains` and `ends_with` being seeded as prefixes.** The
+interval `[qx, qy)` covers only the strings that START with `qx`, and the residual cannot recover the
+five that merely contain or end with it — so half the answer disappears. The docstring's claim that
+"the bounds only have to be a SUPERSET" holds for `starts_with` and for nothing else.
+
+**And the mirror is the 2579 class again, this time as a wrong answer rather than a cost.** Without the
+flip, `5 >= e.lo` is read as `lo >= 5` — the HI axis instead of the LO — and the mirrored spelling
+returns **0 of 5 rows**. The direct and MIXED spellings are unaffected, which is exactly why no test
+saw it: one conjunct mirrored is enough, and nothing wrote that query.
+
+### WHAT WAS SHIPPED
+
+The six query rows above with hand-computed counts, and `prefix_interval` called directly across its
+fraction cap (the three surviving cap mutants are answer-equivalent, so rule lxxxi applies): the
+selective prefix at 0.05 seeds, a prefix covering 90 of 100 does not.
+
+NEW RULE (xci) **A SPELLING-SYMMETRY GAP CAN BE A WRONG ANSWER, NOT JUST A COST — AND THE MIXED
+SPELLING WILL NOT SHOW IT.** 2579/2580 found mirror gaps that only cost time because the seed was an
+optimization over a correct filter. Here the recognizer's output IS the row source, so an unflipped
+mirror silently inverts an axis. **Test all three forms: both direct, both mirrored, and one of each** —
+the mixed row passes in every arm and is the control that proves the fixture reaches the code.
+
+### THE RE-RUN, AND A THIRD WEAK ROW OF MINE
+
+```text
+      prefix_seek_target: the NAME guard dropped          1 failed
+      interval_side: the MIRROR arm unflipped             1 failed
+      prefix_interval: the whole fraction cap dropped     1 failed
+      prefix_interval: `<=` narrowed to `<`               1 failed
+      prefix_interval: `prefix_upper`'s None defaulted (NEW) 2 failed
+      prefix_interval: `.min(seek_cap)` -> `.max`         SURVIVED, then 1 failed
+```
+
+**The `.min` mutant survived my own new row, for a reason worth writing down.** The cap is
+`INTERVAL_SEEK_MAX_FRACTION.min(seek_cap(..))`, and the measured constants are **0.05** and
+**0.154** — so `.min` is 0.05 and `.max` is 0.154. My rows were a 5% prefix (seeds under both) and
+an 80% one (declines under both): neither sits BETWEEN the constants, so the swap changed nothing.
+The row that pins it is a prefix covering **10%** — above the interval cap, below `seek_cap`.
+
+**READ BOTH CONSTANTS AND PUT A ROW BETWEEN THEM.** A `min`/`max` over two thresholds needs an input
+in the gap, exactly as a comparator needs its boundary (lxxxvi) and a conservative arm needs the
+input where conservatism matters (lxxxvii). This is the third tick running where the re-run caught a
+row of mine that tested nothing.
+
+Counts: engine **1408** (was 1406) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2583: `normalize_pred` — the richest docstring in the file, and a reachable PANIC behind one guard
 
 `opt.rs`'s `normalize_pred` is the predicate canonicalizer: `'lit' IN labels(s)` to `IsLabeled`,

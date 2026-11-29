@@ -4528,3 +4528,187 @@ fn the_in_rewrite_keeps_three_valued_logic_and_refuses_an_empty_list() {
         "a cheap needle DOES expand, or the row above proves nothing"
     );
 }
+
+#[test]
+fn only_a_prefix_predicate_seeds_a_prefix_interval() {
+    /*
+     * Item 2584: `prefix_seek_target` turns `starts_with(n.k, 'p')` into a `[p, succ(p))` range seek.
+     * Its name guard is the ONLY thing stopping `contains` and `ends_with` — same shape, same arity,
+     * same literal type — from being seeded the same way, and that is a WRONG ANSWER: the interval
+     * covers only the strings that START with the literal, and the residual filter cannot recover
+     * the ones that merely contain or end with it.
+     *
+     * MEASURED with the guard dropped: `contains(k, 'qx')` and `ends_with(k, 'qx')` each return 5
+     * instead of 10. The fixture is built for it — `qx` prefixes exactly 5 of 100 rows (0.05, right
+     * on `INTERVAL_SEEK_MAX_FRACTION`, so the seed is admitted) while five MORE rows end with it.
+     *
+     * A first attempt used a 4-value fixture where `contains` covered 50% of rows; the FRACTION GATE
+     * declined the seed and the answer never moved. A mutant that does not move an answer may mean
+     * the fixture never reached the code.
+     *
+     * `prefix_upper`'s own hazards are already pinned elsewhere (byte-vs-character increment 1
+     * failure, the `+1` bump 1, `char::from_u32` 1, the empty-prefix `None` 2), and `seek_cap`'s arm
+     * order 1 and its collapse 2 — so this test adds only what was missing.
+     */
+    let mut lines = Vec::new();
+    for i in 0..100 {
+        let k = if i < 5 {
+            "qx".to_string()
+        } else if i < 10 {
+            "aqx".to_string()
+        } else if i < 20 {
+            format!("mm{i}")
+        } else {
+            format!("zz{i}")
+        };
+        lines.push(format!(
+            "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":\"{k}\"}}}}"
+        ));
+    }
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_range_index("k");
+    let count = |st: &Store, q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), st);
+        let out = run(&plan, st);
+        assert_eq!(out.rows.len(), 1, "a count query returns one row: {q}");
+        format!("{:?}", out.rows[0][0])
+    };
+    let num = |x: f64| format!("{:?}", Value::Num(x));
+
+    // The prefix itself: the five rows that START with `qx`.
+    assert_eq!(
+        count(
+            &st,
+            "MATCH (v:N) WHERE starts_with(v.k, 'qx') RETURN count(*) AS c"
+        ),
+        num(5.0)
+    );
+    // The two predicates the name guard must keep OUT of the prefix seek. Ten rows each, because
+    // `aqx` contains and ends with `qx` without starting with it.
+    assert_eq!(
+        count(
+            &st,
+            "MATCH (v:N) WHERE contains(v.k, 'qx') RETURN count(*) AS c"
+        ),
+        num(10.0),
+        "`contains` must not be seeded as a prefix — the interval would miss `aqx`"
+    );
+    assert_eq!(
+        count(
+            &st,
+            "MATCH (v:N) WHERE ends_with(v.k, 'qx') RETURN count(*) AS c"
+        ),
+        num(10.0),
+        "nor `ends_with`, which has the same shape and arity"
+    );
+
+    /*
+     * THE FRACTION CAP, asserted directly. Its three mutants (`.min` -> `.max`, `<=` -> `<`, and
+     * dropping the cap entirely) are all answer-equivalent — the seed is an optimization over a
+     * correct filter — so the only way to pin the threshold is to call the predicate (rule lxxxi).
+     * `qx` covers 5 of 100 = 0.05, exactly at the cap; `zz` covers 90.
+     */
+    assert!(
+        prefix_interval(
+            &Expr::Call {
+                name: "starts_with".to_string(),
+                args: vec![prop(0, "k"), Expr::Lit(Value::Str("qx".into()))],
+            },
+            &st
+        )
+        .is_some(),
+        "a prefix covering 5% is at the cap and must seed"
+    );
+    assert!(
+        prefix_interval(
+            &Expr::Call {
+                name: "starts_with".to_string(),
+                args: vec![prop(0, "k"), Expr::Lit(Value::Str("zz".into()))],
+            },
+            &st
+        )
+        .is_none(),
+        "a prefix covering 80% must NOT seed — the scan wins"
+    );
+    /*
+     * THE `.min` IS LOAD-BEARING, and this is the row that shows it. The cap is
+     * `INTERVAL_SEEK_MAX_FRACTION.min(seek_cap(..))` = min(0.05, 0.154) = 0.05 for an ordinary
+     * string column. A prefix covering 10% therefore DECLINES — but it sits BELOW `seek_cap`, so
+     * swapping `.min` for `.max` would admit it. Without a fraction between the two constants that
+     * mutant survives, which is how this row came to exist.
+     */
+    assert!(
+        prefix_interval(
+            &Expr::Call {
+                name: "starts_with".to_string(),
+                args: vec![prop(0, "k"), Expr::Lit(Value::Str("mm".into()))],
+            },
+            &st
+        )
+        .is_none(),
+        "10% is above the INTERVAL cap (0.05) though below seek_cap (0.154) — `.min`, not `.max`"
+    );
+}
+
+#[test]
+fn an_edge_interval_reads_the_same_in_every_spelling() {
+    /*
+     * Item 2584: `interval_side` classifies one conjunct of `e.lo <= X AND e.hi >= Y` as the LO or HI
+     * axis of an `IntervalExpand`, "including the mirrored spellings (`bound >= prop`,
+     * `bound <= prop`)" — it flips the operator with `flip_cmp` when the property is on the right.
+     *
+     * Dropping that flip is a WRONG ANSWER, not a cost: `5 >= e.lo` then reads as `lo >= 5`, the HI
+     * axis instead of the LO, and the mirrored query returns 0 of 5 rows. MEASURED. This is the
+     * mirror class of 2579/2580, except that there the seed was an optimization over a correct
+     * filter while here the recognizer's output IS the row source.
+     *
+     * All three forms are needed (rule xci): both conjuncts direct, both mirrored, and ONE OF EACH.
+     * The mixed row passes in every arm, which is what makes it the control proving the fixture
+     * reaches this code at all — a node-property query does not, because this reads an EDGE slot
+     * behind an interval index.
+     */
+    let mut lines = Vec::new();
+    for i in 0..8 {
+        lines.push(format!(
+            "{{\"id\":\"v{i}\",\"labels\":[\"N\"],\"props\":{{}}}}"
+        ));
+    }
+    for i in 0..8 {
+        lines.push(format!(
+            "{{\"from\":\"v{}\",\"to\":\"v{}\",\"id\":\"e{i}\",\"labels\":[\"R\"],\"props\":{{\"lo\":{i},\"hi\":{}}}}}",
+            i,
+            (i + 1) % 8,
+            i + 4
+        ));
+    }
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_interval_index("lo", "hi");
+    assert!(
+        st.has_interval_index("lo", "hi"),
+        "without the interval index the rows below never reach `interval_side`"
+    );
+
+    // Edge i has lo = i and hi = i + 4, so `lo <= 5 AND hi >= 5` holds for i in 1..=5 — five edges,
+    // hand-computed.
+    let count = |q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &st);
+        let out = run(&plan, &st);
+        format!("{:?}", out.rows[0][0])
+    };
+    let want = format!("{:?}", Value::Num(5.0));
+    assert_eq!(
+        count("MATCH (a:N)-[e:R]->(b) WHERE e.lo <= 5 AND e.hi >= 5 RETURN count(*) AS c"),
+        want,
+        "both conjuncts direct"
+    );
+    assert_eq!(
+        count("MATCH (a:N)-[e:R]->(b) WHERE 5 >= e.lo AND 5 <= e.hi RETURN count(*) AS c"),
+        want,
+        "both conjuncts MIRRORED — the flip is load-bearing, not cosmetic"
+    );
+    assert_eq!(
+        count("MATCH (a:N)-[e:R]->(b) WHERE e.lo <= 5 AND 5 <= e.hi RETURN count(*) AS c"),
+        want,
+        "one of each: passes in every arm, so it is the control that the fixture reaches the code"
+    );
+}
