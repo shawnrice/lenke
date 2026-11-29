@@ -134150,6 +134150,78 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2574: the `_MERGE`/SET identity twins — the DIVERGENT id was untested in BOTH
+
+First, a negative result about my own instrument, recorded because it changes where to point it. The
+per-function test-mention survey that paid at 2573 is **useless on an executor module**: run over
+`exec/render.rs`, `aggregation.rs`, `distinct.rs`, `varlen.rs`, `nested.rs`, `reverse.rs`, `write.rs`,
+`ddl.rs`, `ir.rs` and `opt.rs`, it reports 6-68 "zero-mention" names per file — because those functions
+are private internals reached only THROUGH a query, so a name count measures nothing. The survey is a
+VALUE-CONTRACT instrument (core `value.rs`, the codecs), not an executor one. For an executor the
+sharper predicate is the DECISION shape: a function whose name reads like a gate, or a TWIN PAIR.
+
+`exec/write.rs` has both: `node_id_is_identity` / `edge_id_is_identity`, the pair that decides whether
+`SET n.id` is **rejected as immutable**. Each makes three decisions, and the docstring states the
+contract precisely — _"a numeric / absent / divergent `id` is an ordinary, SET-able property"_ — and
+names a third implementation, _"matching the TS engine's `vertex_id_is_identity`"_ (which exists, in
+`packages/gql/src/executor/clauses.ts`). `SET x.id` has 12 query-level rows across both engines.
+
+Six mutants, three decisions per twin:
+
+```text
+      node: any present `id` counts (drop the Str check)      1 failed
+      node: EQUALITY dropped (ext id merely EXISTS)          SURVIVED
+      node: always false (SET never rejected)                 1 failed
+      edge: always false                                      1 failed
+      edge: EQUALITY dropped                                 SURVIVED
+      edge: given the NODE accessors (a twin collision)       1 failed
+```
+
+**Both survivors are the same decision in both twins** — the equality between the `id` property and the
+external id. The existing tests cover identity (rejected), a NUMERIC id (settable) and a non-id property
+(settable); the DIVERGENT case the docstring names is the one nobody built, symmetrically, which is the
+node/edge asymmetry trap avoided by luck rather than design.
+
+### THE DIVERGENT STATE IS REACHABLE, AND MEASURED
+
+`INSERT (:A {id: 'a'})` cannot produce it — the property and the external id are set together, and a
+later `SET` is rejected. NDJSON can:
+
+```text
+      {"id":"a","labels":["P"],"props":{"id":"OTHER","k":1}}
+        -> ext_id = Some("a"), `id` prop = Str("OTHER"), node_by_ext("OTHER") = false
+      SET v.id = 'z'  ->  ALLOWED; ext id still "a", `id` prop now "z"
+      the same for an edge with props.id != its own id
+```
+
+So the top-level `id` is the external identity and `props.id` is an ordinary property that merely
+usually agrees with it. A test now pins that: the divergent node and edge each accept a further
+`SET …id`, the external id is asserted UNCHANGED afterwards (so the mutant cannot pass by rewriting
+identity instead), and the identity case stays as the control that IS rejected.
+
+NEW RULE (lxxix) **A PREDICATE OVER TWO SOURCES OF THE SAME FACT NEEDS A FIXTURE WHERE THEY DISAGREE.**
+`node_id_is_identity` compares a PROPERTY against an EXTERNAL id, and every ordinary way of building a
+node sets both at once, so the equality is invisible: the only separating fixture is one where the two
+sources were populated independently (here, NDJSON). When a guard says `a == b`, ask which constructor
+can make `a != b` — if the answer is "only the loader", the loader is the fixture.
+
+### THE RE-RUN
+
+```text
+      node: EQUALITY dropped            (was SURVIVING)   1 failed
+      edge: EQUALITY dropped            (was SURVIVING)   1 failed
+      node: equality INVERTED (`!=`)       (NEW mutant)   2 failed
+      node: always TRUE                    (NEW mutant)   2 failed
+      node: any present `id` counts            (was 1)    2 failed
+      node: always false                       (was 1)    2 failed
+      edge: always false                       (was 1)    2 failed
+```
+
+Seven for seven, and the five previously-caught mutants went from one failure to two — the divergent
+fixture exercises them as well.
+
+Counts: engine **1395** (was 1394) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2573: the element-map twins — the docstring's claim HELD, and the `id` extraction did not
 
 Core `value.rs` is 32.5 KB and its own file has **zero `#[test]`** — which is not a finding, because the

@@ -37260,3 +37260,73 @@ fn a_one_argument_string_function_serves_a_string_a_null_and_faults_otherwise() 
         );
     }
 }
+
+#[test]
+fn a_divergent_id_property_is_settable_on_a_node_and_on_an_edge() {
+    /*
+     * Item 2574: `node_id_is_identity` / `edge_id_is_identity` decide whether `SET n.id` is rejected
+     * as immutable, and each compares the `id` PROPERTY against the element's EXTERNAL id. Of six
+     * mutants (three decisions per twin), four were caught — but dropping the EQUALITY survived in
+     * BOTH twins, symmetrically. The existing tests cover identity (rejected), a NUMERIC id and a
+     * non-id property (settable); the DIVERGENT case the docstring names — "a numeric / absent /
+     * divergent `id` is an ordinary, SET-able property" — was the one nobody built.
+     *
+     * It is unreachable from GQL: `INSERT (:A {id: 'a'})` sets the property and the external id
+     * together, and a later `SET` is rejected, so the two can never drift apart that way. Only the
+     * LOADER can build it, which is why this fixture is NDJSON.
+     */
+    let nd = concat!(
+        "{\"id\":\"a\",\"labels\":[\"P\"],\"props\":{\"id\":\"OTHER\",\"k\":1}}\n",
+        "{\"from\":\"a\",\"to\":\"a\",\"id\":\"e1\",\"labels\":[\"R\"],\"props\":{\"id\":\"OTHER-E\"}}"
+    );
+    let mut store = crate::ndjson::from_ndjson(nd).unwrap();
+    let n = store
+        .node_by_ext("a")
+        .expect("the loader keeps the top-level id as the external id");
+
+    // The fixture must actually DIVERGE, or this test is the identity case in disguise.
+    assert!(
+        matches!(store.prop(n, "id"), Value::Str(ref p) if &**p == "OTHER"),
+        "the `id` PROPERTY must come from props, not from the top-level id"
+    );
+    assert!(
+        store.node_by_ext("OTHER").is_none(),
+        "props.id is not an external id"
+    );
+
+    // A divergent `id` is an ordinary property: SET is allowed, and the EXTERNAL id is untouched.
+    stmt(&mut store, "MATCH (v:P) SET v.id = 'z'").expect("a divergent id is settable");
+    assert!(
+        store.node_by_ext("a").is_some(),
+        "the external id must not move"
+    );
+    assert!(
+        store.node_by_ext("z").is_none(),
+        "SET must not create an external id"
+    );
+    assert!(
+        matches!(store.prop(n, "id"), Value::Str(ref p) if &**p == "z"),
+        "the property must have been updated"
+    );
+
+    // The EDGE twin, which survived the same mutant.
+    let mut es = crate::ndjson::from_ndjson(nd).unwrap();
+    stmt(&mut es, "MATCH ()-[r:R]->() SET r.id = 'z'").expect("a divergent edge id is settable");
+
+    // The CONTROL: when the property and the external id AGREE, SET is still rejected. Without this
+    // row, making the twins always-false would pass everything above.
+    let mut ident = Builder::default().build();
+    stmt(&mut ident, "INSERT (:A {id: 'a'})").unwrap();
+    let err = stmt(&mut ident, "MATCH (n:A) SET n.id = 'z'").unwrap_err();
+    assert!(
+        err.starts_with("E_INVALID_GRAPH_OP:"),
+        "identity id must stay immutable: {err}"
+    );
+    let mut eident = Builder::default().build();
+    stmt(&mut eident, "INSERT (:A)-[:R {id: 'e1'}]->(:B)").unwrap();
+    let eerr = stmt(&mut eident, "MATCH ()-[r:R]->() SET r.id = 'e2'").unwrap_err();
+    assert!(
+        eerr.starts_with("E_INVALID_GRAPH_OP:"),
+        "identity edge id must stay immutable: {eerr}"
+    );
+}
