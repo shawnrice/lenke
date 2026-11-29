@@ -134150,6 +134150,106 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2569: `IS TYPED`'s category table — five of six mutants survive BOTH suites, and the parser's docstring is wrong
+
+2568's survey named `exec/scalar.rs`'s `scalar_is_typed(category, v)` as a SECOND vocabulary, distinct
+from the declared-type names, never mutated. It is a 14-arm table behind `x IS [NOT] TYPED <type>`, and
+**`exec/scalar.rs` is 78 KB with ZERO `#[cfg(test)]` and ZERO `#[test]`**.
+
+Zero in-file tests is not zero coverage (2559), so the question was which suite catches a mutant. Repo
+wide there are **143 `IS TYPED` occurrences**, and the bulk are TS-side — `is-typed-categories.test.ts`
+(30) and `typed-test-lift.test.ts` (28) exercise the TS engine only; the cross-engine
+`gql-conformance.test.ts` (30) is what reaches Rust. So every mutant ran against the cargo suite AND
+the whole `packages/native` suite (1441).
+
+```text
+      integer: drop the `fract() == 0.0` guard     cargo 1 failed   native 2 failed
+      float: also accept a string                  SURVIVED         SURVIVED
+      the `_ =>` default flipped to true           SURVIVED         SURVIVED
+      "any" => false                               SURVIVED         SURVIVED
+      "local_time" => K::DateTime (a collision)    SURVIVED         SURVIVED
+      "null" => true                               SURVIVED         SURVIVED
+```
+
+Only the `integer` guard is caught. **Five of six survive both suites.**
+
+### THE PANIC PROBE, AND MY OWN INSTRUMENT AGAIN
+
+The first panic table reported the `any` arm UNREACHED while the `"any" => false` mutant had failed a
+native test — which an unreached arm cannot do. The contradiction was my extraction: `grep -oE '[0-9]+
+fail' | head -1` takes the FIRST per-file count, not the summary, and the same run reported a restored
+tree as `1 fail`. Anchoring the pattern (`'^ *[0-9]+ (pass|fail)'`) and re-running twice showed the
+restored tree clean both times. **Then `"any" => false` itself re-ran twice at `1441 pass 0 fail`** — the
+single failure had been the known `@lenke/native` run-many flake. So it is a survivor too, and the
+corrected probe is consistent:
+
+```text
+      the `_ =>` default      panic -> NOT REACHED by either suite
+      "local_time"            panic -> NOT REACHED
+      "null"                  panic -> NOT REACHED
+      "any"                   panic -> NOT REACHED
+      "float" (control)       panic -> cargo 1, native 1   REACHED, value never checked
+```
+
+### THE PARSER'S DOCSTRING IS WRONG, AND IT CHANGES THE VERDICT
+
+`gql.rs`'s `value_type_category` says it handles "only the scalar/record/list vocabulary; a temporal
+type or a closed `RECORD { … }` schema returns an error (those cases are left unhandled rather than
+answered wrong)". The closed-schema half is true. **The temporal half is false**: the table emits
+`"date"`, `"duration"`, `"local_time"`, `"local_datetime"`, `"zoned_time"` and `"zoned_datetime"` from
+`DATE`, `DURATION` and the two-word `LOCAL TIME` / `LOCAL DATETIME` / `ZONED TIME` / `ZONED DATETIME`.
+
+That matters because it decides what the unreached arms MEAN. Had the docstring been right, the six
+temporal arms would have been unreachable-by-construction and not a defect (2540/2560/2566). They are
+fully wired, so `IS TYPED LOCAL TIME` is a supported predicate with **no Rust-side test at all**, and the
+collision mutant survived for want of a fixture, not for want of a path. The docstring is corrected in
+this commit.
+
+The `_ =>` default is the one arm that IS unreachable: every unrecognised keyword errors at parse
+(`IS TYPED <other> is not supported`), so no unknown category can reach the table. It stays as it is,
+and the reason is now written beside it.
+
+### WHAT WAS SHIPPED
+
+A table-driven test over every category the parser can emit, each with a matching value asserting TRUE
+and a mismatching value asserting FALSE — so a widened arm fails on the FALSE row and a narrowed one on
+the TRUE row. The mismatches are chosen to be the collisions that survived: a string against `FLOAT`, a
+`datetime` against `LOCAL TIME`, a non-null against `NULL`, and `2.5` against `INTEGER`.
+
+### THE RE-RUN, AND THE ROW ONE NEGATIVE PER CATEGORY MISSED
+
+```text
+      integer drops its fract() guard              2 failed
+      float also accepts a string                  1 failed
+      "any" => false                               1 failed
+      "null" => true                               1 failed
+      "local_time" => DateTime                     1 failed
+      "zoned_time" => ZonedDateTime  (NEW mutant)  1 failed
+      "date" => Duration             (NEW mutant)  1 failed
+      list also accepts a string     (NEW mutant)  1 failed
+      string also accepts a bool     (NEW mutant)  1 failed
+      bool also accepts a NUMBER     (NEW mutant)  SURVIVED, then 1 failed
+```
+
+**One negative row per category is not enough.** `BOOL`'s only negative was a string, so widening the
+`bool` arm to accept a NUMBER slipped through the first table. Twelve cross-type negative rows were
+added — each scalar category against every other shape it could wrongly admit — and it then failed.
+
+TWO mutants still survive, both measured UNREACHABLE through this surface rather than untested, and both
+now documented beside the test:
+
+- the `_ =>` default: every unrecognised keyword errors in the parser, asserted by a row of the test;
+- the `Value::Map` half of a widened `record` arm: a temporary probe printed `{a: 1}` evaluating to
+  `Record([("a", Num(1.0))])`, so no `Value::Map` can reach `IS TYPED` at all. (The probe was removed and
+  its needle asserted zero.)
+
+NEW RULE (lxx) **ONE NEGATIVE PER CATEGORY LEAVES A CROSS-TYPE HOLE.** A table of (category, matching,
+mismatching) triples looks exhaustive and is not: it pins each arm against ONE other shape, so a widening
+toward any third shape survives. For a type-classifier table the negatives have to be the CROSS PRODUCT,
+or at least every pair a widening could plausibly reach.
+
+Counts: engine **1388** (was 1387) + 4 + 13 + 725; core 54; codec 57; native 1441.
+
 ## Item 2568: the declared-type NAME vocabulary — nine copies, zero coverage, and a 16th divergence
 
 **The survey found the tag/type-name vocabulary spelled in SHIPPED code in NINE files across all

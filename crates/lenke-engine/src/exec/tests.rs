@@ -36618,3 +36618,132 @@ fn a_not_range_predicate_is_not_seeded_from_a_range_index() {
         assert_eq!(scalar(q, &plain), want, "UNINDEXED (the oracle): {q}");
     }
 }
+
+#[test]
+fn every_is_typed_category_accepts_its_own_kind_and_refuses_another() {
+    /*
+     * Item 2569: `scalar_is_typed`'s 14-arm category table had almost no Rust-side coverage.
+     * `exec/scalar.rs` has no test module of its own, and the 143 `IS TYPED` occurrences in the
+     * repo are mostly TS-side (`is-typed-categories.test.ts`, `typed-test-lift.test.ts`), which
+     * never reach this engine. Six mutants were run against BOTH the cargo suite and the whole
+     * `packages/native` suite: only the `integer` `fract()` guard was caught. A widened `float`,
+     * a flipped `_ =>` default, `"any" => false`, a `local_time`/`DateTime` collision and
+     * `"null" => true` all survived both.
+     *
+     * So each category gets a MATCHING value (must be TRUE) and a MISMATCHING one (must be
+     * FALSE): a narrowed arm fails the TRUE row, a widened arm the FALSE row. The mismatches are
+     * the collisions that actually survived.
+     *
+     * The `_ =>` arm is deliberately absent: `value_type_category` errors on any unrecognised
+     * keyword, so no unknown category can reach the table through the parser.
+     */
+    let nd = "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{\"s\":\"x\",\"i\":3,\"f\":2.5,\"b\":true,\"l\":[1,2],\"r\":{\"k\":1}}}";
+    let mut store = crate::ndjson::from_ndjson(nd).unwrap();
+    let node = store.node_by_ext("a").expect("fixture node");
+    for (key, tag, iso) in [
+        ("t_date", "date", "2024-01-15"),
+        ("t_ltime", "localtime", "10:30:00"),
+        ("t_ldt", "datetime", "2024-01-15T10:30:00"),
+        ("t_ztime", "zoned_time", "10:30:00+02:00"),
+        ("t_zdt", "zoned_datetime", "2024-01-15T10:30:00+02:00"),
+        ("t_dur", "duration", "PT1H"),
+    ] {
+        let v = crate::temporal::Temporal::parse(tag, iso)
+            .unwrap_or_else(|e| panic!("fixture `{tag}`/`{iso}`: {e}"));
+        store.set_prop(node, key, Value::Temporal(v));
+    }
+
+    let ask = |q: &str| -> bool {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let out = run(&plan, &store);
+        assert_eq!(out.rows.len(), 1, "{q}");
+        match out.rows[0][0] {
+            Value::Bool(b) => b,
+            ref other => panic!("{q} answered {other:?}, not a boolean"),
+        }
+    };
+
+    // (the IS TYPED keyword, a property that MATCHES it, a property that must NOT).
+    // `s` is a string, `i` is 3, `f` is 2.5, `b` is true, `l` is a list.
+    let rows: &[(&str, &str, &str)] = &[
+        ("ANY", "s", ""),  // ANY matches every non-null value; "" means "no negative row"
+        ("NULL", "", "s"), // a non-null value is never TYPED NULL
+        ("BOOL", "b", "s"),
+        ("STRING", "s", "i"),
+        ("INTEGER", "i", "f"), // 2.5 is not an integer — the one arm already covered
+        ("FLOAT", "f", "s"),   // a string is not a float
+        ("LIST", "l", "s"),
+        ("RECORD", "r", "s"),
+        ("DATE", "t_date", "t_ldt"),
+        ("LOCAL TIME", "t_ltime", "t_ldt"), // the collision the mutant exploited
+        ("LOCAL DATETIME", "t_ldt", "t_ltime"),
+        ("ZONED TIME", "t_ztime", "t_zdt"),
+        ("ZONED DATETIME", "t_zdt", "t_ztime"),
+        ("DURATION", "t_dur", "t_date"),
+    ];
+    let mut positives = 0;
+    let mut negatives = 0;
+    for (kw, yes, no) in rows {
+        if !yes.is_empty() {
+            assert!(
+                ask(&format!("MATCH (v:N) RETURN v.{yes} IS TYPED {kw}")),
+                "v.{yes} IS TYPED {kw} answered false"
+            );
+            positives += 1;
+        }
+        if !no.is_empty() {
+            assert!(
+                !ask(&format!("MATCH (v:N) RETURN v.{no} IS TYPED {kw}")),
+                "v.{no} IS TYPED {kw} answered true"
+            );
+            negatives += 1;
+        }
+    }
+    /*
+     * ONE negative per category is not enough: a `bool` arm widened to accept a NUMBER survived
+     * the table above, because `BOOL`'s only negative row was a string. Each scalar category
+     * needs a negative of every OTHER scalar shape it could wrongly admit.
+     */
+    for (kw, no) in [
+        ("BOOL", "i"),
+        ("BOOL", "l"),
+        ("STRING", "b"),
+        ("STRING", "l"),
+        ("INTEGER", "s"),
+        ("INTEGER", "b"),
+        ("FLOAT", "b"),
+        ("FLOAT", "l"),
+        ("LIST", "i"),
+        ("LIST", "b"),
+        ("DATE", "s"),
+        ("DURATION", "i"),
+    ] {
+        assert!(
+            !ask(&format!("MATCH (v:N) RETURN v.{no} IS TYPED {kw}")),
+            "v.{no} IS TYPED {kw} answered true"
+        );
+        negatives += 1;
+    }
+
+    // Anti-vacuity: the table must actually have asked both directions.
+    assert_eq!(
+        (positives, negatives),
+        (13, 25),
+        "the category table stopped being productive"
+    );
+
+    // `IS NOT TYPED` must be the exact negation, and a NULL value is TYPED NULL.
+    assert!(!ask("MATCH (v:N) RETURN v.s IS NOT TYPED STRING"));
+    assert!(ask("MATCH (v:N) RETURN v.s IS NOT TYPED INTEGER"));
+    assert!(ask("MATCH (v:N) RETURN v.absent IS TYPED NULL"));
+
+    /*
+     * TWO arms are deliberately NOT asserted, both measured unreachable through this surface:
+     *   - `_ =>`: an unrecognised category never gets past the parser (asserted below);
+     *   - the `Value::Map` half of a widened `record` arm: a GQL map literal `{a: 1}` evaluates to
+     *     a `Value::Record`, measured, so no `Value::Map` can reach `IS TYPED` at all. Mutating
+     *     `record` to also accept a `Map` is therefore unobservable here rather than untested.
+     */
+    // An unrecognised category is a PARSE error, which is why the `_ =>` arm is unreachable.
+    assert!(crate::gql::parse("MATCH (v:N) RETURN v.s IS TYPED NUMERIC").is_err());
+}

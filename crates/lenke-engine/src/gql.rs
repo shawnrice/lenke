@@ -6680,9 +6680,15 @@ impl Parser {
     }
 
     /// Parse the `<value type>` of an `IS TYPED` predicate into the category string
-    /// `category_matches` understands. Only the scalar/record/list vocabulary; a
-    /// temporal type or a closed `RECORD { … }` schema returns an error (those cases
-    /// are left unhandled rather than answered wrong).
+    /// `scalar_is_typed` understands: the scalar/record/list vocabulary AND all six
+    /// temporal categories (`DATE`, `DURATION`, and the two-word `LOCAL TIME` /
+    /// `LOCAL DATETIME` / `ZONED TIME` / `ZONED DATETIME`). Only a closed
+    /// `RECORD { … }` schema returns an error here — that case is left unhandled
+    /// rather than answered wrong. An unrecognised keyword also errors, which is why
+    /// `scalar_is_typed`'s `_ =>` arm cannot be reached through this parser.
+    ///
+    /// Item 2569 corrected this comment: it used to claim a temporal type errored too,
+    /// which made six fully-wired arms look unreachable and so untestable.
     fn value_type_category(&mut self) -> Result<&'static str, String> {
         let ty = self.ident()?;
         Ok(match ty.to_ascii_uppercase().as_str() {
