@@ -134150,6 +134150,96 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2578: `reverse_seed_decide` — a factor nothing pinned, and THREE guards that mask each other
+
+`exec/reverse.rs`'s `reverse_seed_decide` is the chain unwrap plus two cardinality gates. Eleven
+mutants, across its threshold and its structural guards:
+
+```text
+      factor 8 -> 1 (single-hop takes the strict bar)      SURVIVED
+      factor 1 -> 8 (multi-hop takes the loose bar)         SURVIVED
+      the two factor arms SWAPPED                           SURVIVED
+      `>=` narrowed to `>`                                  SURVIVED
+      `fwd > 0 &&` dropped                                  SURVIVED
+      the whole `!loose` forward-cost gate skipped          SURVIVED
+      the `from != node_slot` straight-chain check removed   SURVIVED
+      `node_slot += if bind_edge { 2 } else { 1 }` -> `+= 1` SURVIVED
+      `chain.iter().rev()` -> `chain.iter()`                 SURVIVED
+      `loose` forced true                                    SURVIVED
+      the `track` guard removed                   AMBIGUOUS ANCHOR (x2)
+```
+
+### THE MASKING CHAIN, MEASURED
+
+Three of those survivors are NOT answer-equivalent in themselves — reversing the hop order would
+walk the chain backwards. They survive because they **mask each other**, and the combinations say so:
+
+```text
+      straight-chain check removed + chain order forward     5 failed
+      straight-chain check removed + bind_edge step -> +1    SURVIVED
+      bind_edge step -> +1 + chain order forward             SURVIVED
+```
+
+So `from != node_slot` is the guard that converts a wrong hop ORDER into a decline, and removing both
+at once is a real wrong answer that five tests catch. The bind-edge arithmetic has a SECOND gate below
+it: a wrong `node_slot` makes `ep_slot` wrong, and `seed_bucket(pred, ep_slot, store)?` then finds no
+seekable predicate on that slot and returns `None`. Two independent gates, which is why no pair
+reaches an answer.
+
+### THE AMBIGUOUS ANCHOR IS A FINDING
+
+`if track { return None; // a path-reading query keeps the forward walk (lineage) }` appears **twice**,
+verbatim — in `reverse_seed_decide` and in `try_reverse_varlen`. A duplicated guard needs one mutant
+per site (the per-site rule), and the second site had never been named in any note.
+
+### WHAT WAS SHIPPED
+
+The threshold called directly, with every quantity MEASURED first rather than assumed. Over 400 `N`
+nodes and 200 `R` edges with a range index on `score`: `out_typed_flat` for the edge type is **200**
+(so `fwd = 200`), and `score >= 375` buckets **25** while `score >= 376` buckets **24**.
+
+```text
+      1 hop, bucket 25:  25 x 8 = 200 >= 200  ->  DECLINE   (pins factor 8 AND the strict `>=`)
+      1 hop, bucket 24:  24 x 8 = 192 <  200  ->  accept
+      2 hops, bucket 25: 25 x 1 =  25 <  200  ->  accept    (pins factor 1 for multi-hop)
+```
+
+Plus the staleness row the docstring is about: after ONE adjacency write `out_typed_flat` returns
+`None`, `fwd` is 0 and the whole gate is skipped — deliberate at item 1119, and measured NEUTRAL to fix
+at item 1120 (1530.6/1536.8 stale against 1535.6/1525.1 correct, alternated). The row asserts the seed
+is still taken on a stale CSR, which is what `fwd > 0` is for.
+
+NEW RULE (lxxxiii) **WHEN SEVERAL STRUCTURAL MUTANTS ALL SURVIVE, MUTATE THEM IN PAIRS.** A guard whose
+job is to DECLINE on a malformed intermediate makes every upstream error answer-equivalent on its own;
+the wrong answer needs the guard gone AND the error present. Surviving singly is evidence of a guard,
+not of dead code — and the pair that fails names which guard is carrying which error.
+
+### THE RE-RUN, AND THE SECOND SITE'S VERDICT
+
+```text
+      factor 8 -> 1                                        1 failed
+      factor 1 -> 8                                        1 failed
+      the two arms SWAPPED                                 1 failed
+      `>=` narrowed to `>`                                 1 failed
+      `fwd > 0 &&` dropped                                 1 failed
+      the whole `!loose` gate skipped                       1 failed
+      `loose` forced true                                   1 failed
+      the `track` guard, site 1 (reverse_seed_decide)        3 failed
+      the `track` guard, site 2 (try_reverse_varlen)          1 failed  <- ONLY `rewrite_fuzz`
+```
+
+Mutating the two `track` sites SEPARATELY is what made the second one's state visible: it was caught
+by `opt::rewrite_fuzz::optimizing_preserves_rows_across_shapes` and **by nothing else** — a generative
+test, which is coverage but not a contract (rule lxxii), and the one case where the "do not add a test
+where every mutant is caught" rule explicitly makes an exception.
+
+So a NAMED row was added too: `a_path_reading_varlen_query_keeps_the_forward_walk`, the same index-off
+/ index-on instrument as `reverse_varlen_seed_matches_forward` but on a path-reading query, with
+hand-computed multisets for both the sources and their `path_length(p)`. Verified against the mutant:
+it now fails BY NAME beside the fuzzer (2 failed, where before there was 1).
+
+Counts: engine **1400** (was 1398) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2577: `reverse_seed_worth` — eight for eight, and the clamp is provably dead
 
 `exec/reverse.rs`'s `reverse_seed_worth(bucket, source, loose, store)` is the cardinality guard that

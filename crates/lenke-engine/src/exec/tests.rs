@@ -37630,3 +37630,156 @@ fn the_reverse_seed_cardinality_guard_pins_its_own_arithmetic() {
         "clamped or not, 9 < 10 accepts"
     );
 }
+
+#[test]
+fn the_reverse_seed_forward_cost_gate_pins_its_hop_factor() {
+    /*
+     * Item 2578: `reverse_seed_decide`'s forward-cost gate declines a non-loose seed whose bucket is
+     * not small enough against the endpoint type's forward edge count — `bucket * factor >= fwd`,
+     * where `factor` is 8 for a SINGLE hop (a random type-in probe per seed costs ~10x a sequential
+     * forward edge read) and 1 for a MULTI-hop chain (whose forward walk fans out again past `fwd`).
+     *
+     * ELEVEN mutants survived the whole suite, both factor arms and the comparator included, because
+     * the route is answer-equivalent (rule lxxxi). Every quantity below was MEASURED with a probe
+     * before the rows were chosen, and is asserted here so the table cannot quietly stop testing
+     * what it claims.
+     */
+    use crate::exec::reverse::reverse_seed_decide;
+
+    let nodes = 400usize;
+    let edges = 200usize;
+    let mut lines = Vec::new();
+    for i in 0..nodes {
+        lines.push(format!(
+            "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"score\":{i}}}}}"
+        ));
+    }
+    for e in 0..edges {
+        lines.push(format!(
+            "{{\"from\":\"n{}\",\"to\":\"n{}\",\"id\":\"e{e}\",\"labels\":[\"R\"],\"props\":{{}}}}",
+            e % nodes,
+            (e * 7 + 3) % nodes
+        ));
+    }
+    let mut store = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    store.create_range_index("score");
+
+    // MEASURED: the one edge type's forward edge count is `fwd`, and these two thresholds bucket 25
+    // and 24 — so `25 * 8` lands EXACTLY on `fwd` and `24 * 8` just under it.
+    assert_eq!(
+        store.out_typed_flat(0).map(<[_]>::len),
+        Some(200),
+        "fwd must be 200"
+    );
+    let bucket_of = |thr: f64| {
+        store
+            .range_lookup("score", CompareOp::Ge, &Value::Num(thr), None)
+            .map(|v| v.len())
+    };
+    assert_eq!(
+        bucket_of(375.0),
+        Some(25),
+        "the boundary row needs a bucket of exactly 25"
+    );
+    assert_eq!(bucket_of(376.0), Some(24));
+    // And the source scan must be large enough that `reverse_seed_worth` does not decline first,
+    // or every row below would be vacuous.
+    assert_eq!(store.nodes_with_label("N").len(), 400);
+
+    let hop = |from: usize, input: Plan| Plan::Expand {
+        input: Box::new(input),
+        from,
+        dir: Dir::Out,
+        edge_label: vec!["R".to_string()],
+        bind_edge: false,
+        double_loops: false,
+    };
+    let one_hop = hop(0, scan("N"));
+    let two_hops = hop(1, hop(0, scan("N")));
+    // A bare range on the landed node: NOT loose, so the forward-cost gate applies.
+    let pred_at =
+        |slot: usize, thr: f64| cmp(CompareOp::Ge, prop(slot, "score"), lit(Value::Num(thr)));
+
+    // ONE HOP: the factor is 8, and the comparison is `>=`, so landing exactly on `fwd` declines.
+    assert!(
+        reverse_seed_decide(&pred_at(1, 375.0), &one_hop, &store, false).is_none(),
+        "25 * 8 == 200 == fwd: a single-hop seed must DECLINE at the boundary"
+    );
+    assert!(
+        reverse_seed_decide(&pred_at(1, 376.0), &one_hop, &store, false).is_some(),
+        "24 * 8 == 192 < 200: one bucket smaller must be ACCEPTED, or the row above proves nothing"
+    );
+
+    // TWO HOPS: the factor is 1, so the same bucket that lost at one hop wins here.
+    assert!(
+        reverse_seed_decide(&pred_at(2, 375.0), &two_hops, &store, false).is_some(),
+        "25 * 1 == 25 < 200: a multi-hop chain takes the looser bar"
+    );
+
+    // A path-reading query keeps the forward walk for lineage, whatever the cardinality says.
+    assert!(
+        reverse_seed_decide(&pred_at(1, 376.0), &one_hop, &store, true).is_none(),
+        "`track` must decline the accepted row above"
+    );
+
+    /*
+     * THE STALENESS ROW. `fwd` is computed from `out_typed_flat`, which returns `None` once the CSR
+     * overlay is stale — so after ONE adjacency write `fwd` is 0 and `fwd > 0` skips the whole gate,
+     * keeping the seed. That is deliberate (item 1119) and measured NEUTRAL to fix (item 1120:
+     * 1530.6/1536.8 us with the estimate broken against 1535.6/1525.1 with it correct, alternated),
+     * so this row pins the status quo rather than treating it as a defect.
+     */
+    stmt(&mut store, "INSERT (:N)-[:R]->(:N)").unwrap();
+    assert!(
+        store.out_typed_flat(0).is_none(),
+        "one adjacency write must stale the CSR overlay"
+    );
+    assert!(
+        reverse_seed_decide(&pred_at(1, 375.0), &one_hop, &store, false).is_some(),
+        "with `fwd` unavailable the forward-cost gate is skipped and the seed is kept"
+    );
+}
+
+#[test]
+fn a_path_reading_varlen_query_keeps_the_forward_walk() {
+    /*
+     * Item 2578: `try_reverse_varlen` opens with the SAME guard as `reverse_seed_decide`, verbatim —
+     * `if track { return None; // a path-reading query keeps the forward walk (lineage) }`. Mutating
+     * each site separately showed the varlen one is caught ONLY by `opt::rewrite_fuzz`, a generative
+     * test: coverage, but not a contract, and the one case where another test is warranted.
+     *
+     * Same instrument as `reverse_varlen_seed_matches_forward`: index off is the forward walk, index
+     * on would seed the endpoint and walk the quantifier backward — except that a path-reading query
+     * must NOT, because reversal does not carry lineage. The multisets are hand-computed, not read
+     * off the other arm.
+     */
+    let mut st = reverse_seed_store();
+    let q_rows = "MATCH p = (a)-[:R]->{1,2}(b) WHERE b.name = 'target' RETURN a.name AS a";
+    let q_len = "MATCH p = (a)-[:R]->{1,2}(b) WHERE b.name = 'target' RETURN path_length(p) AS a";
+    // Hand-computed: the same five sources as the non-path spelling, and their path lengths — m1 and
+    // m2 reach the target in one hop, s3 twice and s4 once in two.
+    let want_rows = vec!["m1", "m2", "s3", "s3", "s4"];
+    let want_lens = vec!["1", "1", "2", "2", "2"];
+
+    let sorted = |st: &Store, q: &str| {
+        let out = run(&crate::gql::parse(q).unwrap(), st);
+        let mut v: Vec<String> = (0..out.rows.len())
+            .map(|i| match &out.rows[i][0] {
+                Value::Str(s) => s.to_string(),
+                Value::Num(x) => format!("{x}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        v.sort();
+        v
+    };
+
+    for (q, want) in [(q_rows, &want_rows), (q_len, &want_lens)] {
+        assert_eq!(&sorted(&st, q), want, "forward {q}");
+    }
+    // Index on: the seed is available, and the `track` guard must still decline it.
+    st.create_index("name");
+    for (q, want) in [(q_rows, &want_rows), (q_len, &want_lens)] {
+        assert_eq!(&sorted(&st, q), want, "indexed {q}");
+    }
+}
