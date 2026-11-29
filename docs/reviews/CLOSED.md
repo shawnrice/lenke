@@ -134149,3 +134149,68 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2567 — **`strict` CLOSED, and the fixture that was "per-format work" turned out to be two line deletions.** The two formats whose `strict` DIFFERS are the two whose wire form is line-based
+
+### THE CARRY-OVER
+
+2566 left `policy()`'s `strict` flag measured-open: both directions survived (csv made non-strict,
+pg-text made strict — each 0 failed of 1,379), the arms were proven REACHED, and the blocker I named
+was that a fixture has to remove a node declaration from each format's serialized form.
+
+Printing the four wire forms once dissolved most of that:
+
+```text
+      pg-text:  a :T n:1 / b :T n:2 / a b :R          line-based
+      csv:      id,:LABEL,n:integer / a,T,1 / b,T,2 / === EDGES === / …   line-based
+      pg-json:  {"nodes":[{…"a"…},{…"b"…}],"edges":[…]}
+      graphson: {"vertices":[{"@type":"g:Vertex",…}, …],"edges":[…]}
+```
+
+**csv and pg-text are the two formats whose `strict` differs, and both are line-based** — so the
+fixture is `lines().filter(…)`, not per-format parsing. The estimate was wrong because it was made
+without looking.
+
+### WHAT `strict` ACTUALLY DECIDES
+
+```rust
+      fn endpoint(store, ext, strict) -> Result<u32, CodecError> {
+          if let Some(id) = store.node_by_ext(ext) { return Ok(id); }
+          if strict { return Err(CodecError::new("E_MISSING_VERTEX", …)); }
+          Ok(store.add_node_with_id(ext, &[], &[]))        // a PHANTOM, no labels, no props
+      }
+```
+
+So an edge naming an undeclared node either fails with `E_MISSING_VERTEX` or silently materializes a
+blank node. That is a real difference in what a host gets back, and it was asserted nowhere.
+
+### THE FIX
+
+Three rows, each deleting the declaration of node `b` and asserting the deletion landed:
+
+- **csv** (strict) must fail with `E_MISSING_VERTEX`;
+- **pg-text** (non-strict) must succeed, and the phantom is asserted as a phantom — `b` exists, the
+  store holds two nodes so the edge was resolved rather than dropped, and `b` carries none of the
+  properties its deleted declaration had;
+- **pg-json** (the `_` default, strict) must fail too, which covers the default arm's boolean rather
+  than leaving it inferred from csv.
+
+A control keeps the undamaged document of each format deserializing cleanly, so a row cannot pass
+because the test broke the document in some other way.
+
+### THE RESULT, AND A SEVENTH DECISION
+
+```text
+      csv made NON-strict      (survived at 2566)   1 failed
+      pg-text made STRICT      (survived at 2566)   1 failed
+      the DEFAULT arm made non-strict (NEW mutant)  2 failed
+      csv's temporal policy    (control, 2566)      1 failed
+```
+
+The third row is a mutant 2566 never ran: the `_ =>` arm carries its own boolean, and asserting
+pg-json directly rather than inferring it from csv is what covers it. **`policy()` is now pinned
+across all seven of its decisions** — three malformed-temporal arms (2566) and four strictness
+booleans — where two ticks ago not one was asserted.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1382** (was 1379) + 4 + 13 + 725,
+core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0.

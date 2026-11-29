@@ -836,6 +836,119 @@ mod tests {
         blob.replace("2024-01-15", "not-a-date")
     }
 
+    /*
+     * Item 2567: `policy()`'s OTHER half. `strict` decides what an edge naming an UNDECLARED node
+     * does — `endpoint` either fails with `E_MISSING_VERTEX` or calls
+     * `add_node_with_id(ext, &[], &[])`, silently materializing a blank PHANTOM. csv, pg-json and
+     * graphson are strict; pg-text is not. Item 2566 measured both directions surviving all 1,379
+     * engine tests, with the arms proven reached, so this was a weak assertion rather than dead code.
+     *
+     * 2566 also guessed the fixture would be per-format work. Printing the wire forms showed the two
+     * formats whose `strict` DIFFERS are both line-based, so deleting a node's declaration is a line
+     * filter:
+     *
+     *     pg-text:  a :T n:1 / b :T n:2 / a b :R
+     *     csv:      id,:LABEL,n:integer / a,T,1 / b,T,2 / === EDGES === / id,:START_ID,… / e0,a,b,R
+     *
+     * Each row below asserts the deletion landed, so none can pass on an undamaged document.
+     */
+    fn two_nodes_and_an_edge() -> Store {
+        let src = concat!(
+            r#"{"id":"a","labels":["T"],"props":{"n":1}}"#,
+            "\n",
+            r#"{"id":"b","labels":["T"],"props":{"n":2}}"#,
+            "\n",
+            r#"{"id":"e0","from":"a","to":"b","type":"R","props":{}}"#,
+        );
+
+        crate::ndjson::from_ndjson(src).expect("the fixture is valid NDJSON")
+    }
+
+    /// Serialize, then drop every line that DECLARES node `b`, leaving the edge pointing at an id
+    /// no node declares. Asserts a line actually went away.
+    fn without_bs_declaration(format: &str) -> String {
+        let blob = serialize(&two_nodes_and_an_edge(), format).expect("serialize");
+        let kept: Vec<&str> = blob
+            .lines()
+            .filter(|l| !(l.starts_with("b :") || l.starts_with("b,")))
+            .collect();
+
+        assert!(
+            kept.len() < blob.lines().count(),
+            "{format}: no line declaring b was found, so nothing was removed\n{blob}",
+        );
+
+        kept.join("\n")
+    }
+
+    #[test]
+    fn a_strict_format_refuses_an_edge_to_an_undeclared_node() {
+        // csv is strict: the edge survives the deletion, the node does not, and ingest must fail.
+        let csv = without_bs_declaration("csv");
+
+        assert_eq!(
+            err_code(deserialize(&csv, "csv")),
+            "E_MISSING_VERTEX",
+            "csv must refuse an edge naming an undeclared node\n{csv}",
+        );
+
+        // pg-json is the `_` default arm, strict for the same reason. Its nodes live in a JSON
+        // array, so the declaration is removed as a literal rather than as a line.
+        let blob = serialize(&two_nodes_and_an_edge(), "pg-json").expect("serialize");
+        let b_node = r#",{"id":"b","labels":["T"],"properties":{"n":2}}"#;
+
+        assert!(
+            blob.contains(b_node),
+            "pg-json: b's declaration is not in the expected shape\n{blob}",
+        );
+
+        let pg_json = blob.replace(b_node, "");
+
+        assert_eq!(
+            err_code(deserialize(&pg_json, "pg-json")),
+            "E_MISSING_VERTEX",
+            "pg-json must refuse an edge naming an undeclared node\n{pg_json}",
+        );
+    }
+
+    #[test]
+    fn a_lenient_format_materializes_a_phantom_for_an_undeclared_node() {
+        let pg_text = without_bs_declaration("pg-text");
+        let store = deserialize(&pg_text, "pg-text")
+            .unwrap_or_else(|e| panic!("pg-text must tolerate it: {e:?}\n{pg_text}"));
+
+        // The phantom exists, so the edge resolved rather than being dropped.
+        let b = store
+            .node_by_ext("b")
+            .expect("pg-text must materialize a phantom for the undeclared endpoint");
+
+        assert_eq!(
+            store.node_count(),
+            2,
+            "one declared node plus one phantom\n{pg_text}",
+        );
+
+        // And it IS a phantom: none of the properties its deleted declaration carried.
+        assert!(
+            crate::value::equals(&store.prop(b, "n"), &Value::Null),
+            "the phantom must carry no properties, got {:?}",
+            store.prop(b, "n"),
+        );
+    }
+
+    /// The control: every undamaged document still deserializes, so the rows above fail for the
+    /// missing declaration rather than for some other damage the helper did.
+    #[test]
+    fn the_undamaged_document_of_every_format_still_deserializes() {
+        for format in ["pg-json", "graphson", "pg-text", "csv"] {
+            let blob = serialize(&two_nodes_and_an_edge(), format).expect("serialize");
+            let store = deserialize(&blob, format).unwrap_or_else(|e| panic!("{format}: {e:?}"));
+
+            assert_eq!(store.node_count(), 2, "{format}: both nodes");
+            assert!(store.node_by_ext("b").is_some(), "{format}: b is declared");
+        }
+    }
+
     #[test]
     fn each_format_handles_a_malformed_temporal_by_its_own_policy() {
         // A DOCUMENT codec rejects it outright.
