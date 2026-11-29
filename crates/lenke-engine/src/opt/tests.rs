@@ -4967,3 +4967,230 @@ fn the_multi_value_recognizer_pins_its_per_value_policy_directly() {
         vals(&in_list(vec![Value::Num(1.0), Value::Num(2.0)]))
     );
 }
+
+/// A hand-built `n`-hop chain over a labelled `Scan`, with an optional predicate above each hop.
+///
+/// Item 2586 builds these directly because the guards under test sit on shapes the ordinary
+/// pipeline does not hand to `split_chain`: predicate pushdown relocates a seed-slot filter below
+/// the `Scan`, where `peel_hops` declines it, and `split_candidates` never proposes an out-of-range
+/// pivot. A direct plan is the only way to reach them (rule lxxxix).
+fn chain_plan(seed_label: Option<&str>, hops: usize, above: &[(usize, Expr)]) -> Plan {
+    let mut out = Plan::Scan {
+        label: seed_label.map(str::to_string),
+    };
+    for h in 0..hops {
+        out = Plan::Expand {
+            input: Box::new(out),
+            from: h,
+            dir: crate::ir::Dir::Out,
+            edge_label: vec!["T".to_string()],
+            bind_edge: false,
+            double_loops: false,
+        };
+        if let Some((_, p)) = above.iter().find(|(slot, _)| *slot == h + 1) {
+            out = Plan::Filter {
+                input: Box::new(out),
+                pred: p.clone(),
+            };
+        }
+    }
+    out
+}
+
+/// `slot.k > bound` — the shape a seed can be built from, so a pivot carrying it is seedable.
+fn gt(slot: usize, bound: f64) -> Expr {
+    cmp(CompareOp::Gt, prop(slot, "k"), Expr::Lit(Value::Num(bound)))
+}
+
+#[test]
+fn the_interior_split_seeds_the_pivot_and_walks_both_ways() {
+    /*
+     * Item 2586: `split_chain`'s whole purpose, asserted as a route and an answer at once.
+     *
+     * `MATCH (a:L)-[:T]->(b:M)-[:T]->(c:N) WHERE b.k > 55` cannot be helped by reversing the chain —
+     * whichever end you start from, the predicate is in the interior. Splitting at `b` seeds it from
+     * the range index, walks BACKWARDS to `a` (the left hops flipped), then FORWARDS to `c`.
+     *
+     * The branch mechanics are already well defended — unflipping the left hops fails 13 tests,
+     * giving the right branch a raw slot number fails 7, walking the left hops forwards fails 3 —
+     * so this row is here for the SHAPE as a contract, not to catch an unguarded mutant. It is the
+     * only place the 40-line docstring's claim is written down as a test.
+     */
+    let mut lines = Vec::new();
+    for i in 0..60 {
+        lines.push(format!(
+            "{{\"id\":\"a{i}\",\"labels\":[\"L\"],\"props\":{{}}}}"
+        ));
+        lines.push(format!(
+            "{{\"id\":\"b{i}\",\"labels\":[\"M\"],\"props\":{{\"k\":{i}}}}}"
+        ));
+        lines.push(format!(
+            "{{\"id\":\"c{i}\",\"labels\":[\"N\"],\"props\":{{}}}}"
+        ));
+    }
+    for i in 0..60 {
+        lines.push(format!("{{\"from\":\"a{i}\",\"to\":\"b{i}\",\"id\":\"e{i}\",\"labels\":[\"T\"],\"props\":{{}}}}"));
+        lines.push(format!("{{\"from\":\"b{i}\",\"to\":\"c{i}\",\"id\":\"f{i}\",\"labels\":[\"T\"],\"props\":{{}}}}"));
+    }
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_range_index("k");
+    assert_eq!(
+        (st.live_node_count(), st.edge_count()),
+        (180, 120),
+        "the fixture ingested"
+    );
+
+    let q = "MATCH (a:L)-[:T]->(b:M)-[:T]->(c:N) WHERE b.k > 55 RETURN count(*) AS n";
+    let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &st);
+    let d = format!("{plan:?}");
+    let out = run(&plan, &st);
+
+    // b56..b59 each carry one a and one c — four paths, hand-computed.
+    assert_eq!(
+        format!("{:?}", out.rows[0][0]),
+        format!("{:?}", Value::Num(4.0))
+    );
+    // The seed is the PIVOT's own index, with the pivot's label lifted onto it.
+    assert!(
+        d.contains("RangeSeek { label: Some(\"M\"), key: \"k\""),
+        "the middle node must become the seed: {d}"
+    );
+    assert_eq!(d.matches("Scan").count(), 0, "nothing is left scanning");
+    // The left branch is one flipped hop out of the seed; the right branch expands the SEED slot
+    // again, which is what makes an interior split two branches rather than a line.
+    assert_eq!(
+        d.matches("dir: In").count(),
+        1,
+        "exactly the left hop is flipped"
+    );
+    assert_eq!(
+        d.matches("from: 0").count(),
+        2,
+        "both branches leave the seed slot"
+    );
+}
+
+#[test]
+fn the_split_declines_an_out_of_range_pivot_and_a_contested_seed_slot() {
+    /*
+     * Item 2586: two of `split_chain`'s guards are unreachable through the ordinary pipeline, so
+     * they are asserted against hand-built plans (rule lxxxix).
+     *
+     * The `at > far` bound is NOT a wrong-answer guard — `by_slot` is sized `far + 1`, so without
+     * it `by_slot[at]` is an out-of-bounds index and the optimizer panics. `split_candidates` only
+     * ever proposes `1..=far`, which is why the whole suite survives its removal.
+     *
+     * The seed-slot collision is the other: a predicate reading slot 0 occupies `by_slot[0]`, and
+     * the seed `Scan`'s own label wants that same entry. Overwriting either would silently drop a
+     * constraint, so the rewrite declines. Each refusal is paired with the accepting shape that
+     * makes it non-vacuous.
+     */
+    // One hop, a pivot predicate on slot 1: the shape that DOES split.
+    let ok = chain_plan(None, 1, &[(1, gt(1, 5.0))]);
+    assert!(
+        split_chain(ok.clone(), 1).is_some(),
+        "control: a one-hop split is accepted"
+    );
+
+    // `at` beyond the chain's length. Without the bound this indexes past `by_slot`.
+    assert!(
+        split_chain(ok.clone(), 2).is_none(),
+        "a pivot past the far end must decline"
+    );
+    assert!(
+        split_chain(ok.clone(), 9).is_none(),
+        "and so must one far past it"
+    );
+    // Slot 0 is the seed already, never a pivot.
+    assert!(split_chain(ok, 0).is_none(), "slot 0 is already the seed");
+
+    /*
+     * The seed slot is contested: a top-level predicate reads slot 0 AND the `Scan` carries a
+     * label, which also belongs to slot 0. `split_chain` places the top predicate first, then finds
+     * `by_slot[0]` taken when it goes to add the label.
+     */
+    let contested = Plan::Filter {
+        input: Box::new(chain_plan(Some("L"), 1, &[(1, gt(1, 5.0))])),
+        pred: gt(0, 1.0),
+    };
+    assert!(
+        split_chain(contested, 1).is_none(),
+        "a slot-0 predicate and the seed label cannot both occupy the seed slot"
+    );
+    // The SAME plan with no label on the `Scan` leaves slot 0 uncontested and splits — so the
+    // refusal above is about the collision, not about the extra predicate.
+    let free = Plan::Filter {
+        input: Box::new(chain_plan(None, 1, &[(1, gt(1, 5.0))])),
+        pred: gt(0, 1.0),
+    };
+    assert!(
+        split_chain(free, 1).is_some(),
+        "control: without the label the slot-0 predicate is placeable"
+    );
+}
+
+#[test]
+fn the_pivot_candidates_come_back_far_end_first_and_never_slot_zero() {
+    /*
+     * Item 2586: `split_candidates` returns the slots that could be re-seeded, FAR END FIRST, and
+     * its docstring argues why the order is load-bearing rather than arbitrary: re-seeding at the
+     * far end leaves the chain LINEAR, which every count/degree fast path recognizes, while an
+     * interior split gives the seed two branches and some of those paths decline it. So the order
+     * is a route choice — answer-equivalent, and invisible to any query-level test (rule lxxxi).
+     *
+     * MEASURED: reversing the order survives the whole suite, and so does admitting slot 0. The
+     * second is absorbed by the consumer — `best_pivot` `continue`s past any candidate
+     * `split_chain` declines, and `at == 0` always declines — so it costs one failed attempt and
+     * changes nothing observable. Both are pinned here instead.
+     */
+    let slots = |p: &Plan| {
+        split_candidates(p)
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect::<Vec<_>>()
+    };
+
+    // Three hops, a predicate above each: every interior slot is a candidate, far end first.
+    let three = chain_plan(
+        Some("L"),
+        3,
+        &[(1, gt(1, 1.0)), (2, gt(2, 2.0)), (3, gt(3, 3.0))],
+    );
+    assert_eq!(slots(&three), vec![3, 2, 1], "far end first, then inward");
+
+    // A TOP-LEVEL predicate is attributed to the one slot it reads — and slot 0 is excluded, so a
+    // seed-slot predicate yields NO candidate at all rather than an unusable one.
+    let top_mid = Plan::Filter {
+        input: Box::new(chain_plan(Some("L"), 2, &[])),
+        pred: gt(1, 1.0),
+    };
+    assert_eq!(
+        slots(&top_mid),
+        vec![1],
+        "a top predicate lands on the slot it reads"
+    );
+    let top_seed = Plan::Filter {
+        input: Box::new(chain_plan(Some("L"), 2, &[])),
+        pred: gt(0, 1.0),
+    };
+    assert_eq!(
+        slots(&top_seed),
+        Vec::<usize>::new(),
+        "slot 0 is never a candidate"
+    );
+
+    // A predicate reading TWO slots belongs to no single slot, so it is not a candidate either.
+    let spans = Plan::Filter {
+        input: Box::new(chain_plan(Some("L"), 2, &[])),
+        pred: Expr::And(Box::new(gt(1, 1.0)), Box::new(gt(2, 2.0))),
+    };
+    assert_eq!(
+        slots(&spans),
+        Vec::<usize>::new(),
+        "a two-slot predicate pins no pivot"
+    );
+    // CONTROL: a pattern with no predicates at all has no pivots, and one that is not a chain
+    // returns an empty list rather than panicking.
+    assert_eq!(slots(&chain_plan(Some("L"), 2, &[])), Vec::<usize>::new());
+    assert_eq!(slots(&Plan::Scan { label: None }), Vec::<usize>::new());
+}

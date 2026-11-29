@@ -134150,6 +134150,105 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2586: `split_chain` — the 40-line docstring was right, and its three named bugs are all pinned
+
+`opt.rs`'s mid-pattern re-seeding family: `split_chain` (a 40-line docstring, **zero** mentions in
+`opt/tests.rs`), `split_candidates`, `reverse_slots`, `reads_only_slot`, `peel_hops`,
+`lift_seed_label`. This is the rewrite that seeds a chain at an INTERIOR slot and walks outward —
+`MATCH (a:L)-[:T]->(b:M)-[:T]->(c:N) WHERE b.k > v` seeds `b`, walks backwards to `a`, then forwards
+to `c`. Fourteen mutants:
+
+```text
+      LEFT branch's hops not flipped                      13 failed
+      reverse_slots: the `s <= far` guard off              7 failed
+      reads_only_slot -> max_slot                          7 failed
+      RIGHT branch's `from:` uses the raw slot             7 failed
+      placement keyed by the ORIGINAL slot                 3 failed
+      LEFT branch walks the hops forwards                  3 failed
+      reverse_slots -> the historical `swap_slots(0, far)`  2 failed
+      a second predicate on one slot overwrites            1 failed
+      `at > far` bound dropped                            SURVIVED
+      the seed-label collision overwrites                 SURVIVED
+      the pivot's `max_slot == Some(0)` re-check off       SURVIVED
+      the placement collision overwrites                  SURVIVED
+      `split_candidates` orders near-end first            SURVIVED
+      `split_candidates` admits slot 0                    SURVIVED
+```
+
+### ALL THREE SHIPPED BUGS THE DOCSTRINGS NAME ARE GENUINELY PINNED
+
+This family's comments cite three past wrong answers by name, and the mutation says every one of
+them would be caught again today:
+
+- **`swap_slots(_, 0, n)` instead of the full reversal** — "the same permutation only while n <= 2
+  and silently the WRONG one above that; at three hops it would leave slots 1 and 2 crossed."
+  Reintroduced: **2 failed.**
+- **`max_slot` where `reads_only_slot` is meant** — "see its docstring for the shipped bug that
+  distinction cost." Reintroduced: **7 failed.**
+- **placement derived from the loop index** — "what once put a two-hop pattern's middle label on its
+  far end and silently dropped rows." Reintroduced: **3 failed.**
+
+Eight of fourteen caught, the branch mechanics most strongly of all (13 and 7). After five ticks of
+`opt.rs` holes, this is the best-defended code in the file, and the docstring-as-checklist lever
+(lxxxviii) found coverage here rather than gaps — the outcome worth reporting as plainly as a defect.
+
+The live route, measured on 60 chains (`a_i:L -> b_i:M -> c_i:N`, `b_i.k = i`, a range index on `k`)
+and matching the docstring exactly:
+
+```text
+      RangeSeek{label: M, key: k, Gt, 55}
+        -> Expand{from: 0, dir: In}  + IsLabeled{slot: 1, [L]}     the LEFT branch, flipped
+        -> Expand{from: 0, dir: Out} + IsLabeled{slot: 2, [N]}     the RIGHT branch, from the seed
+      4 rows (b56..b59), hand-computed
+```
+
+### THE SIX SURVIVORS, EACH WITH ITS MECHANISM NAMED
+
+- **`at > far`** and **the seed-label collision** are reachable only through a hand-built plan, and
+  the first is an out-of-bounds index rather than a wrong answer. Both get DIRECT rows (lxxxix):
+  cheap, and the guard is the only thing between a mis-sized `at` and a panic.
+- **the pivot's `max_slot == Some(0)` re-check** is guaranteed by its producer: `split_candidates`
+  already filters by `reads_only_slot`, and `peel_hops` checks each hop's own filter. It is the
+  2577 class — a defensive re-check whose precondition holds upstream. Recorded, not asserted.
+- **the placement collision** cannot fire at all: `new_pos` is a permutation (injective), and
+  `by_slot` holds at most one predicate per slot, so two predicates can never land on one position.
+  Provably dead by the function's own symmetry.
+- **`split_candidates`'s far-first order** is a deliberate ROUTE choice its docstring argues for
+  ("a pattern that can orient the classic way should"), so it is answer-equivalent and needs a
+  direct order assertion (lxxxi).
+- **admitting slot 0** is absorbed by the consumer: `best_pivot` `continue`s past any candidate
+  `split_chain` declines, and `split_chain` declines `at == 0` outright. So the extra candidate
+  costs one failed attempt and changes neither the answer nor the chosen route — it is NOT a
+  starvation. Pinned by the same direct row as the ordering.
+
+### THE RE-RUN — TWELVE OF FOURTEEN, AND THE TWO LEFT ARE THE TWO PROVED DEAD
+
+```text
+      LEFT branch's hops not flipped                      14 failed
+      reads_only_slot -> max_slot                          8 failed
+      RIGHT branch's `from:` uses the raw slot              8 failed
+      reverse_slots: the `s <= far` guard off              7 failed
+      placement keyed by the ORIGINAL slot                 3 failed
+      LEFT branch walks the hops forwards                  3 failed
+      reverse_slots -> the historical `swap_slots(0, far)`  2 failed
+      `at > far` bound dropped                             1 failed
+      a second predicate on one slot overwrites            1 failed
+      the seed-label collision overwrites                  1 failed
+      `split_candidates` orders near-end first             1 failed
+      `split_candidates` admits slot 0                     1 failed
+      the pivot's `max_slot == Some(0)` re-check off       SURVIVED, proved dead
+      the placement collision overwrites                  SURVIVED, proved dead
+```
+
+Every row held on its first run — the second clean re-run in a row, after four ticks where it caught
+a vacuous row of mine. The two survivors are the two whose preconditions are guaranteed above them,
+and writing a row for either would mean asserting a branch no input reaches: the pivot re-check is
+covered by `split_candidates`'s own `reads_only_slot` filter, and the placement collision cannot
+occur while `new_pos` stays a permutation. Both are recorded in the test bodies with the reason, so
+a future change that breaks the permutation has somewhere to be caught.
+
+Counts: engine **1414** (was 1411) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2585: the multi-value seed — a THIRD live wrong answer, and the 32/33 plan boundary measured
 
 `opt.rs`'s `multi_eq_target` -> `multi_seek_worth_it` -> `union_of_seeks` family: the rewrite that
