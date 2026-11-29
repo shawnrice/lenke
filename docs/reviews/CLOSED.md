@@ -134150,6 +134150,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Items 2612-2613: the body-disable census of the remaining nine, and the thinnest pass's wrong answer
+
+**ITEM 2612 — THE CENSUS.** Rule (cxvii) said item 2601's numbers for the ten "guarded" passes
+measured WIRING, not behaviour, so each got a body-disable run. Unwiring / body-disable, and the
+difference is the direct-call coverage:
+
+      inlineTrailingLet          31 / 31          inlineCorrelatedCall       6 / 6
+      normalizeAliasSortKeys      7 / 8           spliceChainedPatterns      2 / 5
+      dropUnreadPathVar           3 / 11          fuseAnchorThenHop          4 / 4
+      liftStartProps              3 / 9           dropVacuousQuantifier      1 / 2
+      foldLabelTestsIntoPatterns  1 / 7 (2611)    inlineTrailingFilter       1 / 1
+
+**Three passes are substantially behaviour-covered where the wiring number looked thin** —
+`dropUnreadPathVar` (3 → 11), `liftStartProps` (3 → 9), `spliceChainedPatterns` (2 → 5) — which is
+the direct-call coverage (cxvii) predicted. **And one pass is thin on BOTH counts:
+`inlineTrailingFilter`, 1 of 5727 either way.** That was the target.
+
+## Item 2613: the thinnest pass in the pipeline — one row, and it missed the semantic exclusion
+
+`inlineTrailingFilter` folds `FILTER p` into the preceding `MATCH` as that clause's `WHERE`, because
+every detector matches a clause LIST and a `FILTER` is one clause too many. Item 548 measured the gap
+at **7.7-10.9x** (4.49 ms against 34.59 on a node filter, 30.57 against 333.86 on a hop). One row of
+5727 held it, and that row did not cover the exclusion its docstring calls out:
+
+> "NOT ACROSS AN `OPTIONAL MATCH`, and that is the one condition that is about semantics rather than
+> reach: a clause `WHERE` on an OPTIONAL is evaluated INSIDE it, so a start with no match still
+> yields its null-filled row, while a `FILTER` after it DROPS that row."
+
+**THE WITNESS, on three `:P` vertices and ONE edge:**
+
+      MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) FILTER y.n > 1 RETURN count(*) AS c
+          { c: 1 } pristine
+          { c: 3 } with the OPTIONAL exclusion dropped
+
+Folded, the two null-padded rows survive a filter that should have dropped them; the row projection
+shows it directly — `[{xn:1,yn:5}]` becomes three rows, two with `yn: null`. **Unlike item 2611's
+label fold, where folding into an OPTIONAL was answer-equivalent and the exclusion was a POLICY
+guard, this one is a wrong answer** — the same shape of comment, a different kind of claim, which is
+why each has to be measured rather than inferred.
+
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/trailing-filter-shape.test.ts`, four tests:
+the fold itself (clause shape and answer); the CONJOIN of an existing `WHERE` **with its ORDER**
+asserted (the clause's own predicate must be the FIRST conjunct, because `AND` short-circuits in
+written order in both engines — items 258/259); the OPTIONAL witness at both the count and the row
+level; and the two other refusals (an AGGREGATE filter, which is a post-aggregation predicate, and a
+`FILTER` whose predecessor is a `WITH` rather than a `MATCH`). **All six mutants fail at least one
+row**, including both order mutants.
+
+**AND THE STRUCTURE ASSERTION NEEDED THE NODE PRINTED FIRST.** My first version asserted
+`where.left`, because an `and` node "obviously" has `left`/`right` — `conjoin` builds a FLAT
+`{ kind: 'and', items: [...] }`. Item 2194's rule (dump the real field values before writing a gate
+on them) applies to TEST assertions exactly as it does to production gates.
+
+GATES. bun run fmt/check/fmt:check 0 — two corrections from `check`: the result cast (TS2345,
+demanded here as at 2608/2610) and `prefer-destructuring` on `[0]` member access. `packages/gql`
+**5731** (was 5727); `rewrites.ts` and `core.ts` byte-compared against the pristine copies under
+`crates/lenke-engine/target/2612/` and `…/2613/`; both probes deleted the same tick.
+
 ## Item 2611: two measurements that disagreed, and a guard written twice that masked itself
 
 `foldLabelTestsIntoPatterns` folds `WHERE n IS LABELED A` into the pattern as `(n:A)`, which is what

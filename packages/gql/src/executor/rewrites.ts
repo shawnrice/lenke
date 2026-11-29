@@ -2416,7 +2416,13 @@ export const dropVacuousPage = (clauses: readonly Clause[]): readonly Clause[] =
  * `AND` short-circuits in written order in both engines (items 258, 259) and the conjunct that
  * was written first must still be the one evaluated first.
  */
-const inlineTrailingFilter = (clauses: readonly Clause[]): readonly Clause[] => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2613. Item 2601 read this pass as GUARDED (unwiring it from
+ * `PASSES` failed 1 row), but rule (cxvii)'s body-disable says the SAME 1 — so one row holds a
+ * 7.7-10.9x lever (item 548) and its OPTIONAL-MATCH exclusion, which the docstring calls a genuine
+ * semantic difference rather than a reach one. `trailing-filter-shape.test.ts` is the behaviour half.
+ */
+export const inlineTrailingFilter = (clauses: readonly Clause[]): readonly Clause[] => {
   const out: Clause[] = [];
 
   for (const clause of clauses) {
