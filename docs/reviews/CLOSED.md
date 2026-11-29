@@ -134150,6 +134150,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2627: a wrong answer nobody could see, behind TWO preconditions at once
+
+Item 2615's census ranked all 33 GQL detectors by how many rows their `return null` mutant fails, and
+this took its thin end — `chainPagedProjection` at 2 and the seven at 3 — as the next target. The
+numbers reproduce exactly (2, 3, 3, 3, 3, 4, 3, 3 against today's 5,769-row baseline).
+
+**THE DECLINE RANKING DOES NOT MEASURE WHAT I TOOK IT TO MEASURE, and that is the first finding.** A
+detector forced to `return null` DECLINES, and by item 2626's asymmetry (cxxxviii) a decline falls back
+to a path that is answer-equivalent — so the rows it fails are the rows that assert the ROUTE, not the
+answer. That is exactly what they are: the failures are `routes-fired.test.ts` ("every fast-path
+detector fires for its own shape") and a file whose own name is "the ROUTE, not the answer". **So a low
+decline count says the rung's FIRING is barely observed. It says nothing about whether the rung's own
+arithmetic is guarded** — and that is a separate measurement, which this item makes.
+
+**THE ANSWER ORACLE FOUND NOTHING, which is worth recording as the negative it is.** For each of the
+eight, the forced decline turns the general path into a second implementation of the same answer
+(cxxxi). Eight arms x 20 shapes — the canonical shape per detector plus boundary variants: `OFFSET`
+0/1/2/7/8/99, a `SKIP` with a `LIMIT`, an empty group, a missing property, three quantifier depths, a
+third column, a third aggregate — **every answer IDENTICAL.** No wrong answer in any of the eight.
+
+**THEN MUTATING THE ARITHMETIC EACH RUNG OWNS, WITH A WITHOUT-MY-FILE CONTROL, AND ONE LINE SURVIVED
+EVERYTHING.** `deg += set.size` in `detectGroupedHopCount` — forced to `set.size + 1`, it fails **zero
+of 5,769 rows**. Its per-type sibling `deg += byType.get(t)?.size ?? 0` fails one, and that asymmetry
+between two adjacent lines is what exposed it. (For contrast, the arithmetic I mutated first was
+already guarded 4 to 30 rows deep: the paged skip 4, the shortest-endpoint count 30 and 10. Those rows
+my file merely adds to.)
+
+**IT NEEDED TWO PRECONDITIONS AT ONCE, which is why nothing reached it.** The line is the UNTYPED
+branch of the bucket sum, and it runs only when the query is BOTH:
+
+- **start-keyed** — `RETURN a.k, count(*)`, not `b.k`, or the per-EDGE path runs instead; and
+- **untyped** — `-[]->` or `-[r]->`, not `-[:R]->`, or the per-named-type branch runs instead.
+
+Every grouped-hop query in the suite missed on one or the other. `MATCH (a:L)-[]->(b:L) RETURN a.k AS
+k, count(*) AS c` is the witness, and the mutant shifts every count (a:3→5, b:3→5, c:1→2, …).
+
+**AND A SECOND EDGE TYPE IS PART OF THE FIXTURE, not decoration.** The branch is
+`for (const set of byType.values()) deg += set.size`, so with ONE type a dropped-bucket mutant reads
+the only bucket there is and is invisible. With `R` (7 edges) and `S` (3), all three directions show:
+off-by-one gives a:5 b:5 c:2 d:2 e:2 f:2, first-bucket-only gives 1/2/1/1/1/1, last-bucket-only gives
+2/1/1/1/1/1, against the correct 3/3/1/1/1/1. **All three fail 0 rows without this item's file and 2
+with it.**
+
+**SHIPPED:** `packages/gql/src/detector-answers-2627.test.ts`, 15 tests. The untyped start-keyed count
+with the TYPED form beside it as the discriminating control (a:1 against a:3, so a rung ignoring the
+type filter cannot pass both), a total-of-all-edges row that catches a dropped bucket even unpinned,
+and the `-[r]->` spelling asserted equal to `-[]->`; plus the 20 oracle-verified answers above, each
+with its arithmetic derived by hand in the comments — eight rungs that had route coverage and no answer
+coverage. `packages/gql` **5784** (was 5769); fmt/check/fmt:check 0.
+
+**FOUR ERRORS OF MINE, each caught before the commit.** (1) `cat > <existing path>` under `noclobber`
+wrote NOTHING and the STALE mutator ran — its assert fired on an anchor I had just "fixed". (2) A
+signature-shaped anchor matched TWO detectors in `chain-projection.ts`, which carry the same parameter
+comment verbatim; anchoring on `export const <name> = (` plus the first following `=> {` is the form
+that works. (3) A positional `awk` field split blanked the ANSWER column when a forced decline left a
+shape with no routes, and five arms reported "MOVED" — five wrong answers that did not exist. Print
+probe columns with an explicit delimiter. (4) I wrote that six of the eight detectors "own no
+arithmetic" after grepping a 70-line window; the real body spans are `detectGroupedHopCount` **315
+lines, 6 loops, 4 accumulators**, `detectMultiNodeAggregate` 209/3/8, `detectGroupedNodeCount` 121/3/2,
+and only two are thin recognizers. **Measure a function's span before claiming it delegates** — and
+OWN LOGIC, not decline rows, is the metric that would have pointed here directly.
+
 ## Item 2626: the chooser census finished — and an ASYMMETRY that says which direction needs a test
 
 A sixteen-arm sweep forced each of the EIGHT remaining chooser gates TRUE then FALSE, one full
@@ -134712,6 +134774,16 @@ one full `packages/gql` run per arm against 5736; rows failed):
 
 **AND ITEM 2602's "FIFTEEN HELD BY ONE ROW" IS A CLAIM ABOUT ITS 36 `compileLinear` FIELDS, NOT ABOUT
 THESE 33 DETECTORS.** Every detector has real coverage; the thin end is two at 1 and four at 2.
+
+**⚠️ WHAT A LOW NUMBER HERE MEANS — CORRECTED AT ITEM 2627.** These are DECLINE rows, and a decline
+falls back to an answer-equivalent path (item 2626's cxxxviii), so the rows a detector's mutant fails
+are the ones asserting its ROUTE. A low count means the rung's FIRING is barely observed; it says
+NOTHING about whether the arithmetic inside the rung is guarded. Item 2627 took this ranking's thin end
+as a target, found all eight already route-guarded and answer-equivalent across 20 shapes, and then
+found the real gap by mutating the arithmetic each rung OWNS — one line in `detectGroupedHopCount`
+failing zero of 5,769 rows. **Rank by own logic (body lines, loops, accumulators) for that question:
+`detectGroupedHopCount` is 315 lines with 6 loops where `chainPagedProjection`, the thin end here, is
+34 with none.**
 
 **THE FIRST RUN OF THIS CENSUS WAS CONTAMINATED AND ITS NUMBERS WERE REPORTED BEFORE THE DEFECT WAS
 FOUND.** The mutator rewrote each arm's own file from pristine but never restored the PREVIOUS arm's
