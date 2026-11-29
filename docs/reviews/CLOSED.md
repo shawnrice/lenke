@@ -134150,6 +134150,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2600: the GQL route-decider census, and a docstring that had the redundancy list wrong
+
+Two passes this tick, and the second is where the finding is.
+
+**PASS ONE — the exported pure route-deciders.** `packages/gql/src/executor/` exports eleven; for
+each, how many TEST files CALL it by name, and how many source sites:
+
+      chainLabelsAllVacuous 6 calls   endpointFoldBeatsRowWalk 31   edgeDrivenBeatsNoCsrFallback 8
+      seekIsWorthIt 5                 heapBeatsSort 6               anyEmptyLabel 8 (new at 2599)
+      vacuousLabel 1 (46 src sites)   cheapPureExpr 1 (5 src)
+      emptyLabel 0 (1 src)            pageIsEmpty 0 (3 src)        dropVacuousQuantifier 0 (wired, not called)
+
+**`dropVacuousQuantifier`'s zero is an instrument artefact worth recording**: it is passed BY
+REFERENCE into `rewrites.ts`'s `PASSES` list, so a `name(` search finds no call. A function in a
+pipeline array has no call syntax to grep.
+
+Four always-TRUE/always-FALSE mutants on the two zeroes, against 5677 tests — all caught, so neither
+was a gap:
+
+      pageIsEmpty NEVER fires (the tally runs under LIMIT 0)      4 fail
+      pageIsEmpty ALWAYS fires (every page empty)               283
+      vacuousQuantifier claims EVERY quantifier vacuous          163
+      dropVacuousQuantifier UNWIRED from the PASSES list           1
+
+`pageIsEmpty`'s own docstring names the hazard (`LET s = 1 / (n.k - 7) … LIMIT 0` must not raise)
+and the four failures ARE that test — "LIMIT 0 must not evaluate anything", including the LET
+spelling. The wiring is held by exactly ONE row, which is thin but real.
+
+**PASS TWO — PER-CONJUNCT, which is where a clean family stops being clean.** `vacuousQuantifier`'s
+gate is eight conjuncts; dropping each alone:
+
+      min === 1 && max === 1  ->  min only          62 fail
+      the non-`walk` SELECTOR gate                   4
+      the innerQ/nested gates                        3
+      the edge-VARIABLE gate                         1
+      the pattern MODE gate                          1
+      the hopFrom/hopTo gates (as a pair)            1
+      the subpathWhere gate                          0   <- documented REDUNDANT, confirmed
+      the unitRest gate                              0   <- documented LOAD-BEARING, and it is not
+
+**THE DOCSTRING LISTED `unitRest` AMONG THE REAL GATES AND IT IS AS REDUNDANT AS `subpathWhere`.**
+The parser builds both ONLY in its parenthesized-subpath branch, which always sets `hopFrom` too
+(printed from the AST: a multi-element unit carries `hopFrom`, `hopTo` AND `unitRest: [...]`; a
+single-element one carries `hopFrom` with `unitRest: []`), so the group gate has already declined by
+the time either is read. The comment's own reasoning for `subpathWhere` applies verbatim; it simply
+was not applied to its neighbour. Corrected in the same commit, with the measurement.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/vacuous-quantifier-shape.test.ts` reads the CLAUSES rather
+than the answers, which the existing `vacuous-quantifier.test.ts` cannot do — it asserts in PAIRS,
+and a pair cannot tell "the rewrite fired" from "both spellings agree". Three tests: the plain
+`{1,1}` hop's quantifier is REMOVED (the whole segment compared), every subpath form and the
+edge-variable form REFUSE with the quantifier intact, and — the point — **the PARSER INVARIANT the
+two redundant conjuncts rest on**: a non-empty `unitRest` or a `subpathWhere` implies `hopFrom`,
+with an anti-vacuity count so the loop cannot pass by seeing neither field. "Redundant, kept as
+defence in depth" is a claim about the parser, and nothing was asserting it; if a future change ever
+decouples them those two conjuncts become load-bearing, and it now fails there instead of as a wrong
+answer downstream. Teeth verified: the new file catches the edge-variable and hopFrom/hopTo mutants
+(1 each) and deliberately does NOT catch the two redundant ones.
+
+GATES. bun run fmt/check/fmt:check 0 (the first `check` failed — a `parse()` return cast needs
+`as unknown as`, TS2352); `packages/gql` **5680** (was 5677). The only non-test edit is a doc
+comment; `core.ts`, `shortcuts.ts` and `rewrites.ts` were byte-compared against the pristine copies
+under `crates/lenke-engine/target/2600/` after the mutant runs, with the copy re-snapshotted once the
+doc fix landed so a restore could not revert it. The probe was deleted the same tick.
+
 ## Item 2599: the FIRST census on the GQL engine — a vacuity gate needs the OPPOSITE mutant
 
 The Gremlin census (2596-2598) asks "does any suite notice if this gate always says NO?". That is

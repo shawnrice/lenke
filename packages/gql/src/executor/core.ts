@@ -6159,12 +6159,16 @@ export const oneOrderFreeRow = (ret: Extract<Clause, { kind: 'return' }>): boole
  *   forbids nothing — one hop uses one edge — so the common case is inside the safe set.)
  * - **A non-`walk` selector.** `ANY`/`ANY SHORTEST` pick among paths; a plain hop has no paths to
  *   pick among.
- * - **A group or nested subpath** (`hopFrom`/`hopTo`/`unitRest`/`innerQ`/`nested`) — a different
- *   shape, whose inner variables are group vars exposed as LISTS.
- * - **A `subpathWhere`** — a PER-REPETITION predicate, which is not a per-edge filter. This one
- *   is REDUNDANT and mutation says so: removing it changes no answer, because `subpathWhere`
- *   exists only on a parenthesized subpath, which the group gate above has already declined. Kept
- *   as defence in depth against a future shape that carries one without being a group.
+ * - **A group or nested subpath** (`hopFrom`/`hopTo`/`innerQ`/`nested`) — a different shape, whose
+ *   inner variables are group vars exposed as LISTS.
+ * - **A `subpathWhere` or a non-empty `unitRest`** — a PER-REPETITION predicate is not a per-edge
+ *   filter, and `unitRest` carries the unit's hops beyond the first. BOTH ARE REDUNDANT AND
+ *   MUTATION SAYS SO (item 2600: dropping either conjunct alone fails 0 of 5677 tests), because
+ *   the parser sets BOTH only on a parenthesized subpath — the same branch that always sets
+ *   `hopFrom`, so the group gate above has already declined. Kept as defence in depth against a
+ *   future shape that carries one WITHOUT being a group, and `vacuous-quantifier-shape.test.ts`
+ *   pins the parser invariant the redundancy rests on, so decoupling them fails there instead of
+ *   silently making these two gates load-bearing.
  *
  * Runs with a no-allocation pre-scan because this chain is on the EXECUTE path, not behind the
  * parse cache: a query with no quantifier at all must not pay for the rewrite.
