@@ -134068,3 +134068,84 @@ been the stronger fix, and is left alone here because the two sites differ in bo
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **57** (was 54), core 54,
 engine 1377 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2566 — **A SIX-DECISION PER-FORMAT POLICY TABLE, ENTIRELY UNPINNED.** `codec.rs`'s `policy()` is the one place the codecs are allowed to differ, and all six mutants survived 1,377 tests. Reachability then split them cleanly into two different problems
+
+### THE TARGET CAME FROM THE SURVEY, BUT NOT AS A PAIR
+
+Chasing the engine's `decval_to_value` (the duplicate 2561 left unexamined) found it is **not** the
+codec's inverse twin at all: it maps the codec's 7-variant `DecVal` into the engine's 10-variant
+`Value`, it can FAIL, and it carries a three-way error policy. Upstream of it sits the real target:
+
+```rust
+      fn policy(format: &str) -> (bool, TemporalOnErr) {
+          match format {
+              "csv"     => (true,  TemporalOnErr::StringIso),
+              "pg-text" => (false, TemporalOnErr::TagToken),
+              _         => (true,  TemporalOnErr::Error),
+          }
+      }
+```
+
+Its own docstring calls this "the one place the codecs differ once the format logic is shared" — so
+this function **is** the per-format contract. `StringIso` had **zero** test mentions anywhere.
+
+### ALL SIX SURVIVED
+
+```text
+      csv rejects a malformed temporal (was StringIso)      0 failed
+      pg-text rejects it (was TagToken)                     0 failed
+      csv uses the @tag:iso token instead of the bare ISO    0 failed
+      the DOCUMENT codecs stop rejecting (Error→StringIso)   0 failed
+      csv becomes NON-strict about endpoints                 0 failed
+      pg-text becomes STRICT about endpoints                 0 failed
+```
+
+Six distinct user-visible behaviours — whether a malformed temporal is refused or tolerated, which of
+two fallbacks it becomes, and whether an edge naming an undeclared node errors or silently creates a
+phantom — and not one of them is asserted.
+
+### REACHABILITY SPLITS THEM IN TWO
+
+```text
+      policy() panics                    1368 passed   9 failed
+      the csv arm panics                 1373 passed   4 failed
+      the pg-text arm panics             1375 passed   2 failed
+      the StringIso FALLBACK panics      1377 passed   0 failed
+```
+
+So the six are **two different problems**, which the mutant table alone could not tell apart:
+
+- **The `strict` boolean (P5/P6) is a gap on a REACHED decision.** The csv and pg-text arms run in 4
+  and 2 tests, those tests ingest edges, and flipping the flag still changes nothing they assert.
+- **The `on_err` policy (P1-P4) is unreached.** No test anywhere feeds a malformed ISO through any
+  codec, so the three fallbacks have never executed. That is rule (x) territory — the policy is
+  untested because the INPUT SHAPE is untested, not because the assertions are weak.
+
+Both deserve a fix and they are not the same fix: one needs an assertion, the other needs a fixture
+that reaches the code at all.
+
+### THE FIX
+
+Each malformed document is built by serializing a valid store and corrupting the ISO text at runtime,
+with an assertion that the corruption actually landed — so no row can pass vacuously on a document
+the test failed to damage, and none of it depends on my knowing each wire syntax by hand. The three
+outcomes are asserted as the distinct things they are: pg-json and graphson reject with
+`E_INVALID_VALUE`, pg-text yields the `@tag:iso` token as a string, csv yields the bare ISO string.
+A control asserts that on a VALID ISO all four formats still produce a `Temporal`, which is what the
+docstring promises and what makes the other rows specifically about the malformed case.
+
+**The four `on_err` mutants now fail 1 test each. `strict` (P5/P6) IS NOT FIXED and still survives** —
+these tests ingest no edge to an undeclared node, which is the only input that reaches the flag. It is
+a gap on a REACHED decision, so it needs an assertion rather than a new code path, and the fixture has
+to remove a node declaration from each format's serialized form — per-format work this item does not
+do. Recorded here as measured and open, and it is the next item's first target rather than something
+this entry can claim.
+
+**Also closed this tick, by counting:** `packages/serialization` and `@lenke/core` do **not**
+hand-roll a JSON parser — **120 `JSON.parse` call sites and zero hand-rolled parser symbols**. So
+item 2565's open question is answered: the repo has exactly TWO JSON parsers, both Rust, and the TS
+side is safe by construction (rule lxiii).
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
+core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.

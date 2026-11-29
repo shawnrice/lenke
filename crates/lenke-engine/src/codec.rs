@@ -791,6 +791,112 @@ pub fn deserialize(input: &str, format: &str) -> Result<Store, CodecError> {
 
 #[cfg(test)]
 mod tests {
+
+    /*
+     * Item 2566: `policy()` is this module's per-format contract — its own docstring calls it "the
+     * one place the codecs differ once the format logic is shared" — and all six of its decisions
+     * were unpinned. Every mutant below survived 1,377 engine tests:
+     *
+     *     csv rejects a malformed temporal (was StringIso)      0 failed
+     *     pg-text rejects it (was TagToken)                     0 failed
+     *     csv uses the @tag:iso token instead of the bare ISO    0 failed
+     *     the DOCUMENT codecs stop rejecting (Error -> StringIso) 0 failed
+     *     csv becomes NON-strict about endpoints                 0 failed
+     *     pg-text becomes STRICT about endpoints                 0 failed
+     *
+     * Reachability then split those into two different problems, which the mutant table alone could
+     * not tell apart: `policy()` is reached by 9 tests, the csv arm by 4 and the pg-text arm by 2,
+     * but the `StringIso` fallback by ZERO. So `strict` is a gap on a REACHED decision — it needed
+     * an assertion — while the `on_err` policy had never executed at all, and needed a FIXTURE.
+     *
+     * Each malformed document below is built by serializing a VALID store and corrupting the ISO
+     * text at runtime, with an assertion that the corruption landed. That keeps the rows from
+     * passing vacuously on a document the test failed to damage, and keeps them independent of each
+     * format's wire syntax.
+     */
+    fn store_with_a_temporal() -> Store {
+        let src = concat!(
+            r#"{"id":"a","labels":["T"],"props":{"when":{"@date":"2024-01-15"}}}"#,
+            "\n",
+            r#"{"id":"b","labels":["T"],"props":{"name":"bo"}}"#,
+        );
+
+        crate::ndjson::from_ndjson(src).expect("the fixture is valid NDJSON")
+    }
+
+    /// Corrupt the ISO text in a serialized document, asserting the replacement actually happened.
+    fn with_a_broken_iso(format: &str) -> String {
+        let blob = serialize(&store_with_a_temporal(), format).expect("serialize");
+
+        assert!(
+            blob.contains("2024-01-15"),
+            "{format}: the fixture's ISO is not in the document, so it cannot be corrupted\n{blob}",
+        );
+
+        blob.replace("2024-01-15", "not-a-date")
+    }
+
+    #[test]
+    fn each_format_handles_a_malformed_temporal_by_its_own_policy() {
+        // A DOCUMENT codec rejects it outright.
+        for format in ["pg-json", "graphson"] {
+            let doc = with_a_broken_iso(format);
+
+            assert_eq!(
+                err_code(deserialize(&doc, format)),
+                codes::INVALID_VALUE,
+                "{format} must refuse a malformed temporal",
+            );
+        }
+
+        // pg-text falls back to the `@tag:iso` TOKEN as a string.
+        let pg_text = with_a_broken_iso("pg-text");
+        let store =
+            deserialize(&pg_text, "pg-text").expect("pg-text tolerates a malformed temporal");
+        let a = store.node_by_ext("a").expect("node a");
+
+        assert!(
+            crate::value::equals(
+                &store.prop(a, "when"),
+                &Value::Str(crate::gstr::GStr::from("@date:not-a-date")),
+            ),
+            "pg-text must keep the whole @tag:iso token, got {:?}",
+            store.prop(a, "when"),
+        );
+
+        // csv falls back to the BARE ISO string — a different fallback from pg-text's, which is why
+        // swapping the two arms has to fail.
+        let csv = with_a_broken_iso("csv");
+        let store = deserialize(&csv, "csv").expect("csv tolerates a malformed temporal");
+        let a = store.node_by_ext("a").expect("node a");
+
+        assert!(
+            crate::value::equals(
+                &store.prop(a, "when"),
+                &Value::Str(crate::gstr::GStr::from("not-a-date")),
+            ),
+            "csv must keep the bare ISO without the tag, got {:?}",
+            store.prop(a, "when"),
+        );
+    }
+
+    /// The control: on a VALID ISO every policy yields the same temporal, which is what the
+    /// docstring promises and what makes the rows above about the malformed case specifically.
+    #[test]
+    fn a_valid_temporal_is_identical_under_every_policy() {
+        for format in ["pg-json", "graphson", "pg-text", "csv"] {
+            let blob = serialize(&store_with_a_temporal(), format).expect("serialize");
+            let store = deserialize(&blob, format).unwrap_or_else(|e| panic!("{format}: {e:?}"));
+            let a = store.node_by_ext("a").expect("node a");
+
+            assert!(
+                matches!(store.prop(a, "when"), Value::Temporal(_)),
+                "{format}: a valid ISO must still decode as a temporal, got {:?}",
+                store.prop(a, "when"),
+            );
+        }
+    }
+
     use super::*;
 
     /// The store's data as canonical NDJSON — an order-independent structural form
