@@ -11,6 +11,8 @@ import {
   mean,
   min,
   out,
+  pipe,
+  repeat,
   run,
   sum,
   traversal,
@@ -189,6 +191,34 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     );
     expect(ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never)).toEqual([null]);
     expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual([null]);
+  });
+
+  test('ITEM 2620: the VAR-LENGTH fused path had the SAME defect', () => {
+    // Found by sweeping every fused aggregate path for the flags on the node it answers, not by
+    // the fuzzer — `gremlin-fuzz` has never generated this shape. `try_varlen_agg` tracked `cnt`
+    // for its `Avg` arm and did not consult it for `Sum`: ts `[null]` against native `[0]`.
+    const emptied = [V(), repeat(pipe(out('KNOWS'))).times(2), has('age', eq(''))] as const;
+
+    expect(
+      native("g.V().repeat(__.out('KNOWS')).times(2).has('age', eq('')).values('age').sum()"),
+    ).toEqual(ts(traversal(...emptied, values('age'), sum()) as never));
+    expect(ts(traversal(...emptied, values('age'), sum()) as never)).toEqual([null]);
+
+    // The rows-survive control for THIS path too: two hops of `KNOWS` reach josh and vadas.
+    expect(native("g.V().repeat(__.out('KNOWS')).times(2).values('age').sum()")).toEqual([59]);
+    expect(
+      ts(traversal(V(), repeat(pipe(out('KNOWS'))).times(2), values('age'), sum()) as never),
+    ).toEqual([59]);
+  });
+
+  test('min/max over STRINGS agree — `numeric_only` does NOT diverge here', () => {
+    // The sweep's other candidate, recorded as a NEGATIVE result: `Agg::numeric_only` says
+    // Gremlin's `min()`/`max()` compare only numbers where GQL total-orders, and only
+    // `try_scan_str_agg` reads it — but both engines answer the string, before and after a hop.
+    expect(native("g.V().values('name').max()")).toEqual(['vadas']);
+    expect(ts(traversal(V(), values('name'), max()) as never)).toEqual(['vadas']);
+    expect(native("g.V().out('KNOWS').values('name').max()")).toEqual(['vadas']);
+    expect(ts(traversal(V(), out('KNOWS'), values('name'), max()) as never)).toEqual(['vadas']);
   });
 
   test('the fused arm still SUMS when rows survive — the fix is not a blanket NULL', () => {

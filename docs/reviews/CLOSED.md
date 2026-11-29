@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2620: item 2619's fix was a CLASS — the sweep found a second instance the fuzzer never reached
+
+Item 2619 fixed one fused fastpath that answered a Gremlin `sum()` while ignoring the `null_on_empty`
+flag on the very `Agg` node it was answering. **That is a question, not an incident**, so it was asked
+of every fused aggregate path.
+
+**THE CENSUS.** Every function in `exec/fastpath.rs` that reduces an aggregate, against the two
+documented flags on `ir.rs`'s `Agg`: **41 paths, and only FOUR read either one** —
+`try_fused_hop_mask_agg` (2619), `try_filtered_scan_num_agg` and `try_scan_num_agg` read
+`null_on_empty`; `try_scan_str_agg` reads `numeric_only`; and one more re-emits both when it remaps
+slots. **THE NARROWING THAT MADE 41 TRACTABLE: `null_on_empty` is only ever TRUE for Gremlin**, so a
+path can carry this defect only if a GREMLIN traversal reaches it — which eliminates every
+multi-aggregate path at once, because Gremlin cannot express two aggregates in one traversal. That
+left `try_varlen_agg` and `try_scan_group_agg`.
+
+**THE HIT — `try_varlen_agg` (`fastpath.rs` ~4589):**
+
+      g.V().repeat(__.out('KNOWS')).times(2).has('age', eq('')).values('age').sum()
+          ts [null]   native [0]
+
+It **already tracked `cnt` for its own `Avg` arm** and simply never consulted it for `Sum`, so the arm
+had everything it needed and did not ask. The fix is the line its siblings already carry,
+`if agg.null_on_empty && cnt == 0 { Value::Null }` — 11 inserted lines, comment included.
+**`gremlin-fuzz` has never generated this shape**, which is why 2619's seed found only the one path.
+
+**ORACLED BEFORE IT WAS CLAIMED (rule cxxvi, learned the hard way at 2618/2619).** Forcing that arm's
+`Sum` to NULL unconditionally moved BOTH the empty row and the rows-survive row, which is what
+identified the path — not the reading of it.
+
+**AND A NEGATIVE RESULT, KEPT AS A TEST ROW SO THE NEXT SWEEP DOES NOT RE-DERIVE IT.** `numeric_only`
+does NOT diverge. The flag says Gremlin's `min()`/`max()` compare only numbers where GQL total-orders,
+and only one path reads it — but `g.V().values('name').max()` and `g.V().out('KNOWS').values('name')
+.max()` both answer `"vadas"` in BOTH engines, before and after a hop. `try_scan_group_agg` is also
+already correct: `g.V().group().by('lang').by(__.values('age').sum())` gives
+`{"null":27,"java":null,"rust":40}`, the `java` group's empty sum being NULL as Gremlin requires.
+
+**STILL OPEN FROM THE SWEEP.** 37 paths read neither flag. Most are `Count`-only, where neither
+applies. The ones that reduce a non-`Count` aggregate and were not reached this item:
+`try_scan_multi_agg`, `try_frontier_multi_agg(_wide)`, `try_scan_bool_agg`, `try_scan_temporal_agg`,
+`try_filtered_scan_str_agg`, `try_frontier_prop_agg`, `try_indexed_min_max`, `try_scan_percentile`.
+**The question for each is which SURFACE LANGUAGE can reach it with a flag set**, which is the cheap
+filter that turned this item's 41 into 2.
+
+**WHAT WAS SHIPPED.** The fix, plus two tests on `empty-reducer-2618.test.ts` (now 7): the var-length
+divergence asserted as a pair AND as the value with its OWN rows-survive control (`repeat(…).times(2)
+.values('age').sum()` → 59), and the `numeric_only` negative result. **A rows-survive control is PER
+PATH, not once** — a blanket NULL would otherwise pass on the new path.
+
+VERIFIED. `cargo clippy --all-targets --features capi -D warnings` 0; engine `cargo test`
+1423 + 4 + 13 + 727 + 0; all seven byte-identity fuzzers 57 pass / 0 fail;
+`LENKE_OPT_FUZZ_SEEDS=500000 rewrite_fuzz` ok in 100 s; `packages/native` **1448** (was 1446);
+`bun run fmt`/`check`/`fmt:check` 0. The diff is exactly the varlen arm plus the test rows.
+
 ## Item 2619: the empty-`sum()` divergence FIXED — and item 2618's mechanism was wrong
 
 **⚠️ THIS ITEM CORRECTS ITEM 2618's ENTRY BELOW.** That entry names `Expr::AggSubquery` as the

@@ -4586,7 +4586,17 @@ pub(super) fn try_varlen_agg(
                 }
             });
             if agg.func == AggFn::Sum {
-                Value::Num(total)
+                // SECOND INSTANCE OF ITEM 2619's DEFECT, found by sweeping every fused
+                // aggregate path for the flags on the node it answers (item 2620). Gremlin's
+                // `sum()` of nothing is NULL and GQL's is 0; `cnt` was already here for `Avg`,
+                // so this arm had everything it needed and did not ask.
+                // `g.V().repeat(__.out('KNOWS')).times(2).has('age', eq('')).values('age').sum()`
+                // answered 0 against the TS engine's null. `gremlin-fuzz` never reached it.
+                if agg.null_on_empty && cnt == 0 {
+                    Value::Null
+                } else {
+                    Value::Num(total)
+                }
             } else if cnt == 0 {
                 Value::Null
             } else {
