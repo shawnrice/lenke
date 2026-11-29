@@ -36747,3 +36747,55 @@ fn every_is_typed_category_accepts_its_own_kind_and_refuses_another() {
     // An unrecognised category is a PARSE error, which is why the `_ =>` arm is unreachable.
     assert!(crate::gql::parse("MATCH (v:N) RETURN v.s IS TYPED NUMERIC").is_err());
 }
+
+#[test]
+fn a_closed_record_schema_checks_every_field_kind_including_an_open_record() {
+    /*
+     * Item 2570: `record_matches_schema` — the checker behind `x IS TYPED RECORD { f :: TYPE … }`.
+     * Nine mutants, one per decision; five were caught by the cargo suite. Of the four survivors:
+     *
+     *   - accepting a NON-RECORD value against a closed schema was caught only by the DIFFERENTIAL
+     *     FUZZER (`20000 random queries render byte-identically`), never by a named test. A fuzzer
+     *     catch is coverage but not a contract — it depends on the generator reaching the shape — so
+     *     the deterministic row is here;
+     *   - the OPEN-`RECORD` field arm (a field typed bare `RECORD`, no braces) was REACHABLE and had
+     *     no coverage at all: a panic there was hit by neither suite, while the same probe's control
+     *     (the scalar field check) failed 1 and 2. Widening it to accept a non-record survived both.
+     *
+     * TWO arms are deliberately NOT asserted, both measured unreachable BY CONSTRUCTION: a malformed
+     * descriptor and a non-string category. The schema is NOT user data — `parse_record_schema`
+     * always emits `List[Str(category), Bool(not_null), nested]` and bakes it in as `Expr::Lit`, so
+     * no descriptor can arrive that is not a three-element list headed by a string. Mutants there are
+     * correct, not untested.
+     */
+    let nd = concat!(
+        "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{",
+        "\"s\":\"x\",\"r\":{\"k\":1},\"deep\":{\"inner\":{\"z\":2}},\"flat\":{\"inner\":9}}}"
+    );
+    let store = crate::ndjson::from_ndjson(nd).unwrap();
+    let ask = |q: &str| -> bool {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let out = run(&plan, &store);
+        assert_eq!(out.rows.len(), 1, "{q}");
+        match out.rows[0][0] {
+            Value::Bool(b) => b,
+            ref other => panic!("{q} answered {other:?}, not a boolean"),
+        }
+    };
+
+    for (q, want) in [
+        // The open-`RECORD` field type: only "is a record" is required, and it IS required.
+        ("v.deep IS TYPED RECORD { inner :: RECORD }", true),
+        ("v.flat IS TYPED RECORD { inner :: RECORD }", false), // inner is 9
+        ("v.deep IS TYPED RECORD { inner :: ANY RECORD }", true),
+        // A non-record value never conforms to a closed schema (the fuzzer's row, made explicit).
+        ("v.s IS TYPED RECORD { k :: integer }", false),
+        ("v.r IS TYPED RECORD { k :: integer }", true),
+    ] {
+        assert_eq!(
+            ask(&format!("MATCH (v:N) RETURN {q}")),
+            want,
+            "{q} should answer {want}"
+        );
+    }
+}

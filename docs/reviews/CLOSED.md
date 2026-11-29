@@ -134150,6 +134150,93 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2570: `record_matches_schema` — the closed-RECORD checker, and the arm the fuzzer was carrying
+
+The last unmutated function in `exec/scalar.rs` (78 KB, still no test module of its own).
+`x IS TYPED RECORD { f :: TYPE [NOT NULL], … }` desugars to `__is_typed_record`, which calls
+`record_matches_schema` — nine independent decisions, and the name appears in **no test, in either
+language**. Query-level coverage does exist: ten closed `TYPED RECORD {` queries in `exec/tests.rs`
+and ten in `gql-conformance.test.ts`.
+
+Nine mutants, one per decision, against the cargo suite:
+
+```text
+      a non-Record value accepted                 SURVIVED
+      the closed check (undeclared field) off      1 failed
+      a malformed descriptor accepted             SURVIVED
+      a malformed category accepted               SURVIVED
+      an absent required field accepted            1 failed
+      a null required field accepted               1 failed
+      the nested recursion skipped                 1 failed
+      the OPEN-`RECORD` field arm off             SURVIVED
+      the scalar field check skipped               1 failed
+```
+
+Five caught, four survivors. Against the whole `packages/native` suite (1441) one more fell — and it
+fell to **the differential fuzzer**, not a named test: `20000 random queries render byte-identically`
+catches a non-Record value being accepted. Rule lxxi earned its keep immediately: that row read `1
+fail`, which is the flake's signature, so it was re-run twice — consistently caught both times, and the
+failing row names the fuzzer.
+
+### THE PANIC PROBE, WITH A CONTROL
+
+```text
+      a malformed descriptor       panic -> NOT REACHED
+      a malformed category         panic -> NOT REACHED
+      the OPEN-`RECORD` field arm  panic -> NOT REACHED
+      the scalar field check       panic -> cargo 1, native 2   (control, reached)
+```
+
+The two malformed-shape arms are unreachable **by construction**, and this one is worth stating
+precisely: the schema is not user data. `parse_record_schema` always emits
+`List[Str(category), Bool(not_null), nested]` and bakes it in as `Expr::Lit`, so no descriptor can
+arrive that is not a three-element list whose head is a string. They are defensive code, and a
+surviving mutant there is correct.
+
+**The open-`RECORD` field arm is different: it is reachable and simply untested.** A field typed with a
+bare `RECORD` (no `{…}`) takes the `value_type_category` path, which yields category `"record"` with a
+NULL nested schema, landing on the `_ =>` arm that requires only that the value be a record. A probe
+printed what it answers today:
+
+```text
+      v.deep IS TYPED RECORD { inner :: RECORD }      -> true    (inner is a record)
+      v.flat IS TYPED RECORD { inner :: RECORD }      -> false   (inner is 9 — the arm R8 broke)
+      v.deep IS TYPED RECORD { inner :: ANY RECORD }  -> true
+      v.s    IS TYPED RECORD { k :: integer }         -> false   (a string is not a record)
+      v.r    IS TYPED RECORD { k :: integer }         -> true
+```
+
+### WHAT WAS SHIPPED
+
+Those five rows as a test, plus the measured reason written beside the two arms that stay unasserted.
+The non-Record row is included even though the fuzzer catches it: a random-query fuzzer catching a
+contract is **incidental coverage** — it depends on the generator reaching that shape — and one
+deterministic row costs nothing while making the contract legible. The other four decisions were
+already caught and get no new rows (the don't-add-where-caught rule).
+
+NEW RULE (lxxii) **A FUZZER CATCH IS COVERAGE, BUT NOT A CONTRACT.** When the only thing that fails for
+a mutant is a random differential fuzzer, the behaviour is observed, not specified: nothing names it,
+nothing explains it, and a generator change can silently drop it. Treat it as a reason to add ONE
+deterministic row, not as a reason to skip the row.
+
+### THE RE-RUN
+
+```text
+      a non-Record value accepted      (was FUZZER-ONLY)   1 failed
+      the OPEN-`RECORD` field arm off  (was SURVIVING)     1 failed
+      that arm widened to accept a NUMBER   (NEW mutant)   1 failed
+      the nested recursion weakened         (NEW mutant)   1 failed
+      the closed check off             (control)           1 failed
+      a malformed descriptor accepted                      SURVIVED, by construction
+      a malformed category accepted                        SURVIVED, by construction
+```
+
+Every REACHABLE decision is now caught by the **cargo suite alone** — the non-Record row no longer
+depends on the fuzzer happening to generate it. The two remaining survivors are the defensive arms whose
+input the parser cannot produce, and the reason is written beside them.
+
+Counts: engine **1389** (was 1388) + 4 + 13 + 725; core 54; codec 57; native 1441.
+
 ## Item 2569: `IS TYPED`'s category table — five of six mutants survive BOTH suites, and the parser's docstring is wrong
 
 2568's survey named `exec/scalar.rs`'s `scalar_is_typed(category, v)` as a SECOND vocabulary, distinct
