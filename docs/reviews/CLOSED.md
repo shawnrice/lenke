@@ -134150,6 +134150,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2630: eight survivors in one rung, and the duplicated loop body that explains six of them
+
+`detectNodeAggregate` (289 body lines, 2 loops, 3 accumulators, 25 outbound calls, decline 9), the
+own-logic census's next rung. Eleven line-addressed mutants, one full `packages/gql` run per arm
+against 5,791:
+
+      the projection arity gate takes width 2            9      exact seed ALWAYS skips the gate     0
+      folded arity 1 -> 2                                6      exact seed NEVER skips the gate      0
+      the grouped refusal never fires                    3      exactSeed always true                0
+                                                                exactSeed always false               0
+                                                                the seeded label recheck never fires 0
+                                                                the label recheck fires unseeded too 0
+                                                                groupBy alone no longer refuses      0
+                                                                collect/agg choice reads the LAST    0
+
+**EIGHT OF ELEVEN SURVIVE, and six of them are one cluster — so the first question is whether that
+code runs at all.** It does: a throw placed at the top of the first loop's branch fails **124 rows**,
+and the second loop's **57**. Both arms are heavily exercised, so "the function never runs" is not the
+explanation.
+
+**THE EXPLANATION IS THAT THE LOOP BODY IS WRITTEN TWICE AND THE TWO COPIES HAVE DIFFERENT REACHABLE
+STATE.** Lines 2062/2065/2073 (the `collect` arm, built when `folded === undefined`) have textually
+identical twins at 2124/2127/2135 (the `fold` arm). The twins are guarded — forcing the gate skip
+fails 8 rows there and the label recheck 6 — while the originals fail zero. A throw inside each branch
+says why:
+
+      collect arm, throw if a GATE exists       0 rows failed
+      collect arm, throw if SEEDED              0 rows failed
+      fold arm,    throw if a GATE exists      19 rows failed
+      fold arm,    throw if SEEDED             11 rows failed
+
+**On the collect arm `gate` and `seeded` are never present, and that is by construction, not by
+omission.** `collect` is built by `unfilteredScanAgg`, whose own guard refuses "a filter of any kind:
+a clause `WHERE`, an inline constraint, or an inline node `WHERE`" — so nothing that could produce a
+gate or a seek survives admission. Confirmed from the surface too: `MATCH (n:P) RETURN collect(n.n)`
+routes to `nodeAggregate`, and **every** filtered or seeded variant — a clause `WHERE`, an inline
+`{k: 'dup'}`, `WHERE n.k = $p`, `WHERE n.k = 'dup'` — takes no fast route at all. The same holds for
+`collect_list` and `stddev_pop`; the fold names behave identically on the plain shape and likewise
+fall off with a filter.
+
+**(cli) A DUPLICATED LOOP BODY CAN CARRY BRANCHES THAT ARE DEAD ON ONE COPY AND LIVE ON THE OTHER.**
+This is (cxxxiii)'s shared-text trap in its most consequential form: the same six lines are a coverage
+gap on one arm's reading and dead code on the other's, and only a throw per branch tells them apart.
+Mutating "the" line is meaningless when there are two.
+
+**SHIPPED: a comment, not a test, and the reasoning is the deliverable.** There is nothing to assert —
+unreachable code has no behaviour to pin, and a test exercising it would have to widen the admission
+first. What the comment records, at the lines themselves: that both branches are dead on this arm, the
+four throw measurements, the six zero-row mutants against the fold arm's 8 and 6, and **the actual
+risk — if `unfilteredScanAgg` is ever relaxed to accept a filtered or seeded shape, those two lines
+start running for the first time with no test behind them.** Widen them and the mutants together.
+
+**THE THREE LIVE PARTS ARE GUARDED:** the projection arity gate (9 rows), the folded arity (6) and the
+grouped refusal (3). Its `groupBy`-alone half fails zero, which is the same both-or-neither shape as
+item 2629's `where`/`gate` pair — `proj.groupKeys.length !== 0` covers every grouped shape that
+reaches here on its own.
+
+`packages/gql` stays **5791**; fmt/check/fmt:check 0.
+
 ## Item 2629: `detectHop2Projection` swept — two survivors, both defensive, and a stale claim corrected
 
 The own-logic census's heaviest untouched rung (246 body lines, 4 loops, 16 outbound calls, and the

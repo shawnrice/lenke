@@ -2061,6 +2061,30 @@ export const detectNodeAggregate = (
         // item 1610's designed-out hazard — exactness means nothing on a bucket walk.
         const exactSeed = seeded !== undefined && seedIsExact({ eqKey }, soleKey);
 
+        /*
+         * ITEM 2630: ON THIS ARM `gate` AND `seeded` ARE BOTH UNREACHABLE, and the two lines below
+         * that read them are inherited from the FOLD arm's copy of this loop. `collect` is built by
+         * `unfilteredScanAgg`, whose own guard refuses "a filter of any kind: a clause `WHERE`, an
+         * inline constraint, or an inline node `WHERE`" — so nothing that could produce a gate or a
+         * seek survives admission here.
+         *
+         * MEASURED, not read. A throw placed inside each branch, run against the whole suite:
+         *
+         *     collect arm, throw if a GATE exists      0 rows failed
+         *     collect arm, throw if SEEDED             0 rows failed
+         *     fold arm,    throw if a GATE exists     19 rows failed
+         *     fold arm,    throw if SEEDED            11 rows failed
+         *
+         * And six mutants of these lines — the gate skip forced both ways, `exactSeed` forced both
+         * ways, the label recheck forced both ways — each fail ZERO of 5,791 rows, while the fold
+         * arm's identical lines fail 8 and 6. That asymmetry is this comment's reason to exist: the
+         * code is dead, not untested, so there is nothing to assert and no bug to find in it.
+         *
+         * **THE RISK IS WIDENING THE ADMISSION.** If `unfilteredScanAgg` is ever relaxed to accept a
+         * filtered or seeded shape, these two lines start running for the first time with no test
+         * behind them. Widen them and the mutants together.
+         */
+
         for (const v of vertices) {
           if (seeded !== undefined && !matchesLabel(v, labelEff)) {
             continue;
