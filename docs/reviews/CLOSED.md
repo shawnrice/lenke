@@ -133934,3 +133934,53 @@ with `lib.rs` and `model.rs` covered through their callers.
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec 54, core 54,
 engine 1375 + 4 + 13 + 725 all unchanged (no code change this item); `bun run fmt`/`check`/`fmt:check` 0.
+
+## Item 2564 — **A THIRD, INDEPENDENT COPY of the record-key escape lives in the ENGINE's `ndjson.rs`, and its gaps are the OPPOSITE of the codec's.** Re-running 2562's mutant list on a reimplementation gave a DIFFERENT survivor set, including a wrong answer
+
+### THE CRITERION PICKED THE TARGET
+
+Applying 2563's criterion to the engine's candidate pairs, the function survey turned up something
+better than a pair: `crates/lenke-engine/src/ndjson.rs` defines its **own** `is_temporal_shaped`,
+`escape_record_key` and `unescape_record_key` — a character-for-character reimplementation of the
+three functions item 2562 had just fixed in `lenke-codec`, differing only in `Temporal::is_tag(bare)`
+where the codec says `model::is_temporal_tag(bare)`.
+
+All sixteen mentions are inside `ndjson.rs`, and **zero are in its test module**. Every consumer of
+each half goes through the pair, so the criterion says to expect blindness. I predicted the same split
+2562 measured.
+
+### THE SPLIT IS DIFFERENT, WHICH IS THE POINT
+
+```text
+                                        codec (2562)      ndjson (this item)
+      escape two @ (one side)             caught            caught
+      unescape two chars (one side)       caught            caught
+      BOTH use two (consistent)           SURVIVED          CAUGHT
+      a bare tag key becomes "shaped"     caught            SURVIVED
+      any @-leading key is "shaped"       SURVIVED          SURVIVED
+```
+
+**Two of five rows invert.** Only the `@user` row is a gap in both. The engine catches the consistent
+two-`@` edit — something asserts a literal NDJSON document, so a changed escape SPELLING is visible —
+and misses the collision the codec catches, because no fixture anywhere has a record key literally
+named after a temporal tag.
+
+**That survivor is a wrong answer.** Under it `is_temporal_shaped("date")` is true, so a record key
+`date` is written to the wire as `@date` — and the decoder's temporal path reads `{"@date": …}` back
+as a **temporal**, not a map entry. A plain property named `date` inside a record would change type
+on a snapshot round trip, and 1,375 engine tests say nothing.
+
+**So the lever gets sharper: a twin's gaps are not the same gaps.** "The twin is probably covered" and
+"the twin has the same hole" are both wrong defaults. 2562's fix does not transfer, and neither does
+2562's clean result — the mutant list transfers, the verdicts do not. Run it.
+
+### THE FIX
+
+The oracle is already in hand: the 16-row table item 2562 captured from the TS `escapeRecordKey`, which
+the codec's copy matches exactly. The engine's copy is the same contract, so the same table applies —
+and it is an outside implementation rather than either Rust copy's own inverse. Baked into
+`ndjson.rs`'s test module with its provenance, plus the explicit `is_temporal_shaped` rows (`date` is
+NOT shaped, `@date` is) that the collision mutant breaks.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1377** (was 1375) + 4 + 13 + 725,
+core 54, codec 54; `bun run fmt`/`check`/`fmt:check` 0.

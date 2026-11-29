@@ -1681,6 +1681,116 @@ enum Rec<'a> {
 
 #[cfg(test)]
 mod tests {
+
+    /*
+     * Item 2564: this module has its OWN `is_temporal_shaped` / `escape_record_key` /
+     * `unescape_record_key` — a character-for-character reimplementation of the trio in
+     * `lenke-codec`'s `json.rs`, differing only in which `is_tag` it calls. Item 2562 fixed that
+     * copy; re-running the same five mutants here gave an INVERTED survivor set:
+     *
+     *                                         codec (2562)   ndjson (here)
+     *     escape two @ (one side)               caught         caught
+     *     unescape two chars (one side)         caught         caught
+     *     BOTH use two (consistent)             SURVIVED       caught
+     *     a bare tag key becomes "shaped"       caught         SURVIVED
+     *     any @-leading key is "shaped"         SURVIVED       SURVIVED
+     *
+     * Two of five rows invert. A twin's gaps are not the same gaps.
+     *
+     * The surviving collision is a WRONG ANSWER: with the `bare.len() < k.len()` clause gone,
+     * `is_temporal_shaped("date")` is true, so a record key `date` goes to the wire as `@date` and
+     * the decoder's temporal path reads it back as a TEMPORAL rather than a map entry. No fixture
+     * anywhere has a record key named after a temporal tag, so all 1,375 engine tests passed.
+     *
+     * The table below is the one item 2562 captured from the TS `escapeRecordKey` in
+     * `packages/core/src/core/LenkeRecord.ts` (via `bun -e` importing `@lenke/core`), which the
+     * codec's copy matches exactly. It is an outside implementation rather than either Rust copy's
+     * own inverse, and the same contract governs all three.
+     */
+    #[test]
+    fn the_record_key_escape_matches_the_typescript_wire() {
+        // (key, escape(key), unescape(escape(key)), unescape(key)) as @lenke/core returned them
+        const TS: &[(&str, &str, &str, &str)] = &[
+            ("date", "date", "date", "date"),
+            ("@date", "@@date", "@date", "date"),
+            ("@@date", "@@@date", "@@date", "@date"),
+            ("@@@date", "@@@@date", "@@@date", "@@date"),
+            ("duration", "duration", "duration", "duration"),
+            ("@duration", "@@duration", "@duration", "duration"),
+            ("@user", "@user", "@user", "@user"),
+            ("@@user", "@@user", "@@user", "@@user"),
+            ("@id", "@id", "@id", "@id"),
+            ("user", "user", "user", "user"),
+            ("@localtime", "@@localtime", "@localtime", "localtime"),
+            (
+                "@zoned_datetime",
+                "@@zoned_datetime",
+                "@zoned_datetime",
+                "zoned_datetime",
+            ),
+            ("", "", "", ""),
+            ("@", "@", "@", "@"),
+            ("@@", "@@", "@@", "@@"),
+            ("@notatag", "@notatag", "@notatag", "@notatag"),
+        ];
+
+        for &(key, escaped, unescaped_escaped, unescaped_raw) in TS {
+            assert_eq!(
+                super::escape_record_key(key).as_ref(),
+                escaped,
+                "escaping {key:?} must emit the bytes TypeScript emits",
+            );
+            assert_eq!(
+                super::unescape_record_key(escaped),
+                unescaped_escaped,
+                "unescaping {escaped:?} must return what TypeScript returns",
+            );
+            assert_eq!(
+                super::unescape_record_key(key),
+                unescaped_raw,
+                "unescaping the raw {key:?} must return what TypeScript returns",
+            );
+        }
+
+        // Anti-vacuity: the table must contain keys that ARE escaped and keys that are NOT, or a
+        // pair of identity functions would satisfy every row.
+        let changed = TS.iter().filter(|(k, e, _, _)| k != e).count();
+
+        assert!(changed >= 6, "only {changed} rows actually escape");
+        assert!(TS.len() - changed >= 8, "too few untouched rows");
+    }
+
+    /// The collision the mutant creates, stated directly: a BARE temporal tag is not "shaped", so a
+    /// record key named `date` is never escaped and can never be read back as a temporal.
+    #[test]
+    fn a_bare_temporal_tag_is_not_a_temporal_shaped_key() {
+        for tag in [
+            "date",
+            "localtime",
+            "datetime",
+            "zoned_time",
+            "zoned_datetime",
+            "duration",
+        ] {
+            assert!(
+                !super::is_temporal_shaped(tag),
+                "{tag:?} has no leading @, so it cannot collide with the temporal wire form",
+            );
+
+            // And with one `@` it IS shaped — the other half of the clause, so the row above is a
+            // real constraint rather than a function that always answers false.
+            let sigil = format!("@{tag}");
+
+            assert!(
+                super::is_temporal_shaped(&sigil),
+                "{sigil:?} must be recognised as the temporal wire form",
+            );
+        }
+
+        // A non-tag is not shaped with or without the sigil.
+        assert!(!super::is_temporal_shaped("user"));
+        assert!(!super::is_temporal_shaped("@user"));
+    }
     use super::{
         from_ndjson, from_ndjson_threads, merge_ndjson, snapshot, to_ndjson, to_ndjson_threads,
     };
