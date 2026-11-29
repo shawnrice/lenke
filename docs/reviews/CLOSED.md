@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2624: a cost gate and a correctness guard, told apart — and the self-loop an earlier probe lacked
+
+The third application of rule cxxxi, and this time the oracle SPLIT the gates into two kinds rather
+than finding a wrong answer behind each. `bothLabelledHopCount` answers
+`MATCH (a:L)-[:T]->(b:L) RETURN count(*)` by counting the edges that touch the label's COMPLEMENT and
+subtracting from the type's bucket — 1.81 ms against 30.83 at 300,000 edges (item 2193), the entire
+far-label cost.
+
+      forced                                            every count across four fixtures
+      -------------------------------------------------------------------------------
+      the size gate never declines (complement always)   UNCHANGED
+      the size gate always declines (general path)       UNCHANGED
+      the in-pass made SYMMETRIC                         6 -> 5, but ONLY with a self-loop
+      the out-pass dropped                               6 -> 8 and 6 -> 7
+
+**SO `outside * 8 > total` IS PURELY A COST GATE, measured in BOTH directions.** Forced either way
+every answer is identical on every fixture — including a MINORITY-label one where the complement form
+is a LOSS but still correct. **The ASYMMETRY is the correctness guard**, and that is exactly what the
+docstring warns about:
+
+> "THE ARITHMETIC IS ASYMMETRIC ON PURPOSE, AND A SYMMETRIC VERSION IS WRONG … summing each off-label
+> vertex's in- and out-degree DOUBLE-COUNTS an edge whose two endpoints are both outside. **Item
+> 2193's ceiling probe did exactly that and still got the right answer, because its single off-label
+> vertex had no edges at all.**"
+
+**BOTH HALVES OF THAT SENTENCE NOW HAVE A ROW, and the second one is why this item is worth more than
+the first.** The gate needs FEW outside vertices and MANY edges, so with ONE outside vertex the only
+edge with BOTH endpoints outside is a SELF-LOOP on it — **the fixture precondition that has sat
+unexercised on this loop's own list for dozens of items.** With the loop the symmetric arithmetic
+answers 5 against 6; without it, 6 either way. The no-loop fixture is kept as a CONTROL so the
+witness row cannot be mistaken for a fixture that merely happens to pass — item 2193's blind spot,
+reproduced on purpose.
+
+The out-pass is load-bearing too and needs no loop to see (6 → 8 with it, 6 → 7 without).
+
+**TWO MUTANTS ARE MASKED** (rule cx): the `members === undefined` and `total === undefined` early
+returns. A graph with no `:L` vertex never reaches this rung — something upstream answers 0 first — so
+neither can be isolated from here.
+
+SHIPPED: `packages/gql/src/both-labelled-hop-complement.test.ts`, five tests — the count itself on
+both fixtures; the asymmetry witness WITH its no-loop control and a row proving the loop is really in
+the graph (9 edges against 8); the out-pass; the minority-label cost-gate row; and a DISCRIMINATING
+control (6 / 7 / 9 for both labels / near only / neither) without which every number above could be
+answering the same unlabelled question. Four of six mutants fail; the two survivors are the masked
+early returns. `packages/gql` **5763** (was 5758); gates 0 after two `padding-lines` corrections;
+`both-labelled-hop.ts` byte-compared against `crates/lenke-engine/target/2624/`.
+
 ## Item 2623: THREE implementations of one count, checked against each other — and two stale claims
 
 Item 2622's instrument (rule cxxxi) applied to the next dual-implementation rung.
