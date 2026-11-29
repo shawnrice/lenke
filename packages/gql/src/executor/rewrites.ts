@@ -2228,7 +2228,13 @@ const foldOneMatch = (clause: MatchClause): MatchClause => {
   // lets `pred.fn === alwaysTrue` and so lets `bareDegreeSum` take the hop.
   return kept.length === 0 ? { ...rest, patterns } : { ...rest, patterns, where: andExprOf(kept) };
 };
-const foldPageIntoReturn = (clauses: readonly Clause[]): readonly Clause[] => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2607, like `dropPassThroughWith`, `dropUnreadEdgeVar`,
+ * `dropUnreadPathVar` and `dropUnreadGroupBinds` — a route choice is answer-equivalent, so the
+ * differential suites cannot see a mutant in it, and item 2601 measured this pass unwiring from
+ * `PASSES` with ZERO failures. `page-fold-shape.test.ts` is the behaviour half.
+ */
+export const foldPageIntoReturn = (clauses: readonly Clause[]): readonly Clause[] => {
   if (clauses.length < 2) {
     return clauses;
   }

@@ -134150,6 +134150,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2607: one run proved FIFTEEN mutants unguarded — and the fold re-introduces a fuzzer-found divergence
+
+`foldPageIntoReturn` moves a `page` clause's `ORDER BY`/`OFFSET`/`LIMIT` onto the following `RETURN`
+— worth 3.72x on item 969's case — and was the fourth of the six unexported passes item 2601 flagged.
+It is now exported, like the four before it.
+
+**THE METHOD NOTE FIRST, because it saved fourteen suite runs.** Disabling the WHOLE pass (an
+unconditional `return clauses`) failed **ZERO** of the suite's 5701 rows. **If the whole pass is
+unguarded then every conjunct inside it is, by construction** — so there was nothing left to measure
+per-conjunct and the entire tick went into the assertions. One run replaced fifteen. (Item 2601's
+unwiring census had said the same from the pipeline side; this is the inside view of the same fact.)
+
+**THE WITNESS IS A DIVERGENCE THE DIFFERENTIAL FUZZER ALREADY FOUND, at `FUZZ_SEED=3076589914`
+(items 1054/1055), and its guard was unasserted.** The fold's justification is that a row-wise
+projection preserves row identity, so sorting-then-projecting and projecting-then-sorting give the
+same ordered rows — true of the ORDER, **not of FAULTS**. Measured here on four `k` values 1..4:
+
+      MATCH (n:T) ORDER BY n.k OFFSET 3 RETURN 1 / (n.k - 3) AS x
+          [{ x: 1 }] pristine
+          "division by zero" with the fault refusal dropped
+
+`OFFSET 3` keeps only `k = 4`; `k = 3`, the row that divides by zero, is one of the three the page
+discards. Unfolded the projection runs for survivors only; folded it runs for every row first and
+raises. **And the refusal's NARROWING matters as much as the refusal**: with no `OFFSET`/`LIMIT`
+nothing is dropped, both forms fault identically, and the fold must still happen — so a mutant that
+widens it to "never fold a faultable projection" now fails too.
+
+**THREE CONJUNCTS NO ROW CAN ISOLATE, each for a reason read off the parser (rule cx).** `RETURN *`
+parses to `star: true` AND `items: []`, so the star conjunct and the empty-items conjunct guard the
+identical shape and dropping either alone changes nothing. A `GROUP BY` projection carries an
+aggregate item, so `groupBy`/`having` sit behind the aggregate conjunct. **And the aggregate conjunct
+itself is only observable WITHOUT a `LIMIT`** — with one, the fault refusal covers the shape too,
+because an aggregate is not `cannotFault`. That last one is why the file carries both aggregate rows.
+
+**THE SHADOWING REFUSAL IS STRUCTURAL ONLY (rule cix again).** `MATCH (n:T) ORDER BY c LIMIT 2 RETURN
+n.k AS c` raises "variable `c` is not defined" with or without it, because the validator runs on the
+PRE-REWRITE clauses — so those rows read the clause list, including the BARE-VARIABLE half
+(`ORDER BY n LIMIT 2 RETURN n`), which a plain `it.alias` read would miss.
+
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/page-fold-shape.test.ts`, six tests: the fold
+itself (both `LIMIT` and `OFFSET` spellings, with the answer unchanged); the fault refusal with its
+witness and its narrowing; every projection shape in the refusal set; a projection that already pages
+or sorts (all three of `ORDER BY`/`LIMIT`/`OFFSET`); the shadowing refusal with its bare-variable half
+AND a non-vacuity row that still folds; and the three un-isolatable conjuncts' parser facts.
+**Twelve of the fifteen mutants now fail at least one row** (`having`, `star` and the empty-items
+guard stay silent, with their claims asserted instead).
+
+GATES. bun run fmt/check/fmt:check 0 — the first `check` caught an unnecessary `as never` of mine
+(`no-unnecessary-type-assertion`); `packages/gql` **5707** (was 5701); `rewrites.ts` byte-compared
+against the pristine copy under `crates/lenke-engine/target/2607/`, re-snapshotted after the export;
+both probes deleted the same tick. FOUR of item 2601's eight passes still have nothing asserting what
+they do: `dropVacuousPage`, `unoptionalizeForAggregate`, `inlineAggregateCall`,
+`normalizeCountOfBoundVar` — all unexported.
+
 ## Item 2606: TEN of twelve conjuncts unguarded — and the FIVE-SOURCE list is the arity question again
 
 `dropUnreadGroupBinds` is the real line-for-line twin of `dropUnreadEdgeVar`'s refusal block (item
