@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2623: THREE implementations of one count, checked against each other — and two stale claims
+
+Item 2622's instrument (rule cxxxi) applied to the next dual-implementation rung.
+`var-length-count.ts` holds **THREE** implementations of the same count — a `max <= 2` closed form, a
+level recurrence with trail corrections, and a per-source frontier walk — behind two choosers,
+`takesTheLevelRecurrence` and `perSourceAdmissible`, plus `perSourceBudget`, which abandons an
+attempt mid-flight. Forcing each, over twelve shapes spanning depths 1-5, walk / trail / acyclic,
+seeded and unseeded:
+
+      chooser forced                                        counts that MOVED
+      ---------------------------------------------------------------------------
+      takesTheLevelRecurrence -> false (the max<=2 form)     EIGHT of twelve
+      its `!spec.isTrail` clause dropped (caps walks at 4)   the two depth-5 WALKS (46->14, 12->8)
+      its trail bound 4 -> 3                                 the {1,4} TRAIL (21->13)
+      perSourceAdmissible -> true, -> false, budget -> 0      NONE
+
+**THE PER-SOURCE ROUTE AND THE RECURRENCE AGREE ON EVERY SHAPE**, including with the budget forced to
+0 so every attempt abandons mid-flight and falls back. That is the equivalence the file's design
+rests on — "an abandoned attempt costs at most what the route it falls back to was always going to
+cost" — and it was asserted nowhere. The fixture has 5 vertices and one seeded source, so
+`sources * 8 <= vertices` is naturally FALSE; forcing the gate TRUE is what makes the per-source
+route run here at all.
+
+**STALE CLAIM ONE, CORRECTED IN THIS COMMIT.** `takesTheLevelRecurrence`'s docstring said "a TRAIL at
+4 or more: still refused" and described "THE `spec.max === 3` CLAUSE … a SECOND LINE OF DEFENCE, not
+the active guard", on the reasoning that `detectVarLengthCount` refused `max > 3` for anything but a
+walk so a depth-4 trail never arrived. **The clause reads `spec.max <= 4`, a depth-4 trail DOES take
+the recurrence, and the bound is ACTIVE:** lowering it to 3 answers 13 against 21. The detector bound
+moved with item 692's depth-4 correction and the clause became live; the docstring did not follow.
+
+**STALE CLAIM TWO — AND AN ATTRIBUTION TRAP WORTH THE RULE.** The same docstring says a mutant
+dropping `!spec.isTrail` SURVIVES. **It does not:** that clause caps a WALK at depth 4, and a depth-5
+walk answers 14 against 46. The survival claim is true of the clause with the SAME TEXT in
+`varLengthDegreeCount`, a different function in the same file, which that function's own docstring
+documents as unreachable. **Two identical conditions in one file with OPPOSITE coverage** (rule cxi),
+and the only way to tell was to mutate each separately. This is rule cxxix's hazard moved from
+greping into reading: I had attributed one function's measured survival to the other's clause.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/var-length-route-equivalence.test.ts`, five tests: the eight
+depth-3+ counts the recurrence owns, each with the closed form's wrong number in a comment; the
+depth-4 trail; the depth-5 walks; a CONTROL pair (`max <= 2` and `ACYCLIC`) that no forcing moves, so
+a mutant that moved everything would not pass; and a row asserting WALK / TRAIL / ACYCLIC genuinely
+disagree (23 / 18 / 10), without which the other numbers could be mode-insensitive and prove nothing.
+Three of six choosers fail rows; the three that do not are the per-source trio, whose agreement IS
+the result. `packages/gql` **5758** (was 5753); gates 0; `var-length-count.ts` byte-compared.
+
 ## Item 2622: a rung with TWO implementations of one count — four wrong answers behind its cost gate
 
 Item 2615's census held `detectOptionalHopCount` and `detectOptionalGroupedHopCount` at TWO rows of

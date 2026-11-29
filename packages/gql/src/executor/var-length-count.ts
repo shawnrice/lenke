@@ -849,15 +849,23 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
  *   - a TRAIL at EXACTLY 3: the recurrence plus `reusedTrailsAt3`'s four-term correction
  *     (item 601). This is the DEFAULT spelling — `parsePathMode` returns `trail` with no keyword
  *     — so `-[:K]->{3}` lands here, and it is the shape that had no rung at all before.
- *   - a TRAIL at 4 or more: still refused. The correction grows a term per coinciding PAIR and
- *     the pairs start interacting; item 600 derived depth 3 and explicitly did not derive 4.
+ *   - a TRAIL at 4: admitted, via `trailsAt4From` and `buildTrail4Tables` (item 692's depth-4
+ *     correction). **This paragraph said "a TRAIL at 4 or more: still refused" until item 2623
+ *     measured it** — lowering the bound below to 3 moves a `{1,4}` trail count from 21 to 13.
+ *   - a TRAIL at 5 or more: still refused. The correction grows a term per coinciding PAIR and the
+ *     pairs start interacting; item 600 derived depth 3 and item 692 depth 4, and neither derived 5.
  *   - `max <= 2`: unchanged, runs the code it has always run.
  *
- * THE `spec.max === 3` CLAUSE IS A SECOND LINE OF DEFENCE, not the active guard, and a mutant
- * relaxing it to `spec.max >= 3` SURVIVES — including against the depth-4 test added for exactly
- * that. The reason is reachability: `detectVarLengthCount` already refuses `max > 3` for anything
- * but a walk, so a depth-4 trail never arrives here. The ACTIVE guard is that detector bound, and
- * mutating IT (to `max > 4`, or dropping the mode check) is CAUGHT.
+ * **THE TRAIL BOUND IS NOW `spec.max <= 4` AND IT IS LOAD-BEARING** — item 2623 forced it to 3 and
+ * the `{1,4}` trail answered 13 against 21. The paragraph here used to describe a `spec.max === 3`
+ * clause as "a SECOND LINE OF DEFENCE, not the active guard", on the reasoning that
+ * `detectVarLengthCount` refused `max > 3` for anything but a walk so a depth-4 trail never arrived.
+ * That detector bound has since moved with the depth-4 correction, and the clause became active.
+ *
+ * `!spec.isTrail` here is ALSO load-bearing: dropping it caps a WALK at depth 4, and a depth-5 walk
+ * answers 14 against 46. **Do not read `varLengthDegreeCount`'s note about its own `!spec.isTrail`
+ * being unreachable as applying to this one** — same condition, different function, opposite
+ * coverage (item 2623 mutated each separately to find that out).
  *
  * Kept anyway, for the same reason the `!spec.isTrail` clause was kept before this item: whoever
  * derives the depth-4 correction will relax the detector first, and this is then the one line
