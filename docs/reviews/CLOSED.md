@@ -134150,6 +134150,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2604: a rewrite that discards a PATTERN — six unguarded conjuncts, one of them a wrong answer
+
+`dropUnreadEdgeVar` carries the note "EXPORTED FOR ITS OWN TEST … a route choice is
+answer-equivalent", and it HAS one (`drop-unread-edge-var.test.ts`), plus an optional-match variant.
+Item 2601 still found it unwiring from `PASSES` with zero failures. Dropping its thirteen refusal
+conjuncts one at a time shows the same thing from the inside — left column the three focused files,
+right column the whole 5687-row suite (run only for the focused survivors):
+
+      the core `nameIsUnread` check                         6       -
+      the item-487 rel-var/node-name COLLISION guard        2       -
+      the `rel.where` gate                                  2       -
+      the item-2498 NODE-LEVEL `WHERE` guard                1       -
+      the un-quantified multi-segment gate                  1       -
+      the `hopFrom` gate                                    1       -
+      the rel-properties gate                               1       -
+      the `nested` / `subpathWhere` / `innerQ` / `unitRest` gates   0   0
+      the SINGLE-PATTERN gate                               0       0   <-- WRONG ANSWER
+      the NON-EMPTY-TAIL gate                               0       0
+
+**THE SINGLE-PATTERN GATE IS NOT A ROUTE CHOICE — IT KEEPS THE REWRITE FROM LOSING A PATTERN.** The
+function rebuilds its clause as `patterns: [pattern]`, one element, the first; with the gate gone a
+comma-separated second pattern is discarded in silence:
+
+      MATCH (x:P)-[e:T]->(y), (z:P) RETURN count(*)
+          pristine                      6
+          single-pattern gate dropped   2
+
+Three vertices, two `T` edges: two hops times three `(z:P)` rows is 6, and losing the second pattern
+leaves the two hops alone. Nothing in 5687 tests saw it. **The two guarded "past wrong answer" notes
+in the same refusal set (item 487's rel-var collision, item 2498's node-level `WHERE`) are pinned at
+2 and 1 failures — so the file's own cited hazards were covered and this structural one was not.**
+
+**THE OTHER FIVE ZEROES ARE REDUNDANT, AND THEY DO NOT ALL REST ON THE SAME CLAIM (rule cv).**
+Printed from the AST rather than assumed:
+
+- `((x)-[e:T]->{1,2}(y)){1,2}` carries `hopFrom` **and** `innerQ`, so the guarded `hopFrom` conjunct
+  refuses first — the chain item 2600 found for `unitRest`/`subpathWhere`, now extended to `innerQ`.
+- `( ((x)-[e:T]->(y)){1,2} ){1,2}` sets `nested` and leaves the OUTER segment's `rel.variable`
+  **undefined**, so the FIRST conjunct refuses. `hopFrom` is explicitly unused on that shape
+  (`ast.ts` says so), so the `hopFrom` chain does NOT cover this one — a different claim entirely.
+- the non-empty-tail gate is unreachable through the parser, exactly like item 2603's trailing-`WITH`
+  guard: `MATCH (x:P)-[e:T]->(y)` alone does not parse.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/unread-edge-var-shape.test.ts`, four tests: the drop on the
+single-pattern shape; the comma-pattern refusal asserted BOTH at the clause level (two patterns in,
+two out) and as the 6-row answer; the AST facts the four redundant gates rest on; and the
+non-empty-tail guard with both halves (the parse failure, and the guard refusing when the shape is
+reached by slicing the `RETURN` off). The two previously-unguarded gates now fail 1 each; the four
+redundant ones deliberately still survive, because the claims they rest on are what moved.
+
+**AND A NOTE ON THE MUTATOR.** Eight of the thirteen anchors appeared TWICE in `rewrites.ts` —
+`dropUnreadPathVar` has the same refusal set, line for line. That is rule (c) in the small, and it
+means the sibling needs its own pass: its conjuncts are a separate copy with separate coverage.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5691** (was 5687); `rewrites.ts` byte-compared
+against the pristine copy under `crates/lenke-engine/target/2604/`; the probe was deleted the same
+tick. SIX of item 2601's eight passes still have nothing asserting what they do, and all six need an
+export first.
+
 ## Item 2603: the 35x lever's refusal set — FOUR of eight conjuncts unguarded, and one is a WRONG ANSWER
 
 Item 2601's unwiring census named eight clause rewrites that could be deleted from `PASSES` in
