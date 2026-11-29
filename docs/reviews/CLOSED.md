@@ -134150,6 +134150,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2621: the OTHER `Agg` flag — the sweep came back clean and the divergence is elsewhere
+
+Items 2619 and 2620 each fixed a fused fastpath that ignored `null_on_empty` on the `Agg` node it was
+answering. `ir.rs` carries a second such flag — `numeric_only`, "`Min`/`Max` are NUMERIC reductions …
+the Gremlin contract: min()/max() only compare numbers" — and item 2620 left it untested because its
+fixture had no MIXED column. That was the precondition.
+
+**FIRST, A CORRECTION TO ITEM 2620's CENSUS.** It recorded `try_scan_str_agg` as a reader of
+`numeric_only`. **It is not one.** The only two mentions of the flag in all of `exec/fastpath.rs` are
+a DOCSTRING and a field COPY, so **NO fastpath checks it.** 2620's census used a word-match over each
+function's span and picked up the docstring of the function that follows.
+
+**AND NONE NEEDS TO, WHICH IS NOW MEASURED RATHER THAN READ.** `try_scan_temporal_agg`'s docstring
+gives the argument: "the general path's cross-type fault needs a group holding both a number and a
+non-number, and a packed temporal column's scanned values are all `Value::Temporal`". A mixed column
+is `Column::Gen`, which every packed arm declines. The two fastpath routes that CAN answer this shape
+— with the mixed value filtered out — agree in both engines: `out('R').has('k', gt(0)).values('k')
+.max()` is 30 in both, and `repeat(out('R')).times(2).values('k').max()` is 20 in both.
+
+**BUT THE MIXED COLUMN FOUND A DIVERGENCE SOMEWHERE ELSE, AND A LARGER ONE.** With `k` holding
+10, "zzz", 30, 20:
+
+      g.V().values('k').max()                             ts ["zzz"]   native FAULTS
+      g.V().values('k').min()                             ts [10]      native FAULTS
+      g.V().out('R').values('k').max()                    ts ["zzz"]   native FAULTS
+      g.V().group().by('g').by(__.values('k').max())      —            native FAULTS
+
+**TINKERPOP 3.7.3 AGREES WITH NATIVE: `ClassCastException` for all four.** And it does NOT throw for a
+HOMOGENEOUS non-numeric column — `g.V().values('g').max()` answers `[b]` — so **the contract is
+"mutually comparable", not "numeric", and the flag's name is narrower than its meaning.** That is why
+item 2620's `values('name').max()` agreed in both engines and read as a clean negative result.
+
+**WHY THIS IS A DECISION AND NOT A FIX — OWNER DECISION #17.** The TS behaviour is stated twice as a
+design choice: `fusedValuesAggregate`'s contract list says "`aggregateComparable`: the engine's TOTAL
+order via `compareTotal`, so strings, booleans and MIXED STREAMS work", and `foldProjectedMinMax`
+repeats it. THREE TS sites implement it and are verified against each other and against a plain
+JavaScript reduce, so changing it is a semantic change across all three.
+
+**The strongest argument FOR changing it is that the TS engine is already inconsistent with itself:**
+the sibling `aggregateNumber`'s docstring says "`asNumber` THROWS on a non-number (TinkerPop raises
+rather than coercing)". So TS follows TinkerPop's raise for `sum`/`mean` and deliberately does not for
+`min`/`max`. Nothing here changes it; the three divergent rows are `test.failing`, because a
+divergence in a value — or in whether there is a value at all rather than a fault — may never be
+excused by a registry entry.
+
+**SHIPPED:** `packages/native/src/minmax-cross-type-2621.test.ts`, seven tests — native faulting on
+all four mixed shapes; the homogeneous column agreeing (with TinkerPop's `[b]` recorded); the two
+clean fastpath routes; the three divergences as `test.failing`; and the TS side pinned exactly, so
+the decision has a before-picture. `packages/native` **1455** (was 1448); fmt/check/fmt:check 0.
+
+**ONE MORE THING, UNRELATED TO THIS ITEM BUT FOUND BY IT.** `480d68e7` (item 2620) went RED in CI on
+the GQL differential fuzzer at `FUZZ_SEED=3772843524`:
+
+      MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE (('aa' < (n.n OR 1e400)) AND (n.m.k < 1)))
+      RETURN t.n AS x, n.n AS y ORDER BY x, y
+          ts:     ok, six rows with y: null
+          native: err E_INVALID_VALUE (`||` requires boolean operands)
+
+**That is OWNER DECISION #2 — the 15th divergence, OPTIONAL MATCH plus a RAISING inline predicate,
+open since item 2440.** It is not caused by 2620: that change is in `try_varlen_agg`'s `Sum` arm and
+this query has no aggregate at all, so it is structurally unreachable. **The point worth recording is
+that this divergence makes CI intermittently red, and will keep doing so until the decision is
+taken** — the fuzzer reaches it on a random seed roughly as often as item 2618's did.
+
 ## Item 2620: item 2619's fix was a CLASS — the sweep found a second instance the fuzzer never reached
 
 Item 2619 fixed one fused fastpath that answered a Gremlin `sum()` while ignoring the `null_on_empty`
@@ -134159,7 +134223,7 @@ of every fused aggregate path.
 **THE CENSUS.** Every function in `exec/fastpath.rs` that reduces an aggregate, against the two
 documented flags on `ir.rs`'s `Agg`: **41 paths, and only FOUR read either one** —
 `try_fused_hop_mask_agg` (2619), `try_filtered_scan_num_agg` and `try_scan_num_agg` read
-`null_on_empty`; `try_scan_str_agg` reads `numeric_only`; and one more re-emits both when it remaps
+`null_on_empty`; ~~`try_scan_str_agg` reads `numeric_only`~~ **(WRONG - corrected at item 2621: NO fastpath reads it)**; and one more re-emits both when it remaps
 slots. **THE NARROWING THAT MADE 41 TRACTABLE: `null_on_empty` is only ever TRUE for Gremlin**, so a
 path can carry this defect only if a GREMLIN traversal reaches it — which eliminates every
 multi-aggregate path at once, because Gremlin cannot express two aggregates in one traversal. That
