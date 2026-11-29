@@ -909,6 +909,22 @@ export const detectChainFoldLevels = (
     node.args.length === 1
       ? node
       : undefined;
+  /*
+   * ITEM 2634: THREE MUTANTS HERE SURVIVE AND ALL THREE ARE PROVABLY HARMLESS, which the comment
+   * above is enough to see — so do not hunt a witness for any of them. Measured against 5,800
+   * tests, with this rung's body reachable from **1,137** of them (the highest in the sweep so far,
+   * against 124 and 3 elsewhere), and the other eight mutants of this function failing 7 to 18.
+   *
+   *   `foldedAggs[0]` -> `foldedAggs.at(-1)`        EQUIVALENT: the same line guards `length === 1`,
+   *                                                 so both read the one element there is.
+   *   `folded?.expr ?? weighted` sides swapped      EQUIVALENT: `weighted`'s FIRST conjunct is
+   *                                                 `folded === undefined`, so the two can never
+   *                                                 both be defined and `??` is symmetric here.
+   *   `folded?.argFn ?? compileExpr(...)` -> always  COST GATE: both paths identify the aggregate by
+   *   recompile                                     the SAME AST node (see above), so recompiling
+   *                                                 answers identically and only costs the work the
+   *                                                 cached `argFn` exists to save.
+   */
   const agg = folded?.expr ?? weighted;
 
   if (

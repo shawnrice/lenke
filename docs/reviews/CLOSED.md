@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2634: the most-reached rung in the sweep, and three survivors provable from their own neighbours
+
+`detectChainFoldLevels` (`chain-fold-levels.ts`, body 868-1000: 132 lines, 0 loops, 1 accumulator) —
+the UNGROUPED twin of item 2632's `detectChainGroupedLevels`, in the same file. Eleven line-addressed
+mutants, and **the first sweep run under item 2633's corrected method: every arm ran `bun test` AND
+`bun run check`**, against 5,800 pass / 0 fail and check 0.
+
+      REACHABILITY: the body throws        1137      the projection arity 1 -> 2            18
+      the far var reads the FIRST segment    13      the RETURN arity 1 -> 2                18
+      folded arity 1 -> 2                    12      the weighted arm needs folded          7
+      the agg ignores folded entirely        12      the aggregate arg arity 1 -> 2         7
+      ---- survivors ----                            folded reads the LAST agg               0
+      the agg prefers weighted over folded    0      argFn ignores folded, recompiles        0
+
+**THE REACHABILITY NUMBER IS 1,137, AND THAT IS THE POINT OF READING IT AS A MAGNITUDE (clvi).** This
+is the most-exercised rung the sweep has touched — against 124 at item 2630 and **3** at 2632 — so a
+survivor here is overwhelmingly likely to be structural rather than a gap, and all three are. Eight
+mutants fail 7 to 18 rows; the arity gates alone account for 18 each.
+
+**ALL THREE SURVIVORS ARE PROVABLE FROM THE LINES AROUND THEM — no witness hunt, no probe.**
+
+- `proj.foldedAggs[0]` → `.at(-1)`: **EQUIVALENT.** The same line guards
+  `proj.foldedAggs?.length === 1`, so both spellings read the one element there is.
+- `folded?.expr ?? weighted` with its sides swapped: **EQUIVALENT.** `weighted`'s FIRST conjunct is
+  `folded === undefined`, so the two can never both be defined and `??` is symmetric here. The
+  docstring above says exactly why — "TWO WAYS IN": `min`/`max`/`count` carry a `foldedAggs` entry
+  that `compileProjection` already lowered, `sum`/`avg` do not and go through `WEIGHTED`. Disjoint by
+  construction.
+- `folded?.argFn ?? compileExpr(agg.args[0])` → always recompile: **COST GATE.** Both paths identify
+  the aggregate "by the SAME object" (the docstring again), so recompiling answers identically and
+  costs exactly the work the cached `argFn` exists to save.
+
+**(clx) A `??` FALLBACK IS A NEW MUTANT DIRECTION, AND ITS SURVIVORS ARE USUALLY STRUCTURAL.** Swap
+the sides and drop each side: dropping `folded` fails 12 rows here (it is load-bearing), while
+swapping fails 0 (the operands are mutually exclusive) and dropping the cached half fails 0 (it is a
+cache). **The decisive question for a `??` is whether its two sides can both be defined at once** —
+which is the (cl) both-or-neither invariant wearing different clothes, and is read off the adjacent
+derivation rather than measured.
+
+**SHIPPED: one comment, no test.** It records all three classifications with the reasoning, the 1,137
+reachability figure, and the other eight mutants' 7-18, so the next sweep over this function does not
+pay the eleven runs again. **The throw mutant's `check=2` is a mutant artifact** — unreachable code
+after a `throw` — and carries no information, exactly as item 2633's caveat says to read it.
+
+`packages/gql` stays **5800**; fmt/check/fmt:check 0.
+
 ## Item 2633: a SIXTH kind of surviving mutant — one `tsc` catches and the test suite cannot
 
 `detectHop2GroupedCount` (`hop2-projection.ts`, body 1070-1160: 90 lines, 2 loops, 3 accumulators).
