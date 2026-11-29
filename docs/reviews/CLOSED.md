@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2614: the last untested pass, and item 2177's wrong answer back in full
+
+`unoptionalizeForAggregate` makes an `OPTIONAL MATCH` non-optional when the projection cannot see the
+difference, because every aggregate rung declines on an optional clause. Its own enumeration, 200k
+vertices / 200k edges, one case per process:
+
+      MATCH (n:P) OPTIONAL MATCH (n)-[:T]->(x) RETURN count(*)       8.12 ms TS   0.66 ms native
+      ...RETURN count(x)                                           410.12          1.30   ← 315x
+      ...RETURN max(x.age)                                         475.90          1.52   ← 313x
+
+It was the LAST pass in the pipeline without a behaviour test, and item 2612's body-disable (rule
+cxiii) **failed ZERO of 5731 rows** — so all 176 lines were unguarded by construction. **Three of the
+eleven mutants move an answer and every one is a WRONG answer:**
+
+      the `earlier` subtraction, or `bornHere` at all    count(x)               3 -> 1
+      the STAR-count refusal                             count(y), count(*)     r 3 -> 1
+      `items.every(hasAggregate)`                        a grouped projection   3 rows -> 1
+                                                         no aggregate at all    3 rows -> 1
+
+**THE FIRST IS ITEM 2177's BUG, REPRODUCED EXACTLY, AND BOTH ITS HALVES NOW FAIL.** Dropping
+`optional` does not merely stop the null-fill — it REMOVES the unmatched rows, which an aggregate over
+a variable bound EARLIER did see; and `patternVars` of `OPTIONAL MATCH (x)-[:E]->(y)` returns `x` too,
+because the clause references the anchor it joins to, so the `earlier` subtraction is what makes "born
+here" mean born here. The docstring records that a first version of that fix used `patternVars`
+directly and the wrong answer survived unchanged. **Both the fix and its subtlety were unasserted.**
+
+The pair is the witness rather than `count(x)` alone, and for the reason item 2177 names: beside a
+star count the rewrite refuses and the right answer comes out by accident
+(`RETURN count(x), count(*)` answers 3, 3 while `RETURN count(x)` alone answered 1).
+
+**AND THE DOCSTRING'S OWN REDUNDANCY CLAIM IS VERIFIED (rule lxxxviii).** It says two conditions are
+redundant today and kept deliberately; the run agrees, and finds three more unisolatable for reasons
+of their own — the five survivors are exactly these:
+
+- `!proj.star` and `groupBy`/`having` — the two the docstring names.
+- `items.length > 0` — `RETURN *` sets `star: true` AND `items: []`, so `!proj.star` refuses first.
+  **Item 2607's shape exactly**, which is now the third pass to have it.
+- `args.length === 1` — loosened to `>= 1` it admits `percentile_cont(y.n, 0.5)`, whose second
+  argument is a LITERAL and so vacuously "born here"; the nulls drop either way.
+- the `prev.optional` requirement — setting `optional: false` on an already non-optional clause is a
+  no-op, so it is caught only by the IDENTITY row (`toBe(clauses)`), not by any answer.
+
+**EVERY PASS IN THE PIPELINE NOW HAS A BEHAVIOUR TEST.** Across items 2603-2614 the sweep found
+**eight wrong answers**: the narrowing scope leak (2603), the discarded comma pattern (2604), the five
+expression sources (2606), the fault-ordering pair (2607/2609), the null-counting pair (2608), the
+FILTER-across-OPTIONAL 1-vs-3 (2613), and this one.
+
+GATES. bun run fmt/check/fmt:check 0, all three on the first run. `packages/gql` **5736** (was 5731);
+`rewrites.ts` byte-compared against `crates/lenke-engine/target/2614/`; probe deleted the same tick.
+
 ## Items 2612-2613: the body-disable census of the remaining nine, and the thinnest pass's wrong answer
 
 **ITEM 2612 — THE CENSUS.** Rule (cxvii) said item 2601's numbers for the ten "guarded" passes

@@ -1689,8 +1689,13 @@ const fuseAnchorThenHop = (clauses: readonly Clause[]): readonly Clause[] => {
  * key has to appear as a non-aggregate item and `RETURN` never sets `having` (only `SELECT` does).
  * Both stay because the implication runs through another part of the projection rather than
  * through anything local — the same reason `detectHopAggregate` keeps its `groupKeys` check.
+ *
+ * EXPORTED FOR ITS OWN TEST at item 2614. Item 2601 read this pass as unwired-in-silence and item
+ * 2612's body-disable confirmed it: an unconditional `return clauses` failed ZERO of 5731 rows, so
+ * every conjunct below was unguarded by construction. `unoptionalize-aggregate-shape.test.ts` is the
+ * behaviour half, and it reproduces item 2177's wrong answer plus two more.
  */
-const unoptionalizeForAggregate = (clauses: readonly Clause[]): readonly Clause[] => {
+export const unoptionalizeForAggregate = (clauses: readonly Clause[]): readonly Clause[] => {
   if (clauses.length < 2) {
     return clauses;
   }
