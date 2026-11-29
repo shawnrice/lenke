@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2633: a SIXTH kind of surviving mutant — one `tsc` catches and the test suite cannot
+
+`detectHop2GroupedCount` (`hop2-projection.ts`, body 1070-1160: 90 lines, 2 loops, 3 accumulators).
+Checked first for a shared body against `chain-fold-levels.ts` (cli), since item 2632 showed the two
+grouped rungs overlap on query shapes: only the generic `if (seen === undefined) {` idiom appears in
+both, so they are distinct implementations. **And the structural contrast is worth keeping: this rung
+counts ROWS (`n: 1`, `+= 1`) where `chainGroupedLevels` folds path-count FREQUENCIES (`n: f[v]`).**
+
+Twelve line-addressed mutants, one full `packages/gql` run per arm against 5,800:
+
+      REACHABILITY: the row loop throws        10      a new group counts 2                 8
+      REACHABILITY: a group REPEATS throws     10      a repeat group adds 2                8
+      groupKeys arity 1 -> 0                    4      a repeat group REPLACES              8
+      groupKeys arity 1 -> 2                    4      the emitted COLUMN NAMES swapped     8
+      projection arity 2 -> 1                   4      the emit drops the count column      8
+      projection arity 2 -> 3                   4      the undefined-item guard             0
+
+**ELEVEN OF TWELVE ARE CAUGHT and nothing needs adding** — the thinnest arm fails 4 rows. The
+emit-shape discipline earned itself: swapping the two column names and dropping the count column are
+both caught at 8 rows, so "for an output-shape claim assert the column names" is already enforced here.
+
+**THE ONE SURVIVOR IS TYPE-ENFORCED, WHICH IS A KIND THE TAXONOMY DID NOT HAVE.** Forcing
+`if (keyItem === undefined || aggItem === undefined) return null` never to fire fails **zero of 5,800
+tests** and produces **four typecheck errors** — one TS2322 and three TS18048 "possibly undefined" —
+because that guard is what narrows `proj.items.find(…)`'s `T | undefined` for the `keyItem.name` and
+`aggItem.name` reads below. At runtime it is unreachable: with `aggregating`, `countedGroups`, one
+group key and exactly two items, one item is the key and one is the count. **So the guard IS guarded,
+by `bun run check`, which runs in CI — there is nothing for a test to assert.** Commented at the line.
+
+**AND THAT EXPOSED A DEFECT IN MY OWN SWEEP METHOD: every arm since item 2626 ran `bun test` ALONE.**
+A mutant the typechecker catches was being scored as a survivor. Ten previously recorded survivors were
+re-run under `bun run check` to find out how much that mattered:
+
+      2633 undefined-item guard        check=2  tsErrors=4   <- genuinely type-enforced
+      2630 collect reads LAST item     check=1  tsErrors=0   <- `fmt:check`, see below
+      2629 where/gate check removed    check=1  tsErrors=0   <- oxlint, see below
+      the other seven                  check=0  tsErrors=0   <- stand exactly as recorded
+
+**NO PRIOR ENTRY NEEDS RECLASSIFYING, AND THE TWO NON-ZERO ROWS ARE WHY THE NEW RULE NEEDS A CAVEAT.**
+Neither is evidence about the code: `collect[collect.length - 1].expr` makes the line too long for
+**oxfmt**, and `… && false` trips **oxlint's `no-constant-condition`**. Both failures are properties of
+how I wrote the MUTANT, not of what the rung computes — the behavioural question stays answered by the
+test suite at 0 rows, so item 2630's dead-code finding and item 2629's both-or-neither classification
+both stand.
+
+**(clix) ADD `bun run check` TO EVERY MUTANT ARM, AND READ A NON-ZERO RESULT FOR ITS REASON.** A TS
+narrowing error says the GUARD is load-bearing for the type system — record it, write no test. A
+formatter or `no-constant-condition` complaint says the MUTANT is malformed — fix the mutant or ignore
+the result; it carries no information about coverage.
+
+**THE SIX KINDS OF SURVIVING MUTANT, one of each now produced:** COST GATE (2628), UNREACHABLE via an
+upstream pass (2629), BOTH-OR-NEITHER (2629), DEAD ON ONE COPY of a duplicated body (2630), EQUIVALENT
+(2631, 2632), **TYPE-ENFORCED (2633)** — and only the seventh case, GENUINELY UNGUARDED, earns a test
+(2627's untyped bucket sum, 2628's four admission-set members, 2632's eight).
+
+`packages/gql` stays **5800**; fmt/check/fmt:check 0.
+
 ## Item 2632: eight unguarded wrong answers in one rung — the thinnest-covered body the census has found
 
 `detectChainGroupedLevels` (`chain-fold-levels.ts`, body 1248-1341: 93 lines, 2 loops, 4 accumulators,

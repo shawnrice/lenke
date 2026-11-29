@@ -1104,6 +1104,17 @@ export const detectHop2GroupedCount = (
   const keyItem = proj.items.find((i) => !i.isAgg);
   const aggItem = proj.items.find((i) => i.isAgg);
 
+  /*
+   * ITEM 2633: THIS GUARD IS ENFORCED BY `tsc`, NOT BY A TEST. Forcing it never to fire fails ZERO
+   * of 5,800 tests and produces FOUR typecheck errors — one TS2322 plus three TS18048 "possibly
+   * undefined" — because it is what narrows `find`'s `T | undefined` for the `keyItem.name` and
+   * `aggItem.name` reads below. At runtime the arity gates above make it unreachable: with
+   * `aggregating`, `countedGroups`, one group key and exactly two items, one item is the key and
+   * one is the count. So there is nothing to assert here; `bun run check` is the gate.
+   *
+   * The rest of this rung is well covered — eleven of twelve mutants fail 4 to 10 rows, including
+   * the two emit-shape ones (swapping the column names, and dropping the count column) at 8 each.
+   */
   if (keyItem === undefined || aggItem === undefined) {
     return null;
   }
