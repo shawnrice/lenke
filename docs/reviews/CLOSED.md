@@ -134150,6 +134150,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2602: two pipeline censuses — the GQL detectors are fully guarded, SIX Gremlin dispatch arms are not
+
+Item 2601's unwiring instrument (cvi), applied to the two remaining pipelines. One comes back clean
+and the comparison between them is the finding.
+
+**THE GQL DETECTOR LIST IS FULLY GUARDED — 36 of 36.** `compileLinear` returns one field per
+compile-time detector; forcing each to `undefined` in turn and running ONLY
+`routes-fired.test.ts` (99 rows, ~1 s a run, so all 36 cost less than one full-suite pass):
+
+      chainFoldedAggregate 9 fail   nodeAggregate 8   countShortcut 6   nodeProjection 6
+      hopProjection 4   hop2FoldedAggregate 4   hop2Projection 3   chainProjection 3
+      chainDistinctLevels 3   distinctProjection 3   varLengthCount 2   shortestEndpointCount 2
+      groupHopShortcut 2   hop2GroupedCount 2   chainGroupedLevels 2   hop2OrderedProjection 2
+      chainOrderedProjection 2   multiNodeAggregate 2   groupedHopAggregate 2
+      … and FIFTEEN at exactly 1: optionalGroupedHopCount, optionalHopCount, forCount,
+      forProjection, optionalHopProjection, optionalOrderedProjection, groupCountShortcut,
+      reachShortcut, chainStarCount, hopDistinctProjection, chainGroupedCount,
+      hop2PagedProjection, chainPagedProjection, multiHopAggregate, nodeDistinctProjection,
+      groupedNodeAggregate
+      writes 0   <-- and that zero is CORRECT
+
+`writes` is not a detector: `routes-fired.test.ts` lists it in a `NON_DETECTORS` set, says why
+(item 1510 added it as a `boolean`), and disabling it fails **16** of the full suite's correctness
+rows. **That file is the model of what item 2601 found missing for `PASSES`** — it reads the
+compile-time struct, it has a growth guard so a new field cannot be silently unasserted, and it
+names its own exceptions. The fifteen single-row detectors are the thin end, which matters for item
+910's planned "share work between detectors" refactor: its named failure mode is a shape summary
+that silently stops a shortcut firing, and fifteen of them would announce that with one test each.
+
+**THE GREMLIN DISPATCH IS A DIFFERENT STORY: SIX OF TWELVE ARMS UNWIRE IN SILENCE.** `run`'s
+dispatch is an inline `??` chain in `executor/index.ts`; replacing one arm's call with `undefined`:
+
+      hopChainValuesShortcut 19 fail     nodeValuesWhereShortcut 2
+      hopValuesShortcut 11               nodeValuesShortcut 1, nodeValuesDedupeShortcut 1,
+                                         idSeededValuesShortcut 1
+
+      edgeValuesShortcut 0   valuesIsShortcut 0   valuesTailShortcut 0
+      seededNodeValuesShortcut 0   unindexedHasValuesShortcut 0   groupCountShortcut 0
+
+**All six are REACHED, not dead — and items 2596-2597 prove it from the other direction**:
+`edgeValuesShortcut`'s label gate fails 3 tests when forced always-false and 1 under the arity
+mutant. So the tests DO execute these arms; what nothing asserts is that `run` still CONSULTS them.
+This is rule (cvii) again, six times, on the other engine: each of the six has its own direct test
+(`has-values-scan.test.ts` calls its shortcut 12 times, `group-count-shortcut.test.ts` 7), and
+calling a function from a test keeps its BEHAVIOUR covered while saying nothing about its wiring.
+
+**WHY NO GUARD SHIPPED HERE, AND WHAT IT WOULD COST.** The GQL answer works because `compileLinear`
+RETURNS a struct a test can read. Gremlin has no compile-time structure: the route decision is the
+`??` chain itself, evaluated per call in the hottest path. The three cheap-looking options are each
+worse than nothing:
+
+- a names array beside the chain is a DUPLICATE — removing an arm from the chain would not fail it;
+- refactoring the chain into an array the dispatcher loops over is a hot-path change, and this repo
+  has measured that class at up to 16% on unrelated rows (items 1413/1440/1466), so it needs its own
+  A/B before it can be called free;
+- another direct-call test adds nothing, which is precisely why these six sit at zero already.
+
+So the honest outcome is the measurement plus the structural asymmetry it exposes: **the GQL engine
+is route-testable because its planner returns a value, and the Gremlin engine is not because its
+planner is control flow.** That is the thing to fix, and it is a perf-sensitive refactor to be
+measured, not a test to be written.
+
+GATES. No source file changed this tick; `rewrites.ts` and `executor/index.ts` were byte-compared
+against the pristine copies under `crates/lenke-engine/target/2602/` and `…/2602g/` after the mutant
+runs. bun run fmt/fmt:check 0.
+
 ## Item 2601: EIGHT of the optimizer's EIGHTEEN clause rewrites could be deleted in silence
 
 A new instrument, and the cheapest one yet: **unwire each pass from `rewrites.ts`'s `PASSES` list,
