@@ -2322,7 +2322,19 @@ export const foldPageIntoReturn = (clauses: readonly Clause[]): readonly Clause[
     },
   ];
 };
-const dropVacuousPage = (clauses: readonly Clause[]): readonly Clause[] => {
+/**
+ * Drop a `page` clause that pages NOTHING — no `LIMIT`, no non-zero `OFFSET` — when the sort it
+ * carries cannot be observed.
+ *
+ * EXPORTED FOR ITS OWN TEST at item 2609, like the five passes before it: a route choice is
+ * answer-equivalent, so the differential suites cannot see a mutant in it, and item 2601 measured
+ * this pass unwiring from `PASSES` with ZERO failures (2609 confirmed the same from the inside).
+ * `vacuous-page-shape.test.ts` is the behaviour half, and it records what each gate costs:
+ * `oneOrderFreeRow` is the ROW-ORDER contract (dropping a sort before a multi-row projection
+ * changes the order a query asked for), and `faultFreeSortKey` is a WRONG-ANSWER guard (a sort key
+ * that raises must still raise, even though its order is unobservable).
+ */
+export const dropVacuousPage = (clauses: readonly Clause[]): readonly Clause[] => {
   const out: Clause[] = [];
 
   for (let i = 0; i < clauses.length; i++) {

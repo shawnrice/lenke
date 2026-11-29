@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2609: a "cost" pass with TWO correctness gates — the row-order contract and a fault guard
+
+`dropVacuousPage` removes a `page` clause that pages NOTHING (no `LIMIT`, no non-zero `OFFSET`) when
+the sort it carries cannot be observed, which puts the query back on the clause shapes the detectors
+recognize. Sixth of item 2601's eight unwired-in-silence passes; now exported. Rule (cxiii) again:
+disabling the WHOLE body failed **ZERO** of 5712 rows, so all seven conjuncts were unguarded by
+construction.
+
+**TWO OF ITS FOUR GATES ARE CORRECTNESS GUARDS, NOT COST ONES**, and both witnesses need a fixture
+whose SCAN ORDER DIFFERS FROM ITS SORTED ORDER — `k` inserted 3, 1, 4, 2:
+
+      gate                query                                           pristine → mutant
+      oneOrderFreeRow     MATCH (n:T) ORDER BY n.k RETURN n.k AS c        [1,2,3,4] → [3,1,4,2]
+      faultFreeSortKey    MATCH (n:T) ORDER BY 1/(n.k-3) RETURN count(*)  RAISES    → [{c:4}]
+
+The first is the **ROW-ORDER CONTRACT**: an unordered result is a multiset here, but row order under
+an EXPLICIT `ORDER BY` is contracted, and dropping the sort before a multi-row projection returns the
+rows in scan order — the one thing the query asked not to happen. **With the vertices inserted in
+sorted order this witness is invisible**, which is why the fixture shuffles them.
+
+The second is a **WRONG ANSWER IN THE ERROR DIRECTION**: the sort key is evaluated even though its
+order cannot be seen, so a key that divides by zero must still raise; drop the check and the query
+answers 4 where it should fail. It is `foldPageIntoReturn`'s fault refusal (item 1056) mirrored —
+there folding made a query RAISE that should answer, here dropping makes a query ANSWER that should
+raise.
+
+**AND THE ANTI-VACUITY ROW CORRECTED AN ASSUMPTION OF MINE.** I expected `ORDER BY n.k + 1` to be
+dropped as fault-free; it is KEPT. `faultFreeSortKey` is CONSERVATIVE — only the plainest keys (a bare
+property read) qualify, so arithmetic refuses. The row now asserts that in both directions, which is
+what makes the gate non-vacuous.
+
+**ONE CONJUNCT IS GENUINELY REDUNDANT AND NO ROW CAN ISOLATE IT (rule cx).** The early `continue` for
+an empty sort list: with it removed the clause falls through to the gates below, where `[].every(…)`
+is VACUOUSLY TRUE and `oneOrderFreeRow` holds for a bare aggregate, so the clause is dropped on that
+path instead. It is an early exit, not a guard, and the test says so where the shape is asserted.
+
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/vacuous-page-shape.test.ts`, five tests: the
+drop (including the `OFFSET 0` half of the skip test); a `LIMIT` and a non-zero `OFFSET` keeping the
+clause, with their answers; the row-order contract across three multi-row projections (plain,
+`DISTINCT`, grouped); the fault guard with its raise and the conservative anti-vacuity row; and the
+structural shapes — a no-sort `OFFSET 0` page, a `LIMIT 0` page (which pages, so it stays), and a
+vacuous page followed by a `WITH` or a `FILTER` rather than a `RETURN`. **Six of the seven mutants now
+fail at least one row**, the seventh being the redundant early exit.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5717** (was 5712); `rewrites.ts` byte-compared
+against the pristine copy under `crates/lenke-engine/target/2609/`, which was snapshotted AFTER the
+export and verified to contain it (the failure mode item 2608 hit). Both probes deleted the same tick.
+TWO of item 2601's eight passes remain: `unoptionalizeForAggregate` (176 lines, and the pass that
+erases witnesses per rule cxiv) and `inlineAggregateCall` (16 lines).
+
 ## Item 2608: a null-semantics rewrite with TWO wrong answers behind one query — and the fixture lesson
 
 `normalizeCountOfBoundVar` turns `count(b)` into `count(*)` when `b` is bound by a NON-OPTIONAL
