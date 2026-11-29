@@ -405,6 +405,10 @@ export const detectOptionalGroupedHopCount = (
         continue;
       }
 
+      // ITEM 2631: `matched` IS A BOOLEAN IN DISGUISE — its only reader is the `matched === 0`
+      // below, so `matched += 2` is an EQUIVALENT mutant and fails zero of 5,791 rows. Nothing to
+      // test; do not hunt a witness for it. (The sibling `bump` counts ARE real: forcing the matched
+      // row to 2, or keying it on the anchor instead of the far end, each fail 5.)
       let matched = 0;
 
       for (const edge of edgesOfTypes(out ? vertex.adjFrom : vertex.adjTo, types)) {
@@ -412,6 +416,10 @@ export const detectOptionalGroupedHopCount = (
 
         // The far label is tested here exactly as `sideOfVertex` tests it, so both walks agree on WHICH
         // edges qualify.
+        // ITEM 2631: the `far !== undefined` half is a CALL-AVOIDING short-circuit, not a
+        // semantic — `matchesLabel(v, undefined)` returns true, so dropping it is an EQUIVALENT
+        // mutant (zero of 5,791 rows). Forcing the filter OFF entirely fails 1, which is the half
+        // that carries meaning.
         if (far !== undefined && !matchesLabel(other, far)) {
           continue;
         }

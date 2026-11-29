@@ -134150,6 +134150,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2631: nine of eleven caught, and the fourth kind of surviving mutant
+
+`detectOptionalGroupedHopCount` (`optional-hop.ts`, body 278-436: 158 lines, 3 loops, 2 accumulators,
+decline 2). **Almost every line in it reads `n=2` in the file — it is a near-identical twin of
+`detectOptionalHopCount` — so item 2630's (cli) applied by default and every mutant was
+line-addressed.** Reachability first this time (clii), not last:
+
+      REACHABILITY: the whole body throws        17      the matched row bumps 2                  5
+      REACHABILITY: throw if an anchor GATE      2       the matched row keys on the ANCHOR       5
+      the anchor gate never fires               2       the unmatched anchor bumps 1 not `add`    2
+      the unmatched anchor loses `?? null`      1       the far label filter never fires          1
+      the matched row loses `?? null`           1       ---- survivors ----
+                                                        the far label filter fires unconditionally 0
+                                                        the match counter double-counts            0
+
+**NINE OF ELEVEN ARE CAUGHT, and the OPTIONAL MATCH semantics are the guarded part** — both `?? null`
+defaults (the NULL-keyed group an unmatched anchor contributes) at 1 row each, the `add` vs 1 on the
+unmatched anchor at 2, and keying the matched row on the anchor instead of the far end at 5. The body
+is live but thin: 17 rows reach it at all, and a gate is present in 2 of them.
+
+**BOTH SURVIVORS ARE _EQUIVALENT MUTANTS_ — the mutated code computes the same thing. That is a
+FOURTH kind, distinct from the three this sweep has already produced.**
+
+- `if (far !== undefined && !matchesLabel(other, far))` → dropping the `far !== undefined` half.
+  `matchesLabel(v, undefined)` returns `true` (graph-queries.ts:362), so the half is a CALL-AVOIDING
+  short-circuit with no semantics in it. Forcing the filter OFF entirely fails 1 row — that is the
+  half that carries meaning.
+- `matched += 1` → `matched += 2`. `matched`'s only reader is the `if (matched === 0)` below it, so it
+  is a BOOLEAN IN DISGUISE and doubling it is invisible. **This is the shape item 2630 nearly
+  mis-read in the other direction**: there `deg` looked like a zero-test and turned out to be passed
+  to `add(…, deg, v)` as a real count. Read the consumer, both times.
+
+**THE FOUR KINDS OF SURVIVING MUTANT, now that the sweep has produced one of each:**
+
+      kind                     tell                                            verdict
+      ------------------------------------------------------------------------------------------
+      COST GATE (2628)         answer unchanged AND route unchanged;            record, no test
+                               the guarded helper already refuses the shape
+      UNREACHABLE (2629)       an upstream PASS gets there first                record, no test
+                               (`dropUnreadPathVar`, 74x)
+      BOTH-OR-NEITHER (2629)   INVERT fails, REMOVE does not                    record, no test
+      DEAD ON ONE COPY (2630)  a duplicated body; per-branch throw is 0 here    comment + the
+                               and >0 on the twin                               widening risk
+      EQUIVALENT (2631)        the mutated code COMPUTES THE SAME THING —       comment at the line
+                               a redundant short-circuit, or a counter whose
+                               only reader is `=== 0`
+
+      and the fifth, the one worth having:
+      GENUINELY UNGUARDED      the value moves and nothing notices              a test, with the
+                               (2627's untyped bucket sum, 2628's four           without-my-file
+                               admission-set members)                            control
+
+**SHIPPED: two comments, no test.** An equivalent mutant has nothing to assert — the two programs are
+the same program. What the comments do is stop the next hunt: each says the mutant is equivalent,
+gives its zero against the meaningful half's 1 or 5, and says not to look for a witness. Without that
+note the next sweep over this file pays the same two runs again.
+
+`packages/gql` stays **5791**; fmt/check/fmt:check 0.
+
 ## Item 2630: eight survivors in one rung, and the duplicated loop body that explains six of them
 
 `detectNodeAggregate` (289 body lines, 2 loops, 3 accumulators, 25 outbound calls, decline 9), the
