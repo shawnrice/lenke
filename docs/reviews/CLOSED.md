@@ -134150,6 +134150,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2626: the chooser census finished — and an ASYMMETRY that says which direction needs a test
+
+A sixteen-arm sweep forced each of the EIGHT remaining chooser gates TRUE then FALSE, one full
+`packages/gql` run per arm against 5,763 rows:
+
+      gate                            forced TRUE   forced FALSE
+      ------------------------------------------------------------
+      farDrivenFits                       202              0
+      startWalkFits                       154              0
+      farWalkFits                          94              0
+      undirectedDegreeSumFits              38              1   <- item 1086's unit test
+      endpointFoldBeatsRowWalk             10              8
+      trailMinAdmissible                    7              4
+      edgeDrivenBeatsNoCsrFallback          3              4
+      heapBeatsSort                         3              2
+
+**THE ASYMMETRY IS THE STRUCTURE, AND IT SPLITS THE EIGHT IN TWO.** An ADMISSIBILITY gate forced TRUE
+makes an inner walk answer a shape it cannot — 94 to 202 rows — while forced FALSE it merely declines
+to a path that is answer-equivalent. The four TWO-WAY choosers fail BOTH directions in single digits,
+because both of their implementations answer and route assertions pin each.
+
+**ITEM 1086 FOUND THIS FOR ONE GATE; THE SWEEP SHOWS IT HOLDS FOR THREE MORE.**
+`undirected-route-gate.test.ts` states it exactly — "BOTH answer correctly … so choosing the tally
+where the degree sum would do is SLOW, never WRONG, and no result-based test can tell them apart …
+THE OTHER DIRECTION NEEDS NO HELP HERE" — and that file is why `undirectedDegreeSumFits` is the one
+admissibility gate whose decline fails a row.
+
+**AND HERE A ROUTE ASSERTION CANNOT HELP EITHER, which is what this item adds over item 1086's.**
+With each of the three forced FALSE, a probe over eight hop shapes found the ANSWERS _and_ the
+`compileLinear` route record (`countShortcut`, `hopProjection`) **completely unchanged**: these gates
+choose a walk DIRECTION inside an already-compiled rung, below anything the route record exposes. So
+today a change making any of them always decline passes all 5,763 rows while silently removing a path
+whose misuse costs 94-202.
+
+**SHIPPED:** the three were private `const`s; they are now exported — following the precedent of the
+five already exported — and `packages/gql/src/hop-walk-route-gates.test.ts` asserts the DECISION, six
+tests: a START constraint admitting the start walk by predicate, inline OR label (item 286's label
+row, worth 28.341 ms on a four-vertex `:S` fixture) with an ANTI-VACUITY row; the five constraints it
+refuses because the walk never visits an edge or the far end; the far mirror; the bucket-soundness
+MATRIX; and the far-driven gate's three conditions plus its vacuous-label admission with a selective
+control. **All six sweep arms now fail rows.** `packages/gql` **5769** (was 5763); gates 0.
+
+**TWO CENSUS ENTRIES OF MINE WERE WRONG, both caught before any work.** (a) **`relWalkFits` DOES NOT
+EXIST** — it occurs once in the whole repo, inside a comment saying "No `relWalkFits` predicate: the
+lift itself IS [the test]" (shortcuts.ts:2485). My entry came from a word-match on PROSE, rule cxxix
+again. **Strike it from the census.** (b) `seekIsWorthIt` was listed as four implementations and is one
+shared function (corrected at 2625). **(cxxxvii) BEFORE SWEEPING A NAME, CONFIRM IT IS A DEFINITION:
+`grep -rln '^const <n>\|^export const <n>'` must return at least one file.**
+
+**AND TWO ASSERTIONS OF MINE WERE READ RATHER THAN MEASURED, both caught on the first run.** An EMPTY
+graph makes EVERY label vacuous, so `farDrivenFits(empty, …, LABEL)` is TRUE — no row here may use an
+empty graph for a label question. And `bucketSumsAreSound` is
+`types?.length === 1 || multiTypeEdgeCount === 0`, so a ONE-type probe cannot exercise it at all; the
+full four-cell matrix is asserted instead, three cells being the reason the fourth is safe.
+
 ## Item 2625: `seekIsWorthIt` is ALREADY COVERED — a census entry closed by measurement, and a plan of mine corrected
 
 A negative result, recorded so the next pass does not re-derive it. The chooser census listed
@@ -134198,7 +134253,7 @@ the item-176 file assert the PREDICATE, not a query answer — the shape memory'
 own-test` prescribes, already applied here. **Nothing was added this item: there was nothing missing.**
 
 The remaining census entries are `farWalkFits` / `startWalkFits` / `relWalkFits` /
-`undirectedDegreeSumFits` (shortcuts.ts), `farDrivenFits` / `edgeDrivenBeatsNoCsrFallback`
+`undirectedDegreeSumFits` (shortcuts.ts; ~~`relWalkFits`~~ **DOES NOT EXIST - corrected at 2626**), `farDrivenFits` / `edgeDrivenBeatsNoCsrFallback`
 (hop-projection.ts), `endpointFoldBeatsRowWalk`, `heapBeatsSort`, `trailMinAdmissible` — and the first
 question for each is now whether it is shared or per-site.
 

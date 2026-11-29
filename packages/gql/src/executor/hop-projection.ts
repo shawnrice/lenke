@@ -5600,7 +5600,12 @@ type DirectHop = { forward: boolean; type: string };
  * SIZES, so an edge in two buckets would be counted twice; this one only asks whether a bucket
  * exists (audit item 195).
  */
-const farDrivenFits = (
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2626. Forcing this FALSE — every hop projection driven from
+ * the START side — fails ZERO of 5,763 rows; forcing it TRUE fails 202. Slow, never wrong, and
+ * invisible to both an answer and a `compileLinear` route assertion.
+ */
+export const farDrivenFits = (
   graph: Graph,
   direct: DirectHop | undefined,
   onStart: boolean,

@@ -1527,7 +1527,13 @@ const startOnlyHopCount = (scan: HopScan, startVar: string | undefined): number 
  * These are asked ONCE per query — unlike the `!== undefined` tests inside the tally,
  * which are inline precisely because they run per EDGE.
  */
-const startWalkFits = (scan: HopScan): boolean => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2626. Forcing this FALSE — every constrained hop count
+ * routed through the per-edge tally — fails ZERO of 5,763 rows, while forcing it TRUE fails 154.
+ * The decline is slow, never wrong, and no answer OR route assertion can see it; see
+ * `hop-walk-route-gates.test.ts`, which follows `undirected-route-gate.test.ts` (item 1086).
+ */
+export const startWalkFits = (scan: HopScan): boolean => {
   const { graph, pred, pa, pb, types, inNear, inFar, inRel } = scan;
 
   return (
@@ -1564,7 +1570,11 @@ const startWalkFits = (scan: HopScan): boolean => {
 };
 
 /** The FAR mirror of {@link startWalkFits}, on mirrored conditions — the far LABEL included. */
-const farWalkFits = (scan: HopScan): boolean => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2626, for the same reason as its start-side twin: forcing
+ * this FALSE fails ZERO of 5,763 rows and forcing it TRUE fails 94.
+ */
+export const farWalkFits = (scan: HopScan): boolean => {
   const { graph, pred, pa, pb, types, inNear, inFar, inRel } = scan;
 
   return (
