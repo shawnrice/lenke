@@ -5558,3 +5558,90 @@ fn the_namespace_walk_refuses_an_unrenameable_filter_above_the_pattern() {
         "an open namespace at the root must never be oriented"
     );
 }
+
+#[test]
+fn an_all_null_in_list_cannot_reach_the_multi_value_seed() {
+    /*
+     * Item 2589: `apply_local`'s `Seed::Multi` arm builds the union with
+     * `union_of_seeks(..).expect("Seed::Multi carries at least two values")`, and its comment names
+     * the guarantee it trusts — "`seed_from_conjuncts` only emits `Multi` once
+     * `multi_seek_worth_it` has passed, which requires >= 2 values". So that clause is not a
+     * defensive nicety: it is the only thing between an all-null `IN` list and an optimizer PANIC.
+     *
+     * The input is reachable from an ordinary query. `multi_eq_target` DROPS nulls — correctly,
+     * since `k = null` is UNKNOWN and a `Filter` keeps only TRUE — so a list of nothing but nulls
+     * leaves an EMPTY value list, and above `normalize_pred`'s 32-item threshold the list stays an
+     * `Expr::In` and reaches the recognizer.
+     *
+     * MEASURED with the `values.len() < 2` clause dropped: the gate returns `true` for the empty
+     * list and `MATCH (v:N) WHERE v.k IN [33 nulls] AND v.u > 1` panics.
+     *
+     * TWO FIXTURE PROPERTIES ARE LOAD-BEARING, and item 2585 got the second one wrong:
+     *   - the list must exceed 32 items, or `normalize_pred` rewrites it and the `Expr::In` arm is
+     *     never reached (rule xciii);
+     *   - the OTHER conjunct must be UNSEEDABLE. With `v.j > 1` and `j` indexed, the range conjunct
+     *     wins the seed pick and `Seed::Multi` is never built at all — the plan comes back
+     *     `RangeSeek{j} <- Filter{In}` and nothing panics (rule xcvi).
+     */
+    let lines: Vec<String> = (0..20)
+        .map(|i| {
+            // `u` starts at ONE: the raising row below divides by it, and a zero divisor would
+            // fault in the EXECUTOR instead of exercising the planner. (My first fixture used
+            // `u = i` and died at `exec.rs`'s evaluation `expect` — the probe had not caught it
+            // because there `u` was ABSENT, making `2 % v.u` a NULL rather than a division.)
+            format!(
+                "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":{i},\"j\":{i},\"u\":{}}}}}",
+                i + 1
+            )
+        })
+        .collect();
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_index("k");
+    st.create_range_index("j");
+    assert!(
+        st.has_hash_index("k") && !st.has_hash_index("u") && !st.has_range_index("u"),
+        "`k` is indexed and `u` is not — the sibling conjunct must be unable to seed"
+    );
+
+    // The recognizer's own output: an all-null list yields a key and NO values. Asserted first, so
+    // the gate row below cannot pass for the wrong reason.
+    let all_null = Expr::In {
+        needle: Box::new(prop(0, "k")),
+        haystack: Box::new(Expr::Lit(Value::List(
+            (0..33).map(|_| Value::Null).collect(),
+        ))),
+    };
+    assert_eq!(
+        multi_eq_target(&all_null).map(|(k, v)| (k, v.len())),
+        Some(("k".to_string(), 0)),
+        "every null is dropped, leaving an empty value list"
+    );
+    // THE GUARD. `union_of_seeks` returns `None` for an empty list, and `apply_local` `.expect`s it
+    // to be `Some`, so this must stay false.
+    assert!(
+        !multi_seek_worth_it("k", &[], &st),
+        "an empty value list must never be worth a multi-value seed"
+    );
+    // The accept row that makes it non-vacuous: two values on the same indexed key DO pass.
+    assert!(
+        multi_seek_worth_it("k", &[Value::Num(1.0), Value::Num(2.0)], &st),
+        "control: two values on an indexed key are worth it"
+    );
+
+    // And end to end, through the shape that panics without the guard. Zero rows, because every
+    // arm of the `IN` was a null and nothing can equal one.
+    for q in [
+        "MATCH (v:N) WHERE v.k IN [NULLS] AND v.u > 1 RETURN count(*) AS c",
+        "MATCH (v:N) WHERE v.k IN [NULLS] AND 2 % v.u > 1 RETURN count(*) AS c",
+    ] {
+        let nulls = (0..33).map(|_| "null").collect::<Vec<_>>().join(", ");
+        let q = q.replace("NULLS", &nulls);
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(&q).unwrap(), &st);
+        let out = run(&plan, &st);
+        assert_eq!(
+            format!("{:?}", out.rows[0][0]),
+            format!("{:?}", Value::Num(0.0)),
+            "an all-null IN matches nothing: {q}"
+        );
+    }
+}

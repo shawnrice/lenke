@@ -134150,6 +134150,90 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2589: a THIRD reachable panic — and it refutes item 2585's own conclusion about the guard
+
+The `.expect` sweep from 2588's lesson, applied across the crate: **205 `.expect("…")` sites**, and
+the question for each is WHICH PRECHECK IT TRUSTS. `opt.rs` has 26, and the lead was immediate —
+**`apply_local` has FOUR and ZERO mentions in `opt/tests.rs`**, one of them:
+
+```rust
+// `expect` is sound because `seed_from_conjuncts` only emits `Multi` once
+// `multi_seek_worth_it` has passed, which requires >= 2 values.
+Seed::Multi(key, values) => union_of_seeks(l, &key, values)
+    .expect("Seed::Multi carries at least two values"),
+```
+
+That comment names `multi_seek_worth_it`'s `values.len() < 2` clause — **the clause item 2585
+called "DEFENSIVE and currently UNREACHABLE" and deliberately left unasserted.** It is not. It is
+the only thing between an all-null `IN` list and an optimizer panic.
+
+### THE INPUT, AND WHY 2585 MISSED IT
+
+`multi_eq_target` DROPS nulls (correctly: `k = null` is UNKNOWN and a `Filter` keeps only TRUE), so
+a list of nothing but nulls leaves an EMPTY value list. Above `normalize_pred`'s 32-item threshold
+the list stays an `Expr::In` and reaches the recognizer. Measured directly:
+
+```text
+      multi_eq_target(33 nulls)        = Some(("k", 0))     an empty value list, from a query
+      multi_seek_worth_it("k", [], idx) = false              the floor declines it
+      … with the `len() < 2` clause gone = true              admitted
+```
+
+And then the panic, with the fixture's sibling conjunct deciding everything:
+
+```text
+      query (k indexed, j indexed, u UNINDEXED)            live            clause dropped
+      v.k IN [33 nulls] AND v.j > 1                        0 rows          0 rows
+      v.k IN [33 nulls] AND v.u > 1                        0 rows          PANIC
+      v.k IN [33 nulls] AND 2 % v.u > 1                    0 rows          PANIC
+```
+
+**2585 missed it for two separate reasons, both worth recording.** Its mutant was `< 2` -> `< 1`,
+which still declines an empty list (0 < 1 holds), so only DROPPING the clause exposes it — the
+"three mutant directions" rule applied to a bound, where I ran two. And my first probe this tick
+used `AND v.j > 1` with `j` indexed, where the RANGE conjunct wins the seed pick and `Seed::Multi`
+is never built at all: the plan came back `RangeSeek{j} <- Filter{In}`. The panic needs the all-null
+`IN` to be **the only seedable conjunct**, which an UNINDEXED sibling arranges.
+
+NEW RULE (xcvi) **A SIBLING CONJUNCT CAN STEAL THE SEED AND HIDE THE RUNG UNDER TEST.** When a
+rewrite picks ONE conjunct out of a conjunction, every other seedable conjunct is a competing
+candidate — so a fixture where the sibling is indexed tests the sibling's rung, not yours. **Make
+every conjunct but the one under test UNSEEDABLE** (unindexed key, or a raising expression).
+
+### WHAT WAS SHIPPED
+
+A direct row (`multi_seek_worth_it(key, &[], idx)` is false, with `multi_eq_target`'s empty-list
+output asserted first so the row cannot go vacuous) and the two query rows above, which answer 0
+rows and must not panic. Item 2585's entry is corrected in the same commit: its "defensive and
+unreachable" sentence is struck and pointed here.
+
+### THE RE-RUN, AND WHY ONE DIRECTION STILL SURVIVES ON PURPOSE
+
+```text
+      the `len() < 2` clause DROPPED              1 failed
+      the NULL skip dropped                       3 failed
+      `< 2` -> `< 1` (the direction 2585 ran)     SURVIVED, correctly
+      union_of_seeks: empty -> a bare `Scan`      SURVIVED, same guard
+```
+
+**`< 1` surviving is the point, not a gap.** For an empty list `0 < 1` still holds, so that mutant
+declines exactly where the live code declines — it is answer-equivalent, and no test can or should
+catch it. Only removing the clause admits the empty list. A numeric bound has three mutant
+directions and 2585 ran two of them; this is what the third one was for.
+
+The fourth mutant is the same hazard from the other side: `union_of_seeks` returning a bare `Scan`
+instead of `None` for an empty list would be a WRONG ANSWER rather than a panic (an unfiltered scan
+of every node), and it survives for the same reason — the `len() < 2` clause declines first. One
+guard, two failure modes behind it, which is worth knowing before anyone "simplifies" either.
+
+**My own fixture failed first, for a reason the probe had hidden.** The raising row
+(`2 % v.u > 1`) needs `u` to be non-zero: the probe's fixture had no `u` at all, so `2 % v.u` was a
+NULL, while the test's fixture set `u = i` and node 0 divided by zero — a fault in the EXECUTOR, at
+`exec.rs`'s evaluation `expect`, nothing to do with the planner. `u = i + 1` fixes it. Fifth tick in
+ten where the first run caught a row of mine.
+
+Counts: engine **1419** (was 1418) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2588: the ORIENTATION namespace walk — a REACHABLE PANIC behind the renameability check
 
 `opt.rs`'s `orient_eligible` -> `orient_scan` -> `orient_apply`, the walk that decides whether a
@@ -134560,10 +134644,13 @@ ambiguous. Each has its own coverage; an anchor collision is a finding (2565/257
 Four ticks running the re-run caught a weak row of mine; this time it did not — every row it was
 written for moved. The two survivors are left with their reasons recorded instead:
 
-- **the `len() < 2` floor** is unreachable from a query, as its own comment already establishes
-  (`normalize_pred` turns a one-element `IN` into a plain `Eq`, which the single-seek branch takes
-  first). Asserting it would mean asserting a branch no input reaches. It is kept, and now
-  documented as the clause that MASKS the drop on the short path.
+- **the `len() < 2` floor** ~~is unreachable from a query~~ **— WRONG, corrected at item 2589.**
+  `apply_local`'s `Seed::Multi` arm `.expect`s exactly this clause's guarantee, and an all-null
+  `IN` list above the 32-item threshold reaches it: `multi_eq_target` drops every null, leaving an
+  EMPTY value list, and with the clause gone the optimizer PANICS. The mutant run here (`< 2` ->
+  `< 1`) could not see it, because 0 < 1 still declines — only DROPPING the clause exposes it. See
+  item 2589 for the input and the measurement. The clause is also what masks the drop on the short
+  path, which is what this entry originally recorded.
 - **a missing `seed_fraction`** can only follow an index that exists but offers no measurable
   bucket; I could not construct one, so the row is not written rather than written vacuously. The
   mutant is answer-equivalent either way — the union over seekable values is correct, only its
