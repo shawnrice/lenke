@@ -952,18 +952,22 @@ export const scanWhereValuesResidual = (
  * be insertion order only by accident of the implementation. Gremlin results are compared ORDERED
  * by the differential fuzzer, so the test file asserts the sequence rather than the set.
  */
-const nodeValuesDedupeWalk = function* (
-  graph: Graph,
-  labels: readonly string[] | undefined,
-  key: string,
-): Generator<unknown> {
+const nodeValuesDedupeWalk = function* (graph: Graph, key: string): Generator<unknown> {
   const keep = valueDedupeFilter();
 
+  /*
+   * NO LABEL GATE, AND THAT IS A CONTRACT WITH THE ONLY CALLER, not an omission. Item 2595 took a
+   * `labels` parameter out of this walk after measuring that nothing could reach the gate it fed:
+   * `nodeValuesDedupeShortcut` below REFUSES a `hasLabel` outright (`shape.label !== undefined`),
+   * for the measured 2.3x regression its own comment records, so the one call site passed
+   * `undefined` every time and `labels.some(...)` was dead. An always-false gate there moved no
+   * answer in any suite — the check item 2594 used to tell "uncovered" from "unreachable".
+   *
+   * "A gate nothing can observe comes out rather than staying untested" is this file's own rule,
+   * stated 40 lines below where the typechecker caught a `scope` guard of the same kind. If the
+   * shortcut ever admits a label, the gate comes back WITH the row that proves it runs.
+   */
   for (const v of graph.vertices) {
-    if (labels !== undefined && !labels.some((l) => v.labels.has(l))) {
-      continue;
-    }
-
     const props = v.properties;
 
     if (key in props && keep(props[key])) {
@@ -1056,7 +1060,7 @@ export const nodeValuesDedupeShortcut = (plan: Plan, graph: Graph): NodeValues |
   const { key } = shape.proj;
 
   return {
-    [Symbol.iterator]: () => nodeValuesDedupeWalk(graph, undefined, key),
+    [Symbol.iterator]: () => nodeValuesDedupeWalk(graph, key),
     /*
      * **A PLAIN LOOP, NOT A GENERATOR SPREAD (item 2322)** — items 2319/2320/2321 measured this
      * pattern at 2.83x / 3.86x / 3.47x, and `graph.vertices` is MATERIALIZED, which is item 2321's test

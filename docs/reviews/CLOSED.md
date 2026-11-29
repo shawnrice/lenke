@@ -134150,6 +134150,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2595: the two unreached rungs, settled in opposite directions — one wrong answer, one dead gate
+
+Item 2594 left two surviving arity mutants it could not call findings: an always-false gate in each
+rung moved no answer, which proved only that nothing ENTERED them. Both are now resolved, and the
+two outcomes are the two halves of that ambiguity.
+
+**ONE IS A LIVE WRONG ANSWER, AND THE ENTRY CONDITION IS WHY 2594's PROBE MISSED IT.**
+`count-shortcut.ts`'s filter loop lives in `bothChainCount`, which its own docstring defines as "a
+hop chain containing at least one `both`" (item 1091) and which only takes a chain of TWO OR MORE
+hops. 2594 probed `hasLabel('A','B').out('R').count()` — one hop, no `both` — so the rung was never
+reached. Give it the shape it wants and the diff is immediate:
+
+      query                                             engine   arity mutant   always-false
+      hasLabel('A','B').both('R').both('R').count()        4           2              0
+      hasLabel('A','B').out('R').both('R').count()         3           2              0
+      hasLabel('A').both('R').both('R').count()            2           2              2
+      hasLabel('A','B').both('R').count()  (ONE hop)       3           3              3
+
+The always-false column is what proves entry; the arity column is the wrong answer. The single-label
+rows and the one-hop row do not move, which is exactly why the gap survived: every spelling the
+suite had was one of those.
+
+**THE OTHER IS DEAD CODE, AND IT IS NOW GONE RATHER THAN TESTED.** `nodeValuesDedupeWalk` took a
+`labels` parameter and gated on `labels.some(…)`. It has exactly ONE caller,
+`nodeValuesDedupeShortcut`, which REFUSES a `hasLabel` outright (`shape.label !== undefined`) — for a
+measured 2.3x regression its own comment records in full — so `undefined` was passed every time and
+the gate could not run. **The mechanism is named and documented, which is the standard this repo
+sets for calling something unreachable.** The file also states the policy to apply: "A gate nothing
+can observe comes out rather than staying untested — item 1016's rule", written 40 lines away where
+`tsc` caught a `scope` guard of the same kind. So the parameter and the gate came out, with a note in
+their place recording what would have to come back with them.
+
+**WHAT WAS SHIPPED.** Three rows in `packages/gremlin/src/arity-2595.test.ts` — the two-hop
+`both.both` chain (the labels are DISJOINT, so `either === onlyA + onlyB` is the identity a
+first-label-only reader cannot satisfy), the mixed `out`+`both` chain (a genuinely different
+arithmetic: TinkerPop 3.7.3 gives `both.out` 8 against `out.both` 6, so it is a second route rather
+than a restatement), and the ONE-hop control, asserted and labelled so a reader does not mistake it
+for coverage of the loop. Two of the three catch the mutant; the control is recorded as deliberate.
+Plus the dead-parameter removal in `node-values.ts`.
+
+**THE GENERAL LESSON, AND IT IS THE SHARPEST ONE THE ARITY SWEEP HAS PRODUCED:** when an
+always-false gate says a rung is unreached, the next step is to READ THE RUNG'S OWN DEFINITION for
+the shape it wants, not to try more queries. `bothChainCount` says "containing at least one `both`"
+in its first line. One hop versus two, and `out` versus `both`, were the whole difference between a
+survivor that looks dead and a wrong answer in a shipped count.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gremlin` **2932** (was 2929); `bun run fuzz gremlin`
+clean. No Rust crate was touched, so no cargo gate and no rewrite_fuzz is owed. `count-shortcut.ts`
+was byte-compared against its pristine copy after the mutant runs; the probe was deleted the same
+tick.
+
 ## Item 2594: the arity sweep's fourth parser — a WRONG ANSWER, and TWO rungs no probe can reach
 
 The TS Gremlin surface is a fluent BUILDER, not a text parser, so there is no comma loop to mutate:
