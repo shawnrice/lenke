@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2601: EIGHT of the optimizer's EIGHTEEN clause rewrites could be deleted in silence
+
+A new instrument, and the cheapest one yet: **unwire each pass from `rewrites.ts`'s `PASSES` list,
+one at a time, and count failures.** A clause rewrite is answer-equivalent by construction —
+optimizing must not change the answer — so deleting one cannot fail a correctness test. What the
+census measures is therefore not correctness but whether anybody would NOTICE losing a lever. Against
+the package's 5680 tests:
+
+      inlineTrailingLet            31 fail      dropUnreadPathVar             3
+      normalizeAliasSortKeys        7           liftStartProps                3
+      inlineCorrelatedCall          6           spliceChainedPatterns         2
+      fuseAnchorThenHop             4           foldLabelTestsIntoPatterns    1
+      inlineTrailingFilter          1           dropVacuousQuantifier         1   (item 2600)
+
+      dropPassThroughWith           0           foldPageIntoReturn            0
+      dropVacuousPage               0           unoptionalizeForAggregate     0
+      dropUnreadEdgeVar             0           inlineAggregateCall           0
+      dropUnreadGroupBinds          0           normalizeCountOfBoundVar      0
+
+**EIGHT AT ZERO, and every one of them documents a measured win** — `dropPassThroughWith` alone is
+**35x** (a `WITH` that projects only already-bound variables blocks every hop shortcut: 261.28 ms
+against 7.36 for the elided spelling, item 2203). Any of the eight could be dropped from the pipeline
+by a bad merge or a careless edit and the suite would stay green while the engine quietly stopped
+optimizing.
+
+**BEING UNIT-TESTED IS NOT BEING WIRED, and `dropUnreadEdgeVar` is the proof.** Its docstring says
+"EXPORTED FOR ITS OWN TEST, like `dropUnreadPathVar` — a route choice is answer-equivalent", it has
+that test, and it still unwired without a single failure. The function's BEHAVIOUR and its PRESENCE
+in the list are two separate claims; only the first was guarded. The ten non-zero rows are guarded
+only INCIDENTALLY, by route assertions written for other reasons.
+
+**THE FIX IS ONE GUARD FOR ALL EIGHTEEN**, not eight new route tests. `rewrites.ts` now exports
+`REWRITE_PASS_NAMES` (`PASSES.map((p) => p.name)` — an arrow assigned to a `const` carries the
+variable's name), and `packages/gql/src/rewrite-passes.test.ts` pins the names AND THE ORDER against
+a hard-coded list. The order is load-bearing and was equally unasserted: three constraints are
+documented in the file (`foldLabelTestsIntoPatterns` must precede the passes that select on
+`pred.fn === alwaysTrue`, item 1303; `dropUnreadEdgeVar` before `dropUnreadPathVar` before
+`dropUnreadGroupBinds`; `liftStartProps` after `fuseAnchorThenHop`, item 778), and each is repeated as
+a comment beside the entry it constrains. Plus an anti-vacuity row: no blank names, no duplicates,
+exactly 18.
+
+A hard-coded expectation is deliberate here — adding a pass is a one-line edit, and adding or removing
+one should be a decision somebody sees rather than a silent change to what the engine optimizes.
+
+Teeth verified by re-running the unwiring mutants against the new file: `dropPassThroughWith`,
+`dropVacuousPage`, `inlineCorrelatedCall` and `liftStartProps` (the LAST entry, which needed its own
+anchor shape in the mutator) each fail 2 of 2.
+
+**WHAT THIS DOES NOT DO.** It does not test that the eight actually FIRE on the shapes they target —
+six of the eight are not even exported, so a structural test would need an export first, exactly as
+`dropUnreadEdgeVar` and `dropUnreadPathVar` already have. That stays open as ordinary work, and the
+census above is the priority order for it.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5682** (was 5680); `rewrites.ts` byte-compared
+against the pristine copy under `crates/lenke-engine/target/2601/`, re-snapshotted after the export
+landed so a restore could not revert it.
+
 ## Item 2600: the GQL route-decider census, and a docstring that had the redundancy list wrong
 
 Two passes this tick, and the second is where the finding is.

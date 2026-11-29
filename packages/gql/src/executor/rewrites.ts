@@ -2850,6 +2850,28 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   liftStartProps,
 ];
 
+/**
+ * THE PIPELINE'S OWN CONTENTS, exported so that REMOVING a pass is a test failure — item 2601.
+ *
+ * Every pass above is ANSWER-EQUIVALENT by construction (optimizing must not change the answer), so
+ * deleting one from this list cannot fail a correctness test. Measured, one unwiring at a time
+ * against the package's 5680 tests: `inlineTrailingLet` 31 failures, `normalizeAliasSortKeys` 7,
+ * `inlineCorrelatedCall` 6, `fuseAnchorThenHop` 4, `dropUnreadPathVar` 3, `liftStartProps` 3,
+ * `spliceChainedPatterns` 2, `foldLabelTestsIntoPatterns` 1, `inlineTrailingFilter` 1,
+ * `dropVacuousQuantifier` 1 — and **EIGHT at ZERO**: `dropPassThroughWith`, `dropVacuousPage`,
+ * `dropUnreadEdgeVar`, `dropUnreadGroupBinds`, `foldPageIntoReturn`, `unoptionalizeForAggregate`,
+ * `inlineAggregateCall`, `normalizeCountOfBoundVar`. Each of those documents a measured win (35x for
+ * `dropPassThroughWith` alone) that could have been deleted in silence.
+ *
+ * **BEING UNIT-TESTED IS NOT BEING WIRED, and `dropUnreadEdgeVar` is the proof**: it says "EXPORTED
+ * FOR ITS OWN TEST", has one, and still unwired cleanly. The function's behaviour and its presence
+ * in this list are two different claims, and only the first had a guard.
+ *
+ * `rewrite-passes.test.ts` pins the names AND the order — three ordering constraints are documented
+ * in the comments above and were equally unasserted.
+ */
+export const REWRITE_PASS_NAMES: readonly string[] = PASSES.map((p) => p.name);
+
 // EXPORTED for ROUTE ASSERTIONS, and deliberately not from `index.ts` (item 911).
 //
 // The twenty-one detectors below are answer-equivalent routes: a query whose shortcut stops firing
