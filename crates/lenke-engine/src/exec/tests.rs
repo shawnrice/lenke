@@ -37903,3 +37903,124 @@ fn every_seed_predicate_spelling_matches_its_mirror() {
         none_rg
     );
 }
+
+#[test]
+fn every_seed_spelling_pair_seeds_the_same_bucket() {
+    /*
+     * Item 2580: the rest of the seed-recognizer family — `seed_pure` (equality, range, `IN`, `OR`),
+     * `seed_bucket` (adds the `AND` cases), `seed_interval` (two opposite bounds on one key) and
+     * `endpoint_in`. TEN mutants, NINE survivors; only dropping `seed_pure`'s RANGE arm was caught.
+     *
+     * Among the survivors are two more of the four spellings CLAUDE.md names as the founding bug
+     * class: `seed_pure`'s `OR` arm and its `IN` arm are EACH droppable, so `k = $a OR k = $b` and
+     * `k IN [$a, $b]` each silently stop seeding; and `seed_interval`'s upper-bound-FIRST arm is
+     * droppable, so `k < b AND k >= a` loses the two-sided seek. All answer-equivalent.
+     *
+     * Rule lxxxv: every PAIR of spellings that must seed the same set is a contract, in three
+     * classes — the MIRROR (pinned at 2579), COMMUTATIVITY of `And`/`Or`, and CROSS-FORM
+     * (`OR`-of-equalities vs an `IN` list; two bounds vs an interval). Each gets an equality row.
+     *
+     * Bucket sizes were MEASURED with a probe and are asserted, so no row can go vacuous.
+     */
+    use crate::exec::reverse::{endpoint_in, seed_bucket, seed_pure};
+
+    // 60 nodes: `k` has 6 values of 10 nodes each (hash-indexed), `m` is unique per node and `j`
+    // has 3 values of 20 (both range-indexed).
+    let nd: String = (0..60)
+        .map(|i| {
+            format!(
+                "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":\"v{}\",\"m\":{i},\"j\":{}}}}}",
+                i % 6,
+                i % 3
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut st = crate::ndjson::from_ndjson(&nd).unwrap();
+    st.create_index("k");
+    st.create_range_index("m");
+    st.create_range_index("j");
+
+    let bucket = |p: &Expr| seed_pure(p, 0, &st).map(|v| v.len());
+    let and_bucket = |p: &Expr| seed_bucket(p, 0, &st).map(|v| v.len());
+    let eq = |key: &str, v: Value| cmp(CompareOp::Eq, prop(0, key), lit(v));
+    let in_list = |key: &str, vs: Vec<Value>| Expr::In {
+        needle: Box::new(prop(0, key)),
+        haystack: Box::new(Expr::List {
+            items: vs.into_iter().map(Expr::Lit).collect(),
+        }),
+    };
+
+    // CROSS-FORM, the pair CLAUDE.md names: an OR of equalities and an IN list must seed the SAME set.
+    let or_of_eq = Expr::Or(Box::new(eq("k", s("v0"))), Box::new(eq("k", s("v1"))));
+    let in_two = in_list("k", vec![s("v0"), s("v1")]);
+    assert_eq!(
+        bucket(&or_of_eq),
+        bucket(&in_two),
+        "`k = $a OR k = $b` and `k IN [$a, $b]` must seed the same bucket"
+    );
+    assert_eq!(bucket(&in_two), Some(20), "two of six values over 60 nodes");
+
+    // COMMUTATIVITY of OR.
+    let or_rev = Expr::Or(Box::new(eq("k", s("v1"))), Box::new(eq("k", s("v0"))));
+    assert_eq!(bucket(&or_of_eq), bucket(&or_rev), "OR is commutative");
+
+    // The single-value spellings agree, and the DEDUP shows up as the SIZE: `IN [a, a]` unions the
+    // same hash bucket twice. Measured — dropping the dedup does NOT change any query's answer, so
+    // the size is the only observable, and it feeds `reverse_seed_worth` and the forward-cost gate.
+    assert_eq!(bucket(&eq("k", s("v0"))), Some(10));
+    assert_eq!(
+        bucket(&in_list("k", vec![s("v0")])),
+        bucket(&eq("k", s("v0")))
+    );
+    assert_eq!(
+        bucket(&in_list("k", vec![s("v0"), s("v0")])),
+        Some(10),
+        "a repeated literal must not inflate the bucket — the union dedups"
+    );
+
+    // COMMUTATIVITY of AND, over the two-sided interval seek. `m` in [10, 20) is 10 nodes, which is
+    // SMALLER than either bound alone (50 and 20) — so this row also proves the interval fired
+    // rather than the per-conjunct pick.
+    let lo = cmp(CompareOp::Ge, prop(0, "m"), lit(n(10.0)));
+    let hi = cmp(CompareOp::Lt, prop(0, "m"), lit(n(20.0)));
+    assert_eq!(bucket(&lo), Some(50));
+    assert_eq!(bucket(&hi), Some(20));
+    let and_lo_hi = Expr::And(Box::new(lo.clone()), Box::new(hi.clone()));
+    let and_hi_lo = Expr::And(Box::new(hi.clone()), Box::new(lo.clone()));
+    assert_eq!(
+        and_bucket(&and_lo_hi),
+        and_bucket(&and_hi_lo),
+        "`k >= a AND k < b` and `k < b AND k >= a` must seed the same bucket"
+    );
+    assert_eq!(
+        and_bucket(&and_lo_hi),
+        Some(10),
+        "the two-sided seek must beat both single bounds (50 and 20)"
+    );
+
+    // A CROSS-KEY conjunction must NOT be seeded as an interval on one key — it falls through to
+    // the more-selective conjunct, which is `j < 1` at 20 against `m >= 10` at 50.
+    let jhi = cmp(CompareOp::Lt, prop(0, "j"), lit(n(1.0)));
+    assert_eq!(bucket(&jhi), Some(20));
+    assert_eq!(
+        and_bucket(&Expr::And(Box::new(lo.clone()), Box::new(jhi.clone()))),
+        Some(20),
+        "two bounds on DIFFERENT keys take the more selective conjunct, not an interval"
+    );
+
+    // `endpoint_in` refuses an empty list and any null element — pinned as `None` directly, since
+    // the caller's residual would make either answer-equivalent.
+    let none = format!("{:?}", Option::<(String, Vec<Value>)>::None);
+    assert_eq!(format!("{:?}", endpoint_in(&in_list("k", vec![]), 0)), none);
+    assert_eq!(
+        format!(
+            "{:?}",
+            endpoint_in(&in_list("k", vec![s("v0"), Value::Null]), 0)
+        ),
+        none
+    );
+    // CONTROL: the ordinary list is accepted, and on another slot it is not.
+    assert!(endpoint_in(&in_two, 0).is_some());
+    assert_eq!(format!("{:?}", endpoint_in(&in_two, 1)), none);
+}

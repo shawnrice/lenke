@@ -134150,6 +134150,97 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2580: the SEED-BUCKET family — nine of ten survive, and two more of CLAUDE.md's named spellings
+
+2579 pinned `target_eq` and `endpoint_range`. This is the rest of the family: `seed_pure` (equality →
+range → `IN` → `OR`), `seed_bucket` (adds the `AND` cases), `seed_interval` (two opposite range bounds
+on one key) and `endpoint_in`. Ten mutants:
+
+```text
+      seed_interval: the UPPER-BOUND-FIRST arm removed       SURVIVED
+      seed_pure: the `OR` arm removed                        SURVIVED
+      seed_pure: the `IN` arm removed                        SURVIVED
+      seed_pure: the RANGE arm removed                        1 failed
+      endpoint_in: the null-element guard dropped            SURVIVED
+      endpoint_in: the empty-list guard dropped              SURVIVED
+      seed_pure: the IN union's sort/dedup dropped           SURVIVED
+      seed_bucket: the more-selective pick INVERTED          SURVIVED
+      seed_interval called with its operands SWAPPED         SURVIVED
+      seed_interval: the `kl != kr` same-key guard dropped   SURVIVED
+```
+
+### TWO MORE OF THE FOUNDING EXAMPLES, UNASSERTED
+
+`CLAUDE.md` names four spellings; 2579 pinned two of them, and the other two are here:
+
+```text
+      `k = $a OR k = $b`  vs  `k IN [$a, $b]`     -- the OR arm and the IN arm, EACH droppable
+      `k >= a AND k < b`  vs  `k < b AND k >= a`  -- the upper-first arm, droppable
+```
+
+MEASURED on the existing `reverse_seed_store` with an index, all three groups agree today:
+
+```text
+      `= 'target'`  ==  `IN ['target']`  ==  `IN ['target','target']`   ->  [m1, m2]
+      `IN ['target','m1']`  ==  `= 'target' OR = 'm1'`  ==  the OR reversed  ->  [m1, m2, s3, s4]
+      `name >= 'm' AND name < 'u'`  ==  the same conjunction reversed  ->  8 rows
+```
+
+Nothing asserted any of it, and dropping either arm keeps every answer correct.
+
+### THE DEDUP IS A ROUTE INPUT, NOT A CORRECTNESS GUARD — MEASURED
+
+`seed_pure`'s `IN` union sorts and dedups the unioned buckets. I expected dropping that to double rows
+for `IN ['target','target']`, so I ran it: **the answer is unchanged** (`[m1, m2]` both ways). So the
+dedup's value is the bucket's SIZE, which feeds `reverse_seed_worth` and the forward-cost gate — a
+duplicated bucket inflates `bucket.len()` and distorts both route decisions. That makes the honest
+assertion a direct one on the returned ids, not on a query's answer.
+
+### WHAT WAS SHIPPED
+
+The recognizers called directly, asserting the cross-spelling and commutativity equalities (rule
+lxxxiv generalized from a MIRROR to any pair of spellings that must seed the same set):
+
+```text
+      seed_pure(`k IN [a, a]`)        ==  seed_pure(`k = a`)           -- the dedup, by SIZE
+      seed_pure(`k = a OR k = b`)     ==  seed_pure(`k IN [a, b]`)     -- CLAUDE.md's pair
+      seed_pure(`Or(a, b)`)           ==  seed_pure(`Or(b, a)`)        -- commutativity
+      seed_bucket(`And(lo, hi)`)      ==  seed_bucket(`And(hi, lo)`)   -- commutativity
+```
+
+plus `endpoint_in`'s null and empty rows (`None`), a cross-key `AND` that must NOT be seeded as an
+interval, and the more-selective pick asserted by SIZE against the two conjuncts' own buckets.
+
+NEW RULE (lxxxv) **EVERY PAIR OF SPELLINGS THAT MUST SEED THE SAME SET IS A CONTRACT, NOT JUST THE
+MIRRORED ONES.** A recognizer family has three symmetry classes and each needs its own equality row:
+the MIRROR (`lit op prop`), COMMUTATIVITY (`And`/`Or` operand order), and CROSS-FORM (`OR`-of-equalities
+vs an `IN` list; two bounds vs an interval). Nine of ten mutants here survived because only the first
+class had ever been considered, and not even that one was asserted before 2579.
+
+### THE RE-RUN
+
+```text
+      seed_interval: the UPPER-BOUND-FIRST arm removed       1 failed
+      seed_pure: the `OR` arm removed                        1 failed
+      seed_pure: the `IN` arm removed                        1 failed
+      seed_pure: the RANGE arm removed                       2 failed
+      endpoint_in: the null-element guard dropped            1 failed
+      endpoint_in: the empty-list guard dropped              1 failed
+      seed_pure: the IN union's sort/dedup dropped           1 failed
+      seed_bucket: the more-selective pick INVERTED          1 failed
+      seed_interval: the `kl != kr` same-key guard dropped   1 failed
+      seed_interval: the LOWER-FIRST arm corrupted   (NEW)   5 failed
+      seed_interval called with its operands SWAPPED         SURVIVES — correctly
+```
+
+Ten of eleven, with a new mutant that corrupts the lower-bound-first arm failing 5. **The eleventh is
+a correct survivor and the reason is the function's own symmetry:** `seed_interval` sorts its two
+bounds into (lower, upper) itself, so swapping the arguments at the call site cannot change the
+bucket — which is exactly what the new commutativity row asserts. A surviving mutant that your new
+test explains is a better outcome than one it kills.
+
+Counts: engine **1402** (was 1401) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2579: the SPELLING recognizers — three mirror-spelling mutants survive, which is the founding bug class
 
 `exec/reverse.rs`'s `target_eq` and `endpoint_range` are the predicate-shape recognizers that decide
