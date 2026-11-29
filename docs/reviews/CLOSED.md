@@ -134150,6 +134150,86 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2575: the temporal key gates — a past fix's claim VERIFIED, and the rank's one job untested
+
+`exec/distinct.rs`'s temporal key family is the best-documented code in the repo: the docstrings carry
+measurements (items 847/1015/1016/1022) and, unusually, **the results of earlier mutants**. One is a
+claim about a fix:
+
+> Written as its own `matches!` on `Duration` it was a SECOND place holding one decision, and a mutant
+> admitting `Duration` to `temporal_struct_key` then survived the whole suite … Asking the key itself
+> (via the kind's canonical zero, whose fields no arm inspects) makes the two agree by construction,
+> and makes that mutant reachable and caught.
+
+A docstring is a claim, so it was re-run rather than trusted:
+
+```text
+      admit Duration to temporal_struct_key           2 failed   <- the claim HOLDS
+      the ZONED offset dropped from ZonedTime         3 failed
+      the ZONED offset dropped from ZonedDateTime     3 failed
+      the NANOS dropped from a Time key               3 failed
+      ranks shifted to start at 0                    SURVIVED
+      Date and Time SHARING rank 1                   SURVIVED
+```
+
+The field-level contract is well pinned and **the past fix is intact** — worth recording, because that
+is what a re-run is for. The two survivors are both about the RANK, whose docstring says its "only job
+is separation" — and that job was asserted nowhere.
+
+### THE RANK COLLISION IS A REACHABLE WRONG ANSWER
+
+`temporal_group_key` exists because a grouped temporal key materializes as a `Col::Gen` that can mix
+kinds across rows. Measured, with the two values chosen to agree on everything except the rank:
+
+```text
+      date '1970-01-06'     struct_key (5, 0, 0)   group_key (1, 5, 0, 0)
+      localtime '00:00:05'  struct_key (5, 0, 0)   group_key (2, 5, 0, 0)
+
+      MATCH (v:N) LET k = v.t RETURN k, count(*) GROUP BY k   ->  2 rows, counts 2 and 1
+      MATCH (v:N) RETURN count(DISTINCT v.t)                  ->  2
+```
+
+Their structural keys are **identical**; only the rank separates them. Under the collision mutant both
+queries would answer 1 — a date and a time merged into one group. So the separation is observable from
+a query and nothing was watching it.
+
+The other survivor is answer-equivalent today and the docstring says why: ranks start at 1 so that a
+caller keying its Null group as a zero-rank sentinel stays correct, "which is why a mutant swapping
+`None` for `Some((0, 0, 0, 0))` in `aggregation` is EQUIVALENT rather than a test gap". That reservation
+is a deliberate margin — unobservable, but now enforced rather than merely intended.
+
+### WHAT WAS SHIPPED
+
+Two assertions and one behavioural row: every keyable kind's rank is **>= 1** (the reservation) and the
+five ranks are **pairwise distinct** (the separation), plus the mixed-kind query fixture above asserting
+2 groups and `count(DISTINCT) = 2`, with the two values' structural keys asserted EQUAL first — because
+if the fixture ever stops colliding structurally, the rank is no longer what the test is measuring.
+
+NEW RULE (lxxx) **WHEN A DISCRIMINANT IS THE ONLY THING SEPARATING TWO INPUTS, BUILD THOSE TWO INPUTS.**
+A tag, rank or type-prefix prepended to a key is tested only by a pair that is identical AFTER the tag is
+removed. Any other pair is separated by the payload and would pass with the tag deleted. Assert the
+payloads are equal in the fixture, so the test cannot quietly stop testing the tag.
+
+### THE RE-RUN, AND A SURVIVOR THAT IS CORRECT
+
+```text
+      ranks shifted to start at 0        (was SURVIVING)   1 failed
+      Date and Time sharing rank 1       (was SURVIVING)   1 failed
+      the two ZONED kinds sharing rank 5   (NEW mutant)    2 failed
+      admit Duration to temporal_struct_key   (was 2)      2 failed
+      the ZONED offset dropped                (was 3)      3 failed
+      Duration given a RANK instead of `return None`      SURVIVED, correctly
+```
+
+The last row is answer-equivalent **by construction**, and the construction can be named: after the
+rank match, `temporal_group_key` calls `temporal_struct_key(t)?`, which refuses `Duration` — so the
+rank arm's own `return None` is a defensive second statement of one decision, exactly the shape the
+docstring records removing from `temporal_kind_keyable`. The test asserts the OUTCOME
+(`temporal_group_key(duration)` is `None`) rather than which half enforces it, so it stays correct
+either way.
+
+Counts: engine **1396** (was 1395) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2574: the `_MERGE`/SET identity twins — the DIVERGENT id was untested in BOTH
 
 First, a negative result about my own instrument, recorded because it changes where to point it. The

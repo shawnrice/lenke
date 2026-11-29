@@ -37330,3 +37330,97 @@ fn a_divergent_id_property_is_settable_on_a_node_and_on_an_edge() {
         "identity edge id must stay immutable: {eerr}"
     );
 }
+
+#[test]
+fn the_temporal_key_rank_separates_kinds_and_reserves_zero() {
+    /*
+     * Item 2575: `temporal_group_key` prepends a KIND RANK to `temporal_struct_key`, and its
+     * docstring says the rank's "only job is separation". Two mutants survived the whole suite:
+     * shifting the ranks to start at 0, and giving `Date` and `Time` the SAME rank. The field-level
+     * contract was well pinned (dropping a ZONED offset or Time's nanos each failed 3 tests) and so
+     * was the documented fix that makes admitting `Duration` reachable — only the rank was unwatched.
+     *
+     * The rank is testable ONLY by a pair whose structural keys are IDENTICAL, which is why this
+     * fixture asserts that equality before it asserts anything about grouping: any other pair would
+     * be separated by the payload and would pass with the rank deleted.
+     */
+    use crate::exec::distinct::{temporal_group_key, temporal_struct_key};
+    let tp = |tag: &str, iso: &str| {
+        crate::temporal::Temporal::parse(tag, iso)
+            .unwrap_or_else(|e| panic!("fixture `{tag}`/`{iso}`: {e}"))
+    };
+
+    // RANK 0 IS RESERVED, deliberately: a caller may key its Null group as a zero-rank sentinel, so
+    // no real temporal may produce rank 0.
+    let mut ranks = Vec::new();
+    for (tag, iso) in [
+        ("date", "2024-01-15"),
+        ("localtime", "10:30:00"),
+        ("datetime", "2024-01-15T10:30:00"),
+        ("zoned_time", "10:30:00+02:00"),
+        ("zoned_datetime", "2024-01-15T10:30:00+02:00"),
+    ] {
+        let (rank, ..) =
+            temporal_group_key(tp(tag, iso)).unwrap_or_else(|| panic!("`{tag}` must be keyable"));
+        assert!(
+            rank >= 1,
+            "`{tag}` has rank {rank}, but rank 0 is reserved for a Null sentinel"
+        );
+        ranks.push(rank);
+    }
+    // SEPARATION: the five ranks must be pairwise distinct, or two kinds share a key space.
+    let before = ranks.len();
+    ranks.sort_unstable();
+    ranks.dedup();
+    assert_eq!(ranks.len(), before, "two temporal kinds share a rank");
+    // `Duration` is not keyable at all — the one kind `temporal_struct_key` refuses.
+    assert!(temporal_group_key(tp("duration", "PT1H")).is_none());
+
+    /*
+     * And the behavioural half: a DATE and a LOCALTIME whose structural keys collide. A grouped
+     * temporal key materializes as a `Col::Gen` that can mix kinds across rows, so this is the shape
+     * the rank exists for.
+     */
+    let date = tp("date", "1970-01-06");
+    let time = tp("localtime", "00:00:05");
+    assert_eq!(
+        temporal_struct_key(date),
+        temporal_struct_key(time),
+        "the fixture must collide STRUCTURALLY, or the rank is not what this test measures"
+    );
+    assert_ne!(temporal_group_key(date), temporal_group_key(time));
+
+    let nd = concat!(
+        "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{}}\n",
+        "{\"id\":\"b\",\"labels\":[\"N\"],\"props\":{}}\n",
+        "{\"id\":\"c\",\"labels\":[\"N\"],\"props\":{}}"
+    );
+    let mut store = crate::ndjson::from_ndjson(nd).unwrap();
+    for (ext, t) in [("a", date), ("b", time), ("c", date)] {
+        let n = store.node_by_ext(ext).unwrap();
+        store.set_prop(n, "t", Value::Temporal(t));
+    }
+    let rows = |q: &str| -> Vec<Value> {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let out = run(&plan, &store);
+        (0..out.rows.len())
+            .map(|i| out.rows[i][out.rows[i].len() - 1].clone())
+            .collect()
+    };
+
+    // Two groups — the two dates together, the time apart — not one merged group.
+    let mut counts = rows("MATCH (v:N) LET k = v.t RETURN k, count(*) GROUP BY k");
+    assert_eq!(
+        counts.len(),
+        2,
+        "a date and a time must not merge into one group"
+    );
+    counts.sort_by(|a, b| match (a, b) {
+        (Value::Num(x), Value::Num(y)) => x.partial_cmp(y).expect("counts are finite"),
+        _ => panic!("a count must be a number"),
+    });
+    assert!(matches!(counts[0], Value::Num(n) if n == 1.0));
+    assert!(matches!(counts[1], Value::Num(n) if n == 2.0));
+    // And the DISTINCT path, which keys the same way.
+    assert!(matches!(rows("MATCH (v:N) RETURN count(DISTINCT v.t)")[0], Value::Num(n) if n == 2.0));
+}
