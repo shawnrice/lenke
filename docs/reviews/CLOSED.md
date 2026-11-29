@@ -134150,6 +134150,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2576: `distinct_cap_cannot_bind` — a perf gate whose documented `+1` nothing asserted
+
+`exec/reverse.rs`'s `distinct_cap_cannot_bind` decides whether a `DISTINCT <low-card dict prop>
+LIMIT n` has a NON-BINDING limit, in which case the capped stream is abandoned for the vectorized
+dedup. Four decisions, and the last is an off-by-one the docstring explains: `d.saturating_add(1) <=
+cap`, where "the `+1` covers a possible NULL, which DISTINCT counts as a value but the dict does not".
+
+```text
+      the `+1` dropped (`d <= cap`)                 SURVIVED
+      `<=` narrowed to `<`                          SURVIVED
+      `+1` widened to `+2`                          SURVIVED
+      `items.len() != 1` relaxed to `is_empty()`    SURVIVED
+```
+
+Four for four. A panic probe says the gate **is reached** — two tests fail — so this is the
+weak-assertion half of rule lxvi, and the reason is structural rather than a fixture gap.
+
+### WHY EVERY MUTANT IS ANSWER-EQUIVALENT, NAMED
+
+Reading the call site in `exec.rs`: the gate chooses between `pull(input, …)` and
+`pull_distinct_capped_stream(inner, …)`, and **both arms then flow into the same
+`order_page(&b, store, keys, *skip, *limit, …)`**, which applies the limit either way. The route
+changes only cost, and the existing test `distinct_dict_limit_noop_matches_uncapped` asserts exactly
+that the two arms AGREE. So the mutants are correct-by-construction answer-equivalent, and the
+agreement is already covered — what is not covered is the gate's own arithmetic.
+
+This is a pattern already recorded in my notes (`perf-gate-needs-its-own-test`): a route CHOICE is
+answer-equivalent, so every mutant survives the differential tests; **extract the arithmetic as a pure
+function and unit-test it.** Here it already IS a pure function and `pub(super)`, so it only needed the
+test.
+
+### WHAT WAS SHIPPED
+
+The gate called directly, with the distinct count READ from the store rather than assumed, across the
+boundary:
+
+```text
+      cap = d - 1   ->  false   (the limit CAN bind)
+      cap = d       ->  false   (d + 1 <= d is false — this row is what pins the `+1`)
+      cap = d + 1   ->  true    (the limit cannot bind)
+      cap = 0       ->  false
+```
+
+Plus the four negatives from the earlier decisions — a non-`Project` input, a two-item projection, a
+projection of a non-`Prop` expression, and a HIGH-cardinality column whose `distinct_count` is `None`
+— and an assertion that the fixture's column really is dict-encoded, because every row above is
+vacuous the moment `distinct_count` returns `None`.
+
+NEW RULE (lxxxi) **A ROUTE GATE'S ARITHMETIC NEEDS A DIRECT TEST, AND ITS AGREEMENT TEST IS NOT ONE.**
+A differential test that both arms pass proves the route is SAFE, which is exactly why it cannot pin
+the route's threshold: every off-by-one in the predicate keeps both arms correct. The two tests answer
+different questions and a codebase wants both — the agreement row for safety, the predicate row for
+the boundary.
+
+### THE RE-RUN
+
+```text
+      the `+1` dropped (`d <= cap`)              1 failed
+      `<=` narrowed to `<`                       1 failed
+      `+1` widened to `+2`                       1 failed
+      `items.len() != 1` relaxed                 1 failed
+      the `Expr::Prop` check bypassed   (NEW)    1 failed
+      `is_some_and` -> `is_none_or`      (NEW)   1 failed
+```
+
+Six for six, including two the first round never tried — the non-`Prop` bypass and the
+absent-column polarity, which is what the HIGH-cardinality row exists for.
+
+**A fixture correction worth recording.** My first fixture was four rows and the test failed on its
+own `expect`: a column is dict-encoded only above a row threshold. Measured — at 4 rows NEITHER
+column is a dict, at 40 rows `k` (3 distinct) is and `hi` (one value per row) is not. The fixture is
+now built at 40 rows, and both the dict and the non-dict column have their encoding asserted, because
+every boundary row above is vacuously false the moment `distinct_count` returns `None`.
+
+Counts: engine **1397** (was 1396) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2575: the temporal key gates — a past fix's claim VERIFIED, and the rank's one job untested
 
 `exec/distinct.rs`'s temporal key family is the best-documented code in the repo: the docstrings carry

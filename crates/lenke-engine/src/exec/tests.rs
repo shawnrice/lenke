@@ -37424,3 +37424,100 @@ fn the_temporal_key_rank_separates_kinds_and_reserves_zero() {
     // And the DISTINCT path, which keys the same way.
     assert!(matches!(rows("MATCH (v:N) RETURN count(DISTINCT v.t)")[0], Value::Num(n) if n == 2.0));
 }
+
+#[test]
+fn the_distinct_cap_gate_pins_its_own_boundary() {
+    /*
+     * Item 2576: `distinct_cap_cannot_bind` decides whether a `DISTINCT <low-card dict prop>
+     * LIMIT n` has a NON-BINDING limit, in which case the vectorized dedup replaces the capped
+     * stream. Four decisions, and all four mutants SURVIVED the whole suite — including dropping
+     * the `+1` that its docstring explains ("covers a possible NULL, which DISTINCT counts as a
+     * value but the dict does not").
+     *
+     * A panic probe shows the gate IS reached (2 tests fail), so this is not a fixture gap. Both
+     * arms at the `exec.rs` call site flow into the same `order_page(…, *skip, *limit, …)`, so the
+     * route changes only COST, and `distinct_dict_limit_noop_matches_uncapped` already asserts the
+     * two arms agree. That agreement is exactly why it cannot pin the THRESHOLD: every off-by-one
+     * in the predicate keeps both arms correct. So the gate gets its own direct test.
+     */
+    use crate::exec::reverse::distinct_cap_cannot_bind;
+
+    /*
+     * A column becomes dict-encoded only above a row threshold — MEASURED: at 4 rows neither
+     * column is a dict, at 40 rows `k` (3 distinct values) is and `hi` (one per row) is not. So
+     * the fixture is 40 rows, built rather than written out.
+     */
+    let nd = (0..40)
+        .map(|i| {
+            format!(
+                "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":\"v{}\",\"hi\":\"u{i}\"}}}}",
+                i % 3
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let store = crate::ndjson::from_ndjson(&nd).unwrap();
+
+    // READ the distinct count rather than assuming it — and if the column were not dict-encoded,
+    // every row below would be vacuously false.
+    let d = store
+        .distinct_count("k")
+        .expect("`k` must be a dict column, or this test asserts nothing");
+    assert!(
+        d >= 2,
+        "the fixture needs at least two distinct values, got {d}"
+    );
+
+    let projected = |key: &str| Plan::Project {
+        input: Box::new(scan("N")),
+        items: vec![("k".to_string(), prop(0, key))],
+    };
+
+    // THE BOUNDARY. `d + 1 <= cap`, so the limit can still bind at `cap == d` (a NULL would make
+    // the distinct result `d + 1` rows). The `cap = d` row is what pins the `+1`.
+    assert!(!distinct_cap_cannot_bind(&projected("k"), 0, &store));
+    assert!(!distinct_cap_cannot_bind(&projected("k"), d - 1, &store));
+    assert!(
+        !distinct_cap_cannot_bind(&projected("k"), d, &store),
+        "a LIMIT equal to the distinct count CAN bind — a NULL would add a row"
+    );
+    assert!(
+        distinct_cap_cannot_bind(&projected("k"), d + 1, &store),
+        "a LIMIT above distinct_count + 1 cannot bind"
+    );
+    assert!(distinct_cap_cannot_bind(&projected("k"), d + 100, &store));
+
+    // THE OTHER THREE DECISIONS, each with a cap generous enough that only the shape can refuse.
+    let big = d + 100;
+    // not a Project at all
+    assert!(!distinct_cap_cannot_bind(&scan("N"), big, &store));
+    // more than one projected item
+    assert!(!distinct_cap_cannot_bind(
+        &Plan::Project {
+            input: Box::new(scan("N")),
+            items: vec![
+                ("k".to_string(), prop(0, "k")),
+                ("j".to_string(), prop(0, "k"))
+            ],
+        },
+        big,
+        &store
+    ));
+    // a single item that is not a bare property
+    assert!(!distinct_cap_cannot_bind(
+        &Plan::Project {
+            input: Box::new(scan("N")),
+            items: vec![("k".to_string(), lit(Value::Num(1.0)))],
+        },
+        big,
+        &store
+    ));
+    // a HIGH-cardinality column has no cheap exact distinct count, so the gate must decline
+    assert!(
+        store.distinct_count("hi").is_none(),
+        "`hi` must NOT be dict-encoded, or the row below proves nothing"
+    );
+    assert!(!distinct_cap_cannot_bind(&projected("hi"), big, &store));
+    // and an absent column likewise
+    assert!(!distinct_cap_cannot_bind(&projected("nope"), big, &store));
+}
