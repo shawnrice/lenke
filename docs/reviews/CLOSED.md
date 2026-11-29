@@ -134150,6 +134150,86 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2573: the element-map twins — the docstring's claim HELD, and the `id` extraction did not
+
+Core `value.rs` is 32.5 KB and its own file has **zero `#[test]`** — which is not a finding, because the
+tests are a CHILD module (`value/tests.rs`, 20 tests). That is item 2541's trap again: a survey that
+looks for `#[test]` inside a file cannot see `mod tests;`. Checked before concluding anything.
+
+The per-function survey is what paid. Of `value.rs`'s sixteen functions, **four have zero mentions in
+any test file in the repo**: `vertex_map_ext_id`, `edge_map_ext_id`, the private `map_ext_id`, and
+`group_key_into`. `group_key_into` is covered through its wrapper `group_key` (24 mentions), so the
+interesting pair is the element-map twins — and their docstring makes a specific, checkable claim:
+
+> Both twins exist and both are checked at every call site: the recurring failure in this repo is a
+> node/edge asymmetry where only the vertex form is ever exercised (audit items 333, 335, 349 were all
+> this shape).
+
+A docstring is a claim (rule: 2544/2546/2569), so it was mutated rather than believed:
+
+```text
+      vertex_map_ext_id always None          engine 2 failed, core 1 failed
+      edge_map_ext_id   always None          engine 2 failed, core 1 failed
+      the duplicate/non-string-key guard     engine 0, core 1 failed
+      the exact field-SET compare            engine 0, core 1 failed
+      the `id` extraction takes ANY key      SURVIVED BOTH
+```
+
+**The claim HELD** — both twins are exercised, and symmetrically, which is worth recording because the
+docstring names three audit items where that symmetry failed. The two field-set guards are covered by
+the CORE suite only; the engine-side call sites (`render::reunfold_elements`,
+`aggregation::sort_local_key_is_element`, `cast`) never exercise them, which is not a gap but is worth
+knowing.
+
+### THE SURVIVOR, AND WHY A FIXTURE COULD NOT SEE IT
+
+`map_ext_id` ends by finding the `id` field:
+
+```rust
+pairs.iter().find_map(|(k, val)| match (k, val) {
+    (Value::Str(k), Value::Str(id)) if k.as_ref() == "id" => Some(id.as_ref()),
+    _ => None,
+})
+```
+
+Dropping the `k.as_ref() == "id"` guard — so the FIRST string-valued field wins — survives both suites.
+The reason is rule lxxvi's shape again: in a well-formed element map the other fields are a LIST
+(`labels`) and a MAP (`properties`), so `id` is the only `Value::Str` and the two implementations agree
+on every fixture that exists. They differ only when a map has the **exact element field set** but
+another STRING-valued field positioned **before** `id` — and `Value::Map` is an ordered `Vec` whose
+order is already contracted (`map_is_positional_unlike_record`). Such a map is reachable: the field set
+is the element signature by design ("a map that merely has an `id` is not an element"), so a map
+literal with those keys and string values is treated as an element, and the wrong field would be
+returned as the external id.
+
+### WHAT WAS SHIPPED
+
+Two rows per twin: the exact field set with a string-valued field ordered BEFORE `id` must still yield
+`id`'s value, with the ordinary element-shaped map kept as the control that CANNOT separate the two
+implementations — plus negative rows for a wrong field set, a duplicate key, a non-string key, and a
+non-map, so the guards the core suite covers stay covered from the twins' own side.
+
+NEW RULE (lxxviii) **A GUARD THAT SELECTS BY KEY IS INVISIBLE WHILE ONLY ONE FIELD HAS THE RIGHT TYPE.**
+`find_map` with a key predicate and a value-type pattern is two filters at once, and the common fixture
+satisfies only one of them, so dropping the key half is answer-equivalent everywhere. The separator is a
+second field of the SAME VALUE TYPE, placed FIRST — the ordering is what makes the mutant observable.
+
+### THE RE-RUN
+
+```text
+      the `id` key predicate dropped      (was SURVIVING)   1 failed
+      the key predicate changed to "labels"  (NEW mutant)   2 failed
+      the edge twin given the VERTEX field set (NEW)        2 failed
+      the duplicate/non-string-key guard        (was 1)     2 failed
+      the exact field-SET compare               (was 1)     2 failed
+      edge_map_ext_id always None               (was 1)     2 failed
+```
+
+Every mutant is now caught from the twins' own side, and the two field-set guards went from one
+failure to two — they had been covered only incidentally through `cast`.
+
+Counts: engine **1394** + 4 + 13 + 725; core **55** (was 54); codec 57; native 1441.
+
 ## Item 2572: the router NAMED — `call_scalar`'s four string arms are unreachable in THREE links
 
 2571 left this measured-open: the scalar `char_length` arm survived its mutant even with literal

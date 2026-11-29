@@ -426,3 +426,109 @@ fn contains_element_keys_on_the_exact_rendered_field_set() {
     assert!(!contains_element(&s("a")));
     assert!(!contains_element(&n(1.0)));
 }
+
+#[test]
+fn an_element_map_takes_its_id_from_the_id_field_specifically() {
+    /*
+     * Item 2573: `vertex_map_ext_id`/`edge_map_ext_id` had ZERO mentions in any test file in the
+     * repo. Killing either twin IS caught (engine 2 / core 1 each, symmetrically — which verifies
+     * the claim in their docstring about the node/edge asymmetry of audit items 333, 335, 349).
+     *
+     * What was NOT caught: dropping the `k == "id"` half of the key predicate in `map_ext_id`, so
+     * that the FIRST string-valued field wins. In a well-formed element map `labels` is a LIST and
+     * `properties` a MAP, so `id` is the only `Value::Str` and the two implementations agree on
+     * every fixture that existed.
+     *
+     * The separator is a map with the EXACT element field set whose OTHER field is a STRING placed
+     * BEFORE `id`. That is reachable: the exact field set IS the element signature by design ("a map
+     * that merely has an `id` is not an element"), and a `Value::Map` is an ordered `Vec` whose order
+     * is contracted by `map_is_positional_unlike_record`.
+     */
+    let labels = Value::List(vec![s("N")]);
+    let props = Value::Map(Arc::new(vec![(s("k"), n(1.0))]));
+
+    // The CONTROL: an ordinary element-shaped map. It cannot separate the two implementations,
+    // because `id` is the only string in it — which is exactly why it was not enough.
+    let ordinary = Value::Map(Arc::new(vec![
+        (s("id"), s("v1")),
+        (s("labels"), labels.clone()),
+        (s("properties"), props.clone()),
+    ]));
+    assert_eq!(vertex_map_ext_id(&ordinary), Some("v1"));
+
+    // THE SEPARATOR: the same field set, but `labels` is a STRING and comes FIRST.
+    let leading_string = Value::Map(Arc::new(vec![
+        (s("labels"), s("NOT-THE-ID")),
+        (s("id"), s("v1")),
+        (s("properties"), s("also-a-string")),
+    ]));
+    assert_eq!(
+        vertex_map_ext_id(&leading_string),
+        Some("v1"),
+        "the id must come from the `id` field, not from the first string-valued field"
+    );
+
+    // The EDGE twin, both ways — the asymmetry the docstring warns about.
+    let edge = Value::Map(Arc::new(vec![
+        (s("id"), s("e1")),
+        (s("from"), s("a")),
+        (s("to"), s("b")),
+        (s("labels"), labels.clone()),
+        (s("properties"), props.clone()),
+    ]));
+    assert_eq!(edge_map_ext_id(&edge), Some("e1"));
+    let edge_leading = Value::Map(Arc::new(vec![
+        (s("from"), s("a")),
+        (s("to"), s("b")),
+        (s("id"), s("e1")),
+        (s("labels"), s("NOT-THE-ID")),
+        (s("properties"), s("also-a-string")),
+    ]));
+    assert_eq!(
+        edge_map_ext_id(&edge_leading),
+        Some("e1"),
+        "the edge id must come from the `id` field, whatever the field order"
+    );
+
+    // The twins must not accept each other's field set, or the signature means nothing.
+    assert_eq!(vertex_map_ext_id(&edge), None);
+    assert_eq!(edge_map_ext_id(&ordinary), None);
+
+    // Negative rows, from the twins' own side: a wrong field set, an EXTRA field, a duplicate key,
+    // a non-string key, and a non-map.
+    assert_eq!(
+        vertex_map_ext_id(&Value::Map(Arc::new(vec![(s("id"), s("v1"))]))),
+        None
+    );
+    assert_eq!(
+        vertex_map_ext_id(&Value::Map(Arc::new(vec![
+            (s("id"), s("v1")),
+            (s("labels"), labels.clone()),
+            (s("properties"), props.clone()),
+            (s("extra"), n(1.0)),
+        ]))),
+        None,
+        "an extra field means it is not an element map"
+    );
+    assert_eq!(
+        vertex_map_ext_id(&Value::Map(Arc::new(vec![
+            (s("id"), s("v1")),
+            (s("id"), s("v2")),
+            (s("labels"), labels.clone()),
+            (s("properties"), props.clone()),
+        ]))),
+        None,
+        "a duplicate key must not collapse into a matching field set"
+    );
+    assert_eq!(
+        vertex_map_ext_id(&Value::Map(Arc::new(vec![
+            (n(1.0), s("v1")),
+            (s("labels"), labels),
+            (s("properties"), props),
+        ]))),
+        None,
+        "a non-string key must not collapse into a matching field set"
+    );
+    assert_eq!(vertex_map_ext_id(&s("v1")), None);
+    assert_eq!(edge_map_ext_id(&Value::Null), None);
+}
