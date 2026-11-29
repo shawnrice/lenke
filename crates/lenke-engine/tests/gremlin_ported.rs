@@ -8659,6 +8659,86 @@ fn a_multi_key_presence_test_is_any_of_them() {
     assert_eq!(count_of(&mut g, "g.V().hasNot('a','b').count()"), 1.0);
 }
 
+/// Item 2591: the multi-key row above cannot see the ARITY of `hasKey`, only its
+/// connective. `presence_fixture`'s single `b` holder (n0) ALSO holds `a`, so the
+/// union and the first key have the same size — 3 either way — and a parser that
+/// dropped every key after the first measured ZERO failures across all four suites.
+/// Flipping the fold `Or` -> `And` fails 1 test; keeping only the first key failed
+/// NOTHING. This fixture makes the two key sets DISJOINT, which is the one property
+/// that separates "either" from "the first".
+#[test]
+fn a_multi_key_presence_test_reads_both_keys() {
+    let mut g = decode(
+        &[
+            r#"{"type":"node","id":"m0","labels":["V"],"properties":{"a":1}}"#,
+            r#"{"type":"node","id":"m1","labels":["V"],"properties":{"a":2}}"#,
+            r#"{"type":"node","id":"m2","labels":["V"],"properties":{"b":1}}"#,
+            r#"{"type":"node","id":"m3","labels":["V"],"properties":{}}"#,
+        ]
+        .join("\n"),
+    )
+    .expect("fixture decodes");
+
+    let only_a = count_of(&mut g, "g.V().hasKey('a').count()");
+    let only_b = count_of(&mut g, "g.V().hasKey('b').count()");
+    let either = count_of(&mut g, "g.V().hasKey('a','b').count()");
+
+    // The fixture's own property: no node carries both, so the union is strictly
+    // larger than either side. Without this the arity claim below is vacuous again.
+    assert_eq!((only_a, only_b), (2.0, 1.0));
+    assert_eq!(either, only_a + only_b, "the two key sets must be disjoint");
+    assert_eq!(either, 3.0);
+    // And the negation reads every key too: neither `a` nor `b` leaves only m3.
+    assert_eq!(count_of(&mut g, "g.V().hasNot('a','b').count()"), 1.0);
+    assert_eq!(count_of(&mut g, "g.V().hasNot('a').count()"), 2.0);
+}
+
+/// Item 2591: `dedup('x','y')` keys on the TUPLE of two tags. Nothing spelled the
+/// two-label form anywhere — disabling its comma loop, so only the first tag keys
+/// the distinct, failed ZERO tests, while disabling the labels ENTIRELY failed 2
+/// (those rows are single-label). Both rows here are needed: the one-label count is
+/// what makes the two-label count mean "the tuple".
+#[test]
+fn a_keyed_dedup_reads_every_tag_it_was_given() {
+    let mut graph = decode(
+        &[
+            r#"{"type":"node","id":"p1","labels":["P"],"properties":{}}"#,
+            r#"{"type":"node","id":"q1","labels":["Q"],"properties":{}}"#,
+            r#"{"type":"node","id":"q2","labels":["Q"],"properties":{}}"#,
+            r#"{"type":"edge","id":"e0","labels":["R"],"from":"p1","to":"q1","properties":{}}"#,
+            r#"{"type":"edge","id":"e1","labels":["R"],"from":"p1","to":"q2","properties":{}}"#,
+        ]
+        .join("\n"),
+    )
+    .expect("fixture decodes");
+
+    let base = g()
+        .v_ids(&[])
+        .has_label(&["P"])
+        .as_("x")
+        .out(&["R"])
+        .as_("y");
+
+    // Two rows share the `x` tag and differ in `y`: keying on `x` alone collapses
+    // them, keying on the tuple must not.
+    assert_eq!(seed_count(&mut graph, base.clone().count()), 2.0);
+    assert_eq!(
+        seed_count(
+            &mut graph,
+            base.clone().dedup_labels(vec!["x".to_string()]).count()
+        ),
+        1.0
+    );
+    assert_eq!(
+        seed_count(
+            &mut graph,
+            base.dedup_labels(vec!["x".to_string(), "y".to_string()])
+                .count()
+        ),
+        2.0
+    );
+}
+
 /// The paging cap and presence compose: the cap counts SURVIVORS.
 #[test]
 fn a_capped_scan_counts_rows_that_survive_presence() {

@@ -134150,6 +134150,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2591: the variadic-arity sweep — TWO wrong answers behind a vacuous multi-key fixture
+
+A new instrument, and the first one aimed at a PARSER rather than a rewrite or an executor.
+`gremlin.rs` builds every variadic step the same way:
+
+      let mut keys = vec![self.str_arg()?];
+      while self.peek() == Some(&Tok::Comma) { self.bump(); keys.push(self.str_arg()?); }
+
+So the ARITY of a step is a decision with a fixed shape, and the question "does any test spell the
+MULTI-argument form?" is mechanical. The sweep lists every `while self.peek() == Some(&Tok::Comma)`
+with its enclosing step arm and the multi-arg spellings in the tests. 15 steps have the loop; the
+ones with NO multi-arg spelling in the engine's own tests were `hasKey`, `hasNot`, `dedup`, `values`,
+`value`, `bothE`, `inE`, `max`.
+
+**Nine mutants, then three narrower ones. Two SURVIVED, and both are wrong answers:**
+
+      M1  hasNot fold And -> Or                      2 failed
+      M2  hasNot keeps only the first key            1 failed
+      M3  hasKey fold Or -> And                      1 failed
+      M4  hasKey keeps only the first key            0 failed   <-- WRONG ANSWER
+      M12 values('a','b') keeps one branch           3 failed
+      M6  dedup ignores its keys entirely            2 failed
+      M10 dedup keeps only the FIRST key             0 failed   <-- WRONG ANSWER
+      M11 typed hop keeps only the first edge label  2 failed
+      M7  CONTROL hasId first id only                1 failed
+      M8  CONTROL hasLabel first label only          3 failed
+
+Both survivors drop every argument after the first, which changes the ANSWER — `hasKey('a','b')`
+stops meaning "either" and `dedup('x','y')` stops keying on the tuple. Neither is a cost question
+and neither is reachable-only-in-theory: both are ordinary spellings of a shipped step.
+
+**WHY M4 SURVIVED, AND IT IS THE FIXTURE, NOT THE ABSENCE OF A TEST.** There IS a multi-key row, and
+its docstring states the contract exactly: "`hasKey('a','b')` means EITHER key — a disjunction the
+presence list cannot express, so it must decline to lower rather than read as 'both'". It asserts
+`hasKey('a','b')` = 3, `hasKey('a')` = 3, `hasKey('b')` = 1. But `presence_fixture`'s single `b`
+holder, n0, ALSO holds `a` — so the union and the first key have the SAME SIZE, and the row that
+exists to pin "either" cannot tell "either" from "the first". It catches the CONNECTIVE (M3, the
+`Or`->`And` flip, 1 failure) and is blind to the ARITY. The missing property is DISJOINTNESS of the
+key sets, and the new row asserts it directly: `either == only_a + only_b`.
+
+M10 is the plainer gap — no test spells `dedup('x','y')` at all, in either engine. M6 (the keys
+ignored wholesale) is caught because the single-label rows exist, which is exactly the masking shape:
+a wide mutant looks covered while the narrow one walks through.
+
+**MY OWN SURVEY WAS WRONG FIRST, AND BY A WHOLE SUITE.** The per-function mention count said
+`hasKey` had ZERO mentions and `hasNot` four — measured against `src/gremlin/tests.rs`. Both
+connective mutants were then caught by tests I had not counted, living in
+`crates/lenke-engine/tests/gremlin_ported.rs` (727 rows, an INTEGRATION target). The unit file is
+138 KB; the integration file is 356 KB and more than six times the test count. A mention survey
+scoped to the sibling `tests.rs` is blind to the larger suite — add `tests/` to the denominator or
+the "0 mentions" column means nothing.
+
+**WHAT WAS SHIPPED.** Two rows, one per survivor, each with the control that makes it non-vacuous:
+`a_multi_key_presence_test_reads_both_keys` (a 4-node fixture whose `a` and `b` holders are disjoint,
+asserting the disjointness itself, plus both negation arities) and
+`a_keyed_dedup_reads_every_tag_it_was_given` (two rows sharing a tag and differing in the second, so
+the one-label count is 1 and the tuple count 2). Each caught its mutant on the re-run, 0 -> 1, and
+the existing rows' counts are unchanged.
+
+**NO SHIPPED CODE CHANGED**: two tests and the log. No temporary probe was needed — the mutant table
+plus the existing text harness (`count_of`) and builder DSL (`seed_count`, `dedup_labels`) answered it.
+
+GATES. cargo fmt 0; clippy 0 for lenke-engine in both configurations; engine 1420 + 4 + 13 + **727**
+(was 725); core 55; codec 57; bun run fmt/check/fmt:check 0. No `opt.rs` change, so no rewrite_fuzz
+is owed; the parser was restored byte-identical to its pristine copy before the final run.
+
 ## Item 2590: the four conjunct primitives — ZERO name mentions and the MOST heavily covered code in the sweep
 
 Following 2589's `.expect` chain to its root. `apply_local`'s two remaining
