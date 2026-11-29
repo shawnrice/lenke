@@ -134150,6 +134150,110 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2581: `bounds_contradict` — a WRONG-ANSWER boundary with zero coverage, and a third flip table
+
+`opt.rs` holds the planner's own predicate matchers. A mention count first: **all thirteen of
+`normalize_pred`, `flip_range`, `flip_cmp`, `interval_side`, `bounds_contradict`, `prefix_interval`,
+`multi_eq_target`, `range_seek_target`, `pushable`, `right_pushable`, `any_pushable`, `split_pushable`
+and `num_bound` are named ZERO times in `opt/tests.rs`** (79 tests) and only `num_bound` appears in
+`rewrite_fuzz.rs`. The file's 75 functions are reached only through whole-plan assertions.
+
+To be fair to the suite: `opt/tests.rs` DOES assert spelling symmetry at the plan level
+(`scan_filter_eq_seeds_index_both_spellings`, `range_filter_seeds_both_spellings`,
+`the_most_selective_indexed_conjunct_seeds_whatever_the_order`,
+`three_spellings_of_a_multi_predicate_filter_share_one_plan`), so this seam is not virgin the way
+`reverse.rs` was. Ten mutants:
+
+```text
+      bounds_contradict: `l > h` -> `l >= h`                SURVIVED  <-- WRONG ANSWER
+      bounds_contradict: the closed-point clause dropped     SURVIVED
+      bounds_contradict: `Ne` treated as an upper bound      SURVIVED
+      bounds_contradict: tighten_lo's tie condition dropped  SURVIVED
+      bounds_contradict: `Eq` sets only the lower bound      SURVIVED
+      bounds_contradict: tighten_hi's tie condition dropped  SURVIVED
+      flip_range: the `Lt` arm corrupted                      4 failed
+      flip_cmp:   the `Lt` arm corrupted                     SURVIVED
+      flip_range: the `Eq | Ne` passthrough changed          SURVIVED
+      flip_cmp:   `Eq` and `Ne` SWAPPED                      SURVIVED
+```
+
+### THE BOUNDARY IS A LIVE WRONG ANSWER, MEASURED
+
+`bounds_contradict` decides whether two numeric bounds on one property are jointly unsatisfiable, and
+a `true` PRUNES a disjunct of an `X AND (Y OR Z)`. A panic probe printing its arguments shows it is
+reached with real pairs — `(Lt, 16.0)` against `(Ge, 16.0)`, `(Gt, 5.0)` against `(Ge, 17.0)`,
+`(Ge, 0.0)` against `(Ne, 5.0)` — on several arms. Then the boundary mutant was RUN against a query
+rather than reasoned about:
+
+```text
+      query                                                        live   `l >= h`
+      x >= 16 AND (x <= 16 OR x = 19)                                 2      0
+      x >= 16 AND (x <  16 OR x = 19)                                 1      0
+      x >= 17 AND (x <  16 OR x = 19)                                 1      0
+      x >= 16 AND (x <> 17 OR x = 19)                                 3      3
+      x  = 16 AND (x <= 16 OR x = 19)                                 1      0
+      (x <= 16 OR x = 19) AND x >= 16                                 2      0
+```
+
+Four of six rows collapse to **zero** — a CLOSED point interval (`x >= 16 AND x <= 16`, satisfiable at
+x = 16) is called contradictory, and the prune takes the whole predicate rather than one disjunct. The
+live answers are hand-checkable against the 20-node fixture. So the `l > h` / `l == h && !(li && hii)`
+split is load-bearing for correctness, and nothing in 1402 engine tests — nor in `rewrite_fuzz`, whose
+whole job is answer preservation under rewriting — reaches it. **The fuzzer does not generate
+`X AND (Y OR Z)` with a closed-point numeric pair.**
+
+### A THIRD COPY OF THE OPERATOR-FLIP TABLE
+
+`flip_range` and `flip_cmp` are the same six-arm table written twice in one file, and `reverse.rs`'s
+`endpoint_range` has a third copy (pinned at 2579). Per-site mutation shows their coverage DIFFERS:
+corrupting `flip_range`'s `Lt` arm fails 4 tests, the identical edit to `flip_cmp` fails none. And
+swapping `flip_cmp`'s `Eq` and `Ne` arms — which would invert an equality under operand normalization
+— survives everything.
+
+### WHAT WAS SHIPPED
+
+The six query rows above as a test with hand-computed counts, plus `bounds_contradict` called
+directly across its boundary: `(Ge 5, Le 5)` satisfiable, `(Ge 5, Lt 5)` and `(Gt 5, Le 5)` and
+`(Gt 5, Lt 5)` contradictory, `(Ge 5, Le 6)` satisfiable, a `Ne` pair conservative, an `Eq` pair both
+ways, and the commutativity row `f(a, b) == f(b, a)`. Plus a `flip_cmp` row asserting all six arms
+including `Eq -> Eq` and `Ne -> Ne`, and that it agrees with `flip_range` on the four range ops.
+
+NEW RULE (lxxxvi) **A PRUNING DECISION NEEDS A SATISFIABLE-AT-THE-BOUNDARY ROW, BECAUSE ITS FALSE
+POSITIVE IS A WRONG ANSWER AND ITS FALSE NEGATIVE IS ONLY SLOW.** The two directions are not
+symmetric: a missed contradiction costs time, an invented one deletes rows. Every `is_unsatisfiable` /
+`cannot_match` / `prune` predicate therefore needs its CLOSED boundary tested, where the answer flips
+on an inclusive-vs-exclusive detail.
+
+### THE RE-RUN, AND A ROW THAT WAS NOT ENOUGH
+
+```text
+      bounds_contradict: `l > h` -> `l >= h`                 2 failed
+      bounds_contradict: the closed-point clause dropped      1 failed
+      bounds_contradict: tighten_lo's tie condition dropped   1 failed
+      bounds_contradict: `Eq` sets only the lower bound       1 failed
+      bounds_contradict: tighten_hi's tie condition dropped   1 failed
+      bounds_contradict: forced always-TRUE          (NEW)    5 failed
+      bounds_contradict: forced always-FALSE         (NEW)    1 failed
+      flip_range: the `Lt` arm corrupted                      5 failed
+      flip_cmp:   the `Lt` arm corrupted                      1 failed
+      flip_range: the `Eq | Ne` passthrough changed           1 failed
+      flip_cmp:   `Eq` and `Ne` SWAPPED                       1 failed
+      bounds_contradict: `Ne` treated as an upper bound      SURVIVED, then 1 failed
+```
+
+**The `Ne` mutant survived the first re-run, and my own rows were the reason.** I had paired `Ne 5`
+with `Ge 0` and with `Eq 5` — in both, reading the 5 as an upper bound leaves the verdict unchanged.
+Treating a hole as a bound only flips a verdict when the hole sits OUTSIDE the other bound, so the row
+that matters is `x <> 5 AND x >= 17`: reading 5 as an upper bound invents the contradiction `17 > 5`
+and prunes a satisfiable disjunct. With that row (and its mirror above an upper bound) added, the
+mutant is caught.
+
+That is rule lxx in a new costume — one negative per category leaves a hole — and sharper here:
+**a CONSERVATIVE arm needs the input where being conservative is the only thing stopping a wrong
+answer**, not merely an input the arm happens to handle.
+
+Counts: engine **1404** (was 1402) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2580: the SEED-BUCKET family — nine of ten survive, and two more of CLAUDE.md's named spellings
 
 2579 pinned `target_eq` and `endpoint_range`. This is the rest of the family: `seed_pure` (equality →

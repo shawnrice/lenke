@@ -4058,3 +4058,183 @@ fn a_safe_predicate_in_the_same_shape_still_pushes_below_the_hop() {
          disabled pushdown rather than scoped it: {opt:?}",
     );
 }
+
+#[test]
+fn a_contradictory_bound_pair_prunes_only_an_unsatisfiable_disjunct() {
+    /*
+     * Item 2581: `bounds_contradict` decides whether two numeric bounds on one property are jointly
+     * unsatisfiable, and a `true` PRUNES a disjunct of an `X AND (Y OR Z)`. ALL SIX of its decision
+     * mutants survived the whole engine suite AND `rewrite_fuzz`, whose job is answer preservation
+     * under rewriting — the fuzzer never generates that shape with a CLOSED-point numeric pair.
+     *
+     * The boundary is a live wrong answer, measured by RUNNING the mutant rather than reasoning:
+     * with `l > h` widened to `l >= h`, `x >= 16 AND (x <= 16 OR x = 19)` returns 0 instead of 2,
+     * because a closed point interval (satisfiable at x = 16) is called contradictory and the prune
+     * takes the whole predicate.
+     *
+     * Rule lxxxvi: a pruning decision needs a SATISFIABLE-AT-THE-BOUNDARY row. Its false positive is
+     * a wrong answer; its false negative is only slow.
+     *
+     * Counts below are hand-computed against the fixture, not read off another arm.
+     */
+    let nd: String = (0..20)
+        .map(|i| format!("{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"x\":{i}}}}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let store = crate::ndjson::from_ndjson(&nd).unwrap();
+    let count = |q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let out = run(&plan, &store);
+        assert_eq!(out.rows.len(), 1, "a count query returns one row: {q}");
+        format!("{:?}", out.rows[0][0])
+    };
+    let num = |x: f64| format!("{:?}", Value::Num(x));
+
+    // THE BOUNDARY. `x >= 16 AND x <= 16` is satisfiable at 16, so the disjunct STAYS and both 16
+    // and 19 match. This row is what a widened comparator breaks.
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x >= 16 AND (v.x <= 16 OR v.x = 19) RETURN count(*) AS c"),
+        num(2.0),
+        "a CLOSED point interval is satisfiable — the disjunct must not be pruned"
+    );
+    // One exclusive bound makes the same pair empty, so that disjunct IS pruned and only 19 matches.
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x >= 16 AND (v.x < 16 OR v.x = 19) RETURN count(*) AS c"),
+        num(1.0),
+        "`x >= 16 AND x < 16` is empty — prune it"
+    );
+    // A plainly disjoint pair, as a control that pruning happens at all.
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x >= 17 AND (v.x < 16 OR v.x = 19) RETURN count(*) AS c"),
+        num(1.0)
+    );
+    // `Ne` is a hole, not a bound: the function is conservative and keeps the disjunct, so 16, 18
+    // and 19 all match.
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x >= 16 AND (v.x <> 17 OR v.x = 19) RETURN count(*) AS c"),
+        num(3.0),
+        "an `Ne` sibling must not prune anything"
+    );
+    // An `Eq` sibling contributes BOTH bounds, so `x = 16` against `x <= 16` is still satisfiable.
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x = 16 AND (v.x <= 16 OR v.x = 19) RETURN count(*) AS c"),
+        num(1.0),
+        "`x = 16 AND x <= 16` is satisfiable at 16"
+    );
+    // COMMUTATIVITY of the conjunction — the same question with the OR written first.
+    assert_eq!(
+        count("MATCH (v:N) WHERE (v.x <= 16 OR v.x = 19) AND v.x >= 16 RETURN count(*) AS c"),
+        count("MATCH (v:N) WHERE v.x >= 16 AND (v.x <= 16 OR v.x = 19) RETURN count(*) AS c"),
+        "the conjunction's operand order must not change the answer"
+    );
+}
+
+#[test]
+fn the_bound_pair_and_the_flip_tables_are_pinned_directly() {
+    /*
+     * Item 2581: `bounds_contradict`, `flip_range` and `flip_cmp` are named ZERO times in this file's
+     * 79 tests — reached only through whole-plan assertions. The query rows in
+     * `a_contradictory_bound_pair_prunes_only_an_unsatisfiable_disjunct` cover the pruning ANSWER;
+     * these rows cover the predicates themselves, including the arms no query shape reaches.
+     *
+     * `flip_cmp` and `flip_range` are the SAME six-arm table written twice in this file (a third copy
+     * is the `flip` closure in `exec/reverse.rs`'s `endpoint_range`, pinned at 2579). Per-site
+     * mutation showed their coverage differs, so both are asserted and then asserted to AGREE.
+     */
+    use super::{bounds_contradict, flip_cmp, flip_range};
+    use crate::ir::CompareOp::{Eq, Ge, Gt, Le, Lt, Ne};
+
+    // THE CLOSED BOUNDARY: inclusive on both sides is satisfiable at the point; one exclusive side
+    // empties it. This pair is the whole reason the comparator is `>` and not `>=`.
+    assert!(
+        !bounds_contradict((Ge, 5.0), (Le, 5.0)),
+        "x >= 5 AND x <= 5 holds at 5"
+    );
+    assert!(
+        bounds_contradict((Ge, 5.0), (Lt, 5.0)),
+        "x >= 5 AND x < 5 is empty"
+    );
+    assert!(
+        bounds_contradict((Gt, 5.0), (Le, 5.0)),
+        "x > 5 AND x <= 5 is empty"
+    );
+    assert!(
+        bounds_contradict((Gt, 5.0), (Lt, 5.0)),
+        "x > 5 AND x < 5 is empty"
+    );
+    // A genuinely disjoint pair and an ordinary satisfiable one.
+    assert!(bounds_contradict((Ge, 71.0), (Lt, 26.0)));
+    assert!(!bounds_contradict((Ge, 5.0), (Le, 6.0)));
+    // `Eq` contributes BOTH bounds, so it can contradict either side — and agree with itself.
+    assert!(!bounds_contradict((Eq, 5.0), (Le, 5.0)));
+    assert!(bounds_contradict((Eq, 5.0), (Lt, 5.0)));
+    assert!(bounds_contradict((Eq, 5.0), (Gt, 5.0)));
+    assert!(!bounds_contradict((Eq, 5.0), (Eq, 5.0)));
+    assert!(
+        bounds_contradict((Eq, 5.0), (Eq, 6.0)),
+        "two different equalities cannot both hold"
+    );
+    // `Ne` is a HOLE, not a bound: conservative `false` whatever it is paired with.
+    assert!(!bounds_contradict((Ne, 5.0), (Ge, 0.0)));
+    assert!(
+        !bounds_contradict((Ne, 5.0), (Eq, 5.0)),
+        "conservative even where it could prove it"
+    );
+    /*
+     * This row is the one that MATTERS, and the two above do not cover it: treating `Ne` as a bound
+     * only changes a verdict when the hole sits OUTSIDE the other bound. With `x <> 5 AND x >= 17`,
+     * reading the 5 as an upper bound invents the contradiction 17 > 5 and prunes a satisfiable
+     * disjunct. Measured: without this row the `Ne` mutant survived the whole suite.
+     */
+    assert!(
+        !bounds_contradict((Ne, 5.0), (Ge, 17.0)),
+        "a hole below the lower bound must not read as an upper bound"
+    );
+    assert!(
+        !bounds_contradict((Ne, 90.0), (Le, 17.0)),
+        "and the same above an upper bound"
+    );
+    // SAME-DIRECTION pairs bound only one side, so nothing is provable.
+    assert!(!bounds_contradict((Ge, 5.0), (Ge, 17.0)));
+    assert!(!bounds_contradict((Lt, 5.0), (Le, 17.0)));
+    // COMMUTATIVITY. The function folds both bounds into one interval, so the operand order cannot
+    // matter — which is why swapping the call's arguments is a legitimately surviving mutant.
+    for pair in [
+        ((Ge, 5.0), (Le, 5.0)),
+        ((Ge, 5.0), (Lt, 5.0)),
+        ((Eq, 5.0), (Gt, 5.0)),
+        ((Ne, 5.0), (Ge, 0.0)),
+        ((Ge, 71.0), (Lt, 26.0)),
+    ] {
+        assert_eq!(
+            bounds_contradict(pair.0, pair.1),
+            bounds_contradict(pair.1, pair.0),
+            "bounds_contradict must be symmetric in its arguments: {pair:?}"
+        );
+    }
+
+    // THE FLIP TABLES. All six arms of each, including the two that must be IDENTITY.
+    for (op, want) in [(Lt, Gt), (Gt, Lt), (Le, Ge), (Ge, Le), (Eq, Eq), (Ne, Ne)] {
+        assert_eq!(flip_cmp(op), want, "flip_cmp({op:?})");
+        assert_eq!(
+            flip_cmp(flip_cmp(op)),
+            op,
+            "flipping twice is the identity: {op:?}"
+        );
+    }
+    // The duplicate agrees on the four range ops, which is all `range_seek_target` ever hands it.
+    for op in [Lt, Gt, Le, Ge] {
+        assert_eq!(
+            flip_range(op),
+            flip_cmp(op),
+            "the two flip tables must agree on {op:?}"
+        );
+    }
+    /*
+     * `flip_range`'s `Eq | Ne` arm returns its input and its own comment says `range_seek_target`
+     * never reaches it, so there is no behavioural row for it here — only the invariant that it does
+     * not CHANGE the operator, which is what keeps it safe if a caller ever does reach it.
+     */
+    assert_eq!(flip_range(Eq), Eq);
+    assert_eq!(flip_range(Ne), Ne);
+}
