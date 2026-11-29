@@ -483,6 +483,23 @@ fn call_scalar(name: &str, args: &[Value]) -> Value {
         // the TS engine; `byte_length`/`octet_length` count UTF-8 bytes. (`length` is NOT an ISO
         // GQL function — the standard has CHAR_LENGTH/OCTET_LENGTH/PATH_LENGTH/CARDINALITY
         // — so it is rejected as unknown, not aliased here.)
+        /*
+         * SHADOWED, and item 2572 names the router rather than guessing. These four string arms
+         * (`upper`, `lower`, `char_length`, `byte_length` and their aliases) are unreachable in
+         * three links:
+         *   1. `evaluator.rs`, inside `if args.len() == 1`, consults `unary_str_fn(name)` — the
+         *      4-arm columnar table below — and RETURNS `eval_unary_str`, so the general per-row
+         *      path is never reached for these names;
+         *   2. `eval_unary_str` serves a `Value::Str` cell from the COLUMNAR closure and a
+         *      `Value::Null` cell with null, delegating only NON-string, non-null cells onward;
+         *   3. `call_scalar_checked` — the ONLY caller of `call_scalar` — type-checks first and
+         *      returns `Err("…requires a string…")` for a non-string argument.
+         * So a string never arrives here, a null never arrives here, and a non-string faults
+         * before dispatch. Measured: a LITERAL argument routes columnar too. Keep them as the
+         * non-columnar fallback, or delete them — that is owner decision 14; until then a mutant
+         * here legitimately survives, and `the_length_functions_distinguish_code_units_from_bytes`
+         * plus `the_columnar_string_table_decides_the_route` pin what IS reachable.
+         */
         "char_length" | "character_length" => match &args[0] {
             Value::Str(s) => Value::Num(utf16_len(s) as f64),
             _ => Value::Null,

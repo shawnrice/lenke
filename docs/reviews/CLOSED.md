@@ -134150,6 +134150,92 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2572: the router NAMED — `call_scalar`'s four string arms are unreachable in THREE links
+
+2571 left this measured-open: the scalar `char_length` arm survived its mutant even with literal
+arguments, and a panic there was hit by neither suite. I would not call it unreachable without naming
+the router, per rule lxxiii. Here is the router, three links, each read rather than assumed.
+
+```text
+      1. evaluator.rs, inside `if args.len() == 1`:
+           if let Some(f) = scalar::unary_str_fn(name) { return scalar::eval_unary_str(f, name, …) }
+         `unary_str_fn` is a 4-arm table — upper, lower, char_length|character_length,
+         byte_length|octet_length — so for those names at arity 1 the general path is never reached.
+
+      2. eval_unary_str, per cell:
+           Value::Str(s) => out.push(f(s))                  the COLUMNAR closure
+           Value::Null   => out.push(Value::Null)
+           _             => call_scalar_checked(name, …)?    delegates NON-string, NON-null cells
+
+      3. call_scalar_checked type-checks before dispatching:
+           a non-null, non-string argument in a string position returns Err
+           `E_INVALID_VALUE: char_length() requires a string (…)`
+```
+
+So a string is served by the columnar closure, a null short-circuits, and a non-string **faults before
+`call_scalar` is called at all**. `call_scalar`'s `upper`/`lower`/`char_length`/`byte_length` arms are
+unreachable — not by a vague "cannot happen" but by those three named links, and `call_scalar` has
+exactly ONE caller (`call_scalar_checked`), which is what makes the chain exhaustive.
+
+Measured, which is how the chain was confirmed rather than reasoned:
+
+```text
+      char_length(v.s)        -> Num(3.0)        the columnar closure
+      char_length(v.missing)  -> Null            the null arm
+      char_length(v.n)        -> FAULT  E_INVALID_VALUE: char_length() requires a string
+      char_length(v.l)        -> FAULT  same
+      char_length(7)          -> FAULT  a literal is no different
+      upper(v.n) / lower(v.l) -> FAULT  the other two names behave identically
+```
+
+### WHAT WAS SHIPPED
+
+A test pinning all three branches of the router by observable behaviour, and a direct unit test of
+`unary_str_fn`'s membership and values — because that table is what DECIDES the route, and its own
+docstring records a measured perf refutation (items 339/759/765) that depends on exactly these four
+names being in it. The measured reason is written beside `call_scalar`'s shadowed arms, naming the
+three links.
+
+### A SECOND FINDING, SURFACED NOT FIXED — OWNER DECISION (15)
+
+The fault message's parenthetical is a HARDCODED literal at all four type-check sites: "(a string is
+not coerced)" or "(a number is not coerced)", regardless of the argument's actual type. So
+`char_length([1,2])` reports "requires a string (**a number** is not coerced)" for a LIST, and
+2571 saw `_day([1,2])` report "requires a temporal value (**a string** is not coerced)". Read as a
+POLICY statement ("we do not coerce") it is true; read as a description of the input it is wrong, and
+2546's precedent is that a message should identify the real problem.
+
+**It is not a one-line fix, which is why it is a decision.** The same wording is mirrored in the TS
+engine (`packages/gql/src/executor/scalars.ts`: 6 "is not coerced", 3 "requires a string", 4 "requires
+a number", 1 "requires a temporal"), it is pinned by several TS tests (`scalar-functions.test.ts` has 7
+"requires a string"), and `packages/native/src/gql-conformance.test.ts` pins one of them cross-engine.
+Naming the actual type means changing both engines and their pinned rows together, or accepting a
+message divergence. Options: (a) leave it and document the parenthetical as a policy clause; (b) name
+the actual type in BOTH engines, updating the pinned rows; (c) drop the parenthetical entirely.
+
+NEW RULE (lxxvii) **A MESSAGE MIRRORED IN BOTH ENGINES IS A CONTRACT, NOT A WORDING.** Before
+improving an error string, count it in the OTHER engine and in the test suites: a parenthetical that
+looks like prose may be pinned cross-engine, which turns a tidy-up into a two-engine change.
+
+### THE MUTANT TABLE, AND THE SURVIVOR THAT ANSWERS DECISION 14
+
+```text
+      `upper` removed from the columnar table          1 failed
+      `byte_length` removed from it                    1 failed
+      the null arm -> Num(0.0)                         1 failed
+      the string type-check disabled                   2 failed
+      THE WHOLE ROUTE disabled (.filter(|_| false))   SURVIVED
+```
+
+The last row is not a gap — it is the measurement that settles part of decision 14. Turning the
+vectorized route OFF leaves **all 1394 tests passing, the non-ASCII length rows included**, which is
+direct evidence that the shadowed scalar arms compute the SAME values: they are a working fallback, not
+rotted code. An answer-equivalent route mutant surviving is correct behaviour (rule lv), and here it
+doubles as proof that deleting the duplicate would remove something that still works, while keeping it
+costs a mutant that legitimately survives. That is the trade to decide, now priced.
+
+Counts: engine **1394** (was 1392) + 4 + 13 + 725; core 54; codec 57; native 1441.
+
 ## Item 2571: `call_scalar`'s 96 dispatch names — SIX are dead arms, and the instrument lied twice before it was right
 
 `call_scalar` is the by-name scalar dispatch table and the last unswept thing in `exec/scalar.rs`:

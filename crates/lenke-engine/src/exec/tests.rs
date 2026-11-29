@@ -37165,3 +37165,98 @@ fn the_length_functions_distinguish_code_units_from_bytes() {
         "the fixture no longer distinguishes code units from bytes"
     );
 }
+
+#[test]
+fn the_columnar_string_table_decides_the_route() {
+    /*
+     * Item 2572: `unary_str_fn` is a FOUR-ARM table, and membership in it DECIDES whether a
+     * one-argument string call is served by the columnar path or the general per-row one. Its own
+     * docstring records a measured perf refutation (items 339/759/765) that depends on exactly
+     * these names being present, and nothing asserted the membership.
+     *
+     * It also explains 2571's carry-over: `call_scalar`'s copies of these four names are shadowed,
+     * because `evaluator.rs` returns the vectorized path for any name this table answers.
+     */
+    for (name, arg, want) in [
+        ("upper", "abc", Value::Str("ABC".into())),
+        ("lower", "ABC", Value::Str("abc".into())),
+        ("char_length", "ab", Value::Num(2.0)),
+        ("character_length", "ab", Value::Num(2.0)),
+        ("byte_length", "ab", Value::Num(2.0)),
+        ("octet_length", "ab", Value::Num(2.0)),
+    ] {
+        let f = crate::exec::scalar::unary_str_fn(name).unwrap_or_else(|| {
+            panic!("`{name}` is not in the columnar table, so it would route to the general path")
+        });
+        let got = f(arg);
+        assert!(
+            crate::value::equals(&got, &want),
+            "the columnar `{name}`({arg}) gave {got:?}, want {want:?}"
+        );
+    }
+    // Controls: a name that must NOT be in the table (or it would change route), and one that is
+    // in `call_scalar` but is not a one-argument string function.
+    for name in ["trim", "substring", "size", "abs", "zzz_not_a_function"] {
+        assert!(
+            crate::exec::scalar::unary_str_fn(name).is_none(),
+            "`{name}` must not be in the columnar one-argument string table"
+        );
+    }
+}
+
+#[test]
+fn a_one_argument_string_function_serves_a_string_a_null_and_faults_otherwise() {
+    /*
+     * The three branches of the router named at item 2572, pinned by observable behaviour:
+     * `eval_unary_str` serves a string from the columnar closure, answers null for a null cell, and
+     * delegates everything else to `call_scalar_checked`, which TYPE-CHECKS and faults. A fault in
+     * this engine travels as a panic carrying a coded error, so the row below reads the code.
+     */
+    let nd = "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{\"s\":\"abc\",\"n\":7,\"l\":[1,2],\"b\":true}}";
+    let store = crate::ndjson::from_ndjson(nd).unwrap();
+    let ask = |q: &str| -> Result<Value, String> {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan, &store)));
+        std::panic::set_hook(prev);
+        match out {
+            Ok(o) if o.rows.len() == 1 => Ok(o.rows[0][0].clone()),
+            Ok(o) => Err(format!("{} rows", o.rows.len())),
+            Err(e) => Err(e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                .unwrap_or_else(|| "<non-string panic>".to_string())),
+        }
+    };
+
+    // A string: the columnar closure answers.
+    assert!(matches!(ask("MATCH (v:N) RETURN char_length(v.s)"), Ok(Value::Num(n)) if n == 3.0));
+    assert!(matches!(ask("MATCH (v:N) RETURN upper(v.s)"), Ok(Value::Str(ref s)) if &**s == "ABC"));
+    // An ABSENT property is null, and null short-circuits to null rather than faulting.
+    assert!(matches!(
+        ask("MATCH (v:N) RETURN char_length(v.missing)"),
+        Ok(Value::Null)
+    ));
+    // Everything else faults in `call_scalar_checked` BEFORE `call_scalar` is reached — including a
+    // LITERAL, which is why item 2571's literal rows did not reach the shadowed scalar arm.
+    for q in [
+        "MATCH (v:N) RETURN char_length(v.n)",
+        "MATCH (v:N) RETURN char_length(v.l)",
+        "MATCH (v:N) RETURN char_length(v.b)",
+        "MATCH (v:N) RETURN char_length(7)",
+        "MATCH (v:N) RETURN upper(v.n)",
+        "MATCH (v:N) RETURN byte_length(v.l)",
+    ] {
+        let got = ask(q);
+        let msg = got
+            .as_ref()
+            .err()
+            .unwrap_or_else(|| panic!("{q} did not fault: {got:?}"));
+        assert!(
+            msg.contains("E_INVALID_VALUE") && msg.contains("requires a string"),
+            "{q} faulted with {msg}"
+        );
+    }
+}
