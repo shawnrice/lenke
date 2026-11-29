@@ -134150,6 +134150,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2594: the arity sweep's fourth parser — a WRONG ANSWER, and TWO rungs no probe can reach
+
+The TS Gremlin surface is a fluent BUILDER, not a text parser, so there is no comma loop to mutate:
+the list arrives as an array and the executor consumes it with `keys.some(…)` / `labels.some(…)` /
+`keys.every(…)`. The arity mutant is therefore `arr.slice(0, 1).some(…)` — read only the first
+element — applied by LINE to eight sites in `dispatch.ts`, `node-values.ts` and `count-shortcut.ts`,
+against the package's 2927 tests:
+
+      hasLabel's element gate                      6 fail
+      hasKey on an ELEMENT                         1 fail
+      hasKey on a PROPERTY STREAM                  0 fail   <-- WRONG ANSWER
+      dedupe's multi-tag tuple key                 1 fail
+      hasNot's element gate                        1 fail
+      the fused values+dedupe walk's label gate    0 fail   <-- NOT REACHED
+      a count shortcut's hasLabel gate             0 fail   <-- NOT REACHED
+      CONTROL: a sibling node-values label gate    2 fail
+
+**`hasKey` HAS TWO IMPLEMENTATIONS ONE `case` APART**, and only one was covered: `keys.some((k) => k
+in bag)` for an element, and `keys.includes(v.key)` for the `{key, value}` objects a `properties()`
+stream yields. The element form is pinned (1 failure); the property-stream form silently kept the
+first key. The live diff is unambiguous: `properties().hasKey('k','j').value()` answered
+`[1, 2, 3]` under the mutant where the engine answers `[1, 10, 2, 20, 3, 30]`. This is the same
+"second copy of the construct in another function" shape as 2592's OPTIONAL MATCH inline map (38
+failures for `MATCH`'s copy, 0 for the other).
+
+**THE TWO OTHER SURVIVORS ARE NOT CLEARED, AND THE REASON IS MEASURED.** Putting an ALWAYS-FALSE
+gate (`[].some(…)`) in each rung left every probe answer unchanged — including
+`V().hasLabel('A','B').values('k').dedupe()`, which is the fused walk's own spelling, and a counted
+`hasLabel('A','B').out('R').count()`. So those fast paths were never ENTERED by any shape tried, and
+a mutant nothing reaches says nothing about coverage either way. Their entry conditions are the open
+question; the always-false reading is what separates "covered" from "unreached", and it took one
+command.
+
+**ALSO ANSWERED: 2591's TS-side question.** The Rust `hasKey` arity was a wrong answer because
+`presence_fixture`'s key sets overlap; the TS element-form `hasKey` arity mutant fails 1 test, so the
+TS side's fixture does separate "either" from "the first". The gap was Rust-only.
+
+**WHAT WAS SHIPPED.** `packages/gremlin/src/arity-2594.test.ts`, two rows. A PROPERTY STREAM makes
+the arity identity easy to state: each `{key, value}` carries exactly ONE key, so two keys select
+DISJOINT subsets and `either.length === onlyK.length + onlyJ.length` — asserted, and it is what keeps
+the row from passing against a one-key reader. The second row puts an ABSENT key FIRST, so a reader
+that stopped after the first key would return nothing at all. Both caught the mutant on the re-run,
+0 -> 2.
+
+**NO SHIPPED CODE CHANGED**: one test file and the log. The probe (`zz-probe-2594.test.ts`) printed
+six multi-element answers live before any assertion was written and was deleted the same tick; all
+three mutated sources were byte-compared against their pristine copies afterwards.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gremlin` **2929** (was 2927). No Rust crate was
+touched, so no cargo gate and no rewrite_fuzz is owed.
+
 ## Item 2593: the arity sweep's TS twin — TWO more wrong answers, and the SAME shape as 2592
 
 Third tick for the arity sweep, first on the TypeScript side. `packages/gql/src/parser.ts` builds
