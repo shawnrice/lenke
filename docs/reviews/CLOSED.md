@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2597: the arity pass the census licensed — two more wrong answers, and two rungs still unspelled
+
+Item 2596's reachability census said which of twelve Gremlin label gates the suite enters. This is
+the pass that census licenses: `arr.slice(0, 1).some(…)` — read only the first label name — one gate
+at a time against the package's 2934 tests. Beside the census column it says which LIVE gates have a
+vacuous multi-name fixture.
+
+      gate                        always-false (2596)   arity (2597)
+      dispatch's hasLabel (CTRL)          48                  6
+      seededNodeValuesShortcut             8                  1
+      vertexFiltersHold                    6                  0   <-- arity gap
+      seededIdWalk                         6                  2
+      seededNodeCountShortcut              5                  0   <-- arity gap, WRONG ANSWER
+      startFilteredHopCount                4                  2
+      edgeValuesShortcut                   3                  1
+      edgeValuesWalk                       2                  0   <-- arity gap, WRONG ANSWER
+      compileGates                         2                  1
+      idSeededValuesShortcut               1                  0   <-- arity gap
+
+**A zero in the right column on a gate the suite DOES enter is rule (xcvii) exactly**: every fixture
+that reaches it names ONE label, so a first-name-only reader is correct on all of them. Four of the
+ten are in that state. Two are now wrong answers with a measured diff:
+
+- **`seededNodeCountShortcut`** — `V().hasLabel('A','B').has('k', eq(1)).count()` is **2**, the arity
+  mutant says **1**. The rung needs a REMOVABLE property-index seed, so the fixture must
+  `createIndex`; without it the rung declines and the mutant moves nothing.
+- **`edgeValuesWalk`** (item 1858's edge twin of the fused scan) — `E().hasLabel('R','S').values('k')`
+  is **[7, 8]**, the mutant says **[7]**. Distinct values per edge label, so the mutant returns the
+  wrong LIST and not merely a shorter one.
+
+**THE STEP ORDER IS PART OF THE FIRST FINDING.** `hasLabel('A','B').has('k', eq(1)).count()` routes
+through this rung and was wrong; `has('k', eq(1)).hasLabel('A','B').count()` takes a different route
+and was already correct. Both spellings are asserted now — equivalent spellings must agree, and only
+one of the two could have been wrong.
+
+**THE OTHER TWO ARE NEITHER PINNED NOR CLEARED, AND SAYING SO IS THE POINT.** The shapes tried for
+`vertexFiltersHold` (`V().out('R','S').hasLabel('C','D').count()`) and `idSeededValuesShortcut`
+(`V('a','b').hasLabel('A','B').values('v')`) do not ENTER those rungs — measured by putting the
+always-false gate in and watching every probe answer stay put. So that is a SPELLING question, not a
+defect claim, and the census already proved the suite reaches both. `vertexFiltersHold` has seven
+call sites (`lead`, `far.rest`, `interior.rest`, `trailing.rest` in four different count arms), so
+the next attempt should pick the arm rather than guess a query.
+
+**WHAT WAS SHIPPED.** Two tests in `packages/gremlin/src/arity-2597.test.ts`, each with its
+single-label rows asserted so the disjointness identity is visible, the index the seeded rung needs,
+and the reversed spelling of the count. Both mutants caught (1 fail each).
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gremlin` **2936** (was 2934). Only a test file was
+added — no executor line changed — so no `bun run fuzz` and no cargo gate is owed; all four executor
+files were byte-compared against the pristine copies under `crates/lenke-engine/target/2596/` after
+the mutant runs, and the probe was deleted the same tick.
+
 ## Item 2596: the fast-path reachability census — 10 of 12 gates live, and BOTH zeroes were wrong answers
 
 Instrument E, run for the first time as a sweep rather than a one-off. Item 2595 established that an
