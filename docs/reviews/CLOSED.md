@@ -134150,6 +134150,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2632: eight unguarded wrong answers in one rung — the thinnest-covered body the census has found
+
+`detectChainGroupedLevels` (`chain-fold-levels.ts`, body 1248-1341: 93 lines, 2 loops, 4 accumulators,
+decline 4). Twelve line-addressed mutants, one full `packages/gql` run per arm against 5,791:
+
+      REACHABILITY: the body throws              3      the level loop drops the LAST level     0
+      REACHABILITY: throw if LET is used         1      the level loop starts at 1              0
+      the LET indirection is never taken         1      a new group counts 1, not f[v]          0
+                                                        a repeat group adds 1, not f[v]         0
+                                                        a repeat group REPLACES                 0
+                                                        the skip default becomes 1              0
+                                                        the page window is one row too long     0
+                                                        the page window starts one row late     0
+                                                        the unpaged fast path never fires       0
+
+**NINE SURVIVED, and the reachability throw is what made them worth chasing: it fails only THREE
+rows.** So the body is live — this is not 2630's dead code — but three rows in 5,791 reach it, and
+they evidently use one level, all-frequency-1 and no paging. **Everything the rung computes was
+unguarded: both loop bounds, the frequency-weighted accumulator in all three directions, the skip
+default, and both page-window off-by-ones.**
+
+**WHAT SELECTS THIS RUNG IS THE KEY'S POSITION, NOT THE CHAIN'S LENGTH — and I had that backwards
+until the first test run.** It is the level recurrence folding path-counts BACKWARD, so a grouping key
+on the START vertex reaches it (`RETURN a.k, count(*)`) while the same chain keyed on the FAR end goes
+to `chainGroupedCount`. A TWO-hop chain keyed on the start reaches it too, beside `hop2GroupedCount`;
+I asserted the opposite on the strength of a probe that had only tried the two-hop FAR-keyed form, and
+the test refuted it immediately. Every var-length spelling (`-[:R]->{1,3}`) takes no fast route at all.
+**With a `SKIP` or `LIMIT` this rung is the SOLE route, which is what makes its paging arithmetic
+reachable from the surface.**
+
+**THE FIXTURE IS FOUR PARTS AND EVERY ONE WAS ADDED BECAUSE A MUTANT SURVIVED WITHOUT IT:**
+
+- a **DIAMOND** (`a->b`, `a->c`, `b->d`, `c->d`) gives a start vertex TWO 3-hop paths, so a level's
+  frequency exceeds 1 and `n: f[v]` is distinguishable from `n: 1`;
+- **`c` SHARES `b`'s group key**, so a group is bumped TWICE and the repeat path runs at all;
+- a **SECOND DIAMOND** at `i`, keyed as `a`, so that group's second contributor ALSO has frequency 2 —
+  without it `+= f[v]` and `+= 1` agree (2 then +1 is 3 either way) and the mutant survived;
+- a **LONGER TAIL** (`e->f->g->h`) so dropping the last level loses a group rather than nothing.
+
+Hand-verified: ten 3-hop paths, grouped by the start key as **a=4, b=2, d=1, e=1, j=1, l=1**.
+
+**SHIPPED: `packages/gql/src/chain-grouped-levels-2632.test.ts`, 9 tests, and the control says what it
+closed — every one of these eight mutants fails ZERO rows without the file and 2-5 with it:** the level
+loop's two bounds, the three frequency directions, the skip default, and the two window off-by-ones.
+The rows are the group list asserted whole (a missing group is how a dropped level shows), the
+ten-path total, the group KEYS as a list, `SKIP 0` beside no-skip to pin the default from both sides,
+six `SKIP`/`LIMIT` row counts including a skip equal to the row count, the route split (start-keyed vs
+far-keyed, two-hop vs var-length), and the LET indirection answering identically to the direct form.
+Row order without an `ORDER BY` is unspecified (item 2609), so the unpaged rows compare as MULTISETS
+and the paged ones by ROW COUNT — **except under an explicit `ORDER BY`, where the window IS a
+contract and one row pins it positionally.**
+
+**THE NINTH SURVIVOR IS THE EQUIVALENT KIND (clv), and the test file does not catch it either.**
+`return from === 0 && take === undefined` falls through to `sorted.slice(0, undefined)` in exactly the
+case it skips, which returns the same contents — so the fast return is COPY-AVOIDING, not semantic.
+Commented at the line with its zero beside the surrounding arithmetic's 2-5, so the next sweep does not
+pay the runs again.
+
+`packages/gql` **5800** (was 5791); fmt/check/fmt:check 0.
+
 ## Item 2631: nine of eleven caught, and the fourth kind of surviving mutant
 
 `detectOptionalGroupedHopCount` (`optional-hop.ts`, body 278-436: 158 lines, 3 loops, 2 accumulators,

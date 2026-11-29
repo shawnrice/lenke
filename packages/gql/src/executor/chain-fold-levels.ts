@@ -1335,6 +1335,14 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
     const from = resolveCount(skip, params) ?? 0;
     const take = resolveCount(limit, params);
 
+    /*
+     * ITEM 2632: this fast return is COPY-AVOIDING, not semantic — the slice below it is
+     * `slice(0, undefined)` in exactly the case this skips, which returns the same contents. So
+     * forcing it never to fire is an EQUIVALENT mutant and fails zero of 5,791 rows; do not hunt a
+     * witness for it. The arithmetic AROUND it is not equivalent: the skip default, the window end
+     * and the window start each fail 2-5 rows of `chain-grouped-levels-2632.test.ts`, which exists
+     * because all three — and five more in this body — failed ZERO before it.
+     */
     return from === 0 && take === undefined
       ? sorted
       : sorted.slice(from, take === undefined ? undefined : from + take);
