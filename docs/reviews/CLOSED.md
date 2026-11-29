@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2625: `seekIsWorthIt` is ALREADY COVERED — a census entry closed by measurement, and a plan of mine corrected
+
+A negative result, recorded so the next pass does not re-derive it. The chooser census listed
+`seekIsWorthIt` as unswept at FOUR sites. **Two things about that were wrong, and the second is the
+useful one.**
+
+**FIRST: IT IS NOT FOUR IMPLEMENTATIONS. It is ONE function** (`matching.ts:484`) **imported by
+`shortcuts.ts`, with six call sites.** Its own docstring says so — "Shared by every site that chooses
+a seed, because the native engine's twin of this rule drifted exactly that way: item 407 found
+`multi_seek_worth_it` keeping its own copy of the ceiling, so one rung declined while another admitted
+the same column" — and two call sites repeat it ("the shared `seekIsWorthIt` is now the one rule, so
+this site and the general path cannot diverge"; "The ceiling itself is NOT duplicated").
+
+**This is rule cxxxiii's mirror image.** At item 2623 I wrongly MERGED two distinct clauses of the
+same text; here I had wrongly SPLIT one shared definition into four. **(cxxxv) The same name in
+several files is either ONE shared definition or SEVERAL clauses — grep for an `import` before
+planning the sweep, because the two want opposite treatments.**
+
+**SECOND: EVERY ONE OF ITS FIVE DECISIONS IS ALREADY GUARDED.** Five mutants, against the whole
+`packages/gql` suite:
+
+      mutant                                             rows failed
+      -----------------------------------------------------------------
+      the WIDER-THAN-BUCKET rule dropped (item 176)           1
+      the FLOOR moved ABOVE that rule (the first-attempt bug) 1
+      the SMALL-GRAPH FLOOR dropped                          10
+      the RATIO forced TRUE  (always seek)                    4
+      the RATIO forced FALSE (never seek past the floor)      14
+
+**THE DOCSTRING'S OWN RECORDED NUMBERS VERIFY (rule lxxxviii).** It says omitting the floor "flipped
+NINE existing tests" — today it is 10. And it says the wider-than-bucket rule "did [get swallowed] on
+the first attempt, and that test was the only one of the nine that stayed red, correctly": **both the
+item-176 mutant AND the floor-order mutant fail exactly ONE row, and it is the SAME test** — "a seek
+WIDER than the label bucket is refused". One test guards the rule and its ORDER, because swallowing
+is what a wrong order does. `SEEK_MAX_FRACTION`'s boundary has its own row too (item 2108).
+
+**AND IT IS PURELY A COST GATE (rule cxxxiv), measured.** On a 5,000-vertex indexed fixture — ABOVE
+`SEEK_FLOOR_VERTICES` (4,096), which is the fixture precondition for the ratio to decide anything at
+all — eight queries spanning a selective seek (1 of a 1,000 bucket), a 50% seek (above the 25%
+ceiling) and a seek WIDER than the bucket (5,000 candidates) answered **identically under all five
+forcings**. A seek and a scan produce the same rows by construction, so no forcing of this rule can
+move an answer.
+
+**WHICH IS WHY ITS COVERAGE HAD TO COME FROM A UNIT TEST, AND DOES.** `seek-max-fraction.test.ts` and
+the item-176 file assert the PREDICATE, not a query answer — the shape memory's `perf-gate-needs-its-
+own-test` prescribes, already applied here. **Nothing was added this item: there was nothing missing.**
+
+The remaining census entries are `farWalkFits` / `startWalkFits` / `relWalkFits` /
+`undirectedDegreeSumFits` (shortcuts.ts), `farDrivenFits` / `edgeDrivenBeatsNoCsrFallback`
+(hop-projection.ts), `endpointFoldBeatsRowWalk`, `heapBeatsSort`, `trailMinAdmissible` — and the first
+question for each is now whether it is shared or per-site.
+
 ## Item 2624: a cost gate and a correctness guard, told apart — and the self-loop an earlier probe lacked
 
 The third application of rule cxxxi, and this time the oracle SPLIT the gates into two kinds rather
