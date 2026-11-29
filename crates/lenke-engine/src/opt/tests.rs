@@ -5388,3 +5388,173 @@ fn the_seed_eligibility_precheck_agrees_with_the_seed_rules_op_by_op() {
         "an unbound parameter is still a constant for eligibility"
     );
 }
+
+#[test]
+fn an_unrenameable_expression_anywhere_in_the_namespace_declines_orientation() {
+    /*
+     * Item 2588: `orient_apply` performs its rename with
+     * `reverse_slots(&e, far).expect("eligibility checked")`, so the walk and the rewrite are
+     * coupled by an ASSERTION rather than by a decline. If `orient_scan` admits a plan whose
+     * expressions cannot be renamed, the optimizer does not produce a worse plan — it PANICS.
+     *
+     * `map_slots` refuses "records, maps, CASE, index reads, the subquery family, every path
+     * expression", and the catch-all comment promises the consequence: "a pattern carrying one
+     * simply does not get oriented."
+     *
+     * MEASURED with the Aggregate arm's keys/aggs check dropped: the `collect({x: b.k})` row below
+     * PANICS with "eligibility checked" while the others still decline quietly. The Project and
+     * OrderPage halves of the same promise are already held by 4 tests each, so the aggregate row
+     * is the one this test exists for; the other two travel with it because they share the fixture
+     * and state the same contract.
+     */
+    let mut lines = Vec::new();
+    for i in 0..60 {
+        lines.push(format!(
+            "{{\"id\":\"a{i}\",\"labels\":[\"L\"],\"props\":{{\"k\":{i}}}}}"
+        ));
+        lines.push(format!(
+            "{{\"id\":\"b{i}\",\"labels\":[\"M\"],\"props\":{{\"k\":{i}}}}}"
+        ));
+    }
+    for i in 0..60 {
+        lines.push(format!(
+            "{{\"from\":\"a{i}\",\"to\":\"b{i}\",\"id\":\"e{i}\",\"labels\":[\"T\"],\"props\":{{}}}}"
+        ));
+    }
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_range_index("k");
+    assert_eq!(
+        (st.live_node_count(), st.edge_count()),
+        (120, 60),
+        "the fixture ingested"
+    );
+
+    let route = |q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &st);
+        let d = format!("{plan:?}");
+        let out = run(&plan, &st);
+        (
+            d.matches("RangeSeek").count(),
+            d.matches("Scan").count(),
+            out.rows.len(),
+        )
+    };
+
+    // THE CONTROL: the same pattern with an ordinary aggregate DOES orient, so every decline below
+    // is about the expression and not about the pattern.
+    assert_eq!(
+        route("MATCH (a:L)-[:T]->(b:M) WHERE b.k > 55 RETURN count(*) AS n"),
+        (1, 0, 1),
+        "an orientable one-hop pattern seeds from the far node's range index"
+    );
+    // An AGGREGATE ARGUMENT carrying a map. Without the check this panics inside `orient_apply`.
+    assert_eq!(
+        route("MATCH (a:L)-[:T]->(b:M) WHERE b.k > 55 RETURN collect({x: b.k}) AS c"),
+        (0, 1, 1),
+        "a map inside an aggregate argument must decline orientation, not reach the rename"
+    );
+    // A PROJECTION ITEM and an ORDER BY KEY, the same contract at the other two namespace sites.
+    assert_eq!(
+        route("MATCH (a:L)-[:T]->(b:M) WHERE b.k > 55 RETURN {x: b.k} AS m"),
+        (0, 1, 4)
+    );
+    assert_eq!(
+        route("MATCH (a:L)-[:T]->(b:M) WHERE b.k > 55 RETURN b.k AS y ORDER BY {x: b.k}.x"),
+        (0, 1, 4)
+    );
+}
+
+#[test]
+fn the_namespace_walk_refuses_an_unrenameable_filter_above_the_pattern() {
+    /*
+     * Item 2588: `orient_scan`'s `Filter` arm checks that a residual filter ABOVE the pattern can
+     * be renamed, and that check cannot be reached from any query I could write — a non-renameable
+     * conjunct in a `WHERE` is merged into the pattern's own filter, where `peel_hops` declines it
+     * first. So the arm gets a direct row (rule lxxxix): it is one `.expect` away from the same
+     * panic the aggregate arm was.
+     *
+     * `Expr::Record` is the hand-built stand-in for the whole refused family (maps, CASE, index
+     * reads, subqueries, path expressions) — `map_slots`'s catch-all covers them together, so one
+     * representative pins the arm.
+     *
+     * MEASURED: dropping this check survives the whole suite, which is why the row is written
+     * directly rather than through a query.
+     */
+    let st = {
+        let mut lines = Vec::new();
+        for i in 0..20 {
+            lines.push(format!(
+                "{{\"id\":\"n{i}\",\"labels\":[\"L\"],\"props\":{{\"k\":{i}}}}}"
+            ));
+        }
+        let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+        st.create_range_index("k");
+        st
+    };
+    /*
+     * A one-hop chain whose far slot carries a seedable predicate, SELECTIVE enough to price.
+     * `orient_is_worth_it` calls `seed_fraction` DIRECTLY — it has no tiny-graph floor of its own,
+     * unlike `seek_beats_scan` — so `k > 5` over 20 nodes (70%) is refused by the cap and falls to
+     * the label-only fallback, which declines a labelless `Scan`. My first version of this test
+     * used exactly that and its control came back `None`, making the refusal below vacuous.
+     * `k > 18` selects 1 of 20 (5%), inside `SEEK_MAX_FRACTION` (0.154).
+     */
+    let pattern = chain_plan(None, 1, &[(1, gt(1, 18.0))]);
+    let unrenameable = Expr::Record {
+        fields: vec![("x".to_string(), prop(1, "k"))],
+    };
+    // The fixture's OTHER load-bearing property: the bare pattern really is orientable, so a
+    // decline below is about the expression above it (rule: pair a refusal with its accept row).
+    assert_eq!(
+        orient_scan(&pattern, &st).map(|(open, _)| open),
+        Some(true),
+        "the bare pattern must be orientable or every row here is vacuous"
+    );
+    assert!(
+        reverse_slots(&unrenameable, 1).is_none(),
+        "the fixture's own property: a record is exactly what `map_slots` refuses"
+    );
+
+    // A renameable filter above the pattern keeps the namespace open and the plan eligible — the
+    // CONTROL that makes the refusal below non-vacuous.
+    let ok = Plan::Filter {
+        input: Box::new(pattern.clone()),
+        pred: gt(1, 1.0),
+    };
+    assert_eq!(
+        orient_scan(&ok, &st).map(|(open, _)| open),
+        Some(true),
+        "renameable: still open"
+    );
+
+    // The same plan with a filter the rename cannot carry: the walk must give up entirely.
+    let bad = Plan::Filter {
+        input: Box::new(pattern),
+        pred: unrenameable.clone(),
+    };
+    assert!(
+        orient_scan(&bad, &st).is_none(),
+        "an unrenameable filter declines the whole walk"
+    );
+    assert!(
+        orient_eligible(&bad, &st).is_none(),
+        "and so the plan is not eligible at all"
+    );
+
+    /*
+     * And the guard `orient_eligible` adds on top: a plan whose pattern slots are STILL EXPOSED at
+     * the root is refused even when every expression is renameable, because those slots ARE the
+     * query's output columns — reversing would hand the caller `(b, a)` where it asked for
+     * `(a, b)`. MEASURED: accepting an open namespace fails 2 tests, so this row states the
+     * contract rather than catching an unguarded mutant.
+     */
+    assert_eq!(
+        orient_scan(&ok, &st).map(|(open, _)| open),
+        Some(true),
+        "the namespace is open"
+    );
+    assert!(
+        orient_eligible(&ok, &st).is_none(),
+        "an open namespace at the root must never be oriented"
+    );
+}

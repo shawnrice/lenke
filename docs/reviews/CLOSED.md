@@ -134150,6 +134150,105 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2588: the ORIENTATION namespace walk — a REACHABLE PANIC behind the renameability check
+
+`opt.rs`'s `orient_eligible` -> `orient_scan` -> `orient_apply`, the walk that decides whether a
+pattern may be reversed and then performs the rename. `orient_eligible` and `orient_apply` have
+**zero** mentions in `opt/tests.rs`; `orient_scan` has three. Twelve mutants:
+
+```text
+      scan: a Project leaves the namespace OPEN                11 failed
+      scan: the Expand arm CLOSES the namespace                 4 failed
+      scan: the OrderPage keys check dropped                    4 failed
+      scan: the Project items check dropped                     4 failed
+      scan: the OrderPage CLOSES the namespace                  3 failed
+      apply: a Project renames when the namespace is CLOSED     3 failed
+      apply: an Aggregate never renames                         2 failed
+      eligible: an OPEN namespace is ACCEPTED                    2 failed
+      scan: an Aggregate leaves the namespace OPEN              1 failed
+      scan: the Aggregate keys/aggs check dropped              SURVIVED  <-- A REACHABLE PANIC
+      scan: the Filter pred check dropped                      SURVIVED
+      scan: a Distinct declines                                SURVIVED
+```
+
+The docstring this family carries is the strongest claim in the file — "SLOT INDICES ARE NOT
+GLOBAL… Renaming past that boundary is how the first version of this rewrite turned `count(*)` into
+a read of a column that does not exist" — and the namespace machinery around it is well defended:
+a `Project` that fails to close the namespace fails **11** tests, and `orient_eligible` accepting an
+open one (which the docstring says "returns wrong rows rather than failing, which is the one outcome
+this rewrite must never risk") fails 2.
+
+### THE AGGREGATE ARM IS THE ONLY THING BETWEEN A MAP AND AN OPTIMIZER PANIC
+
+`orient_apply` renames with `reverse_slots(&e, far).expect("eligibility checked")`, so the two
+halves of the pair are coupled by an assertion rather than by a decline: if `orient_scan` admits a
+plan whose expressions cannot be renamed, `orient_apply` does not return a worse plan — it
+**panics**. `map_slots` refuses "records, maps, CASE, index reads, the subquery family, every path
+expression", so such an expression anywhere in the pattern's namespace must make the walk decline.
+
+Measured on 60 one-hop chains (`a_i:L -> b_i:M`, `b_i.k = i`, a range index on `k`):
+
+```text
+      query                                             live              Aggregate check dropped
+      … WHERE b.k > 55 RETURN count(*)                  1 RangeSeek       1 RangeSeek
+      … WHERE b.k > 55 RETURN collect({x: b.k})         0 seeks, 1 Scan   PANIC "eligibility checked"
+      … WHERE b.k > 55 RETURN {x: b.k}                   0 seeks, 1 Scan   0 seeks, 1 Scan
+      … WHERE b.k > 55 RETURN b.k ORDER BY {x: b.k}.x    0 seeks, 1 Scan   0 seeks, 1 Scan
+```
+
+So the live behaviour is exactly what the catch-all comment promises — "a pattern carrying one
+simply does not get oriented" — and the aggregate half of that promise was unasserted. This is the
+2583 shape again: a guard whose removal is a PANIC rather than a wrong answer, reachable from an
+ordinary query.
+
+### THE OTHER TWO SURVIVORS
+
+- **the Filter pred check** does not fault from any query I could write: a non-renameable conjunct
+  in a `WHERE` is merged into the pattern's own filter, where `peel_hops` declines it, so the walk
+  never reaches the arm with a non-renameable pred above an orientable pattern. It gets a DIRECT row
+  against a hand-built `Filter` over a chain (rule lxxxix, the 2586 `chain_plan` helper), because
+  the arm is one `.expect` away from the same panic.
+- **a Distinct that declines** is answer- and route-equivalent on today's fixtures: declining
+  orientation is always safe, so no test can see it. Recorded with the reason rather than asserted
+  — the mutant is the conservative direction, and (lxxxvii) only makes the AGGRESSIVE direction a
+  contract.
+
+### THE RE-RUN — ELEVEN OF TWELVE, AND MY OWN CONTROL WAS VACUOUS
+
+```text
+      scan: a Project leaves the namespace OPEN                11 failed
+      scan: the Project items check dropped                     5 failed
+      scan: the OrderPage keys check dropped                    4 failed
+      scan: the Expand arm CLOSES the namespace                 4 failed
+      apply: a Project renames when the namespace is CLOSED     4 failed
+      eligible: an OPEN namespace is ACCEPTED                    3 failed
+      scan: the OrderPage CLOSES the namespace                  3 failed
+      apply: an Aggregate never renames                         2 failed
+      scan: the Aggregate keys/aggs check dropped               1 failed
+      scan: an Aggregate leaves the namespace OPEN              1 failed
+      scan: the Filter pred check dropped                       1 failed
+      scan: a Distinct declines                                SURVIVED, deliberately
+```
+
+**The direct row failed on its first run, and the reason is reusable.** My hand-built pattern used
+`k > 5` over 20 nodes, and `orient_scan` returned `None` for it — so the "an unrenameable filter
+declines" assertion was comparing `None` against `None` and proving nothing. The cause:
+`orient_is_worth_it` calls `seed_fraction` **directly and has no tiny-graph floor of its own**,
+unlike `seek_beats_scan`. At 70% selectivity the cap refuses the estimate, the walk falls to the
+label-only fallback, and a labelless `Scan` declines there. `k > 18` selects 1 of 20 (5%), inside
+`SEEK_MAX_FRACTION`, and the pattern then orients — so the test now asserts THE BARE PATTERN IS
+ORIENTABLE before asserting anything about the expression above it.
+
+That makes four ticks in nine where the first run caught a vacuous row of mine, and the fix is
+always the same shape: **pair a refusal with the accept row that makes it non-vacuous, and assert
+the fixture's own property rather than assuming it.**
+
+The last survivor is left with its reason: a `Distinct` arm made to DECLINE is both answer- and
+route-equivalent, because declining orientation is always safe. Rule (lxxxvii) makes only the
+AGGRESSIVE direction of a conservative gate a contract, and this is the conservative one.
+
+Counts: engine **1418** (was 1416) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2587: the SEED-ELIGIBILITY gates — a mirror in the COST model, and a classifier nobody asked by name
 
 `opt.rs`'s four gates that decide whether a pattern is worth re-seeding: `seedable` (1 mention in
