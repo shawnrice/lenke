@@ -2964,3 +2964,165 @@ fn rollback_reverts_a_tx_created_range_index_and_rebuilds_a_dropped_one() {
         .expect("the surviving index answers");
     assert_eq!(hits.len(), 2, "score > 5 keeps two of eight");
 }
+
+/*
+ * Item 2568: the declared-type NAME vocabulary — `PropType::from_name` / `to_name` and
+ * `TypeSpec::parse_with_not_null` / `to_name`.
+ *
+ * A panic probe measured BOTH directions of this pair as reached by ZERO tests — for every type,
+ * the ordinary `date` and `string` included, not just the exotic ones. The nine
+ * `create_type_constraint` calls in this file touch the pair only incidentally, and this module
+ * mentioned `TypeSpec`, `PropType`, `to_name` and `from_name` exactly zero times. Four mutants on
+ * the three name lists in `store.rs` survived the whole 1,382-test suite.
+ *
+ * The names are a WIRE vocabulary: they are what `{"op":"type",…}` sends over `lnk_schema_apply`
+ * and what the canonical schema rendering emits, so a renamed arm is a host-visible break.
+ *
+ * NOTE, and it is an OPEN OWNER DECISION, not a defect these rows assert away: the Rust table
+ * accepts TEN names and the TS engine's `ScalarTypeName` accepts SEVEN — `localtime`,
+ * `zoned_time` and `zoned_datetime` are accepted here and rejected there with `E_INVALID_VALUE`.
+ * Measured in both directions by `packages/native/src/type-vocab-2568.ts`. These rows pin the
+ * Rust side AS IT IS so that decision is made against a measured contract; if it is resolved by
+ * narrowing Rust to seven, the three rows named below are the ones to delete.
+ */
+
+/// Every name the scalar table accepts, paired with the spelling it must render back to.
+/// The last three are the ones the TS engine does NOT accept (the open decision above).
+const DECLARED_TYPE_NAMES: &[&str] = &[
+    "string",
+    "number",
+    "boolean",
+    "date",
+    "datetime",
+    "duration",
+    "list",
+    "localtime",
+    "zoned_time",
+    "zoned_datetime",
+];
+
+#[test]
+fn every_declared_type_name_round_trips_to_its_exact_spelling() {
+    for name in DECLARED_TYPE_NAMES {
+        let ty = PropType::from_name(name)
+            .unwrap_or_else(|| panic!("`{name}` is not accepted by the scalar type table"));
+        assert_eq!(
+            ty.to_name(),
+            *name,
+            "`{name}` must render back to itself, not to `{}`",
+            ty.to_name()
+        );
+    }
+}
+
+#[test]
+fn the_ten_type_names_are_pairwise_distinct() {
+    // Anti-vacuity: a table that mapped every variant to one string would satisfy the row above
+    // only if `from_name` collapsed too, and a swap of two arms in BOTH directions would not.
+    let mut rendered: Vec<&'static str> = DECLARED_TYPE_NAMES
+        .iter()
+        .map(|n| PropType::from_name(n).expect("accepted above").to_name())
+        .collect();
+    let before = rendered.len();
+    rendered.sort_unstable();
+    rendered.dedup();
+    assert_eq!(
+        rendered.len(),
+        before,
+        "two type names render identically: {rendered:?}"
+    );
+}
+
+#[test]
+fn an_unknown_scalar_type_name_is_refused() {
+    // The control: the table rejects rather than defaulting. `int` is the spelling the
+    // cross-engine test uses, and `zoned_tyme` is one character from a real name.
+    for bogus in ["int", "zoned_tyme", "Date", "", "datetime "] {
+        assert!(
+            PropType::from_name(bogus).is_none(),
+            "`{bogus}` must not be accepted as a scalar type name"
+        );
+    }
+}
+
+#[test]
+fn the_record_and_not_null_spellings_round_trip_stably() {
+    // `TypeSpec`'s own name rendering is documented to round-trip through `parse`. Assert that
+    // property rather than a guessed literal: parse → render → parse must reach the same spec,
+    // and ` NOT NULL` must survive as the flag it is.
+    for spec in [
+        "string",
+        "zoned_datetime",
+        "any record",
+        "string NOT NULL",
+        "record { a :: string, b :: number }",
+    ] {
+        let (parsed, not_null) = TypeSpec::parse_with_not_null(spec)
+            .unwrap_or_else(|| panic!("`{spec}` is not accepted by TypeSpec::parse_with_not_null"));
+        let rendered = parsed.to_name();
+        let (again, not_null_again) =
+            TypeSpec::parse_with_not_null(&rendered).unwrap_or_else(|| {
+                panic!("`{spec}` rendered to `{rendered}`, which does not parse back")
+            });
+        assert!(
+            again == parsed,
+            "`{spec}` rendered to `{rendered}` and parsed back differently"
+        );
+        assert_eq!(
+            not_null,
+            spec.ends_with(" NOT NULL"),
+            "`{spec}`: the NOT NULL suffix was not read as the flag"
+        );
+        // `to_name` renders the TYPE only, so the flag must not leak into the rendering.
+        assert!(
+            !rendered.ends_with(" NOT NULL"),
+            "`{spec}` rendered its NOT NULL flag into the name"
+        );
+        assert!(
+            !not_null_again,
+            "re-parsing `{rendered}` invented a NOT NULL flag"
+        );
+    }
+}
+
+#[test]
+fn every_temporal_kind_classifies_as_its_own_declared_type() {
+    /*
+     * The other half of the pair above, and the one that matters for ENFORCEMENT.
+     * `value_prop_type` classifies a stored value for the type-constraint check, and it reads the
+     * tag `Temporal::tag()` produces. Its last arm is `_ => PropType::Date`, so ANY tag it fails
+     * to recognise is silently classified as `date` — which would let a `date` constraint accept a
+     * zoned value. Two mutants proved that path open: renaming the produce-side `zoned_time` tag
+     * in core's `Temporal::tag()`, and renaming the `zoned_time` arm here, each survived the whole
+     * suite because both simply fell through to the `Date` default.
+     *
+     * So this asserts the produce side and the classifier AGREE, kind by kind, rather than either
+     * one alone.
+     */
+    for (tag, iso) in [
+        ("date", "2024-01-15"),
+        ("localtime", "10:30:00"),
+        ("datetime", "2024-01-15T10:30:00"),
+        ("zoned_time", "10:30:00+02:00"),
+        ("zoned_datetime", "2024-01-15T10:30:00+02:00"),
+        ("duration", "PT1H"),
+    ] {
+        let t = crate::temporal::Temporal::parse(tag, iso)
+            .unwrap_or_else(|e| panic!("fixture `{tag}` / `{iso}` does not parse: {e}"));
+        assert_eq!(
+            t.tag(),
+            tag,
+            "`{iso}` parsed as `{tag}` but tags itself `{}`",
+            t.tag()
+        );
+        let got = value_prop_type(&Value::Temporal(t))
+            .unwrap_or_else(|| panic!("a `{tag}` value classifies as no declared type at all"));
+        assert_eq!(
+            got.to_name(),
+            tag,
+            "a `{tag}` value is classified as `{}` — a `{}` constraint would accept it",
+            got.to_name(),
+            got.to_name()
+        );
+    }
+}

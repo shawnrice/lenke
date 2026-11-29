@@ -3716,3 +3716,13 @@ query, two verdicts). It is not: TS folds case too.
 KEY Verified alongside it by reading both sources: the aggregate TABLES match exactly — 11 names each
 (count, sum, min, max, avg, collect_list, collect, stddev_pop, stddev_samp, percentile_cont,
 percentile_disc).
+
+## `type-vocab-2568.ts` — the declared-type NAME vocabulary, both engines
+
+`bun src/type-vocab-2568.ts`. Asks both engines to accept a type constraint for every name in either
+vocabulary. **Records a LIVE divergence** (item 2568, an open owner decision): Rust's
+`PropType::from_name` accepts TEN names, the TS `ScalarTypeName`/`SCALARS` accepts SEVEN, so
+`localtime`, `zoned_time` and `zoned_datetime` are accepted natively and rejected in TS with
+`E_INVALID_VALUE`. Eleven shared forms agree and a one-character-off control is refused by both,
+which is what makes the three rows trustworthy — the first run had the backend argument order wrong
+and reported a 10-of-14 divergence that did not exist.

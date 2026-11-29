@@ -134150,6 +134150,109 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2568: the declared-type NAME vocabulary — nine copies, zero coverage, and a 16th divergence
+
+**The survey found the tag/type-name vocabulary spelled in SHIPPED code in NINE files across all
+three crates** — codec `csv.rs` and `model.rs`, engine `store.rs`, `gql.rs`, `gremlin.rs` and
+`exec/scalar.rs`, core `temporal.rs`. Core's `temporal.rs` holds THREE independent lists by itself
+(`tag()` produces, `parse()` consumes, `is_tag()` recognises) and engine `store.rs` holds three more
+(`PropType::to_name`, `PropType::from_name`, and a third tag -> `PropType` map).
+
+A nine-mutant table over one tag (`zoned_time`), with the `date` arm as the control:
+
+```text
+      core tag()   ZonedTime arm, PRODUCE side          SURVIVED
+      core parse() ZonedTime arm, CONSUME side          1 failed
+      both, as a self-inverse swap                      1 failed
+      is_tag() drops "zoned_time"                       1 failed
+      store to_name   ZonedTime                         SURVIVED
+      store from_name ZonedTime                         SURVIVED
+      both, as a self-inverse swap                      SURVIVED
+      store's third list, tag -> PropType               SURVIVED
+      CONTROL core tag() Date arm                       6 failed
+```
+
+**My stated prediction was REFUTED**: I expected the self-inverse `tag`/`parse` swap to survive as the
+blind inverse pair, and it was caught — because the consume side is pinned independently of the
+produce side. `is_tag` was caught too. The real survivors were somewhere else.
+
+### THE PANIC PROBE SPLIT THEM, AND THE CONTROL WAS THE FINDING
+
+```text
+      core tag() zoned_time        panic -> 1 failed    REACHED, value never read
+      store to_name   zoned_time   panic -> 0 failed    NOT REACHED
+      store from_name zoned_time   panic -> 0 failed    NOT REACHED
+      store tag -> PropType        panic -> 0 failed    NOT REACHED
+      store to_name DATE (control) panic -> 0 failed    NOT REACHED
+```
+
+The `PropType` name pair is not weakly asserted — **it is reached by zero tests for EVERY type**, the
+ordinary `date` and `string` included, not just the zoned ones. `store/tests.rs` mentions `TypeSpec`,
+`PropType`, `to_name` and `from_name` exactly **zero** times; the pair is touched only incidentally
+through the nine `create_type_constraint` calls.
+
+### THE 16th DIVERGENCE — AN OWNER DECISION, NOT A FIX
+
+`PropType::from_name` accepts **TEN** names. The TS engine's `ScalarTypeName` union and its `SCALARS`
+set in `packages/core/src/core/Graph.ts` have **SEVEN** — no `localtime`, no `zoned_time`, no
+`zoned_datetime`. `packages/native/src/type-vocab-2568.ts` asks both engines the same question for
+every name in either vocabulary:
+
+```text
+      string number boolean date datetime duration list   both accept
+      record  any record  string NOT NULL                 both accept
+      localtime                                           ts REJECT E_INVALID_VALUE / rust ACCEPT
+      zoned_time                                          ts REJECT E_INVALID_VALUE / rust ACCEPT
+      zoned_datetime                                      ts REJECT E_INVALID_VALUE / rust ACCEPT
+      zoned_tyme (control)                                both REJECT
+```
+
+Three of fourteen disagree. The native wrapper types its `type` parameter as `ScalarTypeName`, so a
+TYPED TS caller cannot reach it — but a JS host can, and so can anything sending
+`{"op":"type",...}` to `lnk_schema_apply`. An existing cross-engine test does reject an unknown name,
+but it uses `'int'`, which **both** engines reject, so it cannot see these three (C7 again: a
+rejection corpus pins the names both sides already refuse).
+
+**Surfaced, not taken** — narrowing Rust to seven and widening TS to ten are both defensible and the
+choice is the owner's. This tick pins the Rust side AS IT IS so the decision is made against a
+measured contract rather than an unmeasured one.
+
+### WHAT WAS SHIPPED
+
+Rust tests over the previously unreached pair: every one of the ten names round-trips
+`from_name` -> `to_name` to its exact spelling, the ten renderings are pairwise DISTINCT (anti-vacuity),
+a bogus name is refused, and the `record` / `any record` / ` NOT NULL` spellings round-trip through
+`parse_with_not_null` -> `to_name` -> parse stably. The probe is kept, because it records a live
+divergence rather than a refuted hypothesis.
+
+Two mutants survived that first round, and they shared ONE cause worth the extra row:
+`value_prop_type` — the classifier the type-constraint CHECK uses — ends in `_ => PropType::Date`, so
+any tag it fails to recognise is silently classified `date`. Renaming the produce-side tag in core's
+`Temporal::tag()` and renaming the arm in the classifier BOTH simply fell through to that default,
+which means a `date` constraint would have accepted a zoned value. A fifth test asserts the produce
+side and the classifier agree kind by kind, and closes both:
+
+```text
+      store to_name   zoned_time                        1 failed
+      store from_name zoned_time                        3 failed
+      both, self-inverse                                3 failed
+      store to_name DATE (unreached before this tick)   1 failed
+      localtime rendered as datetime (a collision)      2 failed
+      the classifier's zoned_time arm                   1 failed
+      core tag()'s zoned_time PRODUCE side              1 failed
+      the classifier's `_ => Date` default              1 failed
+      core tag() duration rendered as datetime          2 failed
+```
+
+Nine for nine, where the first round of this same family had five survivors.
+
+NEW RULE (lxviii) **A CONTROL THAT ALSO COMES BACK UNREACHED IS THE FINDING.** The probe was aimed at
+`zoned_time` and the `date` control was expected to be reached; it was not, which widened the result
+from "three exotic names are unpinned" to "this whole name pair has no coverage". A control exists to
+be boring, and when it is not, believe it before the hypothesis.
+
+Counts: engine **1387** (was 1382) + 4 + 13 + 725; core 54; codec 57.
+
 ## Item 2567 — **`strict` CLOSED, and the fixture that was "per-format work" turned out to be two line deletions.** The two formats whose `strict` DIFFERS are the two whose wire form is line-based
 
 ### THE CARRY-OVER
