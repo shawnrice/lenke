@@ -134150,7 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2597: the arity pass the census licensed — two more wrong answers, and two rungs still unspelled
+## Item 2598: the last two arity gaps — both wrong answers, and the CALL SITE is what found the shape
+
+Item 2597 left two of its four arity gaps unspelled rather than cleared: the shapes tried did not
+ENTER `vertexFiltersHold` or `idSeededValuesShortcut`, proven with an always-false gate. Both are
+now live wrong answers. The whole tick went on WHICH QUERY, and neither answer came from a docstring.
+
+**`vertexFiltersHold` — FIVE OF ITS SEVEN CALL SITES PASS A `.rest` LIST**, the filters AFTER the
+first in a run, because the first is handled separately (a leading `hasLabel` becomes a SEED when
+seedable). So a multi-name `hasLabel` reaches the loop only when it is NOT first in its run — which
+2597's `V().out('R','S').hasLabel('C','D').count()` cannot satisfy at all. Three candidate shapes,
+one enters:
+
+      query                                             engine   arity   always-false
+      out(R,S).has(k,2).hasLabel(C,D).dedupe().count()      2       1          0
+      out(R,S).out(S).has(k,3).hasLabel(E,F).count()        2       2          2   (other route)
+      has(k,1).hasLabel(A,B).out(R,S).count()               2       2          2   (other route)
+
+The entering one is `filteredDistinctHopCount`'s `far.rest` — item 1613's 76.5x rung — which needs
+the `dedupe` as well as the second filter. The two that route elsewhere were already correct and are
+kept as equivalent-spelling controls, labelled as such so nobody reads them as coverage of the loop.
+
+**`idSeededValuesShortcut`'s gate is inside its EAGER ONE-ID BRANCH** (`ids.length === 1`, item
+1660's 1.9x), so TWO ids never reach it — they go to `seededIdWalk`, whose arity the suite already
+covers (2 failures at 2597). One id, with the vertex's real label named SECOND:
+
+      V('b').hasLabel('A','B').values('v')    [20]    arity []    always-false []
+
+That is the "ABSENT element placed FIRST" separator: a reader that stops at the first name returns
+NOTHING, not a shorter list.
+
+**THE METHOD POINT, AND IT EXTENDS RULE (ci).** When a rung is unreached, read its definition for the
+shape it wants — and when the definition is not specific enough, read the CALL SITES. `.rest` versus
+the whole list is invisible in `vertexFiltersHold` itself (it takes `readonly VertexFilter[]`); it is
+only visible in the seven calls. The same move found `idSeededValuesShortcut`'s one-id branch: the
+docstring says `V(id, …)`, PLURAL, and the branch the gate actually sits in requires exactly one.
+
+**WHAT WAS SHIPPED.** Three tests in `packages/gremlin/src/arity-2598.test.ts` — the entering shape
+with its two single-label rows, the two other-route spellings as controls, and the one-id lookup with
+an absent-label-first row plus a two-id row that deliberately takes the other route. Both mutants
+caught (1 fail each). **All four arity gaps in item 2597's table are now closed.**
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gremlin` **2939** (was 2936). Only a test file was
+added — no executor line changed — so no `bun run fuzz` and no cargo gate is owed; all four executor
+files were byte-compared against the pristine copies under `crates/lenke-engine/target/2596/`, and the
+probe was deleted the same tick.
+
+## Item 2597: the arity pass the census licensed — two more wrong answers (~~and two rungs still unspelled~~ BOTH SPELLED AND WRONG at 2598)
 
 Item 2596's reachability census said which of twelve Gremlin label gates the suite enters. This is
 the pass that census licenses: `arr.slice(0, 1).some(…)` — read only the first label name — one gate
