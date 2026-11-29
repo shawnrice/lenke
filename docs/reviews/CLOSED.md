@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2599: the FIRST census on the GQL engine — a vacuity gate needs the OPPOSITE mutant
+
+The Gremlin census (2596-2598) asks "does any suite notice if this gate always says NO?". That is
+the wrong question for a VACUITY gate, and the reason is the repo's own rule: declining a fast path
+is answer-equivalent by design, so an always-false vacuity gate is a pure perf change no test can
+see. **The wrong-answer direction is the gate CLAIMING ITS SHORTCUT APPLIES.** One such mutant per
+helper in `packages/gql/src/executor/labels.ts`, each against the package's 5674 tests:
+
+      vacuousLabel claims every plain label VACUOUS ("drop the test")     334 fail
+      effectiveLabel DROPS every label                                    128 fail
+      emptyLabel claims every plain label EMPTY ("drop the query")         72 fail
+      anyEmptyLabel reads only the FIRST label (arity)                      0 fail   <-- THE GAP
+
+The three strong columns are the scale control — this family is heavily exercised, which is what
+makes the fourth result mean something rather than looking like a quiet corner.
+
+**`anyEmptyLabel` HAS TWO CALL SITES, BOTH PASSING A LIST**: `[aLabel, bLabel, cLabel, dLabel]` for
+the three-hop count (`shortcuts.ts:3205`) and `[aLabel, cLabel, midLabel]` for the mid-labelled
+chain (3487). A first-element-only read misses an empty label in positions 2-4.
+
+**AND THAT CANNOT BE A WRONG ANSWER, WHICH IS EXACTLY WHY IT WENT UNTESTED.** Missing the empty
+label only means the guard does not fire: execution proceeds, the label still filters downstream (an
+EMPTY label is not VACUOUS, so `effectiveLabel` keeps it), and the count is still 0 — discovered by
+sweeping the graph instead of in O(1). `empty-label-shortcircuit.test.ts` covers the two-hop
+spelling through `query` and cannot reach this; **no query test of any spelling can.** So the rule
+for an answer-equivalent route applies — extract the arithmetic as a pure function and unit-test it
+— and `anyEmptyLabel` already IS one. It had simply never been called from a test.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/arity-2599.test.ts`: the pure function called with the empty
+label in each of four positions, an `undefined`-is-not-empty row (absent is not empty), an
+anti-vacuity row asserting a list of real labels says `false` plus the empty list, and the two
+SHAPES with the empty label LAST — with non-zero controls, since both routes answer 0 and the rows
+would otherwise pass against anything. The arity mutant fails 1 of the 3; the `emptyLabel` mutant
+fails all 3.
+
+**THE TRANSFERABLE PART:** a census mutant has a DIRECTION, and the direction depends on what the
+gate decides. For a FILTER (Gremlin's `hasLabel` loops) always-false is the wrong answer. For a
+ROUTE DECIDER (every vacuity/emptiness helper) always-false is answer-equivalent and the mutant must
+be always-TRUE. Getting that backwards would have reported this whole family as uncovered.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5677** (was 5674); `labels.ts` byte-compared
+against its pristine copy under `crates/lenke-engine/target/2599/`. Only a test file was added — no
+executor line changed — so no fuzz and no cargo gate is owed.
+
 ## Item 2598: the last two arity gaps — both wrong answers, and the CALL SITE is what found the shape
 
 Item 2597 left two of its four arity gaps unspelled rather than cleared: the shapes tried did not
