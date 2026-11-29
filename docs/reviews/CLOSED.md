@@ -134150,6 +134150,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2608: a null-semantics rewrite with TWO wrong answers behind one query — and the fixture lesson
+
+`normalizeCountOfBoundVar` turns `count(b)` into `count(*)` when `b` is bound by a NON-OPTIONAL
+pattern (item 2177). It is worth **63-80x**, because every count rung gates on a STAR projection and
+naming the variable fell off all of them. It was the fifth of item 2601's eight unwired-in-silence
+passes; it is now exported like the four before it.
+
+**Rule (cxiii) again, and it keeps paying: disabling the WHOLE body failed ZERO of 5707 rows**, so
+all eight conjuncts were unguarded by construction and the tick went into assertions rather than a
+per-conjunct sweep.
+
+**ITS SOUNDNESS ARGUMENT IS A NULL ARGUMENT, AND TWO MUTANTS BREAK IT WITH THE SAME QUERY.**
+`count(x)` counts rows where `x` is non-null, `count(*)` counts rows; a plain `MATCH` only emits
+matched rows so the two agree, and under `OPTIONAL MATCH` they do not:
+
+      MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) RETURN count(y) AS c, count(*) AS t
+          { c: 2, t: 4 } pristine
+          { c: 4, t: 4 } with EITHER the optional skip OR the alwaysBound check dropped
+
+**THE SECOND `count(*)` IS LOAD-BEARING IN THAT WITNESS, and that is the fixture lesson.** With
+`count(y)` alone the answer stays 2 under both mutants and they look harmless — because
+`unoptionalizeForAggregate` runs FIRST and clears `optional` (that projection cannot see a
+null-filled row), so by the time this pass looks the clause is a plain `MATCH` and the rewrite is
+legitimate. Adding `count(*)` gives the projection something that DOES see the null row, the earlier
+pass refuses, and the divergence appears. **A pass that runs after another pass can have its witness
+erased by it — build the fixture so the EARLIER pass declines.**
+
+**THE THIRD WRONG ANSWER IS `count(DISTINCT x)`**, which counts distinct VALUES, not rows: on a
+fixture with two edges out of one `x`, `MATCH (x:P)-[:E]->(y) RETURN count(DISTINCT x)` is **1**
+pristine and **2** with the DISTINCT refusal dropped (`count(*)` on the same shape is 2).
+
+**THE DOCSTRING'S REFUTED VARIANT GETS A REGRESSION ROW.** A first version also subtracted an
+optional clause's variables, which the docstring records as redundant AND wrong, because
+`patternVars` of an optional clause also names variables bound EARLIER. So
+`MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) RETURN count(x)` must STILL fold — the `OPTIONAL` extends
+the row, it does not null the anchor — and that row is now asserted at both the clause and answer
+level (4).
+
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/count-of-bound-var-shape.test.ts`, five
+tests: the rewrite to the star shape (with the answer unmoved); the later-OPTIONAL case that must
+still fold; the optional witness; the DISTINCT witness; and the refusals for a PROPERTY argument
+(`count(x.k)` is 2 where `count(*)` is 3, because the fixture's third vertex has no `k`), for another
+aggregate over a BARE VARIABLE (`max(x)` — a property argument there would test the wrong conjunct,
+which cost this file a row), and for a clause list whose last clause is not a `RETURN`.
+**Eight of the eight mutants now fail at least one row.**
+
+GATES. bun run fmt/check/fmt:check 0 — `check` caught TS2345 on the rewrite's RESULT, needing
+`as unknown as readonly Clause[]`; **the exact opposite of item 2607, where the same shape of cast on
+a result was flagged as UNNECESSARY.** The structural compatibility differs per helper, so write it
+without and let `check` arbitrate. `packages/gql` **5712** (was 5707).
+
+**AND A PROCESS FAILURE WORTH RECORDING: THE RESTORE TRAP ATE MY EXPORT.** The pristine copy was
+snapshotted BEFORE the export landed, so the first mutant run reverted it (`SyntaxError: Export named
+… not found`), and the trap's restore then wrote that pre-export copy back over the source. Rule
+"re-snapshot after any real edit to a mutated file" existed since item 2600 and I broke it by
+exporting AFTER the snapshot. The fix is the same either way: re-apply, re-snapshot, re-verify that
+the pristine copy CONTAINS the edit (`grep -c` on it, not on the source).
+
 ## Item 2607: one run proved FIFTEEN mutants unguarded — and the fold re-introduces a fuzzer-found divergence
 
 `foldPageIntoReturn` moves a `page` clause's `ORDER BY`/`OFFSET`/`LIMIT` onto the following `RETURN`

@@ -645,7 +645,13 @@ const compileClause = (rawClause: Clause): CClause => {
  * Runs OUTSIDE `unoptionalizeForAggregate`, which can itself clear `optional` from a clause: a shape it
  * un-optionalizes becomes eligible here, and running first would miss that.
  */
-const normalizeCountOfBoundVar = (clauses: readonly Clause[]): readonly Clause[] => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2608, like the four passes before it — a route choice is
+ * answer-equivalent, so the differential suites cannot see a mutant in it, and item 2601 measured
+ * this pass unwiring from `PASSES` with ZERO failures (item 2608 confirmed the same from the inside:
+ * disabling the whole body fails nothing). `count-of-bound-var-shape.test.ts` is the behaviour half.
+ */
+export const normalizeCountOfBoundVar = (clauses: readonly Clause[]): readonly Clause[] => {
   const ret = clauses[clauses.length - 1];
 
   if (ret?.kind !== 'return') {
