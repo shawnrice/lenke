@@ -1223,7 +1223,15 @@ const asLet = (c: Clause): Clause | null => {
  * while TS answers it — so it stays on the general path rather than becoming a faster divergence
  * (item 557's policy, and the fifth such subquery-body refusal found).
  */
-const inlineAggregateCall = (clauses: readonly Clause[]): readonly Clause[] => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2610, the last of item 2601's eight unwired-in-silence passes
+ * to get one. A route choice is answer-equivalent, so the differential suites cannot see a mutant
+ * in it, and disabling the whole body fails nothing. `aggregate-call-shape.test.ts` is the
+ * behaviour half: it pins the item-562 CORRELATION obligation (a manufactured node must be marked,
+ * or the scalar is memoized once and reused — `{t: 6}` where native says `{t: 2}`) and the item-564
+ * `countSubquery` NORMALIZATION (3.3x, and only observable in the node KIND).
+ */
+export const inlineAggregateCall = (clauses: readonly Clause[]): readonly Clause[] => {
   let changed = false;
   const out = clauses.map((c) => {
     const rewritten = asLet(c);

@@ -134150,6 +134150,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2610: the LAST of the eight — a retracted rewrite's obligation, unasserted until now
+
+`inlineAggregateCall` turns `CALL (n) { MATCH … RETURN <agg> AS c }` into `LET c = VALUE { … }`,
+worth **24.9x** (760.86 ms against 30.56), because an un-grouped aggregate body is a per-row scalar
+and the `VALUE {}` spelling has rungs the CALL route has none of. It is the eighth and last of item
+2601's unwired-in-silence passes to get a behaviour test; all eight now have one.
+
+Rule (cxiii) once more: disabling the whole body failed **ZERO** of 5717 rows, so every gate inside
+it was unguarded — **including the two the docstring calls out by item number, and both are now
+witnessed.**
+
+**THE CORRELATION OBLIGATION (item 562, which RETRACTED this rewrite for a whole tick).**
+`markIfCorrelated` populates a WeakSet during SCOPE CHECKING, which runs over the PARSED AST — so a
+node a rewrite MANUFACTURES is never in it, and `memoizeIfUncorrelated` then computes the per-row
+scalar ONCE and reuses it for every row:
+
+      MATCH (n:P) CALL (n) { MATCH (n)-[:KNOWS]->(x) RETURN count(*) AS c }
+      RETURN sum(c) AS t, count(*) AS r
+          { t: 2, r: 3 } pristine
+          { t: 6, r: 3 } with `correlatedSubqueries.add(sub)` removed
+
+One node's degree of 2, counted three times — **the docstring's own numbers, reproduced exactly**, and
+nothing was asserting them. The non-star arm shows the same shape (3 becomes 9). Any future rewrite
+that manufactures an `exists`/`countSubquery`/`valueSubquery` node owes the same marking, and that
+obligation now has a test attached to it.
+
+**THE NORMALIZATION (item 564) IS OBSERVABLE ONLY IN THE NODE KIND.** A `count(*)` body must become a
+`countSubquery`, not a `valueSubquery`, because only the former reaches item 499's degree lowering —
+151.30 ms against 504.16, 3.3x for the identical answer. No query can see it; the test reads the
+manufactured node's `kind`, which is the same class of assertion as item 2605's key-absence row.
+
+**THE REFUSALS, each with the row that tests THE RIGHT CONJUNCT.** Two aggregate items (native
+rejects that shape, so item 557's policy keeps it on the general path rather than making it a faster
+divergence); an UN-ALIASED aggregate; an ALIASED NON-AGGREGATE (the row that actually tests
+`hasAggregate` — the un-aliased one stops at the alias check first); a pass-through body
+(`inlineCorrelatedCall`'s shape, and each pass refuses the other's); an OPTIONAL call; an
+UNCORRELATED call; a `DISTINCT` body; a THREE-clause body; and the ALIAS/PATTERN-NAME COLLISION gate
+**with its imported-name exception** — `RETURN count(*) AS x` refuses because `x` is the body's
+pattern variable, while `RETURN count(*) AS n` FIRES because `n` was the outer query's already.
+Without that second row the gate could be tightened to "any pattern name" unnoticed.
+
+**ONE CONJUNCT IS UNISOLATABLE (rule cx).** The body's `inner.length !== 2` check: with it removed
+the destructured second clause is the `FILTER`, so the `bret.kind !== 'return'` conjunct refuses
+instead. Recorded where the shape is asserted.
+
+**Ten of the eleven mutants now fail at least one row**, and the anti-vacuity row keeps the refusal
+set from passing against a pass that never fires.
+
+GATES. bun run fmt/check/fmt:check 0 — `check` again demanded `as unknown as readonly Clause[]` on
+the rewrite's RESULT (TS2345), the same cast item 2607 called unnecessary; it depends on the helper's
+parameter type, so write it without and let `check` arbitrate. `packages/gql` **5723** (was 5717);
+`rewrites.ts` byte-compared against the pristine copy under `crates/lenke-engine/target/2610/`,
+snapshotted after the export and verified to contain it. Both probes deleted the same tick.
+
+**THE EIGHT ARE DONE.** Item 2601 found eight passes that could be deleted from `PASSES` in silence;
+2603-2610 gave each one a behaviour test, and five of them turned up wrong answers behind gates
+nothing was watching: the narrowing scope leak (2603), the discarded pattern (2604), the five
+expression sources (2606), the fault-ordering pair (2607/2609) and the null-counting pair (2608).
+
 ## Item 2609: a "cost" pass with TWO correctness gates — the row-order contract and a fault guard
 
 `dropVacuousPage` removes a `page` clause that pages NOTHING (no `LIMIT`, no non-zero `OFFSET`) when
