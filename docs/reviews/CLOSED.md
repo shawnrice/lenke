@@ -134150,6 +134150,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2603: the 35x lever's refusal set — FOUR of eight conjuncts unguarded, and one is a WRONG ANSWER
+
+Item 2601's unwiring census named eight clause rewrites that could be deleted from `PASSES` in
+silence. `dropPassThroughWith` is the most valuable of them — a `WITH` that projects only
+already-bound variables blocks every hop shortcut behind it, measured at **261.28 ms against 7.36**
+for the two-`MATCH` spelling (item 2203), and `NEXT` is the same mechanism because `parseNextChain`
+desugars it to a `WITH`. 2601 pinned that the pass is WIRED; **nothing pinned WHAT IT DOES** — the
+function had zero test mentions.
+
+Its refusal set IS the correctness argument, so each conjunct was dropped on its own. The left
+column is the suite WITHOUT the new file, the right is the new file alone:
+
+      refusal conjunct                        suite (5682)   new file
+      a `WITH` carrying a `WHERE`                   5            2
+      an alias / a non-`var` expression             4            1
+      `LIMIT`                                       1            1
+      `SKIP`                                        1            1
+      `DISTINCT`                                    0            1
+      `ORDER BY`                                    0            1
+      the NARROWING check                           0            2
+      the trailing-`WITH` guard                     0            1
+
+**FOUR OF EIGHT WERE COMPLETELY UNGUARDED, AND THE NARROWING ONE IS A WRONG ANSWER WITH A WITNESS.**
+The docstring calls it "THE DANGEROUS CASE"; this is what it costs, on three vertices and three `T`
+edges:
+
+      MATCH (a:P)-[:T]->(b) WITH a MATCH (b)-[:T]->(x) RETURN count(*)
+          pristine                    9
+          narrowing check dropped     1
+
+`WITH a` RELEASES `b`, so the later `(b)` is a FRESH variable scanning every node — three rows times
+three `T` edges. Elide the `WITH` and `b` is still bound, which CONSTRAINS the later pattern to the
+one edge out of `b`. Not a route difference, not a scope error: a silent 9-to-1.
+
+**THE FIRST WITNESS I TRIED WAS NOT ONE**, which is worth recording. `MATCH (a:P)-[:T]->(b) WITH a
+MATCH (a)-[:T]->(c) RETURN count(*)` answers 5 both ways, and `RETURN b.n` raises "variable `b` is
+not defined" both ways — the validator runs on the PRE-REWRITE clauses, so a leaked binding is
+invisible to it. The elision is only observable when a later pattern RE-USES the released name, which
+turns a fresh variable into a bound one. A leak that no clause reads changes nothing; the witness has
+to read it.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/pass-through-with-shape.test.ts`, five tests:
+
+- it ELIDES a pass-through `WITH`, the `WITH *` spelling, and TWO of them in one query (the second
+  is the harder case — the bound set has grown to `{a, b}` by then);
+- every one of the eight refusals keeps its `WITH`, read off the CLAUSE LIST, which is the only way
+  to tell "the rewrite fired" from "both spellings agree";
+- on the FIRST refusal the pass stops, so a later pass-through `WITH` is kept too;
+- the trailing-`WITH` guard rests on the PARSER (`MATCH (a:P) WITH a` does not parse — "a query must
+  end in RETURN or FINISH"), so BOTH halves are asserted: the parse failure, and the guard refusing
+  when the shape is reached by slicing the `RETURN` off a parsed list. Rule (cv): the guard is
+  defence in depth, and the claim it rests on belongs to another component;
+- the narrowing refusal as an ANSWER-level row, with the 9-vs-1 witness, a control that the genuine
+  no-op spelling agrees with the two-`MATCH` form, and the scope error still raised.
+
+All eight mutants are caught (the `WHERE` and narrowing ones fail 2 each).
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5687** (was 5682); `rewrites.ts`
+byte-compared against the pristine copy under `crates/lenke-engine/target/2603/`; both probes deleted
+the same tick. SEVEN of the eight passes item 2601 flagged still have nothing asserting what they do
+— `dropVacuousPage`, `dropUnreadGroupBinds`, `foldPageIntoReturn`, `unoptionalizeForAggregate`,
+`inlineAggregateCall` and `normalizeCountOfBoundVar` need an export first, exactly as this one and
+`dropUnreadEdgeVar`/`dropUnreadPathVar` already have.
+
 ## Item 2602: two pipeline censuses — the GQL detectors are fully guarded, SIX Gremlin dispatch arms are not
 
 Item 2601's unwiring instrument (cvi), applied to the two remaining pipelines. One comes back clean
