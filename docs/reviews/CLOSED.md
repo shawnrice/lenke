@@ -134150,6 +134150,123 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2585: the multi-value seed — a THIRD live wrong answer, and the 32/33 plan boundary measured
+
+`opt.rs`'s `multi_eq_target` -> `multi_seek_worth_it` -> `union_of_seeks` family: the rewrite that
+turns `k IN [...]` or a same-key `=`-OR-chain into a `UNION ALL` of one `IndexSeek` per value. The
+two helpers have **zero mentions** in `opt/tests.rs`; `multi_seek` has six. Twelve mutants:
+
+```text
+      union_of_seeks: `all: true` -> `all: false`              8 failed
+      multi_eq_target: the OR-chain spelling dropped           8 failed
+      multi_seek_worth_it: the index requirement dropped       4 failed
+      multi_eq_target: the dedup pass dropped                  1 failed
+      multi_eq_target: the NULL skip dropped                   1 failed
+      multi_eq_target: the OR arm's same-key guard off         1 failed
+      multi_seek_worth_it: SUMMED -> MAX fraction              COMPILE failure (caught)
+      multi_eq_target: an unseekable value DROPS, not declines SURVIVED  <-- WRONG ANSWER
+      multi_eq_target: the `Expr::In` spelling dropped         SURVIVED  <-- PLAN BOUNDARY
+      multi_eq_target: NaN admitted as seekable                SURVIVED
+      multi_seek_worth_it: the `len() < 2` floor -> `< 1`       SURVIVED (documented dead)
+      multi_seek_worth_it: a missing fraction -> `continue`     SURVIVED
+```
+
+The seven catches are worth recording on their own: the OR spelling and the union's no-dedup flag
+are each held by **8** tests, and the index requirement by **4**. This is not thinly covered code.
+
+### THE ANSWER COULD NOT SEE EITHER SURVIVOR, AND NEITHER COULD MY FIRST TWO FIXTURES
+
+Three probe rounds. The first two measured nothing, each for a different reason, and both are the
+reason this entry exists:
+
+1. A **3-item** `IN` never reaches the `Expr::In` arm at all. `normalize_pred` rewrites `IN
+[literals]` to an OR-chain at **`items.len() <= 32`**, so every short list arrives as an `Or`.
+   Both survivors live on the long path.
+2. A **record** `{a: 1}` or a **nested list** `[1, 2]` in the list never reaches the per-value
+   check either: with one of those inside, the haystack is no longer an `Expr::Lit(Value::List(..))`
+   and the function declines at the destructure. The one spelling that DOES fold into a literal
+   list is a **temporal**.
+
+And the answer alone cannot separate "the rewrite declined" from "the rewrite is gone", because the
+fallback is a correct `Scan + Filter`. Counting `IndexSeek` in the optimized plan is what made both
+visible — the route is the observable (C18's shape, a second time).
+
+With 10 nodes (`k`: 2x `'hit'`, 2x `date '2024-01-05'`, 2x `[1,2]`, 4x `'other'`), a hash index on
+`k`, and a 33-item list:
+
+```text
+      query                                  live                 mutant
+      IN ['hit', 31 fillers]      (32 items) 32 seeks, 2 rows     --
+      IN ['hit', 32 fillers]      (33 items) 33 seeks, 2 rows     0 seeks, 2 rows   [In arm gone]
+      IN ['hit', 31f, date '...'] (33 items) 0 seeks,  4 rows     32 seeks, 2 ROWS  [drop-not-decline]
+```
+
+**The unseekable arm is a WRONG ANSWER: 4 rows become 2.** The date is dropped from the list, 32
+arms are built, and the two nodes whose `k` IS that date are never visited. The docstring says
+"DECLINES rather than drops on an unseekable value, because dropping one would return fewer rows" —
+that sentence is now a test (rule lxxxviii, paid again).
+
+**And the `Expr::In` arm is the 32/33 PLAN BOUNDARY.** Drop it and a 32-item list still seeds with
+32 `IndexSeek`s while a 33-item list falls to a `Scan` — the same answer, a different plan, decided
+by an item COUNT. That is CLAUDE.md's founding 100-300x bug class exactly, and the docstring names
+it ("handling only one of them would make the 32/33 boundary a plan boundary — which is this
+engine's named bug class"). No correctness test can see it (C17).
+
+### THE `len() < 2` FLOOR IS WHAT MASKED THE WRONG ANSWER
+
+`multi_seek_worth_it`'s own comment says that clause is "DEFENSIVE and currently UNREACHABLE here,
+which mutation established rather than my reading it off the code". **That holds** — and this item
+adds why it earns its keep anyway: at 32 items or fewer, dropping an unseekable value leaves ONE
+value, and the floor then declines the whole rewrite. So the wrong answer needs BOTH the drop and a
+list long enough that 32 values survive it. Mutating the pair (rule lxxxiii) is what ruled the
+short path out.
+
+NEW RULE (xciii) **WHEN A NORMALIZATION REWRITES ONE SPELLING INTO ANOTHER BELOW A SIZE THRESHOLD,
+EVERY GUARD ON THE UN-REWRITTEN PATH IS REACHABLE ONLY ABOVE IT.** `normalize_pred`'s 32-item
+IN-to-OR rewrite hides the entire `Expr::In` arm from any fixture with a short list — two
+survivors, one of them a wrong answer. **Read the normalization's threshold and put the fixture on
+the far side of it.**
+
+NEW RULE (xciv) **A LITERAL CONTAINER IS NOT A CONTAINER LITERAL.** `IN ['a', {k: 1}]` and
+`IN ['a', [1, 2]]` do not produce a `Lit(List(..))`, so a per-element kind check never sees them;
+`IN ['a', date '...']` does. When testing a guard over element KINDS, confirm the container
+actually folded to a literal — otherwise the decline you observe is the destructure above it.
+
+Also recorded: **three distinct functions destructure `Expr::In { needle, haystack }`** —
+`normalize_pred`, `map_slots` and `multi_eq_target` — found because the mutant's anchor was
+ambiguous. Each has its own coverage; an anchor collision is a finding (2565/2571/2578 again).
+
+### THE RE-RUN — ELEVEN OF TWELVE, AND THE TWO LEFT ARE ON PURPOSE
+
+```text
+      union_of_seeks: `all: true` -> `all: false`              8 failed
+      multi_eq_target: the OR-chain spelling dropped          10 failed
+      multi_seek_worth_it: the index requirement dropped       4 failed
+      multi_eq_target: the `Expr::In` spelling dropped         3 failed
+      multi_eq_target: an unseekable value DROPS               2 failed
+      multi_eq_target: the dedup pass dropped                  2 failed
+      multi_eq_target: the NULL skip dropped                   2 failed
+      multi_eq_target: the OR arm's same-key guard off         2 failed
+      multi_eq_target: NaN admitted as seekable                1 failed
+      multi_seek_worth_it: SUMMED -> MAX fraction              COMPILE failure
+      multi_seek_worth_it: the `len() < 2` floor -> `< 1`       SURVIVED, deliberately
+      multi_seek_worth_it: a missing fraction -> `continue`     SURVIVED, deliberately
+```
+
+Four ticks running the re-run caught a weak row of mine; this time it did not — every row it was
+written for moved. The two survivors are left with their reasons recorded instead:
+
+- **the `len() < 2` floor** is unreachable from a query, as its own comment already establishes
+  (`normalize_pred` turns a one-element `IN` into a plain `Eq`, which the single-seek branch takes
+  first). Asserting it would mean asserting a branch no input reaches. It is kept, and now
+  documented as the clause that MASKS the drop on the short path.
+- **a missing `seed_fraction`** can only follow an index that exists but offers no measurable
+  bucket; I could not construct one, so the row is not written rather than written vacuously. The
+  mutant is answer-equivalent either way — the union over seekable values is correct, only its
+  cost estimate changes.
+
+Counts: engine **1411** (was 1408) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2584: TWO live wrong answers in the prefix/interval seeds — a name guard and an unflipped mirror
 
 `opt.rs`'s prefix-seek family (`prefix_seek_target`, `prefix_upper`, `prefix_interval`, `seek_cap`) and

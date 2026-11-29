@@ -4712,3 +4712,258 @@ fn an_edge_interval_reads_the_same_in_every_spelling() {
         "one of each: passes in every arm, so it is the control that the fixture reaches the code"
     );
 }
+
+/// The 10-node fixture item 2585's rows share: `k` is `'hit'` twice, `date '2024-01-05'` twice,
+/// the list `[1,2]` twice, and `'other'` four times, with a hash index on `k`.
+///
+/// Under 4096 live nodes `multi_seek_worth_it` skips its fraction gate entirely, so a small graph
+/// always seeds — which is what keeps these rows about the RECOGNIZER rather than about cost.
+fn multi_seek_store() -> Store {
+    let mut lines = Vec::new();
+    for i in 0..10 {
+        let k = match i {
+            0 | 1 => "\"hit\"".to_string(),
+            2 | 3 => "{\"@date\":\"2024-01-05\"}".to_string(),
+            4 | 5 => "[1,2]".to_string(),
+            _ => "\"other\"".to_string(),
+        };
+        lines.push(format!(
+            "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":{k}}}}}"
+        ));
+    }
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_index("k");
+    st
+}
+
+#[test]
+fn a_multi_value_seed_costs_the_same_at_32_items_and_at_33() {
+    /*
+     * Item 2585. `multi_eq_target` accepts TWO spellings of one question — `x IN [literals]` and a
+     * same-key `=`-OR-chain — because `normalize_pred` rewrites the first into the second at
+     * `items.len() <= 32` and leaves it as an `Expr::In` above that. Handling only one would make
+     * the item COUNT a plan boundary, which is this engine's founding bug class.
+     *
+     * MEASURED with the `Expr::In` arm declined: a 32-item list still seeds with 32 `IndexSeek`s
+     * while a 33-item list falls to a `Scan` — the SAME ANSWER, so no correctness test can see it.
+     * The route is the only observable, which is why these rows read the plan.
+     *
+     * Rule xciii: every guard on the un-rewritten path is reachable only ABOVE the normalization's
+     * threshold, so a short-list fixture measures nothing here.
+     */
+    let st = multi_seek_store();
+    let fill = |n: usize| {
+        (0..n)
+            .map(|j| format!("'f{j}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let route = |q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &st);
+        let d = format!("{plan:?}");
+        let out = run(&plan, &st);
+        (
+            d.matches("IndexSeek").count(),
+            d.matches("Scan").count(),
+            format!("{:?}", out.rows[0][0]),
+        )
+    };
+    let two = format!("{:?}", Value::Num(2.0));
+
+    // 32 items: rewritten to an OR-chain, and seeded through the `Or` arm.
+    let (seeks32, scans32, rows32) = route(&format!(
+        "MATCH (v:N) WHERE v.k IN ['hit', {}] RETURN count(*) AS c",
+        fill(31)
+    ));
+    // 33 items: stays an `Expr::In`, and must seed just the same.
+    let (seeks33, scans33, rows33) = route(&format!(
+        "MATCH (v:N) WHERE v.k IN ['hit', {}] RETURN count(*) AS c",
+        fill(32)
+    ));
+
+    assert_eq!(
+        (rows32.as_str(), rows33.as_str()),
+        (two.as_str(), two.as_str())
+    );
+    assert_eq!(
+        (seeks32, scans32),
+        (32, 0),
+        "the 32-item spelling seeds one arm per value"
+    );
+    assert_eq!(
+        (seeks33, scans33),
+        (33, 0),
+        "and so does the 33-item spelling — not a boundary"
+    );
+}
+
+#[test]
+fn an_unseekable_value_declines_the_whole_multi_seed_rather_than_dropping_it() {
+    /*
+     * Item 2585: `multi_eq_target` restricts values to the kinds an index bucket keys cleanly —
+     * `Bool`, `Str`, a FINITE `Num` — and DECLINES on anything else, because dropping one arm
+     * would return fewer rows. Its output IS the row source (a `UNION ALL` of seeks replacing the
+     * `Scan + Filter`), so a dropped arm is a wrong answer, not a cost (rule xci).
+     *
+     * MEASURED with the decline turned into a drop: this query returns 2 rows instead of 4 — the
+     * date is removed from the list, 32 arms are built, and the two nodes whose `k` IS that date
+     * are never visited.
+     *
+     * The shape is narrow in two ways that cost two probe rounds (rules xciii and xciv):
+     *   - at 32 items or fewer the list is already an OR-chain, and a drop there leaves ONE value,
+     *     which `multi_seek_worth_it`'s `len() < 2` floor declines anyway — so the fixture must sit
+     *     ABOVE 32;
+     *   - `IN ['hit', {a: 1}]` and `IN ['hit', [1, 2]]` do not fold to a `Lit(List(..))` at all, so
+     *     the per-value check never runs on them. A TEMPORAL literal does fold, and is the one
+     *     spelling that reaches it.
+     */
+    let st = multi_seek_store();
+    let fill = (0..31)
+        .map(|j| format!("'f{j}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let q =
+        format!("MATCH (v:N) WHERE v.k IN ['hit', {fill}, date '2024-01-05'] RETURN count(*) AS c");
+    let plan = crate::opt::optimize_indexed(crate::gql::parse(&q).unwrap(), &st);
+    let d = format!("{plan:?}");
+    let out = run(&plan, &st);
+
+    // Four rows: the two `'hit'` nodes and the two whose `k` is that date. Hand-computed.
+    assert_eq!(
+        format!("{:?}", out.rows[0][0]),
+        format!("{:?}", Value::Num(4.0))
+    );
+    assert_eq!(
+        (d.matches("IndexSeek").count(), d.matches("Scan").count()),
+        (0, 1),
+        "the unseekable arm must decline the rewrite outright, leaving the scan to answer it"
+    );
+
+    // The CONTROL that this fixture reaches the rewrite at all: the same list with the date
+    // replaced by an ordinary string seeds every arm. Without it a broken recognizer that declined
+    // EVERYTHING would pass the assertion above.
+    let ok = format!("MATCH (v:N) WHERE v.k IN ['hit', {fill}, 'zz'] RETURN count(*) AS c");
+    let plan_ok = crate::opt::optimize_indexed(crate::gql::parse(&ok).unwrap(), &st);
+    assert_eq!(
+        format!("{plan_ok:?}").matches("IndexSeek").count(),
+        33,
+        "control: an all-seekable 33-item list DOES take the union route"
+    );
+}
+
+#[test]
+fn the_multi_value_recognizer_pins_its_per_value_policy_directly() {
+    /*
+     * Item 2585: three of `multi_eq_target`'s claims cannot be reached through a query, so they get
+     * direct rows (rule lxxxix).
+     *
+     * NaN is the clearest case: the engine has no NaN literal — `0.0/0.0` RAISES "division by
+     * zero" rather than producing one — so no query can carry a NaN into an `IN` list. The guard is
+     * still load-bearing for any future producer, and its reason is specific: `group_key` puts two
+     * NaNs in one bucket where `=` makes NaN equal to nothing, so a NaN arm would select rows that
+     * `Scan + Filter` rejects.
+     *
+     * MEASURED: admitting NaN survives the whole suite, as does the `len() < 2` floor being
+     * widened to `< 1` (which the function's own comment already documents as defensive and
+     * unreachable — that still holds). The dedup, the NULL skip and the same-key guard are each
+     * caught by exactly one existing test; these rows name them so the catch is no longer
+     * anonymous.
+     */
+    let in_list = |items: Vec<Value>| Expr::In {
+        needle: Box::new(prop(0, "k")),
+        haystack: Box::new(Expr::Lit(Value::List(items))),
+    };
+    let date = Value::Temporal(crate::temporal::Temporal::Date(
+        crate::temporal::Date::parse("2024-01-05").unwrap(),
+    ));
+    let vals = |p: &Expr| {
+        multi_eq_target(p).map(|(k, vs)| {
+            (
+                k,
+                vs.iter()
+                    .map(|v| format!("{v:?}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        })
+    };
+
+    // The seekable kinds, and that the key comes back with them.
+    assert_eq!(
+        vals(&in_list(vec![
+            Value::Num(1.0),
+            Value::Str("a".into()),
+            Value::Bool(true)
+        ])),
+        Some((
+            "k".to_string(),
+            format!(
+                "{:?},{:?},{:?}",
+                Value::Num(1.0),
+                Value::Str("a".into()),
+                Value::Bool(true)
+            )
+        ))
+    );
+    // DEDUP: a value appearing twice must not become two arms — the union concatenates without
+    // deduping, so a matching vertex would be emitted twice.
+    assert_eq!(
+        vals(&in_list(vec![
+            Value::Num(1.0),
+            Value::Num(1.0),
+            Value::Num(2.0)
+        ])),
+        Some((
+            "k".to_string(),
+            format!("{:?},{:?}", Value::Num(1.0), Value::Num(2.0))
+        ))
+    );
+    // NULL is DROPPED, not declined: `k = null` is UNKNOWN and a `Filter` keeps only TRUE, so the
+    // arm contributes no rows either way. Paired with the same shape minus the null (rule 2583).
+    assert_eq!(
+        vals(&in_list(vec![
+            Value::Num(1.0),
+            Value::Null,
+            Value::Num(2.0)
+        ])),
+        vals(&in_list(vec![Value::Num(1.0), Value::Num(2.0)])),
+    );
+    // A NON-FINITE number is refused outright, and so is a temporal — the direct twin of the
+    // wrong answer the query-level test above measures.
+    assert!(
+        vals(&in_list(vec![Value::Num(1.0), Value::Num(f64::NAN)])).is_none(),
+        "NaN"
+    );
+    assert!(
+        vals(&in_list(vec![Value::Num(f64::INFINITY), Value::Num(1.0)])).is_none(),
+        "inf"
+    );
+    assert!(
+        vals(&in_list(vec![Value::Str("a".into()), date])).is_none(),
+        "a temporal"
+    );
+    // An OR-chain over TWO DIFFERENT keys is not one seek set.
+    let mixed = Expr::Or(
+        Box::new(cmp(CompareOp::Eq, prop(0, "k"), Expr::Lit(Value::Num(1.0)))),
+        Box::new(cmp(CompareOp::Eq, prop(0, "j"), Expr::Lit(Value::Num(2.0)))),
+    );
+    assert!(vals(&mixed).is_none(), "two keys cannot share one seek set");
+    // CONTROL: the same chain on ONE key is accepted, so the row above is not vacuous.
+    let same = Expr::Or(
+        Box::new(cmp(CompareOp::Eq, prop(0, "k"), Expr::Lit(Value::Num(1.0)))),
+        Box::new(cmp(CompareOp::Eq, prop(0, "k"), Expr::Lit(Value::Num(2.0)))),
+    );
+    assert_eq!(
+        vals(&same),
+        Some((
+            "k".to_string(),
+            format!("{:?},{:?}", Value::Num(1.0), Value::Num(2.0))
+        )),
+        "and the OR spelling must agree with the IN spelling of the same question"
+    );
+    // THE SPELLING PAIR, asserted against each other (rules lxxxiv/lxxxv).
+    assert_eq!(
+        vals(&same),
+        vals(&in_list(vec![Value::Num(1.0), Value::Num(2.0)]))
+    );
+}
