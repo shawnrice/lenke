@@ -134150,6 +134150,112 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2587: the SEED-ELIGIBILITY gates — a mirror in the COST model, and a classifier nobody asked by name
+
+`opt.rs`'s four gates that decide whether a pattern is worth re-seeding: `seedable` (1 mention in
+`opt/tests.rs`), `seed_fraction_of` (**0**), `orient_is_worth_it` (**0**), `seek_beats_scan` (3).
+`best_pivot` consults the first two for every candidate. Fifteen mutants:
+
+```text
+      seek_beats_scan: the tiny-graph floor DECLINES        19 failed
+      seedable: an ordering op wants a HASH index           12 failed
+      seedable: the `_ =>` default FAILS OPEN               10 failed
+      orient_is_worth_it: the comparator flipped             9 failed
+      orient fallback wants NO liftable label                6 failed
+      seedable: a conjunction needs BOTH sides               5 failed
+      orient fallback ALWAYS reverses                        3 failed
+      orient fallback NEVER reverses                         3 failed
+      seek_beats_scan: an unpriced predicate SEEDS           3 failed
+      seedable: the MIRROR arm dropped                       1 failed
+      seed_fraction_of: the MIRROR arm dropped               1 failed
+      seedable: `Eq` wants a RANGE index                    SURVIVED
+      seedable: `Ne` is seedable                            SURVIVED
+      seedable: a `Param` is not a constant                 SURVIVED
+      seed_fraction_of: the mirror does NOT flip            SURVIVED  <-- the cost model's spelling gap
+      seed_fraction_of: only the LEFT conjunct is priced    SURVIVED
+```
+
+**`orient_is_worth_it` has ZERO mentions by name and is caught in all four directions** — the
+comparator (9), the fallback demanding the wrong label polarity (6), and the fallback forced to
+always or never reverse (3 each). Its docstring argues for that conservative arm explicitly
+("keeping it means a parameterized query behaves exactly as it did before rather than silently
+losing orientation altogether"), and the queries already hold both halves. A zero in the
+name-mention survey is a lead, never a verdict — this is the second tick running where the lead
+turned out to be covered.
+
+### THE SURVIVOR THAT MATTERS IS IN THE COST MODEL, NOT THE PLAN
+
+`seed_fraction_of` prices the conjunct that would seed, and accepts the mirrored spelling by
+flipping the operator — its own comment says why: "the equivalent-spellings rule applies to the COST
+model too, not just to which plan is chosen." **Nothing asserted it.** Over 100 nodes with `k` =
+0..99 and a range index, `seed_fraction` is capped at `SEEK_MAX_FRACTION` (0.154), so:
+
+```text
+      expression        live            mirror-unflipped mutant
+      v.k < 5           Some(0.05)      Some(0.05)
+      5 > v.k           Some(0.05)      None              <-- priced as `k > 5`, which the cap refuses
+```
+
+So the two spellings of one question get DIFFERENT costs, and a `None` sends
+`orient_is_worth_it` to its blunt label-only fallback instead of the measured decision. No answer
+changes, which is exactly why 1414 tests and `rewrite_fuzz` cannot see it — the founding
+100-300x class in its cost-model form (C17 again).
+
+`seed_fraction_of`'s conjunction arm has the same shape: `a.or_else(|| b)` priced only from the
+left conjunct survives, so `other = 1 AND v.k < 5` with only `k` indexed goes unpriced.
+
+### THE OTHER THREE SURVIVORS, EACH WITH ITS MECHANISM
+
+- **`seedable` is a PRECHECK, so its wrong answers are route-only.** It gates whether a pivot is
+  even attempted; the real seed rules decide afterwards and `best_pivot` `continue`s past a
+  candidate that declines (2586's absorbing-consumer boundary). Swapping `Eq` onto the range index
+  or admitting `Ne` therefore changes nothing observable on today's fixtures — but the docstring
+  claims it "mirrors what the existing seed rules accept", and that AGREEMENT is a contract worth
+  writing down, because the two drifting apart is a plan boundary waiting to happen.
+- **`Param` cannot reach it in production, and the mechanism is an upstream pass that ERRORS.**
+  Both query entry points (`parse_cache::parse_for_run` and `ffi.rs`'s prepared path) call
+  `bind::bind_params` BEFORE optimizing, and an unbound parameter returns `E_MISSING_PARAMETER`
+  rather than reaching the planner. `seek_beats_scan`'s docstring states this; `orient_is_worth_it`
+  mentions "a parameterized bound" meaning a bound the ORACLE cannot price, not an unbound
+  `Expr::Param` — the two are consistent, and I checked rather than assuming a contradiction.
+  `optimize_indexed` is `pub` and a test can hand it an unbound plan, so the arm is reachable from
+  a test and defensive in production: a direct row is the right size of response.
+
+### THE RE-RUN — SIXTEEN FOR SIXTEEN
+
+```text
+      seek_beats_scan: the tiny-graph floor DECLINES        19 failed
+      seedable: an ordering op wants a HASH index           13 failed
+      seedable: the `_ =>` default FAILS OPEN               11 failed
+      orient_is_worth_it: the comparator flipped             9 failed
+      orient fallback wants NO liftable label                6 failed
+      seedable: a conjunction needs BOTH sides               6 failed
+      orient fallback ALWAYS reverses                        3 failed
+      orient fallback NEVER reverses                         3 failed
+      seek_beats_scan: an unpriced predicate SEEDS           3 failed
+      seedable: the MIRROR arm dropped                       2 failed
+      seed_fraction_of: the MIRROR arm dropped               2 failed
+      seedable: `Eq` wants a RANGE index                     1 failed
+      seedable: `Ne` is seedable                             1 failed
+      seedable: a `Param` is not a constant                  1 failed
+      seed_fraction_of: the mirror does NOT flip             1 failed
+      seed_fraction_of: only the LEFT conjunct is priced      1 failed
+```
+
+Nothing survives, and every row held on its first run — the third clean re-run in a row. Two rows
+shipped: the cost model's spelling pair (with the fixture asserting that the two DIRECTIONS price
+differently, or the mirror row would be comparing a value with itself), and `seedable`'s op-by-op
+agreement with the seed rules over a fixture where `h` is hash-only, `r` range-only and `u`
+unindexed, so each of the fourteen (op, key) verdicts is decided by one index's presence.
+
+`seek_beats_scan`'s tiny-graph floor is the most load-bearing single line in the family — inverting
+it fails **19** tests. The same guard is duplicated verbatim in `unindexed_eq_seek_worth_it`, which
+is its own site to mutate; that half was already covered (its docstring's claim to have been
+"extracted so the ARITHMETIC has somewhere to be tested" is TRUE — a stub oracle and the constant
+both appear in `the_unindexed_equality_seed_declines_past_its_measured_break_even`).
+
+Counts: engine **1416** (was 1414) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2586: `split_chain` — the 40-line docstring was right, and its three named bugs are all pinned
 
 `opt.rs`'s mid-pattern re-seeding family: `split_chain` (a 40-line docstring, **zero** mentions in

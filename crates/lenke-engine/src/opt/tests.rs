@@ -5194,3 +5194,197 @@ fn the_pivot_candidates_come_back_far_end_first_and_never_slot_zero() {
     assert_eq!(slots(&chain_plan(Some("L"), 2, &[])), Vec::<usize>::new());
     assert_eq!(slots(&Plan::Scan { label: None }), Vec::<usize>::new());
 }
+
+#[test]
+fn the_cost_model_prices_both_spellings_of_one_bound_alike() {
+    /*
+     * Item 2587: `seed_fraction_of` prices whichever conjunct would seed, and accepts the MIRRORED
+     * spelling by flipping the operator. Its own comment says why — "the equivalent-spellings rule
+     * applies to the COST model too, not just to which plan is chosen" — and nothing asserted it.
+     *
+     * MEASURED with the flip removed: `5 > v.k` prices `None` where `v.k < 5` prices Some(0.05),
+     * because the mirror is read as `k > 5` and `seed_fraction`'s cap refuses it. No answer moves,
+     * so neither the 1414 unit tests nor `rewrite_fuzz` at 500,000 seeds can see it — but a `None`
+     * sends `orient_is_worth_it` to its blunt label-only fallback instead of the measured decision,
+     * which is the founding 100-300x spelling class in its cost-model form.
+     *
+     * The fixture is built so the two directions have DIFFERENT fractions: with `k` = 0..99 and the
+     * cap at `SEEK_MAX_FRACTION` (0.154), `k < 5` is 5% and priceable while `k > 5` is 94% and
+     * refused. A fixture where both sides priced the same could not tell the flip from its absence.
+     */
+    let lines: Vec<String> = (0..100)
+        .map(|i| format!("{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":{i}}}}}"))
+        .collect();
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_range_index("k");
+    assert_eq!(st.live_node_count(), 100, "the fixture ingested");
+
+    let five = || Expr::Lit(Value::Num(5.0));
+    let direct = cmp(CompareOp::Lt, prop(0, "k"), five());
+    let mirror = cmp(CompareOp::Gt, five(), prop(0, "k"));
+    let other_way = cmp(CompareOp::Gt, prop(0, "k"), five());
+
+    // The fixture's own property: the two DIRECTIONS price differently, so the mirror test below
+    // is not comparing a value against itself.
+    let frac = |e: &Expr| seed_fraction_of(e, &st).map(|f| format!("{f:.4}"));
+    assert!(
+        frac(&direct).is_some(),
+        "`k < 5` selects 5% and must be priceable"
+    );
+    assert!(
+        frac(&other_way).is_none(),
+        "`k > 5` selects 94% and the cap must refuse it"
+    );
+
+    // THE CONTRACT: `5 > v.k` is the same question as `v.k < 5` and must cost the same.
+    assert_eq!(
+        frac(&mirror),
+        frac(&direct),
+        "the mirrored spelling must price identically"
+    );
+
+    /*
+     * The conjunction arm, same function: a conjunction seeds from whichever side can, so pricing
+     * only the LEFT one leaves `other = 1 AND v.k < 5` unpriced. MEASURED: that mutant also
+     * survives the whole suite.
+     */
+    let unpriceable = cmp(
+        CompareOp::Eq,
+        prop(0, "nosuchkey"),
+        Expr::Lit(Value::Num(1.0)),
+    );
+    assert!(
+        frac(&unpriceable).is_none(),
+        "an unindexed key cannot be priced at all"
+    );
+    let right_seeds = Expr::And(Box::new(unpriceable.clone()), Box::new(direct.clone()));
+    let left_seeds = Expr::And(Box::new(direct.clone()), Box::new(unpriceable));
+    assert_eq!(
+        frac(&right_seeds),
+        frac(&direct),
+        "priced from the RIGHT conjunct"
+    );
+    assert_eq!(
+        frac(&left_seeds),
+        frac(&direct),
+        "and from the LEFT, identically"
+    );
+}
+
+#[test]
+fn the_seed_eligibility_precheck_agrees_with_the_seed_rules_op_by_op() {
+    /*
+     * Item 2587: `seedable` decides whether `best_pivot` even ATTEMPTS a pivot, and its docstring
+     * claims it "mirrors what the existing seed rules accept: a property compared against a
+     * constant, on a key the oracle actually has an index for".
+     *
+     * It is a PRECHECK, so a wrong answer here is route-only — the real seed rules decide
+     * afterwards and `best_pivot` continues past a candidate that declines. That is why MEASURED
+     * mutants putting `Eq` on the range index, or admitting `Ne`, survive the whole suite. What
+     * this row pins is the AGREEMENT itself, because the two drifting apart is a plan boundary
+     * waiting to happen: an equality seeks through a HASH index and an ordering through a RANGE
+     * one, and `Ne` seeks through neither.
+     *
+     * The fixture gives `h` a hash index and `r` a range index and NOTHING to `u`, so every
+     * (op, key) pair below is decided by one index's presence rather than by luck.
+     */
+    let lines: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"h\":{i},\"r\":{i},\"u\":{i}}}}}"
+            )
+        })
+        .collect();
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_index("h");
+    st.create_range_index("r");
+    assert!(
+        st.has_hash_index("h") && !st.has_range_index("h"),
+        "`h` must be hash-only for the table below to decide anything"
+    );
+    assert!(
+        st.has_range_index("r") && !st.has_hash_index("r"),
+        "and `r` range-only"
+    );
+    assert!(
+        !st.has_hash_index("u") && !st.has_range_index("u"),
+        "and `u` unindexed"
+    );
+
+    let ok = |op: CompareOp, key: &str| {
+        seedable(&cmp(op, prop(0, key), Expr::Lit(Value::Num(5.0))), &st)
+    };
+    // An equality needs the HASH index; a range index does not serve it here.
+    assert!(ok(CompareOp::Eq, "h"), "Eq + hash index seeds");
+    assert!(!ok(CompareOp::Eq, "r"), "Eq + range index does NOT");
+    // Every ordering op needs the RANGE index, and none is served by a hash one.
+    for op in [CompareOp::Lt, CompareOp::Le, CompareOp::Gt, CompareOp::Ge] {
+        assert!(ok(op, "r"), "{op:?} + range index seeds");
+        assert!(!ok(op, "h"), "{op:?} + hash index does NOT");
+    }
+    // `Ne` has no seek at all, whatever is indexed.
+    for key in ["h", "r", "u"] {
+        assert!(
+            !ok(CompareOp::Ne, key),
+            "Ne never seeds, including on `{key}`"
+        );
+    }
+    // No index, no seed, for any operator.
+    assert!(!ok(CompareOp::Eq, "u") && !ok(CompareOp::Lt, "u"));
+
+    // THE MIRROR: a constant on the left is the same eligibility question.
+    assert!(
+        seedable(
+            &cmp(CompareOp::Gt, Expr::Lit(Value::Num(5.0)), prop(0, "r")),
+            &st
+        ),
+        "`5 > v.r` is as seedable as `v.r < 5`"
+    );
+    // A conjunction seeds if EITHER side does — the other side stays as a residual.
+    let seeds = cmp(CompareOp::Eq, prop(0, "h"), Expr::Lit(Value::Num(5.0)));
+    let not = cmp(CompareOp::Eq, prop(0, "u"), Expr::Lit(Value::Num(5.0)));
+    assert!(seedable(
+        &Expr::And(Box::new(not.clone()), Box::new(seeds.clone())),
+        &st
+    ));
+    assert!(seedable(
+        &Expr::And(Box::new(seeds), Box::new(not.clone())),
+        &st
+    ));
+    assert!(
+        !seedable(&Expr::And(Box::new(not.clone()), Box::new(not)), &st),
+        "neither side seeds"
+    );
+    // Anything that is not a comparison or a conjunction is NOT seedable — the default must fail
+    // CLOSED. MEASURED: opening it fails 10 tests, so this row is a statement rather than a catch.
+    assert!(
+        !seedable(&Expr::Lit(Value::Bool(true)), &st),
+        "a literal seeds nothing"
+    );
+    assert!(
+        !seedable(
+            &Expr::Or(
+                Box::new(cmp(CompareOp::Eq, prop(0, "h"), Expr::Lit(Value::Num(5.0)))),
+                Box::new(cmp(CompareOp::Eq, prop(0, "h"), Expr::Lit(Value::Num(6.0)))),
+            ),
+            &st
+        ),
+        "a disjunction is not this precheck's business"
+    );
+
+    /*
+     * A PARAMETER counts as a constant here, and that arm is DEFENSIVE rather than live: both query
+     * entry points (`parse_cache::parse_for_run` and `ffi.rs`'s prepared path) call
+     * `bind::bind_params` BEFORE optimizing, and an unbound parameter returns `E_MISSING_PARAMETER`
+     * instead of reaching the planner — which is what `seek_beats_scan`'s docstring states. But
+     * `optimize_indexed` is `pub` and a caller can hand it an unbound plan, so the arm is asserted
+     * rather than left to a mutant nothing reaches. (MEASURED: removing it survives the suite.)
+     */
+    assert!(
+        seedable(
+            &cmp(CompareOp::Eq, prop(0, "h"), Expr::Param("x".to_string())),
+            &st
+        ),
+        "an unbound parameter is still a constant for eligibility"
+    );
+}
