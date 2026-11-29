@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2611: two measurements that disagreed, and a guard written twice that masked itself
+
+`foldLabelTestsIntoPatterns` folds `WHERE n IS LABELED A` into the pattern as `(n:A)`, which is what
+lets the rungs select on `pred.fn === alwaysTrue`. Item 2601 measured it as one of the GUARDED
+passes — unwiring it from `PASSES` failed 1 row — so it was not on the eight. This tick ran the
+whole-pass DISABLE instead and got **7**.
+
+**BOTH NUMBERS ARE RIGHT, AND THEIR DIFFERENCE IS THE MEASUREMENT.** Six of the seven are in
+`label-test-fold.test.ts`, which calls the pass DIRECTLY. So **the body-disable measures BEHAVIOUR +
+WIRING while the unwiring measures WIRING ALONE**, and subtracting them gives the direct-call
+coverage — rule (cvii) quantified for one pass rather than argued. The corollary matters for the
+backlog: for the ten passes item 2601 called guarded, its numbers are WIRING numbers, and a thin one
+may still be behaviour-rich (this pass) or genuinely thin.
+
+**THE OPTIONAL EXCLUSION IS WRITTEN TWICE AND EACH COPY ALONE FAILS NOTHING.** The code calls it "the
+one exclusion that is about a question rather than a mechanism" (item 1226's `OPTIONAL MATCH`
+conformance decision is open, and an optimization must not settle it). Measured:
+
+      drop it from the MAP only          0 of 5723    the pre-scan still refuses, nothing folds
+      drop it from the PRE-SCAN only     0            the map still refuses
+      drop BOTH                          1            the fold happens, one row notices
+
+**The pair guarded itself** — the mutual-masking shape of rule (cx), and a new way for a mutant to
+survive: not redundancy, not an answer-equivalent route, but a SECOND COPY of the same gate upstream.
+
+**AND THE TWO COPIES ARE NOT EQUALLY TESTABLE, which is the result.** The MAP copy is load-bearing
+and now has a row that catches its removal: a clause list whose FIRST match is non-optional and
+foldable passes the pre-scan, so every clause reaches the map and the map's exclusion is the only
+thing left to refuse the optional one. The PRE-SCAN copy **cannot be isolated at all** — delete its
+exclusion and the pre-scan merely says "foldable", after which the map refuses anyway. It is an early
+exit, not a guard, exactly like item 2609's empty-sort `continue`.
+
+**ON THE SEMANTICS ITSELF:** with both copies dropped the fold happens and the answers on the shapes
+tried are IDENTICAL (the label test and the pattern label both apply inside the optional). That is
+consistent with the comment — the exclusion exists because item 1226's question is open, not because
+a divergence was measured — so the rows assert the CLAUSE SHAPE, which is where the decision lives.
+
+**THE REST OF THE PASS IS WELL COVERED**, by the direct-call file: `site.poisoned` 5 failures, the
+non-foldable-conjunct `kept.push` 3, the `gained` accumulation 3 (two tests on one variable must
+become `(n:A&B)`), the `where` DESTRUCTURE 3 and the all-folded empty-`WHERE` branch 3.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/label-fold-optional.test.ts`, four tests: the non-optional
+CONTROL (folds, answer unchanged); the optional-only list (folds nothing, and the row says plainly
+that it is a behaviour assertion rather than a guard for the pre-scan copy); the MAP-copy isolation
+row; and an anti-vacuity row with a NON-label `WHERE` on the optional clause, so the two refusal rows
+cannot be satisfied by a pass that refuses everything.
+
+GATES. bun run fmt/check/fmt:check 0 — `check` flagged an unnecessary `as unknown as` on the result
+here, having DEMANDED the same cast at items 2608 and 2610; it depends on the receiving helper's
+parameter type, so write it without and let `check` arbitrate. `packages/gql` **5727** (was 5723);
+`rewrites.ts` byte-compared against the pristine copy under `crates/lenke-engine/target/2611/`; the
+probe was deleted the same tick.
+
 ## Item 2610: the LAST of the eight — a retracted rewrite's obligation, unasserted until now
 
 `inlineAggregateCall` turns `CALL (n) { MATCH … RETURN <agg> AS c }` into `LET c = VALUE { … }`,
