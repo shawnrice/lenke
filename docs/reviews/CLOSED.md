@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2618: a red CI run was a real divergence — one evaluator, two languages' contracts
+
+`c3ccd77d`'s CI failed on `gremlin-fuzz.test.ts` at `FUZZ_SEED=2813624533`:
+`g.V().out('KNOWS').has('missing', gte(0)).has('age', eq('')).values('age').sum()` answered `[null]`
+on the TS engine and `[0]` on the Rust engine. **Not a flake — the seed replays**, and the next
+commit's run (`f1973e45`) passed, so main is red only intermittently, which makes the divergence
+harder to notice rather than less real. The commits that ran into it touched `packages/gql` only and
+the fuzzer is Gremlin, so it was ruled out structurally, not by re-running until it passed.
+
+**THE MINIMUM is two steps**, and `has('missing', gte(0))` is not the cause:
+
+      g.V().out('KNOWS').has('age', eq('')).values('age').sum()   ts [null]   native [0]
+
+**TINKERPOP GROUND TRUTH** (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3`, Modern graph),
+which NEITHER engine matches:
+
+      g.V().out('knows').has('age', eq('')).values('age').sum()   []   ← EMITS NOTHING
+      g.V().values('nope').sum() / .mean() / .max() / .min()      []   ← all four
+      g.V().values('nope').count()                                [0]  ← the one both get right
+
+So TinkerPop's four numeric reducers emit NO TRAVERSER for an empty stream and both our engines emit
+exactly one row. **That shared deviation is a CONTRACT question — owner decision #16, not settled
+here.** It is the same shape as the `inject`+`limit(0)` deviation (item 417): engines agree with each
+other and both differ from TinkerPop.
+
+**THE MECHANISM, and it is not a bug in one engine — it is ONE EVALUATOR SERVING TWO SURFACE
+LANGUAGES WHOSE CONTRACTS DIFFER.** `ir.rs` carries a `null_on_empty` flag that exists explicitly for
+Gremlin ("Gremlin numeric-agg semantics: sum() of nothing is NULL"), and `gremlin.rs` sets it on the
+`Agg` plan node for `Sum`/`Avg` at two sites. A THIRD Gremlin site builds an `Expr::AggSubquery`
+instead — a different node with no such flag — and that evaluator implements the GQL rule on purpose:
+
+      // GQL `SUM` of an empty / all-null set is 0 (not SQL's NULL) — matching
+      // pure-TS and the engine's ordinary aggregate.
+      AggFn::Sum => Value::Num(total),
+
+**Both comments are correct about their own language.** The defect is that Gremlin's `sum()` reaches
+the GQL-contract evaluator through the subquery path and loses the flag the plan-node path sets — so
+the native engine disagrees WITH ITSELF: `g.V().values('nope').sum()` is `[null]` there, and only the
+hop-then-filter shape yields `0`. **The fix therefore belongs on `AggSubquery` (carry
+`null_on_empty`), NOT on the `AggFn::Sum` arm, which would break the documented GQL contract.** That
+is a Rust `ir` change plus a rebuild and the fuzzers, and is NOT made here.
+
+**WHAT WAS SHIPPED.** `packages/native/src/empty-reducer-2618.test.ts`, five tests: that the filter
+really does empty the stream in both engines plus an unfiltered control both answer 88;
+`mean`/`max`/`min`/`count` AGREEING on an emptied stream (null, null, null, 0); `sum` over a stream
+emptied by a MISSING KEY agreeing at `[null]` (that shape reaches the plan-node path); the divergence
+as **`test.failing`**, because a `value` divergence may never be excused by a registry entry; and a
+row pinning the two values exactly, so the fix has a target. The TinkerPop table is in the file.
+
+**ONE CARRIED SUSPICION WITHDRAWN.** The previous note recorded two further oddities where TS
+returned `{}`. They were my probe's: `run` hands back a LAZY ITERABLE for some plans, and the
+fuzzer's own harness drains it with `toArray` while my probe JSON-stringified it raw. Drained, those
+rows agree. **Never JSON a raw `run` result.**
+
+GATES. bun run fmt/check/fmt:check 0 — two `no-unnecessary-type-assertion` corrections, both mine.
+`packages/native` **1446** (was 1441). Probe deleted; nothing else touched.
+
 ## Item 2617: the other joint-thinnest detector — TWO wrong answers and a second stale restriction
 
 `detectGroupedNodeAggregate` answers `MATCH (n:L) RETURN n.k AS key, <aggregates…>` where the
