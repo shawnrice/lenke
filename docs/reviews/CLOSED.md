@@ -134150,6 +134150,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2590: the four conjunct primitives — ZERO name mentions and the MOST heavily covered code in the sweep
+
+Following 2589's `.expect` chain to its root. `apply_local`'s two remaining
+`"a filter predicate is non-empty"` sites trust a POSTCONDITION of `split_pushable` — that it never
+returns `(None, None)` — and that postcondition rests on two primitives:
+
+```text
+      split_pushable = flatten_and -> partition(pushable) -> (and_all(below), and_all(above))
+      never both-None  <=  flatten_and never yields an EMPTY vec
+                       and  and_all(non-empty) is always Some
+```
+
+`flatten_and`, `and_all`, `flatten_or` and `or_all` have **zero mentions each** in `opt/tests.rs`
+and **14 call sites** between them (`normalize_pred`, `split_pushable`, `prune_or_branches`,
+`multi_eq_target`, `seed_from_conjuncts`). Nine mutants:
+
+```text
+      flatten_and DROPS a leaf                      126 failed
+      and_all folds with OR instead of AND           72 failed
+      split_pushable SWAPS its two halves            58 failed
+      split_pushable partitions INVERTED             58 failed
+      flatten_or DROPS a leaf                        21 failed
+      or_all folds with AND instead of OR             9 failed
+      and_all: empty -> Some(Lit true) not None       5 failed
+      flatten_and does NOT recurse into nested ANDs   4 failed
+      flatten_and recurses RIGHT-first               SURVIVED, correctly
+```
+
+**This is the most heavily defended code I have mutated this session, and the name-mention survey
+said zero.** Dropping one conjunct fails 126 tests; turning a conjunction into a disjunction fails 72. The reason is structural: these four are the floor the whole conjunct machinery stands on, so
+every pushdown, seed and normalization test exercises them at once. Which also closes 2589's chain —
+`apply_local`'s `split_pushable` expects are sound, and the guarantee is held by 126 tests rather
+than by nobody.
+
+**The survivor is a FIRM policy, measured here for the first time.** Reversing `flatten_and`'s
+recursion order reverses the conjunct order, and `conjunct-order-chosen-for-speed` plus
+`filter-order-is-unobservable` say exactly why that is free: a `Filter` keeps only clean TRUE, so
+UNKNOWN settles the same way whatever the order, and each engine may order conjuncts for its own
+speed. The policy was recorded as a decision; this is the first mutant to confirm the code actually
+has that freedom — 0 failures.
+
+(It is not entirely without consequence, and the limit is worth naming: conjunct ORDER decides which
+conjunct the seed rung PICKS, which is 2589's `xcvi`. So order is free for the ANSWER and not for
+the ROUTE — reversing it changes neither correctness nor any current test, but it would change which
+of two seedable conjuncts wins.)
+
+### WHAT WAS SHIPPED, AND WHAT WAS NOT
+
+No test for any of the eight caught mutants: the rule is not to add where the ordinary suite already
+catches, and 126/72/58 are not marginal. One row went in anyway, for a different reason — the
+`.expect`'s actual contract, `split_pushable` never returning `(None, None)`, is nowhere written
+down. It catches nothing new (`flatten_and` dropping a leaf is already 126) and the test says so;
+it exists so the coupling is NAMED where someone editing either primitive will see it.
+
+THE RE-RUN confirms the row is exactly as marginal as claimed, and that is the point:
+`flatten_and` dropping a leaf went 126 -> **127**, and both `split_pushable` mutants 58 -> **59**
+(the new row catches all three, one failure each, on top of the 126 and 58 that already did).
+`and_all` folding with `Or` stayed at 72 — the postcondition row cannot see it, because a
+conjunction turned into a disjunction is still `Some`.
+
+Counts: engine **1420** (was 1419) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2589: a THIRD reachable panic — and it refutes item 2585's own conclusion about the guard
 
 The `.expect` sweep from 2588's lesson, applied across the crate: **205 `.expect("…")` sites**, and

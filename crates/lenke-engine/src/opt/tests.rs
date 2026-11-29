@@ -5645,3 +5645,74 @@ fn an_all_null_in_list_cannot_reach_the_multi_value_seed() {
         );
     }
 }
+
+#[test]
+fn the_pushdown_split_never_returns_two_nones() {
+    /*
+     * Item 2590: `apply_local` rebuilds the un-pushed half with
+     * `above.expect("a filter predicate is non-empty")` at TWO sites (the `VarLength` and
+     * `ShortestPath` arms), in the branch where `split_pushable` returned `None` for the pushable
+     * half. That is sound only because `split_pushable` can never return `(None, None)`:
+     *
+     *     split_pushable = flatten_and -> partition(pushable) -> (and_all(below), and_all(above))
+     *
+     * so both halves are `None` only if `flatten_and` yielded an EMPTY vec, which it cannot — every
+     * non-`And` expression is pushed as a leaf, and `partition` preserves every element.
+     *
+     * THIS ROW CATCHES NOTHING NEW, and that is deliberate. MEASURED: making `flatten_and` drop a
+     * leaf fails **126** tests, `and_all` folding with `Or` fails 72, and swapping or inverting
+     * `split_pushable`'s halves fails 58 each — these four primitives have zero mentions by name
+     * and are the most heavily exercised code in the file, because every pushdown, seed and
+     * normalization test runs through them. The row exists so the `.expect`'s actual contract is
+     * written down somewhere an editor of either primitive will see it, rather than being held
+     * only incidentally.
+     */
+    let both = |e: Expr, bound: usize| {
+        let (below, above) = split_pushable(e, bound);
+        (below.is_some(), above.is_some())
+    };
+    // A single conjunct goes entirely to one side or the other — never nowhere.
+    assert_eq!(
+        both(gt(0, 1.0), 1),
+        (true, false),
+        "reads only slot 0: pushable below"
+    );
+    assert_eq!(
+        both(gt(1, 1.0), 1),
+        (false, true),
+        "reads slot 1: stays above"
+    );
+    // A mixed conjunction splits, which is the case the comment above the `VarLength` arm exists
+    // for ("otherwise a mixed `a.age = 1 AND b.age = 2` refuses to push at all").
+    assert_eq!(
+        both(Expr::And(Box::new(gt(0, 1.0)), Box::new(gt(1, 2.0))), 1),
+        (true, true),
+        "a mixed conjunction splits into both halves"
+    );
+    // A constant reads no slot at all — still placeable, still not nowhere.
+    let (below, above) = split_pushable(Expr::Lit(Value::Bool(true)), 1);
+    assert!(
+        below.is_some() != above.is_some(),
+        "a slotless predicate lands on exactly one side"
+    );
+    // THE POSTCONDITION the two `.expect`s depend on, over every shape above and a bound of 0
+    // (where nothing can be pushable) — the one case most likely to produce an empty half.
+    for bound in [0usize, 1, 2, 9] {
+        for e in [
+            gt(0, 1.0),
+            gt(1, 1.0),
+            Expr::And(Box::new(gt(0, 1.0)), Box::new(gt(1, 2.0))),
+            Expr::And(
+                Box::new(Expr::And(Box::new(gt(0, 1.0)), Box::new(gt(1, 2.0)))),
+                Box::new(gt(2, 3.0)),
+            ),
+            Expr::Lit(Value::Bool(true)),
+        ] {
+            let (below, above) = split_pushable(e.clone(), bound);
+            assert!(
+                below.is_some() || above.is_some(),
+                "split_pushable must never lose the whole predicate (bound {bound}, {e:?})"
+            );
+        }
+    }
+}
