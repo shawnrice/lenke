@@ -540,6 +540,128 @@ mod tests {
         assert_eq!(ok("\"café\u{1F980}\""), Json::Str("café\u{1F980}".into())); // raw UTF-8
     }
 
+    /*
+     * Item 2565: this parser is one of TWO hand-written JSON parsers in the repo — the other is in
+     * the engine's `ndjson.rs`, found by surveying `fn` names defined in more than one crate. Items
+     * 2533-2535 swept that one; mutating this one left two survivors, and both are ACCEPTANCE gaps:
+     *
+     *     hex4 drops the UPPERCASE A-F arm      codec 0  engine 0   SURVIVED
+     *     ws no longer skips a CARRIAGE RETURN  codec 0  engine 0   SURVIVED
+     *     hex4 decodes base 10                  codec 1  engine 0   caught
+     *     number accepts a leading zero         codec 1  engine 0   caught
+     *     number accepts a bare `1.`            codec 1  engine 0   caught
+     *
+     * The live code is CORRECT — `hex4` lists both digit cases and `ws` includes `\r`. The mutants
+     * REMOVE them, so a future edit would make the parser REFUSE valid JSON: an uppercase `\u00E9`
+     * escape, or any document indented with CRLF. RFC 8259 allows both, and `parse` is the entry
+     * point for every codec decode, so the blast radius is every document a host hands in.
+     *
+     * `strings_escapes_and_unicode` above is why nothing noticed: it covers `\b\f\n\r\t`, a
+     * literal `é`, a literal crab and raw UTF-8 — but not one `\uXXXX` escape.
+     *
+     * The engine's copy cannot fail either row: its `hex4` is `u32::from_str_radix(h, 16)` and its
+     * `ws` is `u8::is_ascii_whitespace`, so it is safe by construction rather than by fixture. No
+     * test is added there.
+     */
+    #[test]
+    fn a_unicode_escape_accepts_either_hex_case() {
+        // The same code point, written with lowercase and with uppercase hex digits. RFC 8259
+        // allows both spellings, so both must decode to the same string.
+        assert_eq!(ok(r#""\u00e9""#), Json::Str("\u{e9}".into()));
+        assert_eq!(ok(r#""\u00E9""#), Json::Str("\u{e9}".into()));
+
+        // Every digit class in one escape: 0-9, a-f and A-F all appear.
+        assert_eq!(ok(r#""\u01aF""#), Json::Str("\u{1af}".into()));
+        assert_eq!(ok(r#""\u01Af""#), Json::Str("\u{1af}".into()));
+
+        // A surrogate pair with mixed case in both halves — the path that reads two escapes and
+        // combines them, which an uppercase-blind table would reject outright.
+        assert_eq!(ok(r#""\ud83d\ude80""#), Json::Str("\u{1F680}".into()));
+        assert_eq!(ok(r#""\uD83D\uDE80""#), Json::Str("\u{1F680}".into()));
+        assert_eq!(ok(r#""\uD83d\ude80""#), Json::Str("\u{1F680}".into()));
+
+        // The control: a NON-hex digit is still refused, so the rows above pin the digit CLASSES
+        // rather than an escape that accepts anything.
+        assert!(parse(r#""\u00g9""#).is_err());
+        assert!(parse(r#""\u00""#).is_err());
+    }
+
+    /*
+     * Item 2565, found by the anchor-count assert: `c < 0x20` appears TWICE in `string` — once in
+     * the fast-path scan before any escape, and once in the loop that resumes after one. Mutating
+     * them separately:
+     *
+     *     the escape LOOP accepts a raw control char      codec 0   SURVIVED
+     *     the fast-path scan                              not isolated — its anchor is ambiguous
+     *
+     * So the LOOP site was unguarded: a raw control byte inside a string that already contains an
+     * escape was accepted, where RFC 8259 forbids an unescaped control character anywhere. No
+     * fixture mixes an escape with a raw control byte, which is why nothing reached it. The
+     * fast-path site's own verdict was never measured on its own, so this test asserts BOTH sides
+     * explicitly rather than relying on one being covered.
+     */
+    #[test]
+    fn a_raw_control_byte_is_refused_on_both_sides_of_an_escape() {
+        // Before any escape — the fast-path scan.
+        assert!(parse("\"a\u{1}b\"").is_err(), "a raw 0x01 before an escape");
+
+        // AFTER an escape, which is the loop the fast path hands off to.
+        assert!(
+            parse("\"a\\nb\u{1}c\"").is_err(),
+            "a raw 0x01 after an escape"
+        );
+        assert!(
+            parse("\"\\u0041\u{1f}\"").is_err(),
+            "a raw 0x1f after a \\u escape"
+        );
+        assert!(
+            parse("\"\\t\u{0}\"").is_err(),
+            "a raw NUL after a tab escape"
+        );
+
+        // The control: the same strings with the control byte ESCAPED are valid, so these rows pin
+        // the rawness rather than refusing the character outright.
+        assert_eq!(ok(r#""a\nb\u0001c""#), Json::Str("a\nb\u{1}c".into()));
+        assert_eq!(ok(r#""\u0041\u001f""#), Json::Str("A\u{1f}".into()));
+    }
+
+    #[test]
+    fn every_json_whitespace_byte_is_skipped() {
+        // RFC 8259 names exactly four: space, tab, LF and CR. A document carrying each of them in
+        // every legal position must parse — a CRLF-indented file is the common case that a parser
+        // forgetting `\r` would refuse.
+        let crlf = "{\r\n  \"a\" : 1 ,\r\n  \"b\" : [ true , null ]\r\n}";
+        let parsed = parse(crlf).expect("a CRLF-indented document is valid JSON");
+
+        assert_eq!(parsed.get("a"), Some(&Json::Num(1.0)));
+        assert_eq!(
+            parsed.get("b"),
+            Some(&Json::Arr(vec![Json::Bool(true), Json::Null])),
+        );
+
+        // Each byte on its own, around a bare scalar, so no single row can carry the others.
+        for (what, ws) in [("space", " "), ("tab", "\t"), ("LF", "\n"), ("CR", "\r")] {
+            let doc = format!("{ws}[{ws}1{ws},{ws}2{ws}]{ws}");
+
+            assert_eq!(
+                parse(&doc),
+                Ok(Json::Arr(vec![Json::Num(1.0), Json::Num(2.0)])),
+                "{what} must be skipped as whitespace",
+            );
+        }
+
+        // The control: a byte that is NOT JSON whitespace is still a parse error, so the rows above
+        // pin the specific set rather than "skip anything unrecognised".
+        assert!(
+            parse("\u{0b}[1]").is_err(),
+            "a vertical tab is not JSON whitespace"
+        );
+        assert!(
+            parse("\u{a0}[1]").is_err(),
+            "a non-breaking space is not JSON whitespace"
+        );
+    }
+
     #[test]
     fn arrays_and_objects() {
         assert_eq!(ok("[]"), Json::Arr(vec![]));

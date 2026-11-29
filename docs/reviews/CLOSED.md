@@ -133984,3 +133984,87 @@ NOT shaped, `@date` is) that the collision mutant breaks.
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1377** (was 1375) + 4 + 13 + 725,
 core 54, codec 54; `bun run fmt`/`check`/`fmt:check` 0.
+
+## Item 2565 — **THE SURVEY FOUND A WHOLE SECOND JSON PARSER**, and the codec's hand-rolled one refuses two forms of VALID JSON if anyone edits it: an uppercase `\u` escape and a carriage return. The engine's duplicate is immune BY CONSTRUCTION
+
+### THE SURVEY
+
+2564's method, widened: every `fn` name defined in shipped code, per crate, then the names defined in
+more than one crate. **47 names.** Most are trait methods (`cmp`, `eq`, `len`, `new`, `default`) or
+coincidence, but one cluster is a complete duplicated subsystem —
+
+```text
+      array  object  string  number  value  ws  hex4  parse_json  json_str_array  lit
+      lenke-codec/src/json.rs   ...   lenke-engine/src/ndjson.rs
+```
+
+**two independent hand-written JSON parsers.** Items 2533-2535 swept the engine's; the codec's had
+never been mutated. By (lxii) its gaps would differ, and they do.
+
+### THE TABLE
+
+```text
+      hex4 drops the UPPERCASE A-F arm            codec 0  engine 0   SURVIVED
+      hex4 decodes base 10 instead of base 16     codec 1  engine 0   caught
+      number accepts a LEADING ZERO (01)          codec 1  engine 0   caught
+      number accepts a bare `1.`                  codec 1  engine 0   caught
+      ws no longer skips a CARRIAGE RETURN        codec 0  engine 0   SURVIVED
+```
+
+Both survivors are **acceptance** gaps, not rejection ones — the opposite polarity to everything this
+sweep has found so far. The live code is CORRECT: `hex4` lists `a..=f` AND `A..=F`, and `ws` includes
+`\r`. The mutants REMOVE them, and nothing notices, so a future edit would make the parser **refuse
+valid JSON**: `{"s":"\u00E9"}` with uppercase hex, or any document indented with CRLF. RFC 8259
+allows both, and `crate::parse_json` is the entry point for every codec decode — graphson, pg_json,
+csv — so the blast radius is every document a host hands in.
+
+The existing `strings_escapes_and_unicode` test is why: it covers `\b\f\n\r\t`, a literal `é`, a
+literal `🦀` and raw UTF-8 — but **not one `\uXXXX` escape**. The base-10 mutant dies on a lowercase
+escape somewhere else in the crate; no fixture anywhere carries an uppercase hex digit, and none
+carries a CR in whitespace.
+
+### THE ENGINE'S COPY CANNOT HAVE EITHER GAP
+
+This is sharper than "different gaps". The engine's duplicate is immune **by construction**:
+
+```text
+      ndjson hex4:  u32::from_str_radix(h, 16)        — case-insensitive, no hand-rolled table
+      ndjson ws:    u8::is_ascii_whitespace           — includes \r, no hand-written byte list
+```
+
+So the two implementations are not equally at risk, and the asymmetry is exactly "safe by type vs safe
+by test". **The hand-rolled copy is the one that needs the fixture; the stdlib-backed copy needs
+nothing.** That is a useful thing to notice before writing a test: ask whether the other copy could
+even express the defect.
+
+### THE FIX
+
+Tests on the codec's parser for both halves of each rule: `\u00E9` and `\u00e9` decode to the same
+character and a mixed-case surrogate pair `\uD83D\uDE00` decodes to `🦀`, with every hex digit class
+(`0-9`, `a-f`, `A-F`) represented; and a document whose whitespace includes a CR in each legal
+position parses, with space, tab and LF beside it as the controls. No engine-side test is added — its
+copy cannot fail these.
+
+### AND A THIRD GAP, SURFACED BY AN ANCHOR FAILURE
+
+`c < 0x20` appears **twice** in `string` — once in the fast-path scan before any escape, once in the
+loop that resumes after one. The first mutant attempt failed with `ANCHOR x2`, which is the only
+reason the two sites were ever told apart. Mutating the loop site alone:
+
+```text
+      the escape LOOP accepts a raw control char      codec 0   SURVIVED
+      the fast-path scan                             not isolated — its anchor is ambiguous too
+```
+
+A raw control byte inside a string that already contains an escape was accepted, where RFC 8259
+forbids an unescaped control character anywhere; no fixture mixes an escape with a raw control byte.
+The fast-path site's own verdict was never cleanly measured (same ambiguity), so the third test
+asserts BOTH sides explicitly rather than assuming either is covered — a raw `0x01` before an escape
+and after one, plus escaped controls as the control that the rows pin rawness and not the character.
+That mutant now fails 1 test.
+
+**(lx) sharpened: the same clause written at two sites is two claims.** Deduplicating it would have
+been the stronger fix, and is left alone here because the two sites differ in borrow strategy.
+
+GATES. `cargo fmt` 0; clippy 0 for lenke-codec and both engine configurations; codec **57** (was 54), core 54,
+engine 1377 + 4 + 13 + 725 unchanged; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
