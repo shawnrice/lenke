@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2622: a rung with TWO implementations of one count — four wrong answers behind its cost gate
+
+Item 2615's census held `detectOptionalHopCount` and `detectOptionalGroupedHopCount` at TWO rows of
+5736 each, and a body-disable of either fails exactly those two. What they guard is large: the
+ungrouped rung answers the whole count from THREE O(1) reads, and the grouped one is 18.3x the
+grouped MATCH and 44x the plain OPTIONAL count (378.3 ms against 20.7 and 8.6 at 200,000 vertices /
+600,000 edges).
+
+**THE INSTRUMENT, AND IT IS THE BEST ONE THIS SURFACE HAS OFFERED: the ungrouped rung contains TWO
+IMPLEMENTATIONS OF THE SAME COUNT** — a closed form from three reads and a per-anchor walk — chosen
+by `closedFormFits`. Forcing that gate either way makes each implementation check the other, with no
+ground truth needed. **Where the gate permits the closed form the two agree exactly** (now measured,
+not assumed), and **every condition in the gate turns out to guard a WRONG ANSWER:**
+
+      condition forced TRUE                             fixture / query              truth  closed form
+      -------------------------------------------------------------------------------------------
+      the VACUOUS-anchor-label test                     :L on 3 of 5 vertices          4         6
+      anchorGate === undefined                          + WHERE a.g = 0                3         4
+      far === undefined                                 + a FAR label (b:F)            3         4
+      types.length === 1 AND edgesByLabel.size === 1     two rel types, skewed degrees  4         3
+
+**THE LAST ROW IS A PAIR BECAUSE NEITHER HALF CAN BE ISOLATED, and the reason is structural rather
+than incidental: a second EXISTING rel type implies a second edge label in the graph**, so the two
+conditions fail together on every fixture that could tell them apart. Forced one at a time each is
+masked by the other — rule cx's two-gates-one-shape pattern, for the second time (item 2616 was the
+first). **It also corrects a reading I nearly recorded:** forcing `edgesByLabel.size === 1` alone
+answered correctly, which looks like a redundant conjunct, and it is not — the pair is load-bearing
+and the docstring's "exactly ONE edge label … load-bearing" is right. The witness needs a fixture
+where the numbers cannot coincide: `c` carries TWO `U` edges and no `T`, so the truth adds 2 for it
+where a one-type closed form adds 1.
+
+**AND A CLAIM THAT IS NOT TRUE AS WRITTEN.** The grouped rung's docstring says "THE KEY MUST READ
+ONLY THE ANCHOR … A key reading anything else is REFUSED rather than guessed at." **The refusal is
+not at compile time:** the rung COMPILES for a far-end key. More than that — **body-disabling
+`detectOptionalGroupedHopCount` changes NEITHER the far-keyed answer NOR the anchor-keyed one, with
+or without an `ORDER BY`**, so on these fixtures it never answers at all and the two rows its
+body-disable fails are elsewhere. Its route rows therefore assert WILLINGNESS, not firing, which the
+test says in as many words — item 2087's hazard, and the reason a route assertion still earns its
+place: both body-disables are caught by route rows that no answer would have noticed.
+
+**ALSO FIXED: a STALE MODULE HEADER.** It read "It is a module of ONE symbol, which is unusual here
+and deliberate … its 149 lines are all its own". The module is 538 lines with TWO exported detectors
+and three private helpers. Corrected in place, keeping the original reasoning as the reason BOTH
+rungs belong here.
+
+**THE SHAPE THE GROUPED RUNG WANTS IS THE ONE WITHOUT AN `ORDER BY`** — its docstring names
+`MATCH (a:L) OPTIONAL MATCH (a)-[:T]->(b) RETURN a.k, count(*)`, and an `ORDER BY` declines it.
+Answer-equivalent, so that is a route row; without it nothing says which spelling gets the 18.3x.
+
+SHIPPED: `packages/gql/src/optional-hop-count-shape.test.ts`, seven tests — the `max(1, degree)`
+arithmetic as a PAIR against the plain hop and against `count(b)`; the two implementations agreeing;
+each `closedFormFits` condition's correct answer; an absent rel type counting every anchor as
+unmatched; a reversed hop firing and a NAMED rel variable declining; the grouped shape's route and
+its `ORDER BY` decline; the far-key compile. Four of six conjunct mutants fail, the two survivors
+being the unisolatable pair; both body-disables fail. `packages/gql` **5753** (was 5746); gates 0;
+`optional-hop.ts` byte-compared against `crates/lenke-engine/target/2622/`.
+
 ## Item 2621: the OTHER `Agg` flag — the sweep came back clean and the divergence is elsewhere
 
 Items 2619 and 2620 each fixed a fused fastpath that ignored `null_on_empty` on the `Agg` node it was

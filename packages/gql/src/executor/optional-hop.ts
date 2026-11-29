@@ -8,11 +8,13 @@
  * number of unmatched starts, and over a graph where most vertices have no edge of the type that is
  * most of the answer.
  *
- * It is a module of ONE symbol, which is unusual here and deliberate: it has no private machinery
- * (its 149 lines are all its own) and no family to join — the node-scan, grouped-hop, reachability
- * and for-unwind families each have their own, and this belongs to none of them. The alternative
- * was pairing it with `detectCountShortcut` on the strength of both having "count" in the name,
- * which is the kind of grab-bag this split exists to undo.
+ * It began as a module of ONE symbol — unusual here and deliberate: no private machinery and no
+ * family to join, the node-scan, grouped-hop, reachability and for-unwind families each having their
+ * own. (The alternative was pairing it with `detectCountShortcut` on the strength of both having
+ * "count" in the name, which is the kind of grab-bag this split exists to undo.) **It is TWO symbols
+ * now** — `detectOptionalGroupedHopCount` joined it, with three private helpers — and the reason it
+ * belongs here is the one above: the OPTIONAL `max(1, degree)` arithmetic is what both rungs are.
+ * `optional-hop-count-shape.test.ts` covers both (item 2622).
  */
 
 import type { Edge, Graph, Vertex } from '@lenke/core';
