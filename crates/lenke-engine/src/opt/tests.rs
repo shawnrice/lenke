@@ -4238,3 +4238,139 @@ fn the_bound_pair_and_the_flip_tables_are_pinned_directly() {
     assert_eq!(flip_range(Eq), Eq);
     assert_eq!(flip_range(Ne), Ne);
 }
+
+#[test]
+fn the_pushdown_guards_refuse_a_constant_and_a_disjunction() {
+    /*
+     * Item 2582: the pushdown-safety family decides whether a conjunct may move BELOW an operator.
+     * A false "pushable" either reads a slot that does not exist yet or raises where the query would
+     * not, so the risk is asymmetric exactly as in 2581's pruning.
+     *
+     * TEN mutants, EIGHT caught — this is the best-covered code in the sweep so far, and its own
+     * docstring records why: the two conditions of `pushable` are deliberately kept in ONE place
+     * because splitting them across the precheck and the split let a mutation of either survive.
+     * Measured failure counts, so a reader knows these were checked rather than skipped:
+     *
+     *      pushable: `refs_below` dropped                             140 failed
+     *      pushable: `!can_raise` dropped                               3 failed
+     *      right_pushable: the `can_raise` check dropped                1 failed
+     *      right_pushable: `checked_sub(..).unwrap_or(MAX)` -> `saturating_sub`   10 failed
+     *      right_pushable: the final `!= Some(usize::MAX)` dropped     19 failed
+     *      any_pushable: `||` narrowed to `&&`                          1 failed
+     *      split_pushable: the partition predicate inverted            56 failed
+     *      split_pushable: the two halves SWAPPED                      56 failed
+     *
+     * The two that SURVIVED are both hazards the docstrings name in prose and nothing asserted —
+     * rule lxxxviii: when a docstring names a hazard it avoids, that sentence is a test case.
+     */
+    // This module has `prop` but not `cmp`/`lit` (those live in `exec::tests`), so the two
+    // comparisons are built directly.
+    let eq_lit = |slot: usize, v: f64| Expr::Compare {
+        op: CompareOp::Eq,
+        left: Box::new(prop(slot, "k")),
+        right: Box::new(Expr::Lit(Value::Num(v))),
+    };
+    let low = eq_lit(0, 1.0);
+    let high = eq_lit(2, 1.0);
+
+    /*
+     * `right_pushable` requires at least one slot reference. Its docstring: "a constant predicate is
+     * left to the left-side arm (which takes it, `refs_below` being vacuously true) instead of being
+     * PUSHED TWICE." Dropping that guard is answer-equivalent — a non-raising filter applied twice
+     * keeps the same TRUE rows — but doubles the work on every right row, so these rows pin the
+     * `None` rather than an answer.
+     */
+    assert!(
+        right_pushable(&Expr::Lit(Value::Bool(true)), 2).is_none(),
+        "a bare constant has no slot reference and must not be pushed right as well as left"
+    );
+    assert!(
+        right_pushable(
+            &Expr::Compare {
+                op: CompareOp::Eq,
+                left: Box::new(Expr::Lit(Value::Num(1.0))),
+                right: Box::new(Expr::Lit(Value::Num(1.0))),
+            },
+            2
+        )
+        .is_none(),
+        "a constant COMPARISON is the same case"
+    );
+    // CONTROL: a genuinely right-only predicate IS pushed, and its remapped form reads slot 0 — the
+    // VALUE is asserted, not merely that something came back.
+    let shifted = right_pushable(&high, 2).expect("slot 2 with left_width 2 is right-only");
+    assert_eq!(
+        format!("{shifted:?}"),
+        format!("{:?}", eq_lit(0, 1.0)),
+        "the remap must rebase slot 2 onto the right input's slot 0"
+    );
+    // And a LEFT-side slot is refused by the same pass that builds the remap.
+    assert!(
+        right_pushable(&low, 2).is_none(),
+        "slot 0 is a left slot at left_width 2"
+    );
+
+    /*
+     * `any_pushable` asks about TOP-LEVEL CONJUNCTS. A disjunction is not a conjunct: one pushable
+     * disjunct does not make the `Or` pushable, because the rows the `Or` admits include rows the
+     * disjunct rejects. The `And` row below is what keeps the `Or` row from passing vacuously.
+     */
+    let and_mixed = Expr::And(Box::new(low.clone()), Box::new(high.clone()));
+    let or_mixed = Expr::Or(Box::new(low.clone()), Box::new(high.clone()));
+    assert!(
+        any_pushable(&and_mixed, 2),
+        "an AND with one low conjunct has something to push — the function's whole point"
+    );
+    assert!(
+        !any_pushable(&or_mixed, 2),
+        "an OR is not decomposed: one low disjunct does not make the disjunction pushable"
+    );
+    assert!(!pushable(&or_mixed, 2), "and the shared arm agrees");
+
+    /*
+     * THE PRECHECK'S SECOND HALF. `any_pushable`'s non-`And` arm calls `pushable`, which is
+     * `refs_below && !can_raise`. Weakening it to `refs_below` alone SURVIVED the suite until this
+     * row — exactly the failure its own docstring predicts: "splitting the rule across the precheck
+     * and the split itself let a mutation of either survive, since the other still declined."
+     * `split_pushable` still refuses the raising conjunct, so nothing is pushed and no answer moves.
+     *
+     * `2 % x` raises on `x = 0`, and it reads ONLY slot 0 — so `refs_below` is true and `!can_raise`
+     * is the only thing saying no. That is asserted below, or the row would not test what it claims.
+     */
+    let raising = cmp(
+        CompareOp::Eq,
+        Expr::Arith {
+            op: crate::ir::ArithOp::Rem,
+            left: Box::new(Expr::Lit(Value::Num(2.0))),
+            right: Box::new(prop(0, "x")),
+        },
+        Expr::Lit(Value::Num(1.0)),
+    );
+    assert!(
+        refs_below(&raising, 2),
+        "the fixture reads only slot 0 — refs_below cannot be the refuser"
+    );
+    assert!(
+        !any_pushable(&raising, 2),
+        "a raising conjunct is not pushable even when it reads low slots"
+    );
+    assert!(
+        !any_pushable(
+            &Expr::And(Box::new(raising.clone()), Box::new(high.clone())),
+            2
+        ),
+        "nor inside an AND whose other conjunct is unpushable for a different reason"
+    );
+    // The split itself keeps the two halves straight on that same AND.
+    let (below, above) = split_pushable(and_mixed, 2);
+    assert_eq!(
+        format!("{:?}", below),
+        format!("{:?}", Some(low)),
+        "the low conjunct goes below"
+    );
+    assert_eq!(
+        format!("{:?}", above),
+        format!("{:?}", Some(high)),
+        "the high one stays above"
+    );
+}

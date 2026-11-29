@@ -134150,6 +134150,97 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2582: the PUSHDOWN-SAFETY family — well covered, and the two holes are the ones its own docstrings name
+
+`opt.rs`'s pushdown predicates decide whether a conjunct may move BELOW an operator — the same
+asymmetric-risk shape as 2581's pruning: a false "pushable" either reads a slot that does not exist
+yet or raises where the query would not. Four functions, ten mutants:
+
+```text
+      pushable: `refs_below` dropped                         140 failed
+      pushable: `!can_raise` dropped                            3 failed
+      right_pushable: the `can_raise` check dropped             1 failed
+      right_pushable: the `max_slot(...).is_none()` check dropped  SURVIVED
+      right_pushable: `checked_sub(..).unwrap_or(MAX)` -> `saturating_sub`  10 failed
+      right_pushable: the final `!= Some(usize::MAX)` dropped  19 failed
+      any_pushable: `||` narrowed to `&&`                       1 failed
+      any_pushable: recursing into `Or` as well as `And`       SURVIVED
+      split_pushable: the partition predicate inverted         56 failed
+      split_pushable: the two halves SWAPPED                   56 failed
+```
+
+**This is the best-covered code I have mutated in fifty-one ticks** — eight of ten caught, four of them
+with blast radii of 10 to 140 tests. Worth saying plainly: the pushdown rules are not a hole. The
+docstring explains part of why, and it is a mutation lesson already learned here: _"Two conditions, and
+they are kept in one place because the second was added later: splitting the rule across the precheck
+and the split itself let a mutation of either survive, since the other still declined."_ Someone
+already ran this experiment and restructured the code so a single mutant cannot hide — which is rule
+lxxxiii's remedy applied at the source rather than in the tests.
+
+### THE TWO SURVIVORS ARE BOTH NAMED IN THE DOCSTRINGS
+
+```text
+      right_pushable's `max_slot(pred).is_none()`:
+        "Requires at least one slot reference, so a constant predicate is left to the
+         left-side arm (which takes it, `refs_below` being vacuously true) instead of
+         being PUSHED TWICE."
+
+      any_pushable's `And`-only recursion:
+        "Does ANY TOP-LEVEL CONJUNCT of `pred` read only slots `< bound` and not raise?"
+```
+
+So the hazards were understood and written down, and nothing asserted either. The double-push is
+answer-equivalent (a non-raising filter applied twice keeps the same TRUE rows) but doubles the work on
+every right row, and the `Or` recursion would report a disjunction as pushable when only one disjunct
+is — which the real `split_pushable` then refuses, so the arm matches and pushes nothing.
+
+### WHAT WAS SHIPPED
+
+Only the two survivors get rows, because adding rows for the eight already caught would be noise —
+their failure counts are recorded in the test so a future reader knows they were checked, not skipped:
+
+```text
+      right_pushable(TRUE, 2)                        -> None   (no slot reference)
+      right_pushable(1 = 1, 2)                       -> None   (a constant comparison)
+      right_pushable(slot2.k = 1, 2)                 -> Some, remapped to SLOT 0
+      any_pushable(And(low, high), 2)                -> true   (the function's whole point)
+      any_pushable(Or(low, high), 2)                 -> false  (a disjunct is not a conjunct)
+      pushable(Or(low, high), 2)                     -> false  (the shared arm agrees)
+```
+
+The remapped expression's CONTENT is asserted, not merely its `Some`-ness (the gate-returning-a-value
+rule), and the `And` row is what keeps the `Or` row from passing vacuously.
+
+NEW RULE (lxxxviii) **WHEN A DOCSTRING NAMES A HAZARD IT AVOIDS, THAT SENTENCE IS A TEST CASE.** Across
+2577-2582 every docstring that said "X would happen if we did not do Y" described a mutant that
+survived: a dated revert (2577), a measured-neutral fix (2578), an off-by-one's reason (2576), the
+accepted spellings (2579/2580), a conservatism claim (2581), and here a double-push and a
+top-level-only recursion. The sentence exists because someone reasoned it through — and reasoning is
+exactly what leaves no test behind.
+
+### THE RE-RUN, AND THE DOCSTRING'S PREDICTION COMING TRUE
+
+```text
+      right_pushable: the `max_slot(...).is_none()` check dropped   1 failed
+      any_pushable: recursing into `Or`                             1 failed
+      right_pushable: the remap made the IDENTITY            (NEW) 26 failed
+      any_pushable's arm: `pushable` -> `refs_below`         (NEW)  SURVIVED, then 1 failed
+      any_pushable's arm: `pushable` -> `!can_raise`         (NEW)  5 failed
+```
+
+The fourth mutant is the one worth the tick. Weakening `any_pushable`'s non-`And` arm from `pushable`
+to `refs_below` — dropping just the `!can_raise` half of the PRECHECK — survived everything, which is
+**verbatim the failure the `pushable` docstring predicts**: "splitting the rule across the precheck and
+the split itself let a mutation of either survive, since the other still declined." `split_pushable`
+still refuses the raising conjunct, so nothing is pushed and no answer moves. The code was already
+structured against this; the TEST was what was missing.
+
+The row that fixes it uses `2 % x` (which raises at `x = 0`) reading only slot 0, and asserts
+`refs_below(&raising, 2)` is TRUE first — so the row demonstrably depends on the `!can_raise` half and
+cannot pass for the wrong reason. The mirror mutant (`!can_raise` alone, dropping `refs_below`) fails 5.
+
+Counts: engine **1405** (was 1404) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2581: `bounds_contradict` — a WRONG-ANSWER boundary with zero coverage, and a third flip table
 
 `opt.rs` holds the planner's own predicate matchers. A mention count first: **all thirteen of
