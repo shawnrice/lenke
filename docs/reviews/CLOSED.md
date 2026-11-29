@@ -134150,6 +134150,101 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2628: the own-logic census, and four unguarded members of one name set
+
+Item 2627 found that item 2615's census ranks detectors by DECLINE rows, which measures a rung's
+ROUTE coverage rather than its arithmetic. This builds the ranking that answers the other question:
+for each `export const detect<Name> = (`, the body from its first `=> {` to the matching column-0
+`};`, counted as body lines / `for|while` loops / accumulator tokens / distinct outbound calls.
+
+**There are 35 detectors, not 33** — item 2615's list counts `compileLinear` RECORD FIELDS, and
+`detectHop2PagedProjection` and `detectHop2GroupedCount` have no field of their own in it.
+
+      detectNodeProjection       373/5/7/23    detectChainFoldLevels         132/0/1/8
+      detectHopAggregate         346/4/1/22    detectForProjection           121/2/0/5
+      detectGroupedHopCount      315/6/4/29    detectGroupedNodeCount        121/3/2/19
+      detectNodeAggregate        289/2/3/25    detectOptionalHopProjection   120/2/5/9
+      detectGroupedHopAggregate  261/5/9/27    detectReachableShortcut        96/0/0/15
+      detectHop2Projection       246/4/0/16    detectChainGroupedLevels       93/2/4/14
+      detectMultiHopAggregate    230/6/9/17    detectChainDistinctLevels      90/1/0/7
+      detectMultiNodeAggregate   209/3/8/21    detectHop2GroupedCount         90/2/3/8
+      detectGroupedNodeAggregate 202/4/9/21    detectDistinctProjection       88/0/2/18
+      detectCountShortcut        185/1/2/13    detectChainFoldedAggregate     85/0/0/7
+      detectChainProjection      183/5/2/14    detectHop2FoldedAggregate      79/0/0/7
+      detectOptionalHopCount     163/1/4/11    detectChainGroupedCount        78/2/3/8
+      detectOptionalGroupedHop…  158/3/2/13    detectDistinctCount            67/0/2/15
+
+      then the sub-60 tail: detectChainOrderedProjection 59, detectForCount 59,
+      detectHop2OrderedProjection 57, detectOptionalOrderedProjection 55,
+      detectShortestEndpointCount 51/1/4/6, detectNodeDistinctProjection 47,
+      detectHopDistinctProjection 35, detectChainPagedProjection 34, detectHop2PagedProjection 34
+
+**THE TWO HEAVIEST THAT 2627 HAD NOT TOUCHED CAME BACK CLEAN, which is worth the measurement.**
+`detectGroupedHopAggregate` (261 lines, 9 accumulators, but only 6 decline rows) is fully guarded:
+its group row counter fails 13, the `collect` push arms 1 each, the per-row accumulator loop bound 24,
+the null-skip 2, every-value-skipped 24, the collect/fold kind swap 26. It does NOT carry
+`detectGroupedHopCount`'s untyped branch — one `types === undefined` in that file (cxxvii, checked
+rather than assumed). `detectHopAggregate`'s unfolded null-skip fails 4 and its `chosenWalks` 2.
+
+**ONE MUTANT SURVIVES THERE AND IT IS A COST GATE, NOT A GAP (cxlvi).** Forcing
+`const pct = folded === undefined || folded.length === 0 ? hopPercentile(ret) : null` to ALWAYS fire
+fails **zero of 5,784 rows**, and an 18-row probe (nine aggregates x typed/untyped) found **no answer
+and no route moved**. The reason is upstream: `hopPercentile` already returns null unless the
+projection has exactly ONE item, so the guard only bites when that one item is an order-sensitive
+aggregate which also lands in `folded` — and then both paths answer identically. **Classify such a
+mutant before hunting a witness, and check whether the guarded helper already refuses the shape.**
+Forced the other way (always `null`) it fails 3. NOT extracted as a named predicate: unlike item
+2626's three invisible gates, this one has no decision of its own to assert — it only re-asks what
+`hopPercentile` already decided.
+
+**THE GAP IS IN A NAME SET, AND FOUR OF ITS SIX MEMBERS WERE GUARDING NOTHING.**
+`ORDER_SENSITIVE_AGGREGATES` (`hop-projection.ts:6445`) is what `detectHopAggregate` will admit at
+all; item 2401 split it from `ORDER_SENSITIVE_WALK`, the narrower "whose order is observable". Dropping
+one name:
+
+      dropped        suite rows failed      dropped          suite rows failed
+      sum                   2               collect_list            0
+      collect               2               stddev_pop              0
+      avg                   0               stddev_samp             0
+
+**(cxlvii) A NAME SET IS SWEPT MEMBER BY MEMBER, NOT ONLY EMPTIED.** Emptying the whole set fails 3
+rows, because it also removes `sum` and `collect` — the two guarded names — so the set-level mutant
+looks like coverage while four members are naked under it.
+
+**(cxlviii) AND A MEMBER'S LIVE SHAPE MAY NOT BE THE PLAIN ONE.** `sum` and `avg` never consult this
+set on `MATCH (a:L)-[:R]->(b:L) RETURN sum(b.n)`, because `chainFoldLevels` — a rung ABOVE — answers
+it. A `WHERE`, an inline far constraint or a CONSTANT argument makes that rung decline and the query
+reaches `detectHopAggregate`, which is where the membership is live. That is why `avg`'s drop looked
+invisible at first.
+
+**THE ROUTE SPLIT IS ALREADY EXPLAINED IN THIS FILE, and my own candidate list calling it
+"unexplained" was the stale thing.** Item 2421 let `chainFoldLevels` serve DEPTH 1 (0.15 allocations
+per element against 5.16, peak 1.41 MiB against 36.49), and item 2411's STILL OPEN note says why
+`collect` stays off that rung: a multiplicity-weighted level fold cannot emit `u_v` copies of a value
+without materializing the list it exists to avoid. So the foldable names go up and the ones that need
+the actual values do not. **Strike "a GQL one-item hop aggregate routes `chainFoldLevels`, not
+`hopAggregate` — unexplained" from the candidate list.** What is new here is only the measured table.
+On a plain one-hop
+aggregate `sum`/`avg`/`min`/`max`/`count` reach `chainFoldLevels` and
+`collect`/`collect_list`/`stddev_pop`/`stddev_samp` reach `hopAggregate`; with a `WHERE` every one of
+the nine reaches `hopAggregate`; a `DISTINCT` argument is refused by both, and an UNTYPED
+relationship takes no fast route at all. `min`/`max`/`count` are not in the admission set — they
+arrive by the EXTREMA branch, which is the "name in neither" separator.
+
+**SHIPPED:** `packages/gql/src/hop-aggregate-admission-2628.test.ts`, 7 tests — the plain-shape split
+table, the `WHERE` shape where all nine converge, one row per set member on the shape where that
+member is LIVE, the `min`/`max`/`count` separator, the `DISTINCT` refusal, and a row asserting the
+split changes no ANSWER (the plain and `WHERE` forms answer identically here while taking different
+rungs, which is what makes it a cost decision). **Every member drop now fails 2-3 rows of this file;
+`avg`, `collect_list`, `stddev_pop` and `stddev_samp` failed 0 without it (cxliv).** `packages/gql`
+**5791** (was 5784); fmt/check/fmt:check 0.
+
+**THREE ERRORS OF MINE, each caught on the first run.** A 6-space
+`for (let i = 0; i < accs.length; i += 1) {` appears FOUR times in `grouped-hop.ts` while its 8-space
+twin is unique, so assert an anchor's count INCLUDING indentation or address the line by number after
+asserting its exact text. A mutant I meant as a loop-bound change was written as a no-op
+`const _unused2628 = accs.length`. And the new test file was missing its `query` import.
+
 ## Item 2627: a wrong answer nobody could see, behind TWO preconditions at once
 
 Item 2615's census ranked all 33 GQL detectors by how many rows their `return null` mutant fails, and
