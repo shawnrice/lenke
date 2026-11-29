@@ -2585,7 +2585,11 @@ const nameIsUnread = (name: string, where: Expr | undefined, tail: readonly Clau
  * then left in place when the projection changes to a count.
  *
  * `RETURN *` READS IT. `Projection.star` binds every variable in scope, `p` included, so a star
- * projection refuses — this is the guard a mutation removes and no other test covers.
+ * projection refuses — `tailReads` returns `undefined` on it, which makes `nameIsUnread` false.
+ * ~~this is the guard a mutation removes and no other test covers~~ **STALE, CORRECTED AT ITEM
+ * 2629: removing that bail-out now fails SIX rows** (and making everything bail fails 18). Seven
+ * test files name this pass today, `drop-unread-path-var.test.ts` and `unread-path-var-shape.test.ts`
+ * among them. The sentence was true when written; (lxxxviii) is why the number was re-measured.
  *
  * Deliberately the same narrow shape as {@link dropUnreadGroupBinds} below, and for the same
  * reason: exactly `[match, return]`, one pattern, and NO subquery anywhere in the downstream

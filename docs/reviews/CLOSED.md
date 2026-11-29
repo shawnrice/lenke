@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2629: `detectHop2Projection` swept — two survivors, both defensive, and a stale claim corrected
+
+The own-logic census's heaviest untouched rung (246 body lines, 4 loops, 16 outbound calls, and the
+one detector whose decline count is not even in item 2615's list). Ten mutants of the lines it owns,
+each line-addressed — assert the line's exact stripped text, assert the mutant differs from pristine,
+patch, assert the replace applied — one full `packages/gql` run per arm against 5,791:
+
+      segments arity 2 -> 3                        49        DISTINCT admits width 2, not 1     2
+      where/gate consistency check INVERTED        37        DISTINCT admits any width          2
+      midGate reads the FIRST node, not the last    5        the startVar guard never fires     2
+      midGate reads the MIDDLE node                 3        the final DISTINCT refusal         1
+      pathVar no longer refused                     0        where/gate check REMOVED           0
+
+**EIGHT ARE GUARDED, and the two survivors are both defensive redundancy rather than coverage gaps
+(cxlvi).** Neither moves an answer OR a route across 17 probe shapes.
+
+**SURVIVOR ONE IS UNREACHABLE BECAUSE AN UPSTREAM PASS GETS THERE FIRST.** The gate is
+`pattern.pathVar !== undefined || pattern.segments.length !== 2`, and dropping the `pathVar` half
+fails nothing — because `dropUnreadPathVar` (item 1567, worth up to **74x**) strips an UNREAD path
+variable before any detector runs. Measured, not read: in the PRISTINE tree
+`MATCH p = (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN c.k` already routes to `hop2Projection`, so the guard
+never fires on it; and when `p` IS read — `path_length(p)`, `nodes(p)`, `RETURN p` — the query takes
+**no fast route at all**, so the guard is not what refuses it either. It is inherited belt-and-braces
+across the five gates item 1567 lists, and the arity half beside it is doing the work (49 rows).
+
+**SURVIVOR TWO IS AN INVARIANT THAT CANNOT BE VIOLATED.** `(where === undefined) !== (gate ===
+undefined)` → `return null` guards against a `WHERE` that compiled to no gate, or a gate with no
+`WHERE`. INVERTING it fails 37 rows; REMOVING it fails 0 — so the two are always both-or-neither in
+every shape reachable here. Probed with the shapes that could plausibly break the pairing: `WHERE
+true`, `WHERE false` and `WHERE 1 = 1` (all three still route to `hop2Projection`, and `WHERE false`
+answers `[]`), plus a `WHERE` on the FAR end, on the MIDDLE, on the START, and on two ends at once.
+**A START-side `WHERE` takes no fast route at all** — that asymmetry is already guarded by the two
+`midGate` mutants, which fail 5 and 3 rows.
+
+**AND A DOCSTRING CLAIM WAS STALE, which is the shippable part.** `dropUnreadPathVar` says of its star
+guard: "`Projection.star` binds every variable in scope, `p` included, so a star projection refuses —
+**this is the guard a mutation removes and no other test covers**." (lxxxviii) says such a number is
+checkable, so it was checked: removing the `if (projection.star) return undefined` bail-out in
+`tailReads` **fails SIX rows today**, and making everything bail fails 18. Seven test files name the
+pass now, `drop-unread-path-var.test.ts` and `unread-path-var-shape.test.ts` among them. The sentence
+was true when written; the correction is struck into the docstring in this commit, with both numbers.
+
+**NO TEST ADDED, and that is the 2625/2628 precedent applied.** Eight of ten mutants are guarded;
+neither survivor holds a decision an answer or route test could assert, and neither is reachable from
+any query — a test for either would pin unreachable code. `packages/gql` stays **5791**;
+fmt/check/fmt:check 0.
+
+**ONE THING WORTH THE NEXT TICK'S ATTENTION, measured here but not pursued:** `WHERE c.k > 1` on a
+string column answers `[]` rather than faulting. That is consistent with the settled cross-type policy
+(`=` no-match, `<=` throws) but `>` was not among the operators that policy names, and this rung
+answers it from the fast path. A conformance question, not a bug, and NOT raised as one — the policy is
+FIRM and the owner has said so.
+
 ## Item 2628: the own-logic census, and four unguarded members of one name set
 
 Item 2627 found that item 2615's census ranks detectors by DECLINE rows, which measures a rung's
