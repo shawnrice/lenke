@@ -134150,6 +134150,102 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2583: `normalize_pred` — the richest docstring in the file, and a reachable PANIC behind one guard
+
+`opt.rs`'s `normalize_pred` is the predicate canonicalizer: `'lit' IN labels(s)` to `IsLabeled`,
+`x IN [lits]` to an OR-chain, `NOT NOT x` to `x`, `NOT (l = r)` to `l <> r`, `NOT (x IS NULL)` to
+`IS NOT NULL`, and the AND-flattening that feeds 2581's pruning. Its docstrings carry more recorded
+reasoning than anything else in the file — including a PAST WRONG ANSWER with its exact repro. Nine
+mutants:
+
+```text
+      the `Eq | Ne` guard widened to the ORDERING ops        9 failed
+      `negate_op(op)` -> `op`                                6 failed
+      `IsNull`'s `negated: !negated` -> `negated`             2 failed
+      the IN-list cap 32 -> 1024                              1 failed
+      the `slot_is_node` guard dropped                        1 failed
+      `NOT NOT x -> x` removed                               SURVIVED
+      the `!items.is_empty()` guard dropped                  SURVIVED  <-- a PANIC
+      `simple_needle` forced true                            SURVIVED
+      the OR-chain built forward instead of `.rev()`         SURVIVED
+```
+
+### THE PAST WRONG ANSWER IS WELL COVERED — SAY SO
+
+The docstring explains why the `NOT (l = r)` rewrite is **equality only**: _"under IEEE unordered
+comparison a NaN operand makes `<`, `<=`, `>` and `>=` ALL false. So `NOT (NaN >= 2)` is TRUE while
+`NaN < 2` is FALSE, and the rewrite turned a matching row into no rows. Found by the differential
+fuzzer."_ Widening that guard back to the ordering ops **fails 9 tests**. The hazard is named AND
+pinned — the first docstring in this sweep where rule lxxxviii finds the test already written.
+
+A measured aside, because I tried to build a NaN row anyway: **`0.0/0.0` RAISES
+`"division by zero"` in this engine rather than producing NaN**, so that is not the way to make one
+(`sin(1e400)` is what the docstring used).
+
+### THE SURVIVOR THAT MATTERS IS A PANIC
+
+The IN-to-OR rewrite builds its chain with `it.next().expect("non-empty")`, guarded by
+`!items.is_empty()`. Dropping that guard survived the whole suite — and `x IN []` is **reachable and
+answers 0 rows**, measured. So the guard is the only thing between a valid query and an `expect`
+panic, and nothing tested it. That is the shape of 2559's unguarded ceiling in a new place.
+
+### THE 3VL CLAIM, ASSERTED
+
+The same docstring claims the rewrite is _"Identical 3VL — a NULL in the list makes a non-matching row
+UNKNOWN exactly as `x = NULL` (to NULL) does inside the OR"_. Measured over 6 nodes with `x` = 0..5:
+
+```text
+      x IN [2]              ->  1
+      x IN [2, null]        ->  1      (the 2 still matches)
+      NOT (x IN [2, null])  ->  0      (every other row is UNKNOWN, not TRUE)
+```
+
+The `NOT` row is the one that distinguishes three-valued from two-valued logic, and it was asserted
+nowhere.
+
+### WHAT WAS SHIPPED
+
+A query test for the reachable panic and the 3VL rows, plus two UNIT rows for the canonicalizations
+whose only observable is the plan: `normalize_pred(NOT NOT (x = 2))` must come back as the bare
+comparison (the collapse exists so a doubly-negated spelling still reaches the seed path — the
+equivalent-spellings rule), and an `IN` over an expensive `Call` needle must stay an `In` rather than
+expanding the call into one OR-arm per element.
+
+The forward-vs-`rev()` chain order is left unasserted on purpose, with the reason in place: `OR`
+commutes and `seed_pure` unions-and-sorts its disjuncts, so the order is unobservable in both the
+answer and the seeded bucket.
+
+### THE RE-RUN, AND TWO ROWS OF MINE THAT TESTED THE WRONG ARM
+
+```text
+      `simple_needle` forced true                         1 failed
+      the whole IN rewrite gated off            (NEW)     1 failed
+      the chain's `Eq` changed to `Ne`          (NEW)    11 failed
+      `NOT NOT x -> x` removed                           SURVIVED, then 1 failed
+      the `!items.is_empty()` guard dropped              SURVIVED, then 1 failed
+      the OR-chain built forward instead of `.rev()`     SURVIVES — correctly
+```
+
+**Both of my new rows were vacuous the first time, and the diagnoses are worth keeping.**
+
+The `NOT NOT` row used an EQUALITY inside, so the collapse happened through the OTHER rule —
+`NOT (x = 2)` normalizes to `x <> 2`, and the outer `NOT` negates it back — and the double-negation
+arm was never reached. The shape that needs it is an ORDERING comparison, because the negate rule
+REFUSES `>=` (that is the NaN hazard above), so the inner `NOT` survives as a `Not` and only the
+collapse can remove it. The test now asserts that refusal FIRST, so the row cannot drift back onto
+the wrong arm.
+
+The empty-list row went through a query, and `x IN []` is answered before `normalize_pred` sees it
+(measured: the query still returns 0 rows with the guard removed). The guard is nonetheless the only
+thing between an empty list and `it.next().expect("non-empty")`, and the function has other callers,
+so the row that pins it calls `normalize_pred` directly. **That is the C20 shape again: a guard whose
+query path is covered by something upstream needs a direct row, not a query.**
+
+The `.rev()` mutant survives correctly and is documented in place: `OR` commutes and `seed_pure`
+unions-and-sorts its disjuncts, so the chain's order is unobservable in both the answer and the bucket.
+
+Counts: engine **1406** (was 1405) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2582: the PUSHDOWN-SAFETY family — well covered, and the two holes are the ones its own docstrings name
 
 `opt.rs`'s pushdown predicates decide whether a conjunct may move BELOW an operator — the same

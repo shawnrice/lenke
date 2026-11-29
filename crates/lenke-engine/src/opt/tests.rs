@@ -4374,3 +4374,157 @@ fn the_pushdown_guards_refuse_a_constant_and_a_disjunction() {
         "the high one stays above"
     );
 }
+
+#[test]
+fn the_in_rewrite_keeps_three_valued_logic_and_refuses_an_empty_list() {
+    /*
+     * Item 2583: `normalize_pred` rewrites `x IN [lits]` into an OR-chain of equalities. Its
+     * docstring makes two claims, and nothing asserted either.
+     *
+     * (1) "Identical 3VL — a NULL in the list makes a non-matching row UNKNOWN exactly as
+     *     `x = NULL` (→ NULL) does inside the OR." The `NOT` row below is the one that tells
+     *     three-valued logic from two-valued: every row except x = 2 is UNKNOWN, not TRUE.
+     *
+     * (2) The chain is built with `it.next().expect("non-empty")` behind an `!items.is_empty()`
+     *     guard. Dropping that guard SURVIVED the whole suite, and `x IN []` is reachable — so the
+     *     guard is the only thing between a valid query and an `expect` panic.
+     *
+     * The other seven mutants' verdicts, so a reader knows they were checked: the `Eq | Ne` guard
+     * widened to the ordering ops 9 failed (the NaN wrong answer its docstring records is pinned),
+     * `negate_op` dropped 6, `IsNull`'s flip dropped 2, the list cap 32 -> 1024 1, the
+     * `slot_is_node` guard dropped 1.
+     */
+    let nd: String = (0..6)
+        .map(|i| format!("{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"x\":{i}}}}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let store = crate::ndjson::from_ndjson(&nd).unwrap();
+    let count = |q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let out = run(&plan, &store);
+        assert_eq!(out.rows.len(), 1, "a count query returns one row: {q}");
+        format!("{:?}", out.rows[0][0])
+    };
+    let num = |x: f64| format!("{:?}", Value::Num(x));
+
+    // AN EMPTY LIST IS A VALID QUERY that matches nothing — and must not reach the `expect`.
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x IN [] RETURN count(*) AS c"),
+        num(0.0),
+        "`x IN []` matches nothing and must not panic"
+    );
+    // THREE-VALUED LOGIC. The positive row still matches; the negation of an UNKNOWN is UNKNOWN,
+    // so the complement is EMPTY rather than "everything else".
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x IN [2] RETURN count(*) AS c"),
+        num(1.0)
+    );
+    assert_eq!(
+        count("MATCH (v:N) WHERE v.x IN [2, null] RETURN count(*) AS c"),
+        num(1.0),
+        "a NULL in the list does not stop the real member matching"
+    );
+    assert_eq!(
+        count("MATCH (v:N) WHERE NOT (v.x IN [2, null]) RETURN count(*) AS c"),
+        num(0.0),
+        "every non-matching row is UNKNOWN, so NOT leaves nothing — 3VL, not 2VL"
+    );
+    // A CONTROL with no NULL in the list, where the complement IS everything else: without this
+    // the row above could pass for the wrong reason (a NOT that always empties).
+    assert_eq!(
+        count("MATCH (v:N) WHERE NOT (v.x IN [2]) RETURN count(*) AS c"),
+        num(5.0),
+        "without a NULL the complement is the other five rows"
+    );
+
+    /*
+     * TWO CANONICALIZATIONS WHOSE ONLY OBSERVABLE IS THE PLAN, so they are asserted on
+     * `normalize_pred` directly rather than through an answer.
+     */
+    let input = Plan::Scan {
+        label: Some("N".to_string()),
+    };
+    let eq2 = Expr::Compare {
+        op: CompareOp::Eq,
+        left: Box::new(prop(0, "x")),
+        right: Box::new(Expr::Lit(Value::Num(2.0))),
+    };
+    /*
+     * `NOT NOT x` collapses to `x`, so a doubly-negated spelling still reaches the same plan —
+     * the equivalent-spellings rule. The ANSWER is identical either way, which is why this row
+     * looks at the canonical form.
+     *
+     * THE OPERATOR MATTERS, and getting it wrong is how this row first passed vacuously: with an
+     * EQUALITY inside, the collapse happens through the `NOT (l = r) -> l <> r` rule instead
+     * (`NOT(x=2)` normalizes to `x<>2`, and the outer `NOT` negates it back), so removing the
+     * `NOT NOT` arm changed nothing. An ORDERING comparison is the shape that needs it: the
+     * negate rule refuses `>=` (the NaN hazard), so the inner `NOT` survives as a `Not` and only
+     * the double-negation arm can collapse it.
+     */
+    let ge2 = Expr::Compare {
+        op: CompareOp::Ge,
+        left: Box::new(prop(0, "x")),
+        right: Box::new(Expr::Lit(Value::Num(2.0))),
+    };
+    assert_eq!(
+        format!(
+            "{:?}",
+            normalize_pred(Expr::Not(Box::new(ge2.clone())), &input)
+        ),
+        format!("{:?}", Expr::Not(Box::new(ge2.clone()))),
+        "the negate rule must REFUSE an ordering op, or the row below tests the wrong arm"
+    );
+    let double_neg = Expr::Not(Box::new(Expr::Not(Box::new(ge2.clone()))));
+    assert_eq!(
+        format!("{:?}", normalize_pred(double_neg, &input)),
+        format!("{:?}", ge2),
+        "NOT NOT must collapse, or the doubly-negated spelling costs more than the plain one"
+    );
+    // The equality spelling collapses too, by the other route — kept as a control.
+    let double_neg_eq = Expr::Not(Box::new(Expr::Not(Box::new(eq2.clone()))));
+    assert_eq!(
+        format!("{:?}", normalize_pred(double_neg_eq, &input)),
+        format!("{:?}", eq2)
+    );
+
+    /*
+     * THE EMPTY LIST, ASSERTED ON THE FUNCTION. The query row above does not reach this guard —
+     * `x IN []` is answered before `normalize_pred` sees it (measured: the query returns 0 rows
+     * with the guard removed, so something upstream handles it). The guard is still the only
+     * thing standing between an empty list and `it.next().expect("non-empty")`, and
+     * `normalize_pred` has other callers, so the row that pins it calls the function directly.
+     */
+    let empty_in = Expr::In {
+        needle: Box::new(prop(0, "x")),
+        haystack: Box::new(Expr::List { items: vec![] }),
+    };
+    assert!(
+        matches!(normalize_pred(empty_in, &input), Expr::In { .. }),
+        "an empty list must come back as an `In`, not reach the non-empty `expect`"
+    );
+    // An EXPENSIVE needle is left as an `In`: expanding it would evaluate the call once per
+    // element instead of once per row. The cheap-needle control shows the rewrite does fire.
+    let costly = Expr::In {
+        needle: Box::new(Expr::Call {
+            name: "upper".to_string(),
+            args: vec![prop(0, "k")],
+        }),
+        haystack: Box::new(Expr::List {
+            items: vec![Expr::Lit(Value::Num(1.0)), Expr::Lit(Value::Num(2.0))],
+        }),
+    };
+    assert!(
+        matches!(normalize_pred(costly, &input), Expr::In { .. }),
+        "an expensive needle must not be duplicated into one OR-arm per element"
+    );
+    let cheap = Expr::In {
+        needle: Box::new(prop(0, "x")),
+        haystack: Box::new(Expr::List {
+            items: vec![Expr::Lit(Value::Num(1.0)), Expr::Lit(Value::Num(2.0))],
+        }),
+    };
+    assert!(
+        matches!(normalize_pred(cheap, &input), Expr::Or(..)),
+        "a cheap needle DOES expand, or the row above proves nothing"
+    );
+}
