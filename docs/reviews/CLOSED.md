@@ -134150,6 +134150,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2636: the first fully-guarded rung, and a duplicated loop whose copies are BOTH live
+
+`detectGroupedNodeAggregate` (`node-scan.ts`, body 2541-2743: 202 lines, 4 loops, 9 accumulators).
+Twelve line-addressed mutants, both gates per arm, against 5,800 pass / 0 fail and check 0.
+
+      REACHABILITY: past the refusal gates  259      the new-group test inverted            20
+      REACHABILITY: the grouping work        20      the group is never recorded            17
+      acc loop COPY B drops the LAST         16      acc loop COPY A drops the LAST         15
+      the limit refusal inverted              5      the group counter doubles               5
+      the clause arity 2 -> 3                 4      the projection arity 2 -> 3             4
+      the empty-label `?? []` dropped         1      the gate keeps what it drops            1
+
+**ALL TWELVE CAUGHT — the first fully-guarded rung in the sweep.** Nothing to add, and no survivor to
+classify. Reachability again splits wide across its two points (clxi): consulted ~13x as often as it
+fires.
+
+**THE DUPLICATED-LOOP INSTRUMENT RETURNED A NEGATIVE, AND THAT IS THE FINDING.** Arms 9 and 10 ran
+the SAME drop-the-last mutation on this rung's TWO copies of the accumulator loop (2697 and 2722):
+**15 and 16**. Both copies are live and both are guarded. Item 2630 found a branch dead on one copy
+of a duplicated body ELSEWHERE IN THIS SAME FILE (`detectNodeAggregate`'s collect arm, GATE 0 /
+SEEDED 0 against fold 19/11), so the natural inference was that the file's duplication implies dead
+code. It does not. **(clxii) RUN THE SAME MUTATION ON EVERY COPY OF A DUPLICATED BODY — a matched
+pair of non-zero counts is as informative as a 0/n split, because it retires the hypothesis.**
+
+**(clxiii) A CAUGHT MUTANT WITH A COUNT OF 1 IS A ONE-TEST MARGIN, AND THE TEST IS WORTH NAMING.**
+Two arms here fail exactly one row, both in item 474's suite: the empty-label `?? []` fallback is
+caught only by `an empty scan produces no groups`, and the walk's gate only by `a filtered scan: both
+spellings of the filter, both correct`. Neither is a gap — but deleting either row silently removes
+the only guard on its line, and a count of 1 is the only way that is visible. Recorded at the rung.
+
+**SHIPPED: one comment, no test.** `packages/gql` stays **5800**; fmt/check/fmt:check 0.
+
 ## Item 2635: two reachability points instead of one, and an upstream validator that only an oracle found
 
 `detectMultiNodeAggregate` (`node-scan.ts`, body 2279-2488: 209 lines, 3 loops, 8 accumulators).

@@ -2588,6 +2588,24 @@ export const detectGroupedNodeAggregate = (
   // UNFILTERED means both spellings of a filter are absent — the start node's INLINE constraint
   // and the clause `WHERE`. `groupedAccs` needs it to admit an aggregate with no streaming fold;
   // `inlineOf` is read again below for the gate itself.
+  /*
+   * ITEM 2636: TWELVE MUTANTS, ALL TWELVE CAUGHT — the first fully-guarded rung in the sweep, so
+   * nothing here needs a new test. Measured against 5,800 tests. Reachability is TWO POINTS: a
+   * throw here fails **259**, a throw at the grouping work (`slot.n += 1`) fails **20**, so this
+   * rung is consulted ~13x as often as it fires. The value mutants: the group never recorded 17,
+   * the new-group test inverted 20, the group counter doubled 5, the limit refusal inverted 5,
+   * the clause arity 2->3 and the projection arity 2->3 at 4 each.
+   *
+   * **THE TWO COPIES OF THE ACCUMULATOR LOOP ARE BOTH LIVE** (15 and 16 for the same drop-the-
+   * last mutation on each). That is the negative result worth recording: item 2630 found a
+   * branch dead on one copy of a duplicated body ELSEWHERE IN THIS FILE, and this rung is not
+   * that case — so do not assume the file's duplication implies dead code.
+   *
+   * **TWO MUTANTS ARE CAUGHT BY A SINGLE TEST EACH**, both in item 474's suite: the empty-label
+   * `?? []` fallback by `an empty scan produces no groups`, and this walk's gate by `a filtered
+   * scan: both spellings of the filter, both correct`. Deleting either row silently removes the
+   * only guard on its line.
+   */
   const unfiltered = inlineOf(start) === undefined && m.where === undefined;
   const picked = groupedAccs(ret.projection.items, proj.items, nodeVar, unfiltered);
 
