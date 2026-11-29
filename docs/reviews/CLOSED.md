@@ -134150,6 +134150,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2596: the fast-path reachability census — 10 of 12 gates live, and BOTH zeroes were wrong answers
+
+Instrument E, run for the first time as a sweep rather than a one-off. Item 2595 established that an
+ALWAYS-FALSE gate (`[].some(…)`) separates "covered" from "unreached", because declining a perf rung
+is answer-equivalent by design and a decline mutant therefore proves nothing. So: one always-false
+mutant per label gate in the Gremlin executor, each run against the package's 2932 tests.
+
+      dispatch.ts's hasLabel (CONTROL)        48 fail      seededNodeValuesShortcut      8 fail
+      vertexFiltersHold                        6           seededIdWalk                  6
+      seededNodeCountShortcut                  5           startFilteredHopCount         4
+      edgeValuesShortcut                       3           edgeValuesWalk                2
+      compileGates (start-filtered-hop)        2           idSeededValuesShortcut        1
+      hopChainCountUncached                    0  <-- UNREACHED
+      bothFilteredHopCount                     0  <-- UNREACHED
+
+Ten of twelve are entered, so their arity mutants mean something (that pass is still OPEN — this item
+covers only the two zeroes). The control at 48 fixes the scale: a gate the suite leans on hard.
+
+**NEITHER ZERO WAS DEAD CODE, AND ITEM 2595's RULE FOUND BOTH SHAPES WITHOUT A SINGLE EXTRA QUERY.**
+Read the rung's own definition for the shape it wants:
+
+- `bothFilteredHopCount`'s docstring spells it out in its FIRST LINE —
+  `V().hasLabel(L).has(x, p).out(T).has(k, q).count()`, "filters on BOTH sides of the hop". Item 932
+  measured this as the worst cell in the cross-surface matrix (5.06x), which is why the rung exists;
+  nothing in the suite spells it.
+- `hopChainCountUncached` is `hopChainCount`'s body behind a memo, so it wants a HOP CHAIN — two or
+  more hops — carrying a non-vacuous `hasLabel`. That is the `out.out` sibling of the `both.both`
+  shape item 2595 found one tick earlier, in the same file.
+
+Both shapes, on a fixture where each label starts its OWN two-hop chain (`A->C->D` and `B->E->F`) so
+the union is the SUM:
+
+      query                                                  engine   arity mutant   always-false
+      hasLabel('A','B').out('R').out('R').count()                2           1              0
+      hasLabel('A','B').has(x,1).out('R').has(k,9).count()       2           1              0
+      hasLabel('A').out('R').out('R').count()                    1           1              1
+      hasLabel('A').has(x,1).out('R').has(k,9).count()           1           1              1
+
+**Both multi-label rows are live WRONG ANSWERS** — the second and third of the class in three ticks,
+thirteenth overall in the arity sweep. Both single-label rows are unmoved by EITHER mutant, which is
+the whole reason 2932 tests could not see them: a one-label `hasLabel` makes a first-element-only
+reader correct.
+
+**WHAT WAS SHIPPED.** Two tests in `packages/gremlin/src/arity-2596.test.ts`, each asserting the
+disjointness identity (`either === onlyA + onlyB`) and the absolute counts, with the census table
+recorded in the file header so the ten live gates are not re-censused. Both mutants are caught in
+both directions (arity 1 fail, always-false 1 fail, 4 for 4).
+
+**THE METHOD POINT.** The census is cheap — twelve mutants, one suite run each — and it is what turns
+an arity survivor from an unresolved question into a sorted one. It also prices its own candidates:
+a gate the suite leans on at 48 failures does not need a reachability check, and a gate at 0 needs
+its definition read rather than more queries. Run it BEFORE the arity pass on a fast-path family,
+not after.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gremlin` **2934** (was 2932). Only a test file was
+added — no executor line changed — so no `bun run fuzz` and no cargo gate is owed; `count-shortcut.ts`
+and `node-values.ts` were byte-compared against their pristine copies after the mutant runs, and the
+probe was deleted the same tick.
+
 ## Item 2595: the two unreached rungs, settled in opposite directions — one wrong answer, one dead gate
 
 Item 2594 left two surviving arity mutants it could not call findings: an always-false gate in each
