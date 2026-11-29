@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2605: the same gate in two passes, opposite coverage — and a CORRECTION to item 2604
+
+**FIRST, THE CORRECTION.** Item 2604's entry says `dropUnreadPathVar` carries `dropUnreadEdgeVar`'s
+refusal set "line for line". **That is wrong.** Attributing each duplicated anchor to its enclosing
+function shows the twin is **`dropUnreadGroupBinds`** — `nested`, `innerQ`, `unitRest` and the rest
+of that block appear in `dropUnreadEdgeVar` (lines 2667-2670) and in `dropUnreadGroupBinds`
+(2728-2731). What `dropUnreadPathVar` shares is ONE line, the outer gate
+(`m?.kind !== 'match' || m.patterns.length !== 1 || tail.length === 0`). The duplicate-anchor warning
+stands; the name attached to it did not. `dropUnreadGroupBinds` is one of the six unexported passes
+item 2601 flagged, so the real twin is still unmeasured.
+
+**THE PASS ITSELF IS SHORT — FOUR CONJUNCTS**, and the interesting result is a contrast with 2604:
+
+      conjunct                                          focused files   full suite
+      the `nameIsUnread` check                               18             -
+      the SINGLE-PATTERN gate                                 0             3
+      the NON-EMPTY-TAIL gate                                 0             0
+      REBUILD-without-the-key (vs `pathVar: undefined`)       0             0
+
+**THE SINGLE-PATTERN GATE IS COVERED HERE AND WAS NOT IN THE SIBLING** (item 2604 measured it at
+0/0 and found a 6-vs-2 wrong answer behind it). Same line of code, two implementations, opposite
+coverage — rule (c) demonstrated inside one file, and the reason every copy needs its own pass rather
+than an argument by similarity.
+
+**THE REBUILD IS A REPRESENTATION CLAIM AND THE DOCSTRING STATES IT**: "REBUILD WITHOUT THE KEY, not
+`pathVar: undefined`. Every gate tests `pathVar !== undefined`, so either spelling works for them —
+but `compilePattern` spreads `...(pattern.pathVar !== undefined ? { pathVar } : {})`, and leaving an
+explicit `undefined` here would make the two representations differ for anything comparing pattern
+shapes." Swapping the destructure for the spread changes NO answer, so only a structural assertion
+can see it — **and `toEqual` cannot, because a key holding `undefined` compares equal to no key**.
+`Object.hasOwn(pattern, 'pathVar')` is the check that distinguishes them, and that is what the new
+row asserts.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/unread-path-var-shape.test.ts`, four tests: the key is
+REMOVED (by presence, not value); a READ path variable is left alone, both via the `RETURN` and via
+the clause `WHERE` (the two halves of `nameIsUnread`'s input); the multi-pattern refusal as a
+structural row beside the three answer rows that already cover it; and the non-empty-tail gate with
+both halves — the parse failure (`MATCH p = (x:P)-[:T]->(y)` alone does not parse) and the guard
+refusing when the shape is reached by slicing the `RETURN` off. All four mutants now fail 1 each.
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5695** (was 5691); `rewrites.ts` byte-compared
+against the pristine copy under `crates/lenke-engine/target/2605/`. Six of item 2601's eight passes
+still have nothing asserting what they do; `dropUnreadGroupBinds` is now the priority, both as one of
+those six and as the actual line-for-line twin.
+
 ## Item 2604: a rewrite that discards a PATTERN — six unguarded conjuncts, one of them a wrong answer
 
 `dropUnreadEdgeVar` carries the note "EXPORTED FOR ITS OWN TEST … a route choice is
@@ -134201,7 +134246,8 @@ reached by slicing the `RETURN` off). The two previously-unguarded gates now fai
 redundant ones deliberately still survive, because the claims they rest on are what moved.
 
 **AND A NOTE ON THE MUTATOR.** Eight of the thirteen anchors appeared TWICE in `rewrites.ts` —
-`dropUnreadPathVar` has the same refusal set, line for line. That is rule (c) in the small, and it
+~~`dropUnreadPathVar` has the same refusal set, line for line~~ **CORRECTED AT ITEM 2605: the twin is
+`dropUnreadGroupBinds`, not `dropUnreadPathVar`, which shares only the outer gate line.** That is rule (c) in the small, and it
 means the sibling needs its own pass: its conjuncts are a separate copy with separate coverage.
 
 GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5691** (was 5687); `rewrites.ts` byte-compared
