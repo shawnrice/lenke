@@ -7017,11 +7017,16 @@ const hopAccFor = (
  * over 1,000,000 edges (item 472): `max(b.age)` alone 153 ms, `count(*), max(b.age)` **668**,
  * `min(b.age), max(b.age)` 655.
  *
- * The admission set is `foldFor`'s, UNCHANGED and for item 419's reason: the far-driven walk may
+ * THE ADMISSION SET IS NO LONGER `foldFor`'s, and this comment claimed otherwise until item 2616
+ * measured it. `foldFor` is the FIRST path and carries item 419's reason: the far-driven walk may
  * visit rows in a different order from the general path, so only an order-INDEPENDENT aggregate
- * may ride it. `count`/`min`/`max` qualify; `sum`/`avg` do not and are refused here even though
- * item 468 admits them on an unfiltered SCAN, where there is no far-driven alternative.
- * `count(*)` is a row counter needing no projected column.
+ * may ride THAT walk — `count`/`min`/`max` qualify, `sum`/`avg` do not. But `hopAccFor`, extracted
+ * at item 552, added a SECOND path: `ORDER_SENSITIVE_AGGREGATES` plus the two percentiles are
+ * admitted as a `values` acc and set `orderSensitive`, which forces the START-driven walk (item
+ * 551) — so they fold in the general path's order and are correct. `sum(b.k), max(b.k)` therefore
+ * routes here and answers correctly; the restriction this paragraph used to advertise went away
+ * with the extraction. `count(*)` is a row counter needing no projected column.
+ * `multi-hop-aggregate-shape.test.ts` pins both paths.
  */
 export const detectMultiHopAggregate = (
   clauses: readonly Clause[],
