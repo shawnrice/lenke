@@ -36799,3 +36799,369 @@ fn a_closed_record_schema_checks_every_field_kind_including_an_open_record() {
         );
     }
 }
+
+#[test]
+fn every_scalar_dispatch_name_is_reachable_from_some_surface() {
+    /*
+     * Item 2571: `call_scalar` is a BY-NAME dispatch table — 138 match patterns, 96 distinct public
+     * names. Every ordinary test reaches it THROUGH a query, so an arm that no grammar can emit is
+     * invisible forever. This test asks the opposite question: for each of the table's own keys, can
+     * anything produce it?
+     *
+     * SIX names are dispatched here and emitted by NOTHING: `day`, `hour`, `minute`, `month`,
+     * `second`, `year`. `gql.rs` knows only the sigil-prefixed `_day`/`_hour`/… forms, `gremlin.rs`
+     * emits none of them, and no other shipped file mentions them. That is CORRECT, and ISO is why:
+     * in the 39075 BNF `YEAR`/`MONTH`/`HOUR` appear only as datetime FIELD keywords (`YEAR TO
+     * MONTH`), never as scalar function productions, so a bare `year(…)` would be non-ISO syntax and
+     * must carry the underscore sigil — which it does. The six arms are leftovers.
+     *
+     * TWO more looked dead to a GQL-call-only probe and are NOT, which is why both are asserted
+     * through their real surfaces below rather than excused:
+     *   - `concat` is produced by the GQL `||` OPERATOR, never by a named call;
+     *   - `regex_match` is produced by GREMLIN's `TextP.regex(…)`.
+     *
+     * LIMITATION, stated rather than hidden: the name list below is a transcription of the table, so
+     * it does not notice a name ADDED to `call_scalar`. It does notice one that stops being
+     * reachable, and it pins which six are expected dead.
+     */
+    const NAMES: &[&str] = &[
+        "_day",
+        "_hour",
+        "_is_finite",
+        "_is_infinite",
+        "_is_nan",
+        "_minute",
+        "_month",
+        "_second",
+        "_year",
+        "abs",
+        "acos",
+        "append",
+        "asin",
+        "atan",
+        "atan2",
+        "btrim",
+        "byte_length",
+        "cardinality",
+        "ceil",
+        "ceiling",
+        "char_length",
+        "character_length",
+        "coalesce",
+        "concat",
+        "contains",
+        "cos",
+        "cosh",
+        "cot",
+        "date",
+        "datetime",
+        "day",
+        "degrees",
+        "difference",
+        "duration",
+        "duration_between",
+        "e",
+        "ends_with",
+        "exp",
+        "floor",
+        "head",
+        "hour",
+        "intersection",
+        "last",
+        "left",
+        "list_contains",
+        "list_sort",
+        "list_union",
+        "ln",
+        "local_datetime",
+        "local_time",
+        "log",
+        "log10",
+        "lower",
+        "ltrim",
+        "minute",
+        "mod",
+        "month",
+        "nullif",
+        "octet_length",
+        "pi",
+        "power",
+        "radians",
+        "range",
+        "regex_match",
+        "replace",
+        "reverse",
+        "right",
+        "round",
+        "rtrim",
+        "second",
+        "sign",
+        "sin",
+        "sinh",
+        "size",
+        "split",
+        "sqrt",
+        "starts_with",
+        "substring",
+        "tail",
+        "tan",
+        "tanh",
+        "to_boolean",
+        "to_float",
+        "to_integer",
+        "to_list",
+        "to_string",
+        "toboolean",
+        "tofloat",
+        "tointeger",
+        "tolist",
+        "tostring",
+        "trim",
+        "upper",
+        "year",
+        "zoned_datetime",
+        "zoned_time",
+    ];
+    /// Dispatched by `call_scalar`, emitted by no grammar. Delete these rows if the arms go.
+    const EXPECTED_DEAD: &[&str] = &["day", "hour", "minute", "month", "second", "year"];
+    /// Reachable, but NOT as a named call — each has its own surface, asserted separately below.
+    const NOT_A_NAMED_CALL: &[&str] = &["concat", "regex_match"];
+
+    let nd = "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{\"s\":\"x\",\"n\":1}}";
+    let store = crate::ndjson::from_ndjson(nd).unwrap();
+
+    // A name is REACHABLE if some call shape gets past the parser's unknown-function check.
+    let unknown_fn = |name: &str| -> bool {
+        for args in [
+            "",
+            "1",
+            "'a'",
+            "1, 2",
+            "'a', 'b'",
+            "'a', 'b', 'c'",
+            "[1, 2]",
+        ] {
+            match crate::gql::parse(&format!("MATCH (v:N) RETURN {name}({args})")) {
+                Ok(_) => return false,
+                Err(e) => {
+                    if !e.contains("E_UNKNOWN_FUNCTION") {
+                        return false; // a parse/arity complaint means the NAME is known
+                    }
+                }
+            }
+        }
+        true
+    };
+
+    let mut dead: Vec<&str> = Vec::new();
+    for name in NAMES {
+        if unknown_fn(name) {
+            dead.push(name);
+        }
+    }
+    dead.sort_unstable();
+    let mut want: Vec<&str> = EXPECTED_DEAD
+        .iter()
+        .copied()
+        .chain(NOT_A_NAMED_CALL.iter().copied())
+        .collect();
+    want.sort_unstable();
+    assert_eq!(
+        dead, want,
+        "the set of dispatch names no GQL call can reach has changed"
+    );
+    // The control: an invented name must look exactly like a dead arm, or the probe proves nothing.
+    assert!(
+        unknown_fn("zzz_not_a_function"),
+        "the unknown-function check is vacuous"
+    );
+    // Anti-vacuity on the other side: an ordinary name must be reachable.
+    assert!(!unknown_fn("abs"), "abs() should be reachable");
+
+    // `concat` — the `||` operator, not a named call.
+    let plan = crate::opt::optimize_indexed(
+        crate::gql::parse("MATCH (v:N) RETURN v.s || 'y'").unwrap(),
+        &store,
+    );
+    let out = run(&plan, &store);
+    assert_eq!(out.rows.len(), 1);
+    assert!(
+        matches!(&out.rows[0][0], Value::Str(s) if &**s == "xy"),
+        "`||` must reach the concat arm, got {:?}",
+        out.rows[0][0]
+    );
+
+    // `regex_match` — Gremlin's TextP.regex, which no GQL query can produce.
+    let gplan = crate::opt::optimize_indexed(
+        crate::gremlin::parse("g.V().has('s', TextP.regex('^x')).count()").unwrap(),
+        &store,
+    );
+    let gout = run(&gplan, &store);
+    assert_eq!(gout.rows.len(), 1);
+    assert!(
+        matches!(gout.rows[0][0], Value::Num(n) if n == 1.0),
+        "TextP.regex must reach the regex_match arm, got {:?}",
+        gout.rows[0][0]
+    );
+}
+
+#[test]
+fn every_scalar_alias_pair_answers_identically() {
+    /*
+     * Item 2571, the other half: the reachability test above proves a name is KNOWN TO THE PARSER,
+     * not that `call_scalar` HANDLES it. Those are different, and the gap is silent — the table ends
+     * `_ => Value::Null, // parser rejects unknown names; defensive`, so a name the parser accepts
+     * but the table has stopped matching returns NULL rather than erroring. Measured: removing
+     * `"ceiling"` from the `"ceil" | "ceiling"` arm survived the whole suite.
+     *
+     * These are the NINE true alias pairs — two spellings that must mean the same thing. (The other
+     * grouped arms, e.g. `"abs" | "sign" | "floor" | …`, share a code path but then switch on the
+     * name, so they are NOT value-equivalent and are deliberately not compared here.)
+     */
+    let nd = "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{\"n\":1}}";
+    let store = crate::ndjson::from_ndjson(nd).unwrap();
+    // A wrong-typed argument FAULTS, and in this engine a fault travels as a panic carrying a coded
+    // error (`read plan evaluation faulted: "E_INVALID_VALUE: …"`). That is not a defect, so a faulting
+    // shape just means "try the next one".
+    let eval = |name: &str, args: &str| -> Option<Value> {
+        let q = format!("MATCH (v:N) RETURN {name}({args})");
+        let pl = crate::gql::parse(&q).ok()?;
+        let plan = crate::opt::optimize_indexed(pl, &store);
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan, &store)));
+        std::panic::set_hook(prev);
+        match out {
+            Ok(o) if o.rows.len() == 1 => Some(o.rows[0][0].clone()),
+            _ => None,
+        }
+    };
+
+    const PAIRS: &[(&str, &str)] = &[
+        ("to_integer", "tointeger"),
+        ("to_float", "tofloat"),
+        ("to_string", "tostring"),
+        ("to_boolean", "toboolean"),
+        ("to_list", "tolist"),
+        ("ceil", "ceiling"),
+        ("char_length", "character_length"),
+        ("byte_length", "octet_length"),
+        ("size", "cardinality"),
+    ];
+    let mut compared = 0;
+    for (canonical, alias) in PAIRS {
+        // The first argument shape that makes the canonical spelling answer NON-NULL is the one the
+        // alias must match — so no per-function argument guessing is baked in.
+        let mut done = false;
+        for args in ["'abc'", "1.2", "[1, 2]", "'true'", "1"] {
+            match eval(canonical, args) {
+                Some(v) if !v.is_null() => {
+                    let got = eval(alias, args)
+                        .unwrap_or_else(|| panic!("{alias}({args}) did not produce a row"));
+                    assert!(
+                        crate::value::equals(&v, &got),
+                        "{canonical}({args}) = {v:?} but {alias}({args}) = {got:?}"
+                    );
+                    compared += 1;
+                    done = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(done, "no argument shape made {canonical}() answer non-null");
+    }
+    // Anti-vacuity: every pair must actually have been compared on a non-null value.
+    assert_eq!(compared, PAIRS.len(), "an alias pair was skipped");
+}
+
+#[test]
+fn the_length_functions_distinguish_code_units_from_bytes() {
+    /*
+     * Item 2571: `char_length`/`character_length`, `byte_length`/`octet_length` and `size` have a
+     * SECOND implementation — a columnar one-argument string path beside the scalar `call_scalar`
+     * arms. Mutating the COLUMNAR copy to swap the two length semantics survived the cargo suite AND
+     * the whole `packages/native` suite, because every fixture reaching them was ASCII, where
+     * UTF-16 length and byte length are equal.
+     *
+     * (The columnar `lower` arm is pinned — `GQL function differential (TS vs native) > RETURN
+     * lower(n.s)` fails for it by name — so only the LENGTH pair was blind.)
+     *
+     * Measured values, which is what makes the two semantics separable:
+     *   `\u{e9}`      1 code unit,  2 bytes
+     *   `\u{4e2d}`    1 code unit,  3 bytes
+     *   `\u{1f600}`   2 code units, 4 bytes   (a surrogate pair)
+     */
+    let nd = "{\"id\":\"a\",\"labels\":[\"N\"],\"props\":{\"ascii\":\"abc\",\"acc\":\"\u{e9}\",\"cjk\":\"\u{4e2d}\",\"emo\":\"\u{1f600}\"}}";
+    let store = crate::ndjson::from_ndjson(nd).unwrap();
+    let num = |q: &str| -> f64 {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        let out = run(&plan, &store);
+        assert_eq!(out.rows.len(), 1, "{q}");
+        match out.rows[0][0] {
+            Value::Num(n) => n,
+            ref other => panic!("{q} answered {other:?}, not a number"),
+        }
+    };
+
+    // (property, code units, bytes). The ASCII row is the CONTROL: it cannot tell the two apart,
+    // which is exactly why it was not enough on its own.
+    for (key, units, bytes) in [
+        ("ascii", 3.0, 3.0),
+        ("acc", 1.0, 2.0),
+        ("cjk", 1.0, 3.0),
+        ("emo", 2.0, 4.0),
+    ] {
+        for f in ["char_length", "character_length"] {
+            assert_eq!(
+                num(&format!("MATCH (v:N) RETURN {f}(v.{key})")),
+                units,
+                "{f}(v.{key})"
+            );
+        }
+        for f in ["byte_length", "octet_length"] {
+            assert_eq!(
+                num(&format!("MATCH (v:N) RETURN {f}(v.{key})")),
+                bytes,
+                "{f}(v.{key})"
+            );
+        }
+        // `size` of a string is its code-unit count, not its byte count.
+        assert_eq!(
+            num(&format!("MATCH (v:N) RETURN size(v.{key})")),
+            units,
+            "size(v.{key})"
+        );
+    }
+    /*
+     * THE SAME FUNCTIONS, THE OTHER IMPLEMENTATION. Every row above passes a COLUMN (`v.emo`), which
+     * routes to the columnar path; mutating the SCALAR `call_scalar` arm survived all of them. A
+     * LITERAL argument has no column to vectorize, so it reaches the scalar copy — and both copies
+     * must agree on the same values.
+     */
+    for (lit, units, bytes) in [
+        ("'abc'", 3.0, 3.0),
+        ("'\u{e9}'", 1.0, 2.0),
+        ("'\u{4e2d}'", 1.0, 3.0),
+        ("'\u{1f600}'", 2.0, 4.0),
+    ] {
+        assert_eq!(
+            num(&format!("MATCH (v:N) RETURN char_length({lit})")),
+            units,
+            "char_length({lit})"
+        );
+        assert_eq!(
+            num(&format!("MATCH (v:N) RETURN byte_length({lit})")),
+            bytes,
+            "byte_length({lit})"
+        );
+    }
+
+    // Anti-vacuity: at least one row must actually separate the two, or an ASCII-only fixture
+    // would satisfy every assertion above.
+    assert_ne!(
+        num("MATCH (v:N) RETURN char_length(v.emo)"),
+        num("MATCH (v:N) RETURN byte_length(v.emo)"),
+        "the fixture no longer distinguishes code units from bytes"
+    );
+}

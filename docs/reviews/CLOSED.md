@@ -134150,6 +134150,122 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2571: `call_scalar`'s 96 dispatch names — SIX are dead arms, and the instrument lied twice before it was right
+
+`call_scalar` is the by-name scalar dispatch table and the last unswept thing in `exec/scalar.rs`:
+**138 match patterns, 96 distinct public names** (20 arms group aliases), plus the two `__is_typed*`
+internals. The question no existing test can answer is simply **which of those names a query can
+reach**, so this tick built that instrument: for every name, try six call shapes and record whether
+anything gets past the parser, with `zzz_not_a_function` as the control.
+
+### THE SURVEY FIRST, WHICH REFUTED THE OBVIOUS TARGET
+
+Of 838 test files, four names have **zero** mentions: `regex_match`, `toboolean`, `tofloat`,
+`tointeger`. The `to*` trio looked like the find — an alias half nobody tests — and it is not: every
+`to_x`/`tox` pair **shares one match arm** (`"to_integer" | "tointeger" =>`, and four more). A shared
+arm is the constructor-level guarantee that the two spellings cannot diverge, so there is nothing to
+pin. Named and dismissed in one read.
+
+### THE REACHABILITY PROBE
+
+```text
+      96 names tried, control included      10 reported UNREACHABLE
+      concat day hour minute month second year regex_match replace zzz_not_a_function
+```
+
+**Two of those ten were my instrument, and one was a mislabel.**
+
+- `replace` is reachable; the probe never tried THREE arguments. `replace('abc','b','z')` is `"azc"`.
+- Several rows read `PANIC`, which looked like a query-reachable crash. It is not: the message is
+  `read plan evaluation faulted: "E_INVALID_VALUE: left() requires a number"`. The panic IS the
+  engine's error-propagation channel carrying a coded error, so `left('abc','b')` is a correct
+  `E_INVALID_VALUE`, not a defect.
+- `concat` is produced by the GQL `||` **operator** (`concat_expr` builds `Expr::Call{name:"concat"}`
+  from `Tok::Concat`), never by a named call — so the parser is right to refuse `concat(1)`.
+- `regex_match` is produced by **Gremlin**, not GQL: `TextP.regex('^a')` lowers to
+  `Expr::Call{name:"regex_match"}`. A GQL-only probe cannot see it.
+
+The last two are rule 2546 again — _a branch unreachable from ONE op may be reachable from ANOTHER_ —
+and they are why the probe had to be checked against both surfaces and the operator forms before any
+name was called dead.
+
+### SIX DEAD ARMS, AND ISO SAYS THEY SHOULD STAY DEAD
+
+`day`, `hour`, `minute`, `month`, `second`, `year` are dispatched by `call_scalar` and **emitted by
+nothing**. `gql.rs` knows only the sigil-prefixed `_day`/`_hour`/`_minute`/`_month`/`_second`/`_year`;
+`gremlin.rs` emits none of them; no other shipped file mentions them.
+
+That is the correct state, and the ISO BNF is why. In ISO/IEC 39075 `YEAR`, `MONTH`, `HOUR` appear
+**only as datetime field keywords** (`YEAR TO MONTH`, a primary-datetime-field list) — never as scalar
+function productions — and `CONCAT` appears only in `<path concatenation>` / `<list concatenation>`,
+never as `concat(…)`. So a bare `year(…)` would be non-ISO syntax, which under this repo's
+leading-underscore convention must be spelled `_year(…)`, and it is. The six bare arms are leftovers
+the parser correctly refuses.
+
+### WHAT WAS SHIPPED
+
+The reachability probe, promoted to a test: every one of the 96 names is asserted reachable from some
+surface, except the six, which are asserted to be refused with `E_UNKNOWN_FUNCTION` — and `concat` and
+`regex_match` are asserted reachable **through their real surfaces** (`||` and `TextP.regex`) rather
+than being excused. A dispatch name added to `call_scalar` and never wired to a parser now fails here,
+which is a kind of coverage the suite had none of: it tests the TABLE against the PARSER, not either
+one against itself.
+
+**OWNER DECISION (14), surfaced not taken:** delete the six dead arms, or keep them? Keeping them costs
+nothing at runtime and documents the intended ISO spelling; deleting them removes code the engine can
+never execute. Wiring them is NOT an option — it would add non-ISO syntax without the sigil. The test
+pins the status quo either way, and names the rows to change if they go.
+
+NEW RULE (lxxiv) **A DISPATCH TABLE IS NOT A SURFACE — TEST IT AGAINST ITS PARSERS.** A by-name table
+accumulates arms no grammar emits, and every normal test exercises the table through a query, so a dead
+arm is invisible forever. The cheap instrument is to enumerate the table's own keys and ask each one
+whether anything can produce it — **across every surface and every operator form**, or the probe
+manufactures dead arms that are not dead.
+
+### THE MUTANT TABLE, AND THE SECOND FINDING IT FORCED
+
+```text
+      a dispatch arm renamed ("abs" -> "abz")          6 failed
+      a dead name WIRED in gql.rs ("_year" -> "year")  2 failed
+      the `||` -> concat lowering renamed              3 failed
+      Gremlin's regex_match name changed               1 failed
+      "ceiling" removed from its alias arm            SURVIVED  -> then 1 failed
+```
+
+The de-aliasing mutant is why this item has a second half. **The reachability test proves a name is
+KNOWN TO THE PARSER, not that the table HANDLES it** — and `call_scalar` ends `_ => Value::Null,
+// parser rejects unknown names; defensive`, so a name the parser accepts but the table has stopped
+matching returns **null, silently**. A second test compares the **nine true alias pairs** (the other
+grouped arms share a code path and then switch on the name, so they are not value-equivalent and are
+deliberately not compared); de-aliasing `ceiling` and `toboolean` now each fail.
+
+### A SECOND IMPLEMENTATION, FOUND BY AN AMBIGUOUS ANCHOR
+
+Mutating `char_length` tripped the anchor-count assert at **x2**, and looking showed **three** sites:
+an arity table, the `call_scalar` arm, and a **columnar one-argument string path** — `upper`, `lower`,
+`char_length`, `byte_length` all have a scalar AND a vectorized implementation inside one file, which
+no cross-crate survey could see. Mutating only the columnar copy:
+
+```text
+      columnar lower -> to_uppercase    cargo SURVIVED, native 2 failed
+      columnar char_length -> bytes     SURVIVED BOTH
+      columnar byte_length -> utf16     SURVIVED BOTH
+```
+
+`lower` is pinned by a NAMED cross-engine row (`GQL function differential … RETURN lower(n.s)`), so
+only the LENGTH pair was blind — **because every fixture reaching it was ASCII, where UTF-16 length
+and byte length are equal.** Measured on non-ASCII: `\u{e9}` is 1 unit / 2 bytes, `\u{4e2d}` 1 / 3,
+and `\u{1f600}` **2 / 4** (a surrogate pair). A third test asserts all of it, with the ASCII row kept
+as the control that cannot tell them apart and an `assert_ne!` so the fixture can never silently stop
+separating the two. Both columnar mutants now fail.
+
+**MEASURED-OPEN, carried honestly:** the SCALAR `char_length` arm survives its mutant even with
+LITERAL arguments, and a panic there is hit by **neither suite** — every shape I could construct routes
+to the columnar path, so the scalar copy is SHADOWED. I am not calling it unreachable, because I could
+not name the router's complete condition; the measurement is that nothing reaches it today.
+
+Counts: engine **1392** (was 1389) + 4 + 13 + 725; core 54; codec 57; native 1441.
+
 ## Item 2570: `record_matches_schema` — the closed-RECORD checker, and the arm the fuzzer was carrying
 
 The last unmutated function in `exec/scalar.rs` (78 KB, still no test module of its own).
