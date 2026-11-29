@@ -2681,7 +2681,13 @@ export const dropUnreadEdgeVar = (clauses: readonly Clause[]): readonly Clause[]
 
   return changed ? [{ ...m, patterns: [{ ...pattern, segments }] }, ...tail] : clauses;
 };
-const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Clause[] => {
+/**
+ * EXPORTED FOR ITS OWN TEST at item 2606, like {@link dropUnreadPathVar} and
+ * {@link dropUnreadEdgeVar} — a route choice is answer-equivalent, so the differential suites
+ * cannot see a mutant in it, and item 2601 measured this pass unwiring from `PASSES` with ZERO
+ * failures. `unread-group-binds-shape.test.ts` is the behaviour half.
+ */
+export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Clause[] => {
   if (clauses.length !== 2) {
     return clauses;
   }

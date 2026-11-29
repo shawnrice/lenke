@@ -134150,6 +134150,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2606: TEN of twelve conjuncts unguarded — and the FIVE-SOURCE list is the arity question again
+
+`dropUnreadGroupBinds` is the real line-for-line twin of `dropUnreadEdgeVar`'s refusal block (item
+2605 corrected 2604's note about which function that was) and one of the six passes item 2601
+measured unwiring from `PASSES` with ZERO failures. It was not exported; it is now, the way
+`dropUnreadPathVar` and `dropUnreadEdgeVar` already are, because a route choice is answer-equivalent
+and only a direct test can see one. Per-conjunct against the whole 5695-row suite — **only TWO of
+twelve moved anything**:
+
+      the RETURN-items expression source        2 fail
+      the MENTIONED check (the core)            2
+      the ORDER BY expression source            0
+      the GROUP BY expression source            0   <-- WRONG ANSWER (a raise)
+      the HAVING expression source              0
+      the clause-WHERE expression source        0   <-- WRONG ANSWER (3 rows become 0)
+      the two-clause gate                       0
+      the hasSubquery refusal                   0
+      plainGroupNode(hopFrom) / plainGroupNode(hopTo)   0 / 0
+      the pathVar refusal                       0
+      the single-pattern gate                   0
+
+**THE FIVE EXPRESSION SOURCES ARE A LIST, SO THIS IS RULE (xcvii) IN A NEW PLACE.** The pass gathers
+everything downstream could read — RETURN items, ORDER BY, GROUP BY, HAVING and the clause `WHERE` —
+and drops a group binding only when no source mentions it. Forget one source and a variable that IS
+read looks unread: the binding goes and the expression references a name that no longer exists. Only
+the FIRST of the five was covered, which is exactly the vacuous-fixture shape the arity sweep keeps
+finding, now in a list of expression SOURCES rather than of arguments.
+
+**TWO WITNESSES, both through `query`:**
+
+      MATCH (a:N)((x)-[e:R]->(y)){1,2} WHERE x IS NOT NULL RETURN count(*) AS c
+          3 pristine, 0 with the clause-WHERE source dropped
+      MATCH (a:N)((x)-[e:R]->(y)){1,2} RETURN count(*) AS c GROUP BY x
+          three rows pristine; with the GROUP BY source dropped it RAISES
+          "GROUP BY references an unbound variable: x"
+
+**TWO SOURCES ARE NOT WITNESSED, AND THAT IS RECORDED RATHER THAN GLOSSED.** An ORDER BY that is the
+only reader of a group variable gave identical rows on every shape tried (`RETURN a AS aa ORDER BY
+x`), so its structural row is the guard; `HAVING` parses only in the `SELECT … FROM MATCH … HAVING`
+spelling, whose clause list is not the two-clause shape this pass requires. A witness for either is
+still open.
+
+**THREE GATES ARE PARSER-UNREACHABLE OR REDUNDANT, each asserted where the claim lives (rule cv/cx):**
+both `plainGroupNode` calls guard a group node carrying a label, properties or a `WHERE` — and the
+parser refuses exactly that ("a label or property on a quantified-subpath node isn't supported yet"),
+which is why they are mutation-silent; and the two-clause gate is redundant given its neighbour,
+since loosening it to `< 2` still refuses a three-clause list whose second clause is a `WITH` rather
+than a `return`.
+
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/unread-group-binds-shape.test.ts`, six tests:
+the drop (asserting `hopFrom`/`hopTo` keys are REMOVED, not set to `undefined` — item 2605's
+representation point, which `toEqual` cannot see); one query per expression source, each reading a
+group variable in exactly ONE of them; the two answer-level witnesses with a control; the subquery and
+pathVar refusals; the structural gates; and the parser-unreachability claims. **Ten of the twelve
+conjuncts now fail at least one row** (the HAVING source and the two-clause gate stay silent for the
+reasons above, and their claims are asserted instead).
+
+GATES. bun run fmt/check/fmt:check 0; `packages/gql` **5701** (was 5695); `rewrites.ts` byte-compared
+against the pristine copy under `crates/lenke-engine/target/2606/`, re-snapshotted after the export
+landed; the probe was deleted the same tick. FIVE of item 2601's eight passes still have nothing
+asserting what they do: `dropVacuousPage`, `foldPageIntoReturn`, `unoptionalizeForAggregate`,
+`inlineAggregateCall`, `normalizeCountOfBoundVar` — all unexported.
+
 ## Item 2605: the same gate in two passes, opposite coverage — and a CORRECTION to item 2604
 
 **FIRST, THE CORRECTION.** Item 2604's entry says `dropUnreadPathVar` carries `dropUnreadEdgeVar`'s
