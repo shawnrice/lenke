@@ -134150,6 +134150,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2617: the other joint-thinnest detector — TWO wrong answers and a second stale restriction
+
+`detectGroupedNodeAggregate` answers `MATCH (n:L) RETURN n.k AS key, <aggregates…>` where the
+aggregates are not all `count(*)`. `detectGroupedNodeCount` is only a TALLY — exactly two items, one
+of them `count(*)`, bumping an integer — so anything else fell to a `Binding` per row. At 200,000
+nodes (item 474): `n.age AS k, count(*)` 2.9 ms against `n.age AS k, max(n.age)` **53.2** and
+`n.age AS k, count(*), max(n.age)` **85.8** — **18x and 30x** for the same grouping over the same
+scan, TS-only (native answers all three in 1.0-1.4 ms). Item 2615's census held it at ONE row of
+5736, jointly with `multiHopAggregate` (item 2616).
+
+**WRONG ANSWER ONE: A WRITTEN `GROUP BY` NAMING A DIFFERENT KEY.** The rung groups by its one
+non-aggregate item, so `sameGroupingExpr` must confirm an explicit `GROUP BY` names that same
+expression:
+
+      RETURN n.tag AS g, max(n.age) AS m GROUP BY n.age
+          5 rows, grouped by age, pristine
+          2 rows, grouped by TAG — the written GROUP BY silently ignored
+
+**WRONG ANSWER TWO: TWO NON-AGGREGATE ITEMS, AND THE OUTPUT IS MALFORMED, NOT MERELY WRONG.**
+`groupedAccs` admits exactly one key item, and the placeholder it pushes for that column carries an
+empty `out` name — so a second key item routes and the key column loses its NAME:
+
+      RETURN n.tag AS g, n.age AS a, max(n.age) AS m
+          [{g: 'x', a: 7, m: 7}, …]    pristine, five rows
+          [{'': 1, a: 7, m: 7}, …]     routed: `g` is GONE and a column named '' holds 1
+
+**THE STALE RESTRICTION — rule cxxiii's SECOND instance in two items, and the same mechanism both
+times: a later item widened the admission and the detector's docstring kept the old refusal.** This
+one said `sum`/`avg` "are NOT admitted" and that a grouped path taking `sum` only when unfiltered "is
+a guard with no test — item 468 recorded how that goes — so it waits for a shape that can be
+demonstrated." **Item 553 built that guard and demonstrated it.** `groupedAccs` takes an `unfiltered`
+flag, and when set the whole `VALUES_AGGREGATES` set (`sum`, `avg`, `collect`, both stddevs, both
+percentiles) is collected per group and finished through the general path's `aggregateOverValues`.
+`RETURN n.tag, sum(n.age)` routes here. **Corrected in place, in this commit** — the original
+reasoning survives as the flag's justification rather than as a refusal.
+
+**AND THE FLAG'S OWN WITNESS REPRODUCES**, which is why the fixture carries a RANGE INDEX on `age`
+and inserts values out of order. Admitting a no-fold aggregate on a FILTERED scan gives:
+
+      WHERE n.age >= 5 RETURN n.tag, collect(n.age)   [5,7,9] / [6,8]  general path (index order)
+                                                      [7,5,9] / [8,6]  routed  (scan order)
+
+**ONE OBSERVATION FOR THE OWNER, NOT ACTED ON.** Item 2404 later ruled that a `collect` list's
+element order is the walk's and is NOT contracted, and item 2401 made float `sum` a PRECISION
+contract rather than a bit-identity one. So the two differences this flag exists to avoid are both
+inside today's contracts, and the percentiles (which sort their values) were already safe by the
+docstring's own admission. Whether the `unfiltered` flag is still earning its restriction is a
+question for the owner; nothing here changes it, and the test asserts the ROUTE it produces today.
+
+**WHAT WAS SHIPPED.** `packages/gql/src/grouped-node-aggregate-shape.test.ts`, five tests: the fire
+rows (a fold alone, a fold beside `count(*)`, and the tally's own shape which compiles BOTH rungs);
+the `GROUP BY` pair, matching and mismatched; the second-non-aggregate row, asserting the key column
+is PRESENT AND NAMED rather than just counting rows; the unfiltered/filtered pair for `sum` and
+`collect`; and the DISTINCT and LIMIT refusals. **Six of seventeen mutants fail.**
+
+**ELEVEN ARE MASKED, in three kinds, recorded in the test file** (rule cx): the ARITY floor is masked
+DOWNSTREAM (`groupedAccs` needs both a key and an aggregate, so BOTH one-item shapes decline there —
+rule cxxiv does not rescue it); eight gates guard shapes `compileLinear` never offers this detector;
+and two are refused again further down.
+
+GATES. bun run fmt/check/fmt:check 0, all three first try. `packages/gql` **5746** (was 5741);
+`node-scan.ts` and `shortcuts.ts` byte-compared against `crates/lenke-engine/target/2617/`; probe
+deleted the same tick.
+
 ## Items 2615-2616: the detector census, a contaminated instrument, and a stale admission claim
 
 **ITEM 2615 — THE BODY-DISABLE CENSUS OVER ALL 33 GQL DETECTORS** (`return null` at the top of each,

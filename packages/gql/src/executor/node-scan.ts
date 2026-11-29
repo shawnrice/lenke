@@ -2474,11 +2474,17 @@ export const detectMultiNodeAggregate = (
  * `n.age AS k, count(*), max(n.age)` **85.8**. 18x and 30x for the same grouping over the same
  * scan. Native answers all three in 1.0-1.4 ms, so this is TS-only.
  *
- * The admission set is `foldFor`'s plus `count(*)`. `sum`/`avg` are NOT admitted: a grouped sum
- * over floats depends on the order values reach their group, and a FILTERED scan may seed from
- * an index (items 419, 466, 468). The unfiltered case would be safe by the item-466 argument,
- * but a grouped path that takes `sum` only when unfiltered is a guard with no test — item 468
- * recorded how that goes — so it waits for a shape that can be demonstrated.
+ * THE ADMISSION SET IS `foldFor`'s PLUS `count(*)` PLUS, ON AN UNFILTERED SCAN, THE WHOLE
+ * `VALUES_AGGREGATES` SET — and this paragraph said the opposite until item 2617 measured it. It
+ * read: "`sum`/`avg` are NOT admitted … a grouped path that takes `sum` only when unfiltered is a
+ * guard with no test … so it waits for a shape that can be demonstrated." **Item 553 built that
+ * guard and demonstrated it.** `groupedAccs` takes an `unfiltered` flag, and when it is set the
+ * no-fold aggregates (`sum`, `avg`, `collect`, both stddevs, both percentiles) are collected per
+ * group and finished through the general path's `aggregateOverValues`. The original reasoning
+ * survives as the flag's justification rather than as a refusal: a grouped sum over floats depends
+ * on the order values reach their group, and a FILTERED scan may seed from an index (items 419,
+ * 466, 468), which `groupedAccs`' own docstring demonstrates with a measured `collect` reordering.
+ * `grouped-node-aggregate-shape.test.ts` pins both halves.
  */
 export const detectGroupedNodeAggregate = (
   clauses: readonly Clause[],
