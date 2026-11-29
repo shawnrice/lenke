@@ -134150,6 +134150,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2577: `reverse_seed_worth` — eight for eight, and the clamp is provably dead
+
+`exec/reverse.rs`'s `reverse_seed_worth(bucket, source, loose, store)` is the cardinality guard that
+decides whether a reverse-seed beats the forward scan. Three decisions and a derived degree:
+
+```text
+      `bucket >= source` guard removed                 SURVIVED
+      `>=` narrowed to `>`                             SURVIVED
+      the `loose` shortcut inverted                    SURVIVED
+      `deg` squared (the docstring says NOT squared)   SURVIVED
+      `<` widened to `<=`                              SURVIVED
+      `deg` replaced by the constant 1.0               SURVIVED
+      forced always-TRUE                               SURVIVED
+      forced always-FALSE                              SURVIVED
+```
+
+**Eight for eight, always-true and always-false included** — and a panic probe shows it is reached
+RICHLY, with live inputs covering every arm: `bucket=10 source=7` and `bucket=3879 source=2728` hit
+the `bucket >= source` guard, `bucket=1 source=10 loose=true` the shortcut, `bucket=356 source=4000`
+and `bucket=484 source=2727` the degree arithmetic. So this is rule lxxxi's shape again, one step
+further: forcing the route ON and OFF wholesale leaves all 1397 tests passing, which is what an
+answer-equivalent perf route looks like when its agreement coverage is complete
+(`reverse_seed_multihop_matches_forward`, `reverse_seed_under_limit_matches_forward`, and four more).
+
+### THE DOCSTRING'S MEASURED VERDICT, NOW ASSERTED
+
+The docstring records a dated revert: a per-edge-type degree was tried on 2026-08-15 and reverted,
+because a sparse edge type (deg 1) let a NON-selective range (`score >= 89`, 91% of nodes) pass
+`bucket × 1 < source` and wrongly fire the seed — ~26 ms against a 3.6 ms forward win — and "the
+global degree correctly declines those". Nothing asserted that. The new test's decisive row is exactly
+that shape: a bucket of 8 against a source of 10 over a fixture whose global degree is **5** must be
+DECLINED, where the reverted deg-1 arithmetic would have accepted it. That row is what makes a
+re-attempt fail loudly instead of re-measuring 26 ms.
+
+### `.max(1.0)` IS DEAD CODE, PROVED RATHER THAN MEASURED
+
+The degree is `(edge_count / live_node_count).max(1.0)`. Measured on a 40-node/10-edge fixture the raw
+ratio is 0.25 and the clamp lifts it to 1. But the clamp can never change a verdict: the first guard
+already returned false for `bucket >= source`, so every input reaching the arithmetic has
+`bucket < source`, hence `bucket × 1 < source` — and for any `deg < 1` the product is smaller still.
+Both arms accept. Even `deg == 0` agrees. So the clamp is defensive only, and the test documents that
+with the measured raw ratio beside the clamped one rather than asserting an outcome that cannot differ
+(rule lxxiii: name the guard that makes it unreachable).
+
+### THE RE-RUN
+
+```text
+      `bucket >= source` guard removed            1 failed
+      `>=` narrowed to `>`                        1 failed
+      the `loose` shortcut inverted               1 failed
+      `deg` squared                               1 failed
+      `<` widened to `<=`                         1 failed
+      `deg` replaced by the constant 1.0          1 failed
+      forced always-TRUE                          1 failed
+      forced always-FALSE                         1 failed
+      `deg` INVERTED (nodes/edges)        (NEW)   1 failed
+      `deg` dropped from the product      (NEW)   1 failed
+      `.max(1.0)` flipped to `.min(1.0)`  (NEW)   1 failed
+      `.max(1.0)` REMOVED                 (NEW)   SURVIVES — correctly, see below
+```
+
+Eleven for eleven, with three the first round never tried. The twelfth is the point: **`.min(1.0)` is
+caught and REMOVAL is not**, and those are different edits. `.min` pins the degree to 1 on the DENSE
+fixture, which the `deg 1 would accept it` row catches; removing the clamp only changes a degree
+BELOW 1, and no such input can reach the arithmetic. Running it confirmed the proof — 1398 passed.
+A legitimately surviving mutant, and the test says in place why there is no row for it.
+
+Counts: engine **1398** (was 1397) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2576: `distinct_cap_cannot_bind` — a perf gate whose documented `+1` nothing asserted
 
 `exec/reverse.rs`'s `distinct_cap_cannot_bind` decides whether a `DISTINCT <low-card dict prop>

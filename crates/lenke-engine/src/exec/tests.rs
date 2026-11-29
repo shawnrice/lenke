@@ -37521,3 +37521,112 @@ fn the_distinct_cap_gate_pins_its_own_boundary() {
     // and an absent column likewise
     assert!(!distinct_cap_cannot_bind(&projected("nope"), big, &store));
 }
+
+#[test]
+fn the_reverse_seed_cardinality_guard_pins_its_own_arithmetic() {
+    /*
+     * Item 2577: `reverse_seed_worth` is the guard deciding whether a reverse-seed beats the
+     * forward scan. EIGHT mutants SURVIVED the whole suite — the `bucket >= source` guard removed,
+     * `>=` narrowed to `>`, the `loose` shortcut inverted, `deg` squared, `<` widened to `<=`, `deg`
+     * replaced by `1.0`, and the function forced always-TRUE *and* always-FALSE.
+     *
+     * A panic probe shows it is reached richly, with live inputs on every arm. Forcing the route on
+     * and off wholesale and still passing is what an answer-equivalent perf route looks like when its
+     * agreement coverage is complete (`reverse_seed_multihop_matches_forward` and five more) — so the
+     * route is SAFE, and the arithmetic needs its own test (rule lxxxi).
+     *
+     * The docstring records a dated revert: a per-edge-type degree was tried 2026-08-15 and reverted,
+     * because a sparse edge type (deg 1) let a 91%-of-nodes range pass `bucket * 1 < source` and
+     * wrongly fire the seed (~26 ms against a 3.6 ms forward win). The `declines a non-selective
+     * bucket` row below is exactly that shape, so a re-attempt fails here instead of being
+     * re-measured.
+     */
+    use crate::exec::reverse::reverse_seed_worth;
+
+    let build = |nodes: usize, edges: usize| {
+        let mut lines = Vec::new();
+        for i in 0..nodes {
+            lines.push(format!(
+                "{{\"id\":\"n{i}\",\"labels\":[\"N\"],\"props\":{{\"k\":{i}}}}}"
+            ));
+        }
+        for e in 0..edges {
+            lines.push(format!(
+                "{{\"from\":\"n{}\",\"to\":\"n{}\",\"id\":\"e{e}\",\"labels\":[\"R\"],\"props\":{{}}}}",
+                e % nodes,
+                (e * 7 + 3) % nodes
+            ));
+        }
+        crate::ndjson::from_ndjson(&lines.join("\n")).unwrap()
+    };
+
+    // MEASURED, not assumed: 40 nodes and 200 edges give a global average degree of exactly 5. The
+    // whole table below is chosen for that number, so the fixture asserts it.
+    let store = build(40, 200);
+    assert_eq!(store.edge_count(), 200);
+    assert_eq!(store.live_node_count(), 40);
+    let deg = store.edge_count() as f64 / store.live_node_count().max(1) as f64;
+    assert!(
+        (deg - 5.0).abs() < 1e-9,
+        "the table below assumes deg == 5, measured {deg}"
+    );
+
+    // THE FIRST GUARD PRECEDES THE `loose` SHORTCUT. `loose` is true in both rows, so if the guard
+    // were removed — or narrowed to `>` in the equality row — the shortcut would answer `true`.
+    assert!(
+        !reverse_seed_worth(11, 10, true, &store),
+        "a bucket above the scan never wins"
+    );
+    assert!(
+        !reverse_seed_worth(10, 10, true, &store),
+        "a bucket EQUAL to the scan never wins — `>=`, not `>`"
+    );
+
+    // THE `loose` SHORTCUT IS A REAL SHORTCUT: 5 * 5 = 25 is well over a source of 10, so the tight
+    // arm would decline; a bare equality (no residual) wins on any bucket under the scan.
+    assert!(reverse_seed_worth(5, 10, true, &store));
+    assert!(
+        !reverse_seed_worth(5, 10, false, &store),
+        "the same bucket must be DECLINED without the loose flag, or the row above proves nothing"
+    );
+
+    // THE TIGHT ARM. `bucket * deg < source`, strictly.
+    assert!(
+        reverse_seed_worth(1, 10, false, &store),
+        "1 * 5 < 10 — a genuinely selective bucket"
+    );
+    assert!(
+        !reverse_seed_worth(2, 10, false, &store),
+        "2 * 5 == 10 is NOT under the scan — the comparison is strict"
+    );
+    // The row the 2026-08-15 revert exists for: a non-selective bucket that the reverted per-edge-type
+    // degree (deg 1 on a sparse type) would have ACCEPTED, and the global degree declines.
+    assert!(
+        !reverse_seed_worth(8, 10, false, &store),
+        "8 * 5 >= 10: the global degree declines a non-selective bucket (deg 1 would accept it)"
+    );
+    // And the degree is applied ONCE, not squared: 1 * 25 would decline the selective row above.
+    assert!(
+        reverse_seed_worth(1, 24, false, &store),
+        "1 * 5 < 24, but 1 * 25 would not be"
+    );
+
+    /*
+     * `.max(1.0)` on the degree is DEAD, provably rather than merely unmeasured, so there is no row
+     * for it. Measured on a 40-node/10-edge fixture the raw ratio is 0.25 and the clamp lifts it to
+     * 1 — but the first guard has already returned false for `bucket >= source`, so every input
+     * reaching the arithmetic has `bucket < source` and therefore `bucket * 1 < source`; for any
+     * degree below 1 the product is smaller still, and even a degree of 0 agrees. Both arms accept
+     * every reachable input. The sparse fixture is kept to pin that raw ratio.
+     */
+    let sparse = build(40, 10);
+    let raw = sparse.edge_count() as f64 / sparse.live_node_count().max(1) as f64;
+    assert!(
+        (raw - 0.25).abs() < 1e-9,
+        "the clamp note above assumes a raw ratio of 0.25, got {raw}"
+    );
+    assert!(
+        reverse_seed_worth(9, 10, false, &sparse),
+        "clamped or not, 9 < 10 accepts"
+    );
+}
