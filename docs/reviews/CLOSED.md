@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2635: two reachability points instead of one, and an upstream validator that only an oracle found
+
+`detectMultiNodeAggregate` (`node-scan.ts`, body 2279-2488: 209 lines, 3 loops, 8 accumulators).
+Twelve line-addressed mutants, both gates per arm, against 5,800 pass / 0 fail and check 0.
+
+      REACHABILITY: past the refusal gate   351      the acc loop skips the FIRST           27
+      REACHABILITY: the vertex walk          42      the acc loop drops the LAST            16
+      the seeded label check inverted         8      the row counter doubles                15
+      the multi arity 2 -> 3                  3      the scan reads the LAST clause          3
+      the multi arity 2 -> 1                  1      count's arg arity 0 -> 1                1
+      ---- survivors ----                            the count NAME half dropped             0
+      the exact-seed skip of the gate         0
+
+**(clxi) TWO REACHABILITY POINTS SEPARATE "HOW OFTEN IS THIS RUNG ASKED" FROM "HOW OFTEN DOES IT
+FIRE", AND ONE POINT CONFLATES THEM.** A throw past the refusal gate fails **351** tests; a throw in
+the vertex walk fails **42**. The rung is consulted roughly eight times as often as it runs — a fact
+no single throw reports, and the kind of thing (clvi)'s magnitude reading needs to stay honest. Put
+the second throw at the rung's _work_, not just its entry.
+
+**THE COUNT NAME HALF IS UNREACHABLE — AND MY CODE-READ HYPOTHESIS SAID THE OPPOSITE.** Dropping
+`e.name !== 'count'` from the star guard fails ZERO tests. Reading the parser suggested a genuine
+gap: `parseCallArgs` sets `star` for ANY function name, with no restriction to `count`, so `sum(*)`
+and `min(*)` both parse — and the mutant would then treat them as a row count. **The oracle refuted
+it.** Both spellings answer `aggregate function sum() requires an argument`, identically with and
+without the mutant: a semantic check upstream of this rung rejects a non-count star aggregate before
+the detector sees it. So this is the UNREACHABLE kind, by an upstream _validator_ rather than a plan
+rewrite — and (cxxvi) earned itself again, because the parser read was a hypothesis and the engine
+was the authority. The half stays: it costs nothing, and an upstream check is not this rung's
+invariant to lean on.
+
+**THE EXACT-SEED GATE SKIP IS A COST GATE.** Dropping `!exactSeed` fails zero tests, because an
+exact seek has already guaranteed every vertex it returned matches the predicate the gate re-checks.
+Its non-zero `check` is `no-unused-vars` on `exactSeed` — an artifact of removing its only use, zero
+typecheck errors — which per (clix) reclassifies nothing.
+
+**THE SHARED-TEXT TRAP FIRED, AND THE ASSERT CAUGHT IT.** The `if (!exactSeed && gate !== undefined
+&& …)` line occurs **SEVEN** times in `node-scan.ts`; a text-anchored comment insertion matched all
+seven and the `count == 1` assert refused it. The mutator was already line-addressed, so the sweep
+itself was never at risk — but the comments had to be inserted by line too, bottom-up. (cxxxiii) and
+(cli) are not precautions in this file: item 2630's sweep of `detectNodeAggregate` here already found
+a duplicated body.
+
+**SHIPPED: three comments, no test** — nothing in this rung is unguarded. `packages/gql` stays
+**5800**; fmt/check/fmt:check 0.
+
 ## Item 2634: the most-reached rung in the sweep, and three survivors provable from their own neighbours
 
 `detectChainFoldLevels` (`chain-fold-levels.ts`, body 868-1000: 132 lines, 0 loops, 1 accumulator) —

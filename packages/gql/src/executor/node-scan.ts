@@ -2306,6 +2306,14 @@ export const detectMultiNodeAggregate = (
   const accs: MultiAcc[] = [];
   const synthItems: { expr: Expr; alias: string }[] = [];
 
+  /*
+   * ITEM 2635: TWO REACHABILITY POINTS, AND THE GAP BETWEEN THEM IS THE READING. A throw here
+   * fails **351** of 5,800 tests; a throw in the vertex walk below fails **42**. So this rung is
+   * CONSULTED roughly eight times as often as it FIRES, and a one-point measure would have
+   * conflated the two. Ten of twelve mutants are caught (the row counter 15, the acc loop 16
+   * dropping the last and 27 skipping the first, the seeded label check 8, the arity gates 1-3);
+   * the two survivors are commented at their own lines.
+   */
   for (const [i, item] of ret.projection.items.entries()) {
     const e = item.expr;
     const out = proj.items[i].name;
@@ -2315,6 +2323,15 @@ export const detectMultiNodeAggregate = (
     }
 
     if (e.star) {
+      /*
+       * ITEM 2635: THE NAME HALF OF THIS GUARD IS UNREACHABLE, and the proof is an ORACLE rather
+       * than the code. Dropping it (`if (e.args.length !== 0)`) fails ZERO of 5,800 tests. The
+       * parser does NOT restrict `(*)` to `count` — `parseCallArgs` sets `star` for ANY function
+       * name, so `sum(*)` and `min(*)` both PARSE — but a semantic check upstream of this rung
+       * rejects them first: both answer `aggregate function sum() requires an argument`, with and
+       * without the mutant. So no non-count star aggregate reaches here. **Keep the half.** It
+       * costs nothing, and an upstream check is not this rung's invariant to rely on.
+       */
       if (e.name !== 'count' || e.args.length !== 0) {
         return null;
       }
@@ -2415,6 +2432,14 @@ export const detectMultiNodeAggregate = (
         // the count and item 1610 the streaming projection, now at the five walks that still
         // re-validated. Ablating these gates priced them at 1.39-1.84x before anything was built.
         // The LABEL test above still runs: a seek returns vertices by VALUE across all labels.
+        /*
+         * ITEM 2635: `!exactSeed` IS A COST GATE, not a correctness one. Dropping it fails ZERO of
+         * 5,800 tests, because an exact seek has already guaranteed every vertex it returned matches
+         * the predicate this gate re-checks — so the mutant answers identically and only pays for
+         * the re-check. (Its `check` failure is `no-unused-vars` on `exactSeed`, an artifact of
+         * removing its only use, with zero typecheck errors: that reclassifies nothing.)
+         * NOTE: this exact line appears SEVEN times in this file, so address it by line.
+         */
         if (!exactSeed && gate !== undefined && !gate(v, binding, params, graph)) {
           continue;
         }
