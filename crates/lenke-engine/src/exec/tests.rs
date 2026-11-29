@@ -37783,3 +37783,123 @@ fn a_path_reading_varlen_query_keeps_the_forward_walk() {
         assert_eq!(&sorted(&st, q), want, "indexed {q}");
     }
 }
+
+#[test]
+fn every_seed_predicate_spelling_matches_its_mirror() {
+    /*
+     * Item 2579: `target_eq` and `endpoint_range` decide whether a reverse-seed can seek an index.
+     * Both accept a spelling AND its mirror, and `endpoint_range` flips the operator for the mirror.
+     *
+     * THREE mutants survived the whole suite, and all three are this repo's founding bug class
+     * verbatim (see the benchmark section of CLAUDE.md): dropping `target_eq`'s mirror arm, dropping
+     * `endpoint_range`'s mirror arm, and dropping `Le` from the accepted operator set. Each stops a
+     * spelling from seeding while returning the correct answer, which is why no correctness test
+     * could catch it and why `spelling_probe` can only see it as a TIME.
+     *
+     * So the assertions below compare a spelling AGAINST ITS MIRROR rather than each against an
+     * expected value (rule lxxxiv): a future edit that drops one arm cannot be made to pass by
+     * editing an expectation.
+     *
+     * `Value` has no `PartialEq` (the NaN policy), so the seeks are compared through their debug
+     * form — structural here, and no NaN is involved.
+     */
+    use crate::exec::reverse::{endpoint_range, target_eq};
+
+    let eq_seek = |p: &Expr, slot: usize| format!("{:?}", target_eq(p, slot));
+    let rg_seek = |p: &Expr, slot: usize| format!("{:?}", endpoint_range(p, slot));
+
+    // EQUALITY, both spellings, asserted EQUAL to each other and then non-vacuous.
+    let direct = cmp(CompareOp::Eq, prop(0, "k"), lit(s("x")));
+    let mirror = cmp(CompareOp::Eq, lit(s("x")), prop(0, "k"));
+    assert_eq!(
+        eq_seek(&direct, 0),
+        eq_seek(&mirror, 0),
+        "`u.k = 'x'` and `'x' = u.k` must seed identically"
+    );
+    assert_eq!(
+        eq_seek(&direct, 0),
+        format!("{:?}", Some(("k".to_string(), s("x"))))
+    );
+
+    // EVERY RANGE OPERATOR, both spellings. The mirror's operator is flipped, so the pair is
+    // compared through that flip — and all four are present, so dropping one from the accepted
+    // set fails here.
+    let flip = |o: CompareOp| match o {
+        CompareOp::Lt => CompareOp::Gt,
+        CompareOp::Le => CompareOp::Ge,
+        CompareOp::Gt => CompareOp::Lt,
+        CompareOp::Ge => CompareOp::Le,
+        other => other,
+    };
+    let mut seeks: Vec<String> = Vec::new();
+    for op in [CompareOp::Lt, CompareOp::Le, CompareOp::Gt, CompareOp::Ge] {
+        let direct = cmp(op, prop(0, "n"), lit(n(5.0)));
+        let mirrored = cmp(flip(op), lit(n(5.0)), prop(0, "n"));
+        assert_eq!(
+            rg_seek(&direct, 0),
+            format!("{:?}", Some(("n".to_string(), op, n(5.0)))),
+            "`u.n {op:?} 5` must seed {op:?}"
+        );
+        assert_eq!(
+            rg_seek(&direct, 0),
+            rg_seek(&mirrored, 0),
+            "`u.n {op:?} 5` and its mirror must seed identically"
+        );
+        seeks.push(rg_seek(&direct, 0));
+    }
+    // The four seeks are pairwise distinct, so no two operators can collapse onto one.
+    for i in 0..seeks.len() {
+        for j in (i + 1)..seeks.len() {
+            assert_ne!(
+                seeks[i], seeks[j],
+                "two operators must not seed the same range"
+            );
+        }
+    }
+
+    /*
+     * A NULL literal is refused by both recognizers, in both spellings. Dropping that guard is
+     * answer-equivalent — `reverse_seed_apply` evaluates the FULL predicate as a residual mask over
+     * the seeded batch and `u.k = NULL` is UNKNOWN there — so this pins the `None` itself rather
+     * than the absence of a wrong answer.
+     */
+    let none = format!("{:?}", Option::<(String, Value)>::None);
+    let none_rg = format!("{:?}", Option::<(String, CompareOp, Value)>::None);
+    assert_eq!(
+        eq_seek(&cmp(CompareOp::Eq, prop(0, "k"), lit(Value::Null)), 0),
+        none
+    );
+    assert_eq!(
+        eq_seek(&cmp(CompareOp::Eq, lit(Value::Null), prop(0, "k")), 0),
+        none
+    );
+    assert_eq!(
+        rg_seek(&cmp(CompareOp::Ge, prop(0, "n"), lit(Value::Null)), 0),
+        none_rg
+    );
+    assert_eq!(
+        rg_seek(&cmp(CompareOp::Ge, lit(Value::Null), prop(0, "n")), 0),
+        none_rg
+    );
+
+    // CONTROLS: a predicate on another slot is not this endpoint's seek, and a non-seekable
+    // operator is refused by both.
+    assert_eq!(
+        eq_seek(&direct, 1),
+        none,
+        "slot 1 must not take slot 0's equality"
+    );
+    assert_eq!(
+        rg_seek(&cmp(CompareOp::Ge, prop(0, "n"), lit(n(5.0))), 1),
+        none_rg,
+        "slot 1 must not take slot 0's range"
+    );
+    assert_eq!(
+        eq_seek(&cmp(CompareOp::Ne, prop(0, "k"), lit(s("x"))), 0),
+        none
+    );
+    assert_eq!(
+        rg_seek(&cmp(CompareOp::Eq, prop(0, "n"), lit(n(5.0))), 0),
+        none_rg
+    );
+}

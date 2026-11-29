@@ -134150,6 +134150,91 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2579: the SPELLING recognizers — three mirror-spelling mutants survive, which is the founding bug class
+
+`exec/reverse.rs`'s `target_eq` and `endpoint_range` are the predicate-shape recognizers that decide
+whether a reverse-seed can seek an index. Both accept a spelling AND its mirror; `endpoint_range`
+flips the operator for the mirror. Eight mutants:
+
+```text
+      target_eq: the MIRROR arm `(Lit, Prop)` dropped        SURVIVED
+      target_eq: the null guard dropped                      SURVIVED
+      endpoint_range: the MIRROR arm dropped                  SURVIVED
+      endpoint_range: `Le` dropped from the accepted ops      SURVIVED
+      endpoint_range: the mirror does NOT flip the operator    3 failed
+      endpoint_range: the DIRECT arm flips too                 7 failed
+      endpoint_range: the flip table wrong for one pair        2 failed
+      endpoint_range: the mirror's null guard dropped         SURVIVED
+```
+
+The operator SEMANTICS are well pinned — three mutants that change which bucket is seeked produce
+wrong answers and are caught 3, 7 and 2 times. What is not pinned is the thing this engine exists to
+guarantee.
+
+### THE THREE SURVIVORS ARE THE FOUNDING BUG CLASS, VERBATIM
+
+`CLAUDE.md` opens its benchmark section with it: _"Every index-seeding bug found in the old engine had
+one shape: the planner recognized one spelling of a predicate and scanned for another that meant
+exactly the same thing — `$x = u.k` vs `u.k = $x`, `5 <= u.n` vs `u.n >= 5`. Each cost 100-300x and
+each returned the correct answer, so no correctness test could catch it."_
+
+Those are **exactly** the three survivors: drop `target_eq`'s mirror and `lit = u.k` stops seeding;
+drop `endpoint_range`'s mirror and `5 <= u.n` stops seeding; drop `Le` and `u.n <= 5` stops seeding —
+every one answer-equivalent, so the whole 1400-test suite passes. The `spelling_probe` example is the
+designated instrument for this claim, but it compares TIMES and canonicalized plans for the shapes it
+lists; nothing asserted these two recognizers' own symmetry.
+
+### THE TWO NULL-GUARD SURVIVORS ARE CORRECT, AND THE REASON IS NAMED
+
+`(!v.is_null())` on both recognizers refuses to seed `u.k = NULL`. Dropping it survives because the
+seed is not the answer: `reverse_seed_apply` evaluates the FULL predicate as a residual mask over the
+seeded batch, and `u.k = NULL` is UNKNOWN there, so the rows are filtered whatever the bucket held.
+Safe by a downstream gate (rule lxxiii) — and the new test pins the `None` rather than the absence of
+a wrong answer.
+
+### WHAT WAS SHIPPED
+
+The recognizers called directly, asserting that each spelling and its mirror return the SAME seek:
+
+```text
+      target_eq:        `u.k = 'x'`  ==  `'x' = u.k`  ==  Some(("k", 'x'))
+      endpoint_range:   `u.n < 5`  ==  `5 > u.n`,  `u.n <= 5`  ==  `5 >= u.n`,
+                        `u.n > 5`  ==  `5 < u.n`,  `u.n >= 5`  ==  `5 <= u.n`
+```
+
+— all four range operators in both directions, so dropping any one from the accepted set fails;
+plus the null rows (both spellings `None`), a wrong-slot control, and a `<>` control.
+
+NEW RULE (lxxxiv) **A RECOGNIZER THAT ACCEPTS A SPELLING AND ITS MIRROR NEEDS AN EQUALITY ASSERTION
+BETWEEN THE TWO, NOT ONE ROW PER SPELLING.** Asserting each separately against an expected value still
+passes if a future edit drops one arm and the expectation is edited with it; asserting
+`f(spelling) == f(mirror)` makes the symmetry itself the contract. This is the unit-level counterpart
+of `spelling_probe`, which can only see the claim as a TIME.
+
+### THE RE-RUN
+
+```text
+      target_eq: the MIRROR arm dropped                 1 failed
+      target_eq: the DIRECT arm dropped        (NEW)    1 failed
+      target_eq: the null guard dropped                 1 failed
+      endpoint_range: the MIRROR arm dropped            1 failed
+      endpoint_range: `Le` dropped                      1 failed
+      endpoint_range: the mirror does NOT flip          4 failed
+      endpoint_range: the DIRECT arm flips too          8 failed
+      endpoint_range: the flip table wrong              3 failed
+      endpoint_range: the mirror's null guard dropped   1 failed
+```
+
+Nine for nine, with a ninth the first round never tried — dropping the DIRECT arm rather than the
+mirror, the same symmetry read the other way. The three semantic mutants each gained a failure,
+which is the new test catching them too.
+
+**A note on the comparison.** `Value` has no `PartialEq` — deliberate, under the NaN policy — so the
+seeks are compared through their debug form. That is structural for these inputs and no NaN is
+involved; a test that needs value equality in general must use the engine's own `equals`/`cmp_total`.
+
+Counts: engine **1401** (was 1400) + 4 + 13 + 725; core 55; codec 57; native 1441.
+
 ## Item 2578: `reverse_seed_decide` — a factor nothing pinned, and THREE guards that mask each other
 
 `exec/reverse.rs`'s `reverse_seed_decide` is the chain unwrap plus two cardinality gates. Eleven
