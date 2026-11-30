@@ -917,6 +917,38 @@ impl SumAcc {
         Ok(())
     }
 
+    /// The fold of a store `Column::Num` read at `ids`, in order, WITHOUT building the column
+    /// (item 2647): `read_property` evaluates a present cell to `Value::Num(data[id])` and an absent
+    /// one to `Null`, which `feed` skips — so adding `data[id]` where `present[id]` holds is the
+    /// same left fold, the same bits. A number after a duration is `feed`'s mixing error.
+    #[inline]
+    pub(super) fn feed_column(
+        &mut self,
+        ids: &[u32],
+        data: &[f64],
+        present: &[bool],
+    ) -> Result<(), String> {
+        // The duration check HOISTED: after a duration, the first present cell is the mixing
+        // error; otherwise the hot loop carries only the `present` branch.
+        if self.dur.is_some() {
+            if ids.iter().any(|&id| present[id as usize]) {
+                return Err("sum() cannot mix numbers and durations".into());
+            }
+            return Ok(());
+        }
+        let (mut total, mut cnt) = (self.total, self.cnt);
+        for &id in ids {
+            let i = id as usize;
+            if present[i] {
+                total += data[i];
+                cnt += 1;
+            }
+        }
+        self.total = total;
+        self.cnt = cnt;
+        Ok(())
+    }
+
     /// `feed(Value::Num(x))` for every `x` in order, without boxing a `Value` per row (item 2645).
     /// A `Col::Num` holds no NULLs (`value_at` is always `Value::Num`), so the per-row `feed`
     /// reduces to the duration check plus `total += x; cnt += 1` — the SAME left fold, in the same
@@ -992,6 +1024,9 @@ thread_local! {
     // Of those, how many ran in FRONTIER mode (item 2642). The mode changes no answer — only the
     // per-block work — so only this counter can pin that a pure chain takes it.
     pub(crate) static FOLD_FRONTIER_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Blocks whose numeric argument was read straight off the store column (item 2647). The direct
+    // read changes no answer, only the per-block work, so only this counter can pin its gate.
+    pub(crate) static FOLD_DIRECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The streamed fold's FIRST block, in source ids. Inputs no larger than this decline: one
@@ -1159,6 +1194,31 @@ impl GroupIx {
 /// only way to keep the message identical, and it costs only queries that fail anyway.
 ///
 /// Declines a single block: one block is the materialized batch, so there is nothing to save.
+/// How many `Expand` hops a chain has (through label filters).
+fn expand_count(plan: &Plan) -> usize {
+    match plan {
+        Plan::Expand { input, .. } => 1 + expand_count(input),
+        Plan::Filter { input, .. } => expand_count(input),
+        _ => 0,
+    }
+}
+
+/// A frontier-mode argument the fold can read straight off the store: `Prop { slot: 0 }` (the
+/// retargeted frontier) on a plain key backed by a `Column::Num`. A dotted key reads a nested
+/// value through the evaluator, so it declines.
+fn direct_num_column<'a>(arg: Option<&Expr>, store: &'a Store) -> Option<(&'a [f64], &'a [bool])> {
+    let Some(Expr::Prop { slot: 0, key }) = arg else {
+        return None;
+    };
+    if key.contains('.') {
+        return None;
+    }
+    match store.column(key)? {
+        Column::Num { data, present, .. } => Some((data, present)),
+        _ => None,
+    }
+}
+
 pub(super) fn try_streamed_fold(
     input: &Plan,
     keys: &[(String, Expr)],
@@ -1298,6 +1358,11 @@ pub(super) fn try_streamed_fold(
                 }
             }
         }
+        // The direct column read pays only past ONE hop (item 2647, measured, unexplained): at 2-3
+        // hops it is 1.15-1.37x faster than evaluating a `Col::Num` per block, but on a ONE-hop
+        // frontier it is a consistent 5-8% SLOWER per row (F=1..16), so a one-hop chain keeps the
+        // gather-then-sum path.
+        let multi_hop = expand_count(input) >= 2;
         // KEYLESS rows all fold into group 0 through the direct loops below (item 2639's, kept
         // because routing them through `group_of` cost the keyless fold ~8% — measured at 2640).
         let keyless = keys.is_empty();
@@ -1328,6 +1393,23 @@ pub(super) fn try_streamed_fold(
                             }
                         }
                     }
+                }
+                // FRONTIER mode, keyless, a plain numeric property: read the store column at the
+                // block's frontier directly instead of evaluating a `Col::Num` per block (item
+                // 2647). `try_fused_hop_mask_agg` does the same and was 1.5x the fold on a one-hop.
+                Acc::Sum(s)
+                    if keyless
+                        && multi_hop
+                        && body.is_none()
+                        && direct_num_column(agg.arg.as_ref(), store).is_some() =>
+                {
+                    let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
+                    let Col::Nodes(ids) = b.slot(0) else {
+                        return None;
+                    };
+                    s[0].feed_column(ids, data, present).ok()?;
+                    #[cfg(test)]
+                    FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Sum(s) => {
                     let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
@@ -1710,8 +1792,42 @@ mod group_ix_tests {
         assert_eq!(acc.feed_nums(&[1.0]).unwrap_err(), boxed_err);
         // CONTROL: an EMPTY slice after a duration is no row, so no error.
         let mut acc = SumAcc::default();
-        acc.feed(d, &agg).unwrap();
+        acc.feed(d.clone(), &agg).unwrap();
         assert!(acc.feed_nums(&[]).is_ok());
+
+        // `feed_column` (item 2647) IS `feed` of each present cell, in id order, skipping absent
+        // ones — and its hoisted duration check raises on a PRESENT cell only. Unreachable through
+        // the fold (a direct read is a `Column::Num`, which never yields a duration), so pinned here.
+        let data: Vec<f64> = xs.clone();
+        let present: Vec<bool> = (0..xs.len()).map(|i| i % 4 != 0).collect();
+        let ids: Vec<u32> = (0..xs.len() as u32).rev().collect(); // a non-trivial order
+        let mut boxed = SumAcc::default();
+        for &id in &ids {
+            let v = if present[id as usize] {
+                Value::Num(data[id as usize])
+            } else {
+                Value::Null
+            };
+            boxed.feed(v, &agg).unwrap();
+        }
+        let mut direct = SumAcc::default();
+        direct.feed_column(&ids[..13], &data, &present).unwrap();
+        direct.feed_column(&ids[13..], &data, &present).unwrap();
+        assert_eq!(
+            format!("{:?}", direct.finish(&agg)),
+            format!("{:?}", boxed.finish(&agg))
+        );
+        assert_eq!(direct.cnt, boxed.cnt);
+        let mut acc = SumAcc::default();
+        acc.feed(d.clone(), &agg).unwrap();
+        assert_eq!(
+            acc.feed_column(&[1], &data, &present).unwrap_err(),
+            boxed_err
+        );
+        // CONTROL: only ABSENT cells after a duration are no rows, so no error.
+        let mut acc = SumAcc::default();
+        acc.feed(d, &agg).unwrap();
+        assert!(acc.feed_column(&[0, 4, 8], &data, &present).is_ok());
     }
 
     fn assign(ix: &mut GroupIx, col: Col, n_groups: &mut usize) -> Option<(Vec<u32>, Vec<usize>)> {

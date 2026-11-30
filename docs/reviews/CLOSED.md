@@ -134150,6 +134150,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2647: SHIPPED, GATED — a multi-hop frontier-mode `sum`/`avg` reads its numeric column straight off the store (1.13-1.35x), but the same read is 5-8% SLOWER per row on a ONE-hop frontier, so the target it was built for keeps its old path and its 1.5x residual stays OPEN
+
+Item 2645's residual (a): the unlabeled one-hop `sum` (`hop1sumnl`, 0.38-0.41 ms) against its labeled
+spelling's `try_fused_hop_mask_agg` (0.25-0.26). Hypothesis: the frontier-mode fold still EVALUATES a
+`Col::Num` per block (`read_property` gather into a fresh vector), where the mask route reads the store
+column directly.
+
+### THE CHANGE
+
+`SumAcc::feed_column(ids, data, present)` — add `data[id]` where `present[id]`, in id order, skipping
+absent cells exactly as `read_property` (a `Null`) and `feed` (skipped) do: the same left fold, the
+same bits. The duration check is hoisted (a present cell after a duration is the mixing error). Used
+in frontier mode, keyless, for a `Prop { slot: 0 }` on a plain key backed by a `Column::Num`.
+
+### MEASURED: a split verdict, and the gate it forced
+
+wasm, against item 2645's build (md5-verified), order-alternated rounds, medians, every answer identical:
+
+```text
+    UNGATED, duration check in the loop       HEAD             POST
+      hop2sumnl  F=6                          3.31-3.43 ms ->  2.49-2.68     1.24-1.37x FASTER
+      hop3sumnl  F=6                         22.3-22.6     -> 16.8-17.1      1.31-1.33x
+      hop3sum    F=6 MIXED                    7.75-7.90    ->  6.64-6.68     1.17-1.18x
+      hop3avgcount F=4                       12.3-12.5     -> 10.7-10.9      1.14-1.15x
+      hop1sumnl  F=4  (THE TARGET)            0.38-0.39    ->  0.42-0.46     1.1-1.2x SLOWER
+    duration check HOISTED: hop1sumnl F=4 still 0.38-0.40 -> 0.41-0.46
+    SCALED, to separate a per-row cost from a fixed one:
+      hop1sumnl  F=8                          0.64-0.71    ->  0.69-0.77     1.04-1.09x SLOWER
+      hop1sumnl  F=16                         1.18-1.20    ->  1.27-1.28     1.06-1.08x SLOWER
+```
+
+**The one-hop loss grows with the rows — a real per-row cost, not a fixed overhead**, and it is NOT
+explained here: on a one-hop frontier the gather-then-contiguous-sum beats the interleaved indexed
+read, while at two and three hops (where the per-block `Col::Num` is the cost the direct read removes)
+the direct read wins. Rather than ship a regression on its own target, the direct read is GATED to
+chains of TWO OR MORE hops (`expand_count(input) >= 2`). Shipped build, 3 rounds:
+
+```text
+    hop1sumnl  F=4    0.38-0.40 -> 0.38-0.39    flat (gated off)
+    hop1sumnl  F=16   1.19-1.21 -> 1.20-1.21    flat (one 1.31 outlier, round 1)
+    hop2sumnl  F=6    3.31-3.35 -> 2.46-2.52    1.33-1.35x faster
+    hop3sumnl  F=6   22.2-22.5  -> 16.8-17.0    1.32-1.33x
+    hop3sum    F=6 MIXED  7.80-7.97 -> 6.66-6.71  1.16-1.20x
+    hop3avgcount F=4 12.3-12.5  -> 10.7-10.9    1.13-1.15x
+```
+
+**So the target (a) is NOT closed: `hop1sumnl` is still 1.5x its labeled spelling.** What the mask
+route does on one hop that neither fold path does is the open question — it is a whole-frontier
+`eval_mask` + fold over ONE materialized column with no block loop at all (80,000 rows, 3 blocks
+here). Not taken.
+
+### TEETH
+
+`the_direct_column_read_skips_absent_cells_like_the_evaluator` (a PARTIALLY present `k`, sum/avg/count
+at blocks 1/7/59, against the materialized aggregate, the new `FOLD_DIRECT_READS` counter proving the
+direct read ran), `the_direct_column_read_is_gated_to_multi_hop_chains` (one hop streams in frontier
+mode but does NOT direct-read; two hops do — the gate changes no answer, so only the counter pins it),
+and `feed_nums_is_feed_per_number` extended to `feed_column` (a non-trivial id order, absent cells, the
+hoisted duration error on a PRESENT cell only — UNREACHABLE through the fold, since a direct read is a
+`Column::Num`).
+
+Six mutants against the WHOLE lib suite, ALL CAUGHT: `present-ignored` (3), `cnt-dropped` (4),
+`writeback-dropped` (5), `gate-inverted` (2), `direct-arm-off` (2), and `dur-hoist-removed` by ONE row
+(the contract test — the branch is unreachable through a query).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1454 + 4 + 13 + 727 + 0 (was 1452), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2646: REFUTED — the grouped numeric fold's one-element `feed_nums` call costs NOTHING; a dedicated per-row `feed_num` measured within 1% on every shape. The grouped fold's time is in the GROUPING, not the fold
 
 Item 2645 left lever (b): the grouped `Col::Num` arm calls `feed_nums(std::slice::from_ref(&x))`

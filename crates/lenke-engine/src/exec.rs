@@ -70,7 +70,7 @@ mod aggregation;
 use self::aggregation::*;
 #[cfg(test)]
 pub(crate) use self::aggregation::{
-    with_fold_block, with_fused_group_rows, FOLD_FRONTIER_SERVED, FOLD_SERVED,
+    with_fold_block, with_fused_group_rows, FOLD_DIRECT_READS, FOLD_FRONTIER_SERVED, FOLD_SERVED,
     FRONTIER_GROUP_SERVED,
 };
 

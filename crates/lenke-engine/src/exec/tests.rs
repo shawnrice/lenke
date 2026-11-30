@@ -38759,3 +38759,69 @@ fn a_number_block_after_a_duration_block_declines_with_the_mixing_error() {
     );
     assert_eq!(fold_served(), before, "a faulting fold must not be SERVED");
 }
+
+// ---- item 2647: the multi-hop frontier fold reads a numeric column straight off the store ------
+
+fn direct_reads() -> usize {
+    FOLD_DIRECT_READS.with(|c| c.get())
+}
+
+/// A PARTIALLY-present numeric property: `k` is absent on every third vertex. The direct read must
+/// skip an absent cell exactly as `read_property` + `feed` skip its `Null` — sum, avg and the count
+/// of non-null `k` — at several block sizes, against the materialized aggregate. Two hops, so the
+/// gate admits it, and the counter proves the direct read RAN.
+#[test]
+fn the_direct_column_read_skips_absent_cells_like_the_evaluator() {
+    let count = 60;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..count)
+        .map(|i| {
+            if i % 3 == 0 {
+                b.node(&["P"], &[("m", n(1.0))])
+            } else {
+                b.node(&["P"], &[("k", n(0.1 * i as f64 + 1e-3 * (i * i) as f64))])
+            }
+        })
+        .collect();
+    for i in 0..count {
+        for j in 0..3 {
+            b.edge(ids[i], ids[(i * 7 + j * 13 + 1) % count], "E");
+        }
+    }
+    let st = b.build();
+    let plan = optimized(
+        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN sum(z.k) AS s, avg(z.k) AS v, count(*) AS c",
+        &st,
+    );
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    for block in [1usize, 7, 59] {
+        let before = direct_reads();
+        let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+        assert_eq!(got, want, "block {block}");
+        assert!(
+            direct_reads() > before,
+            "block {block}: the direct read did not run"
+        );
+    }
+}
+
+/// THE GATE: a ONE-hop chain keeps the gather-then-sum path (the direct read measured 5-8% slower
+/// per row there), a two-hop chain takes the direct read. Neither changes an answer, so only the
+/// counter can pin which ran.
+#[test]
+fn the_direct_column_read_is_gated_to_multi_hop_chains() {
+    let st = fold_fixture(60, 3);
+    let one = optimized("MATCH (a)-[:E]->(z) RETURN sum(z.k) AS s", &st);
+    let two = optimized("MATCH (a)-[:E]->(x)-[:E]->(z) RETURN sum(z.k) AS s", &st);
+    let (f0, d0) = (FOLD_FRONTIER_SERVED.with(|c| c.get()), direct_reads());
+    with_fold_block(7, || run(&one, &st));
+    assert_eq!(
+        FOLD_FRONTIER_SERVED.with(|c| c.get()),
+        f0 + 1,
+        "one hop must still stream"
+    );
+    assert_eq!(direct_reads(), d0, "one hop must NOT take the direct read");
+    let d1 = direct_reads();
+    with_fold_block(7, || run(&two, &st));
+    assert!(direct_reads() > d1, "two hops must take the direct read");
+}
