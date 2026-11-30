@@ -52,6 +52,8 @@ const SHAPES = {
   hop2count: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P) RETURN count(*) AS c',
   hop2countnl: 'MATCH (a)-[:E]->(x)-[:E]->(y) RETURN count(*) AS c',
   hop3countnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c',
+  // Item 2646: a far-keyed grouped SUM (frontier mode), beside the source-keyed one (pull mode).
+  hop3groupsumfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

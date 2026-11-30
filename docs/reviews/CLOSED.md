@@ -134150,6 +134150,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2646: REFUTED — the grouped numeric fold's one-element `feed_nums` call costs NOTHING; a dedicated per-row `feed_num` measured within 1% on every shape. The grouped fold's time is in the GROUPING, not the fold
+
+Item 2645 left lever (b): the grouped `Col::Num` arm calls `feed_nums(std::slice::from_ref(&x))`
+per row, with the slice and emptiness bookkeeping a one-row call does not need, and `hop3groupsrc`
+had gained only 1.16x where the keyless shapes gained up to 2x.
+
+Built `SumAcc::feed_num(x)` — the duration check plus `total += x; cnt += 1`, no slice — and used it
+in the grouped scatter. wasm, against item 2645's build (md5-verified), 3 order-alternated rounds,
+medians, every answer identical:
+
+```text
+                                  HEAD (r1/r2/r3)            POST (r1/r2/r3)
+    hop3groupsrc    F=6 MIXED     22.89 22.95 23.13          22.97 23.13 23.06    flat
+    hop3groupsrc    F=6 vacuous   87.83 87.40 87.41          87.19 87.55 87.50    flat
+    hop3groupsumfar F=6 MIXED     14.57 14.58 14.65          14.48 14.54 14.74    flat
+    hop3groupsumfar F=6 vacuous   58.26 58.67 58.03          57.38 58.23 57.43    flat (<1.5%)
+    hop3sum         F=6 MIXED (control)                                            flat
+```
+
+**The one-element call is already inlined to the same code.** REVERTED; nothing shipped but the new
+probe shape `hop3groupsumfar` (`z.k AS g, sum(z.n)`, a far-keyed grouped SUM, frontier mode).
+
+### WHERE THE GROUPED TIME IS, for whoever takes it next
+
+The vacuous `hop3groupsumfar` is 58 ms where the keyless `hop3sum` is 7.8 (mixed) — and the
+difference is the per-row GROUP ASSIGNMENT (`GroupIx`: an `FnvMap` lookup per row, 4.32M rows), not
+the fold. `try_node_grouped_count` already avoids exactly that for `count(*)`: it tallies per
+endpoint NODE ID in a direct-mapped array and merges by key once per DISTINCT node. **The same for
+`sum` has a constraint that `count` does not**: summing per node first and merging RE-ASSOCIATES the
+float additions. That is inside item 2401's cross-engine PRECISION contract, but the streamed fold's
+standing claim is BIT-identity with the general path, and `the_streamed_fold_and_the_materialized_aggregate_agree`
+plus the rewrite fuzzers compare exactly — so a node-first `sum` needs either an exactness argument
+(integer-valued columns) or an owner ruling that in-engine routes may differ by reassociation. Not
+taken.
+
+GATES. Nothing shipped in the engine; `aggregation.rs` restored from `target/2646/aggregation.rs.head`
+(`git status` clean for `crates/`). `bun run fmt` / `fmt:check` / `lint` 0 for the probe shape.
+
 ## Item 2645: THE LABELED ROUTE CENSUS IS CLEAN — and the spelling pass it led to found the streamed fold BOXING every number: an unboxed `Col::Num` fold makes every `sum`/`avg` it serves 1.16-2.0x faster, byte-identical
 
 Item 2644's cursor asked for a census: items 2643/2644 each found a route that refused a label filter
