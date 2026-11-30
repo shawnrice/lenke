@@ -38588,3 +38588,78 @@ fn a_property_filter_is_not_walkable() {
     };
     assert!(!frontier_walkable(&prop_filtered));
 }
+
+// ---- item 2644: try_node_grouped_count sees through the ENDPOINT's label filter ---------------
+
+/// An `Aggregate`'s three parts: its input, its keys, its aggregates.
+type AggParts = (Plan, Vec<(String, Expr)>, Vec<crate::ir::Agg>);
+
+/// The optimized plan's `Aggregate`, so a test can hand its parts to one route directly.
+fn optimized_aggregate(q: &str, st: &Store) -> AggParts {
+    fn find(p: &Plan) -> Option<AggParts> {
+        match p {
+            Plan::Aggregate { input, keys, aggs } => {
+                Some((input.as_ref().clone(), keys.clone(), aggs.clone()))
+            }
+            Plan::Project { input, .. } => find(input),
+            _ => None,
+        }
+    }
+    find(&optimized(q, st)).expect("an aggregate under the projection")
+}
+
+/// A LABELED far-keyed grouped count — the pattern ends in the endpoint's `Filter(IsLabeled)` —
+/// is now served by `try_node_grouped_count`, on a graph where the label genuinely FILTERS, and it
+/// answers what the RAW plan's general path answers (`'P' IN labels(..)`, row by row). Before item
+/// 2644 the route declined it (2.5x against the unlabeled spelling).
+#[test]
+fn a_labeled_grouped_count_takes_the_node_grouped_route() {
+    let st = mixed_label_fixture(90, 3);
+    for q in [
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, count(*) AS n",
+        "MATCH (a)-[:E]->(b)-[:E]->(c:Q) RETURN c.k AS g, count(*) AS n",
+    ] {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let routed = try_node_grouped_count(&input, &keys, &aggs, &st)
+            .unwrap_or_else(|| panic!("the route declined the labeled shape: {q}\n{input:?}"));
+        let raw = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&raw, &st)));
+        // The route's batch is (key, count); the query projects the same two columns.
+        let got = fold_render(&run(&optimized(q, &st), &st));
+        assert_eq!(got, want, "{q}");
+        assert_eq!(routed.rows(), run(&raw, &st).rows.len(), "{q}");
+    }
+}
+
+/// The filter must test the ENDPOINT. A label filter on an earlier slot at the top of the plan is
+/// not this route's to apply: declined, so the general path keeps it (hand-built; GQL places each
+/// label test right after its own slot).
+#[test]
+fn a_node_grouped_count_declines_a_label_filter_off_the_endpoint() {
+    let st = mixed_label_fixture(30, 2);
+    let input = labeled(hop(hop(scan("P"), 0), 1), 1, &["Q"]); // tests slot 1, not the endpoint 2
+    let keys = vec![("g".to_string(), prop(2, "k"))];
+    let aggs = vec![crate::ir::Agg {
+        func: crate::ir::AggFn::Count,
+        arg: None,
+        distinct: false,
+        name: "n".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only: false,
+    }];
+    assert!(try_node_grouped_count(&input, &keys, &aggs, &st).is_none());
+    // CONTROL: the same filter on the endpoint is served.
+    let at_end = labeled(hop(hop(scan("P"), 0), 1), 2, &["Q"]);
+    assert!(try_node_grouped_count(&at_end, &keys, &aggs, &st).is_some());
+    // `IsLabeled` is ANY of its labels: `P|Q` covers every vertex here, so it must group exactly
+    // as no filter does (item 2644's `first-label-only` mutant survived the whole lib suite
+    // without this — GQL emits single-label filters).
+    let render = |b: Option<Batch>| format!("{:?}", b.map(|b| b.slots));
+    let either = labeled(hop(hop(scan("P"), 0), 1), 2, &["Q", "P"]);
+    let unfiltered = hop(hop(scan("P"), 0), 1);
+    assert_eq!(
+        render(try_node_grouped_count(&either, &keys, &aggs, &st)),
+        render(try_node_grouped_count(&unfiltered, &keys, &aggs, &st))
+    );
+}

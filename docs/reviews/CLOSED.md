@@ -134150,6 +134150,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2644: SHIPPED — `try_node_grouped_count` sees through the ENDPOINT's label filter: the labeled far-keyed grouped count goes 1.64-2.07x faster and now matches its unlabeled spelling. The first cut taxed the UNLABELED spelling 1.19-1.23x, and the fix for that is the keeper
+
+Takes item 2643's priced residual: the labeled grouped far-keyed count was still 2.5x its unlabeled
+spelling (`hop3groupfar` 51 ms against `hop3groupnl` 20), because `try_node_grouped_count` required
+a bare `Expand` at the top and a labeled pattern `(c:P)` ends in the far end's `Filter(IsLabeled)`.
+Item 2643 had already taught the INNER frontier walk the filter; this one was at the top.
+
+### THE CHANGE
+
+Peel one optional top `Filter(IsLabeled)`; accept it only when it tests the ENDPOINT slot `w` (the
+slot the key reads); build its membership bitset once; and skip a non-member neighbour inside the
+fused final hop. The general path drops exactly those rows, so the per-node counts are the same
+multiset in the same first-seen order.
+
+### THE FIRST CUT REGRESSED THE SHAPE IT DID NOT TOUCH
+
+One `far_member.as_ref().is_some_and(..)` test per neighbour inside the one `for_each_nbr` closure.
+Wasm A/B against item 2643's build, 3 alternated rounds, medians: every labeled target 1.57-2.1x
+faster — and the UNLABELED control `hop3groupnl`, which never filters, **18.6-19.3 -> 22.9-23.0 ms,
+1.19-1.23x SLOWER in all three rounds**. A per-row branch on a loop that is otherwise a direct-mapped
+array increment is not free. Fixed by making the loop GENERIC over a `keep: impl Fn(u32) -> bool`
+(`tally`), so the unlabeled arm monomorphizes with `|_| true` and compiles back to its old loop.
+
+### MEASURED, shipped build
+
+```text
+    N=20,000                    HEAD (2643)           POST                   ratio, all 3 rounds
+    hop3groupfar   F=6 vacuous  50.9-53.4 ms         24.6-25.9             2.06-2.07x faster
+    hop3groupfar   F=6 MIXED    13.2-13.4             7.6-7.8              1.71-1.73x
+    hop3groupfar   F=8 MIXED    28.5-30.2            14.0-15.0             2.00-2.04x
+    hop3groupfarhi F=6 MIXED    15.7-16.7             9.3-9.8 (+1 at 13.4) 1.64-1.70x
+    hop3groupnl    F=6 (CONTROL, unlabeled)  19.8-21.1  19.1-20.2          flat (was 1.19-1.23x slower)
+    hop3groupnl    F=8 (CONTROL)             37.2-38.7  36.9-37.4 (+1 at 41.1)  flat
+```
+
+`MIXED` = `LABELMIX=1`, every third vertex `Q`, so the label genuinely filters. Every answer
+md5-identical over sorted rows. **Peak memory 0.00 MiB on both arms at F=6 AND F=8, both label
+regimes** — this route materializes only the frontier feeding the final hop, which stayed inside the
+load's slack. The labeled `hop3groupfar` (24.6-25.9 vacuous) now matches its unlabeled spelling
+(19.1-20.2 at F=6 is on a different route — `hop3groupnl` has no `:P` on the far end — so the
+residual 1.25x is the far-end membership test plus the inner `IsLabeled` walks of item 2643).
+
+### TEETH
+
+New: `a_labeled_grouped_count_takes_the_node_grouped_route` (the OPTIMIZED plan's aggregate handed to
+the route directly on a mixed-label graph, against the RAW plan's general path) and
+`a_node_grouped_count_declines_a_label_filter_off_the_endpoint` (hand-built: an off-endpoint label
+filter declines, the same filter on the endpoint serves, and a two-label `P|Q` filter groups exactly
+as no filter does).
+
+Five mutants against the WHOLE lib suite under `timeout 900 systemd-run … MemoryMax=16G`:
+`labeled-arm-keeps-all` (3 rows, including two `rewrite_fuzz` differentials), `keep-inverted` (3),
+`peel-disabled` (2), and ONE-TEST margins `slot-check-removed` and — after a fix —
+`first-label-only`, both by `a_node_grouped_count_declines_a_label_filter_off_the_endpoint`.
+**`first-label-only` SURVIVED the first sweep as predicted** (GQL emits single-label filters) and is
+caught once the test's two-label control was added.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (it flagged the test
+helper's tuple type; factored into `AggParts`), cargo test 1449 + 4 + 13 + 727 + 0 (was 1447),
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 (green this run),
+native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2643: SHIPPED — every frontier route declined a LABELED chain, because `frontier_ids` could not walk the `IsLabeled` filter `chain_width` already saw through. Taught it: labeled multi-hop aggregates 1.40-1.64x faster, on a graph where the labels genuinely FILTER as well as on a vacuous one
 
 Item 2642 left a 3.8x "label-vacuity gap" on its cursor: `hop3groupfar` (every node `:P`) ~75 ms
@@ -134194,8 +134256,8 @@ a `:P` pattern genuinely filters:
 ```
 
 Peak was already 0.00 MiB on both arms at F=6 (items 2639-2642). The labeled `hop3sum` (46 ms) now
-matches its unlabeled spelling (44); **the grouped far-keyed shape is still 2.5x its unlabeled
-spelling (51 vs 20)**, because `try_node_grouped_count` requires a bare `Expand` at the top and the
+matches its unlabeled spelling (44); ~~**the grouped far-keyed shape is still 2.5x its unlabeled
+spelling (51 vs 20)**~~ **TAKEN AT ITEM 2644 (2.06x; now matches its unlabeled spelling)**, because `try_node_grouped_count` requires a bare `Expand` at the top and the
 labeled plan ends in the far end's `Filter` — the NEXT target, not taken here.
 
 ### TEETH, and the masking a mutant found
@@ -134386,7 +134448,7 @@ is EQUIVALENT (predicted: it re-offers a shape that already declined).
 RETURN sum(z.k)`) on both arms — a different route above the keyless streamed call
   (`try_frontier_aggregate`, which has NO size gate, or an earlier frontier property aggregate).
   The labeled spelling is 0.00. Priced, not taken.
-- ~~**A 3.8x label-vacuity spelling gap**~~ **REFRAMED AND HALF-TAKEN AT ITEM 2643 (labeled frontier walks, 1.40-1.64x; the grouped far-keyed shape is still 2.5x)**: `hop3groupnl` (unlabeled) 20.3 ms against `hop3groupfar`
+- ~~**A 3.8x label-vacuity spelling gap**~~ **REFRAMED AND TAKEN AT ITEMS 2643 (labeled frontier walks, 1.40-1.64x) AND 2644 (the grouped far-keyed shape, 2.06x)**: `hop3groupnl` (unlabeled) 20.3 ms against `hop3groupfar`
   (every node `:P`, which on this fixture is vacuous) 76.0 ms, same answer (md5 `ed65bc2c83` on
   both). The known class ([[label-vacuity-gates-fast-paths]]); not taken.
 

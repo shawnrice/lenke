@@ -9260,6 +9260,17 @@ pub(super) fn try_node_grouped_count(
         return None;
     }
     let [(_, key_expr)] = keys else { return None };
+    // An optional label filter on the ENDPOINT (item 2643/2644): a labeled pattern `(c:P)` ends in
+    // `Filter(IsLabeled)` over the final Expand, which this route used to decline outright — 2.5x
+    // against the unlabeled spelling. It is tested per neighbour in the fused final hop below,
+    // which drops exactly the rows the general path's filter drops, in the same order.
+    let (input, far_labels) = match input {
+        Plan::Filter {
+            input: inner,
+            pred: Expr::IsLabeled { slot, labels },
+        } => (inner.as_ref(), Some((*slot, labels))),
+        other => (other, None),
+    };
     // The group node is the endpoint of a final Expand over a Scan/Expand chain.
     let Plan::Expand {
         input: inner,
@@ -9291,6 +9302,21 @@ pub(super) fn try_node_grouped_count(
     if *slot != w {
         return None; // key must read the endpoint (last) slot, index == w
     }
+    // The endpoint label filter must test the ENDPOINT, slot w — a filter on an earlier slot is
+    // not this route's to apply.
+    let far_member: Option<Vec<bool>> = match far_labels {
+        None => None,
+        Some((fslot, _)) if fslot != w => return None,
+        Some((_, labels)) => {
+            let mut m = vec![false; store.node_count()];
+            for l in labels {
+                for &id in store.nodes_with_label(l) {
+                    m[id as usize] = true;
+                }
+            }
+            Some(m)
+        }
+    };
     let want = match want_etypes(store, edge_label) {
         Ok(w) => w,
         Err(()) => return Some(Batch::of(vec![Col::Nodes(vec![]), Col::Gen(vec![])])),
@@ -9300,21 +9326,42 @@ pub(super) fn try_node_grouped_count(
     // Level 1: count per endpoint node id via a direct-mapped array (no hashing —
     // node ids are dense), with the final hop fused in so endpoints never
     // materialize. Distinct ids come out in first-seen order.
-    let mut group_of = vec![u32::MAX; store.node_count()];
-    let mut rep_ids: Vec<u32> = Vec::new();
-    let mut node_count: Vec<f64> = Vec::new();
-    for &v in &src {
-        for_each_nbr(store, v, *dir, &want, false, |nbr, _| {
-            let slot = &mut group_of[nbr as usize];
-            if *slot == u32::MAX {
-                *slot = u32::try_from(rep_ids.len()).expect("group count fits in u32");
-                rep_ids.push(nbr);
-                node_count.push(1.0);
-            } else {
-                node_count[*slot as usize] += 1.0;
-            }
-        });
+    //
+    // GENERIC over `keep` so each arm monomorphizes its own loop (item 2644). Testing an
+    // `Option<bitset>` per neighbour inside the one closure cost the UNFILTERED spelling 1.19-1.23x
+    // (`hop3groupnl` 18.6-19.3 -> 22.9-23.0 ms, all three rounds) though it never filters; with
+    // `|_| true` the unlabeled loop compiles back to what it was.
+    fn tally(
+        store: &Store,
+        src: &[u32],
+        dir: Dir,
+        want: &[u32],
+        keep: impl Fn(u32) -> bool,
+    ) -> (Vec<u32>, Vec<f64>) {
+        let mut group_of = vec![u32::MAX; store.node_count()];
+        let mut rep_ids: Vec<u32> = Vec::new();
+        let mut node_count: Vec<f64> = Vec::new();
+        for &v in src {
+            for_each_nbr(store, v, dir, want, false, |nbr, _| {
+                if !keep(nbr) {
+                    return; // the endpoint's label filter drops this row
+                }
+                let slot = &mut group_of[nbr as usize];
+                if *slot == u32::MAX {
+                    *slot = u32::try_from(rep_ids.len()).expect("group count fits in u32");
+                    rep_ids.push(nbr);
+                    node_count.push(1.0);
+                } else {
+                    node_count[*slot as usize] += 1.0;
+                }
+            });
+        }
+        (rep_ids, node_count)
     }
+    let (rep_ids, node_count) = match &far_member {
+        None => tally(store, &src, *dir, &want, |_| true),
+        Some(m) => tally(store, &src, *dir, &want, |nbr| m[nbr as usize]),
+    };
 
     // Read the grouping property for the DISTINCT endpoint nodes only.
     let key_col = read_property(store, &Col::Nodes(rep_ids), key);
