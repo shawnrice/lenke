@@ -590,6 +590,26 @@ pub(super) fn try_fused_hop_mask_agg(
         (AggFn::Sum | AggFn::Min | AggFn::Max, Some(Expr::Prop { slot: 1, key })) => Some(key),
         _ => return None,
     };
+    // An UNFILTERED one-hop `sum` (item 2648): `fused_hop_shape` needs a `Filter`, so the
+    // predicate-less spelling `MATCH (a)-[:E]->(x) RETURN sum(x.k)` fell to the streamed fold at
+    // 1.5x its own labeled spelling (`MATCH (a:P)-[:E]->(x:P)`, served here). Wrapped in a
+    // `Filter(true)` it takes this route unchanged: the mask is all-true and the fold is the one
+    // below. `sum` only — the unfiltered `min`/`max` already have a route as fast as this one.
+    let synthetic;
+    let input = match input {
+        Plan::Expand {
+            input: scan,
+            from: 0,
+            ..
+        } if agg.func == AggFn::Sum && matches!(scan.as_ref(), Plan::Scan { .. }) => {
+            synthetic = Plan::Filter {
+                input: Box::new(input.clone()),
+                pred: Expr::Lit(Value::Bool(true)),
+            };
+            &synthetic
+        }
+        other => other,
+    };
     let (label, w, pred, exp) = fused_hop_shape(input, store)?;
     if !refs_only_slot(pred, 1) {
         return None;

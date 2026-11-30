@@ -134150,7 +134150,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2647: SHIPPED, GATED — a multi-hop frontier-mode `sum`/`avg` reads its numeric column straight off the store (1.13-1.35x), but the same read is 5-8% SLOWER per row on a ONE-hop frontier, so the target it was built for keeps its old path and its 1.5x residual stays OPEN
+## Item 2648: SHIPPED — the UNFILTERED one-hop `sum` takes the fused mask route: 1.65-2.1x, closing the spelling gap items 2645/2647 left open. And my mutation sweep first ran against a RED baseline, and my "independent" oracle was not
+
+Item 2647's open residual: `MATCH (a)-[:E]->(x) RETURN sum(x.k)` at 0.38 ms against its labeled
+spelling at 0.25. The labeled spelling takes `try_fused_hop_mask_agg`, which needs
+`Filter(pred, Expand(Scan))` (`fused_hop_shape`); the unlabeled plan is a bare `Expand(Scan)`, so the
+route declined it and the streamed fold served it.
+
+### THE CHANGE
+
+For `sum` only, on a bare one-hop `Expand { from: 0 }` over a `Scan`, wrap the plan in a synthetic
+`Filter(Lit(true))` and run the route UNCHANGED: `eval_mask` broadcasts the literal to an all-true
+mask (`as_truth(eval(..))`), and the fold below is the route's own. `min`/`max` are NOT wrapped — the
+unfiltered spelling already has `try_frontier_prop_agg` at 0.28-0.30 ms, as fast as this route.
+
+### MEASURED
+
+wasm, against item 2647's build (md5-verified), order-alternated rounds, every answer identical:
+
+```text
+    hop1sumnl  F=16    1.18-1.20 -> 0.72       1.65x faster
+    hop1sumnl  F=1     0.24-0.26 -> 0.12       ~2.1x
+    hop1sumnl  F=4     0.38-0.39 -> 0.20       1.9x, at REPS=40 (see below)
+    hop1sum (labeled), hop1minnl, hop2sumnl (CONTROLS)                     flat
+```
+
+At the default REPS=14 / WARM=3 the F=4 cell read 0.24/0.34/0.35 — "bimodal". The per-rep series at
+REPS=40 says why: the new arm runs ~7 reps at 0.4 ms before settling at 0.2 (HEAD settles by rep 7 at
+0.4), so a 3-rep warm-up put the median MID-WARM-UP. Item 2447's harness artifact again; the
+steady-state figure is the honest one. **The 1-hop spelling gap is closed: 0.20 against the labeled
+spelling's 0.25.**
+
+### TWO HARNESS FAILURES OF MINE, both caught before shipping
+
+1. **The mutation sweep ran on a RED baseline.** Item 2647's
+   `the_direct_column_read_is_gated_to_multi_hop_chains` used an unfiltered one-hop `sum` as its
+   "streams but does not direct-read" control — and that shape now, correctly, takes the mask route,
+   so the test FAILED on POST. I had run only the new tests before mutating, so three mutants read as
+   "caught by the gate test" against a baseline that was already red. Fixed by switching that control
+   to `avg` (same `Acc::Sum` accumulator, no mask-route arm), re-establishing 1456 green, and
+   re-running every mutant.
+2. **The "independent" oracle was not.** `an_unfiltered_one_hop_sum_takes_the_mask_route` compared
+   the route against the RAW plan — but an UNLABELED raw plan is the same `Expand(Scan)` shape and
+   dispatches through the SAME route, so under `pred-false` both sides read 0.0 and the test passed.
+   (Items 2643/2644 got independence for free from the raw plan's `labels(..)` spelling; here there
+   is no label.) Now the oracle is the general `aggregate(&pull(..))` called DIRECTLY, plus an assert
+   that it is not 0.0.
+
+On the green baseline: `sum-gate-removed` caught by `the_mask_route_still_declines_an_unfiltered_min`,
+`wrap-never` by `an_unfiltered_one_hop_sum_takes_the_mask_route`, `pred-false` by that test AND
+`an_aggregate_fast_path_agrees_with_the_rows_it_summarizes` (the fast-path fuzzer), and
+`scan-check-removed` SURVIVES as EQUIVALENT (predicted: `fused_hop_shape` itself requires the `Scan`).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1456 + 4 + 13 + 727 + 0 (was 1454), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
+## Item 2647: SHIPPED, GATED — a multi-hop frontier-mode `sum`/`avg` reads its numeric column straight off the store (1.13-1.35x), but the same read is 5-8% SLOWER per row on a ONE-hop frontier, so the target it was built for keeps its old path and its 1.5x residual stays OPEN **(CLOSED AT ITEM 2648: the unfiltered one-hop `sum` takes the fused mask route, 0.20 ms against the labeled 0.25)**
 
 Item 2645's residual (a): the unlabeled one-hop `sum` (`hop1sumnl`, 0.38-0.41 ms) against its labeled
 spelling's `try_fused_hop_mask_agg` (0.25-0.26). Hypothesis: the frontier-mode fold still EVALUATES a
@@ -134196,7 +134253,7 @@ chains of TWO OR MORE hops (`expand_count(input) >= 2`). Shipped build, 3 rounds
     hop3avgcount F=4 12.3-12.5  -> 10.7-10.9    1.13-1.15x
 ```
 
-**So the target (a) is NOT closed: `hop1sumnl` is still 1.5x its labeled spelling.** What the mask
+~~**So the target (a) is NOT closed: `hop1sumnl` is still 1.5x its labeled spelling.**~~ **CLOSED AT ITEM 2648.** What the mask
 route does on one hop that neither fold path does is the open question — it is a whole-frontier
 `eval_mask` + fold over ONE materialized column with no block loop at all (80,000 rows, 3 blocks
 here). Not taken.

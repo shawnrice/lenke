@@ -38811,7 +38811,10 @@ fn the_direct_column_read_skips_absent_cells_like_the_evaluator() {
 #[test]
 fn the_direct_column_read_is_gated_to_multi_hop_chains() {
     let st = fold_fixture(60, 3);
-    let one = optimized("MATCH (a)-[:E]->(z) RETURN sum(z.k) AS s", &st);
+    // `avg`, not `sum`: since item 2648 an UNFILTERED one-hop `sum` takes the fused mask route and
+    // never reaches the fold. `avg` folds through the same `Acc::Sum` accumulator, has no mask-route
+    // arm, and so still exercises this gate.
+    let one = optimized("MATCH (a)-[:E]->(z) RETURN avg(z.k) AS s", &st);
     let two = optimized("MATCH (a)-[:E]->(x)-[:E]->(z) RETURN sum(z.k) AS s", &st);
     let (f0, d0) = (FOLD_FRONTIER_SERVED.with(|c| c.get()), direct_reads());
     with_fold_block(7, || run(&one, &st));
@@ -38824,4 +38827,55 @@ fn the_direct_column_read_is_gated_to_multi_hop_chains() {
     let d1 = direct_reads();
     with_fold_block(7, || run(&two, &st));
     assert!(direct_reads() > d1, "two hops must take the direct read");
+}
+
+// ---- item 2648: the UNFILTERED one-hop sum takes the fused mask route --------------------------
+
+/// `MATCH (a)-[:E]->(x) RETURN sum(x.k)` has no `Filter`, so `fused_hop_shape` declined it and it
+/// fell to the streamed fold at 1.9x its own labeled spelling. Wrapped in a synthetic
+/// `Filter(true)` it now takes `try_fused_hop_mask_agg` — from an unlabeled and from a labeled scan
+/// — and answers what the RAW plan's general path answers, on a graph where labels filter.
+#[test]
+fn an_unfiltered_one_hop_sum_takes_the_mask_route() {
+    let st = mixed_label_fixture(90, 3);
+    for q in [
+        "MATCH (a)-[:E]->(x) RETURN sum(x.k) AS s",
+        "MATCH (a:Q)-[:E]->(x) RETURN sum(x.k) AS s",
+    ] {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let routed = try_fused_hop_mask_agg(&input, &keys, &aggs, &st)
+            .unwrap_or_else(|| panic!("the mask route declined: {q}\n{input:?}"));
+        // The ORACLE is the general `aggregate` over `pull`, called DIRECTLY. Running the raw plan
+        // is NOT independent here: an unlabeled raw plan has the same `Expand(Scan)` shape and
+        // dispatches through this very route (item 2648's `pred-false` mutant made both sides 0.0).
+        let want = aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap();
+        assert_eq!(
+            format!("{:?}", routed.slot(0).value_at(0)),
+            format!("{:?}", want.slot(0).value_at(0)),
+            "{q}"
+        );
+        assert_ne!(
+            format!("{:?}", want.slot(0).value_at(0)),
+            "Num(0.0)",
+            "a vacuous oracle: {q}"
+        );
+    }
+}
+
+/// SCOPE: only `sum` is wrapped. An unfiltered `min`/`max` already has a route as fast as this one
+/// (`try_frontier_prop_agg`), so the mask route must still DECLINE them — the synthetic filter is
+/// not a general widening.
+#[test]
+fn the_mask_route_still_declines_an_unfiltered_min() {
+    let st = mixed_label_fixture(90, 3);
+    for q in [
+        "MATCH (a)-[:E]->(x) RETURN min(x.k) AS m",
+        "MATCH (a)-[:E]->(x) RETURN max(x.k) AS m",
+    ] {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        assert!(
+            try_fused_hop_mask_agg(&input, &keys, &aggs, &st).is_none(),
+            "{q}"
+        );
+    }
 }
