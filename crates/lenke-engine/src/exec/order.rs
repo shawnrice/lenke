@@ -1131,6 +1131,86 @@ pub(super) fn try_hop_top_k(
     }]))
 }
 
+/// A STREAMED top-K (item 2656): `ORDER BY … LIMIT n` (optionally `SKIP s`) over a streamable chain,
+/// one block of sources at a time, keeping only the best `s + n` rows seen so far. Gremlin's
+/// `out()x3.order().by('n', desc).limit(10)` lowers to an `OrderPage` over a `Filter` chain that
+/// every bounded top-K route declines, so it fell to `order_page(pull(input))` — 245.25 MiB at
+/// fanout 6 and 556.31 at 8 to return 10 rows.
+///
+/// Byte-identical by construction: `sort_idx` breaks ties by INDEX, so `order_page` is the stable
+/// sort. Each step sorts `kept ++ block` — the kept rows come from EARLIER blocks and sit first, so
+/// a tie resolves exactly as it would in the whole input — and keeps its first `s + n`. The top
+/// `s + n` of a prefix, merged with the next block, holds the top `s + n` of the longer prefix, so
+/// the final page is the general path's. Any error (an element sort key that must fault) declines,
+/// and the general path raises it. A single block declines.
+/// Below this projected input size the streamed top-K declines (item 2656): 2M rows is roughly
+/// where materializing a multi-slot frontier starts to cost real memory (~110 MiB at four slots),
+/// and below it the general path is 1.2-1.37x faster.
+const TOPK_STREAM_MIN_ROWS: usize = 2_000_000;
+
+pub(super) fn try_streamed_top_k(
+    input: &Plan,
+    keys: &[crate::ir::SortKey],
+    skip: Option<usize>,
+    limit: Option<usize>,
+    store: &Store,
+    fault_on_element: bool,
+) -> Option<Batch> {
+    let limit = limit?;
+    if keys.is_empty() {
+        return None;
+    }
+    let cap = skip.unwrap_or(0).saturating_add(limit);
+    let (body, ids) = streaming_chain(input, store)?;
+    let forced = super::aggregation::forced_fold_block().map(|b| b.max(1));
+    // A SMALL first block: it doubles as the size PROBE below, and on a declined (small) input its
+    // work is thrown away — 1,024 sources cost the decline path ~5%; 256 cost a quarter of that.
+    let first = forced.unwrap_or(256);
+    if ids.len() <= first {
+        return None;
+    }
+    let mut kept: Option<Batch> = None;
+    let mut first_block = true;
+    let (mut start, mut block, mut rows) = (0usize, first, 0usize);
+    while start < ids.len() {
+        let end = start.saturating_add(block).min(ids.len());
+        let b = pull_body(
+            &body,
+            store,
+            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
+        )
+        .ok()?;
+        rows += b.rows();
+        start = end;
+        block = forced
+            .unwrap_or_else(|| (65_536usize.saturating_mul(start) / rows.max(1)).clamp(1, 65_536));
+        // ADAPTIVE (measured): streaming costs 1.2-1.37x against the general path's one pull +
+        // `select_nth` (it re-runs the chain, re-evaluates the key and re-sorts per block), which is
+        // only worth paying where materializing costs real memory. After the FIRST block, project
+        // the total rows from its rows-per-source; below `TOPK_STREAM_MIN_ROWS` decline, so a small
+        // input pays only that one block (~5% of the sources) and materializes as before.
+        if first_block && forced.is_none() {
+            first_block = false;
+            let projected = rows.saturating_mul(ids.len()) / start.max(1);
+            if projected < TOPK_STREAM_MIN_ROWS {
+                return None;
+            }
+        }
+        if b.rows() == 0 {
+            continue;
+        }
+        let merged = match kept.take() {
+            Some(k) => concat_batches(&[k, b], store),
+            None => b,
+        };
+        kept = Some(order_page(&merged, store, keys, None, Some(cap), fault_on_element).ok()?);
+    }
+    #[cfg(test)]
+    super::aggregation::TOPK_STREAMED.with(|c| c.set(c.get() + 1));
+    let kept = kept?;
+    order_page(&kept, store, keys, skip, Some(limit), fault_on_element).ok()
+}
+
 pub(super) fn try_late_materialize(
     input: &Plan,
     keys: &[crate::ir::SortKey],

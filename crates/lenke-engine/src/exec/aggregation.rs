@@ -1029,6 +1029,8 @@ thread_local! {
     pub(crate) static FOLD_DIRECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Queries the streamed general DISTINCT (`distinct::try_streamed_distinct`, item 2652) served.
     pub(crate) static DISTINCT_STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Queries the streamed top-K (`order::try_streamed_top_k`, item 2656) served.
+    pub(crate) static TOPK_STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The streamed fold's FIRST block, in source ids. Inputs no larger than this decline: one

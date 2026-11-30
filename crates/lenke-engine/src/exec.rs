@@ -71,7 +71,7 @@ use self::aggregation::*;
 #[cfg(test)]
 pub(crate) use self::aggregation::{
     with_fold_block, with_fused_group_rows, DISTINCT_STREAMED, FOLD_DIRECT_READS,
-    FOLD_FRONTIER_SERVED, FOLD_SERVED, FRONTIER_GROUP_SERVED,
+    FOLD_FRONTIER_SERVED, FOLD_SERVED, FRONTIER_GROUP_SERVED, TOPK_STREAMED,
 };
 
 mod write;
@@ -1958,6 +1958,13 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             } else if let Some(b) = try_late_materialize(input, keys, *skip, *limit, store, track)?
             {
                 // Sorted top-K over a projection: project only the surviving rows.
+                b
+            } else if let Some(b) = (!track)
+                .then(|| try_streamed_top_k(input, keys, *skip, *limit, store, *fault_on_element))
+                .flatten()
+            {
+                // LAST before the general sort: a streamed top-K keeping only `skip + limit` rows
+                // across blocks (item 2656). Only shapes every route above declined reach it.
                 b
             } else {
                 order_page(

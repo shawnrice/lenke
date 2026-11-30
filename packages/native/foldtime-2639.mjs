@@ -82,6 +82,11 @@ const SHAPES = {
   g3cyclic: "g.V().out('E').out('E').out('E').cyclicPath().count()",
   g2simple: "g.V().out('E').out('E').simplePath().count()",
   g3simplerows: "g.V().out('E').out('E').out('E').simplePath().values('k')",
+  // Item 2656: Gremlin top-K, streamed. by('k') has 97 values over millions of rows: TIE-heavy, so
+  // the raw-order hash checks the merge resolves ties as the general stable sort does.
+  g3top: "g.V().out('E').out('E').out('E').order().by('n', desc).limit(10).values('n')",
+  g3topk: "g.V().out('E').out('E').out('E').order().by('k', desc).limit(10).values('n')",
+  g3range: "g.V().out('E').out('E').out('E').order().by('k').range(5, 15).values('n')",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

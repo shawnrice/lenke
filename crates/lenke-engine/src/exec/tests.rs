@@ -39333,3 +39333,133 @@ fn simple_path_on_slots_needs_no_lineage() {
         "a following path() must still track lineage"
     );
 }
+
+// ---- item 2656: the streamed top-K ------------------------------------------------------------
+
+fn topk_streamed() -> usize {
+    TOPK_STREAMED.with(|c| c.get())
+}
+
+/// An `OrderPage`'s parts: input, keys, skip, limit, fault_on_element.
+type PageParts = (
+    Plan,
+    Vec<crate::ir::SortKey>,
+    Option<usize>,
+    Option<usize>,
+    bool,
+);
+
+/// The `OrderPage` a Gremlin traversal lowers to, with its parts.
+fn gremlin_order_page(q: &str, st: &Store) -> PageParts {
+    fn find(p: &Plan) -> Option<PageParts> {
+        match p {
+            Plan::OrderPage {
+                input,
+                keys,
+                skip,
+                limit,
+                fault_on_element,
+            } => Some((
+                input.as_ref().clone(),
+                keys.clone(),
+                *skip,
+                *limit,
+                *fault_on_element,
+            )),
+            Plan::Project { input, .. } | Plan::Filter { input, .. } => find(input),
+            _ => None,
+        }
+    }
+    let plan = crate::opt::optimize_indexed(
+        crate::gremlin::parse(q).unwrap(),
+        st as &dyn crate::opt::IndexOracle,
+    );
+    find(&plan).unwrap_or_else(|| panic!("no OrderPage in {q}: {plan:?}"))
+}
+
+/// TIE-heavy keys (`k` has 97 values over every path), both directions, a SKIP, and a two-key
+/// sort, at forced blocks 1 and 7 — against the general `order_page(pull(..))` called DIRECTLY,
+/// every slot of every row IN ORDER. The kept rows sit first in each merge, so a tie must resolve
+/// exactly as the whole input's stable sort resolves it.
+#[test]
+fn the_streamed_top_k_matches_the_general_sort_on_ties() {
+    let st = distinct_fixture();
+    for q in [
+        "g.V().out('E').out('E').order().by('k', desc).limit(10).values('k')",
+        "g.V().out('E').out('E').order().by('k').range(7, 19).values('k')",
+        "g.V().out('E').out('E').order().by('s').by('k', desc).limit(25).values('k')",
+    ] {
+        let (input, keys, skip, limit, fault) = gremlin_order_page(q, &st);
+        let want = order_page(
+            &pull(&input, &st, false).unwrap(),
+            &st,
+            &keys,
+            skip,
+            limit,
+            fault,
+        )
+        .unwrap();
+        for block in [1usize, 7] {
+            let before = topk_streamed();
+            let got = with_fold_block(block, || {
+                try_streamed_top_k(&input, &keys, skip, limit, &st, fault)
+            })
+            .unwrap_or_else(|| panic!("block {block} declined: {q}"));
+            assert_eq!(topk_streamed(), before + 1, "block {block}: {q}");
+            let rows = |b: &Batch| -> Vec<String> {
+                (0..b.rows())
+                    .map(|i| {
+                        b.slots
+                            .iter()
+                            .map(|c| format!("{:?}", c.value_at(i)))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .collect()
+            };
+            assert_eq!(rows(&got), rows(&want), "block {block}: {q}");
+        }
+    }
+}
+
+/// THE ADAPTIVE GATE: unforced, a small input (projected well under 2M rows from its first block)
+/// DECLINES, so it keeps the general path's single pull — which is 1.2-1.37x faster than streaming.
+#[test]
+fn a_small_top_k_declines_to_the_general_sort() {
+    let st = distinct_fixture();
+    let (input, keys, skip, limit, fault) = gremlin_order_page(
+        "g.V().out('E').out('E').order().by('k').limit(10).values('k')",
+        &st,
+    );
+    assert!(try_streamed_top_k(&input, &keys, skip, limit, &st, fault).is_none());
+}
+
+/// THE DISPATCH: a Gremlin top-K run through `pull` (the `OrderPage` arm) at a forced block reaches the
+/// streamed top-K, and its page equals the unforced (materialized) run row for row.
+#[test]
+fn the_order_page_dispatch_reaches_the_streamed_top_k() {
+    let st = distinct_fixture();
+    let plan = crate::opt::optimize_indexed(
+        crate::gremlin::parse(
+            "g.V().out('E').out('E').order().by('k', desc).limit(10).values('k')",
+        )
+        .unwrap(),
+        &st as &dyn crate::opt::IndexOracle,
+    );
+    let want = pull(&plan, &st, false).unwrap();
+    let before = topk_streamed();
+    let got = with_fold_block(7, || pull(&plan, &st, false)).unwrap();
+    assert_eq!(topk_streamed(), before + 1);
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    assert_eq!(rows(&got), rows(&want));
+}

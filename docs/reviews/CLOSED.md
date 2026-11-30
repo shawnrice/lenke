@@ -134150,6 +134150,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2656: SHIPPED — a STREAMED top-K for the `OrderPage` shapes every bounded top-K route declined: Gremlin `out()x3.order().by('n',desc).limit(10)` 245.25 / 556.31 MiB -> 0.00 at fanout 6 / 8, at a MEASURED 1.17-1.23x time cost, and ADAPTIVE so small inputs keep the faster materialized sort
+
+### THE SHAPE
+
+Gremlin `order().by(k).limit(n)` lowers to `OrderPage { Filter(PropertyExists)(chain), keys, limit }`.
+`try_scan_top_k` wants a bare scan, `try_hop_top_k` a one-hop expand, `try_late_materialize` a
+`Project` — so a multi-hop FILTERED chain fell to `order_page(pull(input))`: the whole frontier held
+to return 10 rows.
+
+### THE CHANGE — `order::try_streamed_top_k`, last before the general sort, `!track` only
+
+Stream `streaming_chain` blocks; keep the best `skip + limit` rows; each step runs `order_page` over
+`kept ++ block` and keeps its first `skip + limit`. BYTE-IDENTICAL by construction: `sort_idx` breaks
+ties by INDEX (the stable sort), kept rows come from EARLIER blocks and sit FIRST, so a tie resolves as
+in the whole input; the top `s+n` of a prefix merged with the next block holds the top `s+n` of the
+longer prefix. Any error declines, so the general path raises it.
+
+### THE COST, and why it is ADAPTIVE
+
+Streaming re-runs the chain per block, re-evaluates the key and re-sorts `kept ++ block`; the general
+path is one pull plus one `select_nth`. Measured (wasm, 3 alternated rounds, medians, answers
+md5-identical raw AND sorted — `k` has 97 values, so the raw hash checks tie order):
+
+```text
+                               HEAD ms         streamed ms     peak HEAD -> POST
+    g3top     F=6  (4.3M rows)  78.5-79.6      96.4-98.0       245.25 -> 0.00 MiB
+    g3top     F=8  (10M rows)  185.6-187.5    219.3-219.5      556.31 -> 0.00 MiB
+    g3topk    F=6               86.1-87.1     102.6-103.9      (by('k'), tie-heavy)
+    g3range   F=6               83.7-84.5     102.3-103.3      (range(5,15): a SKIP)
+    unconditional, F=4 / F=2   22.8 -> 29.0   3.1 -> 4.2       1.27x / 1.35x SLOWER for nothing
+```
+
+So the trade is memory for 1.17-1.23x time, and it is only worth paying where the frontier costs real
+memory. The route now PROBES: its first block is 256 sources (small, because on a decline its work is
+thrown away), projects total rows from that block's rows-per-source, and DECLINES below
+`TOPK_STREAM_MIN_ROWS` = 2,000,000. After the gate: F=4 (1.28M projected) 22.8 -> 23.3 ms (+2%, the
+probe block), F=2 3.13 -> 3.20 ms, F=4 peak 55.44 MiB (the materialized path, as HEAD). `hop3sum`
+control flat. (A 1,024-source probe cost the decline path ~5-6%; 256 brought it to ~2%.)
+
+NOT TAKEN: a cheaper merge. A per-block `select_nth` over keys only, gathering just the survivors,
+would likely close most of the 1.2x — priced here, not built.
+
+### TEETH
+
+`the_streamed_top_k_matches_the_general_sort_on_ties` — tie-heavy `by('k')` desc, `range(7,19)` (a
+SKIP), a two-key `by('s').by('k',desc)`, at forced blocks 1 and 7, against `order_page(pull(..))`
+called DIRECTLY (not through the dispatch), every slot of every row IN ORDER, plus the served counter
+(`TOPK_STREAMED`, its own). `a_small_top_k_declines_to_the_general_sort` pins the gate.
+`the_order_page_dispatch_reaches_the_streamed_top_k` runs the plan through `pull` at a forced block.
+(A test that an ELEMENT sort key declines so its fault is raised was dropped: Gremlin rejects
+`order()` over elements at lowering, so that input cannot reach the route.)
+
+Mutants on a GREEN baseline (1468), every cargo suite: `no-merge-keep` (2 rows, incl. the
+`rewrite_fuzz` streamed-fold differential), `kept-after-block` (merge order — the TIE mutant, 1 row),
+`cap-limit-only` (drops the SKIP from the kept count, 2 rows), `gate-off` (1 row); `dispatch-off`
+SURVIVED as predicted — the dispatch test was then written and kills it.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (a `PageParts` alias),
+cargo test 1469 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun
+run fuzz` 57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2655: SHIPPED — Gremlin `simplePath()` / `cyclicPath()` ran the wasm engine OUT OF MEMORY at fanout 6 to return ONE number, because they read the LINEAGE path. On a pure vertex-hop chain the path IS the bound node slots, so they now read the slots: `simplePath().count()` OOM -> 0.00 MiB and ~11x faster at fanout 4
 
 ### THE DISCOVERY SWEEP, Gremlin round 2 (`alloc:wasm`, N=20,000)
@@ -134159,7 +134220,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     out()x3.simplePath().count()            (1 row)     OUT OF MEMORY 2.85 GB  OUT OF MEMORY 3.03 GB
     out()x3.cyclicPath().count()            (1 row)     OUT OF MEMORY          OUT OF MEMORY
     out()x2.simplePath().count()            (1 row)     738.38 MiB             1047.63 MiB
-    out()x3.order().by('n',desc).limit(10)  (10 rows)   245.25                 556.31   <- next
+    out()x3.order().by('n',desc).limit(10)  (10 rows)   245.25                 556.31   <- DONE, item 2656
     out()x3.dedup().by('k')                 (97 rows)   245.31                 556.44   <- next
     out()x3.dedup() (elements), group().by('k').by(count())   0.00              0.00
 ```
