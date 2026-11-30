@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2649: CLOSED BY MEASUREMENT, NOTHING CHANGED — the streamed fold's `FOLD_TARGET_ROWS = 65,536` (chosen at item 2639 without a sweep) is the right value: 16K pays block overhead, 1M breaks the memory bound, and 256K's edge is inside the noise
+
+Item 2639 sized each streamed block to aim at 65,536 rows and never swept it. Four wasm arms, the
+constant edited by anchor and asserted per arm before its build (`target/2649/r{16384,65536,262144,
+1048576}.wasm`); the 65,536 arm is byte-identical to the HEAD build (md5 `0aaac2f3…`), so it doubles
+as the control. Note `FOLD_MAX_BLOCK = 65,536` SOURCES still caps a block, so the larger targets only
+grow blocks where the fan-out is high.
+
+### TIME, N=20,000, 3 rounds with the arm order rotated, medians (ms), every answer identical
+
+```text
+                               16K                65K (HEAD)         256K               1M
+    hop3sumnl  F=6 (frontier)  17.27-17.85        17.12-17.98        16.91-17.75        16.86-17.60
+    hop3sum    F=6 MIXED       7.26-7.55          6.66-7.06          6.58-6.87          6.52-6.90
+    hop3avgcount F=4           12.08-12.85        10.79-11.50        10.53-10.68        10.45-11.41
+    hop2sumnl  F=6             2.58-2.66          2.51-2.72          2.50-2.55          2.51-2.55
+    hop3groupsrc F=6 MIXED     23.79-24.38        22.83-23.56        22.86-25.04        23.60-25.59
+      (grouped, PULL mode)
+    hop3groupsumfar F=6        60.92-66.19        57.34-58.12        56.36-56.93        56.92-58.22 (+96.6)
+```
+
+### PEAK (`alloc:wasm`, exact high water)
+
+```text
+                               16K     65K     256K    1M
+    hop3sumnl       F=8        0.00    0.00    0.00    0.00
+    hop3sum         F=8 MIXED  0.00    0.00    0.00    0.00
+    hop3groupsrc    F=6 MIXED  0.00    0.00    0.00    22.13 MiB   <- the bound breaks in PULL mode
+    hop3groupsumfar F=8        0.00    0.00    0.00    0.00
+```
+
+### VERDICT
+
+- **16K is measurably WORSE** (5-12% on `hop3sum`, `hop3avgcount`, `hop3groupsumfar`): the per-block
+  overhead (`frontier_ids_from`/`pull_body`, the `Batch`) is not amortized.
+- **1M BREAKS the bound** — 22.13 MiB on the pull-mode grouped shape, where a block of every slot per
+  row is wide — and buys no time.
+- **256K is 1-3% faster on most shapes, inside the ~10% noise floor, and WORSE on the pull-mode
+  grouped shape**; with no memory headroom measured beyond 65K for pull mode, it is not worth taking.
+
+**65,536 stays.** The lever is closed; re-sweep only if the per-block work changes shape (a new mode,
+or `pull_body` gaining a narrower projection). The probe gains `hop3groupsumfar` in `wasmmem-2425.mjs`.
+
+GATES. No engine change; `aggregation.rs` restored from `target/2649/aggregation.rs.head` and the wasm
+rebuilt to the HEAD md5. `bun run fmt` / `fmt:check` / `lint` / `check` 0 for the probe.
+
 ## Item 2648: SHIPPED — the UNFILTERED one-hop `sum` takes the fused mask route: 1.65-2.1x, closing the spelling gap items 2645/2647 left open. And my mutation sweep first ran against a RED baseline, and my "independent" oracle was not
 
 Item 2647's open residual: `MATCH (a)-[:E]->(x) RETURN sum(x.k)` at 0.38 ms against its labeled
