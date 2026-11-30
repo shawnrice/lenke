@@ -69,7 +69,9 @@ use self::order::*;
 mod aggregation;
 use self::aggregation::*;
 #[cfg(test)]
-pub(crate) use self::aggregation::{with_fold_block, FOLD_SERVED};
+pub(crate) use self::aggregation::{
+    with_fold_block, with_fused_group_rows, FOLD_SERVED, FRONTIER_GROUP_SERVED,
+};
 
 mod write;
 use self::write::*;
@@ -1832,6 +1834,17 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                 .flatten()
             {
                 b
+            } else if let Some(b) = (shortcuts_ok && !track && !keys.is_empty())
+                .then(|| aggregation::try_streamed_fold(input, keys, aggs, store))
+                .flatten()
+            {
+                // GROUPED: ABOVE `try_frontier_group_fold` (item 2641). That route materializes
+                // the whole frontier once its estimate passes 100,000 rows (170.31 MiB at
+                // fanout 6, 404.94 at 8, to return 97 rows), and the streamed fold beat it in
+                // TIME too on every shape both serve: 1.14-1.23x at fanouts 6 and 8, flat at
+                // fanout 1 over 200,000 sources. It still serves what this declines (min/max,
+                // a single block, a non-streamable chain).
+                b
             } else if let Some(b) = shortcuts_ok
                 .then(|| try_frontier_group_fold(input, keys, aggs, store))
                 .flatten()
@@ -1843,12 +1856,13 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                 None
             } {
                 b
-            } else if let Some(b) = (shortcuts_ok && !track)
+            } else if let Some(b) = (shortcuts_ok && !track && keys.is_empty())
                 .then(|| aggregation::try_streamed_fold(input, keys, aggs, store))
                 .flatten()
             {
-                // Bounded PEAK, not speed: the chain is folded one block of sources at a time
-                // (item 2639). It declines every error, so the line below still owns them.
+                // KEYLESS: bounded PEAK, not speed — the chain is folded one block of sources at
+                // a time (item 2639). A grouped shape was already offered above. It declines
+                // every error, so the line below still owns them.
                 b
             } else {
                 aggregate(&pull(input, store, track)?, store, keys, aggs)?

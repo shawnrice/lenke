@@ -70,6 +70,14 @@ const SHAPES = {
   hop3min: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN min(z.k) AS m',
   hop3groupsrc: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, sum(z.k) AS s',
   hop3groupfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c',
+  // Item 2641: a HIGH-cardinality far key (one group per vertex), the case `try_frontier_group_fold`
+  // names as its win.
+  // Item 2641: UNLABELED, so the chain is a pure Scan/Expand and `try_frontier_aggregate` (no size
+  // gate) can claim it.
+  hop3sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN sum(z.k) AS s',
+  hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
+  hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
+  hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',
 };
 
 /** An NDJSON graph, which is how the wasm engine is loaded (there is no host object graph). */

@@ -38245,3 +38245,81 @@ fn streamed_grouped_fold_of_nothing_is_no_rows() {
     assert_eq!(got.rows.len(), 0);
     assert_eq!(fold_render(&got), fold_render(&want));
 }
+
+// ---- item 2641: the streamed fold is offered a GROUPED shape before `try_frontier_group_fold` ---
+
+const FAR_KEYED_Q: &str =
+    "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, count(*) AS n, sum(c.k) AS s";
+
+fn frontier_group_served() -> usize {
+    FRONTIER_GROUP_SERVED.with(|c| c.get())
+}
+
+/// THE FRONTIER ROUTE'S FIRST TEST PAST ITS GATE. Forced on (gate 0) with the streamed fold
+/// disabled, it must serve the far-keyed shape and answer what the general aggregate answers.
+/// Before item 2641 no unit test reached its work at all (panic injection: zero tests).
+#[test]
+fn frontier_group_fold_forced_on_matches_the_general_aggregate() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(FAR_KEYED_Q).unwrap();
+    let general = with_fused_group_rows(f64::INFINITY, || {
+        with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)))
+    });
+    let before = frontier_group_served();
+    let routed = with_fused_group_rows(0.0, || {
+        with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)))
+    });
+    assert_eq!(
+        frontier_group_served(),
+        before + 1,
+        "the forced frontier route did not serve"
+    );
+    assert_eq!(routed, general);
+}
+
+/// THE ORDERING item 2641 shipped: with BOTH routes willing, the streamed fold takes the grouped
+/// shape and the frontier route never runs. The frontier route materializes the whole frontier
+/// (170.31 MiB at fanout 6, 404.94 at 8 for 97 groups) and measured 1.14-1.23x SLOWER there.
+/// Moving the streamed fold back below it leaves every answer unchanged, so only a routing test
+/// can pin this.
+#[test]
+fn a_grouped_shape_streams_before_the_frontier_route() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(FAR_KEYED_Q).unwrap();
+    let (fold0, front0) = (fold_served(), frontier_group_served());
+    let got = with_fused_group_rows(0.0, || with_fold_block(7, || fold_render(&run(&plan, &st))));
+    assert_eq!(
+        fold_served(),
+        fold0 + 1,
+        "the streamed fold did not take the grouped shape"
+    );
+    assert_eq!(
+        frontier_group_served(),
+        front0,
+        "the frontier route ran ahead of the fold"
+    );
+    // CONTROL: same answer as the general path.
+    let general = with_fused_group_rows(f64::INFINITY, || {
+        with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)))
+    });
+    assert_eq!(got, general);
+}
+
+/// What the streamed fold DECLINES still reaches the frontier route: `max` is not foldable.
+#[test]
+fn a_grouped_max_still_reaches_the_frontier_route() {
+    let st = fold_fixture(60, 3);
+    let plan =
+        crate::gql::parse("MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, max(c.k) AS m")
+            .unwrap();
+    let (fold0, front0) = (fold_served(), frontier_group_served());
+    let got = with_fused_group_rows(0.0, || with_fold_block(7, || fold_render(&run(&plan, &st))));
+    assert_eq!(fold_served(), fold0, "max must not be streamed");
+    assert_eq!(
+        frontier_group_served(),
+        front0 + 1,
+        "max did not reach the frontier route"
+    );
+    let general = with_fused_group_rows(f64::INFINITY, || fold_render(&run(&plan, &st)));
+    assert_eq!(got, general);
+}

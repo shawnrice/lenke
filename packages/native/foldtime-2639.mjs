@@ -10,6 +10,7 @@
  *
  *     WASM=path/to/a.wasm SHAPE=hop3sum FANOUT=4 bun foldtime-2639.mjs
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { createWasmEngineParts } from './src/backend-wasm-engine.js';
@@ -33,6 +34,11 @@ const SHAPES = {
   // Item 2640: GROUPED, keyed by the source (97 groups) and by the far end.
   hop3groupsrc: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, sum(z.k) AS s',
   hop3groupfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c',
+  // Item 2641: a HIGH-cardinality far key (one group per vertex), the case `try_frontier_group_fold`
+  // names as its win.
+  hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
+  hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
+  hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
@@ -80,8 +86,20 @@ for (let r = 0; r < REPS; r += 1) {
   const out = g.query(q);
 
   times.push(performance.now() - t0);
+  // A large answer is HASHED over its SORTED rows: two routes may return rows in different orders
+  // (row order is unspecified), and a count alone cannot tell two answers apart.
   answer =
-    Array.isArray(out) && out.length <= 100 ? JSON.stringify(out) : `${String(out.length)} rows`;
+    Array.isArray(out) && out.length <= 100
+      ? JSON.stringify(out)
+      : `${String(out.length)} rows sha1 ${createHash('sha1')
+          .update(
+            out
+              .map((row) => JSON.stringify(row))
+              .sort()
+              .join('\n'),
+          )
+          .digest('hex')
+          .slice(0, 12)}`;
 }
 
 const kept = times.slice(WARM).sort((a, b) => a - b);

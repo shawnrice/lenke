@@ -134150,7 +134150,84 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2640: BUILT — the streamed fold takes GROUPED aggregates too: a 97-group `GROUP BY` over three hops goes 170.31 MiB to 0.00 at fanout 6 and 32.75 to 0.00 at fanout 4, and runs 1.06-1.07x FASTER. One far-keyed shape is still claimed by a route above it
+## Item 2641: SHIPPED — a GROUPED aggregate is offered to the streamed fold BEFORE `try_frontier_group_fold`, which lost on BOTH axes: 170.31/404.94 MiB -> 0.00 at fanouts 6/8, and 1.13-1.23x FASTER. And that route had no test past its gate at all
+
+Takes item 2640's open residual: `hop3groupfar` (`RETURN z.k AS g, count(*)`) still held 170.31 MiB
+at fanout 6 because `try_frontier_group_fold` sits above the streamed fold and engages once
+`cost::estimate` passes `FUSED_GROUP_ROWS = 100_000`; it materializes the whole frontier and its
+`group_of`. It is a SPEED route ("a high-cardinality string group key over a multi-hop frontier"),
+so it was priced against the fold before anything moved.
+
+### PRICED FIRST: an ablation arm with the route's gate forced shut
+
+`target/2641/{head,nofrontier}.wasm`, the ablation applied by anchor and asserted present before
+its build. Every answer identical — md5 over SORTED rows for the 97-row shape, sha1 over sorted
+rows for the 20,000-row one (row order is unspecified, so a hash over the raw order would compare
+walk order, not answers):
+
+```text
+    N=20,000                       PEAK HEAD -> OFF        TIME HEAD -> OFF (3 rounds, medians, ms)
+    hop3groupfar   F=6  97 groups  170.31 -> 0.00 MiB      86.5-88.5  -> 76.0-76.9    1.14x faster
+    hop3groupfarhi F=6  20k groups 170.31 -> 0.00          97.2-97.6  -> 81.0-81.7    1.20x faster
+    hop3groupfar   F=8             404.94 -> 0.00         197.1-197.7 -> 166.0-172.8  1.14-1.19x
+    hop3groupfarhi F=8             404.94 -> 0.00         216.1-222.5 -> 174.3-180.5  1.20-1.23x
+    hop3groupfarhi N=200k F=1 (200k groups, the route's own regime)  33.6 -> 33.3     flat
+```
+
+**The route loses on every shape the fold also serves, including the high-cardinality case its
+comment names as its win.** It is NOT deleted: it still serves what the fold declines — `min`/`max`
+(not foldable), a single block (`<= FOLD_FIRST_BLOCK` sources), a chain `streaming_chain` cannot
+stream.
+
+### THE CHANGE
+
+The streamed fold is offered a GROUPED shape (`!keys.is_empty()`) ABOVE `try_frontier_group_fold`;
+the keyless call keeps its place below `try_frontier_aggregate` (`keys.is_empty()`), so a grouped
+shape the early call declines is not offered twice and keyless routing is unchanged.
+
+Final A/B, HEAD against the shipped build, same fixture, 3 order-alternated rounds, every answer
+identical: `hop3groupfar` F=6 87.2/89.6/86.7 -> 76.4/78.9/76.0 ms, `hop3groupfarhi` F=6 98.2/98.6/97.2
+-> 81.5/82.0/81.1, `hop3groupfar` F=8 197.8/197.6/197.6 -> 167.7/166.4/167.0; peak 170.31 -> 0.00
+(F=6) and 404.94 -> 0.00 (F=8). UNLABELED grouped shapes (`hop3groupnl`, `hop3groupsrcnl`, already
+0.00 MiB via an earlier route) flat; controls `hop3groupsrc` F=4 and `hop3sum` flat.
+
+### THE ROUTE HAD NO TEST PAST ITS GATE — found by panic injection
+
+A `panic!` placed after `try_frontier_group_fold`'s size gate failed **ZERO** of 1,435 lib tests,
+before the reorder AND after it: no unit fixture's estimate reaches 100,000 rows, so the route's
+work was covered by nothing (and the reorder could not be pinned either — at test sizes the route
+declines whatever its position). Fixed the way `with_stream_threshold` fixed its twin:
+`with_fused_group_rows` overrides the gate under `cfg(test)`, and `FRONTIER_GROUP_SERVED` counts the
+route's serves. Three tests:
+
+- `frontier_group_fold_forced_on_matches_the_general_aggregate` — the route's FIRST test past the
+  gate: forced on, the fold disabled, it serves and equals the general aggregate.
+- `a_grouped_shape_streams_before_the_frontier_route` — the ORDERING: both willing, the fold
+  serves and the route does not run.
+- `a_grouped_max_still_reaches_the_frontier_route` — what the fold declines still reaches it.
+
+Mutants under `timeout 600 systemd-run … MemoryMax=16G MemorySwapMax=0`:
+`early-grouped-call-off` caught (4 rows); **`head-ordering` — HEAD's dispatch restored exactly —
+caught by ONE row, `a_grouped_shape_streams_before_the_frontier_route`: a one-test margin, and
+structurally so, because the ordering changes no answer**; `late-call-takes-grouped` SURVIVES and
+is EQUIVALENT (predicted: it re-offers a shape that already declined).
+
+### TWO THINGS THIS FOUND, NOT TAKEN
+
+- **Unlabeled KEYLESS `sum` holds 97.63 MiB at F=6** (`hop3sumnl`, `MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z)
+RETURN sum(z.k)`) on both arms — a different route above the keyless streamed call
+  (`try_frontier_aggregate`, which has NO size gate, or an earlier frontier property aggregate).
+  The labeled spelling is 0.00. Priced, not taken.
+- **A 3.8x label-vacuity spelling gap**: `hop3groupnl` (unlabeled) 20.3 ms against `hop3groupfar`
+  (every node `:P`, which on this fixture is vacuous) 76.0 ms, same answer (md5 `ed65bc2c83` on
+  both). The known class ([[label-vacuity-gates-fast-paths]]); not taken.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1438 + 4 + 13 + 727 + 0 (was 1435), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0 (`lint` caught a shadowed `r` in the probe's new row hash).
+
+## Item 2640: BUILT — the streamed fold takes GROUPED aggregates too: a 97-group `GROUP BY` over three hops goes 170.31 MiB to 0.00 at fanout 6 and 32.75 to 0.00 at fanout 4, and runs 1.06-1.07x FASTER. ~~One far-keyed shape is still claimed by a route above it~~ **TAKEN AT ITEM 2641: grouped shapes now stream BEFORE that route, 170.31 MiB -> 0.00 and 1.13-1.23x faster**
 
 Item 2639 bounded the KEYLESS multi-hop aggregate. Priced first, on `alloc:wasm` (three new shapes
 in `wasmmem-2425.mjs`, which also gains a `WASM=` override so two builds can be compared):
@@ -134216,7 +134293,7 @@ answer md5-identical between arms):
 The keyless rows' 1-4% is under the floor but consistent in direction, so it is recorded, on top
 of item 2639's own ~1.02-1.06x.
 
-### OPEN, AND PRICED: the far-keyed shape at F=6 is claimed ABOVE the arm
+### ~~OPEN, AND PRICED~~ TAKEN AT ITEM 2641: the far-keyed shape at F=6 is claimed ABOVE the arm
 
 `hop3groupfar` at F=6 is unchanged at 170.31 MiB because `try_frontier_group_fold` (a single
 far-end property key) sits before the streamed fold and engages once `cost::estimate` passes

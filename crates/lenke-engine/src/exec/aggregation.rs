@@ -268,6 +268,39 @@ pub(super) fn frontier_group_by(
 /// without materializing the exploded frontier's KEY column. Wins exactly the case the
 /// diagnostics isolated: a high-cardinality string group key over a multi-hop frontier.
 /// `None` unless the key and every agg arg are plain properties of the chain frontier.
+const FUSED_GROUP_ROWS: f64 = 100_000.0;
+
+// The estimated-row gate of `try_frontier_group_fold`, OVERRIDABLE under `cfg(test)`. No unit test
+// passed the 100,000-row gate (item 2641, by panic injection: zero tests reached the route's work),
+// so the route had no test past it — and item 2641's ORDERING against the streamed fold could not be
+// pinned either. Same technique as `with_stream_threshold`.
+#[cfg(test)]
+thread_local! {
+    static FUSED_GROUP_OVERRIDE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FRONTIER_GROUP_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn fused_group_rows() -> f64 {
+    FUSED_GROUP_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or(FUSED_GROUP_ROWS)
+}
+
+#[cfg(not(test))]
+fn fused_group_rows() -> f64 {
+    FUSED_GROUP_ROWS
+}
+
+/// Run `f` with `try_frontier_group_fold`'s row gate forced (`0.0` engages it for any size).
+#[cfg(test)]
+pub(crate) fn with_fused_group_rows<T>(rows: f64, f: impl FnOnce() -> T) -> T {
+    let prev = FUSED_GROUP_OVERRIDE.with(|c| c.replace(Some(rows)));
+    let out = f();
+    FUSED_GROUP_OVERRIDE.with(|c| c.set(prev));
+    out
+}
+
 pub(super) fn try_frontier_group_fold(
     input: &Plan,
     keys: &[(String, Expr)],
@@ -305,8 +338,7 @@ pub(super) fn try_frontier_group_fold(
     // post-hoc size check would double the pull for the fallback — a measured 0.30x
     // regression. The estimator models filter selectivity (an indexed `=` is exact); a wrong
     // estimate only costs time (byte-identical routes), never a row.
-    const FUSED_GROUP_ROWS: f64 = 100_000.0;
-    if crate::cost::estimate(input, store).rows < FUSED_GROUP_ROWS {
+    if crate::cost::estimate(input, store).rows < fused_group_rows() {
         return None;
     }
     // A pure Scan/Expand chain gets its frontier cheaply and directly; a FILTERED chain is
@@ -368,6 +400,8 @@ pub(super) fn try_frontier_group_fold(
             fold_grouped(agg, arg_col.as_ref(), &group_of, n_groups, store).ok()?,
         ));
     }
+    #[cfg(test)]
+    FRONTIER_GROUP_SERVED.with(|c| c.set(c.get() + 1));
     Some(Batch::of(slots))
 }
 
