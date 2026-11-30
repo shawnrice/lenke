@@ -70,7 +70,8 @@ mod aggregation;
 use self::aggregation::*;
 #[cfg(test)]
 pub(crate) use self::aggregation::{
-    with_fold_block, with_fused_group_rows, FOLD_SERVED, FRONTIER_GROUP_SERVED,
+    with_fold_block, with_fused_group_rows, FOLD_FRONTIER_SERVED, FOLD_SERVED,
+    FRONTIER_GROUP_SERVED,
 };
 
 mod write;
@@ -1834,16 +1835,18 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                 .flatten()
             {
                 b
-            } else if let Some(b) = (shortcuts_ok && !track && !keys.is_empty())
+            } else if let Some(b) = (shortcuts_ok && !track)
                 .then(|| aggregation::try_streamed_fold(input, keys, aggs, store))
                 .flatten()
             {
-                // GROUPED: ABOVE `try_frontier_group_fold` (item 2641). That route materializes
-                // the whole frontier once its estimate passes 100,000 rows (170.31 MiB at
-                // fanout 6, 404.94 at 8, to return 97 rows), and the streamed fold beat it in
-                // TIME too on every shape both serve: 1.14-1.23x at fanouts 6 and 8, flat at
-                // fanout 1 over 200,000 sources. It still serves what this declines (min/max,
-                // a single block, a non-streamable chain).
+                // EVERY shape, ABOVE both frontier routes (items 2641, 2642). Both materialize
+                // the whole frontier: `try_frontier_group_fold` 170.31 MiB at fanout 6 for 97
+                // groups, `try_frontier_aggregate` (no size gate at all) 97.63 MiB for ONE `sum`.
+                // The fold walks a pure chain's FRONTIER per block of sources (their narrow work,
+                // bounded) and any other streamable chain through `pull_body`.
+                // Against `try_frontier_group_fold` the fold was 1.13-1.23x FASTER at fanouts 6
+                // and 8 (2641). Both routes still serve what this declines (min/max, a single
+                // block, a non-streamable chain).
                 b
             } else if let Some(b) = shortcuts_ok
                 .then(|| try_frontier_group_fold(input, keys, aggs, store))
@@ -1855,14 +1858,6 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             } else {
                 None
             } {
-                b
-            } else if let Some(b) = (shortcuts_ok && !track && keys.is_empty())
-                .then(|| aggregation::try_streamed_fold(input, keys, aggs, store))
-                .flatten()
-            {
-                // KEYLESS: bounded PEAK, not speed — the chain is folded one block of sources at
-                // a time (item 2639). A grouped shape was already offered above. It declines
-                // every error, so the line below still owns them.
                 b
             } else {
                 aggregate(&pull(input, store, track)?, store, keys, aggs)?
@@ -4845,6 +4840,62 @@ fn frontier_ids(plan: &Plan, store: &Store) -> Option<Vec<u32>> {
             Some(out)
         }
         _ => None,
+    }
+}
+
+/// [`frontier_ids`] SEEDED: the same walk with the chain's leaf (Scan/IndexSeek/RangeSeek)
+/// replaced by `seed`. `frontier_ids` expands level by level, appending each vertex's neighbours
+/// in order, so a source's whole subtree stays contiguous — the frontier of `seed[..k]` followed
+/// by that of `seed[k..]` IS the frontier of `seed`. That is what lets the streamed fold walk a
+/// pure chain one block of sources at a time and see the rows in `frontier_ids`' order (item 2642).
+pub(super) fn frontier_ids_from(plan: &Plan, store: &Store, seed: &[u32]) -> Option<Vec<u32>> {
+    match plan {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => Some(seed.to_vec()),
+        Plan::Expand {
+            input,
+            from,
+            dir,
+            edge_label,
+            double_loops,
+            ..
+        } => {
+            if *from + 1 != chain_width(input)? {
+                return None;
+            }
+            let src = frontier_ids_from(input, store, seed)?;
+            let want = match want_etypes(store, edge_label) {
+                Ok(w) => w,
+                Err(()) => return Some(Vec::new()),
+            };
+            let dl = *double_loops;
+            let mut out = Vec::new();
+            for &v in &src {
+                for_each_nbr(store, v, *dir, &want, dl, |nbr, _eid| out.push(nbr));
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// Can [`frontier_ids_from`] walk this chain? Structurally, without walking it: every `Expand`
+/// expands the CURRENT frontier. Checked up front so the streamed fold picks its mode once and a
+/// chain that frontier mode cannot walk takes the `pull_body` mode instead of declining.
+pub(super) fn frontier_walkable(plan: &Plan) -> bool {
+    match plan {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => true,
+        Plan::Expand { input, from, .. } => {
+            chain_width(input).is_some_and(|w| *from + 1 == w) && frontier_walkable(input)
+        }
+        _ => false,
+    }
+}
+
+/// The LEAF of a pure Scan/Expand chain — the plan `frontier_ids` seeds from.
+pub(super) fn chain_leaf(plan: &Plan) -> &Plan {
+    match plan {
+        Plan::Expand { input, .. } => chain_leaf(input),
+        other => other,
     }
 }
 

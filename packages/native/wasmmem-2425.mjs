@@ -75,6 +75,7 @@ const SHAPES = {
   // Item 2641: UNLABELED, so the chain is a pure Scan/Expand and `try_frontier_aggregate` (no size
   // gate) can claim it.
   hop3sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN sum(z.k) AS s',
+  hop2sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y) RETURN sum(y.k) AS s',
   hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
   hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
   hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',

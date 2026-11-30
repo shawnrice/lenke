@@ -36,6 +36,8 @@ const SHAPES = {
   hop3groupfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c',
   // Item 2641: a HIGH-cardinality far key (one group per vertex), the case `try_frontier_group_fold`
   // names as its win.
+  hop3sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN sum(z.k) AS s',
+  hop2sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y) RETURN sum(y.k) AS s',
   hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
   hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
   hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',

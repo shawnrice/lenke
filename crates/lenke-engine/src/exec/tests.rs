@@ -38323,3 +38323,98 @@ fn a_grouped_max_still_reaches_the_frontier_route() {
     let general = with_fused_group_rows(f64::INFINITY, || fold_render(&run(&plan, &st)));
     assert_eq!(got, general);
 }
+
+// ---- item 2642: the streamed fold's FRONTIER mode (a pure chain, frontier-only exprs) --------
+
+/// UNLABELED, so the chain is a pure Scan/Expand and every expression reads only the far end:
+/// frontier mode. Keyless and grouped, against the materialized answer, at block sizes 1/7/59.
+#[test]
+fn frontier_mode_fold_matches_materialized() {
+    let st = fold_fixture(60, 3);
+    for q in [
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN sum(c.k) AS s, count(*) AS n, avg(c.k) AS v",
+        "MATCH (a)-[:E]->(b)-[:E]->(c)-[:E]->(d) RETURN sum(d.k) AS s, avg(d.m) AS m",
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN c.k AS g, sum(c.k) AS s",
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 7, 59] {
+            let before = fold_served();
+            let fbefore = FOLD_FRONTIER_SERVED.with(|c| c.get());
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+            assert_eq!(
+                fold_served(),
+                before + 1,
+                "block {block} did not stream: {q}"
+            );
+            assert_eq!(
+                FOLD_FRONTIER_SERVED.with(|c| c.get()),
+                fbefore + 1,
+                "block {block} streamed but NOT in frontier mode: {q}"
+            );
+        }
+    }
+}
+
+/// CONTROL for the mode counter: a LABELED chain carries label filters, so it is not a pure
+/// Scan/Expand chain and must stream through `pull_body`, not frontier mode.
+#[test]
+fn a_labeled_chain_streams_in_pull_mode() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(FOLD_Q).unwrap();
+    let (before, fbefore) = (fold_served(), FOLD_FRONTIER_SERVED.with(|c| c.get()));
+    with_fold_block(7, || run(&plan, &st));
+    assert_eq!(fold_served(), before + 1);
+    assert_eq!(FOLD_FRONTIER_SERVED.with(|c| c.get()), fbefore);
+}
+
+/// `frontier_ids_from` over consecutive seed blocks concatenates to `frontier_ids` over all of
+/// them, IN ORDER — the property frontier mode's byte-identity rests on. A left fold sees rows
+/// in this order, so an order change would move a `sum`'s last bits; pinned directly here.
+#[test]
+fn seeded_frontier_blocks_concatenate_to_the_whole_frontier() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse("MATCH (a)-[:E]->(b)-[:E]->(c) RETURN c.k AS k").unwrap();
+    let Plan::Project { input, .. } = &plan else {
+        panic!("expected a projection over the chain, got {plan:?}");
+    };
+    assert!(
+        frontier_walkable(input),
+        "a pure two-hop chain must be walkable"
+    );
+    let all = frontier_ids(input, &st).unwrap();
+    let seeds = frontier_ids(chain_leaf(input), &st).unwrap();
+    for block in [1usize, 7, 59, 60] {
+        let mut joined = Vec::new();
+        for chunk in seeds.chunks(block) {
+            joined.extend(frontier_ids_from(input, &st, chunk).unwrap());
+        }
+        assert_eq!(joined, all, "block {block}");
+    }
+}
+
+/// An `Expand` that does NOT expand the current frontier cannot be walked by `frontier_ids_from`
+/// — and `frontier_walkable` must say so up front, so the fold takes its `pull_body` mode rather
+/// than declining mid-walk (item 2642 measured 142 served with the check, 139 without).
+#[test]
+fn an_expand_off_the_frontier_is_not_walkable() {
+    let st = fold_fixture(10, 2);
+    let off = Plan::Expand {
+        input: Box::new(Plan::Expand {
+            input: Box::new(scan("P")),
+            from: 0,
+            dir: crate::ir::Dir::Out,
+            edge_label: vec!["E".into()],
+            bind_edge: false,
+            double_loops: false,
+        }),
+        from: 0, // expands the SOURCE again, not the frontier (slot 1)
+        dir: crate::ir::Dir::Out,
+        edge_label: vec!["E".into()],
+        bind_edge: false,
+        double_loops: false,
+    };
+    assert!(!frontier_walkable(&off));
+    assert!(frontier_ids_from(&off, &st, &[0]).is_none());
+}

@@ -969,6 +969,9 @@ pub(crate) fn with_fold_block<T>(block: usize, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FOLD_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Of those, how many ran in FRONTIER mode (item 2642). The mode changes no answer — only the
+    // per-block work — so only this counter can pin that a pure chain takes it.
+    pub(crate) static FOLD_FRONTIER_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The streamed fold's FIRST block, in source ids. Inputs no larger than this decline: one
@@ -1158,10 +1161,46 @@ pub(super) fn try_streamed_fold(
     }
     let forced = forced_fold_block().map(|b| b.max(1));
     let first = forced.unwrap_or(FOLD_FIRST_BLOCK);
-    let (body, ids) = streaming_chain(input, store)?;
+
+    // FRONTIER MODE (item 2642): a PURE Scan/Expand chain whose keys and arguments read only the
+    // last slot needs only that slot — `try_frontier_aggregate`'s gate exactly. Each block is then
+    // the seeded FRONTIER (`frontier_ids_from`), one column, instead of `pull_body`'s every slot
+    // per row: that route measured 1.05-1.17x faster than the full-row fold for exactly this
+    // reason, and this keeps its narrow work while bounding its peak (97.63 MiB at fanout 6 for
+    // ONE `sum`). Otherwise the chain streams through `pull_body`.
+    let frontier_slot = chain_width(input).map(|w| w - 1).filter(|&last| {
+        frontier_walkable(input)
+            && keys.iter().all(|(_, e)| refs_only_slot(e, last))
+            && aggs
+                .iter()
+                .all(|a| a.arg.as_ref().is_none_or(|e| refs_only_slot(e, last)))
+    });
+    let (body, ids) = match frontier_slot {
+        Some(_) => (None, frontier_ids(chain_leaf(input), store)?),
+        None => {
+            let (b, ids) = streaming_chain(input, store)?;
+            (Some(b), ids)
+        }
+    };
     if ids.len() <= first {
         return None;
     }
+    // The expressions as the per-block batch sees them: retargeted onto slot 0 in frontier mode.
+    let (keys_r, aggs_r): (Vec<(String, Expr)>, Vec<Agg>) = match frontier_slot {
+        Some(last) => (
+            keys.iter()
+                .map(|(n, e)| (n.clone(), remap_slot(e, last, 0)))
+                .collect(),
+            aggs.iter()
+                .map(|a| Agg {
+                    arg: a.arg.as_ref().map(|e| remap_slot(e, last, 0)),
+                    ..a.clone()
+                })
+                .collect(),
+        ),
+        None => (keys.to_vec(), aggs.to_vec()),
+    };
+    let (keys, aggs) = (&keys_r[..], &aggs_r[..]);
 
     enum Acc {
         Rows(Vec<f64>),
@@ -1199,12 +1238,19 @@ pub(super) fn try_streamed_fold(
     let (mut start, mut block, mut rows_seen) = (0usize, first, 0usize);
     while start < ids.len() {
         let end = start.saturating_add(block).min(ids.len());
-        let b = pull_body(
-            &body,
-            store,
-            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
-        )
-        .ok()?;
+        let b = match &body {
+            Some(body) => pull_body(
+                body,
+                store,
+                &Batch::single(Col::Nodes(ids[start..end].to_vec())),
+            )
+            .ok()?,
+            None => Batch::single(Col::Nodes(frontier_ids_from(
+                input,
+                store,
+                &ids[start..end],
+            )?)),
+        };
         let n = b.rows();
         rows_seen += n;
         start = end;
@@ -1308,7 +1354,12 @@ pub(super) fn try_streamed_fold(
         }));
     }
     #[cfg(test)]
-    FOLD_SERVED.with(|c| c.set(c.get() + 1));
+    {
+        FOLD_SERVED.with(|c| c.set(c.get() + 1));
+        if body.is_none() {
+            FOLD_FRONTIER_SERVED.with(|c| c.set(c.get() + 1));
+        }
+    }
     Some(Batch::of(slots))
 }
 

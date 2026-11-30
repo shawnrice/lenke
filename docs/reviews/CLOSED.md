@@ -134150,6 +134150,100 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2642: SHIPPED — the streamed fold gains a FRONTIER mode and takes every shape above both frontier routes: the unlabeled multi-hop `sum` goes 97.63/190.38 MiB -> 0.00 at fanouts 6/8 AND 1.04-1.17x faster. A plain reorder would have cost 1.05-1.17x, and that number is why the mode exists
+
+Takes item 2641's recorded residual: `MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN sum(z.k)` held
+97.63 MiB at fanout 6 (190.38 at 8, 9.81 at 4) to return ONE number, while the labeled spelling was
+0.00.
+
+### THE ROUTE, by tagging every candidate's RESULT, not its entry
+
+A panic at a function's entry fires on every ATTEMPT; the question is which route SERVES. A
+temporary `exec.rs` wrapped all 38 `.or_else(|| try_X(..))` calls in the `Aggregate` arm, plus the
+three `else if` routes and the general path, in `.map(|b| { eprintln!("ROUTE try_X"); b })`, and
+one throwaway test ran three spellings (`target/2642`, restored, nothing committed):
+
+```text
+    unlabeled keyless sum      -> try_frontier_aggregate     (fastpath.rs, NO size gate)
+    labeled keyless sum        -> aggregation::try_streamed_fold
+    unlabeled grouped count    -> try_node_grouped_count     (why `hop3groupnl` was already 0.00)
+```
+
+### PRICED: a plain reorder LOSES time here
+
+Arm `foldfirst` (the streamed fold offered every shape above both frontier routes), against HEAD,
+3 order-alternated rounds, medians, every answer identical:
+
+```text
+                                 PEAK HEAD -> FOLDFIRST      TIME HEAD -> FOLDFIRST (ms)
+    hop3sumnl F=4  N=20,000       9.81 -> 0.00 MiB          14.5-15.0 -> 17.0-17.3     1.16x SLOWER
+    hop3sumnl F=6                97.63 -> 0.00              49.1-50.6 -> 55.9-56.9     1.12x SLOWER
+    hop3sumnl F=8               190.38 -> 0.00             112.2-115.3 -> 119.7-120.1  ~1.05x SLOWER
+    hop2sumnl F=6                 0.00 -> 0.00               7.33-7.59 -> 8.36-8.51    1.13x SLOWER
+    hop3sumnl F=1 N=200,000       0.00 -> 0.00               4.71-4.73 -> 5.47-5.57    1.17x SLOWER
+```
+
+**Unlike item 2641's route, this one is genuinely faster than the fold — because it carries ONE
+column.** `try_frontier_aggregate` walks only the chain's last slot (`frontier_ids`), where the
+fold's `pull_body` gathers every slot (a, x, y, z) per row. So the target was never "reorder"; it
+was "bound the frontier walk".
+
+### THE CHANGE: a FRONTIER mode inside the fold
+
+- `frontier_ids_from(plan, store, seed)` (exec.rs): `frontier_ids` with the leaf replaced by a
+  seed block. `frontier_ids` expands level by level, appending each vertex's neighbours in order,
+  so a source's whole subtree stays contiguous and the frontier of `seed[..k]` followed by that of
+  `seed[k..]` IS the frontier of `seed` — the property the byte-identity rests on, pinned directly
+  by `seeded_frontier_blocks_concatenate_to_the_whole_frontier` at blocks 1/7/59/60.
+- `try_streamed_fold` picks FRONTIER mode when the chain is a pure Scan/Expand AND every key and
+  argument reads only the last slot — `try_frontier_aggregate`'s own gate — and retargets them to
+  slot 0 (`remap_slot`), each block's batch being the seeded frontier column. Otherwise it streams
+  through `pull_body` as before.
+- `frontier_walkable(plan)` checks STRUCTURALLY, up front, that every `Expand` expands the current
+  frontier. Without it the fold chose frontier mode for any chain with a width and then DECLINED
+  mid-walk on an off-frontier `Expand` — the served count fell 141 -> 139 — where `pull_body` mode
+  would have served; with it, 142.
+- ONE streamed call, for every shape, above BOTH frontier routes (item 2641's grouped-only early
+  call and the keyless late call are merged).
+
+### MEASURED, shipped build against HEAD
+
+```text
+                                 PEAK HEAD -> POST           TIME HEAD -> POST (ms, 3 rounds)
+    hop3sumnl F=4  N=20,000       9.81 -> 0.00 MiB          14.6-15.0  -> 13.1-13.7    1.08-1.14x FASTER
+    hop3sumnl F=6                97.63 -> 0.00              49.2-50.7  -> 43.3-44.6    1.10-1.17x FASTER
+    hop3sumnl F=8               190.38 -> 0.00             111.1-111.3 -> 98.2-101.0   1.10-1.13x FASTER
+    hop2sumnl F=6                 0.00 -> 0.00               7.35-7.51 -> 6.89-6.93    1.06-1.09x FASTER
+    hop3sumnl F=1 N=200,000       0.00 -> 0.00               4.67-4.75 -> 4.47-4.49    1.04-1.06x FASTER
+    hop3sum (labeled) F=4, hop3groupfar F=6 (controls)                                  flat
+```
+
+Every answer identical (the 97-row `hop3groupfar` by md5 over sorted rows: one hash across all six
+runs). Frontier mode is FASTER than the unbounded route it displaces — the blocked walk keeps each
+level's vector cache-sized.
+
+### TEETH
+
+New: `frontier_mode_fold_matches_materialized` (unlabeled keyless and grouped, blocks 1/7/59,
+asserting both SERVED and served in FRONTIER mode via a new `FOLD_FRONTIER_SERVED` counter),
+`a_labeled_chain_streams_in_pull_mode` (the counter's control),
+`seeded_frontier_blocks_concatenate_to_the_whole_frontier`, `an_expand_off_the_frontier_is_not_walkable`.
+One drafted query, a lone `count(d.m)`, was claimed by an EARLIER count shortcut — right answer, not
+the fold — and was replaced by a `sum`/`avg` pair.
+
+Six mutants under `timeout 600 systemd-run … MemoryMax=16G MemorySwapMax=0`, ALL CAUGHT:
+`seed-order-reversed` (2 rows — note the fixture's quarter-valued `k` makes every sum ORDER-INVARIANT,
+so only the direct order test can see this), `remap-noop` (2), `skip-first-src` (3), and three
+ONE-TEST margins: `walkable-always-true` by `an_expand_off_the_frontier_is_not_walkable`;
+`frontier-mode-off` and `keyless-below-frontier-aggregate` (HEAD's split restored) both by
+`frontier_mode_fold_matches_materialized` — the mode and the ordering change no answer, so only
+the served-mode counter can see them.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1442 + 4 + 13 + 727 + 0 (was 1438), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2641: SHIPPED — a GROUPED aggregate is offered to the streamed fold BEFORE `try_frontier_group_fold`, which lost on BOTH axes: 170.31/404.94 MiB -> 0.00 at fanouts 6/8, and 1.13-1.23x FASTER. And that route had no test past its gate at all
 
 Takes item 2640's open residual: `hop3groupfar` (`RETURN z.k AS g, count(*)`) still held 170.31 MiB
@@ -134214,7 +134308,7 @@ is EQUIVALENT (predicted: it re-offers a shape that already declined).
 
 ### TWO THINGS THIS FOUND, NOT TAKEN
 
-- **Unlabeled KEYLESS `sum` holds 97.63 MiB at F=6** (`hop3sumnl`, `MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z)
+- ~~**Unlabeled KEYLESS `sum` holds 97.63 MiB at F=6**~~ **TAKEN AT ITEM 2642 (frontier mode: 0.00 MiB and 1.04-1.17x faster)** (`hop3sumnl`, `MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z)
 RETURN sum(z.k)`) on both arms — a different route above the keyless streamed call
   (`try_frontier_aggregate`, which has NO size gate, or an earlier frontier property aggregate).
   The labeled spelling is 0.00. Priced, not taken.
