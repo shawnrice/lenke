@@ -917,6 +917,26 @@ impl SumAcc {
         Ok(())
     }
 
+    /// `feed(Value::Num(x))` for every `x` in order, without boxing a `Value` per row (item 2645).
+    /// A `Col::Num` holds no NULLs (`value_at` is always `Value::Num`), so the per-row `feed`
+    /// reduces to the duration check plus `total += x; cnt += 1` — the SAME left fold, in the same
+    /// order, so the same bits. The duration check is hoisted: a number after a duration is
+    /// `feed`'s mixing error, raised here for a non-empty slice.
+    #[inline]
+    pub(super) fn feed_nums(&mut self, xs: &[f64]) -> Result<(), String> {
+        if xs.is_empty() {
+            return Ok(());
+        }
+        if self.dur.is_some() {
+            return Err("sum() cannot mix numbers and durations".into());
+        }
+        for &x in xs {
+            self.total += x;
+        }
+        self.cnt += xs.len() as u64;
+        Ok(())
+    }
+
     pub(super) fn finish(&self, agg: &Agg) -> Value {
         use crate::temporal::Temporal;
         if let Some(d) = self.dur {
@@ -1324,14 +1344,25 @@ pub(super) fn try_streamed_fold(
                     if elem_or_list {
                         return None;
                     }
-                    if keyless {
-                        let acc = &mut s[0];
-                        for i in 0..n {
-                            acc.feed(col.value_at(i), agg).ok()?;
+                    match (&col, keyless) {
+                        // A NUMBER column, unboxed (item 2645): the per-row `Value` was 3x the
+                        // fused mask route on a one-hop `sum` (0.77 ms against 0.26).
+                        (Col::Num(xs), true) => s[0].feed_nums(xs).ok()?,
+                        (Col::Num(xs), false) => {
+                            for (&x, &g) in xs.iter().zip(&group_of) {
+                                s[g as usize].feed_nums(std::slice::from_ref(&x)).ok()?;
+                            }
                         }
-                    } else {
-                        for (i, &g) in group_of.iter().enumerate() {
-                            s[g as usize].feed(col.value_at(i), agg).ok()?;
+                        (_, true) => {
+                            let acc = &mut s[0];
+                            for i in 0..n {
+                                acc.feed(col.value_at(i), agg).ok()?;
+                            }
+                        }
+                        (_, false) => {
+                            for (i, &g) in group_of.iter().enumerate() {
+                                s[g as usize].feed(col.value_at(i), agg).ok()?;
+                            }
                         }
                     }
                 }
@@ -1633,6 +1664,55 @@ pub(super) fn stddev_of(n: u64, sum: f64, sum_sq: f64, sample: bool) -> Value {
 #[cfg(test)]
 mod group_ix_tests {
     use super::*;
+
+    /// `feed_nums(xs)` IS `feed(Value::Num(x))` for each `x` in order — bits, count and errors
+    /// alike (item 2645). Its duration check is UNREACHABLE through the fold today (a `Col::Num`
+    /// only comes from a pure-number column, and a `CASE` mixing durations evaluates to `Gen` —
+    /// probed with the check removed: still the mixing error, from the boxed path), so this
+    /// contract test is what pins it, for the day the evaluator hands the fold a `Col::Num` after
+    /// a duration.
+    #[test]
+    fn feed_nums_is_feed_per_number() {
+        use crate::temporal::{Duration, Temporal};
+        let agg = Agg {
+            func: AggFn::Sum,
+            arg: None,
+            distinct: false,
+            name: "s".into(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        };
+        let xs: Vec<f64> = (0..50)
+            .map(|i| 0.1 * i as f64 + 1e-3 * (i * i) as f64)
+            .collect();
+        let (mut boxed, mut unboxed) = (SumAcc::default(), SumAcc::default());
+        for &x in &xs {
+            boxed.feed(Value::Num(x), &agg).unwrap();
+        }
+        unboxed.feed_nums(&xs[..20]).unwrap();
+        unboxed.feed_nums(&xs[20..]).unwrap();
+        assert_eq!(
+            format!("{:?}", unboxed.finish(&agg)),
+            format!("{:?}", boxed.finish(&agg))
+        );
+        assert_eq!(unboxed.cnt, boxed.cnt);
+        // A number after a duration is the mixing error, boxed or not.
+        let d = Value::Temporal(Temporal::Duration(Duration {
+            months: 0,
+            days: 1,
+            secs: 0,
+            nanos: 0,
+        }));
+        let mut acc = SumAcc::default();
+        acc.feed(d.clone(), &agg).unwrap();
+        let boxed_err = acc.clone().feed(Value::Num(1.0), &agg).unwrap_err();
+        assert_eq!(acc.feed_nums(&[1.0]).unwrap_err(), boxed_err);
+        // CONTROL: an EMPTY slice after a duration is no row, so no error.
+        let mut acc = SumAcc::default();
+        acc.feed(d, &agg).unwrap();
+        assert!(acc.feed_nums(&[]).is_ok());
+    }
 
     fn assign(ix: &mut GroupIx, col: Col, n_groups: &mut usize) -> Option<(Vec<u32>, Vec<usize>)> {
         let (mut group_of, mut opened) = (Vec::new(), Vec::new());

@@ -134150,6 +134150,87 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2645: THE LABELED ROUTE CENSUS IS CLEAN — and the spelling pass it led to found the streamed fold BOXING every number: an unboxed `Col::Num` fold makes every `sum`/`avg` it serves 1.16-2.0x faster, byte-identical
+
+Item 2644's cursor asked for a census: items 2643/2644 each found a route that refused a label filter
+only because nothing had asked, so how many more?
+
+### THE CENSUS: 33 shapes x 2 spellings, every route tagged by its RESULT
+
+The route-tag recipe (item 2642: each `.or_else(|| try_X(..))` wrapped in
+`.map(|b| { eprintln!("ROUTE try_X"); b })` in a temporary `exec.rs`, restored after) over
+count/count(prop)/sum/min/max/avg/count(DISTINCT), keyless and grouped by the far end or the
+source, at 1/2/3 hops — each in an UNLABELED and a LABELED spelling, OPTIMIZED plans, on
+`mixed_label_fixture(3000, 3)` where the label genuinely filters.
+
+**No labeled shape lands on `general` or pull mode where its unlabeled twin is fast.** Six pairs take
+DIFFERENT routes, all of them fast routes: 1-hop `count(*)`/`sum`/`min`/`max` (labeled ->
+`try_fused_hop_mask_agg`), 2-hop `count(*)` (`try_fused_count` vs `try_frontier_count`), 3-hop
+`count(*)` (`try_3hop_product_count` vs `try_frontier_count`). After items 2643/2644 there is no
+third label-refusing route to find.
+
+### THE SPELLING PASS: the differing pairs, timed where they mean the SAME thing
+
+On the vacuous fixture (every node `:P`) both spellings are one question, so a time gap is a
+spelling gap. wasm, F=4, 3 rounds, identical answers:
+
+```text
+    hop1count  0.27-0.29 ms  vs  hop1countnl 0.05-0.06   labeled 5.6x — VACUOUS-ONLY (O(1) edge count;
+                                                          on a real schema the label filters), not a target
+    hop1sum    0.25-0.26     vs  hop1sumnl   0.77-0.79   UNLABELED 3x SLOWER  <- the finding
+    hop1min    0.31-0.32     vs  hop1minnl   0.29         flat
+    hop2count  0.38-0.39     vs  hop2countnl 0.44-0.48    labeled faster
+    hop3count  0.56-0.57     vs  hop3countnl 0.53-0.55    flat
+```
+
+**Not a regression** — `hop1sumnl` was 0.84-0.95 ms on items 2640/2641 and has only improved since.
+The labeled spelling reaches `try_fused_hop_mask_agg`, which sums `f64`s straight off the column; the
+unlabeled one reaches the streamed fold, which fed every cell through `SumAcc::feed(col.value_at(i))`
+— a `Value` boxed and matched per row.
+
+### THE CHANGE: `SumAcc::feed_nums`
+
+A `Col::Num` holds no NULLs (`value_at` is always `Value::Num`, `is_null_at` always false), so
+`feed(Value::Num(x))` per row reduces to the duration check plus `total += x; cnt += 1`.
+`feed_nums(xs)` does exactly that — the SAME left fold in the same order, so the same bits — with
+the duration check hoisted. The fold uses it for any `Col::Num` argument, keyless and grouped.
+
+### MEASURED
+
+wasm, against item 2644's build, 3 order-alternated rounds, medians, every answer identical:
+
+```text
+    hop1sumnl    F=4          0.76-0.77 -> 0.38-0.41 ms   ~2.0x faster  (spelling gap 3x -> 1.5x)
+    hop3sumnl    F=6         43.2-44.9  -> 22.4-22.5      1.93-1.99x
+    hop3sum      F=6 MIXED   12.1-12.4  -> 7.8            1.55-1.59x
+    hop3avgcount F=4         18.5-19.1  -> 12.2-12.3      1.51-1.56x
+    hop3groupsrc F=6 MIXED   26.7-27.0  -> 22.9-23.2      1.16x   (grouped, per-row feed_nums)
+    hop3groupfar (count only), hop1sum (mask route) — CONTROLS                 flat
+```
+
+### TEETH, and an UNREACHABLE check
+
+`the_unboxed_fold_is_bit_identical_on_order_sensitive_floats` first PROVES its fixture is
+order-sensitive (a reversed sum differs in its bits — `fold_fixture`'s quarter-steps sum exactly in
+any order and could not), then compares streamed against materialized at blocks 1/7/59.
+`a_number_block_after_a_duration_block_declines_with_the_mixing_error` checks the error path at
+query level. `feed_nums_is_feed_per_number` pins the CONTRACT directly: bits, count, the mixing error,
+and an empty slice after a duration being no row.
+
+Five mutants against the WHOLE lib suite: `reversed-order` (caught by the order-sensitive test, ONE
+row), `cnt-not-counted` (7), `grouped-into-group0` (6). **`dur-check-removed` SURVIVED unpredicted, and
+its check is UNREACHABLE through the fold today**: a `Col::Num` comes only from a pure-number column,
+and a probe with `sum(CASE WHEN z.n < 30 THEN duration('P1D') ELSE z.k END)` — run with the check
+removed — still raised the mixing error from the BOXED path, because the `CASE` evaluates to `Gen`.
+It is kept as the contract's guard for the day the evaluator hands the fold a `Col::Num` after a
+duration, and pinned by the direct test. `empty-guard-removed` (predicted EQUIVALENT at the query
+level) is caught by the same direct test's empty-slice control. With it, ALL FIVE CAUGHT.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1452 + 4 + 13 + 727 + 0 (was 1449), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2644: SHIPPED — `try_node_grouped_count` sees through the ENDPOINT's label filter: the labeled far-keyed grouped count goes 1.64-2.07x faster and now matches its unlabeled spelling. The first cut taxed the UNLABELED spelling 1.19-1.23x, and the fix for that is the keeper
 
 Takes item 2643's priced residual: the labeled grouped far-keyed count was still 2.5x its unlabeled

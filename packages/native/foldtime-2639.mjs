@@ -42,6 +42,16 @@ const SHAPES = {
   hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
   hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
   hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',
+  // Item 2645: the census pairs whose ROUTES differ between spellings (equivalent on the vacuous
+  // fixture, so a time gap is a spelling gap).
+  hop1count: 'MATCH (a:P)-[:E]->(x:P) RETURN count(*) AS c',
+  hop1countnl: 'MATCH (a)-[:E]->(x) RETURN count(*) AS c',
+  hop1sumnl: 'MATCH (a)-[:E]->(x) RETURN sum(x.k) AS s',
+  hop1min: 'MATCH (a:P)-[:E]->(x:P) RETURN min(x.k) AS m',
+  hop1minnl: 'MATCH (a)-[:E]->(x) RETURN min(x.k) AS m',
+  hop2count: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P) RETURN count(*) AS c',
+  hop2countnl: 'MATCH (a)-[:E]->(x)-[:E]->(y) RETURN count(*) AS c',
+  hop3countnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

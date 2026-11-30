@@ -38663,3 +38663,99 @@ fn a_node_grouped_count_declines_a_label_filter_off_the_endpoint() {
         render(try_node_grouped_count(&unfiltered, &keys, &aggs, &st))
     );
 }
+
+// ---- item 2645: the streamed fold's UNBOXED number fold (`SumAcc::feed_nums`) -----------------
+
+/// The unboxed fold must be the SAME left fold as the boxed one, bit for bit — on values whose sum
+/// DEPENDS on the order they are added. The fixture proves that first (a reversed sum differs), so
+/// an order change in `feed_nums` cannot hide behind exactly-representable values the way it does
+/// on `fold_fixture`'s quarter-steps.
+#[test]
+fn the_unboxed_fold_is_bit_identical_on_order_sensitive_floats() {
+    let n = 60;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let x = 0.1 * i as f64 + 1e-3 * (i * i) as f64;
+            b.node(&["P"], &[("k", n_val(x))])
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..3 {
+            b.edge(ids[i], ids[(i * 7 + j * 13 + 1) % n], "E");
+        }
+    }
+    let st = b.build();
+    // TEETH: the far-end values of this walk sum differently forward and reversed.
+    let chain = hop(hop(scan("P"), 0), 1);
+    let vals: Vec<f64> = frontier_ids(&chain, &st)
+        .unwrap()
+        .iter()
+        .map(|&v| 0.1 * v as f64 + 1e-3 * (v as f64) * (v as f64))
+        .collect();
+    let fwd = vals.iter().fold(0.0, |a, x| a + x);
+    let rev = vals.iter().rev().fold(0.0, |a, x| a + x);
+    assert_ne!(
+        fwd.to_bits(),
+        rev.to_bits(),
+        "the fixture must be order-sensitive"
+    );
+
+    let q = "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN sum(z.k) AS s, avg(z.k) AS v";
+    let plan = optimized(q, &st);
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    for block in [1usize, 7, 59] {
+        let fbefore = FOLD_FRONTIER_SERVED.with(|c| c.get());
+        let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+        assert_eq!(got, want, "block {block}");
+        assert_eq!(
+            FOLD_FRONTIER_SERVED.with(|c| c.get()),
+            fbefore + 1,
+            "block {block}"
+        );
+    }
+}
+
+fn n_val(x: f64) -> Value {
+    Value::Num(x)
+}
+
+/// A NUMBER after a DURATION is `sum()`'s mixing error. `feed_nums` hoists that check out of the
+/// row loop, so it must still raise it — and the fold must then DECLINE, leaving the materialized
+/// path to raise its own message. Vertices 0-29 hold a duration, 30-59 a number, and a block of ONE
+/// source makes an early block's column all durations (`Gen`) and a later one a pure `Col::Num`.
+#[test]
+fn a_number_block_after_a_duration_block_declines_with_the_mixing_error() {
+    use crate::temporal::{Duration, Temporal};
+    let n = 60;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let k = if i < 30 {
+                Value::Temporal(Temporal::Duration(Duration {
+                    months: 0,
+                    days: 1,
+                    secs: 0,
+                    nanos: 0,
+                }))
+            } else {
+                n_val(i as f64)
+            };
+            b.node(&["P"], &[("k", k)])
+        })
+        .collect();
+    for i in 0..n {
+        b.edge(ids[i], ids[(i + 1) % n], "E");
+    }
+    let st = b.build();
+    let plan = optimized("MATCH (a)-[:E]->(z) RETURN sum(z.k) AS s", &st);
+    let want = with_fold_block(usize::MAX, || try_run(&plan, &st)).unwrap_err();
+    let before = fold_served();
+    let got = with_fold_block(1, || try_run(&plan, &st)).unwrap_err();
+    assert_eq!(got, want);
+    assert!(
+        want.contains("mix"),
+        "expected the mixing error, got {want}"
+    );
+    assert_eq!(fold_served(), before, "a faulting fold must not be SERVED");
+}
