@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2650: A CLEAN NULL, AND THE THREAD'S CROSS-LANGUAGE CHECK — the GREMLIN surface inherits items 2639-2648 on the Rust/wasm engine: every Gremlin multi-hop aggregate holds 0.00 MiB at fanout 6 and 8, and its time matches the GQL spelling within ~2%. Plus: the write-side memory levers are ALL closed or owner-gated
+
+### THE CURSOR'S NOMINATED TARGET WAS ALREADY CLOSED
+
+Item 2649's cursor nominated item 2432's write-path churn (a property write churns O(K) to store a flat
+73 B). Item 2432 itself says **"THIS IS A PRICE, NOT A TARGET"**: the mechanism is the frozen immutable
+property bag, `CLOSED.md` records it CLOSED BY DESIGN ("Do not 'fix' it without replacing that
+design"), and the only other write-side memory lever — item 2509's `txEvents` (145 B per update in a
+transaction) — is **owner decision #8**. So the write side has nothing to take, and the cursor said
+otherwise for one tick; corrected here.
+
+### THE GAP THAT WAS ACTUALLY OPEN: no Gremlin shape had been measured
+
+Every peak and time figure in items 2639-2648 is a GQL query. Gremlin lowers to the same `ir::Plan`
+through a different builder, so a Gremlin `.values('k').sum()` could plan around the streamed fold
+(its `values` step inserts a `PropertyExists` filter, which frontier mode cannot walk). Measured
+rather than assumed: `wasmmem-2425.mjs` and `foldtime-2639.mjs` now dispatch a shape beginning `g.`
+through `g.gremlin`.
+
+```text
+    alloc:wasm, N=20,000                       F=6         F=8
+      g.V().out('E').out('E').values('k').sum()          0.00 MiB
+      g.V().out('E')x3.values('k').sum()          0.00        0.00
+      g.V().out('E')x3.count()                    0.00
+      g.V().out('E')x3.groupCount().by('k')       0.00        0.00
+      hop3sum (GQL, control)                      0.00
+
+    time, F=6, 3 rounds, medians (ms)            GQL           Gremlin
+      2-hop sum   (hop2sumnl / g2sum)            2.47-2.68     2.45-2.49
+      3-hop sum   (hop3sumnl / g3sum)           16.84-17.05   16.88-17.33
+```
+
+Same answers on both surfaces (34,534,404 and 207,206,424). **The cross-language spellings cost the
+same and both are bounded** — which is the `ir::Plan` design's claim, measured for this thread.
+
+### WHAT THIS LEAVES
+
+The memory thread's curated targets are exhausted: the streamed fold (2639-2649) is done; the
+node-first grouped `sum` needs an exactness argument or an owner ruling; the write path is closed by
+design; `txEvents` is owner decision #8; the Gremlin `repeat` frontier is owner decision (item 2476).
+Further allocation work needs DISCOVERY — sweeping the instruments over shapes they have not yet seen
+(DISTINCT and `count(DISTINCT)` over multi-hop chains, OPTIONAL chains, var-length) — rather than
+re-pricing a recorded lever.
+
+GATES. No engine change. `bun run fmt` / `fmt:check` / `lint` / `check` 0 for the two probes.
+
 ## Item 2649: CLOSED BY MEASUREMENT, NOTHING CHANGED — the streamed fold's `FOLD_TARGET_ROWS = 65,536` (chosen at item 2639 without a sweep) is the right value: 16K pays block overhead, 1M breaks the memory bound, and 256K's edge is inside the noise
 
 Item 2639 sized each streamed block to aim at 65,536 rows and never swept it. Four wasm arms, the

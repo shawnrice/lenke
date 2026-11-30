@@ -79,6 +79,12 @@ const SHAPES = {
   hop2sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y) RETURN sum(y.k) AS s',
   hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
   hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
+  // Item 2650: the GREMLIN surface on the same engine — every shape above is GQL, and Gremlin
+  // lowers to the same plan through a different builder. A shape starting `g.` runs via `gremlin`.
+  g2sum: "g.V().out('E').out('E').values('k').sum()",
+  g3sum: "g.V().out('E').out('E').out('E').values('k').sum()",
+  g3count: "g.V().out('E').out('E').out('E').count()",
+  g3group: "g.V().out('E').out('E').out('E').groupCount().by('k')",
   hop3groupsumfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
   hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',
 };
@@ -208,7 +214,7 @@ for (const name of names) {
   let rows = 0;
 
   try {
-    const out = g.query(q);
+    const out = q.startsWith('g.') ? g.gremlin(q) : g.query(q);
 
     rows = Array.isArray(out) ? out.length : 0;
   } catch (err) {

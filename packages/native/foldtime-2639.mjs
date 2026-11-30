@@ -54,6 +54,9 @@ const SHAPES = {
   hop3countnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c',
   // Item 2646: a far-keyed grouped SUM (frontier mode), beside the source-keyed one (pull mode).
   hop3groupsumfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
+  // Item 2650: the Gremlin spellings of hop2sumnl / hop3sumnl (same engine, same question).
+  g2sum: "g.V().out('E').out('E').values('k').sum()",
+  g3sum: "g.V().out('E').out('E').out('E').values('k').sum()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
@@ -105,7 +108,7 @@ let answer = '';
 
 for (let r = 0; r < REPS; r += 1) {
   const t0 = performance.now();
-  const out = g.query(q);
+  const out = q.startsWith('g.') ? g.gremlin(q) : g.query(q);
 
   times.push(performance.now() - t0);
   // A large answer is HASHED over its SORTED rows: two routes may return rows in different orders
