@@ -38357,16 +38357,112 @@ fn frontier_mode_fold_matches_materialized() {
     }
 }
 
-/// CONTROL for the mode counter: a LABELED chain carries label filters, so it is not a pure
-/// Scan/Expand chain and must stream through `pull_body`, not frontier mode.
+/// CONTROL for the mode counter: a PROPERTY filter in the chain is not a frontier walk, so the
+/// fold must stream through `pull_body`, not frontier mode. (Item 2642 wrote this control with a
+/// LABELED chain; item 2643 taught the frontier walk `IsLabeled`, and the raw plan these tests run
+/// spells labels as `'P' IN labels(slot)` — the control stayed green for a reason its comment no
+/// longer stated. A property filter is unwalkable in either spelling.)
 #[test]
-fn a_labeled_chain_streams_in_pull_mode() {
+fn a_property_filtered_chain_streams_in_pull_mode() {
     let st = fold_fixture(60, 3);
-    let plan = crate::gql::parse(FOLD_Q).unwrap();
+    let plan = crate::gql::parse(
+        "MATCH (a)-[:E]->(b)-[:E]->(c) WHERE b.k > 1 RETURN sum(c.k) AS s, count(*) AS n",
+    )
+    .unwrap();
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
     let (before, fbefore) = (fold_served(), FOLD_FRONTIER_SERVED.with(|c| c.get()));
-    with_fold_block(7, || run(&plan, &st));
+    let got = with_fold_block(7, || fold_render(&run(&plan, &st)));
+    assert_eq!(got, want);
     assert_eq!(fold_served(), before + 1);
     assert_eq!(FOLD_FRONTIER_SERVED.with(|c| c.get()), fbefore);
+}
+
+/// A MIXED-label graph, where a label genuinely filters: vertex `i` is `P` when `i % 3 != 0`,
+/// else `Q`. Every node has `k`; edges branch on the repeat index (see `fold_fixture`).
+fn mixed_label_fixture(n: usize, fanout: usize) -> Store {
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let label = if i % 3 == 0 { "Q" } else { "P" };
+            b.node(&[label], &[("k", Value::Num((i % 7) as f64 + 0.25))])
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..fanout {
+            b.edge(ids[i], ids[(i * 7 + j * 13 + 1) % n], "E");
+        }
+    }
+    b.build()
+}
+
+fn optimized(q: &str, st: &Store) -> Plan {
+    crate::opt::optimize_indexed(
+        crate::gql::parse(q).unwrap(),
+        st as &dyn crate::opt::IndexOracle,
+    )
+}
+
+/// THE LABELED FRONTIER WALK (item 2643): the OPTIMIZED plan spells a label as `IsLabeled`, which
+/// the frontier walk now applies. On a graph where the label FILTERS, the frontier-mode fold must
+/// answer what the RAW plan's general path answers (an independent spelling, `'P' IN labels(..)`,
+/// evaluated row by row) — keyless and grouped, at several block sizes.
+#[test]
+fn a_labeled_chain_streams_in_frontier_mode_on_a_mixed_graph() {
+    let st = mixed_label_fixture(90, 3);
+    for q in [
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN sum(c.k) AS s, count(*) AS n",
+        "MATCH (a)-[:E]->(b:Q)-[:E]->(c) RETURN c.k AS g, avg(c.k) AS v",
+        "MATCH (a:Q)-[:E]->(b)-[:E]->(c:P) RETURN count(*) AS n, sum(c.k) AS s",
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&raw, &st)));
+        let opt = optimized(q, &st);
+        for block in [1usize, 7, 29] {
+            let (before, fbefore) = (fold_served(), FOLD_FRONTIER_SERVED.with(|c| c.get()));
+            let got = with_fold_block(block, || fold_render(&run(&opt, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+            assert_eq!(
+                fold_served(),
+                before + 1,
+                "block {block} did not stream: {q}"
+            );
+            assert_eq!(
+                FOLD_FRONTIER_SERVED.with(|c| c.get()),
+                fbefore + 1,
+                "block {block} streamed but NOT in frontier mode: {q}"
+            );
+        }
+    }
+}
+
+/// `frontier_ids` through `IsLabeled` filters is the filtered frontier IN ORDER: its length is the
+/// general path's `count(*)` and its sequence is the raw plan's last slot, row by row.
+#[test]
+fn a_labeled_frontier_is_the_general_paths_last_slot_in_order() {
+    let st = mixed_label_fixture(90, 3);
+    let q = "MATCH (a:P)-[:E]->(b:Q)-[:E]->(c:P) RETURN c AS c";
+    let Plan::Project { input, .. } = optimized(q, &st) else {
+        panic!("expected a projection");
+    };
+    assert!(
+        frontier_walkable(&input),
+        "an IsLabeled chain must be walkable"
+    );
+    let got = frontier_ids(&input, &st).unwrap();
+    let raw = crate::gql::parse(q).unwrap();
+    let Plan::Project { input: raw_in, .. } = &raw else {
+        panic!("expected a projection");
+    };
+    let b = pull(raw_in, &st, false).unwrap();
+    let Col::Nodes(want) = b.slot(b.slots.len() - 1) else {
+        panic!("expected a node frontier");
+    };
+    assert!(
+        !got.is_empty() && got.len() < 90 * 9,
+        "the labels must filter: {}",
+        got.len()
+    );
+    assert_eq!(&got, want);
 }
 
 /// `frontier_ids_from` over consecutive seed blocks concatenates to `frontier_ids` over all of
@@ -38417,4 +38513,78 @@ fn an_expand_off_the_frontier_is_not_walkable() {
     };
     assert!(!frontier_walkable(&off));
     assert!(frontier_ids_from(&off, &st, &[0]).is_none());
+}
+
+fn hop(input: Plan, from: usize) -> Plan {
+    Plan::Expand {
+        input: Box::new(input),
+        from,
+        dir: crate::ir::Dir::Out,
+        edge_label: vec!["E".into()],
+        bind_edge: false,
+        double_loops: false,
+    }
+}
+
+fn labeled(input: Plan, slot: usize, labels: &[&str]) -> Plan {
+    Plan::Filter {
+        input: Box::new(input),
+        pred: Expr::IsLabeled {
+            slot,
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+        },
+    }
+}
+
+/// `IsLabeled` means ANY of its labels. A two-label filter over a graph where every vertex is `P`
+/// or `Q` keeps the WHOLE frontier; each label alone keeps a strict subset. Hand-built, because
+/// the GQL optimizer emits single-label filters on the patterns these tests use — so no query-level
+/// test could see a walk that honoured only the first label (item 2643's `first-label-only` mutant
+/// survived the whole lib suite until this).
+#[test]
+fn a_two_label_frontier_filter_keeps_either_label() {
+    let st = mixed_label_fixture(90, 3);
+    let chain = hop(hop(scan("P"), 0), 1);
+    let all = frontier_ids(&chain, &st).unwrap();
+    let both = frontier_ids(&labeled(chain.clone(), 2, &["P", "Q"]), &st).unwrap();
+    let p = frontier_ids(&labeled(chain.clone(), 2, &["P"]), &st).unwrap();
+    let q = frontier_ids(&labeled(chain.clone(), 2, &["Q"]), &st).unwrap();
+    assert_eq!(both, all, "P|Q covers every vertex");
+    assert!(!p.is_empty() && !q.is_empty() && p.len() + q.len() == all.len());
+    // The SEEDED walk applies it identically.
+    let seeds = frontier_ids(&scan("P"), &st).unwrap();
+    let mut joined = Vec::new();
+    for chunk in seeds.chunks(7) {
+        joined.extend(
+            frontier_ids_from(&labeled(chain.clone(), 2, &["Q", "P"]), &st, chunk).unwrap(),
+        );
+    }
+    assert_eq!(joined, all);
+}
+
+/// A label filter that tests an EARLIER slot is not a frontier filter: applying it to the frontier
+/// would test the wrong vertex. Both walks must refuse it, and `frontier_walkable` must say so up
+/// front. Unreachable from GQL (the optimizer places each label test right after its own slot),
+/// which is exactly why only a hand-built plan can pin it.
+#[test]
+fn a_label_filter_off_the_frontier_slot_is_refused() {
+    let st = mixed_label_fixture(30, 2);
+    let off = labeled(hop(scan("P"), 0), 0, &["Q"]); // tests the SOURCE, slot 0, after a hop
+    assert!(frontier_ids(&off, &st).is_none());
+    assert!(frontier_ids_from(&off, &st, &[1, 2]).is_none());
+    assert!(!frontier_walkable(&off));
+    // CONTROL: the same filter on the frontier slot is walkable.
+    assert!(frontier_walkable(&labeled(hop(scan("P"), 0), 1, &["Q"])));
+}
+
+/// `frontier_walkable` sees through a LABEL filter and nothing else: a property filter is not a
+/// frontier walk. Its `Filter` arm is masked in the fold by `chain_width`, which also sees through
+/// labels only — so the fold's own tests cannot reach this check, and a direct call must.
+#[test]
+fn a_property_filter_is_not_walkable() {
+    let prop_filtered = Plan::Filter {
+        input: Box::new(hop(scan("P"), 0)),
+        pred: cmp(CompareOp::Gt, prop(1, "k"), lit(n(1.0))),
+    };
+    assert!(!frontier_walkable(&prop_filtered));
 }

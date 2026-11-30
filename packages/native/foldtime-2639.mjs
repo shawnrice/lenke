@@ -21,6 +21,7 @@ const WASM =
   '../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm';
 const NODES = Number(process.env.NODES ?? 20_000);
 const FANOUT = Number(process.env.FANOUT ?? 4);
+const LABELMIX = process.env.LABELMIX === '1';
 const SHAPE = process.env.SHAPE ?? 'hop3sum';
 const REPS = Number(process.env.REPS ?? 14);
 const WARM = 3;
@@ -58,7 +59,14 @@ const lines = [];
 
 for (let i = 0; i < NODES; i += 1) {
   lines.push(
-    JSON.stringify({ type: 'node', id: `v${i}`, labels: ['P'], properties: { k: i % 97, n: i } }),
+    JSON.stringify({
+      type: 'node',
+      id: `v${i}`,
+      // LABELMIX=1 (item 2643): every third vertex is `Q`, so a `:P` pattern genuinely FILTERS —
+      // the realistic regime. The default (all `P`) is vacuous and measures an unreachable arm.
+      labels: [LABELMIX && i % 3 === 0 ? 'Q' : 'P'],
+      properties: { k: i % 97, n: i },
+    }),
   );
 }
 

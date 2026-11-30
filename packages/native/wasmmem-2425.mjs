@@ -50,6 +50,7 @@ const NODES = Number(process.env.NODES ?? 50_000);
  * the row count to outgrow the element count. Above fanout 1 a k-hop returns `|V| * F^k`.
  */
 const FANOUT = Number(process.env.FANOUT ?? 1);
+const LABELMIX = process.env.LABELMIX === '1';
 const SHAPE = process.env.SHAPE ?? 'all';
 const PAGE = 65_536;
 const MIB = 1024 * 1024;
@@ -87,7 +88,14 @@ const ndjson = (nodes) => {
 
   for (let i = 0; i < nodes; i += 1) {
     lines.push(
-      JSON.stringify({ type: 'node', id: `v${i}`, labels: ['P'], properties: { k: i % 97, n: i } }),
+      JSON.stringify({
+        type: 'node',
+        id: `v${i}`,
+        // LABELMIX=1 (item 2643): every third vertex is `Q`, so a `:P` pattern genuinely FILTERS —
+        // the realistic regime. The default (all `P`) is vacuous and measures an unreachable arm.
+        labels: [LABELMIX && i % 3 === 0 ? 'Q' : 'P'],
+        properties: { k: i % 97, n: i },
+      }),
     );
   }
 

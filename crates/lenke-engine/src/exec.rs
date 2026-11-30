@@ -4839,8 +4839,36 @@ fn frontier_ids(plan: &Plan, store: &Store) -> Option<Vec<u32>> {
             }
             Some(out)
         }
+        // A frontier `IsLabeled` filter (item 2643) — `chain_width` already sees through it, and
+        // its contract is that a frontier path re-applies what it sees through. Before this arm
+        // every labeled chain made `frontier_ids` return `None`, so every frontier route
+        // declined a labeled pattern, and a realistic schema labels its patterns.
+        Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { slot, labels },
+        } => {
+            if *slot + 1 != chain_width(input)? {
+                return None; // the filter must test the current frontier
+            }
+            Some(keep_labeled(frontier_ids(input, store)?, labels, store))
+        }
         _ => None,
     }
+}
+
+/// Keep only the frontier nodes carrying ANY of `labels` — `IsLabeled`'s meaning, applied the way
+/// `frontier_counts` applies it: a membership bitset built once (O(total label membership)), then
+/// O(1) per node. Order is preserved, so the filtered frontier is the rows the general path keeps,
+/// in the order it keeps them (item 2643).
+fn keep_labeled(mut ids: Vec<u32>, labels: &[String], store: &Store) -> Vec<u32> {
+    let mut member = vec![false; store.node_count()];
+    for l in labels {
+        for &id in store.nodes_with_label(l) {
+            member[id as usize] = true;
+        }
+    }
+    ids.retain(|&id| member[id as usize]);
+    ids
 }
 
 /// [`frontier_ids`] SEEDED: the same walk with the chain's leaf (Scan/IndexSeek/RangeSeek)
@@ -4874,6 +4902,19 @@ pub(super) fn frontier_ids_from(plan: &Plan, store: &Store, seed: &[u32]) -> Opt
             }
             Some(out)
         }
+        Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { slot, labels },
+        } => {
+            if *slot + 1 != chain_width(input)? {
+                return None;
+            }
+            Some(keep_labeled(
+                frontier_ids_from(input, store, seed)?,
+                labels,
+                store,
+            ))
+        }
         _ => None,
     }
 }
@@ -4887,6 +4928,10 @@ pub(super) fn frontier_walkable(plan: &Plan) -> bool {
         Plan::Expand { input, from, .. } => {
             chain_width(input).is_some_and(|w| *from + 1 == w) && frontier_walkable(input)
         }
+        Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { slot, .. },
+        } => chain_width(input).is_some_and(|w| *slot + 1 == w) && frontier_walkable(input),
         _ => false,
     }
 }
@@ -4894,7 +4939,11 @@ pub(super) fn frontier_walkable(plan: &Plan) -> bool {
 /// The LEAF of a pure Scan/Expand chain — the plan `frontier_ids` seeds from.
 pub(super) fn chain_leaf(plan: &Plan) -> &Plan {
     match plan {
-        Plan::Expand { input, .. } => chain_leaf(input),
+        Plan::Expand { input, .. }
+        | Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { .. },
+        } => chain_leaf(input),
         other => other,
     }
 }

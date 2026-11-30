@@ -134150,6 +134150,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2643: SHIPPED — every frontier route declined a LABELED chain, because `frontier_ids` could not walk the `IsLabeled` filter `chain_width` already saw through. Taught it: labeled multi-hop aggregates 1.40-1.64x faster, on a graph where the labels genuinely FILTER as well as on a vacuous one
+
+Item 2642 left a 3.8x "label-vacuity gap" on its cursor: `hop3groupfar` (every node `:P`) ~75 ms
+against its unlabeled spelling at 20.3. Read [[label-vacuity-gates-fast-paths]] first, and it
+reframed the target: closing a gap that exists only on a label-HOMOGENEOUS fixture serves graphs
+nobody has. The question worth asking was WHY the labeled spelling could not take the frontier
+routes at all — because a real schema labels its patterns, and there the label genuinely filters.
+
+### THE MECHANISM: a seen-through filter that nothing could walk
+
+`chain_width` already sees through a frontier `Filter(IsLabeled)` (its contract: "a count-fold path
+re-walks and re-CHECKS for itself every filter the width sees through"), and `frontier_counts`
+applies one. **`frontier_ids` did not** — it returned `None` on any `Filter` — so every caller that
+gates on `chain_width` and then asks `frontier_ids` (nine call sites: `try_frontier_aggregate`,
+`try_node_grouped_count`, `try_frontier_group_fold`, the streamed fold's frontier mode, two in
+`distinct.rs`, three more in `fastpath.rs`) declined every labeled chain. The GQL optimizer spells
+`(c:P)` as exactly that filter (`IsLabeled { slot, labels }` after each `Expand`; the RAW plan has
+`'P' IN labels(slot)`).
+
+### THE CHANGE
+
+`frontier_ids` and `frontier_ids_from` gain the `Filter(IsLabeled)` arm, applied as
+`frontier_counts` applies it — a membership bitset built once, `retain` preserving order — and only
+when the filter tests the CURRENT frontier slot. `frontier_walkable` and `chain_leaf` see through
+it. Order is preserved, so a source's subtree stays contiguous and item 2642's block-concatenation
+property still holds.
+
+### MEASURED
+
+wasm, N=20,000, against item 2642's build, 3 order-alternated rounds, medians, every answer
+md5-identical over sorted rows. `LABELMIX=1` (new, in both probes) makes every third vertex `Q`, so
+a `:P` pattern genuinely filters:
+
+```text
+                                   VACUOUS (all :P)                 MIXED (LABELMIX=1)
+    hop3sum        F=6    70.7-71.6 -> 45.8-47.1  1.52-1.56x    19.3-19.7 -> 12.1-12.3  1.58-1.63x
+    hop3groupfar   F=6    75.2-75.4 -> 50.7-52.1  1.45-1.48x    20.3      -> 13.2       1.54x
+    hop3groupfarhi F=6                                          22.8      -> 15.6-16.2  1.40-1.46x
+    hop3sum        F=4                                           6.66-6.76 -> 4.12-4.28 1.56-1.64x
+    hop3groupsrc   F=6 (key reads the SOURCE: pull mode, CONTROL)               flat
+    hop3sumnl      F=6 (unlabeled: already frontier, CONTROL)                   flat
+```
+
+Peak was already 0.00 MiB on both arms at F=6 (items 2639-2642). The labeled `hop3sum` (46 ms) now
+matches its unlabeled spelling (44); **the grouped far-keyed shape is still 2.5x its unlabeled
+spelling (51 vs 20)**, because `try_node_grouped_count` requires a bare `Expand` at the top and the
+labeled plan ends in the far end's `Filter` — the NEXT target, not taken here.
+
+### TEETH, and the masking a mutant found
+
+New: `a_labeled_chain_streams_in_frontier_mode_on_a_mixed_graph` (optimized plan, a graph where the
+label filters, against the RAW plan's general path as an independent spelling),
+`a_labeled_frontier_is_the_general_paths_last_slot_in_order`, `a_two_label_frontier_filter_keeps_either_label`,
+`a_label_filter_off_the_frontier_slot_is_refused`, `a_property_filter_is_not_walkable`. And item
+2642's `a_labeled_chain_streams_in_pull_mode` was WRONG once this landed — it stayed green only
+because exec tests run the RAW plan, whose `labels(..)` spelling is not walkable; renamed
+`a_property_filtered_chain_streams_in_pull_mode` and rebuilt on a property filter.
+
+Five mutants against the WHOLE lib suite under `timeout 900 systemd-run … MemoryMax=16G`. First
+sweep: `slot-check-removed` and `first-label-only` SURVIVED as predicted (GQL emits single-label
+filters placed on their own slot), and **`walkable-any-filter` SURVIVED UNPREDICTED — masked, not
+dead**: the fold consults `frontier_walkable` only after `chain_width` returns `Some`, and
+`chain_width` sees through LABEL filters alone, so the arm's predicate check never meets anything
+else. All three need a hand-built plan; with the three direct tests, ALL FIVE CAUGHT —
+`membership-inverted` (6 rows), `seeded-filter-ignored` (3, including both differential fuzzers),
+`walkable-any-filter` (2), and ONE-TEST margins `slot-check-removed`
+(`a_label_filter_off_the_frontier_slot_is_refused`) and `first-label-only`
+(`a_two_label_frontier_filter_keeps_either_label`).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1447 + 4 + 13 + 727 + 0 (was 1442), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2642: SHIPPED — the streamed fold gains a FRONTIER mode and takes every shape above both frontier routes: the unlabeled multi-hop `sum` goes 97.63/190.38 MiB -> 0.00 at fanouts 6/8 AND 1.04-1.17x faster. A plain reorder would have cost 1.05-1.17x, and that number is why the mode exists
 
 Takes item 2641's recorded residual: `MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN sum(z.k)` held
@@ -134312,7 +134386,7 @@ is EQUIVALENT (predicted: it re-offers a shape that already declined).
 RETURN sum(z.k)`) on both arms — a different route above the keyless streamed call
   (`try_frontier_aggregate`, which has NO size gate, or an earlier frontier property aggregate).
   The labeled spelling is 0.00. Priced, not taken.
-- **A 3.8x label-vacuity spelling gap**: `hop3groupnl` (unlabeled) 20.3 ms against `hop3groupfar`
+- ~~**A 3.8x label-vacuity spelling gap**~~ **REFRAMED AND HALF-TAKEN AT ITEM 2643 (labeled frontier walks, 1.40-1.64x; the grouped far-keyed shape is still 2.5x)**: `hop3groupnl` (unlabeled) 20.3 ms against `hop3groupfar`
   (every node `:P`, which on this fixture is vacuous) 76.0 ms, same answer (md5 `ed65bc2c83` on
   both). The known class ([[label-vacuity-gates-fast-paths]]); not taken.
 
