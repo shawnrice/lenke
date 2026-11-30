@@ -4926,6 +4926,110 @@ pub(super) fn frontier_ids_from(plan: &Plan, store: &Store, seed: &[u32]) -> Opt
     }
 }
 
+/// How many `Expand` hops a chain has, seen through label filters.
+fn expand_hops(plan: &Plan) -> usize {
+    match plan {
+        Plan::Expand { input, .. } => 1 + expand_hops(input),
+        Plan::Filter { input, .. } => expand_hops(input),
+        _ => 0,
+    }
+}
+
+/// A chain's node ids at slot `slot`, as an ITERATOR (item 2654). For a frontier-walkable chain whose
+/// `slot` is the endpoint it yields them block by block through [`frontier_ids_from`] — the
+/// streamed fold's adaptive sizing and `cfg(test)` block override — so a caller that dedups or folds
+/// as it iterates never holds the whole frontier; blocks concatenate to `frontier_ids`' order. Any
+/// other chain is pulled ONCE and its slot handed over whole. `failed()` reports a block that could
+/// not be walked mid-stream, so a caller declines instead of trusting a truncated sequence.
+pub(super) enum FrontierStream<'a> {
+    Whole(Option<Vec<u32>>),
+    Blocks {
+        chain: &'a Plan,
+        store: &'a Store,
+        seeds: Vec<u32>,
+        start: usize,
+        block: usize,
+        rows: usize,
+        forced: Option<usize>,
+        failed: bool,
+    },
+}
+
+impl<'a> FrontierStream<'a> {
+    pub(super) fn new(chain: &'a Plan, store: &'a Store, slot: usize) -> Option<Self> {
+        // ONLY past one hop (item 2654, measured): a one-hop frontier is at most |E| and a scan's
+        // |V| — the graph's own size, nothing to bound — and the per-item iterator cost 7-8% there
+        // (`out().values(k).dedup()` 1.65-1.70 -> 1.79-1.84 ms, `values(k).dedup()` 0.38-0.44 ->
+        // 0.41-0.47). From two hops the frontier outgrows the graph and blocks pay.
+        if expand_hops(chain) >= 2
+            && frontier_walkable(chain)
+            && chain_width(chain) == Some(slot + 1)
+        {
+            let forced = aggregation::forced_fold_block().map(|b| b.max(1));
+            return Some(FrontierStream::Blocks {
+                chain,
+                store,
+                seeds: frontier_ids(chain_leaf(chain), store)?,
+                start: 0,
+                block: forced.unwrap_or(1024),
+                rows: 0,
+                forced,
+                failed: false,
+            });
+        }
+        let mut b = pull(chain, store, false).ok()?;
+        // MOVE the slot's column out of the batch rather than cloning it.
+        let Some(Col::Nodes(ids)) = b
+            .slots
+            .get_mut(slot)
+            .map(|c| std::mem::replace(c, Col::Nodes(Vec::new())))
+        else {
+            return None;
+        };
+        Some(FrontierStream::Whole(Some(ids)))
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        matches!(self, FrontierStream::Blocks { failed: true, .. })
+    }
+}
+
+impl FrontierStream<'_> {
+    /// The next CHUNK of ids, owned: the whole slot once (moved, not cloned), or the next block.
+    /// Handing out slices keeps the caller's inner loop a plain slice loop — a per-ID iterator
+    /// `next()` cost the one-hop `values(k).dedup()` 1.25x (item 2654, measured, then reverted).
+    pub(super) fn next_chunk(&mut self) -> Option<Vec<u32>> {
+        match self {
+            FrontierStream::Whole(v) => v.take(),
+            FrontierStream::Blocks {
+                chain,
+                store,
+                seeds,
+                start,
+                block,
+                rows,
+                forced,
+                failed,
+            } => {
+                if *failed || *start >= seeds.len() {
+                    return None;
+                }
+                let end = start.saturating_add(*block).min(seeds.len());
+                let Some(f) = frontier_ids_from(chain, store, &seeds[*start..end]) else {
+                    *failed = true;
+                    return None;
+                };
+                *rows += f.len();
+                *start = end;
+                *block = forced.unwrap_or_else(|| {
+                    (65_536usize.saturating_mul(*start) / (*rows).max(1)).clamp(1, 65_536)
+                });
+                Some(f)
+            }
+        }
+    }
+}
+
 /// Can [`frontier_ids_from`] walk this chain? Structurally, without walking it: every `Expand`
 /// expands the CURRENT frontier. Checked up front so the streamed fold picks its mode once and a
 /// chain that frontier mode cannot walk takes the `pull_body` mode instead of declining.

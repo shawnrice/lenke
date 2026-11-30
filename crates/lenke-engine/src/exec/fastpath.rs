@@ -1776,12 +1776,12 @@ pub(super) fn try_distinct_value_col(input: &Plan, store: &Store) -> Option<Batc
         } if fslot == slot && fkey == key => (input.as_ref(), true),
         other => (other, false),
     };
-    let frontier = pull(pin, store, false).ok()?;
     // The property may sit on any bound slot — slot 0 for `values(k).dedup()`, but the
-    // hop endpoint (e.g. slot 2) for `out().out().values(k).dedup()`.
-    let Col::Nodes(ids) = frontier.slot(*slot) else {
-        return None;
-    };
+    // hop endpoint (e.g. slot 2) for `out().out().values(k).dedup()`. STREAMED (item 2654): a
+    // walkable chain's endpoint ids arrive block by block, so `out()x3.values(k).dedup()` no longer
+    // pulls every slot of every path (146.31 MiB at fanout 6, 316.81 at 8, for 97 values) — the
+    // typed dedup below only ever needed one id at a time.
+    let mut ids = FrontierStream::new(pin, store, *slot)?;
     // One loop per representation. They are deliberately separate rather than one loop behind a
     // key closure: this function's neighbours in this file record (items 375, 844) that sharing a
     // body across typed arms taxes the arm that was already fast.
@@ -1792,7 +1792,8 @@ pub(super) fn try_distinct_value_col(input: &Plan, store: &Store) -> Option<Batc
             let mut seen = $new_seen;
             let mut out = Vec::new();
 
-            for &id in ids {
+            while let Some(chunk) = ids.next_chunk() {
+            for &id in &chunk {
                 if id == u32::MAX {
                     return None; // a NULL value in the dedup — let the general path handle it
                 }
@@ -1826,7 +1827,11 @@ pub(super) fn try_distinct_value_col(input: &Plan, store: &Store) -> Option<Batc
                     out.push($val(i));
                 }
             }
+            }
 
+            if ids.failed() {
+                return None; // a block could not be walked: never trust a truncated stream
+            }
             return Some(Batch::of(vec![$col(out)]));
         }};
     }
@@ -1878,31 +1883,36 @@ pub(super) fn try_distinct_value_col(input: &Plan, store: &Store) -> Option<Batc
             let mut seen: FnvSet<&str> = FnvSet::default();
             let mut out: Vec<GStr> = Vec::new();
 
-            for &id in ids {
-                if id == u32::MAX {
-                    return None;
-                }
-
-                let i = id as usize;
-
-                if !present[i] {
-                    // A stored present null is a VALUE — see the macro above (item 858).
-                    if nulls[i] {
+            while let Some(chunk) = ids.next_chunk() {
+                for &id in &chunk {
+                    if id == u32::MAX {
                         return None;
                     }
 
-                    if absent_dropped {
-                        continue;
+                    let i = id as usize;
+
+                    if !present[i] {
+                        // A stored present null is a VALUE — see the macro above (item 858).
+                        if nulls[i] {
+                            return None;
+                        }
+
+                        if absent_dropped {
+                            continue;
+                        }
+
+                        return None;
                     }
 
-                    return None;
-                }
-
-                if seen.insert(data[i].as_ref()) {
-                    out.push(data[i].clone());
+                    if seen.insert(data[i].as_ref()) {
+                        out.push(data[i].clone());
+                    }
                 }
             }
 
+            if ids.failed() {
+                return None;
+            }
             Some(Batch::of(vec![Col::Str(out)]))
         }
         Column::Bool {

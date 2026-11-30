@@ -39157,3 +39157,71 @@ fn a_non_distinct_collect_does_not_stream() {
     ))
     .is_none());
 }
+
+// ---- item 2654: Gremlin `values(k).dedup()` streams its endpoint ids ---------------------------
+
+/// The general `DistinctBy` — the code the exec arm runs when no route claims the shape — reproduced
+/// DIRECTLY, so the oracle cannot dispatch through the route under test.
+fn general_distinct_by(input: &Plan, key_slots: &[usize], st: &Store) -> Batch {
+    let batch = pull(input, st, false).unwrap();
+    let typed = distinct_by_typed(&batch, key_slots);
+    let mut seen_ids = SeenIds::default();
+    let mut seen_bytes: FnvSet<Vec<u8>> = FnvSet::default();
+    let keep = distinct_by_keep(&batch, key_slots, typed, &mut seen_ids, &mut seen_bytes);
+    batch.gather(&keep)
+}
+
+/// `out()` x3 `.values(k).dedup()` — Num, Str and Bool columns — through
+/// `try_distinct_value_col` at forced blocks 1 and 7, against the general `DistinctBy`, IN ORDER.
+#[test]
+fn a_streamed_gremlin_value_dedup_matches_the_general_distinct_by() {
+    let st = distinct_fixture();
+    for key in ["k", "s", "b"] {
+        let q = format!("g.V().out('E').out('E').out('E').values('{key}').dedup()");
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(&q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let Plan::DistinctBy { input, key_slots } = &plan else {
+            panic!("expected DistinctBy for {q}: {plan:?}");
+        };
+        let want = general_distinct_by(input, key_slots, &st);
+        for block in [1usize, 7] {
+            let got = with_fold_block(block, || try_distinct_value_col(input, &st))
+                .unwrap_or_else(|| panic!("block {block} declined: {q}"));
+            let rows = |b: &Batch| -> Vec<String> {
+                (0..b.rows())
+                    .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+                    .collect()
+            };
+            assert_eq!(rows(&got), rows(&want), "block {block}: {q}");
+        }
+    }
+}
+
+/// `FrontierStream` hands over SEVERAL chunks for a multi-hop walkable chain — concatenating to
+/// `frontier_ids` exactly — and exactly ONE (the pulled slot, moved not cloned) for a one-hop chain,
+/// which is the measured gate: a one-hop frontier is at most |E| and the per-chunk path cost it.
+#[test]
+fn the_frontier_stream_blocks_only_past_one_hop() {
+    let st = distinct_fixture();
+    let three = hop(hop(hop(scan("P"), 0), 1), 2);
+    let whole = frontier_ids(&three, &st).unwrap();
+    let mut s = FrontierStream::new(&three, &st, 3).unwrap();
+    let (mut joined, mut chunks) = (Vec::new(), 0usize);
+    while let Some(c) = s.next_chunk() {
+        chunks += 1;
+        joined.extend(c);
+    }
+    assert!(chunks > 1, "a three-hop stream did not split ({chunks})");
+    assert_eq!(joined, whole);
+    assert!(!s.failed());
+    let one = hop(scan("P"), 0);
+    let mut s1 = FrontierStream::new(&one, &st, 1).unwrap();
+    let first = s1.next_chunk().unwrap();
+    assert_eq!(first, frontier_ids(&one, &st).unwrap());
+    assert!(
+        s1.next_chunk().is_none(),
+        "a one-hop stream must hand over ONE chunk"
+    );
+}

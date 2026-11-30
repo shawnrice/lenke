@@ -72,6 +72,11 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN collect(DISTINCT z.k) AS c',
   hop3sumdistinct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(DISTINCT z.k) AS s',
   hop3collect: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN collect(z.k) AS c',
+  // Item 2654: Gremlin dedup, streamed through FrontierStream.
+  g3dedup: "g.V().out('E').out('E').out('E').values('k').dedup()",
+  g3dedupcount: "g.V().out('E').out('E').out('E').values('k').dedup().count()",
+  g1dedup: "g.V().out('E').values('k').dedup()",
+  g0dedup: "g.V().values('k').dedup()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

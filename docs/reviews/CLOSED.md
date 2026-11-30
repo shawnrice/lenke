@@ -134150,6 +134150,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2654: SHIPPED — Gremlin `values(k).dedup()` after three hops held 146.31 / 316.81 MiB (fanout 6 / 8) for 97 values; it now streams its endpoint ids in CHUNKS: 0.00 MiB and 1.29-1.35x FASTER. My first cut, a per-ID iterator, made the ONE-hop shape 1.25x SLOWER
+
+Item 2653's priced residual. The GQL `DISTINCT` fix (item 2652) did not reach it because Gremlin
+lowers `dedup()` to a different operator — **`Plan::DistinctBy { input, key_slots }`**, not `Distinct`
+(printed from `gremlin::parse` + `optimize_indexed`).
+
+### THE MECHANISM: two routes, both unbounded for this shape
+
+The `DistinctBy` arm tries `try_distinct_value_col` FIRST for `key_slots == [0]`. It **pulls the whole
+chain** — every slot of every path — to read ONE slot's node ids, then dedups the property typed (its
+own comment: "the PULL, which is the expensive part"). That is the 146/317 MiB. The arm's existing
+streamed route, `try_distinct_by_streamed`, is gated on `cost::prefer_bounded_memory` (the estimate
+item 2426 found 25-100x low on these chains) and blocks on a FIXED 2,048 sources (~1M rows at F=8).
+
+### THE CHANGE: `FrontierStream`, handing out CHUNKS
+
+`try_distinct_value_col` no longer pulls; it iterates a `FrontierStream` (exec.rs) built on the
+chain: for a frontier-walkable chain of TWO or more hops whose slot is the endpoint, owned blocks
+from `frontier_ids_from` (the fold's adaptive sizing and `cfg(test)` block override); anything else,
+the pulled slot MOVED out of its batch, as one chunk. The typed dedup loops became
+`while let Some(chunk) = ids.next_chunk() { for &id in &chunk { … } }`, and a `failed()` check
+declines rather than trust a truncated stream.
+
+### TWO ROUNDS OF MEASUREMENT CHANGED THE DESIGN
+
+```text
+    wasm, 3 alternated rounds, medians (ms)     HEAD          per-ID iterator   CHUNKS (shipped)
+      g3dedup       F=6                        131.9-133.5     113.5-114.1       97.9
+      g3dedupcount  F=6                         66.0-66.9       57.1-57.5        49.0-49.2
+      g3dedup       F=4                         38.0-38.7       34.2-35.0        29.4-29.5
+      g1dedup       F=4  (ONE hop)               1.63-1.73       2.03-2.08        1.61-1.67
+      g0dedup       F=4  (scan)                  0.36-0.44       0.44-0.45        0.39-0.41
+      hop3sum (CONTROL)                                                           flat
+```
+
+- **First cut: an `Iterator` yielding one id at a time.** Multi-hop won, but the one-hop shape lost
+  7-8% — so I gated the BLOCKS to two-plus hops (a one-hop frontier is at most |E|, a scan's |V|: the
+  graph's own size, nothing to bound). **The one-hop shape then got WORSE, 1.25x**, though it now took
+  the whole-pull path: the cost was never the blocks. It was the iterator itself on the whole path —
+  `ids.clone().into_iter()` copied the column, and every `next()` dispatched on the enum, where the old
+  code was a slice loop.
+- **Chunks fixed both**: the whole path MOVES the column out (no clone) and the inner loop is a slice
+  loop again. Shipped: the three-hop shapes 1.29-1.35x FASTER, one-hop and scan flat.
+
+Peak (`alloc:wasm`): `g3dedup` and `g3dedupcount` 146.31 -> 0.00 MiB at F=6 and 316.81 -> 0.00 at F=8.
+Answers md5-identical, raw (order) and sorted, on every shape.
+
+### TEETH
+
+`a_streamed_gremlin_value_dedup_matches_the_general_distinct_by` (Num, Str and Bool columns over three
+hops, forced blocks 1 and 7, against the general `DistinctBy` code — `distinct_by_typed` +
+`distinct_by_keep` over `pull` — reproduced DIRECTLY, in order) and
+`the_frontier_stream_blocks_only_past_one_hop` (several chunks concatenating to `frontier_ids` for a
+three-hop chain; exactly ONE, equal to the frontier, for a one-hop chain).
+
+Five mutants on a GREEN baseline (1464): `stream-never` and `multi-hop-gate-off` caught by ONE row each
+(the stream test — neither changes an answer); `whole-takes-once-broken` (the whole chunk handed out
+forever) and `block-advance-short` (a block of one never advancing) both **exit 124** — the timeout
+killing a non-terminating loop; `skip-failed-check` SURVIVES as predicted: a frontier-walkable chain
+cannot fail mid-walk, so the guard is defensive and unreachable.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1464 + 4 + 13 + 727 + 0 (was 1462), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2653: SHIPPED — DISTINCT aggregates join the streamed fold: `collect(DISTINCT z.k)` over three hops needed **1.49 GB** at fanout 8 to return a 97-element list, and now holds 0.00 MiB and runs **2.06-2.19x faster**. A non-distinct `collect` was tried too and REFUSED: streaming it made its peak WORSE
 
 ### THE DISCOVERY SWEEP, round 3 (`alloc:wasm`, N=20,000)
