@@ -1027,6 +1027,8 @@ thread_local! {
     // Blocks whose numeric argument was read straight off the store column (item 2647). The direct
     // read changes no answer, only the per-block work, so only this counter can pin its gate.
     pub(crate) static FOLD_DIRECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Queries the streamed general DISTINCT (`distinct::try_streamed_distinct`, item 2652) served.
+    pub(crate) static DISTINCT_STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The streamed fold's FIRST block, in source ids. Inputs no larger than this decline: one
@@ -1049,7 +1051,7 @@ const FOLD_MAX_BLOCK: usize = 65_536;
 /// one block, a mixed `Gen` in the next) returns `None` and the fold declines — two encodings in
 /// one map would split a group. The byte kind accepts any column, since its key is defined for
 /// every value.
-enum GroupIx {
+pub(super) enum GroupIx {
     Unset,
     Num(FnvMap<u64, u32>),
     Id(FnvMap<u64, u32>, bool), // `true` = edge ids, `false` = node ids
@@ -1084,7 +1086,7 @@ fn assign_persistent<K: std::hash::Hash + Eq>(
 
 impl GroupIx {
     /// `None` when this block's key column cannot be read by the kind the first block fixed.
-    fn assign(
+    pub(super) fn assign(
         &mut self,
         key_cols: &[Col],
         n: usize,

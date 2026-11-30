@@ -405,6 +405,66 @@ pub(super) fn try_distinct_scan_multi(input: &Plan, store: &Store) -> Option<Bat
     Some(Batch::of(outs.into_iter().map(Col::Gen).collect()))
 }
 
+/// The GENERAL `DISTINCT`, STREAMED (item 2652): a `Project` over a streamable chain, run one block
+/// of sources at a time through `pull_body`, each block's rows deduplicated against a PERSISTENT
+/// typed group index (`GroupIx`, item 2640) and only the rows that OPEN a group kept. Every shape the
+/// specialized routes above decline used to materialize the whole projected batch first:
+/// `DISTINCT z.k, z.n % 5` over three hops held 203.31 MiB at fanout 6 and 483.13 at 8 to return 485
+/// rows; `DISTINCT z.k + 1` and `DISTINCT z` 170.31 / 404.94.
+///
+/// Byte-identical by construction: blocks yield the materialized batch's rows in the same order
+/// (the streamed fold's contract, item 2639), and `GroupIx`'s key IS `distinct_batch`'s — the
+/// composite `value::group_key_into` byte key, or a typed key `assign_groups` documents equal to it
+/// — so the same rows open the same groups in the same first-seen order. A block whose key column
+/// changed representation makes `GroupIx` decline, and so does any error: the caller then runs the
+/// materialized path, which raises exactly what it always did. A single block declines (one block
+/// IS the materialized batch).
+pub(super) fn try_streamed_distinct(input: &Plan, store: &Store) -> Option<Batch> {
+    let (body, ids) = streaming_chain(input, store)?;
+    let forced = super::aggregation::forced_fold_block().map(|b| b.max(1));
+    const FIRST: usize = 1024;
+    const TARGET_ROWS: usize = 65_536;
+    const MAX_BLOCK: usize = 65_536;
+    let first = forced.unwrap_or(FIRST);
+    if ids.len() <= first {
+        return None;
+    }
+    let mut group_ix = super::aggregation::GroupIx::Unset;
+    let (mut n_groups, mut group_of, mut opened) = (0usize, Vec::new(), Vec::new());
+    let mut parts: Vec<Batch> = Vec::new();
+    let (mut start, mut block, mut rows) = (0usize, first, 0usize);
+    while start < ids.len() {
+        let end = start.saturating_add(block).min(ids.len());
+        let b = pull_body(
+            &body,
+            store,
+            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
+        )
+        .ok()?;
+        let n = b.rows();
+        rows += n;
+        start = end;
+        block = forced.unwrap_or_else(|| {
+            (TARGET_ROWS.saturating_mul(start) / rows.max(1)).clamp(1, MAX_BLOCK)
+        });
+        if n == 0 {
+            continue; // an empty block opens nothing and must not fix the index's kind
+        }
+        group_of.clear();
+        opened.clear();
+        group_ix.assign(&b.slots, n, &mut n_groups, &mut group_of, &mut opened)?;
+        if !opened.is_empty() {
+            parts.push(b.gather(&opened));
+        }
+    }
+    #[cfg(test)]
+    super::aggregation::DISTINCT_STREAMED.with(|c| c.set(c.get() + 1));
+    if parts.is_empty() {
+        return None; // nothing kept: the materialized path builds the right empty shape
+    }
+    Some(concat_batches(&parts, store))
+}
+
 /// Dedup a materialized batch's whole rows: the typed single-column fast path (raw value,
 /// no byte-key) else a per-row composite group-key. First-seen order.
 pub(super) fn distinct_batch(batch: Batch) -> Batch {

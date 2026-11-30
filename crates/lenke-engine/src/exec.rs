@@ -70,8 +70,8 @@ mod aggregation;
 use self::aggregation::*;
 #[cfg(test)]
 pub(crate) use self::aggregation::{
-    with_fold_block, with_fused_group_rows, FOLD_DIRECT_READS, FOLD_FRONTIER_SERVED, FOLD_SERVED,
-    FRONTIER_GROUP_SERVED,
+    with_fold_block, with_fused_group_rows, DISTINCT_STREAMED, FOLD_DIRECT_READS,
+    FOLD_FRONTIER_SERVED, FOLD_SERVED, FRONTIER_GROUP_SERVED,
 };
 
 mod write;
@@ -2199,6 +2199,13 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                 // coalesce, arithmetic …) over a var-length hop — dedup endpoints, then
                 // project + dedup, never materializing the paths.
                 if let Some(b) = try_distinct_varlen_expr(input, store) {
+                    return Ok(b);
+                }
+            }
+            // The general DISTINCT, streamed in blocks so its peak does not grow with the paths
+            // (item 2652). Last, below every specialized route, and lineage-free.
+            if !track {
+                if let Some(b) = distinct::try_streamed_distinct(input, store) {
                     return Ok(b);
                 }
             }

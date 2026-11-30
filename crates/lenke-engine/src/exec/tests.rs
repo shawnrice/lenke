@@ -38977,3 +38977,98 @@ fn the_frontier_block_driver_splits_and_concatenates_in_order() {
         assert_eq!(joined, whole, "forced block {forced}");
     }
 }
+
+// ---- item 2652: the GENERAL DISTINCT streams in blocks -----------------------------------------
+
+fn distinct_streamed() -> usize {
+    DISTINCT_STREAMED.with(|c| c.get())
+}
+
+/// The shapes every specialized DISTINCT route declines — two columns with an expression, an
+/// expression alone, the node itself — must stream AND give the general path's rows in the same
+/// order, at several forced block sizes. The oracle is `distinct_batch(pull(..))` called DIRECTLY.
+#[test]
+fn the_streamed_general_distinct_matches_the_materialized_one_in_order() {
+    let st = distinct_fixture();
+    for ret in [
+        "z.k AS k, z.k % 5 AS m",
+        "z.k + 1 AS k",
+        "z AS z",
+        "z.s AS s, z.b AS b",
+    ] {
+        for pat in ["(a)-[:E]->(x)-[:E]->(z)", "(a:P)-[:E]->(x:P)-[:E]->(z:P)"] {
+            let q = format!("MATCH {pat} RETURN DISTINCT {ret}");
+            let plan = optimized(&q, &st);
+            let Plan::Distinct { input } = &plan else {
+                panic!("expected a Distinct plan for {q}");
+            };
+            let want = distinct_batch(pull(input, &st, false).unwrap());
+            let rows = |b: &Batch| -> Vec<String> {
+                (0..b.rows())
+                    .map(|i| {
+                        b.slots
+                            .iter()
+                            .map(|c| format!("{:?}", c.value_at(i)))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .collect()
+            };
+            for block in [1usize, 7, 500] {
+                let before = distinct_streamed();
+                let got =
+                    with_fold_block(block, || super::distinct::try_streamed_distinct(input, &st))
+                        .unwrap_or_else(|| panic!("block {block} declined: {q}"));
+                assert_eq!(rows(&got), rows(&want), "block {block}: {q}");
+                assert_eq!(distinct_streamed(), before + 1, "block {block}: {q}");
+            }
+        }
+    }
+}
+
+/// A property that is a NUMBER on some vertices and a STRING on others is a `Column::Gen` in the
+/// store, so every block's key column is `Gen` and `GroupIx` takes its BYTE-key arm — the composite
+/// `group_key_into` key `distinct_batch` uses. (A block-to-block representation MISMATCH cannot be
+/// reached through a property, whose store column has one type; `GroupIx`'s own unit test pins that
+/// decline — item 2640.) The streamed answer must match the general path, in order.
+#[test]
+fn a_mixed_type_distinct_streams_on_the_byte_key() {
+    let mut b = Builder::default();
+    let n = 2000usize;
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let v = if i % 4 == 0 {
+                s(&format!("t{}", i % 3))
+            } else {
+                Value::Num((i % 7) as f64)
+            };
+            b.node(&["P"], &[("k", v)])
+        })
+        .collect();
+    for i in 0..n {
+        b.edge(ids[i], ids[(i + 1) % n], "E");
+        b.edge(ids[i], ids[(i * 3 + 2) % n], "E");
+    }
+    let st = b.build();
+    let plan = optimized(
+        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k AS k",
+        &st,
+    );
+    let Plan::Distinct { input } = &plan else {
+        panic!("expected a Distinct plan");
+    };
+    let want = distinct_batch(pull(input, &st, false).unwrap());
+    let before = distinct_streamed();
+    let got = with_fold_block(50, || run(&plan, &st));
+    assert_eq!(
+        distinct_streamed(),
+        before + 1,
+        "the mixed-type DISTINCT did not stream"
+    );
+    let want_rows: Vec<String> = (0..want.rows())
+        .map(|i| format!("{:?}", want.slot(0).value_at(i)))
+        .collect();
+    let got_rows: Vec<String> = got.rows.iter().map(|r| format!("{:?}", r[0])).collect();
+    assert_eq!(got_rows, want_rows);
+    assert_eq!(got_rows.len(), 10, "7 numbers and 3 strings");
+}

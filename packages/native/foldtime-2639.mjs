@@ -62,6 +62,11 @@ const SHAPES = {
   hop3distinctnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN DISTINCT z.k AS k',
   hop3countdistinct:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z.k) AS c',
+  // Item 2652: the GENERAL DISTINCT shapes (two columns, an expression, the node itself).
+  hop3distinct2:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS k, z.n % 5 AS m',
+  hop3distinctexpr: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k + 1 AS k',
+  hop3distinctnode: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z AS z',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

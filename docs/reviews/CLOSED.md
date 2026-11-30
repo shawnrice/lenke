@@ -134150,6 +134150,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2652: SHIPPED — the GENERAL `DISTINCT` streams in blocks: every multi-hop `DISTINCT` the specialized routes decline (two columns, an expression, the node itself) held the WHOLE projected batch — up to 483.13 MiB for 485 rows at fanout 8 — and now holds 0.00, answers identical IN ORDER, time mostly FASTER
+
+Item 2651's siblings, measured before touched. Only the single PLAIN-property `DISTINCT` had been
+bounded; everything else fell to `distinct_batch(pull(input))`, which materializes the whole
+projected batch first:
+
+```text
+    alloc:wasm, N=20,000, 3 hops         rows     F=6           F=8
+      DISTINCT z.k, z.n % 5               485    203.31 MiB    483.13 MiB
+      DISTINCT z.k + 1                     97    170.31        404.94
+      DISTINCT z (the node)            20,000    170.31        404.94
+      DISTINCT z.k, z.k (identical cols)   97      0.00          0.00   (already its own route)
+      DISTINCT z.k (2651)                  97      0.00          0.00
+```
+
+### THE CHANGE: `distinct::try_streamed_distinct`
+
+A `Project` over a streamable chain, run one block of sources at a time through `pull_body`; each
+block's rows go through a PERSISTENT `GroupIx` (item 2640's typed group index), and only the rows that
+OPEN a group are kept (`opened`, gathered per block, concatenated at the end). It is the last route
+in the `Distinct` arm, below every specialized one, and lineage-free (`!track`).
+
+**Byte-identical by construction**: blocks yield the materialized batch's rows in order (item 2639's
+contract), and `GroupIx`'s key IS `distinct_batch`'s — the composite `value::group_key_into` byte key,
+or a typed key `assign_groups` documents equal to it — so the same rows open the same groups in the
+same first-seen order. Any error, or a block whose key column changed representation, DECLINES to
+the materialized path. A single block declines.
+
+### MEASURED
+
+```text
+    alloc:wasm                         HEAD          POST
+      DISTINCT z.k, z.n % 5   F=6    203.31 MiB      0.00
+                              F=8    483.13          0.00
+      DISTINCT z.k + 1        F=6    170.31          0.00
+                              F=8    404.94          0.00
+      DISTINCT z              F=6    170.31          0.00
+                              F=8    404.94          0.00
+
+    time (wasm, 3 alternated rounds, medians, ms) — answers md5-identical RAW (order) and sorted
+      two columns     F=6 vacuous    256.4-261.7 -> 241.9-249.4   1.03-1.08x FASTER
+      two columns     F=6 MIXED       58.5-59.6  ->  56.9-57.7    1.02-1.04x faster
+      two columns     F=4             75.6-77.6  ->  72.7-74.2    ~1.04x faster
+      expression      F=6             84.5-85.4  ->  75.9-76.2    1.11-1.12x FASTER
+      the node        F=6             65.2-68.5  ->  71.6-71.7    1.05-1.10x SLOWER
+      DISTINCT z.k (2651's route), hop3sum (CONTROLS)                flat
+```
+
+Not materializing the batch makes most shapes FASTER. **The node shape pays ~5-10%**: its materialized
+path takes `try_distinct_typed`'s raw-id shortcut over one big column, and with 20,000 surviving rows
+the per-block gathers and the final concat are real work. Recorded, and accepted for the same reason
+as items 2639/2651: in wasm the grown peak is an OOM ceiling.
+
+### TEETH
+
+`the_streamed_general_distinct_matches_the_materialized_one_in_order` (two columns, an expression,
+the node, a Str+Bool pair; unlabeled and labeled; forced blocks 1/7/500; against
+`distinct_batch(pull(..))` called DIRECTLY, row by row in order; a new `DISTINCT_STREAMED` counter
+asserting it served) and `a_mixed_type_distinct_streams_on_the_byte_key` (a property that is a number
+on some vertices and a string on others is a `Column::Gen`, so `GroupIx` takes its BYTE-key arm).
+A block-to-block representation MISMATCH cannot be reached through a property, whose store column has
+one type — my first test for it was a query that faulted (`'t1' + 0`), not a test; `GroupIx`'s own
+unit test (item 2640) pins that decline.
+
+Five mutants on a GREEN baseline (1460, run first): `keep-all-rows` (3 rows), `keep-first-only` (4),
+`group-index-reset` (2), `dispatch-off` (ONE row — the served counter; it changes no answer), and
+`empty-block-not-skipped` SURVIVES and is EQUIVALENT (predicted: an empty block's columns assign
+nothing).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1460 + 4 + 13 + 727 + 0 (was 1458), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2651: SHIPPED — the DISCOVERY sweep item 2650 called for found one: a multi-hop `RETURN DISTINCT` held the WHOLE frontier to return 97 rows (48.13 MiB at fanout 6, 112.19 at 8). Its frontier now streams in blocks: 0.00 MiB, answers identical IN ORDER, ~5% slower
 
 ### THE SWEEP: `alloc:wasm` over shapes no memory instrument had seen
