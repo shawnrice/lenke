@@ -37,6 +37,7 @@ import { createWasmEngineParts } from './src/backend-wasm-engine.js';
 import { graphFromNdjson } from './src/graph.js';
 
 const WASM =
+  process.env.WASM ??
   '../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm';
 const NODES = Number(process.env.NODES ?? 50_000);
 /**
@@ -64,6 +65,11 @@ const SHAPES = {
   // and so the one that can force the instance to grow.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
   hop3sum: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(z.k) AS s',
+  // Item 2640's pricing: the shapes item 2639's keyless fold does NOT serve — an extremum, and a
+  // GROUPED aggregate keyed by the source (97 groups) and by the far end.
+  hop3min: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN min(z.k) AS m',
+  hop3groupsrc: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, sum(z.k) AS s',
+  hop3groupfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c',
 };
 
 /** An NDJSON graph, which is how the wasm engine is loaded (there is no host object graph). */

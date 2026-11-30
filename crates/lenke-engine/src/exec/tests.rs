@@ -38156,3 +38156,92 @@ fn streamed_fold_adaptive_sizing_matches_materialized() {
     assert_eq!(got, want);
     assert_eq!(fold_served(), before + 1, "the adaptive path did not serve");
 }
+
+// ---- item 2640: the streamed fold, GROUPED ---------------------------------------------------
+
+/// Grouped by a PROPERTY of the source and by the far-end NODE ITSELF. The node key is the case
+/// where gathering the key from the wrong representation would surface its dense id as a number;
+/// the rendered rows must match the materialized ones byte for byte, at several block sizes.
+#[test]
+fn streamed_grouped_fold_matches_materialized() {
+    let st = fold_fixture(60, 3);
+    for q in [
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN a.k AS g, sum(c.k) AS s, count(*) AS n",
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c AS g, count(c.m) AS m, avg(c.k) AS v",
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN a.k AS g, c.m AS h, count(*) AS n",
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 7, 59] {
+            let before = fold_served();
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+            assert_eq!(
+                fold_served(),
+                before + 1,
+                "block {block} did not stream: {q}"
+            );
+        }
+    }
+}
+
+/// A STRING key, so the group map holds byte keys built from `Str` cells, and a group first
+/// seen in a LATE block must still be emitted after the earlier ones (first-seen order).
+#[test]
+fn streamed_grouped_fold_string_key_keeps_first_seen_order() {
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..50)
+        .map(|i| {
+            // "late" appears only on the last vertices, so its group opens in the final block.
+            let tag = if i >= 45 {
+                "late"
+            } else if i % 2 == 0 {
+                "even"
+            } else {
+                "odd"
+            };
+            b.node(&["P"], &[("t", s(tag)), ("k", n(i as f64))])
+        })
+        .collect();
+    for i in 0..50 {
+        b.edge(ids[i], ids[(i * 3 + 1) % 50], "E");
+        b.edge(ids[i], ids[(i * 3 + 2) % 50], "E");
+    }
+    let st = b.build();
+    let plan =
+        crate::gql::parse("MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN a.t AS g, sum(c.k) AS s")
+            .unwrap();
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    let before = fold_served();
+    let got = with_fold_block(4, || fold_render(&run(&plan, &st)));
+    assert_eq!(got, want);
+    assert_eq!(
+        fold_served(),
+        before + 1,
+        "the string-keyed fold did not stream"
+    );
+    assert!(
+        want.find("late") > want.find("odd"),
+        "the late group must come last: {want}"
+    );
+}
+
+/// GROUPED over nothing is NO rows — unlike the keyless fold, which still emits one.
+#[test]
+fn streamed_grouped_fold_of_nothing_is_no_rows() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) WHERE c.k > 1000 RETURN a.k AS g, count(*) AS n",
+    )
+    .unwrap();
+    let want = with_fold_block(usize::MAX, || run(&plan, &st));
+    let before = fold_served();
+    let got = with_fold_block(4, || run(&plan, &st));
+    assert_eq!(
+        fold_served(),
+        before + 1,
+        "the empty grouped fold did not stream"
+    );
+    assert_eq!(got.rows.len(), 0);
+    assert_eq!(fold_render(&got), fold_render(&want));
+}

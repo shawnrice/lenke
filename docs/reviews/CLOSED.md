@@ -123852,7 +123852,7 @@ GATES. `cargo fmt -- --check` 0 and `cargo clippy --all-targets -- -D warnings` 
 verified byte-identical (`git status` clean for `crates/`), both the `.so` and the wasm artifact
 rebuilt afterwards, and the restored build re-measured at the original 10.25 MiB.
 
-## Item 2427 — **REFUTED, for one build and no engine change: the existing streamed projection does NOT bound peak memory. Forcing its threshold to 1.0 saves 6-11% and still scales linearly with rows.** So item 2426's "cheapest fix is the GATE" is wrong — making the machinery reachable buys almost nothing, and the aggregate's OOM ceiling needs a genuinely new fold-per-block arm that this path gives no head start on **(BUILT AT ITEM 2639: `try_streamed_scalar_fold`, `hop3sum` 32.75 MiB to 0.00 at fanouts 1-6, byte-identical)**
+## Item 2427 — **REFUTED, for one build and no engine change: the existing streamed projection does NOT bound peak memory. Forcing its threshold to 1.0 saves 6-11% and still scales linearly with rows.** So item 2426's "cheapest fix is the GATE" is wrong — making the machinery reachable buys almost nothing, and the aggregate's OOM ceiling needs a genuinely new fold-per-block arm that this path gives no head start on **(BUILT AT ITEM 2639: `try_streamed_fold` (so named at 2640), `hop3sum` 32.75 MiB to 0.00 at fanouts 1-6, byte-identical; GROUPED aggregates added at 2640)**
 
 Item 2426 priced the Rust/wasm multi-hop aggregate's path-proportional peak, found the engine's own
 `pull_top_output_streamed` unreachable (a cost estimate of 39,600 against a 1,000,000 threshold), and
@@ -134149,6 +134149,106 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2640: BUILT — the streamed fold takes GROUPED aggregates too: a 97-group `GROUP BY` over three hops goes 170.31 MiB to 0.00 at fanout 6 and 32.75 to 0.00 at fanout 4, and runs 1.06-1.07x FASTER. One far-keyed shape is still claimed by a route above it
+
+Item 2639 bounded the KEYLESS multi-hop aggregate. Priced first, on `alloc:wasm` (three new shapes
+in `wasmmem-2425.mjs`, which also gains a `WASM=` override so two builds can be compared):
+
+```text
+    N=20,000            F=4 PRE      F=6 PRE
+    hop3min              0.00 MiB     -          (already streamed by an existing path: NOT a target)
+    hop3groupsrc        32.75       170.31       a.k AS g, sum(z.k)   — 97 groups
+    hop3groupfar        32.75       170.31       z.k AS g, count(*)   — 97 groups
+```
+
+So `min`/`max` (the cursor's candidate (a)) is moot for this shape, and the grouped aggregate is
+the live target.
+
+### THE CHANGE
+
+`try_streamed_scalar_fold` becomes `try_streamed_fold` and takes keys. Groups are assigned by
+`GroupIx`, a map that PERSISTS across blocks and is TYPED like `assign_groups` (number bits via
+`num_group_bits`, node/edge id, bool, `Arc` string, else the general byte key) — the typed arms
+are documented equal to the byte key, so it is one grouping contract, and assigning in row order
+across blocks keeps first-seen group order. Each group's KEY is gathered from the block row that
+opened it, as a `Col` of its own type, and the per-block key batches are concatenated
+(`concat_batches`) at the end — so a NODE key stays a node and is not surfaced as its dense id.
+
+The map's KIND is fixed by the first non-empty block. A later block whose key column
+materialized in another representation DECLINES (the materialized path answers): two encodings
+in one map would split a group. An EMPTY block skips assignment entirely, because an empty expand
+picks its own column representation — without that guard 10 of 141 generated plans declined for
+nothing (served fell to 131, and came back to 141 with it).
+
+### THE FIRST CUT WAS 1.45-1.57x SLOWER, AND WHY
+
+It grouped every row on the general byte key (`group_key_into` + a `Vec<u8>` hash), where the
+materialized path groups typed. `hop3groupsrc` 32.6 -> 47.7 ms, `hop3groupfar` 25.0 -> 39.1,
+`hop3groupsrc` at F=6 110 -> 158; and routing keyless rows through `group_of` cost `hop3sum`
+~8%. Both fixed before shipping — the typed `GroupIx`, and the keyless loops restored.
+
+### MEASURED, final build
+
+Peak (`alloc:wasm`, exact high water):
+
+```text
+    N=20,000            F=4              F=6
+    hop3groupsrc        32.75 -> 0.00    170.31 -> 0.00
+    hop3groupfar        32.75 -> 0.00    170.31 -> 170.31   <- NOT served, see below
+    hop3sum              0.00 -> 0.00      0.00 -> 0.00     (item 2639)
+    hop3 (row CONTROL)  81.63 -> 81.63   335.13 -> 335.13
+```
+
+Time (`foldtime-2639.mjs`, PRE = item 2639's build, three order-alternated rounds, medians, every
+answer md5-identical between arms):
+
+```text
+                        PRE (r1/r2/r3)           POST (r1/r2/r3)
+    hop3groupsrc F=4    35.16 32.17 32.68        32.21 32.30 31.78     within noise
+    hop3groupfar F=4    24.90 24.87 25.00        23.17 23.34 23.27     1.07x FASTER, all 3
+    hop3groupsrc F=6   112.03 111.43 111.70     105.01 105.38 105.12   1.06x FASTER, all 3
+    hop3sum      F=4    21.42 21.80 21.74        22.28 22.36 21.95     1.01-1.04x slower, all 3
+    hop2sum      F=4     4.68  4.66  4.65         4.83  4.70  4.71     ~1.01-1.03x slower
+    hop3count    F=4 (control)                                         flat
+```
+
+The keyless rows' 1-4% is under the floor but consistent in direction, so it is recorded, on top
+of item 2639's own ~1.02-1.06x.
+
+### OPEN, AND PRICED: the far-keyed shape at F=6 is claimed ABOVE the arm
+
+`hop3groupfar` at F=6 is unchanged at 170.31 MiB because `try_frontier_group_fold` (a single
+far-end property key) sits before the streamed fold and engages once `cost::estimate` passes
+`FUSED_GROUP_ROWS = 100_000` — at F=4 the estimate stays under it and the streamed fold serves; at
+F=6 it crosses, and that route materializes the whole 4.32M-id frontier plus its `group_of`. It
+is a SPEED route (typed grouping straight off storage), so the fix is either streaming that route
+itself or ordering the arms by size — each needs the two routes timed against each other at F=6
+first. NOT TAKEN here.
+
+### TEETH
+
+The differential (`the_streamed_fold_and_the_materialized_aggregate_agree`) now takes grouped
+plans too: 816 aggregates compared, 66 identical errors, **141 SERVED**. New tests:
+`streamed_grouped_fold_matches_materialized` (a source property key, a far NODE key, a two-key
+group, block sizes 1/7/59), `streamed_grouped_fold_string_key_keeps_first_seen_order` (a group
+first seen in the LAST block is emitted last), `streamed_grouped_fold_of_nothing_is_no_rows`, and
+three `GroupIx` unit tests in `aggregation::group_ix_tests`.
+
+Mutants under `timeout 600 systemd-run … MemoryMax=16G MemorySwapMax=0`: `reset-map-per-block`,
+`key-from-first-row`, `keyless-count-plus-one`, `grouped-count-first-group` caught on the first
+sweep. **`num-raw-bits` SURVIVED as predicted** (no test had a signed-zero key) and
+**`mismatch-falls-through` SURVIVED UNPREDICTED** — the only mismatches the generator produced
+were EMPTY blocks, where skipping rows changes nothing; that is what found the empty-block guard.
+Both are now caught, each by exactly ONE test — one-test margins:
+`signed_zero_and_nan_keys_share_a_group_across_blocks` and `a_representation_mismatch_declines`.
+`empty-block-guard-removed` SURVIVES and is EQUIVALENT (predicted): it changes only how often the
+arm declines, never an answer.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1435 + 4 + 13 + 727 + 0 (was 1429), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
 
 ## Item 2639: BUILT — the Rust/wasm multi-hop aggregate folds per BLOCK, and `hop3sum`'s peak goes 32.75 MiB to 0.00 at every fanout measured (1 to 6, up to 4.32M paths). Byte-identical by construction, ~1.02-1.06x in time
 

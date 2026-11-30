@@ -947,11 +947,139 @@ const FOLD_FIRST_BLOCK: usize = 1024;
 const FOLD_TARGET_ROWS: usize = 65_536;
 const FOLD_MAX_BLOCK: usize = 65_536;
 
-/// THE FOLD-PER-BLOCK ARM (item 2639): a keyless `count`/`sum`/`avg` over a STREAMABLE chain,
-/// run one block of source ids at a time with a running accumulator, so the chain's output is
-/// never materialized whole. Items 2425-2427 measured the multi-hop aggregate holding memory
-/// proportional to the PATH count to return one row (`hop3sum` 32.75 MiB at 1.28M paths), which
-/// in wasm is an OOM ceiling; `pull_top_output_streamed` streams only a `Project` and still
+/// The streamed fold's group index, PERSISTENT across blocks and TYPED like `assign_groups`: a
+/// single native key column groups on its raw representation (number bits, node/edge id, bool,
+/// `Arc` string), anything else on the general byte key. `assign_groups` documents the typed arms
+/// as equal to the byte key, so each is the one grouping contract.
+///
+/// The KIND is fixed by the first block. A typed kind only reads a column of its OWN
+/// representation, so a later block whose key column materialized differently (a `Num` column in
+/// one block, a mixed `Gen` in the next) returns `None` and the fold declines — two encodings in
+/// one map would split a group. The byte kind accepts any column, since its key is defined for
+/// every value.
+enum GroupIx {
+    Unset,
+    Num(FnvMap<u64, u32>),
+    Id(FnvMap<u64, u32>, bool), // `true` = edge ids, `false` = node ids
+    Bool(FnvMap<u64, u32>),
+    Str(FnvMap<GStr, u32>),
+    Bytes(FnvMap<Vec<u8>, u32>, Vec<u8>),
+}
+
+/// Assign one block's rows to groups through a persistent typed map, recording each row that
+/// OPENS a group in `opened` — so groups number in first-seen order across blocks.
+fn assign_persistent<K: std::hash::Hash + Eq>(
+    map: &mut FnvMap<K, u32>,
+    keys: impl Iterator<Item = K>,
+    n_groups: &mut usize,
+    group_of: &mut Vec<u32>,
+    opened: &mut Vec<usize>,
+) {
+    for (i, k) in keys.enumerate() {
+        let g = match map.get(&k) {
+            Some(&g) => g,
+            None => {
+                let g = *n_groups as u32;
+                map.insert(k, g);
+                *n_groups += 1;
+                opened.push(i);
+                g
+            }
+        };
+        group_of.push(g);
+    }
+}
+
+impl GroupIx {
+    /// `None` when this block's key column cannot be read by the kind the first block fixed.
+    fn assign(
+        &mut self,
+        key_cols: &[Col],
+        n: usize,
+        n_groups: &mut usize,
+        group_of: &mut Vec<u32>,
+        opened: &mut Vec<usize>,
+    ) -> Option<()> {
+        if let GroupIx::Unset = self {
+            *self = match key_cols {
+                [Col::Num(_)] => GroupIx::Num(FnvMap::default()),
+                [Col::Nodes(_)] => GroupIx::Id(FnvMap::default(), false),
+                [Col::Edges(_)] => GroupIx::Id(FnvMap::default(), true),
+                [Col::Bool(_)] => GroupIx::Bool(FnvMap::default()),
+                [Col::Str(_)] => GroupIx::Str(FnvMap::default()),
+                _ => GroupIx::Bytes(FnvMap::default(), Vec::new()),
+            };
+        }
+        match (self, key_cols) {
+            (GroupIx::Num(m), [Col::Num(v)]) => assign_persistent(
+                m,
+                v.iter().map(|&x| value::num_group_bits(x)),
+                n_groups,
+                group_of,
+                opened,
+            ),
+            (GroupIx::Id(m, false), [Col::Nodes(v)]) | (GroupIx::Id(m, true), [Col::Edges(v)]) => {
+                assign_persistent(
+                    m,
+                    v.iter().map(|&x| u64::from(x)),
+                    n_groups,
+                    group_of,
+                    opened,
+                )
+            }
+            (GroupIx::Bool(m), [Col::Bool(v)]) => assign_persistent(
+                m,
+                v.iter().map(|&b| u64::from(b)),
+                n_groups,
+                group_of,
+                opened,
+            ),
+            (GroupIx::Str(m), [Col::Str(v)]) => {
+                for (i, k) in v.iter().enumerate() {
+                    let g = match m.get(k.as_ref()) {
+                        Some(&g) => g,
+                        None => {
+                            let g = *n_groups as u32;
+                            m.insert(k.clone(), g);
+                            *n_groups += 1;
+                            opened.push(i);
+                            g
+                        }
+                    };
+                    group_of.push(g);
+                }
+            }
+            (GroupIx::Bytes(m, buf), cols) => {
+                for i in 0..n {
+                    buf.clear();
+                    for kc in cols {
+                        value::group_key_into(&kc.value_at(i), buf);
+                    }
+                    let g = match m.get(buf.as_slice()) {
+                        Some(&g) => g,
+                        None => {
+                            let g = *n_groups as u32;
+                            m.insert(buf.clone(), g);
+                            *n_groups += 1;
+                            opened.push(i);
+                            g
+                        }
+                    };
+                    group_of.push(g);
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+/// THE FOLD-PER-BLOCK ARM (items 2639, 2640): a `count`/`sum`/`avg` over a STREAMABLE chain,
+/// keyless (2639) or GROUPED (2640), run one block of source ids at a time with running
+/// per-group accumulators, so the chain's output is never materialized whole. Items 2425-2427
+/// measured the multi-hop aggregate holding memory proportional to the PATH count to return a
+/// handful of rows (`hop3sum` 32.75 MiB at 1.28M paths; a 97-group `GROUP BY` the same 32.75),
+/// which in wasm is an OOM ceiling; `pull_top_output_streamed` streams only a `Project` and still
 /// returns every row, so it bounded nothing (item 2427).
 ///
 /// BYTE-IDENTICAL by construction, not within a tolerance: blocks run in source-id order and
@@ -960,6 +1088,13 @@ const FOLD_MAX_BLOCK: usize = 65_536;
 /// same values in the same order. `count` adds exact integers; `sum`/`avg` run `SumAcc`, the
 /// same left fold `fold_grouped` runs.
 ///
+/// GROUPS use `assign_groups`' GENERAL byte key (`value::group_key_into` per key column) in a map
+/// that persists across blocks. That byte key is the grouping contract the typed fast paths are
+/// proven equal to, and assigning in row order across blocks gives the same first-seen group
+/// order as one pass over the whole batch. Each group's KEY is gathered from the block row that
+/// opened it, as a `Col` of the key's own type (a node key must stay a node, not its id), and the
+/// per-block key batches are concatenated at the end.
+///
 /// ERRORS ARE NOT REPRODUCED HERE — on ANY error this returns `None` and the caller runs the
 /// materialized path, which then raises exactly the error it always did. Streamed, the first
 /// fault seen is the first in BLOCK order, which can differ from the materialized order when
@@ -967,13 +1102,13 @@ const FOLD_MAX_BLOCK: usize = 65_536;
 /// only way to keep the message identical, and it costs only queries that fail anyway.
 ///
 /// Declines a single block: one block is the materialized batch, so there is nothing to save.
-pub(super) fn try_streamed_scalar_fold(
+pub(super) fn try_streamed_fold(
     input: &Plan,
     keys: &[(String, Expr)],
     aggs: &[Agg],
     store: &Store,
 ) -> Option<Batch> {
-    if !keys.is_empty() || aggs.is_empty() {
+    if aggs.is_empty() {
         return None;
     }
     let foldable = aggs.iter().all(|a| {
@@ -995,18 +1130,37 @@ pub(super) fn try_streamed_scalar_fold(
     }
 
     enum Acc {
-        Rows(f64),
-        NonNull(f64),
-        Sum(SumAcc),
+        Rows(Vec<f64>),
+        NonNull(Vec<f64>),
+        Sum(Vec<SumAcc>),
+    }
+    impl Acc {
+        fn grow(&mut self, n_groups: usize) {
+            match self {
+                Acc::Rows(v) | Acc::NonNull(v) => v.resize(n_groups, 0.0),
+                Acc::Sum(v) => v.resize(n_groups, SumAcc::default()),
+            }
+        }
     }
     let mut accs: Vec<Acc> = aggs
         .iter()
         .map(|a| match (a.func, &a.arg) {
-            (AggFn::Count, None) => Acc::Rows(0.0),
-            (AggFn::Count, Some(_)) => Acc::NonNull(0.0),
-            _ => Acc::Sum(SumAcc::default()),
+            (AggFn::Count, None) => Acc::Rows(Vec::new()),
+            (AggFn::Count, Some(_)) => Acc::NonNull(Vec::new()),
+            _ => Acc::Sum(Vec::new()),
         })
         .collect();
+
+    // Keyless: ONE group, open before any row arrives — so a fold over nothing still emits its
+    // single row (SQL: `count(*)` over nothing is 0), exactly as `aggregate` does.
+    let mut n_groups = usize::from(keys.is_empty());
+    for acc in &mut accs {
+        acc.grow(n_groups);
+    }
+    let mut group_ix = GroupIx::Unset;
+    let mut key_parts: Vec<Batch> = Vec::new();
+    let mut group_of: Vec<u32> = Vec::new();
+    let mut opened: Vec<usize> = Vec::new();
 
     let (mut start, mut block, mut rows_seen) = (0usize, first, 0usize);
     while start < ids.len() {
@@ -1025,16 +1179,53 @@ pub(super) fn try_streamed_scalar_fold(
         block = forced.unwrap_or_else(|| {
             (FOLD_TARGET_ROWS.saturating_mul(start) / rows_seen.max(1)).clamp(1, FOLD_MAX_BLOCK)
         });
+
+        group_of.clear();
+        // An EMPTY block opens no group and must not fix or contest the map's KIND: an empty
+        // expand materializes its columns in whatever representation `empty()` picks, which need
+        // not match a populated block's (item 2640 measured 10 needless declines from exactly
+        // this before the guard).
+        if !keys.is_empty() && n > 0 {
+            let key_cols: Vec<Col> = eval_all(keys.iter().map(|(_, e)| e), store, &b).ok()?;
+            opened.clear();
+            group_ix.assign(&key_cols, n, &mut n_groups, &mut group_of, &mut opened)?;
+            if !opened.is_empty() {
+                key_parts.push(Batch::of(
+                    key_cols.iter().map(|c| c.gather(&opened)).collect(),
+                ));
+                for acc in &mut accs {
+                    acc.grow(n_groups);
+                }
+            }
+        }
+        // KEYLESS rows all fold into group 0 through the direct loops below (item 2639's, kept
+        // because routing them through `group_of` cost the keyless fold ~8% — measured at 2640).
+        let keyless = keys.is_empty();
+
         for (agg, acc) in aggs.iter().zip(accs.iter_mut()) {
             match acc {
-                // `fold_grouped` adds 1.0 per row; adding the block's row count instead is the
-                // same value, since every partial is an integer below 2^53 and so exact in f64.
-                Acc::Rows(t) => *t += n as f64,
+                // The same `+= 1.0` per row `fold_grouped` keeps: exact integers in f64.
+                // Keyless: the block's row count, which equals `fold_grouped`'s `+= 1.0` per row
+                // since every partial is an integer below 2^53 and so exact in f64.
+                Acc::Rows(t) if keyless => t[0] += n as f64,
+                Acc::Rows(t) => {
+                    for &g in &group_of {
+                        t[g as usize] += 1.0;
+                    }
+                }
                 Acc::NonNull(t) => {
                     let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
-                    for i in 0..n {
-                        if !col.is_null_at(i) {
-                            *t += 1.0;
+                    if keyless {
+                        for i in 0..n {
+                            if !col.is_null_at(i) {
+                                t[0] += 1.0;
+                            }
+                        }
+                    } else {
+                        for (i, &g) in group_of.iter().enumerate() {
+                            if !col.is_null_at(i) {
+                                t[g as usize] += 1.0;
+                            }
                         }
                     }
                 }
@@ -1053,24 +1244,35 @@ pub(super) fn try_streamed_scalar_fold(
                     if elem_or_list {
                         return None;
                     }
-                    for i in 0..n {
-                        s.feed(col.value_at(i), agg).ok()?;
+                    if keyless {
+                        let acc = &mut s[0];
+                        for i in 0..n {
+                            acc.feed(col.value_at(i), agg).ok()?;
+                        }
+                    } else {
+                        for (i, &g) in group_of.iter().enumerate() {
+                            s[g as usize].feed(col.value_at(i), agg).ok()?;
+                        }
                     }
                 }
             }
         }
     }
 
-    let slots = aggs
-        .iter()
-        .zip(accs)
-        .map(|(agg, acc)| {
-            Col::Gen(vec![match acc {
-                Acc::Rows(t) | Acc::NonNull(t) => Value::Num(t),
-                Acc::Sum(s) => s.finish(agg),
-            }])
-        })
-        .collect();
+    let mut slots: Vec<Col> = if keys.is_empty() {
+        Vec::new()
+    } else if key_parts.is_empty() {
+        // Grouped over nothing: no groups, so no rows — one empty column per key.
+        keys.iter().map(|_| Col::Gen(Vec::new())).collect()
+    } else {
+        concat_batches(&key_parts, store).slots
+    };
+    for (agg, acc) in aggs.iter().zip(accs) {
+        slots.push(Col::Gen(match acc {
+            Acc::Rows(t) | Acc::NonNull(t) => t.into_iter().map(Value::Num).collect(),
+            Acc::Sum(s) => s.iter().map(|a| a.finish(agg)).collect(),
+        }));
+    }
     #[cfg(test)]
     FOLD_SERVED.with(|c| c.set(c.get() + 1));
     Some(Batch::of(slots))
@@ -1162,7 +1364,7 @@ fn fold_grouped(
         }
         AggFn::Sum | AggFn::Avg => {
             // One `SumAcc` per group. The fold itself lives on `SumAcc` so the streamed
-            // fold-per-block arm (`try_streamed_scalar_fold`) runs the SAME code and cannot drift.
+            // fold-per-block arm (`try_streamed_fold`) runs the SAME code and cannot drift.
             let mut accs: Vec<SumAcc> = vec![SumAcc::default(); n_groups];
             for (i, &g) in group_of.iter().enumerate() {
                 accs[g as usize].feed(col.value_at(i), agg)?;
@@ -1341,4 +1543,64 @@ pub(super) fn stddev_of(n: u64, sum: f64, sum_sq: f64, sample: bool) -> Value {
         variance.max(0.0)
     };
     Value::Num(clamped.sqrt())
+}
+
+#[cfg(test)]
+mod group_ix_tests {
+    use super::*;
+
+    fn assign(ix: &mut GroupIx, col: Col, n_groups: &mut usize) -> Option<(Vec<u32>, Vec<usize>)> {
+        let (mut group_of, mut opened) = (Vec::new(), Vec::new());
+        let n = col.len();
+        ix.assign(&[col], n, n_groups, &mut group_of, &mut opened)?;
+        Some((group_of, opened))
+    }
+
+    /// The streamed fold's map PERSISTS: a key seen in block 1 maps to the SAME group in block 2,
+    /// and only a genuinely new key opens one (recorded as the row that opened it).
+    #[test]
+    fn a_key_seen_in_an_earlier_block_keeps_its_group() {
+        let (mut ix, mut ng) = (GroupIx::Unset, 0);
+        let (g1, o1) = assign(&mut ix, Col::Num(vec![5.0, 7.0, 5.0]), &mut ng).unwrap();
+        assert_eq!((g1, o1), (vec![0, 1, 0], vec![0, 1]));
+        let (g2, o2) = assign(&mut ix, Col::Num(vec![7.0, 9.0]), &mut ng).unwrap();
+        assert_eq!((g2, o2), (vec![1, 2], vec![1]));
+        assert_eq!(ng, 3);
+    }
+
+    /// A later block whose key column has a DIFFERENT representation than the one that fixed the
+    /// map's kind must DECLINE (`None`), not skip its rows: two encodings in one map would split
+    /// a group, and skipping would drop rows from every aggregate silently.
+    #[test]
+    fn a_representation_mismatch_declines() {
+        let (mut ix, mut ng) = (GroupIx::Unset, 0);
+        assign(&mut ix, Col::Num(vec![1.0]), &mut ng).unwrap();
+        let mixed = Col::Gen(vec![Value::Num(1.0), Value::Str("x".into())]);
+        assert!(assign(&mut ix, mixed, &mut ng).is_none());
+        // CONTROL: the byte kind accepts any representation, since its key is total.
+        let (mut ix, mut ng) = (GroupIx::Unset, 0);
+        assign(
+            &mut ix,
+            Col::Gen(vec![Value::Num(1.0), Value::Str("x".into())]),
+            &mut ng,
+        )
+        .unwrap();
+        let (g, _) = assign(&mut ix, Col::Num(vec![1.0]), &mut ng).unwrap();
+        assert_eq!(
+            g,
+            vec![0],
+            "Num(1) after Gen[Num(1)] is the same group under the byte key"
+        );
+    }
+
+    /// A number key canonicalizes like `assign_groups`: -0.0 and 0.0 are ONE group, and every
+    /// NaN is one group — across blocks.
+    #[test]
+    fn signed_zero_and_nan_keys_share_a_group_across_blocks() {
+        let (mut ix, mut ng) = (GroupIx::Unset, 0);
+        let nan2 = f64::from_bits(f64::NAN.to_bits() ^ 1);
+        assign(&mut ix, Col::Num(vec![0.0, f64::NAN]), &mut ng).unwrap();
+        let (g, opened) = assign(&mut ix, Col::Num(vec![-0.0, nan2]), &mut ng).unwrap();
+        assert_eq!((g, opened, ng), (vec![0, 1], vec![], 2));
+    }
 }

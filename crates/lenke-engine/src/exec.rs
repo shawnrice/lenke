@@ -1844,7 +1844,7 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             } {
                 b
             } else if let Some(b) = (shortcuts_ok && !track)
-                .then(|| aggregation::try_streamed_scalar_fold(input, keys, aggs, store))
+                .then(|| aggregation::try_streamed_fold(input, keys, aggs, store))
                 .flatten()
             {
                 // Bounded PEAK, not speed: the chain is folded one block of sources at a time

@@ -30,6 +30,9 @@ const SHAPES = {
   hop3sum: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(z.k) AS s',
   hop3avgcount:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN avg(z.k) AS v, count(z.n) AS c',
+  // Item 2640: GROUPED, keyed by the source (97 groups) and by the far end.
+  hop3groupsrc: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, sum(z.k) AS s',
+  hop3groupfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
@@ -77,7 +80,8 @@ for (let r = 0; r < REPS; r += 1) {
   const out = g.query(q);
 
   times.push(performance.now() - t0);
-  answer = Array.isArray(out) && out.length === 1 ? JSON.stringify(out[0]) : `${out.length} rows`;
+  answer =
+    Array.isArray(out) && out.length <= 100 ? JSON.stringify(out) : `${String(out.length)} rows`;
 }
 
 const kept = times.slice(WARM).sort((a, b) => a - b);

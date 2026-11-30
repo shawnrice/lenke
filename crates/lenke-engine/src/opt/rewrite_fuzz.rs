@@ -3219,7 +3219,7 @@ fn the_streamed_and_materialized_projections_agree() {
 
 /// THE STREAMED FOLD MUST ANSWER WHAT THE MATERIALIZED AGGREGATE ANSWERS (item 2639).
 ///
-/// `try_streamed_scalar_fold` folds a keyless `count`/`sum`/`avg` one block of source ids at a
+/// `try_streamed_fold` folds a keyless or GROUPED `count`/`sum`/`avg` one block of source ids at a
 /// time so a multi-hop aggregate's peak does not grow with the path count. It claims to be
 /// BYTE-identical — same rows, same order, the same `SumAcc` left fold — so this compares the
 /// rendered values (`{:?}` of an `f64` is its shortest round-trip form, so one differing bit
@@ -3246,7 +3246,7 @@ fn the_streamed_fold_and_the_materialized_aggregate_agree() {
         for seed in 0..3000u64 {
             let mut rng = Lcg(seed.wrapping_mul(7_919).wrapping_add(3));
             let plan = gen_plan(&mut rng);
-            if !matches!(&plan, Plan::Aggregate { keys, .. } if keys.is_empty()) {
+            if !matches!(&plan, Plan::Aggregate { .. }) {
                 continue;
             }
             let opt = optimize_indexed(plan, &store as &dyn IndexOracle);
@@ -3279,10 +3279,7 @@ fn the_streamed_fold_and_the_materialized_aggregate_agree() {
     });
     let served = crate::exec::FOLD_SERVED.with(|c| c.get()) - served_before;
     eprintln!("streamed fold: compared {compared}, errors {errs}, SERVED {served}");
-    assert!(
-        compared > 100,
-        "too few keyless aggregates compared: {compared}"
-    );
+    assert!(compared > 100, "too few aggregates compared: {compared}");
     assert!(
         served > 50,
         "the streamed fold served only {served} plans, so the comparison is mostly materialized \
