@@ -22,13 +22,13 @@
  * that owner policy accepts (see `conjunct-order-chosen-for-speed`); this one is an unimplemented
  * clause. Keep them apart: fixing either leaves the other standing.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 import { query as tsQuery } from '@lenke/gql';
 import { deserialize as tsDeserialize } from '@lenke/serialization';
 
-import { nativeBackend } from './conformance-harness.js';
+import { nativeBackend, nativeReady } from './conformance-harness.js';
 import { graphFromNdjson } from './graph.js';
 
 /*
@@ -41,9 +41,26 @@ const NDJSON = [
   '{"type":"edge","id":"e1","labels":["E"],"from":"1","to":"2","properties":{"w":2}}',
 ].join('\n');
 
-const backend = nativeBackend();
-const nativeGraph = graphFromNdjson(backend, NDJSON);
 const tsGraph = tsDeserialize(NDJSON, 'ndjson', new Graph());
+
+/*
+ * THE NATIVE HANDLE IS BUILT LAZILY AND FREED, both deliberately. `nativeBackend()` dlopens the
+ * engine, so creating it at module scope would throw at IMPORT time when the `.so` has not been
+ * built — crashing the whole suite instead of skipping this file. Every test below guards on
+ * `nativeReady` first, matching `acyclic-minzero-parity.test.ts`.
+ */
+let handle: ReturnType<typeof graphFromNdjson> | undefined;
+
+const native = (): ReturnType<typeof graphFromNdjson> => {
+  handle ??= graphFromNdjson(nativeBackend(), NDJSON);
+
+  return handle;
+};
+
+afterAll(() => {
+  handle?.free();
+  handle = undefined;
+});
 
 /** Returns rows as JSON, or `CODE:<code>` so a value can be compared against a raise. */
 const onTs = (src: string): string => {
@@ -60,7 +77,7 @@ const onTs = (src: string): string => {
 
 const onNative = (src: string): string => {
   try {
-    const raw = nativeGraph.query(src);
+    const raw = native().query(src);
 
     return JSON.stringify(Array.isArray(raw) ? raw : Array.from(raw));
   } catch (e) {
@@ -68,6 +85,24 @@ const onNative = (src: string): string => {
     const code = err.code ?? /E_[A-Z_]+/.exec(err.message ?? '')?.[0] ?? 'UNKNOWN';
 
     return `CODE:${code}`;
+  }
+};
+
+/**
+ * The raw native error text, or `''` if the query succeeded.
+ *
+ * **THE CODE ALONE IS NOT ENOUGH, AND THIS FILE EXISTS BECAUSE OF THAT.** `E_NOT_IMPLEMENTED` was
+ * first read as the engines disagreeing about truth values; the MESSAGE was what showed native
+ * declining the clause shape instead. A later change that declines these queries for some other
+ * reason under the same code would satisfy a code-only assertion, so the message is pinned too.
+ */
+const nativeMessage = (src: string): string => {
+  try {
+    native().query(src);
+
+    return '';
+  } catch (e) {
+    return String((e as { message?: string }).message ?? e);
   }
 };
 
@@ -93,24 +128,36 @@ describe('a clause WHERE inside OPTIONAL MATCH is unimplemented on native', () =
   for (const [what, src] of ORDINARY) {
     test(`native declines ${what} with E_NOT_IMPLEMENTED`, () => {
       /*
-       * Pinned on the CODE, not merely on "it threw": a gate that returns a value has let three
-       * wrong residuals through before. If native starts raising something ELSE here — a parse
-       * error, say — that is a different defect and this must notice.
+       * Pinned on the CODE **and the MESSAGE**: a gate that returns a value has let three wrong
+       * residuals through before, and a code alone cannot tell "declined the clause shape" from
+       * "declined for some other unimplemented reason" — the distinction this whole file turns on.
        */
+      if (!nativeReady) {
+        expect(nativeReady).toBe(false);
+
+        return;
+      }
+
       expect(onNative(src)).toBe('CODE:E_NOT_IMPLEMENTED');
+      expect(nativeMessage(src)).toContain('WHERE inside OPTIONAL MATCH');
     });
 
     test(`this engine answers ${what}`, () => {
       expect(onTs(src)).toBe(BOTH_ROWS);
     });
 
-    test.failing(`AND THE ENGINES AGREE on ${what} — they do not, yet`, () => {
+    test.failing(`AND NATIVE ANSWERS ${what} — it does not, yet`, () => {
       /*
        * **PINNED `failing` SO IMPLEMENTING THE CLAUSE GOES GREEN LOUDLY.** When native grows the
        * feature these three start passing and bun reports it, which is the signal to delete the
        * `E_NOT_IMPLEMENTED` assertions above and keep only this one.
+       *
+       * **ASSERTED AGAINST THE LITERAL ROWS, NOT AGAINST `onTs(src)`.** Comparing the two engines to
+       * each other would also go green if BOTH regressed to the same wrong answer — agreement by
+       * mutual breakage. The expected rows are the actual contract: two anchors, one edge, so one
+       * row carries the far node and one is null-padded.
        */
-      expect(onNative(src)).toBe(onTs(src));
+      expect(onNative(src)).toBe(BOTH_ROWS);
     });
   }
 
@@ -140,6 +187,12 @@ describe('a clause WHERE inside OPTIONAL MATCH is unimplemented on native', () =
 
   for (const [what, src, want] of CONTROLS) {
     test(`CONTROL ${what}: both engines agree`, () => {
+      if (!nativeReady) {
+        expect(nativeReady).toBe(false);
+
+        return;
+      }
+
       expect(onTs(src)).toBe(want);
       expect(onNative(src)).toBe(want);
     });
@@ -156,6 +209,12 @@ describe('a clause WHERE inside OPTIONAL MATCH is unimplemented on native', () =
       'MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE [1, true]) RETURN t.n AS x ORDER BY x';
     const plain = 'MATCH (t:T) WHERE [1, true] RETURN t.n AS x ORDER BY x';
 
+    if (!nativeReady) {
+      expect(nativeReady).toBe(false);
+
+      return;
+    }
+
     expect(onTs(inline)).toBe('CODE:E_INVALID_VALUE');
     expect(onNative(inline)).toBe('CODE:E_INVALID_VALUE');
     expect(onTs(plain)).toBe('CODE:E_INVALID_VALUE');
@@ -170,6 +229,12 @@ describe('a clause WHERE inside OPTIONAL MATCH is unimplemented on native', () =
      */
     const src =
       'MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE (1e400 > 0)) RETURN t.n AS x, n.n AS y ORDER BY x, y';
+
+    if (!nativeReady) {
+      expect(nativeReady).toBe(false);
+
+      return;
+    }
 
     expect(onTs(src)).toBe(BOTH_ROWS);
     expect(onNative(src)).toBe(BOTH_ROWS);
