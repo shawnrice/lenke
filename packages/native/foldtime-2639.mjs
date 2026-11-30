@@ -87,6 +87,8 @@ const SHAPES = {
   g3top: "g.V().out('E').out('E').out('E').order().by('n', desc).limit(10).values('n')",
   g3topk: "g.V().out('E').out('E').out('E').order().by('k', desc).limit(10).values('n')",
   g3range: "g.V().out('E').out('E').out('E').order().by('k').range(5, 15).values('n')",
+  // Item 2657: dedup().by('k') keys a MapSlot column; streaming_chain now accepts MapSlot.
+  g3dedupby: "g.V().out('E').out('E').out('E').dedup().by('k').values('n')",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

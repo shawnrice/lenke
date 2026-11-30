@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2657: SHIPPED — `streaming_chain` accepts a `MapSlot`: Gremlin `out()x3.dedup().by('k')` 245.31 / 556.44 MiB -> 3.44 / 24.25 at fanout 6 / 8 (97 rows), at a measured 1.07-1.11x time cost where it streams
+
+### THE SHAPE
+
+`dedup().by('k')` lowers to `DistinctBy { Filter(PropertyExists k)(MapSlot { append: Prop(k) }(Expand x3)), key_slots: [4] }`
+— the `by` key is APPENDED as a column and the dedup keys on it. The existing
+`try_distinct_by_streamed` (bounded memory over a large estimated input) asks `streaming_chain` for a
+block-runnable body, and `streaming_chain` had no `MapSlot` arm, so it declined and the whole 3-hop
+frontier materialized for 97 rows.
+
+### THE CHANGE — one arm
+
+`MapSlot` evaluates its `value` over the batch exactly as a `Project` item is evaluated (`eval` on the
+batch; per-row), and `pull_body` already ran it identically to `pull`. So a block of rows gets the same
+cells the whole batch would, and `streaming_chain` now passes it through like `Project`. This widens
+every `streaming_chain` consumer (streamed DISTINCT / dedup, fold, capped stream, top-K) to chains
+carrying a `MapSlot`.
+
+### MEASURED (wasm, N=20,000; time 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                         peak HEAD -> POST           time HEAD -> POST
+    g3dedupby  F=6   245.31 -> 3.44 MiB        175.7-178.8 -> 191.6-192.2 ms   1.07-1.09x slower
+               F=8   556.44 -> 24.25 MiB
+               F=4                              51.2-52.5  ->  56.5-57.3       1.08-1.11x slower
+               F=2   (declined by the existing cost gate)   6.7 -> 6.7         flat
+    hop3sum (CONTROL)                            flat
+```
+
+The time cost is the EXISTING streamed dedup's (per-block re-dedup), gated by its existing
+`prefer_bounded_memory` estimate; this item only let the shape reach it. Not re-tuned here.
+
+### TEETH
+
+`a_map_slot_chain_streams_block_by_block_like_the_whole_pull` — three Gremlin `dedup().by(..)` chains
+(numeric `k`/`n`, string `s`; 1-3 hops), each asserted to carry a `MapSlot`: `streaming_chain`
+accepts it, and `pull_body` over the source ids in blocks of 1, 7 and 64, concatenated, equals `pull`
+of the chain — every slot of every row IN ORDER. (Two first drafts corrected before commit: Gremlin
+here rejects `by(values('k'))`, and the fixture's `s` is present on every vertex, so the comment's
+"absent key" claim was false and was removed.)
+
+Three mutants on a GREEN baseline (1470), every cargo suite, all caught by that test: `arm-removed`,
+`append-dropped` (the appended column overwrites instead), `value-from-wrong-slot`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1470 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0 (incl. the cross-engine Gremlin fuzzer), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2656: SHIPPED — a STREAMED top-K for the `OrderPage` shapes every bounded top-K route declined: Gremlin `out()x3.order().by('n',desc).limit(10)` 245.25 / 556.31 MiB -> 0.00 at fanout 6 / 8, at a MEASURED 1.17-1.23x time cost, and ADAPTIVE so small inputs keep the faster materialized sort
 
 ### THE SHAPE
@@ -134221,7 +134270,7 @@ run fuzz` 57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:che
     out()x3.cyclicPath().count()            (1 row)     OUT OF MEMORY          OUT OF MEMORY
     out()x2.simplePath().count()            (1 row)     738.38 MiB             1047.63 MiB
     out()x3.order().by('n',desc).limit(10)  (10 rows)   245.25                 556.31   <- DONE, item 2656
-    out()x3.dedup().by('k')                 (97 rows)   245.31                 556.44   <- next
+    out()x3.dedup().by('k')                 (97 rows)   245.31                 556.44   <- DONE, item 2657
     out()x3.dedup() (elements), group().by('k').by(count())   0.00              0.00
 ```
 

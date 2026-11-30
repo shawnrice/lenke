@@ -3235,6 +3235,27 @@ fn streaming_chain(plan: &Plan, store: &Store) -> Option<(Plan, Vec<u32>)> {
                 ids,
             ))
         }
+        // Item 2657: a per-row column append/overwrite, evaluated over the batch exactly as a
+        // `Project` item is — so a block of rows gets the same cells the whole batch would.
+        // Gremlin `dedup().by('k')` lowers to a `DistinctBy` keyed on a `MapSlot`-appended
+        // property column, and without this arm the whole multi-hop frontier materialized.
+        Plan::MapSlot {
+            input,
+            slot,
+            value,
+            append,
+        } => {
+            let (body, ids) = streaming_chain(input, store)?;
+            Some((
+                Plan::MapSlot {
+                    input: Box::new(body),
+                    slot: *slot,
+                    value: value.clone(),
+                    append: *append,
+                },
+                ids,
+            ))
+        }
         Plan::EdgeVertex {
             input,
             edge_slot,

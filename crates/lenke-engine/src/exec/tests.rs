@@ -39463,3 +39463,60 @@ fn the_order_page_dispatch_reaches_the_streamed_top_k() {
     };
     assert_eq!(rows(&got), rows(&want));
 }
+
+/// Item 2657: `streaming_chain` accepts a `MapSlot` (Gremlin `dedup().by(k)` keys an appended
+/// property column). Its claim: running the body block by block over the source ids and
+/// concatenating gives the materialized `pull` exactly — every slot of every row, IN ORDER — at
+/// blocks 1, 7 and 64, over a numeric `by` key (`k`, `n`) and a string one (`s`), at 1-3 hops.
+#[test]
+fn a_map_slot_chain_streams_block_by_block_like_the_whole_pull() {
+    let st = distinct_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut saw_map_slot = 0;
+    for q in [
+        "g.V().out('E').out('E').dedup().by('k').values('k')",
+        "g.V().out('E').out('E').out('E').dedup().by('s')",
+        "g.V().out('E').dedup().by('n').values('n')",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        // The chain under the DistinctBy.
+        fn under(p: &Plan) -> Option<&Plan> {
+            match p {
+                Plan::DistinctBy { input, .. } => Some(input),
+                Plan::Project { input, .. } | Plan::Filter { input, .. } => under(input),
+                _ => None,
+            }
+        }
+        let chain = under(&plan).unwrap_or_else(|| panic!("no DistinctBy in {q}: {plan:?}"));
+        if format!("{chain:?}").contains("MapSlot") {
+            saw_map_slot += 1;
+        }
+        let (body, ids) = streaming_chain(chain, &st).unwrap_or_else(|| panic!("declined: {q}"));
+        let want = rows(&pull(chain, &st, false).unwrap());
+        for block in [1usize, 7, 64] {
+            let mut got = Vec::new();
+            for c in ids.chunks(block) {
+                let b = pull_body(&body, &st, &Batch::single(Col::Nodes(c.to_vec()))).unwrap();
+                got.extend(rows(&b));
+            }
+            assert_eq!(got, want, "block {block}: {q}");
+        }
+    }
+    assert_eq!(
+        saw_map_slot, 3,
+        "every shape must put a MapSlot under the dedup"
+    );
+}
