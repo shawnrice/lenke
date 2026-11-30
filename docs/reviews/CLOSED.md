@@ -134150,6 +134150,77 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2653: SHIPPED — DISTINCT aggregates join the streamed fold: `collect(DISTINCT z.k)` over three hops needed **1.49 GB** at fanout 8 to return a 97-element list, and now holds 0.00 MiB and runs **2.06-2.19x faster**. A non-distinct `collect` was tried too and REFUSED: streaming it made its peak WORSE
+
+### THE DISCOVERY SWEEP, round 3 (`alloc:wasm`, N=20,000)
+
+```text
+                                              F=6           F=8
+    collect(DISTINCT z.k)   (97-element list)  734.44 MiB   1489.88 MiB   <- GROWS, worst found
+    collect(z.k)            (the list IS the answer, 4.32M / 10.24M elements)
+                                               427.25        971.75       (answer-sized: expected)
+    g...values('k').dedup() / .dedup().count()
+                            (Gremlin)          146.31        316.81       <- GROWS (next item)
+    WITH k WHERE k > 50 RETURN count(*)          0.00          0.00
+    ->{1,3} grouped count   (var-length)         0.00          0.00
+```
+
+**`collect(DISTINCT)` used MORE memory than the plain `collect` whose list is the whole answer.** The
+streamed fold declined any DISTINCT aggregate (`!a.distinct` in its gate), so it fell to the general
+aggregate: materialize the batch, then `fold_grouped`'s DISTINCT pre-filter allocates a fresh
+`Vec<u8>` key PER ROW and a remapped group vector.
+
+### THE CHANGE
+
+The fold admits DISTINCT `count`/`sum`/`avg` and DISTINCT `collect`/`collect_list` through ONE generic
+per-row path, leaving every fast arm untouched for the non-distinct forms. Per aggregate, per group, a
+persistent seen-set of `group_key_into` keys skips a repeat exactly as `fold_grouped`'s sink does, in
+block order (= row order); a fed row goes through the same step `fold_grouped` runs — `SumAcc::feed`,
+the non-null tally, or `render_cell` for a list (an element renders as its map; `collect_list` drops a
+NULL after the dedup, `collect` keeps one). `count(DISTINCT x)` never records a NULL, as its own arm.
+
+**A NON-distinct `collect` is NOT admitted — measured, not assumed.** Admitted, it went 427 -> 620 MiB
+at F=6 and 972 -> 1260 at F=8: its list IS the answer, so nothing can bound it, and pushing one value
+at a time into a growing list over-allocates where the materialized path's `col_into_values` moves a
+column into an exact-size list. Gated off; back to HEAD's figures exactly.
+
+### MEASURED
+
+```text
+    alloc:wasm                         HEAD          POST
+      collect(DISTINCT z.k)  F=6     734.44 MiB      0.00
+                             F=8    1489.88          0.00
+      collect(z.k)           F=6/8  427.25/971.75    427.25/971.75 (unchanged, not admitted)
+
+    time (wasm, 3 alternated rounds, medians, ms) — answers md5-identical RAW (list order) and sorted
+      collect(DISTINCT) F=6 vacuous  221.4-223.2 -> 101.9-103.0   2.17-2.19x FASTER
+      collect(DISTINCT) F=6 MIXED     49.0-49.6  ->  23.7-23.8    2.06-2.10x
+      collect(DISTINCT) F=4           66.1-67.1  ->  30.7-31.0    2.15-2.17x
+      sum(DISTINCT)     F=6          205.9-211.0 -> 102.1-103.9   1.98-2.07x
+      collect(z.k), hop3sum (CONTROLS)                              flat
+```
+
+The per-row `Vec<u8>` allocation and the materialized batch were half the time.
+
+### TEETH
+
+`distinct_aggregates_stream_and_match_the_general_aggregate` — a fixture where `k` is ABSENT on every
+fifth vertex; `collect`/`collect_list`/`count`/`sum`/`avg` DISTINCT, a string, a grouped form, and
+`collect(DISTINCT z)` of NODES; forced blocks 1 and 7; against `aggregate(&pull(..))` called DIRECTLY.
+`a_non_distinct_collect_does_not_stream` pins the refusal. The generated-plan differential's served
+count rose 142 -> 146 (four DISTINCT aggregates newly streamed, all agreeing).
+
+Six mutants on a GREEN baseline (1462, run first): `no-dedup` (3 rows), `group-shared-seen` (2), and
+ONE-row margins `collect-list-keeps-null`, `render-raw` (both by the main test) and
+`nondistinct-collect-admitted` (by the scope test); `count-null-not-skipped` SURVIVES and is
+EQUIVALENT (predicted: a recorded NULL key is still never counted, since the non-null tally skips it).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (it flagged a
+`needless_range_loop`; now `group_of.get(i)`, which also folds the keyless case), cargo test
+1462 + 4 + 13 + 727 + 0 (was 1460), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2652: SHIPPED — the GENERAL `DISTINCT` streams in blocks: every multi-hop `DISTINCT` the specialized routes decline (two columns, an expression, the node itself) held the WHOLE projected batch — up to 483.13 MiB for 485 rows at fanout 8 — and now holds 0.00, answers identical IN ORDER, time mostly FASTER
 
 Item 2651's siblings, measured before touched. Only the single PLAIN-property `DISTINCT` had been

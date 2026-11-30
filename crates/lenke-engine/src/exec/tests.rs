@@ -39072,3 +39072,88 @@ fn a_mixed_type_distinct_streams_on_the_byte_key() {
     assert_eq!(got_rows, want_rows);
     assert_eq!(got_rows.len(), 10, "7 numbers and 3 strings");
 }
+
+// ---- item 2653: DISTINCT aggregates and collect(DISTINCT) in the streamed fold -----------------
+
+/// 600 vertices, fanout 3, `k` ABSENT on every fifth vertex (so DISTINCT meets NULLs), `s` a string.
+fn null_bearing_fixture() -> Store {
+    let n = 600usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            if i % 5 == 0 {
+                b.node(&["P"], &[("s", s(&format!("s{}", i % 7)))])
+            } else {
+                b.node(
+                    &["P"],
+                    &[
+                        ("k", Value::Num((i % 11) as f64 + 0.5)),
+                        ("s", s(&format!("s{}", i % 7))),
+                    ],
+                )
+            }
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..3 {
+            b.edge(ids[i], ids[(i * 7 + j * 13 + 1) % n], "E");
+        }
+    }
+    b.build()
+}
+
+/// Every DISTINCT aggregate the fold now admits, keyless and grouped, at forced blocks of 1 and 7,
+/// against the GENERAL aggregate called DIRECTLY (`aggregate(&pull(..))`): `collect(DISTINCT)` keeps
+/// ONE null, `collect_list(DISTINCT)` drops it, `count(DISTINCT)` never counts it, `sum`/`avg`
+/// (DISTINCT) skip it — and every list in the same first-seen order.
+#[test]
+fn distinct_aggregates_stream_and_match_the_general_aggregate() {
+    let st = null_bearing_fixture();
+    for ret in [
+        "collect(DISTINCT z.k) AS c",
+        "collect_list(DISTINCT z.k) AS c",
+        "count(DISTINCT z.k) AS c, sum(DISTINCT z.k) AS s, avg(DISTINCT z.k) AS v",
+        "collect(DISTINCT z.s) AS c, count(*) AS n",
+        "z.s AS g, collect(DISTINCT z.k) AS c, sum(DISTINCT z.k) AS s",
+        "collect(DISTINCT z) AS c",
+    ] {
+        let q = format!("MATCH (a)-[:E]->(x)-[:E]->(z) RETURN {ret}");
+        let (input, keys, aggs) = optimized_aggregate(&q, &st);
+        let want = aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap();
+        for block in [1usize, 7] {
+            let before = fold_served();
+            let got = with_fold_block(block, || {
+                super::aggregation::try_streamed_fold(&input, &keys, &aggs, &st)
+            })
+            .unwrap_or_else(|| panic!("block {block} declined: {q}"));
+            assert_eq!(fold_served(), before + 1, "block {block}: {q}");
+            let rows = |b: &Batch| -> Vec<String> {
+                (0..b.rows())
+                    .map(|i| {
+                        b.slots
+                            .iter()
+                            .map(|c| format!("{:?}", c.value_at(i)))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .collect()
+            };
+            assert_eq!(rows(&got), rows(&want), "block {block}: {q}");
+        }
+    }
+}
+
+/// SCOPE: a NON-distinct `collect` stays on the materialized path — its list IS the answer, and
+/// streaming it into a growing list measured 427 -> 620 MiB (item 2653).
+#[test]
+fn a_non_distinct_collect_does_not_stream() {
+    let st = null_bearing_fixture();
+    let (input, keys, aggs) = optimized_aggregate(
+        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN collect(z.k) AS c",
+        &st,
+    );
+    assert!(with_fold_block(7, || super::aggregation::try_streamed_fold(
+        &input, &keys, &aggs, &st
+    ))
+    .is_none());
+}

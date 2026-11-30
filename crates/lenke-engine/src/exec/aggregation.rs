@@ -1230,13 +1230,19 @@ pub(super) fn try_streamed_fold(
     if aggs.is_empty() {
         return None;
     }
-    let foldable = aggs.iter().all(|a| {
-        !a.distinct
-            && match a.func {
-                AggFn::Count => true,
-                AggFn::Sum | AggFn::Avg => a.arg.is_some(),
-                _ => false,
-            }
+    // DISTINCT aggregates and `collect`/`collect_list` fold through the generic per-row path below
+    // (item 2653): `collect(DISTINCT z.k)` over three hops needed 1.49 GB at fanout 8 to return a
+    // 97-element list, because a DISTINCT made this arm decline.
+    //
+    // A NON-distinct `collect` is NOT admitted: its list IS the answer, so streaming cannot bound
+    // it, and pushing one value at a time into a growing list over-allocates where the materialized
+    // path moves a column into an exact-size list — measured 427 -> 620 MiB at fanout 6 (972 ->
+    // 1260 at 8) when it was admitted.
+    let foldable = aggs.iter().all(|a| match a.func {
+        AggFn::Count => !(a.distinct && a.arg.is_none()),
+        AggFn::Sum | AggFn::Avg => a.arg.is_some(),
+        AggFn::Collect | AggFn::CollectList => a.distinct && a.arg.is_some(),
+        _ => false,
     });
     if !foldable {
         return None;
@@ -1288,12 +1294,14 @@ pub(super) fn try_streamed_fold(
         Rows(Vec<f64>),
         NonNull(Vec<f64>),
         Sum(Vec<SumAcc>),
+        List(Vec<Vec<Value>>),
     }
     impl Acc {
         fn grow(&mut self, n_groups: usize) {
             match self {
                 Acc::Rows(v) | Acc::NonNull(v) => v.resize(n_groups, 0.0),
                 Acc::Sum(v) => v.resize(n_groups, SumAcc::default()),
+                Acc::List(v) => v.resize_with(n_groups, Vec::new),
             }
         }
     }
@@ -1302,15 +1310,24 @@ pub(super) fn try_streamed_fold(
         .map(|a| match (a.func, &a.arg) {
             (AggFn::Count, None) => Acc::Rows(Vec::new()),
             (AggFn::Count, Some(_)) => Acc::NonNull(Vec::new()),
+            (AggFn::Collect | AggFn::CollectList, _) => Acc::List(Vec::new()),
             _ => Acc::Sum(Vec::new()),
         })
         .collect();
+    // Per DISTINCT aggregate, per group: the `group_key_into` keys already fed — `fold_grouped`'s
+    // DISTINCT pre-filter (a repeat routed to a sink group), kept ACROSS blocks.
+    let mut seen: Vec<Option<Vec<FnvSet<Vec<u8>>>>> =
+        aggs.iter().map(|a| a.distinct.then(Vec::new)).collect();
+    let mut kbuf: Vec<u8> = Vec::new();
 
     // Keyless: ONE group, open before any row arrives — so a fold over nothing still emits its
     // single row (SQL: `count(*)` over nothing is 0), exactly as `aggregate` does.
     let mut n_groups = usize::from(keys.is_empty());
     for acc in &mut accs {
         acc.grow(n_groups);
+    }
+    for sets in seen.iter_mut().flatten() {
+        sets.resize_with(n_groups, FnvSet::default);
     }
     let mut group_ix = GroupIx::Unset;
     let mut key_parts: Vec<Batch> = Vec::new();
@@ -1358,6 +1375,9 @@ pub(super) fn try_streamed_fold(
                 for acc in &mut accs {
                     acc.grow(n_groups);
                 }
+                for sets in seen.iter_mut().flatten() {
+                    sets.resize_with(n_groups, FnvSet::default);
+                }
             }
         }
         // The direct column read pays only past ONE hop (item 2647, measured, unexplained): at 2-3
@@ -1369,7 +1389,61 @@ pub(super) fn try_streamed_fold(
         // because routing them through `group_of` cost the keyless fold ~8% — measured at 2640).
         let keyless = keys.is_empty();
 
-        for (agg, acc) in aggs.iter().zip(accs.iter_mut()) {
+        for ((agg, acc), seen) in aggs.iter().zip(accs.iter_mut()).zip(seen.iter_mut()) {
+            // The GENERIC per-row path (item 2653): a DISTINCT aggregate, or a `collect`. Row by
+            // row in block order — `fold_grouped`'s order — a DISTINCT repeat (same group, same
+            // `group_key_into` key) is skipped exactly as its sink would skip it, and every fed row
+            // goes through the same fold step `fold_grouped` runs for that function.
+            if agg.distinct || matches!(acc, Acc::List(_)) {
+                let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                if matches!(agg.func, AggFn::Sum | AggFn::Avg) {
+                    let elem_or_list = match &col {
+                        Col::Nodes(v) => !v.is_empty(),
+                        Col::Edges(v) => !v.is_empty(),
+                        Col::Gen(vs) => vs
+                            .iter()
+                            .any(|v| matches!(v, Value::Node(_) | Value::Edge(_) | Value::List(_))),
+                        _ => false,
+                    };
+                    if elem_or_list {
+                        return None;
+                    }
+                }
+                for i in 0..n {
+                    let g = group_of.get(i).map_or(0, |&g| g as usize); // keyless: group_of is empty -> group 0
+                    if let Some(sets) = seen.as_mut() {
+                        // count(DISTINCT x) never counts a NULL, and its own arm never records one.
+                        if agg.func == AggFn::Count && col.is_null_at(i) {
+                            continue;
+                        }
+                        kbuf.clear();
+                        value::group_key_into(&col.value_at(i), &mut kbuf);
+                        if sets[g].contains(kbuf.as_slice()) {
+                            continue;
+                        }
+                        sets[g].insert(kbuf.clone());
+                    }
+                    match acc {
+                        Acc::Rows(t) => t[g] += 1.0,
+                        Acc::NonNull(t) => {
+                            if !col.is_null_at(i) {
+                                t[g] += 1.0;
+                            }
+                        }
+                        Acc::Sum(sacc) => sacc[g].feed(col.value_at(i), agg).ok()?,
+                        Acc::List(lists) => {
+                            // A folded VERTEX/EDGE renders as its element map, as in `fold_grouped`;
+                            // `collect_list` drops NULLs (after the dedup), `collect` keeps them.
+                            let v = render_cell(&col, i, store);
+                            if agg.func == AggFn::CollectList && v.is_null() {
+                                continue;
+                            }
+                            lists[g].push(v);
+                        }
+                    }
+                }
+                continue;
+            }
             match acc {
                 // The same `+= 1.0` per row `fold_grouped` keeps: exact integers in f64.
                 // Keyless: the block's row count, which equals `fold_grouped`'s `+= 1.0` per row
@@ -1450,6 +1524,8 @@ pub(super) fn try_streamed_fold(
                         }
                     }
                 }
+                // Every `collect` took the generic path above.
+                Acc::List(_) => return None,
             }
         }
     }
@@ -1466,6 +1542,7 @@ pub(super) fn try_streamed_fold(
         slots.push(Col::Gen(match acc {
             Acc::Rows(t) | Acc::NonNull(t) => t.into_iter().map(Value::Num).collect(),
             Acc::Sum(s) => s.iter().map(|a| a.finish(agg)).collect(),
+            Acc::List(lists) => lists.into_iter().map(Value::List).collect(),
         }));
     }
     #[cfg(test)]

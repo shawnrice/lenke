@@ -92,6 +92,15 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS k, z.k AS j',
   hop3distinctexpr: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k + 1 AS k',
   hop3distinctnode: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z AS z',
+  // Item 2653: discovery, round 3.
+  hop3collectdistinct:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN collect(DISTINCT z.k) AS c',
+  hop3collect: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN collect(z.k) AS c',
+  hop3withwhere:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k WHERE k > 50 RETURN count(*) AS c',
+  vargroup: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN z.k AS g, count(*) AS c',
+  g3dedup: "g.V().out('E').out('E').out('E').values('k').dedup()",
+  g3dedupcount: "g.V().out('E').out('E').out('E').values('k').dedup().count()",
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
   varcount: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c',
