@@ -79,6 +79,18 @@ const SHAPES = {
   hop2sumnl: 'MATCH (a)-[:E]->(x)-[:E]->(y) RETURN sum(y.k) AS s',
   hop3groupnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, count(*) AS c',
   hop3groupsrcnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN a.k AS g, sum(z.k) AS s',
+  // Item 2651: DISCOVERY — shapes returning few rows that no memory instrument had measured.
+  hop3distinct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS k',
+  hop3countdistinct:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z.k) AS c',
+  hop3distinctnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN DISTINCT z.k AS k',
+  // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
+  varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
+  varcount: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c',
+  hop3top:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
+  hop3maxnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN max(z.k) AS m',
+  hop3max: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN max(z.k) AS m',
   // Item 2650: the GREMLIN surface on the same engine — every shape above is GQL, and Gremlin
   // lowers to the same plan through a different builder. A shape starting `g.` runs via `gremlin`.
   g2sum: "g.V().out('E').out('E').values('k').sum()",

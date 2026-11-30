@@ -594,7 +594,7 @@ fn distinct_chain_endpoints(chain: &Plan, store: &Store) -> Option<Vec<u32>> {
 /// chain yields just the endpoint ids directly (`frontier_ids` — no intermediate slots
 /// materialized, unlike a full `pull`); a filtered chain is pulled once and its endpoint slot
 /// cloned out.
-fn chain_frontier(chain: &Plan, store: &Store, endpoint: usize) -> Option<Vec<u32>> {
+pub(super) fn chain_frontier(chain: &Plan, store: &Store, endpoint: usize) -> Option<Vec<u32>> {
     // A chain containing a var-length: DISTINCT needs only the reachable-endpoint SET, so
     // dedup at every hop instead of materializing every path. (A fixed-hop fan-out is left
     // to frontier_ids + the caller's node-dedup bitset — routing it through the recursion
@@ -614,6 +614,49 @@ fn chain_frontier(chain: &Plan, store: &Store, endpoint: usize) -> Option<Vec<u3
             }
         }
     }
+}
+
+/// [`chain_frontier`], STREAMED (item 2651): hand `f` the chain's frontier one block of SOURCES at
+/// a time instead of materializing it whole. `RETURN DISTINCT z.k` over three hops returns 97 rows
+/// and held the full frontier to find them — 48.13 MiB at fanout 6, 112.19 at 8 — though its dedup
+/// state is O(nodes + distinct values). A frontier-walkable fixed-hop chain is walked by
+/// `frontier_ids_from` per block; blocks concatenate to `frontier_ids`' order (item 2642), so a
+/// caller that keeps its dedup state across blocks sees the same first occurrences in the same
+/// order. Anything else (a var-length chain, a pulled chain) hands over the one whole frontier.
+pub(super) fn chain_frontier_blocks(
+    chain: &Plan,
+    store: &Store,
+    endpoint: usize,
+    f: &mut dyn FnMut(&[u32]),
+) -> Option<()> {
+    let walkable = !chain_has_varlen(chain)
+        && frontier_walkable(chain)
+        && chain_width(chain).is_some_and(|w| w == endpoint + 1);
+    if !walkable {
+        f(&chain_frontier(chain, store, endpoint)?);
+        return Some(());
+    }
+    let seeds = frontier_ids(chain_leaf(chain), store)?;
+    // The streamed fold's block sizing (item 2639): a first probe block, then blocks sized from
+    // the observed rows-per-source to aim at ~65,536 rows (item 2649 swept that target).
+    const FIRST: usize = 1024;
+    const TARGET_ROWS: usize = 65_536;
+    const MAX_BLOCK: usize = 65_536;
+    // The fold's `cfg(test)` block override applies here too, so a test can force a block of ONE
+    // source — where an off-by-one in the advance would stop the loop (item 2639's class).
+    let forced = super::aggregation::forced_fold_block().map(|b| b.max(1));
+    let (mut start, mut block, mut rows) = (0usize, forced.unwrap_or(FIRST), 0usize);
+    while start < seeds.len() {
+        let end = start.saturating_add(block).min(seeds.len());
+        let frontier = frontier_ids_from(chain, store, &seeds[start..end])?;
+        rows += frontier.len();
+        start = end;
+        block = forced.unwrap_or_else(|| {
+            (TARGET_ROWS.saturating_mul(start) / rows.max(1)).clamp(1, MAX_BLOCK)
+        });
+        f(&frontier);
+    }
+    Some(())
 }
 
 /// The frontier sibling of [`try_distinct_scan_prop`]: single-column `RETURN DISTINCT b.k`
@@ -648,8 +691,6 @@ pub(super) fn try_distinct_frontier_prop(input: &Plan, store: &Store) -> Option<
     ) {
         return None; // Temporal / Gen → the general path
     }
-    let frontier = chain_frontier(chain, store, endpoint)?;
-    let frontier: &[u32] = &frontier;
     let mut out: Vec<Value> = Vec::new();
     let mut saw_null = false;
     let null_once = |out: &mut Vec<Value>, saw: &mut bool| {
@@ -668,19 +709,21 @@ pub(super) fn try_distinct_frontier_prop(input: &Plan, store: &Store) -> Option<
             // collapse via the string set.
             let mut seen_node = vec![false; store.node_count()];
             let mut seen: FnvSet<&str> = FnvSet::default();
-            for &node in frontier {
-                if node != u32::MAX && present[node as usize] {
-                    let i = node as usize;
-                    if std::mem::replace(&mut seen_node[i], true) {
-                        continue; // duplicate endpoint node — already accounted for
+            chain_frontier_blocks(chain, store, endpoint, &mut |frontier: &[u32]| {
+                for &node in frontier {
+                    if node != u32::MAX && present[node as usize] {
+                        let i = node as usize;
+                        if std::mem::replace(&mut seen_node[i], true) {
+                            continue; // duplicate endpoint node — already accounted for
+                        }
+                        if seen.insert(data[i].as_ref()) {
+                            out.push(Value::Str(data[i].clone()));
+                        }
+                    } else {
+                        null_once(&mut out, &mut saw_null);
                     }
-                    if seen.insert(data[i].as_ref()) {
-                        out.push(Value::Str(data[i].clone()));
-                    }
-                } else {
-                    null_once(&mut out, &mut saw_null);
                 }
-            }
+            })?;
         }
         Column::Dict {
             dict,
@@ -689,42 +732,48 @@ pub(super) fn try_distinct_frontier_prop(input: &Plan, store: &Store) -> Option<
             ..
         } => {
             let mut seen = vec![false; dict.len()];
-            for &node in frontier {
-                if node != u32::MAX && present[node as usize] {
-                    let c = codes[node as usize] as usize;
-                    if !std::mem::replace(&mut seen[c], true) {
-                        out.push(Value::Str(dict[c].clone()));
+            chain_frontier_blocks(chain, store, endpoint, &mut |frontier: &[u32]| {
+                for &node in frontier {
+                    if node != u32::MAX && present[node as usize] {
+                        let c = codes[node as usize] as usize;
+                        if !std::mem::replace(&mut seen[c], true) {
+                            out.push(Value::Str(dict[c].clone()));
+                        }
+                    } else {
+                        null_once(&mut out, &mut saw_null);
                     }
-                } else {
-                    null_once(&mut out, &mut saw_null);
                 }
-            }
+            })?;
         }
         Column::Num { data, present, .. } => {
             let mut seen: FnvSet<u64> = FnvSet::default();
-            for &node in frontier {
-                if node != u32::MAX && present[node as usize] {
-                    let i = node as usize;
-                    if seen.insert(value::num_group_bits(data[i])) {
-                        out.push(Value::Num(data[i]));
+            chain_frontier_blocks(chain, store, endpoint, &mut |frontier: &[u32]| {
+                for &node in frontier {
+                    if node != u32::MAX && present[node as usize] {
+                        let i = node as usize;
+                        if seen.insert(value::num_group_bits(data[i])) {
+                            out.push(Value::Num(data[i]));
+                        }
+                    } else {
+                        null_once(&mut out, &mut saw_null);
                     }
-                } else {
-                    null_once(&mut out, &mut saw_null);
                 }
-            }
+            })?;
         }
         Column::Bool { data, present, .. } => {
             let mut seen = [false; 2];
-            for &node in frontier {
-                if node != u32::MAX && present[node as usize] {
-                    let b = usize::from(data[node as usize]);
-                    if !std::mem::replace(&mut seen[b], true) {
-                        out.push(Value::Bool(data[node as usize]));
+            chain_frontier_blocks(chain, store, endpoint, &mut |frontier: &[u32]| {
+                for &node in frontier {
+                    if node != u32::MAX && present[node as usize] {
+                        let b = usize::from(data[node as usize]);
+                        if !std::mem::replace(&mut seen[b], true) {
+                            out.push(Value::Bool(data[node as usize]));
+                        }
+                    } else {
+                        null_once(&mut out, &mut saw_null);
                     }
-                } else {
-                    null_once(&mut out, &mut saw_null);
                 }
-            }
+            })?;
         }
         _ => return None,
     }

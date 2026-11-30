@@ -38879,3 +38879,101 @@ fn the_mask_route_still_declines_an_unfiltered_min() {
         );
     }
 }
+
+// ---- item 2651: the hop-endpoint DISTINCT streams its frontier in blocks -----------------------
+
+/// 3,000 vertices (more than the 1,024-source first block, so the stream really splits), fanout 3,
+/// with a NUMBER, a STRING and a BOOL property — each of `try_distinct_frontier_prop`'s typed arms.
+/// Every third vertex is `Q`, the rest `P`, so a labeled pattern genuinely filters.
+fn distinct_fixture() -> Store {
+    let n = 3000usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let label = if i % 3 == 0 { "Q" } else { "P" };
+            b.node(
+                &[label],
+                &[
+                    ("k", Value::Num((i % 97) as f64)),
+                    ("s", s(&format!("s{}", i % 41))),
+                    ("b", Value::Bool(i % 5 == 0)),
+                ],
+            )
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..3 {
+            b.edge(ids[i], ids[(i * 7 + j * 13 + 1) % n], "E");
+        }
+    }
+    b.build()
+}
+
+/// The streamed DISTINCT must give the general path's rows IN THE SAME ORDER — first occurrence in
+/// frontier order — for every typed arm, unlabeled and labeled. The oracle is `distinct_batch` over
+/// `pull`, called DIRECTLY (a dispatching oracle would take this very route; item 2648).
+#[test]
+fn the_streamed_frontier_distinct_matches_the_general_path_in_order() {
+    let st = distinct_fixture();
+    for key in ["k", "s", "b"] {
+        for pat in [
+            "(a)-[:E]->(x)-[:E]->(z)",
+            "(a:P)-[:E]->(x:P)-[:E]->(z:P)",
+            "(a)-[:E]->(x:Q)-[:E]->(y)-[:E]->(z)",
+        ] {
+            let q = format!("MATCH {pat} RETURN DISTINCT z.{key} AS v");
+            let Plan::Distinct { input } = optimized(&q, &st) else {
+                panic!("expected a Distinct plan for {q}");
+            };
+            let got = try_distinct_frontier_prop(&input, &st)
+                .unwrap_or_else(|| panic!("the frontier DISTINCT declined: {q}"));
+            let want = distinct_batch(pull(&input, &st, false).unwrap());
+            // Compare the VALUES row by row: the route emits a `Gen` column and the general path a
+            // typed one, which render identically.
+            let rows = |b: &Batch| -> Vec<String> {
+                (0..b.rows())
+                    .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+                    .collect()
+            };
+            assert_eq!(rows(&got), rows(&want), "{q}");
+        }
+    }
+}
+
+/// The block driver itself: on a walkable fixed-hop chain it hands over SEVERAL blocks, and they
+/// concatenate to `chain_frontier`'s one vector exactly. A driver that silently fell back to one
+/// whole frontier would pass every answer test and bound nothing — this is what pins the bound.
+#[test]
+fn the_frontier_block_driver_splits_and_concatenates_in_order() {
+    let st = distinct_fixture();
+    let Plan::Distinct { input } = optimized(
+        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k AS v",
+        &st,
+    ) else {
+        panic!("expected a Distinct plan");
+    };
+    let Plan::Project { input: chain, .. } = input.as_ref() else {
+        panic!("expected a projection");
+    };
+    let whole = super::distinct::chain_frontier(chain, &st, 2).unwrap();
+    let (mut joined, mut blocks) = (Vec::new(), 0usize);
+    super::distinct::chain_frontier_blocks(chain, &st, 2, &mut |f: &[u32]| {
+        blocks += 1;
+        joined.extend_from_slice(f);
+    })
+    .unwrap();
+    assert!(blocks > 1, "the driver did not split ({blocks} block)");
+    assert_eq!(joined, whole);
+    // A block of ONE source: every seed its own block, still the same frontier. An off-by-one in
+    // the block advance stops the loop here (run under a timeout, that is a caught mutant).
+    for forced in [1usize, 7] {
+        let mut joined = Vec::new();
+        with_fold_block(forced, || {
+            super::distinct::chain_frontier_blocks(chain, &st, 2, &mut |f: &[u32]| {
+                joined.extend_from_slice(f);
+            })
+        })
+        .unwrap();
+        assert_eq!(joined, whole, "forced block {forced}");
+    }
+}

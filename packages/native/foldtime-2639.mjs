@@ -57,6 +57,11 @@ const SHAPES = {
   // Item 2650: the Gremlin spellings of hop2sumnl / hop3sumnl (same engine, same question).
   g2sum: "g.V().out('E').out('E').values('k').sum()",
   g3sum: "g.V().out('E').out('E').out('E').values('k').sum()",
+  // Item 2651: a multi-hop DISTINCT (97 rows) and its count(DISTINCT) twin.
+  hop3distinct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS k',
+  hop3distinctnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN DISTINCT z.k AS k',
+  hop3countdistinct:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z.k) AS c',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

@@ -134150,6 +134150,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2651: SHIPPED — the DISCOVERY sweep item 2650 called for found one: a multi-hop `RETURN DISTINCT` held the WHOLE frontier to return 97 rows (48.13 MiB at fanout 6, 112.19 at 8). Its frontier now streams in blocks: 0.00 MiB, answers identical IN ORDER, ~5% slower
+
+### THE SWEEP: `alloc:wasm` over shapes no memory instrument had seen
+
+N=20,000, fanout 6, exact high water:
+
+```text
+    RETURN DISTINCT z.k               (3 hops, 97 rows)   48.13 MiB   <- GROWS
+    RETURN count(DISTINCT z.k)                              0.00
+    ORDER BY n DESC LIMIT 10          (3 hops)              0.00
+    max(z.k), labeled and unlabeled   (3 hops)              0.00
+    -[:E]->{1,3} sum / count          (var-length)          0.00   (also 0.00 at F=8)
+```
+
+**`RETURN DISTINCT` grows with the paths**: 0.00 at F=4 (inside the load's slack), 48.13 at F=6,
+**112.19 at F=8** — the same 97 rows each time, ~14% of the full row materialisation (335.13 / 795.63
+MiB), labeled or not. Two of my own probe spellings were wrong, not the engine: `-[:E*1..3]->` is
+CYPHER (CLAUDE.md: this engine is ISO GQL, whose quantifier is `-[:E]->{1,3}`), and an `OPTIONAL MATCH`
+form the parser rejected was dropped rather than guessed at (item 2638's area).
+
+### THE MECHANISM
+
+`try_distinct_frontier_prop` (distinct.rs) answers the shape: it calls `chain_frontier`, which
+MATERIALIZES the endpoint frontier (`frontier_ids`), then streams it through a typed dedup — a node
+bitset and a typed set, first occurrence kept. The dedup state is O(nodes + distinct values); the
+frontier vector is what grew.
+
+### THE CHANGE
+
+`chain_frontier_blocks(chain, store, endpoint, f)`: for a frontier-walkable fixed-hop chain, hand
+`f` the frontier one block of SOURCES at a time through `frontier_ids_from` (item 2642) with the
+streamed fold's adaptive sizing; otherwise hand over `chain_frontier`'s one vector. Blocks
+concatenate to `frontier_ids`' order, so the four typed dedup loops — now each run per block with
+their state outside — see the same first occurrences in the same order. It honours the fold's
+`cfg(test)` `with_fold_block` override, so a test can force a block of one source.
+
+### MEASURED
+
+```text
+    alloc:wasm             HEAD        POST
+      hop3distinct  F=6    48.13 MiB   0.00     (labeled and unlabeled)
+      hop3distinct  F=8   112.19       0.00
+
+    time (wasm, 3 alternated rounds, medians, ms)
+      hop3distinct  F=6 vacuous   50.1-50.7  -> 53.0-57.1   1.05-1.13x slower
+      hop3distinct  F=6 MIXED     12.6-12.8  -> 13.4-13.8   1.05-1.08x slower
+      hop3distinctnl F=8         106.2-107.0 -> 110.1-111.2 1.03-1.05x slower
+      hop3distinct  F=4           15.0-15.2  -> 15.9-16.0   1.05x slower
+      hop3countdistinct, hop3sum (CONTROLS)                 flat
+```
+
+Answers md5-identical on BOTH the raw output and the sorted rows — the ORDER is preserved, not only
+the set. **The ~5% is the per-block cost** (`frontier_ids_from`, the seed vector), recorded, and the
+same trade item 2639 accepted (1.02-1.06x) for the same reason: in wasm the grown peak is an OOM
+ceiling, and it grows linearly with the paths.
+
+### TEETH
+
+`the_streamed_frontier_distinct_matches_the_general_path_in_order` (3,000 vertices so the stream
+really splits; a Num, a Str and a Bool property — each typed arm; unlabeled, labeled and a mid-chain
+label; compared row by row, IN ORDER, against `distinct_batch(pull(..))` called DIRECTLY) and
+`the_frontier_block_driver_splits_and_concatenates_in_order` (more than one block, the blocks
+concatenating to `chain_frontier` exactly, and again at forced blocks of 1 and 7).
+
+Four mutants on a GREEN baseline (1458, run first per item 2648's rule): `never-block` caught by the
+driver test (ONE row: it changes no answer, only the bound); `skip-first-block` caught (8 rows);
+`width-check-removed` SURVIVES and is EQUIVALENT (every caller passes `endpoint = width - 1`); and
+`block-advance-short` SURVIVED the first sweep — a block one source short changes no answer, and only
+at a block of ONE does it stop the loop advancing, which no test reached. With the forced block-1
+case added it is CAUGHT: **exit 124**, the timeout killing the non-terminating loop.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1458 + 4 + 13 + 727 + 0 (was 1456), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2650: A CLEAN NULL, AND THE THREAD'S CROSS-LANGUAGE CHECK — the GREMLIN surface inherits items 2639-2648 on the Rust/wasm engine: every Gremlin multi-hop aggregate holds 0.00 MiB at fanout 6 and 8, and its time matches the GQL spelling within ~2%. Plus: the write-side memory levers are ALL closed or owner-gated
 
 ### THE CURSOR'S NOMINATED TARGET WAS ALREADY CLOSED

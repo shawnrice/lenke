@@ -997,12 +997,12 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn forced_fold_block() -> Option<usize> {
+pub(super) fn forced_fold_block() -> Option<usize> {
     FOLD_BLOCK.with(|c| c.get())
 }
 
 #[cfg(not(test))]
-fn forced_fold_block() -> Option<usize> {
+pub(super) fn forced_fold_block() -> Option<usize> {
     None
 }
 
