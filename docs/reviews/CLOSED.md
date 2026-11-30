@@ -134150,7 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2637: the fuzz failure's error CODE was hiding an unimplemented clause, and the overflow was innocent
+## Item 2638: the test from 2637 was pinning a WRONG ANSWER as the contract — `WHERE false` returns two rows
+
+Reviewing item 2637's own test found a defect in **this** engine that the test had enshrined as
+correct. **A clause-level `WHERE` inside `OPTIONAL MATCH` is broken in BOTH engines, in two different
+ways, and each defect hid the other.**
+
+- **Native refuses it**, for every predicate: `E_NOT_IMPLEMENTED`, "WHERE inside OPTIONAL MATCH is
+  not supported yet". That was 2637's finding.
+- **This engine answers it WRONGLY.** It pushes the clause `WHERE` into the optional pattern as an
+  INLINE predicate, so the predicate can only decide whether the hop MATCHES — it never filters a
+  row. Rows are null-padded instead of dropped.
+
+      predicate                 correct   this engine gives
+      WHERE n.n > 0             [{3,7}]   [{3,7},{7,null}]      WRONG
+      WHERE n.n = 7             [{3,7}]   [{3,7},{7,null}]      WRONG
+      WHERE false               []        [{3,null},{7,null}]   WRONG — two rows
+      WHERE t.n > 0 (ANCHOR)    both      both                  correct
+
+**`WHERE false` RETURNING TWO ROWS IS THE WITNESS THAT NEEDS NO SPEC ARGUMENT.** The mechanism is
+pinned too: the clause form and the INLINE form of `n.n = 999` answer BYTE-IDENTICALLY, which is what
+"pushed into the pattern" means. Controls confirm it is the combination — a clause `WHERE` without
+`OPTIONAL` filters correctly on both engines, and so does `WHERE false`.
+
+**(clxv) A FILTER TEST NEEDS A PREDICATE THAT FILTERS, AND AN ANCHOR PREDICATE IS THE TRAP.** Item
+2637 probed `n.n > 0`, `t.n > 0` and `n.n = 7`; all three return every row here, and so does the
+no-WHERE control, so nothing looked wrong. `t.n > 0` is the trap — a predicate on the ANCHOR
+correctly keeps both rows, so the buggy output and the right output coincide and it reads as
+confirmation. **The bug is invisible without a predicate that must DROP a row.** `WHERE false` would
+have exposed it in one line.
+
+**(clxvi) A `test.failing` EXPECTATION IS UNVERIFIED BY CONSTRUCTION — ORACLE THE RULE IT RESTS ON.**
+The rewritten rows assert the CORRECT answer against a currently-wrong engine, so they fail either
+way: mutating `MATCHED_ONLY` to nonsense made **no test complain** (20 pass either way). Those
+constants came from reasoning about three-valued logic, which is a hypothesis. So the RULE is now
+oracled in a passing test, on a shape BOTH engines support, with a fixture whose second node has no
+`n`: `null = 3` is UNKNOWN and the row is DROPPED, in both engines, while the no-WHERE control keeps
+it. Mutating THAT test fails 1. The correct answers are now measured, not argued.
+
+**WHAT 2637 GOT WRONG, corrected in the same file.** It framed the gap as "a missing feature on a
+valid shape that this engine answers" and pinned `test.failing` rows asserting native should
+reproduce this engine's answers. Both halves were wrong: those answers are incorrect, and a CORRECT
+native implementation would have left the rows failing and looked like no progress. The rows now
+assert the correct answer, so either engine reaching it goes green; the one row where this engine is
+already right is a plain `test`, not `failing`.
+
+**So native's refusal is the SAFER behaviour here** — the opposite of 2637's reading, and worth
+stating because "native hasn't implemented it" invites implementing it to match this engine.
+
+`optional-clause-where-unimplemented.test.ts`: 20 tests. `packages/native` 1471 → **1477**;
+fmt/check/fmt:check 0. Not recorded anywhere before: `CLOSED.md`'s only `WHERE false` entry is about
+`hop2Projection` routing on a plain `MATCH`.
+
+## Item 2637: the fuzz failure's error CODE was hiding an unimplemented clause (its TEST pinned a WRONG ANSWER — corrected at 2638), and the overflow was innocent
 
 CI went red on `d6ebb70c` — a markdown-only commit — in the 20,000-query differential fuzzer.
 `FUZZ_SEED=4132461413`:
