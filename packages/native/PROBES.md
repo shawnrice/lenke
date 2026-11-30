@@ -3069,6 +3069,11 @@ preceded it and all five were reads), `alloc:rust` / `alloc:wasm`, `alloc:gremli
 surface's first memory numbers), `alloc:askpolicy`, `alloc:labeltest`, and `alloc:retained` (2457,
 which DUPLICATES `alloc:peak` and should be folded into it or dropped).
 
+`foldtime-2639.mjs` is `alloc:wasm`'s TIME counterpart on the same fixture: one shape per process
+against ONE wasm artifact named by `WASM=`, median of 11 kept reps, answer printed so two builds
+can be checked for the same answer. Item 2639 used it to price the fold-per-block aggregate (peak
+32.75 MiB to 0.00, ~1.02-1.06x in time). A memory win is a trade until its time side is measured.
+
 ### `alloc:peak`: USE `MECH=cap`, NOT `MECH=highwater` — measured at item 2458
 
 `alloc:peak` has three mechanisms and they are not interchangeable:

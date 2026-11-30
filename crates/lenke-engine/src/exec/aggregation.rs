@@ -820,6 +820,262 @@ pub(super) fn sort_local_cell(v: Value, descending: bool, by_key: bool) -> Value
 /// Fold one aggregate to one value per group in a single streaming pass over the
 /// group labelling. Null policy and ordering come from the value contract;
 /// nothing here restates them.
+/// The running state of ONE group's `sum`/`avg`: total + count of non-null NUMERIC values.
+///
+/// SUM ALSO folds a group of DURATIONs component-wise (ISO-8601 duration addition is always
+/// well-defined — months, days, seconds and nanos add independently; only an i64 overflow
+/// faults). AVG cannot: dividing months by an arbitrary count is ill-defined, so a duration
+/// under AVG stays a DATA EXCEPTION. A group that MIXES numbers and durations, a non-DURATION
+/// temporal (date/time), or any other non-null non-numeric value is a data exception —
+/// sum()/avg() never coerce (the SQL rule of binary arithmetic). NULLs are skipped. SUM of an
+/// empty/all-null group is 0, AVG NULL.
+///
+/// A LEFT fold in feed order. Feeding the same values in the same order gives the same bits,
+/// which is what lets the block-streamed fold be byte-identical to the materialized one.
+#[derive(Clone, Default)]
+pub(super) struct SumAcc {
+    total: f64,
+    cnt: u64,
+    dur: Option<crate::temporal::Duration>,
+}
+
+impl SumAcc {
+    #[inline]
+    pub(super) fn feed(&mut self, v: Value, agg: &Agg) -> Result<(), String> {
+        use crate::temporal::Temporal;
+        match v {
+            Value::Null => {}
+            Value::Num(x) => {
+                if self.dur.is_some() {
+                    return Err("sum() cannot mix numbers and durations".into());
+                }
+                self.total += x;
+                self.cnt += 1;
+            }
+            Value::Temporal(Temporal::Duration(d)) if agg.func == AggFn::Sum => {
+                if self.cnt > 0 {
+                    return Err("sum() cannot mix numbers and durations".into());
+                }
+                self.dur = Some(match self.dur {
+                    Some(acc) => acc
+                        .add(&d)
+                        .ok_or_else(|| "duration sum is out of range".to_string())?,
+                    None => d,
+                });
+            }
+            // A Gremlin multi-key `values('v','k')` arg is a LIST — flatten it,
+            // summing each numeric element (skipping non-numeric/null).
+            Value::List(items) if agg.null_on_empty => {
+                for el in &items {
+                    if let Value::Num(x) = el {
+                        self.total += x;
+                        self.cnt += 1;
+                    }
+                }
+            }
+            // A non-numeric SCALAR (a vertex/edge/string) is a data exception in
+            // BOTH engines — sum()/avg() never coerce. TinkerPop's `sum()` over
+            // vertices throws (you can't add a Vertex), so `g.V().sum()` faults
+            // rather than silently skipping. (Gremlin still differs only in that an
+            // EMPTY/all-null sum() is NULL — handled in `finish` — not GQL/SQL's 0.)
+            _ => return Err("sum()/avg() require numeric values".into()),
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&self, agg: &Agg) -> Value {
+        use crate::temporal::Temporal;
+        if let Some(d) = self.dur {
+            Value::Temporal(Temporal::Duration(d)) // SUM of durations
+        } else if agg.func == AggFn::Sum {
+            if self.cnt == 0 && agg.null_on_empty {
+                Value::Null // Gremlin sum() of nothing is NULL
+            } else {
+                Value::Num(self.total) // 0.0 when cnt == 0 (GQL/SQL)
+            }
+        } else if self.cnt == 0 {
+            Value::Null // AVG of nothing
+        } else {
+            Value::Num(self.total / self.cnt as f64)
+        }
+    }
+}
+
+// A FORCED block size for the streamed fold, under `cfg(test)` only, so a small fixture can
+// force many blocks — otherwise the block loop is only ever entered at a scale no unit test
+// builds, which is exactly how `pull_top_output_streamed` went uncompared (item 2426). `None`
+// (always, outside tests) means the adaptive sizing below.
+#[cfg(test)]
+thread_local! {
+    static FOLD_BLOCK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn forced_fold_block() -> Option<usize> {
+    FOLD_BLOCK.with(|c| c.get())
+}
+
+#[cfg(not(test))]
+fn forced_fold_block() -> Option<usize> {
+    None
+}
+
+/// Run `f` with the streamed fold's block size FIXED at `block` source ids. `usize::MAX`
+/// disables the arm (no source list exceeds it); a small value forces many blocks.
+#[cfg(test)]
+pub(crate) fn with_fold_block<T>(block: usize, f: impl FnOnce() -> T) -> T {
+    let prev = FOLD_BLOCK.with(|c| c.replace(Some(block)));
+    let out = f();
+    FOLD_BLOCK.with(|c| c.set(prev));
+    out
+}
+
+// How many queries the streamed fold SERVED, so a differential test can prove it reached the
+// arm rather than comparing the materialized path with itself.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FOLD_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The streamed fold's FIRST block, in source ids. Inputs no larger than this decline: one
+/// block is the materialized batch, so there is nothing to bound.
+const FOLD_FIRST_BLOCK: usize = 1024;
+/// The ROW count each later block aims at. A block is a count of SOURCES and each source can
+/// fan out to F^k rows, so a fixed source count bounds nothing — at fanout 6 and three hops an
+/// 8,192-source block is 1.8M rows and the peak still grew 55.75 MiB. Later blocks are sized
+/// from the rows-per-source observed so far.
+const FOLD_TARGET_ROWS: usize = 65_536;
+const FOLD_MAX_BLOCK: usize = 65_536;
+
+/// THE FOLD-PER-BLOCK ARM (item 2639): a keyless `count`/`sum`/`avg` over a STREAMABLE chain,
+/// run one block of source ids at a time with a running accumulator, so the chain's output is
+/// never materialized whole. Items 2425-2427 measured the multi-hop aggregate holding memory
+/// proportional to the PATH count to return one row (`hop3sum` 32.75 MiB at 1.28M paths), which
+/// in wasm is an OOM ceiling; `pull_top_output_streamed` streams only a `Project` and still
+/// returns every row, so it bounded nothing (item 2427).
+///
+/// BYTE-IDENTICAL by construction, not within a tolerance: blocks run in source-id order and
+/// each block's rows are the materialized batch's rows for those sources, in the same order
+/// (the contract `pull_top_output_streamed` already relies on), so every accumulator sees the
+/// same values in the same order. `count` adds exact integers; `sum`/`avg` run `SumAcc`, the
+/// same left fold `fold_grouped` runs.
+///
+/// ERRORS ARE NOT REPRODUCED HERE — on ANY error this returns `None` and the caller runs the
+/// materialized path, which then raises exactly the error it always did. Streamed, the first
+/// fault seen is the first in BLOCK order, which can differ from the materialized order when
+/// two different rows fault (a filter in block 2 vs an argument in block 1); re-running is the
+/// only way to keep the message identical, and it costs only queries that fail anyway.
+///
+/// Declines a single block: one block is the materialized batch, so there is nothing to save.
+pub(super) fn try_streamed_scalar_fold(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+    store: &Store,
+) -> Option<Batch> {
+    if !keys.is_empty() || aggs.is_empty() {
+        return None;
+    }
+    let foldable = aggs.iter().all(|a| {
+        !a.distinct
+            && match a.func {
+                AggFn::Count => true,
+                AggFn::Sum | AggFn::Avg => a.arg.is_some(),
+                _ => false,
+            }
+    });
+    if !foldable {
+        return None;
+    }
+    let forced = forced_fold_block().map(|b| b.max(1));
+    let first = forced.unwrap_or(FOLD_FIRST_BLOCK);
+    let (body, ids) = streaming_chain(input, store)?;
+    if ids.len() <= first {
+        return None;
+    }
+
+    enum Acc {
+        Rows(f64),
+        NonNull(f64),
+        Sum(SumAcc),
+    }
+    let mut accs: Vec<Acc> = aggs
+        .iter()
+        .map(|a| match (a.func, &a.arg) {
+            (AggFn::Count, None) => Acc::Rows(0.0),
+            (AggFn::Count, Some(_)) => Acc::NonNull(0.0),
+            _ => Acc::Sum(SumAcc::default()),
+        })
+        .collect();
+
+    let (mut start, mut block, mut rows_seen) = (0usize, first, 0usize);
+    while start < ids.len() {
+        let end = start.saturating_add(block).min(ids.len());
+        let b = pull_body(
+            &body,
+            store,
+            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
+        )
+        .ok()?;
+        let n = b.rows();
+        rows_seen += n;
+        start = end;
+        // Size the next block from the fan-out observed so far: ~FOLD_TARGET_ROWS rows, at
+        // least one source (the loop must advance), at most FOLD_MAX_BLOCK.
+        block = forced.unwrap_or_else(|| {
+            (FOLD_TARGET_ROWS.saturating_mul(start) / rows_seen.max(1)).clamp(1, FOLD_MAX_BLOCK)
+        });
+        for (agg, acc) in aggs.iter().zip(accs.iter_mut()) {
+            match acc {
+                // `fold_grouped` adds 1.0 per row; adding the block's row count instead is the
+                // same value, since every partial is an integer below 2^53 and so exact in f64.
+                Acc::Rows(t) => *t += n as f64,
+                Acc::NonNull(t) => {
+                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    for i in 0..n {
+                        if !col.is_null_at(i) {
+                            *t += 1.0;
+                        }
+                    }
+                }
+                Acc::Sum(s) => {
+                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    // `aggregate` faults a numeric reducer over a graph-ELEMENT or LIST column
+                    // before folding; decline rather than re-derive which message it picks.
+                    let elem_or_list = match &col {
+                        Col::Nodes(v) => !v.is_empty(),
+                        Col::Edges(v) => !v.is_empty(),
+                        Col::Gen(vs) => vs
+                            .iter()
+                            .any(|v| matches!(v, Value::Node(_) | Value::Edge(_) | Value::List(_))),
+                        _ => false,
+                    };
+                    if elem_or_list {
+                        return None;
+                    }
+                    for i in 0..n {
+                        s.feed(col.value_at(i), agg).ok()?;
+                    }
+                }
+            }
+        }
+    }
+
+    let slots = aggs
+        .iter()
+        .zip(accs)
+        .map(|(agg, acc)| {
+            Col::Gen(vec![match acc {
+                Acc::Rows(t) | Acc::NonNull(t) => Value::Num(t),
+                Acc::Sum(s) => s.finish(agg),
+            }])
+        })
+        .collect();
+    #[cfg(test)]
+    FOLD_SERVED.with(|c| c.set(c.get() + 1));
+    Some(Batch::of(slots))
+}
+
 fn fold_grouped(
     agg: &Agg,
     arg_col: Option<&Col>,
@@ -905,75 +1161,13 @@ fn fold_grouped(
             tally.into_iter().map(Value::Num).collect()
         }
         AggFn::Sum | AggFn::Avg => {
-            use crate::temporal::{Duration, Temporal};
-            // total + count of non-null NUMERIC values. SUM ALSO folds a group of DURATIONs
-            // component-wise (ISO-8601 duration addition is always well-defined — months,
-            // days, seconds and nanos add independently; only an i64 overflow faults). AVG
-            // cannot: dividing months by an arbitrary count is ill-defined, so a duration
-            // under AVG stays a DATA EXCEPTION. A group that MIXES numbers and durations, a
-            // non-DURATION temporal (date/time), or any other non-null non-numeric value is
-            // a data exception — sum()/avg() never coerce (the SQL rule of binary
-            // arithmetic). NULLs are skipped. SUM of an empty/all-null group is 0, AVG NULL.
-            let mut total = vec![0f64; n_groups];
-            let mut cnt = vec![0u64; n_groups];
-            let mut dur: Vec<Option<Duration>> = vec![None; n_groups];
+            // One `SumAcc` per group. The fold itself lives on `SumAcc` so the streamed
+            // fold-per-block arm (`try_streamed_scalar_fold`) runs the SAME code and cannot drift.
+            let mut accs: Vec<SumAcc> = vec![SumAcc::default(); n_groups];
             for (i, &g) in group_of.iter().enumerate() {
-                let g = g as usize;
-                match col.value_at(i) {
-                    Value::Null => {}
-                    Value::Num(x) => {
-                        if dur[g].is_some() {
-                            return Err("sum() cannot mix numbers and durations".into());
-                        }
-                        total[g] += x;
-                        cnt[g] += 1;
-                    }
-                    Value::Temporal(Temporal::Duration(d)) if agg.func == AggFn::Sum => {
-                        if cnt[g] > 0 {
-                            return Err("sum() cannot mix numbers and durations".into());
-                        }
-                        dur[g] = Some(match dur[g] {
-                            Some(acc) => acc
-                                .add(&d)
-                                .ok_or_else(|| "duration sum is out of range".to_string())?,
-                            None => d,
-                        });
-                    }
-                    // A Gremlin multi-key `values('v','k')` arg is a LIST — flatten it,
-                    // summing each numeric element (skipping non-numeric/null).
-                    Value::List(items) if agg.null_on_empty => {
-                        for el in &items {
-                            if let Value::Num(x) = el {
-                                total[g] += x;
-                                cnt[g] += 1;
-                            }
-                        }
-                    }
-                    // A non-numeric SCALAR (a vertex/edge/string) is a data exception in
-                    // BOTH engines — sum()/avg() never coerce. TinkerPop's `sum()` over
-                    // vertices throws (you can't add a Vertex), so `g.V().sum()` faults
-                    // rather than silently skipping. (Gremlin still differs only in that an
-                    // EMPTY/all-null sum() is NULL — handled below — not GQL/SQL's 0.)
-                    _ => return Err("sum()/avg() require numeric values".into()),
-                }
+                accs[g as usize].feed(col.value_at(i), agg)?;
             }
-            (0..n_groups)
-                .map(|g| {
-                    if let Some(d) = dur[g] {
-                        Value::Temporal(Temporal::Duration(d)) // SUM of durations
-                    } else if agg.func == AggFn::Sum {
-                        if cnt[g] == 0 && agg.null_on_empty {
-                            Value::Null // Gremlin sum() of nothing is NULL
-                        } else {
-                            Value::Num(total[g]) // 0.0 when cnt == 0 (GQL/SQL)
-                        }
-                    } else if cnt[g] == 0 {
-                        Value::Null // AVG of nothing
-                    } else {
-                        Value::Num(total[g] / cnt[g] as f64)
-                    }
-                })
-                .collect()
+            accs.iter().map(|a| a.finish(agg)).collect()
         }
         AggFn::Collect | AggFn::CollectList => {
             // Gather each group's values into a list, in row order (a preceding sort

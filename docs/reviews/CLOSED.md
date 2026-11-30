@@ -122821,7 +122821,7 @@ in. Fixed with a value key, shared with the multiset check.
 GATES. `bun run fmt` 0; `bun run lint` 0; `bun run fmt:check` 0; `bun run check` 0; the gql suite
 green; `hop-projection.ts` verified byte-identical to the pristine copy after the mutation run.
 
-## Item 2417 — **THE RUST SIDE HAD A COUNTING GLOBAL ALLOCATOR ALL ALONG, and item 2416 should have found it before building the TS one.** It covered parse and decode and never EXECUTION — extended here, and the cross-engine answer is decisive: **the Rust aggregate does NOT allocate per element (4x the walk costs +2 allocations)** ~~[unqualified]~~ **SCOPED TO ONE HOP by item 2425: at TWO and THREE hops it holds 0.77-0.82x of a full row materialisation to return one number (85.7 MB against 105.2 at degree 3), so it streams at one hop and materialises beyond it — the mirror image of the TS engine, whose one-hop case items 2421-2424 fixed.** The one-hop figures stand as measured, and the TS rung allocated ~124 B/element linearly. So item 2416's target has a working reference implementation in this repo. Plus the allocation probes are now wired into `bun run`, which they were not
+## Item 2417 — **THE RUST SIDE HAD A COUNTING GLOBAL ALLOCATOR ALL ALONG, and item 2416 should have found it before building the TS one.** It covered parse and decode and never EXECUTION — extended here, and the cross-engine answer is decisive: **the Rust aggregate does NOT allocate per element (4x the walk costs +2 allocations)** ~~[unqualified]~~ **SCOPED TO ONE HOP by item 2425: at TWO and THREE hops it holds 0.77-0.82x of a full row materialisation to return one number (85.7 MB against 105.2 at degree 3), so it streams at one hop and materialises beyond it — the mirror image of the TS engine, whose one-hop case items 2421-2424 fixed.** **(The multi-hop half is FIXED AT ITEM 2639: a fold per block, peak 0.00 MiB.)** The one-hop figures stand as measured, and the TS rung allocated ~124 B/element linearly. So item 2416's target has a working reference implementation in this repo. Plus the allocation probes are now wired into `bun run`, which they were not
 
 Three questions, three answers, and two of them are corrections to item 2416.
 
@@ -123651,7 +123651,7 @@ GATES. `bun run fmt` 0; `bun run lint` 0; `bun run fmt:check` 0; `bun run check`
 `bun run fuzz` 0. Oracle 4,848/0 with 192 faults and route invariance 2,424/0; `distinct2-check`
 10/0; `distinct-hardvalues` 18/0.
 
-## Item 2425 — **`process.memoryUsage()` IS BLIND TO WASM LINEAR MEMORY, so all four instruments built at items 2416-2419 report NOTHING for the engine the CLI actually runs.** Growing an instance 1.3 MB to 66.8 MB moved `arrayBuffers` by **zero**. The new probe is also the best-posed memory instrument here — linear memory never shrinks, so it is an EXACT high-water mark. **And it found a finding the JS side could not see: the multi-hop aggregate holds ~80% of a full row materialisation to return ONE number, in the engine where that is an OOM**
+## Item 2425 — **`process.memoryUsage()` IS BLIND TO WASM LINEAR MEMORY, so all four instruments built at items 2416-2419 report NOTHING for the engine the CLI actually runs.** Growing an instance 1.3 MB to 66.8 MB moved `arrayBuffers` by **zero**. The new probe is also the best-posed memory instrument here — linear memory never shrinks, so it is an EXACT high-water mark. **And it found a finding the JS side could not see: the multi-hop aggregate holds ~80% of a full row materialisation to return ONE number, in the engine where that is an OOM** **(FIXED AT ITEM 2639 for keyless count/sum/avg: peak 0.00 MiB at fanouts 1-6)**
 
 Item 2424 left `rows`' 2.14x far-driven cliff as the next target. **It is priced ground**: item 1940
 BUILT the edge-driven walk for exactly that case (cliff 8.92x to 2.21x, and my 2.14x is that
@@ -123757,7 +123757,7 @@ GATES. `cargo fmt -- --check` 0 and `cargo clippy --all-targets -- -D warnings` 
 `bun run check` 0; `bun run test` 0; `bun run fuzz` 0; the oracle still 4,848/0 with route invariance
 2,424/0. No engine behaviour change: one instantiation seam, one probe, one knob.
 
-## Item 2426 — **THE RUST/WASM MULTI-HOP AGGREGATE'S PEAK MEMORY SCALES WITH THE PATH COUNT, and the engine ALREADY HAS the machinery to avoid it — but that machinery is UNREACHABLE: its gate compares a cost ESTIMATE of 39,600 against a threshold of 1,000,000 while the plan returns 4,320,000 rows.** Panic injection never fires. ~~So the cheapest fix is the GATE, not an architecture change.~~ **REFUTED AT ITEM 2427: forcing the threshold saves only 6-11% and the streamed arm still scales LINEARLY, because it streams the INPUT chain and still returns ONE `Batch` holding every output row. The gate is not the fix.** **PRICED, NOT BUILT** — and the counting allocator could not have found this, because it measures TOTAL allocation and the question is PEAK
+## Item 2426 — **THE RUST/WASM MULTI-HOP AGGREGATE'S PEAK MEMORY SCALES WITH THE PATH COUNT, and the engine ALREADY HAS the machinery to avoid it — but that machinery is UNREACHABLE: its gate compares a cost ESTIMATE of 39,600 against a threshold of 1,000,000 while the plan returns 4,320,000 rows.** Panic injection never fires. ~~So the cheapest fix is the GATE, not an architecture change.~~ **REFUTED AT ITEM 2427: forcing the threshold saves only 6-11% and the streamed arm still scales LINEARLY, because it streams the INPUT chain and still returns ONE `Batch` holding every output row. The gate is not the fix.** ~~**PRICED, NOT BUILT**~~ **BUILT AT ITEM 2639 (fold-per-block, adaptive block size; peak 0.00 MiB)** — and the counting allocator could not have found this, because it measures TOTAL allocation and the question is PEAK
 
 Item 2425 found the Rust aggregate holding 0.77-0.82x of a full row materialisation to return one
 number, against the one-hop 0.14x streaming fold. This item asks where that memory goes and what it
@@ -123852,7 +123852,7 @@ GATES. `cargo fmt -- --check` 0 and `cargo clippy --all-targets -- -D warnings` 
 verified byte-identical (`git status` clean for `crates/`), both the `.so` and the wasm artifact
 rebuilt afterwards, and the restored build re-measured at the original 10.25 MiB.
 
-## Item 2427 — **REFUTED, for one build and no engine change: the existing streamed projection does NOT bound peak memory. Forcing its threshold to 1.0 saves 6-11% and still scales linearly with rows.** So item 2426's "cheapest fix is the GATE" is wrong — making the machinery reachable buys almost nothing, and the aggregate's OOM ceiling needs a genuinely new fold-per-block arm that this path gives no head start on
+## Item 2427 — **REFUTED, for one build and no engine change: the existing streamed projection does NOT bound peak memory. Forcing its threshold to 1.0 saves 6-11% and still scales linearly with rows.** So item 2426's "cheapest fix is the GATE" is wrong — making the machinery reachable buys almost nothing, and the aggregate's OOM ceiling needs a genuinely new fold-per-block arm that this path gives no head start on **(BUILT AT ITEM 2639: `try_streamed_scalar_fold`, `hop3sum` 32.75 MiB to 0.00 at fanouts 1-6, byte-identical)**
 
 Item 2426 priced the Rust/wasm multi-hop aggregate's path-proportional peak, found the engine's own
 `pull_top_output_streamed` unreachable (a cost estimate of 39,600 against a 1,000,000 threshold), and
@@ -134149,6 +134149,96 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2639: BUILT — the Rust/wasm multi-hop aggregate folds per BLOCK, and `hop3sum`'s peak goes 32.75 MiB to 0.00 at every fanout measured (1 to 6, up to 4.32M paths). Byte-identical by construction, ~1.02-1.06x in time
+
+Takes item 2427's open lever: a keyless `count`/`sum`/`avg` over a multi-hop chain held memory
+proportional to the PATH count to return ONE row, which in wasm is an OOM ceiling, and the existing
+`pull_top_output_streamed` could not help (it streams a `Project` and still returns every row).
+
+### THE ARM
+
+`aggregation::try_streamed_scalar_fold`, placed LAST before the general
+`aggregate(&pull(...))` so it receives only what every fast path declined. It reuses
+`streaming_chain` and runs the chain one block of SOURCE ids at a time through `pull_body`,
+feeding a running accumulator. `sum`/`avg` run `SumAcc`, which is `fold_grouped`'s old `Sum | Avg`
+arm moved into a struct so the two paths share one fold and cannot drift. Gates: no keys; every
+aggregate is non-DISTINCT `count`, `sum(x)` or `avg(x)`; no lineage (`track`); no raw element
+`order()` (`shortcuts_ok`); more sources than the first block.
+
+**Byte-identical, not within item 2401's tolerance**: blocks run in source-id order and each block
+yields the materialized batch's rows for those sources in the same order, so every accumulator
+sees the same values in the same order. `count(*)` adds each block's row count, which is exact
+because every partial is an integer below 2^53.
+
+**Errors are not reproduced, they are DELEGATED**: on ANY error the arm returns `None` and the
+materialized path re-runs and raises exactly what it always raised. Streamed, the first fault is
+the first in BLOCK order, which differs from the materialized order when two different rows fault
+(a filter in block 2 against an argument in block 1); re-running is the only way to keep the
+message identical, and it costs only queries that fail anyway. An element or list argument
+declines for the same reason.
+
+### A FIXED SOURCE-COUNT BLOCK BOUNDS NOTHING — measured before shipping
+
+The first cut used `pull_top_output_streamed`'s 8,192 source ids. At fanout 4 the peak fell to
+0.00 MiB; **at fanout 6 it still grew 55.75 MiB**, because a block is a count of SOURCES and each
+source fans out to F^k rows (8,192 sources at three hops of fanout 6 is 1.8M rows). So the block
+is ADAPTIVE: a first block of 1,024 sources (`FOLD_FIRST_BLOCK`), then each later block sized from
+the rows-per-source observed so far to aim at 65,536 rows, clamped to [1, 65,536] sources.
+
+### MEASURED
+
+`alloc:wasm` (linear memory never shrinks, so an EXACT high-water mark), N=20,000:
+
+```text
+                         PRE                        POST
+    hop3sum F=1          -                          0.00 MiB
+    hop3sum F=3          -                          0.00
+    hop3sum F=4          32.75 MiB (item 2426)      0.00
+    hop3sum F=6          -                          0.00   (4.32M paths; a fixed 8,192 block: 55.75)
+    hop3    F=4          81.63 (row form, CONTROL)  81.63
+```
+
+Time: `foldtime-2639.mjs`, wasm, one shape per process, 14 reps with three dropped and the MEDIAN
+of the rest, three order-alternated rounds, PRE and POST md5-distinct and each asserted (by
+`grep -c` of the new symbol) to be the code it claims. Every answer identical between arms.
+
+```text
+    medians, ms         PRE (r1/r2/r3)           POST (r1/r2/r3)
+    hop3sum             21.48 21.24 21.25        21.66 21.79 21.71     ~1.02x
+    hop2sum              4.80  4.40  4.44         4.95  4.68  4.67     1.03-1.06x, POST slower ALL 3 rounds
+    hop3avgcount        26.11 26.05 43.17*       26.00 26.06 26.08     flat (*a PRE outlier)
+    hop1sum, hop3count (controls)                                       flat
+```
+
+**The `hop2sum` cost is under the ~10% floor but consistent in direction, so it is recorded as a
+probable ~1.03-1.06x and not as a null.** It is the trade for the bound: `hop2sum` at this size
+already fit in the load's slack (0.00 MiB PRE too), so it pays the block loop and gets nothing
+here; it gains the bound only at sizes where it would otherwise grow. Not measured on the native
+(FFI) build — the code is shared, but this item's time evidence is wasm only.
+
+### TEETH
+
+`the_streamed_fold_and_the_materialized_aggregate_agree` (rewrite_fuzz.rs): generated keyless
+aggregates, a forced block of 7 against the arm disabled, compared by `{:?}` of the values (a
+differing bit differs) and errors compared by MESSAGE. It counts the queries the arm SERVED
+(`FOLD_SERVED`) — 84 of 485 compared, 36 identical errors — because a gate that declined
+everything would make both sides the materialized path. Plus five focused tests in
+`exec/tests.rs` (`streamed_fold_*`): every block size including ONE, the disabled control, a late
+type error, an empty fold, and the UNFORCED adaptive sizing at 3,000 sources.
+
+Six mutants under `timeout 600 systemd-run … MemoryMax=16G MemorySwapMax=0`, ALL CAUGHT:
+`skip-first-block`, `count-star-plus-one` (4 rows), `nonnull-inverted` (3), `sum-drop-last-row`
+(3), `sum-swallow-errors` (**ONE row — a one-test margin: `streamed_fold_declines_a_late_type_error_and_matches_its_message`**),
+and `block-end-off-by-one` **exit 124** — at a block of one source it stops advancing, which is why
+the block-1 case is in the test. **On the first sweep `sum-swallow-errors` SURVIVED, unpredicted**:
+the generator produced no `sum` type fault on a shape the arm serves, so the error delegation had
+no test at all until the late-type-error test was written.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (it caught two doc
+comments on `thread_local!`), cargo test 1429 + 4 + 13 + 727 + 0 (was 1423), `rewrite_fuzz` at
+`LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 pass / 0 fail (green this run), native
+`bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` 0.
 
 ## Item 2638: the test from 2637 was pinning a WRONG ANSWER as the contract — `WHERE false` returns two rows
 

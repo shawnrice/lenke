@@ -68,6 +68,8 @@ use self::order::*;
 
 mod aggregation;
 use self::aggregation::*;
+#[cfg(test)]
+pub(crate) use self::aggregation::{with_fold_block, FOLD_SERVED};
 
 mod write;
 use self::write::*;
@@ -1840,6 +1842,13 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             } else {
                 None
             } {
+                b
+            } else if let Some(b) = (shortcuts_ok && !track)
+                .then(|| aggregation::try_streamed_scalar_fold(input, keys, aggs, store))
+                .flatten()
+            {
+                // Bounded PEAK, not speed: the chain is folded one block of sources at a time
+                // (item 2639). It declines every error, so the line below still owns them.
                 b
             } else {
                 aggregate(&pull(input, store, track)?, store, keys, aggs)?

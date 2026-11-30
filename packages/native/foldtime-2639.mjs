@@ -1,0 +1,90 @@
+/**
+ * WHAT DOES ITEM 2639's STREAMED FOLD COST IN TIME? Its prize is PEAK memory (measured with
+ * `alloc:wasm`); this is the other side of the trade, on the same engine and fixture.
+ *
+ * One SHAPE per PROCESS (CLAUDE.md: a shared process lets earlier shapes warm or pollute later
+ * ones), against ONE wasm artifact named by `WASM`, so two builds are compared by alternating
+ * processes rather than by loading both into one. 14 reps, the first three dropped as warm-up,
+ * MEDIAN of the rest — the estimator CLAUDE.md prescribes, since min-of-N can hide a bimodal arm.
+ * The answer is printed so two arms can be checked for the SAME answer, not merely similar time.
+ *
+ *     WASM=path/to/a.wasm SHAPE=hop3sum FANOUT=4 bun foldtime-2639.mjs
+ */
+import { readFileSync } from 'node:fs';
+
+import { createWasmEngineParts } from './src/backend-wasm-engine.js';
+import { graphFromNdjson } from './src/graph.js';
+
+const WASM =
+  process.env.WASM ??
+  '../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm';
+const NODES = Number(process.env.NODES ?? 20_000);
+const FANOUT = Number(process.env.FANOUT ?? 4);
+const SHAPE = process.env.SHAPE ?? 'hop3sum';
+const REPS = Number(process.env.REPS ?? 14);
+const WARM = 3;
+
+const SHAPES = {
+  hop1sum: 'MATCH (a:P)-[:E]->(x:P) RETURN sum(x.k) AS s',
+  hop2sum: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P) RETURN sum(y.k) AS s',
+  hop3sum: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(z.k) AS s',
+  hop3avgcount:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN avg(z.k) AS v, count(z.n) AS c',
+  // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
+  // a count fast path above the new arm answers.
+  hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
+  hop3count: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(*) AS c',
+};
+
+const q = SHAPES[SHAPE];
+
+if (q === undefined) {
+  throw new Error(`unknown SHAPE ${SHAPE}; have ${Object.keys(SHAPES).join('|')}`);
+}
+
+// The same generator as `wasmmem-2425.mjs`, so a time here and a peak there are one fixture.
+const lines = [];
+
+for (let i = 0; i < NODES; i += 1) {
+  lines.push(
+    JSON.stringify({ type: 'node', id: `v${i}`, labels: ['P'], properties: { k: i % 97, n: i } }),
+  );
+}
+
+for (let e = 0; e < NODES * FANOUT; e += 1) {
+  const i = e % NODES;
+  const hop = Math.floor(e / NODES);
+
+  lines.push(
+    JSON.stringify({
+      type: 'edge',
+      id: `e${e}`,
+      from: `v${i}`,
+      to: `v${(i * 7 + 3 + hop * 2_654_435_761) % NODES}`,
+      labels: ['E'],
+      properties: {},
+    }),
+  );
+}
+
+const parts = await createWasmEngineParts(readFileSync(WASM));
+const g = graphFromNdjson(parts.backend, `${lines.join('\n')}\n`);
+const times = [];
+let answer = '';
+
+for (let r = 0; r < REPS; r += 1) {
+  const t0 = performance.now();
+  const out = g.query(q);
+
+  times.push(performance.now() - t0);
+  answer = Array.isArray(out) && out.length === 1 ? JSON.stringify(out[0]) : `${out.length} rows`;
+}
+
+const kept = times.slice(WARM).sort((a, b) => a - b);
+const median = kept[Math.floor(kept.length / 2)];
+
+console.log(
+  `${SHAPE.padEnd(13)} F=${String(FANOUT)} median ${median.toFixed(2).padStart(9)} ms  ` +
+    `series ${times.map((t) => t.toFixed(1)).join(' ')}  answer ${answer}`,
+);
+g.free();

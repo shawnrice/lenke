@@ -38024,3 +38024,135 @@ fn every_seed_spelling_pair_seeds_the_same_bucket() {
     assert!(endpoint_in(&in_two, 0).is_some());
     assert_eq!(format!("{:?}", endpoint_in(&in_two, 1)), none);
 }
+
+// ---- item 2639: the streamed fold-per-block aggregate ---------------------------------------
+
+/// `n` vertices labelled `P`, each with `fanout` out-edges of type `E` to DISTINCT targets (the
+/// target depends on the repeat index `j`, so the graph branches — see CLAUDE.md's
+/// `(a * k + b) % N` warning). `k` is numeric on every vertex; `m` is present on every third,
+/// so a `count(c.m)` has nulls to skip.
+fn fold_fixture(n: usize, fanout: usize) -> Store {
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let k = ("k", Value::Num((i % 7) as f64 + 0.25));
+            if i % 3 == 0 {
+                b.node(&["P"], &[k, ("m", Value::Num(i as f64))])
+            } else {
+                b.node(&["P"], &[k])
+            }
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..fanout {
+            b.edge(ids[i], ids[(i * 7 + j * 13 + 1) % n], "E");
+        }
+    }
+    b.build()
+}
+
+const FOLD_Q: &str = "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) \
+                      RETURN sum(c.k) AS s, count(*) AS n, count(c.m) AS m, avg(c.k) AS v";
+
+fn fold_served() -> usize {
+    FOLD_SERVED.with(|c| c.get())
+}
+
+/// Debug-rendered rows, so one differing bit of an `f64` is a difference.
+fn fold_render(r: &Rows) -> String {
+    format!("{:?}", r.rows)
+}
+
+/// The streamed fold must give the materialized answer BIT FOR BIT at every block size,
+/// including a block of ONE source — the size where an off-by-one in the block bound stops
+/// the loop advancing (run under a timeout, that is a caught mutant, not a hang).
+#[test]
+fn streamed_fold_matches_materialized_at_every_block_size() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(FOLD_Q).unwrap();
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    for block in [1usize, 7, 59] {
+        let before = fold_served();
+        let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+        assert_eq!(got, want, "block {block}");
+        assert_eq!(
+            fold_served(),
+            before + 1,
+            "block {block} did not take the streamed arm"
+        );
+    }
+}
+
+/// CONTROL: the materialized reference really is materialized — the arm is disabled.
+#[test]
+fn streamed_fold_disabled_does_not_serve() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(FOLD_Q).unwrap();
+    let before = fold_served();
+    with_fold_block(usize::MAX, || run(&plan, &st));
+    assert_eq!(fold_served(), before);
+}
+
+/// A type fault in a LATE block must surface exactly as the materialized path raises it: the
+/// arm DECLINES on any error and the general aggregate re-runs. One string `k`, on the LAST
+/// vertex, so the first blocks fold cleanly before the fault.
+#[test]
+fn streamed_fold_declines_a_late_type_error_and_matches_its_message() {
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..40)
+        .map(|i| {
+            let k = if i == 39 { s("oops") } else { n(i as f64) };
+            b.node(&["P"], &[("k", k)])
+        })
+        .collect();
+    for i in 0..40 {
+        b.edge(ids[i], ids[(i + 1) % 40], "E");
+        b.edge(ids[i], ids[(i + 2) % 40], "E");
+    }
+    let st = b.build();
+    let plan =
+        crate::gql::parse("MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN sum(c.k) AS s").unwrap();
+    let want = with_fold_block(usize::MAX, || try_run(&plan, &st)).unwrap_err();
+    let before = fold_served();
+    let got = with_fold_block(5, || try_run(&plan, &st)).unwrap_err();
+    assert_eq!(got, want);
+    assert_eq!(
+        fold_served(),
+        before,
+        "a faulting fold must not be SERVED by the arm"
+    );
+}
+
+/// An EMPTY fold across many blocks: a predicate no row passes. `sum` of nothing is 0 and `avg`
+/// NULL in GQL, and both must survive being folded over blocks that are all empty.
+#[test]
+fn streamed_fold_of_nothing_is_zero_and_null() {
+    let st = fold_fixture(60, 3);
+    let plan = crate::gql::parse(
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) WHERE c.k > 1000 \
+         RETURN sum(c.k) AS s, avg(c.k) AS v, count(*) AS n",
+    )
+    .unwrap();
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    let got = with_fold_block(4, || fold_render(&run(&plan, &st)));
+    assert_eq!(got, want);
+    let r = run(&plan, &st);
+    assert_eq!(
+        format!("{:?}", (&r.rows[0][0], &r.rows[0][1], &r.rows[0][2])),
+        format!("{:?}", (&n(0.0), &Value::Null, &n(0.0)))
+    );
+}
+
+/// The UNFORCED, adaptive sizing — the production path, which the forced tests above bypass:
+/// a first block of `FOLD_FIRST_BLOCK` sources, later blocks sized from the observed fan-out.
+/// 3,000 sources so more than one block runs.
+#[test]
+fn streamed_fold_adaptive_sizing_matches_materialized() {
+    let st = fold_fixture(3000, 4);
+    let plan = crate::gql::parse(FOLD_Q).unwrap();
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    let before = fold_served();
+    let got = fold_render(&run(&plan, &st));
+    assert_eq!(got, want);
+    assert_eq!(fold_served(), before + 1, "the adaptive path did not serve");
+}
