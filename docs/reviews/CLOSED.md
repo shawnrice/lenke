@@ -134150,6 +134150,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2637: the fuzz failure's error CODE was hiding an unimplemented clause, and the overflow was innocent
+
+CI went red on `d6ebb70c` — a markdown-only commit — in the 20,000-query differential fuzzer.
+`FUZZ_SEED=4132461413`:
+
+```text
+  MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ([1e400, true] AND (n.m.k >= null)))
+    RETURN t.n AS x, n.n AS y ORDER BY x, y
+  ts: ok (6 rows, all null-padded)        native: err E_INVALID_VALUE
+```
+
+**This is the known class in `optional-inline-predicate-divergence.test.ts`, and the reduction
+corrected three things about it.**
+
+      case                                          ts                  native
+      the fuzzer's query, unreduced                 2 rows null-padded  E_INVALID_VALUE
+      1e400 > 0 alone                               rows match          rows match        AGREE
+      [1, true] AND (n.m.k >= 0)   (no overflow)    E_INVALID_VALUE     E_INVALID_VALUE   AGREE
+      n.m.k >= null alone                           2 rows              2 rows            AGREE
+      WHERE [1e400, true]   (list alone)            E_INVALID_VALUE     E_INVALID_VALUE   AGREE
+      the same predicate, NO optional               []                  E_INVALID_VALUE
+      the same predicate in a CLAUSE where          E_INVALID_VALUE     E_NOT_IMPLEMENTED
+      CONTROL a plain optional hop                  rows match          rows match        AGREE
+
+**(clxiv) AN ERROR-CODE DIFFERENCE IS A CLAIM ABOUT WHICH CHECK FIRED, SO READ THE MESSAGE, NOT THE
+CODE.** The clause row's `E_NOT_IMPLEMENTED` read as the engines disagreeing about whether a list is
+a truth value. The message says otherwise: **"WHERE inside OPTIONAL MATCH is not supported yet"** —
+native declines the clause SHAPE before it ever looks at the predicate. The malformed operand was a
+red herring, and the two engines agree about truth values everywhere native actually evaluates one
+(inline, plain `MATCH`, and clause-without-`OPTIONAL` all agree on `E_INVALID_VALUE`).
+
+**AND THE GAP IS WIDE: a clause `WHERE` inside `OPTIONAL MATCH` is unimplemented for EVERY
+predicate.** Three ordinary shapes — a comparison on the far node, one on the anchor, an equality —
+are all `E_NOT_IMPLEMENTED` on native while this engine answers them. `CLOSED.md` already recorded
+the gap twice, both times incidentally (one table row at the item that found the inline class, and
+"found incidentally" prose), and neither said how wide it was or had a test. **New:
+`optional-clause-where-unimplemented.test.ts`** — 14 tests, pinning the code per shape, this
+engine's answer per shape, three `test.failing` rows that go green when the clause is implemented,
+three controls that each remove one ingredient and agree, plus the boolean-rule row and the
+innocent-overflow row. Mutation-checked: corrupting the expected rows fails 6, weakening the
+`E_NOT_IMPLEMENTED` assertion to `E_INVALID_VALUE` fails 3.
+
+**Two further corrections to the inline class, recorded in its own file.** `1e400` is NOT a second
+suspect — `Infinity > 0` is TRUE and not an error on both engines, and `[1, true]` with no overflow
+diverges identically. And **`OPTIONAL MATCH` is not required for the divergence**, only for the
+registry's blind spot: the same predicate on a plain `MATCH` splits too (`[]` against
+`E_INVALID_VALUE`), which is registry-COVERED because the result is empty. So the settling conjunct
+causes the divergence and `OPTIONAL` hides it from the matcher. A **LIST literal is a third operand
+kind** for the class (after `atan2(…,'1e3')` and a temporal), with its discriminating control: swap
+`>= null` for `>= 0` and both engines raise, because the short circuit is gone.
+
+**NOT A REGRESSION, AND THE INTERMITTENT RED IS DELIBERATE.** `d6ebb70c` changed only markdown. The
+registry entry is deliberately absent — "registering it would stop the fuzzer flagging it, which is
+the opposite of what a real wrong answer needs; the fuzzer should keep failing ~1 run in 8 until this
+is fixed." Proposing to register it is therefore a closed question, not an open option.
+
+`packages/native` 1455 → **1471**; fmt/check/fmt:check 0.
+
 ## Item 2636: the first fully-guarded rung, and a duplicated loop whose copies are BOTH live
 
 `detectGroupedNodeAggregate` (`node-scan.ts`, body 2541-2743: 202 lines, 4 loops, 9 accumulators).

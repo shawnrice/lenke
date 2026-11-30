@@ -20,6 +20,25 @@
 // second case is asserted below. Observed rate across both: **2 in ~28 runs of 20,000 queries**
 // (~1 per 280,000), the same order as the registry's documented sibling.
 //
+// **A THIRD OPERAND KIND AT 2026-11-29 — a LIST literal**, from `FUZZ_SEED=4132461413`:
+//
+//     MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ([1e400, true] AND (n.m.k >= null)))
+//       RETURN t.n AS x, n.n AS y ORDER BY x, y
+//
+// Asserted at the bottom of this file. Reducing it corrected two things about the class:
+//
+//   - **The `1e400` is NOT a second suspect.** `1e400 > 0` is Infinity > 0, which is TRUE and not an
+//     error on BOTH engines. The raiser is the list alone, and `[1, true]` with no overflow
+//     diverges identically.
+//   - **`OPTIONAL MATCH` is not required for the divergence**, only for the registry's blind spot.
+//     The same predicate on a plain `MATCH` also splits (this engine `[]`, native
+//     `E_INVALID_VALUE`) — that shape is registry-COVERED because the result is empty. So the
+//     settling conjunct is what creates the divergence and `OPTIONAL` is what hides it from the
+//     matcher.
+//
+// The clause-level `WHERE` form is a DIFFERENT and unrelated defect — native has not implemented it
+// at all — and lives in `optional-clause-where-unimplemented.test.ts`. Do not conflate them.
+//
 // IT IS NOT ITEM 2022's. Verified by replaying the same seed against `HEAD` with that item's
 // change absent: it fails identically. The merge helper cannot affect predicate evaluation order.
 //
@@ -164,4 +183,44 @@ test('the SECOND operand kind — a temporal literal in a truth position (item 2
 
   expect(rows.map((r) => r.x)).toEqual([3, 5, 7]);
   expect(rows.every((r) => r.y === null)).toBe(true);
+});
+
+test('the THIRD operand kind — a LIST literal in a truth position (seed 4132461413)', () => {
+  /*
+   * RECORDED, NOT ASSERTED AS CORRECT, exactly like the first two. `[1e400, true] AND (n.m.k >= null)`
+   * puts a LIST in a truth position; `n.m.k >= null` is UNKNOWN, which settles nothing but means the
+   * AND cannot be TRUE, so this engine never evaluates the list. The Rust engine evaluates it and
+   * raises `E_INVALID_VALUE`.
+   *
+   * **THE SECOND CONJUNCT IS THE FIXTURE, AND IT IS WHY THIS IS THE UNKNOWN CASE AND NOT THE FALSE
+   * ONE.** Replace `>= null` with `>= 0` and the conjunct becomes decidable, this engine reaches the
+   * list, and BOTH engines raise — the divergence vanishes. Items 258/259 settled `AND` on FALSE in
+   * both engines; this is the UNKNOWN path, which that closure does not cover.
+   */
+  const rows = [
+    ...query(
+      build(),
+      'MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ([1e400, true] AND (n.m.k >= null))) ' +
+        'RETURN t.n AS x, n.n AS y ORDER BY x, y',
+    ),
+  ] as { x: number; y: unknown }[];
+
+  expect(rows.map((r) => r.x)).toEqual([3, 5, 7]);
+  expect(rows.every((r) => r.y === null)).toBe(true);
+});
+
+test('the list is reached, and BOTH engines raise, once the sibling conjunct is decidable', () => {
+  /*
+   * THE DISCRIMINATING CONTROL for the row above: same list, sibling changed from `>= null`
+   * (UNKNOWN) to `>= 0` (decidable). This engine now evaluates the list and raises, which is what
+   * native does in both cases. Without this row the claim "the short circuit is the cause" is
+   * untested, and a reduction that loses the short circuit silently stops reproducing the bug.
+   */
+  expect(() => [
+    ...query(
+      build(),
+      'MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ([1e400, true] AND (n.m.k >= 0))) ' +
+        'RETURN t.n AS x, n.n AS y ORDER BY x, y',
+    ),
+  ]).toThrow();
 });
