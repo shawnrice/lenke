@@ -39225,3 +39225,111 @@ fn the_frontier_stream_blocks_only_past_one_hop() {
         "a one-hop stream must hand over ONE chunk"
     );
 }
+
+// ---- item 2655: simplePath / cyclicPath read the SLOTS, not the lineage -------------------------
+
+/// A graph DENSE in repeated vertices: every vertex has a self-loop, a 2-cycle with its neighbour
+/// and a back edge two steps behind — so a three-hop walk repeats a vertex often, which is the
+/// distinction the slot test must draw exactly as the lineage test does.
+fn cyclic_fixture() -> Store {
+    let n = 40usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| b.node(&["P"], &[("k", n_val(i as f64))]))
+        .collect();
+    for i in 0..n {
+        b.edge(ids[i], ids[i], "E"); // self-loop
+        b.edge(ids[i], ids[(i + 1) % n], "E"); // forward
+        b.edge(ids[(i + 1) % n], ids[i], "E"); // 2-cycle back
+        b.edge(ids[i], ids[(i + n - 2) % n], "E"); // back edge
+    }
+    b.build()
+}
+
+/// Replace every `slots_have_dup(..)` with the LINEAGE form item 2655 replaced —
+/// `path_has_dup(Path)` — so the old semantics can be run on the same graph as an oracle.
+fn with_lineage_dup(p: &Plan) -> Plan {
+    fn expr(e: &Expr) -> Expr {
+        match e {
+            Expr::Call { name, .. } if name == "slots_have_dup" => Expr::Call {
+                name: "path_has_dup".to_string(),
+                args: vec![Expr::Path],
+            },
+            Expr::Not(inner) => Expr::Not(Box::new(expr(inner))),
+            other => other.clone(),
+        }
+    }
+    match p {
+        Plan::Filter { input, pred } => Plan::Filter {
+            input: Box::new(with_lineage_dup(input)),
+            pred: expr(pred),
+        },
+        Plan::Aggregate { input, keys, aggs } => Plan::Aggregate {
+            input: Box::new(with_lineage_dup(input)),
+            keys: keys.clone(),
+            aggs: aggs.clone(),
+        },
+        Plan::Project { input, items } => Plan::Project {
+            input: Box::new(with_lineage_dup(input)),
+            items: items.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// `simplePath` and `cyclicPath` over out/in/both chains of 1-3 hops — counts AND rows — must
+/// answer exactly what the lineage-based `path_has_dup(Path)` answers on a graph full of repeats.
+/// `both()` walks a self-loop TWICE (`double_loops`), the case most likely to separate the two.
+#[test]
+fn simple_and_cyclic_path_on_slots_match_the_lineage_test() {
+    let st = cyclic_fixture();
+    for q in [
+        "g.V().out('E').out('E').out('E').simplePath().count()",
+        "g.V().out('E').out('E').out('E').cyclicPath().count()",
+        "g.V().out('E').simplePath().count()",
+        "g.V().both('E').both('E').simplePath().count()",
+        "g.V().both('E').both('E').cyclicPath().count()",
+        "g.V().out('E').in('E').out('E').simplePath().values('k')",
+    ] {
+        let plan = crate::gremlin::parse(q).unwrap();
+        let dbg = format!("{plan:?}");
+        assert!(
+            dbg.contains("slots_have_dup"),
+            "{q} was not lowered to the slot test: {dbg}"
+        );
+        assert!(
+            !dbg.contains("path_has_dup"),
+            "{q} still reads the lineage: {dbg}"
+        );
+        let got = run(&plan, &st);
+        let want = run(&with_lineage_dup(&plan), &st);
+        let sorted = |r: &Rows| {
+            let mut v: Vec<String> = r.rows.iter().map(|row| format!("{row:?}")).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&got), sorted(&want), "{q}");
+    }
+    // The fixture genuinely separates the two predicates: some paths repeat, some do not.
+    let count = |q: &str| format!("{:?}", run(&crate::gremlin::parse(q).unwrap(), &st).rows);
+    assert_ne!(
+        count("g.V().out('E').out('E').out('E').simplePath().count()"),
+        count("g.V().out('E').out('E').out('E').cyclicPath().count()")
+    );
+}
+
+/// The slot test reads no lineage, so the plan no longer tracks paths at all — which is what lets
+/// the streamed routes (all `!track`) take it. A following `path()` still turns lineage on.
+#[test]
+fn simple_path_on_slots_needs_no_lineage() {
+    let p = crate::gremlin::parse("g.V().out('E').out('E').simplePath().count()").unwrap();
+    assert!(
+        !needs_lineage(&p),
+        "simplePath alone must not track lineage"
+    );
+    let with_path = crate::gremlin::parse("g.V().out('E').out('E').simplePath().path()").unwrap();
+    assert!(
+        needs_lineage(&with_path),
+        "a following path() must still track lineage"
+    );
+}

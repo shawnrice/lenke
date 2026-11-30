@@ -101,6 +101,14 @@ const SHAPES = {
   vargroup: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN z.k AS g, count(*) AS c',
   g3dedup: "g.V().out('E').out('E').out('E').values('k').dedup()",
   g3dedupcount: "g.V().out('E').out('E').out('E').values('k').dedup().count()",
+  // Item 2655: Gremlin round 2.
+  g3dedupv: "g.V().out('E').out('E').out('E').dedup()",
+  g3groupby: "g.V().out('E').out('E').out('E').group().by('k').by(count())",
+  g3top: "g.V().out('E').out('E').out('E').order().by('n', desc).limit(10).values('n')",
+  g3simple: "g.V().out('E').out('E').out('E').simplePath().count()",
+  g3cyclic: "g.V().out('E').out('E').out('E').cyclicPath().count()",
+  g2simple: "g.V().out('E').out('E').simplePath().count()",
+  g3dedupby: "g.V().out('E').out('E').out('E').dedup().by('k').values('k')",
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
   varcount: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c',

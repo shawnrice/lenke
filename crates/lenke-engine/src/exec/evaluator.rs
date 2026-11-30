@@ -1726,6 +1726,37 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // the lineage node path repeats any vertex, FALSE if all distinct. The
             // argument is `Expr::Path` (a per-row list of node-id Nums); a Null row
             // (no lineage) is Null. Gremlin-only — not in the GQL whitelist.
+            // `slots_have_dup(slot0, …, slotk)` → `simplePath`/`cyclicPath` over a pure vertex-hop
+            // chain WITHOUT lineage (item 2655): TRUE if a node id repeats across the row's slots.
+            // The same test `path_has_dup` runs on the lineage's node path, which on such a chain is
+            // exactly these slots in order. A NULL cell (an unmatched optional) is not a node and
+            // never counts as a repeat — as `path_has_dup` skips a non-`Num` path element.
+            if name == "slots_have_dup" {
+                let cols = args
+                    .iter()
+                    .map(|a| eval(a, store, batch))
+                    .collect::<Result<Vec<Col>, String>>()?;
+                let n = batch.rows();
+                let mut ids: Vec<u64> = Vec::with_capacity(cols.len());
+                let out: Vec<Value> = (0..n)
+                    .map(|i| {
+                        ids.clear();
+                        let mut dup = false;
+                        for c in &cols {
+                            if let Value::Num(id) = c.value_at(i) {
+                                let bits = id.to_bits();
+                                if ids.contains(&bits) {
+                                    dup = true;
+                                    break;
+                                }
+                                ids.push(bits);
+                            }
+                        }
+                        Value::Bool(dup)
+                    })
+                    .collect();
+                return Ok(Col::Gen(out));
+            }
             if name == "path_has_dup" {
                 // Read the node-id lineage directly (see `path_nodes`): TRUE if a vertex
                 // repeats, FALSE if all distinct, NULL when no lineage is tracked.

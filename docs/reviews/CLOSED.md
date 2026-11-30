@@ -134150,6 +134150,89 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2655: SHIPPED — Gremlin `simplePath()` / `cyclicPath()` ran the wasm engine OUT OF MEMORY at fanout 6 to return ONE number, because they read the LINEAGE path. On a pure vertex-hop chain the path IS the bound node slots, so they now read the slots: `simplePath().count()` OOM -> 0.00 MiB and ~11x faster at fanout 4
+
+### THE DISCOVERY SWEEP, Gremlin round 2 (`alloc:wasm`, N=20,000)
+
+```text
+                                                         F=6                    F=8
+    out()x3.simplePath().count()            (1 row)     OUT OF MEMORY 2.85 GB  OUT OF MEMORY 3.03 GB
+    out()x3.cyclicPath().count()            (1 row)     OUT OF MEMORY          OUT OF MEMORY
+    out()x2.simplePath().count()            (1 row)     738.38 MiB             1047.63 MiB
+    out()x3.order().by('n',desc).limit(10)  (10 rows)   245.25                 556.31   <- next
+    out()x3.dedup().by('k')                 (97 rows)   245.31                 556.44   <- next
+    out()x3.dedup() (elements), group().by('k').by(count())   0.00              0.00
+```
+
+(The `group().by` row was first read as 0.00 under the WRONG shape: its probe key `g3group` duplicated
+item 2650's `groupCount()` key, the later definition silently won, and `lint`'s `no-dupe-keys` is what
+caught it. Renamed `g3groupby` and re-measured: genuinely 0.00.)
+
+### THE MECHANISM: one `Expr::Path` switches lineage on for the WHOLE plan
+
+`simplePath()` lowered to `Filter(Not(path_has_dup(Path)))`. Reading `Expr::Path` makes
+`needs_lineage` true, so every operator tracks a per-row path sidecar — and every streamed route in
+the engine declines `track`. So the count materialized every path WITH its lineage and wasm ran out.
+
+### THE CHANGE
+
+`simplePath()`/`cyclicPath()` are accepted only when `path_ok` — a pure vertex-hop chain (`V()`,
+`out`/`in`/`both`, element filters) whose Gremlin path is exactly the node sequence the lineage
+records. Each hop appends ONE node slot and extends the lineage by the same node, so when the current
+element is the last slot (`current + 1 == slots`) the path IS slots `0..=current`, in order. The
+builder then lowers to `slots_have_dup(Slot(0), …, Slot(k))` (a new evaluator call: TRUE when a node id
+repeats across the row's slots; a non-node cell never counts, as `path_has_dup` skips a non-`Num`), and
+the plan no longer needs lineage. Otherwise the lineage form stays. A following `path()` still turns
+lineage on by itself.
+
+### MEASURED
+
+```text
+    alloc:wasm                         HEAD                  POST
+      out()x3.simplePath().count() F=4   1574.06 MiB         0.00
+                                   F=6   OUT OF MEMORY       0.00
+                                   F=8   OUT OF MEMORY       20.06
+      out()x3.cyclicPath().count() F=4    933.88              76.56
+                                   F=6   OUT OF MEMORY      283.06
+                                   F=8   OUT OF MEMORY      683.50   <- residual, see below
+      out()x2.simplePath().count() F=4/6/8  263.50/738.38/1047.63   0.00/0.00/0.00
+
+    time (wasm, 3 alternated rounds, medians, ms) — answers md5-identical raw and sorted
+      out()x3.simplePath().count()  F=4  477.2-479.5 -> 42.6-43.8   ~11x FASTER
+      out()x3.cyclicPath().count()  F=4  327.3-329.9 -> 42.6-42.9   ~7.7x
+      out()x2.simplePath().count()  F=4   65.0-65.5  ->  8.7-8.9    ~7.5x
+      out()x3.simplePath()  count   F=2   53.3-54.1  ->  5.8-5.9    ~9x
+      out()x3.cyclicPath()  count   F=2   39.6-40.0  ->  5.5-5.6    ~7x
+      out()x3.simplePath().values('k') F=2  59.1-59.5 -> 11.0-11.6  ~5.2x (rows out)
+      hop3sum (CONTROL)                                               flat
+```
+
+The lineage was the whole cost. **`cyclicPath().count()` is no longer an OOM but still grows**
+(283 / 684 MiB): its filter keeps the paths WITH a repeat, and something on its count route still
+materializes them — NOT taken here.
+
+### TEETH
+
+`simple_and_cyclic_path_on_slots_match_the_lineage_test` — a graph DENSE in repeats (a self-loop, a
+2-cycle and a back edge at every vertex), `simplePath`/`cyclicPath` over out/in/both chains of 1-3
+hops including `both()` walking a self-loop TWICE, counts and rows, against the plan with every
+`slots_have_dup` swapped back to the LINEAGE form `path_has_dup(Path)` on the same graph (an
+independent spelling: it reads the path sidecar, not the slots), plus an assertion the fixture
+separates the two predicates. `simple_path_on_slots_needs_no_lineage` pins that `simplePath` alone no
+longer tracks lineage and that a following `path()` still does. The cross-engine Gremlin fuzzer
+(`gremlin-fuzz.test.ts`, which generates `simplePath`/`cyclicPath`) passes: TS and Rust agree.
+
+Five mutants on a GREEN baseline (1466), across every cargo suite: `slot-test-always-false`,
+`skip-first-slot`, `drop-last-slot` (each by 2 rows — the new test AND the pre-existing
+`gremlin_simple_and_cyclic_path`), `always-lineage` (2 rows); `fallback-condition-removed` SURVIVES as
+predicted — on a `path_ok` chain the current element is always the last slot, so the lineage fallback
+is defensive and unreachable.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1466 + 4 + 13 + 727 + 0 (was 1464), `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed,
+`bun run fuzz` 57 / 0 (green this run), native `bun test` 1477 / 0, `bun run fmt` / `check` /
+`fmt:check` / `lint` 0 (`lint` caught the duplicated probe key).
+
 ## Item 2654: SHIPPED — Gremlin `values(k).dedup()` after three hops held 146.31 / 316.81 MiB (fanout 6 / 8) for 97 values; it now streams its endpoint ids in CHUNKS: 0.00 MiB and 1.29-1.35x FASTER. My first cut, a per-ID iterator, made the ONE-hop shape 1.25x SLOWER
 
 Item 2653's priced residual. The GQL `DISTINCT` fix (item 2652) did not reach it because Gremlin

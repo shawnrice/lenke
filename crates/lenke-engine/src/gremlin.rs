@@ -3596,11 +3596,25 @@ impl Parser {
                         .into());
                 }
                 // simplePath keeps traversers whose node path has NO repeat;
-                // cyclicPath keeps those that DO. `path_has_dup` reads the lineage
-                // node path (`Expr::Path`), which also switches lineage tracking on.
-                let has_dup = Expr::Call {
-                    name: "path_has_dup".to_string(),
-                    args: vec![Expr::Path],
+                // cyclicPath keeps those that DO.
+                //
+                // On a pure vertex-hop chain (`path_ok`) whose current element is the LAST slot,
+                // the node path IS the bound node slots 0..=current, in order: each hop appends
+                // one slot and extends the lineage by the same node. So the repeat test reads the
+                // SLOTS (`slots_have_dup`) and needs NO lineage (item 2655). Reading `Expr::Path`
+                // switched lineage tracking on for the whole plan, which every streamed route
+                // declines — `out()x3.simplePath().count()` ran the wasm engine OUT OF MEMORY at
+                // fanout 6 (2.85 GB) to return one number. Anything else keeps the lineage form.
+                let has_dup = if self.current + 1 == self.slots {
+                    Expr::Call {
+                        name: "slots_have_dup".to_string(),
+                        args: (0..self.slots).map(Expr::Slot).collect(),
+                    }
+                } else {
+                    Expr::Call {
+                        name: "path_has_dup".to_string(),
+                        args: vec![Expr::Path],
+                    }
                 };
                 let pred = if lname == "simplepath" {
                     Expr::Not(Box::new(has_dup))
