@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2697: SHIPPED — the frontier walk applies an endpoint `PropertyExists` straight off the column: Gremlin `has('k').values('k').sum()` over three hops 42.7-45.6 -> 21.0-22.6 ms (1.95x), `group().by('k').by(values('n').sum())` 161.4-162.5 -> 120.2-120.4 ms (1.35x); a ~3% cost on comparison-filtered rows, recorded
+
+### THE MECHANISM
+
+Round 10's `group().by('k').by(values('n').sum())` at 161 ms against GQL's `RETURN z.k, sum(z.n)` at 57.
+Both take the fold's frontier mode; Gremlin's chain carries `by(k)`'s endpoint `PropertyExists`, which
+the frontier walk applies through `keep_by_pred` (item 2679) — the GENERAL evaluator: a one-column
+batch, an evaluated `Bool` column and a three-valued mask per block, for a test that is one bit read.
+
+### THE CHANGE (exec.rs, `keep_by_pred`)
+
+A `PropertyExists { slot, key }` on the walk's endpoint keeps the ids whose column is `present_at` —
+the test `frontier_counts`' arm applies for this filter: a STORED null passes, the null sentinel and a key
+no node carries do not. A dotted key reads a nested value and keeps the general path.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                         HEAD -> POST (ms)
+    out()x3.has('k').values('k').sum()             F=6  42.66-45.57 -> 21.02-22.56   1.95x
+    out()x3.group().by('k').by(values('n').sum())  F=6 161.43-162.54 -> 120.22-120.38 1.35x
+    GQL RETURN z.k, sum(z.n)          (the twin)   F=6  57.37-57.59 -> 57.25-57.70   flat
+    values('k').sum()                 (CONTROL)    F=6  16.72-17.26 -> 16.79-16.98   flat
+    has('k', gt(50)).values('k').sum()             F=6  27.47-27.59 -> 28.24-28.71   +2.5-4.5%, ALL rounds
+    values('k').is(gt(50)).sum()                   F=6  27.47-27.84 -> 27.77-28.33   +1-2%
+```
+
+**The comparison-filtered rows read ~3% slower in every round, and that is recorded, not dismissed.**
+Their predicate is `z.k > 50`, which misses the new arm and runs the unchanged general path; the only
+added work on that path is one pattern test per BLOCK, which cannot cost 3% of 4.3M rows. The
+technique notes' executor-edit perturbation (an edit to a hot function moves unrelated code's layout)
+is the likely reading — not proven. The win is 20 ms on the guarded spellings; the cost ~0.8 ms on these.
+
+**Residual, open:** the Gremlin group-sum is still ~2x its GQL twin (120 vs 57 ms) after this.
+
+### TEETH
+
+`keep_by_pred_applies_an_endpoint_exists_off_the_column` — the fast path against the general evaluator
+(the same test wrapped in `AND true`, which misses the fast path) over ids holding the null sentinel, on
+a graph where the key is STORED NULL on some vertices and ABSENT on others, for a present key, a
+stored-null-bearing key, and a key no vertex carries; and three Gremlin spellings end to end, raw against
+optimized, at blocks 1 and 7.
+
+Three mutants behind the baseline gate, all caught: `has-value` (drops stored nulls), `keep-sentinel`,
+`absent-keeps-all`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1513 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2696: SHIPPED — `count(DISTINCT <source>)` over a straight chain is computed BACKWARD, without a path: `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT a)` 124.8-129.0 -> 0.59-0.60 ms at fanout 6 (~215x), 280.9-288.6 -> 0.68-0.69 ms at fanout 8 (~415x)
 
 ### THE DISCOVERY SWEEP, round 10 (`alloc:wasm` + time, wasm, N=20,000, F=6)
@@ -134163,7 +134213,7 @@ deep SKIP, NOT EXISTS, `max`, the source's distinct count, `outE().inV()`, `grou
       count(DISTINCT a)  (the SOURCE, 3 hops)                       124.37   <- THIS ITEM
       ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84
                                     (one key: 0.8 — the hop top-K takes one key only)
-      group().by('k').by(values('n').sum())                         160.55
+      group().by('k').by(values('n').sum())                         160.55   <- item 2697: 120 (twin 57: open)
       repeat(out()).times(3).values('k').sum()                       40.02  (out()x3 spelling: 17)
       CHEAP: undirected count 0.70 / sum 9.30, both() count 1.01 / sum 7.68, repeat count 1.47,
              union 0.04, outE().inV()x3 count 2.46 / sum 17.08, SKIP 100000 LIMIT 10 0.74,

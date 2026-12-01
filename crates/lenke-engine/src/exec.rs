@@ -5187,6 +5187,22 @@ fn endpoint_pred(pred: &Expr, w: usize) -> bool {
 /// short-circuit, never meets) the fault. A filtered multi-hop sum fell off every frontier route
 /// (`WHERE z.k > 50 RETURN sum(z.k)`: 60 ms against 17 unfiltered).
 fn keep_by_pred(ids: Vec<u32>, pred: &Expr, slot: usize, store: &Store) -> Option<Vec<u32>> {
+    // An endpoint `PropertyExists` straight off the column (item 2697): `present_at`, the test
+    // `frontier_counts` applies for the same filter — a STORED null passes, the null sentinel and a key
+    // no node carries do not. Gremlin `by(k)` / `values(k)` guard with exactly this filter, and the
+    // general evaluator built a batch and a three-valued mask per block for it: `group().by('k')
+    // .by(values('n').sum())` 161 ms at fanout 6 against GQL's unfiltered 57. A dotted key reads a
+    // nested value and keeps the general path.
+    if let Expr::PropertyExists { slot: s, key } = pred {
+        if *s == slot && !key.contains('.') {
+            let Some(col) = store.column(key) else {
+                return Some(Vec::new());
+            };
+            let mut ids = ids;
+            ids.retain(|&id| id != u32::MAX && col.present_at(id as usize));
+            return Some(ids);
+        }
+    }
     let p = crate::exec::fastpath::remap_slot(pred, slot, 0);
     let b = Batch::single(Col::Nodes(ids));
     let mask = as_truth(&eval(&p, store, &b).ok()?).ok()?;

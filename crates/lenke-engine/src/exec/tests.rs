@@ -42216,3 +42216,66 @@ fn a_source_distinct_count_is_computed_backward() {
     }];
     assert!(try_source_distinct_count(&off, &[], &aggs, &st).is_none());
 }
+
+// ---- item 2697: keep_by_pred applies an endpoint PropertyExists off the column --------------------
+
+/// `keep_by_pred`'s `PropertyExists` fast path keeps exactly the ids the general evaluator keeps —
+/// the oracle is the same test wrapped in `AND true`, which misses the fast path — over ids holding
+/// the null sentinel, on a graph where the key is STORED NULL on some vertices (kept) and ABSENT on
+/// others (dropped), for a key no vertex carries (nothing kept), and end to end through the fold's
+/// frontier walk for the Gremlin spellings that guard with it.
+#[test]
+fn keep_by_pred_applies_an_endpoint_exists_off_the_column() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let ids: Vec<u32> = (0..90u32).chain([u32::MAX, 5, 5, u32::MAX]).collect();
+    for key in ["k", "n", "zz"] {
+        let pe = Expr::PropertyExists {
+            slot: 2,
+            key: key.into(),
+        };
+        let fast = keep_by_pred(ids.clone(), &pe, 2, &st).unwrap();
+        let general = keep_by_pred(
+            ids.clone(),
+            &Expr::And(Box::new(pe), Box::new(Expr::Lit(Value::Bool(true)))),
+            2,
+            &st,
+        )
+        .unwrap();
+        assert_eq!(fast, general, "{key}");
+    }
+    for q in [
+        "g.V().out('E').out('E').group().by('k').by(values('n').sum())",
+        "g.V().out('E').out('E').out('E').has('k').values('k').sum()",
+        "g.V().out('E').out('E').values('k').count()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let want = with_fold_block(usize::MAX, || run_tracked(&raw, &st)).unwrap();
+        for block in [1usize, 7] {
+            assert_eq!(
+                with_fold_block(block, || run_tracked(&opt, &st)).unwrap(),
+                want,
+                "block {block}: {q}"
+            );
+        }
+    }
+}
