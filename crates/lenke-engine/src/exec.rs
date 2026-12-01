@@ -1675,6 +1675,9 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // confer the immunity that was the whole point — re-applying item 89's inline
             // perturbation on top of the pinned build reproduces the same 1.21x (366.6 min).
             // So the sensitivity is not cross-module inlining of this chain.
+            if let Some(b) = try_count_union_all(input, keys, aggs, store, track)? {
+                return Ok(b);
+            }
             let shortcuts_ok = !plan_has_raw_element_order(input);
             let mut out = if let Some(b) = shortcuts_ok
                 .then(|| {
@@ -6249,6 +6252,79 @@ fn tail_body_infallible(body: &Plan) -> bool {
         Plan::MapSlot { input, value, .. } => ok(value) && tail_body_infallible(input),
         _ => false,
     }
+}
+
+/// Item 2664: a bare ROW count over `UNION ALL` is the SUM of each arm's row count, so count each
+/// arm on its own — each then reaches its own count route (the frontier / streamed fold) instead of
+/// the union materializing both arms' rows. `CALL { a UNION ALL b } RETURN count(*)` held 219.81 MiB
+/// at fanout 6 to return one number. A `Join` of the one-row `Row` with no condition (how a `CALL`
+/// wraps its body) multiplies the count by one, so it is looked through.
+///
+/// Only keyless, only bare `count(*)`s, only `UNION ALL` (a set `UNION`, `EXCEPT` and `INTERSECT`
+/// dedup across arms). The answer batch is the FIRST arm's own count batch with each cell set to the
+/// total, so its column representation is whatever the general count produces. Counts are integers
+/// below 2^53, exact in f64.
+fn try_count_union_all(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+    store: &Store,
+    track: bool,
+) -> Result<Option<Batch>, String> {
+    let bare_count =
+        |a: &Agg| a.func == AggFn::Count && a.arg.is_none() && !a.distinct && a.frac.is_none();
+    if !keys.is_empty() || aggs.is_empty() || !aggs.iter().all(bare_count) {
+        return Ok(None);
+    }
+    let mut body = input;
+    while let Plan::Join { left, right, on } = body {
+        if !on.is_empty() || !matches!(left.as_ref(), Plan::Row) {
+            break;
+        }
+        body = right;
+    }
+    let Plan::Union {
+        left,
+        right,
+        all: true,
+        op: CombineOp::Union,
+    } = body
+    else {
+        return Ok(None);
+    };
+    let mut total = 0f64;
+    let mut shape: Option<Batch> = None;
+    for arm in [left, right] {
+        let counted = Plan::Aggregate {
+            input: arm.clone(),
+            keys: Vec::new(),
+            aggs: aggs.to_vec(),
+        };
+        let b = pull(&counted, store, track)?;
+        let Some(Value::Num(n)) = (b.rows() == 1).then(|| b.slot(0).value_at(0)) else {
+            return Ok(None);
+        };
+        total += n;
+        shape.get_or_insert(b);
+    }
+    let Some(mut out) = shape else {
+        return Ok(None);
+    };
+    for col in &mut out.slots {
+        *col = match col {
+            Col::Num(_) => Col::Num(vec![total]),
+            _ => Col::Gen(vec![Value::Num(total)]),
+        };
+    }
+    #[cfg(test)]
+    COUNT_UNION_ALL.with(|c| c.set(c.get() + 1));
+    Ok(Some(out))
+}
+
+#[cfg(test)]
+thread_local! {
+    // Queries `try_count_union_all` served (item 2664).
+    pub(crate) static COUNT_UNION_ALL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A streamed driver's body, split at a TOP `Filter` so block sizing can count what a block

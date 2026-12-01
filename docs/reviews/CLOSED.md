@@ -134150,13 +134150,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2664: SHIPPED — a bare `count(*)` over `UNION ALL` is the SUM of each arm's count: `CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)` 219.81 / 522.31 MiB -> 0.00 at fanout 6 / 8, and 121 -> 1.2 ms (~100x)
+
+### THE SHAPE
+
+From item 2663's round-4 sweep. The plan is `Aggregate(count) { Join { left: Row, right: Union { all:
+true, op: Union, .. }, on: [] } }` — the `Join` with the one-row `Row` is how a `CALL` wraps its body.
+The union materialized BOTH arms' rows so the count could count them.
+
+### THE CHANGE — `exec::try_count_union_all`, at the top of the `Aggregate` arm
+
+Keyless, every aggregate a bare `count(*)`, input (looking through `Join { Row, x, on: [] }`, which
+multiplies the count by one) a `UNION ALL`: count each arm as its OWN keyless `count(*)` aggregate —
+each reaches its own count route (frontier / streamed fold), and a nested union recurses — and sum.
+The answer is the first arm's count batch with each cell set to the total, so its column
+representation is the general count's. Counts are integers below 2^53, exact in f64. A set `UNION`,
+`EXCEPT` and `INTERSECT` dedup across arms and decline; so do `count(x)`, `count(DISTINCT ..)` and a
+grouped count.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                          peak HEAD -> POST       time HEAD -> POST (ms)
+    two arms, 3 hops each          F=6   219.81 -> 0.00 MiB    120.5-121.6 -> 1.19-1.22   ~100x
+                                   F=8   522.31 -> 0.00
+                                   F=2                           4.87-4.93 -> 0.99-1.00
+    three arms (3, 3 and 2 hops)   F=6   351.69 -> 0.00        F=4: 38.97-39.09 -> 1.40-1.42  ~28x
+    hop3sum (CONTROL)                                            flat
+```
+
+### TEETH
+
+`a_union_all_count_is_the_sum_of_the_arm_counts` — against `aggregate(pull(input))` called directly,
+cell by cell: two arms, three (nested), an EMPTY arm, BOTH arms empty, and two `count(*)` columns;
+the set `UNION`, `count(k)`, `count(DISTINCT k)` and a grouped count must decline; and the whole query
+through `pull` must reach the route (the dispatch).
+
+Mutants on a GREEN baseline (1480), every cargo suite: `set-union-ok`, `count-arg-ok`,
+`last-arm-only` (also by an existing opt test), `no-join-peel`, `dispatch-off` caught. `distinct-ok`
+SURVIVES as EQUIVALENT: a DISTINCT count always carries an argument, so `arg.is_none()` already
+rejects it. (A first `dispatch-off` still CALLED the route and discarded the result, so the counter
+moved and it survived — a mutant that does not remove the behaviour proves nothing; rebuilt to not
+call it, it is caught. Two anchors were also rebuilt after `cargo fmt` reflowed the closure.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1480 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2663: SHIPPED — `stddev_pop` / `stddev_samp` join the streamed fold: a three-hop `stddev_pop(z.k)` 97.63 / 190.38 MiB -> 0.00 at fanout 6 / 8, grouped `stddev_samp` 170.31 -> 0.00, BIT-identical, ~11% faster at fanout 6
 
 ### THE DISCOVERY SWEEP, GQL round 4 (`alloc:wasm`, N=20,000, F=6)
 
 ```text
     MATCH <3 hops> RETURN z.k AS k UNION MATCH <3 hops> RETURN z.n AS k   531.81 MiB (20,000 rows)
-    CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)                  219.81 MiB (1 row)
+    CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)                  219.81 MiB (1 row) <- DONE, item 2664
     MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE z.k = 3 }
       RETURN count(*)                                                     207.63 MiB (1 row)
     MATCH <3 hops> RETURN stddev_pop(z.k)                                  97.63 MiB  <- this item

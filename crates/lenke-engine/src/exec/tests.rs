@@ -39954,3 +39954,63 @@ fn streamed_stddev_is_bit_identical_and_declines_a_non_number() {
         "{q}"
     );
 }
+
+// ---- item 2664: a count over UNION ALL is the sum of per-arm counts -----------------------------
+
+/// `try_count_union_all` against the general `aggregate(pull(input))` called DIRECTLY, rendered
+/// cell by cell — two arms, three (nested), an EMPTY arm, BOTH arms empty, and two `count(*)`
+/// columns — plus the lookalikes that must DECLINE: a set `UNION` (dedups across arms), a
+/// `count(x)` (skips NULLs), a `count(DISTINCT ..)`, and a grouped count.
+#[test]
+fn a_union_all_count_is_the_sum_of_the_arm_counts() {
+    let st = null_bearing_fixture();
+    let h2 = "(a:P)-[:E]->(x:P)-[:E]->(z:P)";
+    let h1 = "(a:P)-[:E]->(z:P)";
+    let render = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let served = [
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION ALL MATCH {h1} RETURN z.s AS k }} RETURN count(*) AS c"),
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION ALL MATCH {h1} RETURN z.k AS k UNION ALL MATCH {h2} RETURN a.k AS k }} RETURN count(*) AS c"),
+        format!("CALL {{ MATCH (a:NoSuch) RETURN a.k AS k UNION ALL MATCH {h1} RETURN z.k AS k }} RETURN count(*) AS c"),
+        "CALL { MATCH (a:NoSuch) RETURN a.k AS k UNION ALL MATCH (b:Nope) RETURN b.k AS k } RETURN count(*) AS c".to_string(),
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION ALL MATCH {h1} RETURN z.k AS k }} RETURN count(*) AS c, count(*) AS d"),
+    ];
+    let declined = [
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION MATCH {h1} RETURN z.k AS k }} RETURN count(*) AS c"),
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION ALL MATCH {h1} RETURN z.k AS k }} RETURN count(k) AS c"),
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION ALL MATCH {h1} RETURN z.k AS k }} RETURN count(DISTINCT k) AS c"),
+        format!("CALL {{ MATCH {h2} RETURN z.k AS k UNION ALL MATCH {h1} RETURN z.k AS k }} RETURN k AS g, count(*) AS c"),
+    ];
+    for (q, serve) in served
+        .iter()
+        .map(|q| (q, true))
+        .chain(declined.iter().map(|q| (q, false)))
+    {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let want =
+            render(&aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap());
+        let before = COUNT_UNION_ALL.with(|c| c.get());
+        let got = try_count_union_all(&input, &keys, &aggs, &st, false).unwrap();
+        assert_eq!(got.is_some(), serve, "{q}");
+        if let Some(b) = got {
+            assert!(COUNT_UNION_ALL.with(|c| c.get()) > before, "{q}");
+            assert_eq!(render(&b), want, "{q}");
+        }
+    }
+    // THE DISPATCH: the whole query through `pull` reaches the route.
+    let before = COUNT_UNION_ALL.with(|c| c.get());
+    pull(&optimized(&served[0], &st), &st, false).unwrap();
+    assert!(
+        COUNT_UNION_ALL.with(|c| c.get()) > before,
+        "the Aggregate arm must reach the route"
+    );
+}

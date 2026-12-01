@@ -107,6 +107,11 @@ const SHAPES = {
   q4stddev: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN stddev_pop(z.k) AS m',
   q4stddevg:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, stddev_samp(z.n) AS m',
+  // Item 2664: a count over UNION ALL is the sum of per-arm counts.
+  q4unionall:
+    'CALL { MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k } RETURN count(*) AS c',
+  q4unionall3:
+    'CALL { MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN z.k AS k } RETURN count(*) AS c',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
