@@ -161,6 +161,22 @@ const SHAPES = {
   g8has: "g.V().out('E').out('E').out('E').has('k').values('k').sum()",
   g8coal1: "g.V().out('E').out('E').out('E').coalesce(values('k')).sum()",
   g8coalkk: "g.V().out('E').out('E').out('E').coalesce(values('k'), values('n')).sum()",
+  // Item 2678 round-8 speed pricing (all memory-bounded).
+  q8coalesce:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(coalesce(z.zz, z.k)) AS s',
+  q8nullif: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(nullif(z.k, 3)) AS s',
+  q8abs: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(abs(z.k - 50)) AS s',
+  q8size: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(size([z.k, z.n])) AS s',
+  q8crosseq: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*) AS c',
+  q8zk: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(z.k) AS s',
+  g8mathby: "g.V().out('E').out('E').out('E').math('_ + 1').by('k').sum()",
+  g8sackby: "g.withSack(0).V().out('E').out('E').out('E').sack(sum).by('k').sack().sum()",
+  g8is: "g.V().out('E').out('E').out('E').values('k').is(gt(50)).count()",
+  q8gt: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE z.k > 50 RETURN count(*) AS c',
+  g8hasgt: "g.V().out('E').out('E').out('E').has('k', gt(50)).count()",
+  q8withwhere:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k WHERE k > 50 RETURN count(*) AS c',
+  g8issum: "g.V().out('E').out('E').out('E').values('k').is(gt(50)).sum()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

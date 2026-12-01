@@ -40944,3 +40944,78 @@ fn coalesce_of_values_needs_no_guard_on_its_last_arm() {
         plan("g.V().out().values('z').sum()")
     );
 }
+
+// ---- item 2678: a filter on a projected value moves below the projection ----------------------
+
+/// `Filter(pred on Slot 0) <- Project [one slot / property / constant]` becomes `Project <- Filter(pred
+/// with the item inlined)`. Raw against optimized, rows in order (or the error): Gremlin
+/// `values(k).is(p)` counted / summed / returned, GQL `WITH x AS k WHERE p(k)`; a FALLIBLE item
+/// (`z.k / 0`) and a two-item projection must not move. Where it moves, no filter is left above a
+/// projection.
+#[test]
+fn a_filter_on_a_projected_value_moves_below_the_projection() {
+    let st = null_bearing_fixture();
+    let raw_opt = |raw: Plan| {
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        (raw, opt)
+    };
+    let filter_over_project = |p: &Plan| {
+        fn any(p: &Plan) -> bool {
+            match p {
+                Plan::Filter { input, .. } => {
+                    matches!(input.as_ref(), Plan::Project { .. }) || any(input)
+                }
+                Plan::Project { input, .. }
+                | Plan::Aggregate { input, .. }
+                | Plan::Expand { input, .. } => any(input),
+                _ => false,
+            }
+        }
+        any(p)
+    };
+    for (q, moves) in [
+        ("g.V().out().out().values('k').is(gt(5)).count()", true),
+        ("g.V().out().out().values('k').is(gt(5)).sum()", true),
+        ("g.V().out().values('k').is(within(1.5, 3.5, 9.5))", true),
+        ("g.V().out().values('k').is(inside(2, 8)).count()", true),
+    ] {
+        let (raw, opt) = raw_opt(crate::gremlin::parse(q).unwrap());
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+        assert_eq!(!filter_over_project(&opt), moves, "{q}: {opt:?}");
+    }
+    for (q, moves, raises) in [
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.k AS k WHERE k > 5 RETURN count(*) AS c",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.s AS s WHERE s = 's3' RETURN s AS s",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.k / 0 AS k WHERE k > 5 RETURN count(*) AS c",
+            false,
+            true,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.k AS k, a.k AS j WHERE k > j RETURN count(*) AS c",
+            false,
+            false,
+        ),
+    ] {
+        let (raw, opt) = raw_opt(crate::gql::parse(q).unwrap());
+        let (r, o) = (run_tracked(&raw, &st), run_tracked(&opt, &st));
+        assert_eq!(r.is_err(), raises, "the oracle: {q}");
+        assert_eq!(o.is_err(), raises, "{q}");
+        if !raises {
+            assert_eq!(o.unwrap(), r.unwrap(), "{q}");
+        }
+        assert_eq!(!filter_over_project(&opt), moves, "{q}: {opt:?}");
+    }
+}

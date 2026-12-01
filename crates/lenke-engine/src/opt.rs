@@ -2447,6 +2447,59 @@ fn agg_is_order_free(a: &Agg) -> bool {
     )
 }
 
+/// Item 2678: `Filter(pred) <- Project [one item e]`, with `pred` reading only the projected value
+/// (`Slot(0)`) and `e` a slot, property or constant, is `Project [e] <- Filter(pred[Slot(0) := e])`.
+/// Exact: a projection keeps rows one for one, `pred` sees the same value either way, so the same
+/// rows survive and the same evaluations raise; and `e` cannot raise, so running the projection on
+/// FEWER rows hides no fault. Gremlin `values('k').is(gt(50)).count()` was 133x `has('k', gt(50))
+/// .count()` natively (126 against 0.95 ms over three hops) — the filter sat above the projection,
+/// where no count route looks; below it, the count-blind peel (item 2659) removes the projection.
+/// The pure-TS build closed the same gap at item 1314 (`fuseValuesIsCount`).
+/// Returns the pushed predicate, or `None`.
+fn filter_through_project(input: &Plan, pred: &Expr) -> Option<Expr> {
+    let Plan::Project { items, .. } = input else {
+        return None;
+    };
+    let [(_, e)] = items.as_slice() else {
+        return None;
+    };
+    if !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
+        return None;
+    }
+    // `subst_slot0` leaves any OTHER slot as it is — which would then read the projection's INPUT.
+    // A one-item projection has only slot 0, so a predicate reading another is not ours to move.
+    if reads_slot_other_than_0(pred) {
+        return None;
+    }
+    crate::gremlin::subst_slot0(pred, e)
+}
+
+/// Does `e` read any slot but 0 (directly, or as a property / label test of one)? Conservative: an
+/// expression it cannot classify counts as reading one.
+fn reads_slot_other_than_0(e: &Expr) -> bool {
+    match e {
+        Expr::Slot(n)
+        | Expr::Prop { slot: n, .. }
+        | Expr::PropertyExists { slot: n, .. }
+        | Expr::IsLabeled { slot: n, .. } => *n != 0,
+        Expr::Lit(_) | Expr::Param(_) => false,
+        Expr::Compare { left, right, .. }
+        | Expr::Arith { left, right, .. }
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Xor(left, right) => reads_slot_other_than_0(left) || reads_slot_other_than_0(right),
+        Expr::Not(x) => reads_slot_other_than_0(x),
+        Expr::IsNull { expr, .. } => reads_slot_other_than_0(expr),
+        Expr::In { needle, haystack } => {
+            reads_slot_other_than_0(needle) || reads_slot_other_than_0(haystack)
+        }
+        Expr::Call { args, .. } | Expr::List { items: args } => {
+            args.iter().any(reads_slot_other_than_0)
+        }
+        _ => true,
+    }
+}
+
 /// Item 2661: Gremlin `fold().count(local)` — `Project [list_count(Slot(0))]` over a keyless
 /// `Aggregate` of ONE non-DISTINCT `Collect` — is the number of rows folded: Gremlin's `fold`
 /// (`AggFn::Collect`, unlike GQL's `collect_list`) KEEPS a null, so the list has exactly one element
@@ -2580,6 +2633,27 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         // much as a sort — TinkerPop drops a traverser whose key is absent. The drop itself lives
         // in a separate `Filter(PropertyExists)` the lowering emits, so it would survive this
         // rewrite; the runtime element fault is the reason to decline, not the drop.
+        // A filter on a projected value moves BELOW the projection (item 2678).
+        Plan::Filter { input, pred } if filter_through_project(&input, &pred).is_some() => {
+            let pushed = filter_through_project(&input, &pred).expect("checked");
+            let Plan::Project {
+                input: inner,
+                items,
+            } = *input
+            else {
+                unreachable!("filter_through_project matched a Project")
+            };
+            (
+                Plan::Project {
+                    input: Box::new(Plan::Filter {
+                        input: inner,
+                        pred: pushed,
+                    }),
+                    items,
+                },
+                true,
+            )
+        }
         // Gremlin `fold().count(local)` is a ROW count (item 2661).
         Plan::Project { input, items } if fold_count_local(&input, &items) => {
             let (name, _) = items.into_iter().next().expect("one item, checked");

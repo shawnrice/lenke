@@ -602,7 +602,7 @@ fn where_count_is(body: &Plan, width: usize) -> Option<Expr> {
 /// `e` with every `Slot(0)` replaced by `with` — over the shapes Gremlin's `is(<predicate>)` builds
 /// (comparisons, `within`'s `In`, `inside`/`outside`/`between`'s connectives, `not`, null tests,
 /// calls). `None` for anything else, so the caller keeps its old lowering.
-fn subst_slot0(e: &Expr, with: &Expr) -> Option<Expr> {
+pub(crate) fn subst_slot0(e: &Expr, with: &Expr) -> Option<Expr> {
     let b = |x: &Expr| subst_slot0(x, with).map(Box::new);
     Some(match e {
         Expr::Slot(0) => with.clone(),

@@ -132,6 +132,19 @@ const SHAPES = {
 
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
+  // Item 2678 discovery sweep, round 8.
+  q8coalesce:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(coalesce(z.zz, z.k)) AS s',
+  q8nullif: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(nullif(z.k, 3)) AS s',
+  q8abs: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(abs(z.k - 50)) AS s',
+  q8size: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(size([z.k, z.n])) AS s',
+  q8crosseq: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*) AS c',
+  q8for: 'MATCH (a:P) FOR v IN [a.k, a.n] RETURN count(*) AS c',
+  g8mathby: "g.V().out('E').out('E').out('E').math('_ + 1').by('k').sum()",
+  g8sackby: "g.withSack(0).V().out('E').out('E').out('E').sack(sum).by('k').sack().sum()",
+  g8whereby: "g.V().as('a').out('E').out('E').out('E').where(gt('a')).by('k').count()",
+  g8hasnot: "g.V().out('E').out('E').out('E').hasNot('zz').count()",
+  g8is: "g.V().out('E').out('E').out('E').values('k').is(gt(50)).count()",
   // Item 2675 discovery sweep, round 7.
   q7case:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(CASE WHEN z.k > 50 THEN 1 ELSE 0 END) AS s',

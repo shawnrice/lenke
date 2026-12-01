@@ -134150,6 +134150,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2678: SHIPPED — a filter on a projected value moves below the projection: Gremlin `values('k').is(gt(50)).count()` 127 -> 0.92 ms (~138x, now `has('k', gt(50))`'s cost) and GQL `WITH z.k AS k WHERE k > 50 RETURN count(*)` 105 -> 1.78 ms (~59x, now `WHERE z.k > 50`'s) — two SPELLING gaps closed
+
+### THE DISCOVERY SWEEP, round 8 (`alloc:wasm`, N=20,000, F=6) — memory is bounded; speed priced
+
+```text
+    peak: q8 coalesce(z.zz, z.k) 8.50 MiB, size([z.k, z.n]) 11.44, the rest 0.00
+          (where(gt('a')).by('k') is not supported — a probe issue)
+    time against a plain three-hop sum (17-22 ms):
+          values('k').is(gt(50)).count()           126 ms   <- has('k', gt(50)).count() 0.95 ms: 133x
+          sum(size([z.k, z.n]))                    189
+          sum(coalesce(z.zz, z.k))                 104
+          sum(nullif(z.k, 3))                       65
+          sum(abs(z.k - 50)) 37, WHERE a.k = z.k 45, math('_ + 1').by('k') 39, sack(sum).by('k') 44
+```
+
+### THE MECHANISM
+
+`values('k').is(gt(50))` lowers to `Filter(Slot 0 > 50) <- Project [Prop(z, k)] <- Filter(PropertyExists
+k) <- chain`: the predicate sits ABOVE the projection, where no count route looks, so the count
+materialized the projection. GQL's `WITH z.k AS k WHERE k > 50` is the same shape. The pure-TS build
+closed the Gremlin half at item 1314 (`fuseValuesIsCount`); native never got it.
+
+### THE CHANGE (opt.rs, `filter_through_project`)
+
+`Filter(pred) <- Project [one item e]`, with `pred` reading only the projected value (`Slot(0)`) and `e`
+a slot, property or constant, becomes `Project [e] <- Filter(pred[Slot(0) := e])` (the substitution is
+item 2672's `subst_slot0`, now `pub(crate)`). Exact: the projection keeps rows one for one and `pred`
+sees the same value, so the same rows survive and the same evaluations raise; and `e` cannot raise, so
+running the projection on FEWER rows hides no fault. The count-blind peel (item 2659) then removes the
+projection and the count reaches the existing routes. Unlike the REJECTED `WITH .. WHERE` lever noted
+in the `Aggregate` arm (count fusion, a measured regression), this one is a pure plan move.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    values('k').is(gt(50)).count()             F=6   124.8-129.1 -> 0.92-0.93   ~138x
+    values('k').is(gt(50)).sum()               F=6   124.2-127.1 -> 68.4-69.3   1.8x
+    WITH z.k AS k WHERE k > 50 RETURN count(*) F=6   104.6-108.4 -> 1.77-1.78   ~59x
+    has('k', gt(50)).count() / WHERE z.k > 50 (the targets' twins, CONTROL)   flat
+    hop3sum (CONTROL)                                                         flat
+```
+
+### TEETH
+
+`a_filter_on_a_projected_value_moves_below_the_projection` — raw against optimized (rows, or the
+error): Gremlin `is()` with `gt` / `within` / `inside`, counted, summed and returned; GQL `WITH x AS k
+WHERE p(k)` counted and returned; a FALLIBLE item (`z.k / 0`) must not move and still raises; a TWO-item
+projection must not move. Where it moves, no filter is left above a projection.
+
+Mutants behind the baseline gate: `rule-off`, `any-item` (drop the infallible whitelist) and
+`multi-item-and-no-slot-check` (4 rows, `rewrite_fuzz` among them) caught. `no-slot-check` SURVIVES as
+predicted: with the one-item check holding, a predicate cannot name another slot — the two guards are
+defence in depth, and removing both is the mutant that proves the hazard is real.
+
+(`lint`'s `no-dupe-keys` caught a duplicated probe key, `g8has`, defined in this sweep's pricing and
+again for the A/B; the later definition won. The A/B row labelled `g8has` measured
+`has('k', gt(50)).count()` — the one reported; renamed `g8hasgt`.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1494 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2677: SHIPPED — Gremlin `coalesce(values(..))` drops its LAST arm's guard: a one-key `coalesce(values('k')).sum()` over three hops 213-215 -> 16.8 ms (~12.8x, the same as `values('k').sum()`), two keys ~10% faster
 
 ### PRICED
