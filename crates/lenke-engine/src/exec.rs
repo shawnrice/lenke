@@ -3264,6 +3264,32 @@ fn streaming_chain(plan: &Plan, store: &Store) -> Option<(Plan, Vec<u32>)> {
                 ids,
             ))
         }
+        // Item 2675: a per-TRAVERSER branch (Gremlin `choose` / `coalesce` / `optional`) — ONLY one
+        // whose every arm yields VALUES (`branch_yields_values`) — routes each input row on its own
+        // and emits row-major — the per-row loop by construction, the
+        // whole-stream route by a counting sort on input-row provenance — so a block of rows gives
+        // the rows the whole batch would, in the same order. `pull_body` runs it through the same
+        // `per_element_branch_exec`. `out()x3.choose(values('k').is(gt(50)), constant(1),
+        // constant(0)).sum()` held 917.69 MiB at fanout 6 without this arm.
+        Plan::PerElementBranch {
+            input,
+            kind,
+            cond,
+            arms,
+            source_slot,
+        } if branch_yields_values(kind, arms) => {
+            let (body, ids) = streaming_chain(input, store)?;
+            Some((
+                Plan::PerElementBranch {
+                    input: Box::new(body),
+                    kind: *kind,
+                    cond: cond.clone(),
+                    arms: arms.clone(),
+                    source_slot: *source_slot,
+                },
+                ids,
+            ))
+        }
         // Item 2657: a per-row column append/overwrite, evaluated over the batch exactly as a
         // `Project` item is — so a block of rows gets the same cells the whole batch would.
         // Gremlin `dedup().by('k')` lowers to a `DistinctBy` keyed on a `MapSlot`-appended
@@ -6419,6 +6445,37 @@ fn count_arms_summed(
 thread_local! {
     // Queries `try_count_union_all` served (item 2664).
     pub(crate) static COUNT_UNION_ALL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2675: may a `PerElementBranch` be streamed block by block? Only when every arm yields a
+/// VALUE — a `Reconverge` over a single-item `Project` of a literal, property or arithmetic — and the
+/// branch has no pass-through fallback (`optional`, an else-less `choose`), which emits the SOURCE
+/// element. An ELEMENT output is not block-safe: a block whose rows are all elements comes back as
+/// a typed `Nodes` column where the whole batch, mixing them with values, is a generic one — and a
+/// consumer concatenating the blocks then reads a node through `value_at` as its dense id, losing
+/// its identity (measured: `coalesce(out().has(..), constant(-1))` rendered `Num(38)` for `Node(38)`).
+fn branch_yields_values(kind: &crate::ir::PerElemKind, arms: &[Plan]) -> bool {
+    use crate::ir::PerElemKind;
+    let passes_through = matches!(
+        kind,
+        PerElemKind::Optional | PerElemKind::Choose { has_else: false }
+    );
+    fn value_expr(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(_) | Expr::Prop { .. } => true,
+            Expr::Arith { left, right, .. } => value_expr(left) && value_expr(right),
+            _ => false,
+        }
+    }
+    !passes_through
+        && !arms.is_empty()
+        && arms.iter().all(|a| match a {
+            Plan::Reconverge { input, .. } => matches!(
+                input.as_ref(),
+                Plan::Project { items, .. } if items.len() == 1 && value_expr(&items[0].1)
+            ),
+            _ => false,
+        })
 }
 
 /// A streamed driver's body, split at a TOP `Filter` so block sizing can count what a block

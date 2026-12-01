@@ -134150,6 +134150,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2675: SHIPPED — a VALUE-yielding Gremlin `choose` streams: `out()x3.choose(values('k').is(gt(50)), constant(1), constant(0)).sum()` 917.69 / 2155.00 MiB -> 25.38 / 77.38 at fanout 6 / 8; a `choose(..).limit(40)` 531 -> 0.20 ms. ELEMENT-yielding branches are refused, and the reason is a measured identity loss
+
+### THE DISCOVERY SWEEP, round 7 (`alloc:wasm`, N=20,000, F=6)
+
+```text
+    out()x3.choose(values('k').is(gt(50)), constant(1), constant(0)).sum()   917.69 MiB  <- this item
+    out()x3.coalesce(values('zz'), values('k')).sum()                         10.06  (40.13 at F=8)
+    toString(z.k) STARTS WITH '1' + count                                     8.50
+    0.00: sum(CASE ..), WHERE z.k % 7 = 0 count, GROUP BY z.k % 10, avg(DISTINCT), ORDER BY
+          expression LIMIT 5, count(DISTINCT a), repeat().times(3).emit().values().sum(),
+          values().math('_ * 2').sum()
+    (probe issues: GQL has `FOR`, not `UNWIND`; `[v IN .. WHERE ..]` not in that spelling;
+     `until(loops().is(3))` not supported)
+```
+
+### THE CHANGE (exec.rs, `streaming_chain`)
+
+A per-traverser branch (`PerElementBranch`: Gremlin `choose` / `coalesce` / `optional`) routes each row
+on its own and emits ROW-MAJOR (the per-row loop by construction; the whole-stream route by a counting
+sort on input-row provenance), and `pull_body` runs it through the same `per_element_branch_exec` — so
+a block of rows gives the rows the whole batch would, in order. `streaming_chain` now passes it
+through, so the streamed fold and the capped stream take it.
+
+**ONLY when every arm yields a VALUE** (`branch_yields_values`): a `Reconverge` over a single-item
+`Project` of a literal, property or arithmetic, and no pass-through fallback (`optional`, an else-less
+`choose`, which emit the SOURCE element). **The first draft had no such guard, and its own test caught
+an identity loss:** an ELEMENT arm yields a typed `Nodes` column for a block whose rows are all
+elements, where the whole batch — mixing them with values — is a generic column; a consumer
+concatenating such blocks reads a node through `value_at` as its DENSE ID. `coalesce(out().has('k',
+gt(30)), constant(-1))` rendered `Num(38)` where `Node(38)` belonged.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                        peak HEAD -> POST        time HEAD -> POST
+    choose(values('k').is(gt(50)), constant(1), constant(0)).sum()
+                                               F=6   917.69 -> 25.38 MiB      3305-3449 -> 3332-3494 ms  flat
+                                               F=8  2155.00 -> 77.38
+    choose(values('k').is(gt(50)), values('n'), constant(-1)).limit(40)   F=4  531-540 -> 0.20 ms  ~2700x
+    hop3sum (CONTROL)                                                     flat
+```
+
+**OPEN, and large: `choose(..).sum()` takes 3.3 s at fanout 6 on BOTH builds** — ~0.8 µs per row,
+the per-row `per_element_branch_exec` loop (a `gather` per row); its whole-stream route declines this
+shape. A speed target. `coalesce(values(..), values(..))` lowers to another node (unchanged here).
+
+### TEETH
+
+`a_per_element_branch_streams_block_by_block_like_the_whole_pull` — per query, whether it streams:
+two value-arm `choose` shapes MUST stream and, run through `pull_body` in blocks of 1, 7 and 64,
+equal `pull` of the whole chain every slot of every row in order; ELEMENT arms (`out()`/`in()`), an
+element-yielding `coalesce`, `optional`, and an else-less `choose` MUST decline. Three mutants behind
+the baseline gate, all caught: `arm-removed`, `no-value-guard` (the first draft), `pass-through-ok`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (`clone_on_copy` on
+`PerElemKind`, fixed), cargo test 1491 + 4 + 13 + 727 + 0, `rewrite_fuzz` at
+`LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0, native `bun test` 1477 / 0, `bun run
+fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2674: SHIPPED — a row count is blind to a map / list / record literal of infallible parts: Gremlin `out()x3.project('a','b').by('k').by('n').count()` 61.50 / 172.06 MiB -> 0.00 at fanout 6 / 8, and 486-501 -> 0.71 ms (~700x)
 
 ### THE SHAPE

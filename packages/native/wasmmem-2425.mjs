@@ -132,6 +132,28 @@ const SHAPES = {
 
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
+  // Item 2675 discovery sweep, round 7.
+  q7case:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(CASE WHEN z.k > 50 THEN 1 ELSE 0 END) AS s',
+  q7mod: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE z.k % 7 = 0 RETURN count(*) AS c',
+  q7groupexpr:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k % 10 AS g, count(*) AS c',
+  q7avgd: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN avg(DISTINCT z.k) AS m',
+  q7str:
+    "MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
+  q7orderexpr:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY z.k * 2 + z.n DESC LIMIT 5',
+  q7cdnode: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT a) AS c',
+  q7listc:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(size([v IN [z.k, z.n] WHERE v > 10])) AS s',
+  q7unwind:
+    'MATCH (a:P) WITH a, [a.k, a.n] AS l UNWIND l AS v MATCH (a)-[:E]->(x:P)-[:E]->(z:P) RETURN count(*) AS c',
+  g7until: "g.V().repeat(out('E')).until(loops().is(3)).count()",
+  g7emitsum: "g.V().repeat(out('E')).times(3).emit().values('k').sum()",
+  g7choose:
+    "g.V().out('E').out('E').out('E').choose(values('k').is(gt(50)), constant(1), constant(0)).sum()",
+  g7coalesce: "g.V().out('E').out('E').out('E').coalesce(values('zz'), values('k')).sum()",
+  g7math: "g.V().out('E').out('E').out('E').values('k').math('_ * 2').sum()",
   // Item 2671 discovery sweep, round 6.
   q6opt1: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z) AS c',
   q6opt2: 'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN count(z) AS c',

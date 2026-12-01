@@ -150,6 +150,12 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, percentile_disc(z.n, 0.9) AS p',
   // Item 2674: a count is blind to a project() map.
   g6project: "g.V().out('E').out('E').out('E').project('a', 'b').by('k').by('n').count()",
+  // Item 2675: a per-traverser branch streams.
+  g7choose:
+    "g.V().out('E').out('E').out('E').choose(values('k').is(gt(50)), constant(1), constant(0)).sum()",
+  g7coalesce: "g.V().out('E').out('E').out('E').coalesce(values('zz'), values('k')).sum()",
+  g7chooserows:
+    "g.V().out('E').out('E').choose(values('k').is(gt(50)), values('n'), constant(-1)).limit(40)",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

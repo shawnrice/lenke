@@ -40730,3 +40730,93 @@ fn a_row_count_is_blind_to_an_infallible_map_literal() {
         }
     }
 }
+
+// ---- item 2675: a per-traverser branch streams block by block -----------------------------------
+
+/// `streaming_chain` accepts a VALUE-yielding `PerElementBranch` (Gremlin `choose` / `coalesce` with
+/// constant / property arms). Its claim: running the body block by block over the source ids and
+/// concatenating gives the materialized `pull` exactly — every slot of every row, IN ORDER — at blocks
+/// 1, 7 and 64. ELEMENT arms (`out()` / `in()`), an element-yielding `coalesce`, and a pass-through
+/// fallback (`optional`, an else-less `choose`) must DECLINE: a block of only elements comes back as a
+/// typed column where the whole batch is generic, and concatenating them loses node identity — the
+/// first draft streamed them, and this test caught `Num(38)` where `Node(38)` belonged.
+#[test]
+fn a_per_element_branch_streams_block_by_block_like_the_whole_pull() {
+    let st = cyclic_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut saw = 0;
+    // (query, streams): ELEMENT arms, pass-through fallbacks (`optional`, an else-less `choose`)
+    // and an element-yielding `coalesce` must DECLINE.
+    for (q, streams) in [
+        (
+            "g.V().out().out().choose(values('k').is(gt(20)), constant(1), constant(0))",
+            true,
+        ),
+        (
+            "g.V().out().out().coalesce(values('zz'), values('k'))",
+            true,
+        ),
+        (
+            "g.V().out().out().choose(values('k').is(gt(5)), values('k'), constant(-1))",
+            true,
+        ),
+        (
+            "g.V().out().choose(values('k').is(gt(20)), out(), in())",
+            false,
+        ),
+        (
+            "g.V().out().coalesce(out().has('k', gt(30)), constant(-1))",
+            false,
+        ),
+        ("g.V().out().optional(out().has('k', lt(5)))", false),
+        (
+            "g.V().out().choose(values('k').is(lt(10)), values('k'))",
+            false,
+        ),
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        fn branch(p: &Plan) -> Option<&Plan> {
+            match p {
+                Plan::PerElementBranch { .. } => Some(p),
+                Plan::Project { input, .. }
+                | Plan::Filter { input, .. }
+                | Plan::Reconverge { input, .. } => branch(input),
+                _ => None,
+            }
+        }
+        let Some(chain) = branch(&plan) else {
+            continue; // lowered to another node: not this arm's to test
+        };
+        let got = streaming_chain(chain, &st);
+        assert_eq!(got.is_some(), streams, "{q}");
+        let Some((body, ids)) = got else {
+            continue;
+        };
+        saw += 1;
+        let want = rows(&pull(chain, &st, false).unwrap());
+        for block in [1usize, 7, 64] {
+            let mut got = Vec::new();
+            for c in ids.chunks(block) {
+                let b = pull_body(&body, &st, &Batch::single(Col::Nodes(c.to_vec()))).unwrap();
+                got.extend(rows(&b));
+            }
+            assert_eq!(got, want, "block {block}: {q}");
+        }
+    }
+    // The two value-arm `choose` shapes stream; `coalesce(values(..), values(..))` lowers to another
+    // node (its 40 MiB was unchanged by item 2675), so it skips above.
+    assert!(saw >= 2, "the value-arm choose shapes must stream ({saw})");
+}
