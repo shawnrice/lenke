@@ -973,15 +973,16 @@ fn rows_from_batch(tail: &Plan, batch: &Batch, store: &Store) -> Rows {
 
 /// The concrete write a matched row expands to, computed while the store is still
 /// immutably borrowed (the read phase) so the write phase can mutate freely.
-enum Applied {
-    Set(u32, String, Value),
-    Remove(u32, String),
-    AddLabel(u32, String),
-    RemoveLabel(u32, String),
+// The keys and labels BORROW from the plan's ops: owning them cost an allocation per row (item 2737).
+enum Applied<'a> {
+    Set(u32, &'a str, Value),
+    Remove(u32, &'a str),
+    AddLabel(u32, &'a str),
+    RemoveLabel(u32, &'a str),
     DeleteNode(u32, bool), // (node, detach)
     DeleteEdge(u32),       // eid
-    SetEdge(u32, String, Value),
-    RemoveEdge(u32, String),
+    SetEdge(u32, &'a str, Value),
+    RemoveEdge(u32, &'a str),
 }
 
 /// Pull a batch up through a (non-terminal) plan node. `track` is the plan-global

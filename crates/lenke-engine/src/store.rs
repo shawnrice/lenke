@@ -816,7 +816,9 @@ enum Undo {
     /// Undo `set_prop`/`remove_prop`: restore the cell to its prior state.
     RestoreCell {
         node: u32,
-        key: String,
+        // Shared, not owned: a statement writing one key on N rows records N cells, and owning the key cost an
+        // allocation per row (item 2737). `undo_key` hands out the same `Arc` while the key repeats.
+        key: std::sync::Arc<str>,
         prev_present: bool,
         prev_value: Value,
     },
@@ -1479,6 +1481,8 @@ pub struct Store {
     /// the active transaction's undo log, or `None` outside a transaction
     /// (autocommit — mutations apply directly and record nothing).
     undo: Option<Vec<Undo>>,
+    /// The last property key an undo `RestoreCell` recorded, reused while the key repeats (item 2737).
+    undo_key: Option<std::sync::Arc<str>>,
     /// the active transaction's change list (observation-only CDC), `Some` exactly
     /// when a transaction is open; moved to `last_commit` on commit, dropped on
     /// rollback. Grows 1:1 with the undo log.
@@ -1703,6 +1707,7 @@ impl Clone for Store {
             deleted: self.deleted.clone(),
             deleted_count: self.deleted_count,
             undo: self.undo.clone(),
+            undo_key: self.undo_key.clone(),
             changes: self.changes.clone(),
             last_commit: self.last_commit.clone(),
             tx_read_only: self.tx_read_only,
@@ -4361,17 +4366,32 @@ impl Store {
             .is_some_and(|c| c.present_at(node as usize))
     }
 
+    /// The undo record restoring node `node`'s `key` cell, or `None` outside a transaction. Its key is
+    /// `undo_key`'s shared `Arc` (item 2737).
+    fn restore_cell(&mut self, node: u32, key: &str) -> Option<Undo> {
+        self.undo.as_ref()?;
+        let key_arc = match &self.undo_key {
+            Some(k) if **k == *key => k.clone(),
+            _ => {
+                let k: std::sync::Arc<str> = std::sync::Arc::from(key);
+                self.undo_key = Some(k.clone());
+                k
+            }
+        };
+        Some(Undo::RestoreCell {
+            node,
+            key: key_arc,
+            prev_present: self.has_prop(node, key),
+            prev_value: self.prop(node, key),
+        })
+    }
+
     /// Set node `node`'s `key` to `value`, creating the column if new and
     /// promoting it to `Gen` if `value`'s type differs from the column's.
     pub fn set_prop(&mut self, node: u32, key: &str, value: Value) {
         self.touch();
         self.bump_epoch(key);
-        let rec = self.undo.is_some().then(|| Undo::RestoreCell {
-            node,
-            key: key.to_string(),
-            prev_present: self.has_prop(node, key),
-            prev_value: self.prop(node, key),
-        });
+        let rec = self.restore_cell(node, key);
         self.apply_set_prop(node, key, value);
         if let (Some(rec), Some(log)) = (rec, self.undo.as_mut()) {
             log.push(rec);
@@ -4446,12 +4466,7 @@ impl Store {
     pub fn remove_prop(&mut self, node: u32, key: &str) {
         self.touch();
         self.bump_epoch(key);
-        let rec = self.undo.is_some().then(|| Undo::RestoreCell {
-            node,
-            key: key.to_string(),
-            prev_present: self.has_prop(node, key),
-            prev_value: self.prop(node, key),
-        });
+        let rec = self.restore_cell(node, key);
         self.apply_remove_prop(node, key);
         if let (Some(rec), Some(log)) = (rec, self.undo.as_mut()) {
             log.push(rec);
@@ -6667,6 +6682,7 @@ impl Builder {
             deleted: vec![false; n],
             deleted_count: 0,
             undo: None,
+            undo_key: None,
             changes: None,
             last_commit: Vec::new(),
             tx_read_only: false,

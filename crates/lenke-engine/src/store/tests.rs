@@ -3126,3 +3126,42 @@ fn every_temporal_kind_classifies_as_its_own_declared_type() {
         );
     }
 }
+
+/// Item 2737: the undo log's `RestoreCell` key is a shared `Arc` reused while the key repeats. Writes that
+/// ALTERNATE keys (so the cached key is swapped out and back), removes, a savepoint rolled back to, and a full
+/// rollback must still restore every cell to its pre-transaction state — present values, absent cells and a
+/// stored-present key that was removed.
+#[test]
+fn rollback_restores_every_cell_when_undo_keys_alternate() {
+    let mut st = Builder::default().build();
+    let a = st.add_node(&["P"], &[("x", n(1.0)), ("y", n(2.0))]);
+    let b = st.add_node(&["P"], &[("x", n(3.0))]);
+    st.begin();
+    for i in 0..4 {
+        let v = f64::from(i) * 10.0;
+        st.set_prop(a, "x", n(v));
+        st.set_prop(b, "y", n(v + 1.0));
+        st.set_prop(b, "x", n(v + 2.0));
+        st.set_prop(a, "y", n(v + 3.0));
+        st.set_prop(a, "z", s("new"));
+    }
+    let mark = st.savepoint();
+    st.remove_prop(a, "x");
+    st.set_prop(b, "z", n(7.0));
+    st.set_prop(a, "y", s("late"));
+    st.rollback_to(mark);
+    // The state at the savepoint: the loop's last iteration (i = 3).
+    assert!(matches!(st.prop(a, "x"), Value::Num(x) if x == 30.0));
+    assert!(matches!(st.prop(a, "y"), Value::Num(x) if x == 33.0));
+    assert!(matches!(st.prop(b, "x"), Value::Num(x) if x == 32.0));
+    assert!(matches!(st.prop(b, "y"), Value::Num(x) if x == 31.0));
+    assert!(!st.has_prop(b, "z"));
+    st.remove_prop(a, "y");
+    st.rollback();
+    assert!(matches!(st.prop(a, "x"), Value::Num(x) if x == 1.0));
+    assert!(matches!(st.prop(a, "y"), Value::Num(x) if x == 2.0));
+    assert!(matches!(st.prop(b, "x"), Value::Num(x) if x == 3.0));
+    assert!(!st.has_prop(b, "y"));
+    assert!(!st.has_prop(a, "z"));
+    assert!(!st.has_prop(b, "z"));
+}

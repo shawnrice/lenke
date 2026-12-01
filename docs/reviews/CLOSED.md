@@ -134150,6 +134150,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2737: SHIPPED — a `SET`/`REMOVE` no longer allocates its property key per row TWICE: the pending-write list borrows it from the plan and the undo log shares one `Arc<str>` while the key repeats. `MATCH (a:P)-[:E]->(z:P) SET z.y = a.k` 16.2 -> 13.2 ms (1.23x) and its wasm memory growth 64 -> 32 MiB (HALVED); Gremlin `out('E').property('y', 2)` the same; a whole-label `SET` 2.64 -> 2.11, `REMOVE` 2.11 -> 1.68
+
+### ROUND 15 CENSUS: WRITES (first time the census has measured a write; wasm, N=20,000, fanout 6)
+
+Idempotent write rows, so repeated reps see the same graph. Native write cost had never been priced — items 2180, 2312
+and 2313 measured the TS engine.
+
+```text
+    row                                                       time        wasm memory grown
+    q15setall     MATCH (a:P) SET a.x = a.k + 1               2.80 ms      0
+    q15sethop     MATCH (a:P)-[:E]->(z:P) SET z.y = a.k      16.02       64.13 MiB      <- item 2737
+    q15setcount   ... SET a.x = 1 RETURN count(*)             2.57         0
+    q15removeall  MATCH (a:P) REMOVE a.zz                     2.08         0
+    q15setlabel   MATCH (a:P) SET a:R                         0.73         0
+    q15setwhere   ... WHERE a.k > 50 SET a.w = a.n            1.28         0
+    g15propall    g.V().property('x', 1).count()              2.59         0
+    g15prophop    g.V().out('E').property('y', 2).count()    16.02       64.13 MiB      <- item 2737
+    g15propwhere  g.V().has('k', gt(50)).property(..)         1.36         0
+```
+
+(`SET a += {..}` is not GQL syntax here — the row threw at parse and is dropped.) The hop rows are NOT anomalous per
+row: 120,000 writes at 0.133 µs against the whole-label row's 20,000 at 0.14 µs. What stood out was ~530 BYTES grown
+per write.
+
+### THE MECHANISM
+
+`run_update` collects every write as `Applied::Set(node, key.clone(), value)` — an owned `String` per ROW — and
+`Store::set_prop` / `remove_prop` record `Undo::RestoreCell { key: key.to_string(), .. }` — a SECOND per row (the
+statement always runs in a transaction, so the undo log is always on).
+
+### THE CHANGE
+
+- `Applied<'a>` borrows its key / label from the plan's `SetOp`s, which outlive it (exec.rs, exec/write.rs).
+- `Undo::RestoreCell`'s key is `Arc<str>`, built by `Store::restore_cell`, which reuses the store's last undo key
+  (`undo_key`) while the key repeats and allocates a fresh one when it changes — a statement writing one key on N rows
+  allocates it ONCE. Rollback reads it through `&*key`, unchanged.
+
+### MEASURED (wasm, N=20,000, fanout 6)
+
+```text
+    row             time HEAD -> POST     memory HEAD -> POST
+    q15sethop       16.18 -> 13.18 ms     64.13 -> 32.06 MiB
+    g15prophop      16.03 -> 12.98        64.13 -> 32.06
+    q15setall        2.64 ->  2.11         0 -> 0
+    q15removeall     2.11 ->  1.68         0 -> 0
+```
+
+The remaining 32 MiB is the frontier, the `Applied` list and the undo log themselves — owned values, needed for the
+read-then-write separation and for rollback.
+
+### TEETH
+
+`rollback_restores_every_cell_when_undo_keys_alternate` (store tests): writes that ALTERNATE three keys over two nodes
+so the cached key is swapped out and back, removes, a `rollback_to` a savepoint, then a full rollback — every present
+value, absent cell and new key restored. Two mutants behind the baseline gate, both caught: `key-always-reused` (the
+cache returns its key whatever was asked — caught ONLY by the new test) and `prev-present-lost`. Not mutated: dropping
+the cache update is answer-invisible (it only allocates again).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1549 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2736: SHIPPED — source-endpoint DISTINCT pairs by per-node GROUP BITSETS, one pass instead of one walk per source-key group: `RETURN DISTINCT a.k, z.k` over three hops 45.5 -> 6.1 ms at fanout 6 (7.5x), 50.9 -> 6.4 at 8 (8x); item 2732's `count(DISTINCT a.k + z.k)` 11.2 -> 3.7 (3x) through the same route
 
 ### THE MECHANISM

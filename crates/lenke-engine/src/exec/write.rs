@@ -41,7 +41,7 @@ pub(super) fn run_update(
                                 if key == "id" && node_id_is_identity(store, id) {
                                     return Err(ID_IMMUTABLE_ERR.into());
                                 }
-                                applied.push(Applied::Set(id, key.clone(), vals.value_at(i)));
+                                applied.push(Applied::Set(id, key, vals.value_at(i)));
                             }
                         }
                         Col::Edges(eids) => {
@@ -49,7 +49,7 @@ pub(super) fn run_update(
                                 if key == "id" && edge_id_is_identity(store, e) {
                                     return Err(ID_IMMUTABLE_ERR.into());
                                 }
-                                applied.push(Applied::SetEdge(e, key.clone(), vals.value_at(i)));
+                                applied.push(Applied::SetEdge(e, key, vals.value_at(i)));
                             }
                         }
                         _ => {}
@@ -58,12 +58,12 @@ pub(super) fn run_update(
                 crate::ir::SetOp::Remove { slot, key } => match batch.slot(*slot) {
                     Col::Nodes(ids) => {
                         for &id in ids {
-                            applied.push(Applied::Remove(id, key.clone()));
+                            applied.push(Applied::Remove(id, key));
                         }
                     }
                     Col::Edges(eids) => {
                         for &e in eids {
-                            applied.push(Applied::RemoveEdge(e, key.clone()));
+                            applied.push(Applied::RemoveEdge(e, key));
                         }
                     }
                     _ => {}
@@ -71,14 +71,14 @@ pub(super) fn run_update(
                 crate::ir::SetOp::AddLabel { slot, label } => {
                     if let Col::Nodes(ids) = batch.slot(*slot) {
                         for &id in ids {
-                            applied.push(Applied::AddLabel(id, label.clone()));
+                            applied.push(Applied::AddLabel(id, label));
                         }
                     }
                 }
                 crate::ir::SetOp::RemoveLabel { slot, label } => {
                     if let Col::Nodes(ids) = batch.slot(*slot) {
                         for &id in ids {
-                            applied.push(Applied::RemoveLabel(id, label.clone()));
+                            applied.push(Applied::RemoveLabel(id, label));
                         }
                     }
                 }
@@ -109,12 +109,12 @@ pub(super) fn run_update(
     let mut node_deletes: Vec<(u32, bool)> = Vec::new();
     for a in applied {
         match a {
-            Applied::Set(node, key, value) => store.set_prop(node, &key, value),
-            Applied::Remove(node, key) => store.remove_prop(node, &key),
-            Applied::AddLabel(node, label) => store.add_label(node, &label),
-            Applied::RemoveLabel(node, label) => store.remove_label(node, &label),
-            Applied::SetEdge(eid, key, value) => store.set_edge_prop(eid, &key, value),
-            Applied::RemoveEdge(eid, key) => store.remove_edge_prop(eid, &key),
+            Applied::Set(node, key, value) => store.set_prop(node, key, value),
+            Applied::Remove(node, key) => store.remove_prop(node, key),
+            Applied::AddLabel(node, label) => store.add_label(node, label),
+            Applied::RemoveLabel(node, label) => store.remove_label(node, label),
+            Applied::SetEdge(eid, key, value) => store.set_edge_prop(eid, key, value),
+            Applied::RemoveEdge(eid, key) => store.remove_edge_prop(eid, key),
             Applied::DeleteEdge(eid) => {
                 if let Some((u, v)) = store.edge_endpoints(eid) {
                     store.delete_edge(u, v, eid);
