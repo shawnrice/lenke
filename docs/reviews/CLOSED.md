@@ -134150,6 +134150,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2705: SHIPPED — the node-grouped route counts non-null values (`count(e)`): `RETURN z.k AS g, size(collect(z.n))` (item 2690 makes it `count(z.n)`) over three hops 56.7-58.6 -> 24.6-25.2 ms at fanout 6 (2.3x), 129.5-134.2 -> 46.5-48.1 ms at fanout 8 (2.8x)
+
+### THE MECHANISM
+
+Round 11's grouped `size(collect(z.n))` at 58 ms against a plain group-count's 25. Item 2690 already turns it
+into a grouped `count(z.n)`, but `try_node_grouped_count` (items 2702 / 2704) took `count(*)` — not
+`count(e)` — so it fell to the streamed fold.
+
+### THE CHANGE (fastpath.rs, `try_node_grouped_count`)
+
+A non-DISTINCT `count(e)` with `e` reading only the endpoint: `e` evaluated once per distinct endpoint node,
+and each node adds its path MULTIPLICITY to its group when `e` is non-null at it (a stored null and an absent
+key are both null — skipped, as `count` skips them), nothing otherwise. `count(DISTINCT e)` still declines.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                      HEAD -> POST (ms)
+    RETURN z.k AS g, size(collect(z.n))    F=6   56.66-58.59 -> 24.59-25.21   2.3x
+                                           F=8  129.54-134.22 -> 46.54-48.10  2.8x
+    RETURN z.k AS g, count(*)  (CONTROL)   F=6   24.73-25.03 -> 24.09-24.77   flat
+    RETURN z.k AS g, max(z.n)  (2704)      F=6   18.53-19.53 -> 19.00-19.27   flat
+    values('k').sum()          (CONTROL)   F=6   16.70-17.06 -> 17.06-17.08   flat
+```
+
+### TEETH
+
+`a_node_grouped_count_counts_non_null_values` — the route against `aggregate` over the pulled chain, rows IN
+ORDER, on a graph where `k` is STORED NULL on some vertices and ABSENT on others: `count(k)` alone; with
+`count(*)` and `count(n)` beside it; over an expression (`k + 1`); `count(DISTINCT k)` declines.
+
+Three mutants behind the baseline gate, all caught: `ignore-null`, `once-per-node` (drops the multiplicity),
+`arm-off`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1520 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` /
+`check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2704: SHIPPED — the node-grouped route folds `min` / `max` once per distinct endpoint node: GQL `RETURN z.k AS g, max(z.n)` over three hops 59.9-60.7 -> 19.2-19.4 ms (3.1x); Gremlin `group().by('k').by(values('n').max())` 132.8-136.4 -> 48.8-49.4 ms at fanout 6 (2.8x), 304.4-307.6 -> 92.3-95.4 ms at fanout 8 (3.3x)
 
 ### THE MECHANISM
@@ -134302,7 +134340,7 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
       group().by('k').by(values('n').max())        135.68  <- item 2704: 49
       RETURN z.k % 10 AS g, count(*)                81.81  <- item 2702: 24.7
       RETURN z ORDER BY z.n DESC LIMIT 5            77.79
-      RETURN z.k, size(collect(z.n))                58.04
+      RETURN z.k, size(collect(z.n))                58.04  <- item 2705: 24.8
       avg / min / max / count together              50.97
       WHERE z.k IN [1, 2, 3] count                  48.39   <- THIS ITEM
       WHERE z.k > 10 AND z.k < 50 sum(z.n)          47.74

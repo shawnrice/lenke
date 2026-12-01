@@ -42947,3 +42947,76 @@ fn a_node_grouped_min_max_folds_once_per_node() {
         );
     }
 }
+
+// ---- item 2705: the node-grouped route counts non-null values -------------------------------------
+
+/// `count(e)` in `try_node_grouped_count`: a node adds its multiplicity when `e` is non-null at it. Against
+/// the general aggregate, rows IN ORDER, on a graph where `k` is STORED NULL on some vertices and ABSENT on
+/// others (both skipped by `count`), beside `count(*)` and over an expression; `count(DISTINCT e)` declines.
+#[test]
+fn a_node_grouped_count_counts_non_null_values() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> =
+                    vec![("g", n_val((i % 5) as f64)), ("n", n_val(i as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let input = hop(hop(scan("P"), 0), 1);
+    let agg = |arg: Option<Expr>, distinct: bool| crate::ir::Agg {
+        func: crate::ir::AggFn::Count,
+        arg,
+        distinct,
+        name: "x".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only: false,
+    };
+    let render = |b: &Batch| {
+        format!(
+            "{:?}",
+            (0..b.rows())
+                .map(|i| b.slots.iter().map(|c| c.value_at(i)).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        )
+    };
+    let keys = vec![("g".to_string(), prop(2, "g"))];
+    for aggs in [
+        vec![agg(Some(prop(2, "k")), false)],
+        vec![
+            agg(None, false),
+            agg(Some(prop(2, "k")), false),
+            agg(Some(prop(2, "n")), false),
+        ],
+        vec![agg(
+            Some(Expr::Arith {
+                op: crate::ir::ArithOp::Add,
+                left: Box::new(prop(2, "k")),
+                right: Box::new(lit(n(1.0))),
+            }),
+            false,
+        )],
+    ] {
+        let routed = try_node_grouped_count(&input, &keys, &aggs, &st)
+            .unwrap_or_else(|| panic!("declined: {aggs:?}"));
+        let want =
+            super::aggregation::aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs)
+                .unwrap();
+        assert_eq!(render(&routed), render(&want), "{aggs:?}");
+    }
+    assert!(try_node_grouped_count(&input, &keys, &[agg(Some(prop(2, "k")), true)], &st).is_none());
+}

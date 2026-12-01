@@ -9415,7 +9415,9 @@ pub(super) fn try_node_grouped_count(
         || !aggs.iter().all(|a| {
             !a.distinct
                 && match a.func {
-                    AggFn::Count => a.arg.is_none(),
+                    // Item 2705: `count(e)` too — a node adds its multiplicity when `e` is non-null
+                    // at it, and nothing otherwise.
+                    AggFn::Count => true,
                     AggFn::Min | AggFn::Max => a.arg.is_some(),
                     _ => false,
                 }
@@ -9582,6 +9584,22 @@ pub(super) fn try_node_grouped_count(
     for agg in aggs {
         out.push(match &agg.arg {
             None => Col::Gen(counts.iter().copied().map(Value::Num).collect()),
+            Some(arg) if agg.func == AggFn::Count => {
+                let nodes = arg_nodes.as_ref()?;
+                let col = eval(
+                    &remap_slot(arg, w, 0),
+                    store,
+                    &Batch::single(Col::Nodes(nodes.clone())),
+                )
+                .ok()?;
+                let mut c = vec![0f64; val_first.len()];
+                for (node_group, &vg) in val_of.iter().enumerate() {
+                    if !col.is_null_at(node_group) {
+                        c[vg as usize] += node_count[node_group];
+                    }
+                }
+                Col::Gen(c.into_iter().map(Value::Num).collect())
+            }
             // One row per distinct node, grouped by its key value: `fold_grouped`'s own min / max —
             // the general path's null, cross-type and numeric-only rules. Each group's extreme occurs
             // among its nodes' FIRST occurrences, which come in first-seen order, so the earliest-wins
