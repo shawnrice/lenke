@@ -42279,3 +42279,93 @@ fn keep_by_pred_applies_an_endpoint_exists_off_the_column() {
         }
     }
 }
+
+// ---- item 2699: the hop top-K for several number keys ---------------------------------------------
+
+/// `try_hop_top_k_multi` against `order_page` over the pulled projection — rows IN ORDER, column
+/// types included — on a graph with UNEVEN in-degree where `k` and `n` are ABSENT on some vertices
+/// (null rows): two and three keys, every direction mix, a SKIP that cuts through one node's
+/// multiplicity. It declines a projected item no key covers, a non-number item, and a single key.
+#[test]
+fn a_multi_key_hop_top_k_matches_the_general_sort() {
+    let st = {
+        let n = 80usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("s", s(&format!("v{}", i % 3)))];
+                if i % 9 != 0 {
+                    props.push(("k", n_val((i % 5) as f64)));
+                }
+                if i % 7 != 0 {
+                    props.push(("n", n_val((i % 11) as f64)));
+                }
+                props.push(("m", n_val((i % 2) as f64)));
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let page = |q: &str| -> (Plan, Vec<crate::ir::SortKey>, Option<usize>, Option<usize>) {
+        match optimized(q, &st) {
+            Plan::OrderPage {
+                input,
+                keys,
+                skip,
+                limit,
+                ..
+            } => (*input, keys, skip, limit),
+            other => panic!("expected an OrderPage: {q}\n{other:?}"),
+        }
+    };
+    let render = |b: &Batch| format!("{:?}", b.slots);
+    let m = "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN ";
+    for tail in [
+        "z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10",
+        "z.k AS k, z.n AS n ORDER BY k, n DESC LIMIT 25",
+        // A SKIP past several distinct key values: the top node alone repeats ~20 times, so a small
+        // skip lands inside one run of identical rows and cannot be told from no skip at all (the
+        // `skip-ignored` mutant survived `SKIP 7 LIMIT 13`).
+        "z.k AS k, z.n AS n ORDER BY n DESC, k DESC SKIP 100 LIMIT 50",
+        "z.k AS k, z.n AS n, z.m AS q ORDER BY q, k DESC, n LIMIT 30",
+        // Every row, NULLs included (GQL places them last), so null placement is exercised.
+        "z.k AS k, z.n AS n ORDER BY n DESC, k LIMIT 100000",
+    ] {
+        let q = format!("{m}{tail}");
+        let (input, keys, skip, limit) = page(&q);
+        let routed = super::order::try_hop_top_k_multi(&input, &keys, skip, limit, &st)
+            .unwrap_or_else(|| panic!("declined: {q}"));
+        // The route this one now pre-empts: `try_late_materialize` (projects only the surviving
+        // rows, so a column is typed while no survivor is null), else the whole-input sort.
+        let want = super::order::try_late_materialize(&input, &keys, skip, limit, &st, false)
+            .unwrap()
+            .unwrap_or_else(|| {
+                super::order::order_page(
+                    &pull(&input, &st, false).unwrap(),
+                    &st,
+                    &keys,
+                    skip,
+                    limit,
+                    false,
+                )
+                .unwrap()
+            });
+        assert_eq!(render(&routed), render(&want), "{q}");
+    }
+    for tail in [
+        "z.k AS k, z.n AS n ORDER BY k LIMIT 10",
+        "z.k AS k, z.s AS t ORDER BY k, t LIMIT 10",
+        "z.k AS k, z.n AS n, z.m AS q ORDER BY k, n LIMIT 10",
+    ] {
+        let q = format!("{m}{tail}");
+        let (input, keys, skip, limit) = page(&q);
+        assert!(
+            super::order::try_hop_top_k_multi(&input, &keys, skip, limit, &st).is_none(),
+            "{q}"
+        );
+    }
+}

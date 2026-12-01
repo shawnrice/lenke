@@ -1737,3 +1737,138 @@ mod num_top_k_gate {
         );
     }
 }
+
+/// Item 2699: [`try_hop_top_k`] for SEVERAL sort keys — `RETURN z.k AS k, z.n AS n ORDER BY k DESC, n
+/// LIMIT 10` — over NUMBER frontier properties, from per-node path counts. The soundness gate is that
+/// EVERY projected item is one of the sort keys: rows that tie on every key then carry identical values,
+/// so which of them a limit keeps is invisible (item 2686's argument, per key). The comparator is
+/// `row_cmp`'s: per key, NULL placement decided first and not reversed by `descending`, then
+/// `cmp_num_total`, reversed when descending. The general path sorted all 4.3M rows: 125 ms at fanout
+/// 6, three hops. Anything else — a key that is not a projected slot, an item no key covers, a non-number
+/// column — declines.
+pub(super) fn try_hop_top_k_multi(
+    input: &Plan,
+    keys: &[crate::ir::SortKey],
+    skip: Option<usize>,
+    limit: Option<usize>,
+    store: &Store,
+) -> Option<Batch> {
+    use std::cmp::Ordering;
+    let limit = limit?;
+    if keys.len() < 2 {
+        return None; // one key is `try_hop_top_k`'s
+    }
+    let Plan::Project {
+        input: pinput,
+        items,
+    } = input
+    else {
+        return None;
+    };
+    let width = super::count_fold_width(pinput)?;
+    if width < 2 {
+        return None;
+    }
+    // Each item: a NUMBER property of the frontier.
+    let mut cols: Vec<(&[f64], &[bool])> = Vec::with_capacity(items.len());
+    for (_, e) in items {
+        let Expr::Prop { slot, key } = e else {
+            return None;
+        };
+        if *slot != width - 1 || key.contains('.') {
+            return None;
+        }
+        let Column::Num { data, present, .. } = store.column(key)? else {
+            return None;
+        };
+        cols.push((data, present));
+    }
+    // Each key: a projected slot; every item covered by some key.
+    let mut key_items: Vec<usize> = Vec::with_capacity(keys.len());
+    for k in keys {
+        let Expr::Slot(i) = k.expr else {
+            return None;
+        };
+        if i >= items.len() {
+            return None;
+        }
+        key_items.push(i);
+    }
+    if !(0..items.len()).all(|i| key_items.contains(&i)) {
+        return None;
+    }
+    let counts = super::frontier_counts(pinput, store)?;
+    let mut cand: Vec<(u32, f64)> = Vec::new();
+    counts.for_each(|v, c| {
+        if c > 0.0 {
+            cand.push((v, c));
+        }
+    });
+    let val = |item: usize, v: u32| -> Option<f64> {
+        let (data, present) = cols[item];
+        present[v as usize].then(|| data[v as usize])
+    };
+    let cmp = |a: &(u32, f64), b: &(u32, f64)| -> Ordering {
+        for (k, &item) in keys.iter().zip(&key_items) {
+            let o = match (val(item, a.0), val(item, b.0)) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => {
+                    if k.nulls_first {
+                        Ordering::Less
+                    } else {
+                        Ordering::Greater
+                    }
+                }
+                (Some(_), None) => {
+                    if k.nulls_first {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Less
+                    }
+                }
+                (Some(x), Some(y)) => {
+                    let o = value::cmp_num_total(x, y);
+                    if k.descending {
+                        o.reverse()
+                    } else {
+                        o
+                    }
+                }
+            };
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        Ordering::Equal
+    };
+    cand.sort_by(cmp);
+    let mut to_skip = skip.unwrap_or(0);
+    let mut rows: Vec<u32> = Vec::with_capacity(limit.min(1024));
+    for (v, c) in cand {
+        let mut reps = c as usize;
+        let d = reps.min(to_skip);
+        to_skip -= d;
+        reps -= d;
+        while reps > 0 && rows.len() < limit {
+            rows.push(v);
+            reps -= 1;
+        }
+        if rows.len() >= limit {
+            break;
+        }
+    }
+    let out: Vec<Col> = (0..items.len())
+        .map(|item| {
+            if rows.iter().all(|&v| val(item, v).is_some()) {
+                Col::Num(rows.iter().map(|&v| cols[item].0[v as usize]).collect())
+            } else {
+                Col::Gen(
+                    rows.iter()
+                        .map(|&v| val(item, v).map_or(Value::Null, Value::Num))
+                        .collect(),
+                )
+            }
+        })
+        .collect();
+    Some(Batch::of(out))
+}

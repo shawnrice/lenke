@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2699: SHIPPED — a hop top-K for SEVERAL number sort keys: GQL `RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10` over three hops 125.5-125.8 -> 2.34-2.71 ms at fanout 6 (~50x), 280.1-281.8 -> 2.47-3.10 ms at fanout 8 (~100x)
+
+### THE MECHANISM
+
+Round 10's two-key top-K at 125 ms against the one-key form's 0.8. `try_hop_top_k` (item 1185) answers a
+top-K over a frontier property from per-node path COUNTS without a row, but takes ONE key; a two-key
+ORDER BY fell to `try_late_materialize`, which sorted all 4.3M rows.
+
+### THE CHANGE (order.rs, `try_hop_top_k_multi`; dispatched right after `try_hop_top_k`)
+
+Two or more sort keys, each a projected slot; every projected item a NUMBER property of the frontier
+(`count_fold_width`, item 2686's gate) AND covered by some key. That coverage is the soundness gate:
+rows tying on every key carry identical values, so which of them a limit keeps is invisible — item
+2686's argument, per key. Distinct frontier nodes are sorted by `row_cmp`'s comparator (per key: null
+placement first and not reversed by `descending`, then `cmp_num_total`, reversed when descending), and
+the window takes `skip`, then `limit`, through each node's multiplicity. A column is typed while no
+emitted row is null — the representation the route it pre-empts (`try_late_materialize`) yields.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                        HEAD -> POST (ms)
+    ORDER BY k DESC, n LIMIT 10   (3 hops)        F=6   125.48-125.82 -> 2.34-2.71   ~50x
+                                                  F=8   280.14-281.81 -> 2.47-3.10   ~100x
+    ORDER BY n DESC LIMIT 10      (one key)       F=6     0.80-0.81   -> 0.77-0.81   flat
+    Gremlin order().by(k,desc).by(n).limit(10)    F=6   177.63-178.34 -> 176.23-177.72 flat (not reached)
+    values('k').sum()             (CONTROL)       F=6    16.75-17.07  -> 16.90-17.11 flat
+```
+
+**Open:** the Gremlin two-key spelling (178 ms) does not reach this route — its plan is `Project [n] <-
+OrderPage(by k, by n)` with `PropertyExists` guards, and item 2686's swap requires every key to BE the
+projected item.
+
+### TEETH
+
+`a_multi_key_hop_top_k_matches_the_general_sort` — the route against the route it pre-empts
+(`try_late_materialize`, else `order_page` over the pulled projection), rows IN ORDER, column types
+included, on a graph with UNEVEN in-degree where `k` and `n` are absent on some vertices: two and three
+keys, every direction mix, a SKIP, and an all-rows LIMIT so NULL placement is exercised; declines for an
+item no key covers, a non-number item, and one key.
+
+The first oracle (`order_page` over the WHOLE projected input) disagreed on column TYPE only — the
+whole projection is null-bearing, hence `Gen` — which is not what the plan ran before; the oracle became
+the route this one pre-empts. And `skip-ignored` SURVIVED `SKIP 7 LIMIT 13`: the top node alone repeats
+~20 times, so skipping 7 lands inside one run of identical rows; `SKIP 100 LIMIT 50` crosses values.
+
+Five mutants behind the baseline gate, all caught after that: `nulls-flip`, `desc-ignored`,
+`first-key-only`, `skip-ignored`, `no-coverage`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1514 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2698: DECLINED — an exactly-`m`-hop WALK under an aggregate is NOT rewritten to `m` plain `Expand`s: it measured `repeat(out('E')).times(3).values('k').sum()` 39.9 -> 17.2 ms (2.3x) and the answers matched, but the rewrite drops the var-length's per-source HOP BUDGET, which mirrors the TS matcher so both engines raise on the same queries
 
 ### WHAT WAS BUILT AND MEASURED
@@ -134241,7 +134294,7 @@ deep SKIP, NOT EXISTS, `max`, the source's distinct count, `outE().inV()`, `grou
     peak: 0.00 MiB on every row.
     time (plain three-hop sum: 17-20 ms):
       count(DISTINCT a)  (the SOURCE, 3 hops)                       124.37   <- THIS ITEM
-      ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84
+      ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84  <- GQL DONE item 2699: 2.4
                                     (one key: 0.8 — the hop top-K takes one key only)
       group().by('k').by(values('n').sum())                         160.55   <- item 2697: 120 (twin 57: open)
       repeat(out()).times(3).values('k').sum()                       40.02  (out()x3 spelling: 17)  <- DECLINED item 2698 (trail budget)
