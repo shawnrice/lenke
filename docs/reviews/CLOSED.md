@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2689: SHIPPED — `try_node_grouped_count` sees through an endpoint `PropertyExists`: Gremlin `out()x3.groupCount().by('k')` 144.1-146.3 -> 47.6-48.9 ms at fanout 6 (3x), 335.9-341.6 -> 90.6-95.1 ms at fanout 8 (3.6x)
+
+### THE MECHANISM
+
+Round 9's `groupCount().by('k')` at 145 ms against GQL `RETURN z.k, count(*)` at 19-25. Both lower to
+the same grouped `count(*)` keyed on an endpoint property, but Gremlin's chain ends in
+`Filter(PropertyExists(z, k))` (`by(k)`'s guard) where GQL's ends in a label filter or nothing, and
+`try_node_grouped_count` — the route GQL takes (per-node tally fused into the final hop, the key read
+once per DISTINCT endpoint) — accepted only `IsLabeled` there (item 2644). Gremlin fell to the
+streamed fold.
+
+### THE CHANGE (fastpath.rs, `try_node_grouped_count`)
+
+The endpoint filter may also be `PropertyExists { slot: w, key }`: a per-node membership bitset from
+`present_at` — the same test `frontier_counts`' arm for that filter applies, so a STORED null passes
+(and groups under NULL) and an ABSENT key is dropped; a key no vertex carries admits no row. It is
+tested per neighbour through the route's existing `far_member` closure, exactly as the label filter.
+A filter off the endpoint is still declined.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST (ms)
+    out()x3.groupCount().by('k')          F=6  144.10-146.25 -> 47.55-48.94   3.0x
+                                          F=8  335.88-341.57 -> 90.56-95.12   3.6x
+    GQL RETURN z.k, count(*)  labeled     F=6   24.53-24.83  -> 24.48-25.21   flat (same route)
+    GQL                       unlabeled   F=6   18.89-19.31  -> 18.64-18.94   flat
+    values('k').sum()         (CONTROL)   F=6   17.06-17.14  -> 16.61-16.96   flat
+    MEMORY F=8: 0.00 -> 0.00 MiB
+```
+
+**Residual, NOT explained: the Gremlin spelling is still ~2x GQL's in wasm (48 vs 19-25 ms), but only
+1.15x NATIVELY** (370 vs 323 us on `distinct_fixture`, both through this route — checked by calling it
+directly: served, and the whole plan costs what the route costs). Whatever the extra ~25 ms is, it is
+wasm-side or harness-side and was not located this item. Recorded so the next reader does not assume
+the route is the cost.
+
+### TEETH
+
+`a_grouped_count_takes_the_node_route_through_an_endpoint_exists` — hand-built plans, the route
+against `aggregate` over the pulled chain as multisets, on a graph where `k` is STORED NULL on some
+vertices and ABSENT on others: grouped by `k` with the exists test on `k`, grouped by `j` with it on
+`k`, on a third key `m`, and on a key no vertex carries; a filter OFF the endpoint is declined; and the
+Gremlin spelling raw against optimized end to end.
+
+Four mutants behind the baseline gate, all caught: `has-value` (drops stored nulls), `absent-all-true`,
+`any-slot`, `exists-ignored`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1505 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2688: SHIPPED — a one-column Gremlin `dedup()` under an aggregate is a whole-row `Distinct`: `out()x3.values('k').dedup().count()` 49.2-51.9 -> 1.07-1.12 ms at fanout 6 (~46x), 109.0-109.5 -> 1.17-1.20 ms at fanout 8 (~92x) — `count(DISTINCT z.k)`'s cost
 
 ### THE MECHANISM
@@ -134262,7 +134314,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
         distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 (DONE item 2687: 1.1) |
                      values('k').dedup().count() 48.70 (DONE item 2688: 1.1) | size(collect(DISTINCT z.k)) 103.91
         top 10 by n: GQL ORDER BY n DESC LIMIT 10 0.78 | Gremlin order().by('n',desc)..values('n') 98.17  <- THIS ITEM
-        count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89
+        count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89  <- item 2689: 48 (wasm gap open)
       OTHERS:
         RETURN a.k, z.k, count(*) (9409 groups)        218.10
         percentile_cont(z.k, 0.5)                        65.80

@@ -41694,3 +41694,88 @@ fn a_one_column_dedup_under_an_aggregate_is_a_distinct() {
         assert_eq!(over_distinct(&opt), moves, "{q}: {opt:?}");
     }
 }
+
+// ---- item 2689: try_node_grouped_count sees through an endpoint PropertyExists --------------------
+
+/// A grouped `count(*)` whose chain ends in `Filter(PropertyExists(endpoint, k))` — Gremlin
+/// `groupCount().by(k)`'s guard — is served by `try_node_grouped_count` and answers what the general
+/// aggregate over the pulled chain answers, as multisets of (key, count). On a graph where `k` is
+/// STORED NULL on some vertices (present: they group under NULL) and ABSENT on others (dropped), with
+/// the exists test on the grouping key, on ANOTHER key, and on a key no vertex carries (no rows). A
+/// filter off the endpoint is declined.
+#[test]
+fn a_grouped_count_takes_the_node_route_through_an_endpoint_exists() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("j", n_val((i % 11) as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                if i % 3 == 0 {
+                    props.push(("m", n_val(1.0)));
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let exists = |input: Plan, slot: usize, key: &str| Plan::Filter {
+        input: Box::new(input),
+        pred: Expr::PropertyExists {
+            slot,
+            key: key.into(),
+        },
+    };
+    let count = vec![crate::ir::Agg {
+        func: crate::ir::AggFn::Count,
+        arg: None,
+        distinct: false,
+        name: "n".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only: false,
+    }];
+    let render = |b: &Batch| {
+        let mut r: Vec<String> = (0..b.rows())
+            .map(|i| format!("{:?}|{:?}", b.slots[0].value_at(i), b.slots[1].value_at(i)))
+            .collect();
+        r.sort();
+        r
+    };
+    for (by, test_key) in [("k", "k"), ("j", "k"), ("k", "m"), ("k", "zz")] {
+        let input = exists(hop(hop(scan("P"), 0), 1), 2, test_key);
+        let keys = vec![("g".to_string(), prop(2, by))];
+        let routed = try_node_grouped_count(&input, &keys, &count, &st)
+            .unwrap_or_else(|| panic!("declined: by {by}, exists {test_key}"));
+        let want =
+            super::aggregation::aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &count)
+                .unwrap();
+        assert_eq!(render(&routed), render(&want), "by {by}, exists {test_key}");
+    }
+    // Off the endpoint (slot 1 of a two-hop chain): not this route's to apply.
+    let off = exists(hop(hop(scan("P"), 0), 1), 1, "k");
+    let keys = vec![("g".to_string(), prop(2, "k"))];
+    assert!(try_node_grouped_count(&off, &keys, &count, &st).is_none());
+    // End to end: the Gremlin spelling agrees raw against optimized.
+    for q in [
+        "g.V().out('E').out('E').groupCount().by('k')",
+        "g.V().out('E').out('E').out('E').groupCount().by('j')",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+    }
+}

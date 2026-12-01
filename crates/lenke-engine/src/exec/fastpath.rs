@@ -9294,11 +9294,24 @@ pub(super) fn try_node_grouped_count(
     // `Filter(IsLabeled)` over the final Expand, which this route used to decline outright — 2.5x
     // against the unlabeled spelling. It is tested per neighbour in the fused final hop below,
     // which drops exactly the rows the general path's filter drops, in the same order.
-    let (input, far_labels) = match input {
+    //
+    // Item 2687's sibling, item 2689: an endpoint `PropertyExists` is the same kind of per-node test —
+    // Gremlin `groupCount().by(k)` guards its key with exactly that filter, and it sent the shape to
+    // the streamed fold (145 ms at fanout 6, three hops) where GQL's `RETURN z.k, count(*)` took this
+    // route (27). `present_at`, as `frontier_counts`' arm for the same filter: a STORED null passes.
+    enum Far<'a> {
+        Labels(&'a [String]),
+        Exists(&'a str),
+    }
+    let (input, far_filter) = match input {
         Plan::Filter {
             input: inner,
             pred: Expr::IsLabeled { slot, labels },
-        } => (inner.as_ref(), Some((*slot, labels))),
+        } => (inner.as_ref(), Some((*slot, Far::Labels(labels)))),
+        Plan::Filter {
+            input: inner,
+            pred: Expr::PropertyExists { slot, key },
+        } => (inner.as_ref(), Some((*slot, Far::Exists(key)))),
         other => (other, None),
     };
     // The group node is the endpoint of a final Expand over a Scan/Expand chain.
@@ -9334,10 +9347,10 @@ pub(super) fn try_node_grouped_count(
     }
     // The endpoint label filter must test the ENDPOINT, slot w — a filter on an earlier slot is
     // not this route's to apply.
-    let far_member: Option<Vec<bool>> = match far_labels {
+    let far_member: Option<Vec<bool>> = match far_filter {
         None => None,
         Some((fslot, _)) if fslot != w => return None,
-        Some((_, labels)) => {
+        Some((_, Far::Labels(labels))) => {
             let mut m = vec![false; store.node_count()];
             for l in labels {
                 for &id in store.nodes_with_label(l) {
@@ -9346,6 +9359,10 @@ pub(super) fn try_node_grouped_count(
             }
             Some(m)
         }
+        Some((_, Far::Exists(k))) => Some(match store.column(k) {
+            Some(col) => (0..store.node_count()).map(|i| col.present_at(i)).collect(),
+            None => vec![false; store.node_count()], // no node carries the key: no row survives
+        }),
     };
     let want = match want_etypes(store, edge_label) {
         Ok(w) => w,
