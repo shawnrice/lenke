@@ -5261,6 +5261,12 @@ pub(super) fn endpoint_pred(pred: &Expr, w: usize) -> bool {
     w >= 1 && crate::exec::fastpath::refs_only_slot(pred, w - 1)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many `keep_by_pred` calls took item 2719's per-node memo.
+    pub(crate) static KEEP_BY_PRED_MEMO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Item 2679: keep the frontier ids whose ENDPOINT predicate holds — the general `Filter`'s meaning,
 /// by the general evaluator: `pred` retargeted to slot 0 over a one-column `Nodes` batch, kept where
 /// `as_truth` says TRUE (the three-valued mask; UNKNOWN dropped), order preserved. `None` on any
@@ -5285,6 +5291,51 @@ fn keep_by_pred(ids: Vec<u32>, pred: &Expr, slot: usize, store: &Store) -> Optio
         }
     }
     let p = crate::exec::fastpath::remap_slot(pred, slot, 0);
+    // ONCE PER DISTINCT NODE (item 2719). A block of a multi-hop frontier repeats each endpoint by its path
+    // multiplicity — 4.3M rows over 20,000 nodes at three hops, fanout 6 — and the predicate reads the endpoint
+    // alone and is a pure function of it (a now-function is folded to a literal at parse; there is no
+    // randomness), so evaluate it on the distinct nodes in first-seen order and filter every row by the
+    // verdict. Same rows, same order; the same set of nodes is evaluated, so the same predicate raises (and the
+    // route declines). Only when the block is at least a quarter of the node count, so the O(nodes) memo never
+    // costs more than four times the block it filters.
+    let n = store.node_count();
+    if ids.len() >= 1024 && ids.len().saturating_mul(4) >= n {
+        // 0 = unseen, 1 = queued, 2 = passes, 3 = fails.
+        let mut memo = vec![0u8; n];
+        let mut uniq: Vec<u32> = Vec::new();
+        let mut has_sentinel = false;
+        for &id in &ids {
+            match memo.get_mut(id as usize) {
+                Some(m) if *m == 0 => {
+                    *m = 1;
+                    uniq.push(id);
+                }
+                Some(_) => {}
+                None => has_sentinel = true, // `u32::MAX`, the optional-unmatched sentinel
+            }
+        }
+        if has_sentinel {
+            uniq.push(u32::MAX);
+        }
+        let b = Batch::single(Col::Nodes(uniq));
+        let mask = as_truth(&eval(&p, store, &b).ok()?).ok()?;
+        let Col::Nodes(uniq) = b.slots.into_iter().next()? else {
+            return None;
+        };
+        let mut sentinel_passes = false;
+        for (&id, m) in uniq.iter().zip(&mask) {
+            let pass = *m == Some(true);
+            match memo.get_mut(id as usize) {
+                Some(cell) => *cell = if pass { 2 } else { 3 },
+                None => sentinel_passes = pass,
+            }
+        }
+        #[cfg(test)]
+        KEEP_BY_PRED_MEMO.with(|c| c.set(c.get() + 1));
+        let mut ids = ids;
+        ids.retain(|&id| memo.get(id as usize).map_or(sentinel_passes, |&m| m == 2));
+        return Some(ids);
+    }
     let b = Batch::single(Col::Nodes(ids));
     let mask = as_truth(&eval(&p, store, &b).ok()?).ok()?;
     let Col::Nodes(ids) = b.slots.into_iter().next()? else {

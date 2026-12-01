@@ -279,6 +279,7 @@ const SHAPES = {
   g12where3: "g.V().where(out('E').out('E').out('E')).count()",
   g12local1: "g.V().local(out('E').out('E').out('E').limit(1)).count()",
   g12sample: "g.V().out('E').out('E').out('E').sample(10).count()",
+  g12hasgt: "g.V().out('E').out('E').out('E').has('k', gt(10)).values('n').sum()",
   g12groupcountsrc: "g.V().as('a').out('E').out('E').out('E').select('a').groupCount().by('k')",
   g12aggregate: "g.V().out('E').out('E').out('E').aggregate('x').count()",
 };

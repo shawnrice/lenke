@@ -43864,3 +43864,112 @@ fn a_multi_hop_exists_matches_its_oracles() {
         "Gremlin where() did not take the chain search"
     );
 }
+
+// ---- item 2719: keep_by_pred evaluates an endpoint predicate once per distinct node ------------------------
+
+/// Above the memo's threshold `keep_by_pred` evaluates the predicate on the DISTINCT nodes and filters every
+/// row by the verdict. Checked against the per-row path — the same ids split into chunks below the threshold,
+/// so each chunk takes the old evaluation — over 6,000 ids on a 90-node graph (repeats, the `u32::MAX`
+/// sentinel at the front, middle and end), for a range conjunction, a NULL-sensitive test, an `OR`, a NOT, and
+/// a predicate that RAISES (both must decline). Then end to end: a filtered three-hop sum, raw against
+/// optimized.
+#[test]
+fn keep_by_pred_memoizes_per_node_and_matches_per_row() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let mut ids: Vec<u32> = vec![u32::MAX];
+    let mut s: u64 = 7;
+    for i in 0..6000 {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ids.push(if i == 3000 {
+            u32::MAX
+        } else {
+            ((s >> 33) % 90) as u32
+        });
+    }
+    ids.push(u32::MAX);
+    let k = || prop(2, "k");
+    let num = |x: f64| lit(n_val(x));
+    let preds = [
+        Expr::And(
+            Box::new(cmp(crate::ir::CompareOp::Ge, k(), num(3.0))),
+            Box::new(cmp(crate::ir::CompareOp::Lt, k(), num(9.0))),
+        ),
+        Expr::IsNull {
+            expr: Box::new(k()),
+            negated: false,
+        },
+        Expr::Or(
+            Box::new(cmp(crate::ir::CompareOp::Eq, k(), num(2.0))),
+            Box::new(cmp(crate::ir::CompareOp::Gt, prop(2, "n"), num(80.0))),
+        ),
+        Expr::Not(Box::new(cmp(crate::ir::CompareOp::Lt, k(), num(5.0)))),
+    ];
+    for pred in &preds {
+        let before = super::KEEP_BY_PRED_MEMO.with(|c| c.get());
+        let memo = keep_by_pred(ids.clone(), pred, 2, &st).expect("evaluates");
+        assert!(
+            super::KEEP_BY_PRED_MEMO.with(|c| c.get()) > before,
+            "the memo did not run: {pred:?}"
+        );
+        let per_row: Vec<u32> = ids
+            .chunks(1000)
+            .flat_map(|c| keep_by_pred(c.to_vec(), pred, 2, &st).expect("evaluates"))
+            .collect();
+        assert_eq!(memo, per_row, "{pred:?}");
+        assert!(
+            !memo.is_empty() && memo.len() < ids.len(),
+            "{pred:?} must discriminate"
+        );
+    }
+    let raises = Expr::Call {
+        name: "size".into(),
+        args: vec![Expr::Slot(2)],
+    };
+    assert!(keep_by_pred(
+        ids.clone(),
+        &cmp(crate::ir::CompareOp::Gt, raises.clone(), num(0.0)),
+        2,
+        &st
+    )
+    .is_none());
+    assert!(keep_by_pred(
+        ids[..500].to_vec(),
+        &cmp(crate::ir::CompareOp::Gt, raises, num(0.0)),
+        2,
+        &st
+    )
+    .is_none());
+    for q in [
+        "g.V().out('E').out('E').out('E').has('k', between(3, 9)).values('n').sum()",
+        "g.V().out('E').out('E').out('E').has('k', gt(4)).values('n').sum()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+    }
+}

@@ -134150,6 +134150,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2719: SHIPPED — `keep_by_pred` evaluates an endpoint predicate once per DISTINCT node and filters every row by the verdict: `has('k', between(10, 50)).values('n').sum()` over three hops 36.97-39.50 -> 27.12-27.58 ms (1.4x); `has('k', gt(10))` flat (28.8 -> 28.1); the unfiltered control flat
+
+### PROFILED FIRST, AS ITEM 2707 ASKED
+
+Natively, on a 20,000-node fanout-6 fixture, all three spellings take the fold's FRONTIER mode, and the filter alone
+costs: unfiltered 7.7 ms, `gt(10)` 19.0, `between(10, 50)` 28.9. Frontier mode walks the PATH frontier (4.3M endpoint
+ids, repeated by multiplicity) in blocks, and `keep_by_pred` ran the general evaluator over every row of every block —
+a predicate of the endpoint alone, evaluated ~215 times per node.
+
+### THE CHANGE (exec.rs, `keep_by_pred`)
+
+When a block is at least 1,024 ids and at least a quarter of the node count (so the O(nodes) memo never costs more
+than four times the block it filters), collect the block's DISTINCT nodes in first-seen order (plus the `u32::MAX`
+sentinel once, if present), evaluate the predicate once on them, and keep each row whose node passed. Same rows, same
+order, so the fold is bit-identical. The predicate reads the endpoint alone and is a pure function of it — a
+now-function folds to a literal at parse, and the language has no randomness — and the same SET of nodes is evaluated,
+so a raising predicate still raises (the route declines, as before).
+
+`gt` gains nothing measurable: its typed mask (`typed_num_mask`) was already cheap per row, which is item 2707's
+finding — the cost there is the per-row filtering itself. `between` lowers to an `And` of two comparisons, which the
+per-row path evaluated through the general evaluator; that is what the memo removes.
+
+NOT TAKEN, recorded: weighting each node's value by its path multiplicity (`Σ count(v) · n(v)`) would drop the remaining
+~10 ms too. Item 2401's precision contract permits reassociating a float sum, but the streamed fold's own fuzz test
+(item 2639) asserts it is BYTE-identical to the materialized aggregate, and that claim would have to be withdrawn
+deliberately, with its oracle moved to the `n·ε·Σ|xᵢ|` tolerance — a contract change, not a lever.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                              HEAD -> POST
+    out()x3.has('k', between(10, 50)).values('n').sum()   36.97-39.50 -> 27.12-27.58 ms   1.4x
+    out()x3.has('k', gt(10)).values('n').sum()             28.76-29.04 -> 28.06-28.31     flat
+    out()x3.values('n').sum()                (CONTROL)     17.08-17.11 -> 16.76-16.88     flat
+```
+
+### TEETH
+
+`keep_by_pred_memoizes_per_node_and_matches_per_row` — the memo path against the per-row path (the same 6,002 ids in
+chunks below the threshold) on a 90-node graph with stored-null and absent `k`, the sentinel at the front, middle and
+end: a range conjunction, `IS NULL`, an `OR` over two properties, a `NOT`; a predicate that RAISES declines on both
+paths; a `cfg(test)` counter asserts the memo ran; then two filtered three-hop sums raw against optimized.
+
+Four mutants behind the baseline gate, all caught: `memo-off`, `sentinel-fails`, `all-pass`, `wrong-node`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1532 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2718: SHIPPED — a multi-hop `EXISTS` chain answers by a depth-first search per outer row with a dead-end memo: GQL `WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) }` count 50.7-51.0 -> 1.96-1.99 ms at fanout 6 (~26x), 106.8 -> 1.96 at 8; Gremlin `where(out()x3).count()` 33.5-33.7 -> 0.67-0.68 ms (~50x), 63.6 -> 0.73 at 8
 
 ### THE MECHANISM
@@ -134927,7 +134975,7 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
       WHERE z.k > 10 AND z.k < 50 sum(z.n)          47.74  <- fused-filter lever REFUTED item 2707
       has('k', within(1, 2, 3)).count()             45.56   <- THIS ITEM
       WITH z, count(*) AS c WHERE c > 200 ..        40.25  <- 28 since item 2702 (node key)
-      has('k', between(10, 50)).values('n').sum()  37.71
+      has('k', between(10, 50)).values('n').sum()  37.71  <- item 2719: 27.4 (per-node predicate memo)
       CHEAP: values('n').order().limit 0.78, project().count 0.71, properties('k').count 0.73,
              values('k').mean 16.96
 ```
