@@ -2447,6 +2447,58 @@ fn agg_is_order_free(a: &Agg) -> bool {
     )
 }
 
+/// Item 2681: in a FILTER's top-level conjunction, `PropertyExists(s, k)` is implied by a conjunct
+/// comparing `Prop(s, k)` with a non-null literal: an ABSENT `k` reads NULL, a STORED null is NULL, and
+/// a comparison with NULL is UNKNOWN for every operator (measured, `<>` included) — so the row is
+/// dropped with or without the existence test, and otherwise the comparison decides alone. The test
+/// cannot raise, so dropping it hides no fault. FILTER context only: as a VALUE, `And(false, ..)` and
+/// `And(UNKNOWN, ..)` differ. Gremlin `values(k).is(gt(50))` lowers to exactly this pair once item 2678
+/// moves the filter (`has(k, gt(50))` lowers to the comparison alone), and the extra pass held the
+/// `is()` sum at 47 ms against `has()`'s 27.6. Returns the predicate without it, or `None`.
+fn drop_implied_exists(pred: &Expr) -> Option<Expr> {
+    // The guard runs on EVERY filter at every optimizer pass: decline without allocating unless the
+    // predicate is a conjunction at all.
+    if !matches!(pred, Expr::And(..)) {
+        return None;
+    }
+    fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match e {
+            Expr::And(a, b) => {
+                conjuncts(a, out);
+                conjuncts(b, out);
+            }
+            other => out.push(other),
+        }
+    }
+    let mut cs = Vec::new();
+    conjuncts(pred, &mut cs);
+    if cs.len() < 2 {
+        return None;
+    }
+    let rejects_null_on = |c: &Expr, slot: usize, key: &str| match c {
+        Expr::Compare { left, right, .. } => {
+            let on =
+                |x: &Expr| matches!(x, Expr::Prop { slot: s, key: k } if *s == slot && k == key);
+            let lit = |x: &Expr| matches!(x, Expr::Lit(v) if !v.is_null());
+            (on(left) && lit(right)) || (lit(left) && on(right))
+        }
+        _ => false,
+    };
+    let implied = |c: &Expr| match c {
+        Expr::PropertyExists { slot, key } => cs
+            .iter()
+            .any(|o| !std::ptr::eq(*o, c) && rejects_null_on(o, *slot, key)),
+        _ => false,
+    };
+    if !cs.iter().any(|c| implied(c)) {
+        return None;
+    }
+    let kept: Vec<&Expr> = cs.iter().copied().filter(|c| !implied(c)).collect();
+    let mut it = kept.into_iter().cloned();
+    let first = it.next()?;
+    Some(it.fold(first, |acc, c| Expr::And(Box::new(acc), Box::new(c))))
+}
+
 /// An aggregate's grouping keys: `(output name, expression)`.
 type AggKeys = Vec<(String, Expr)>;
 
@@ -2683,6 +2735,14 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         // much as a sort — TinkerPop drops a traverser whose key is absent. The drop itself lives
         // in a separate `Filter(PropertyExists)` the lowering emits, so it would survive this
         // rewrite; the runtime element fault is the reason to decline, not the drop.
+        // A `PropertyExists` implied by a null-rejecting comparison is dropped (item 2681).
+        Plan::Filter { input, pred } if drop_implied_exists(&pred).is_some() => (
+            Plan::Filter {
+                input,
+                pred: drop_implied_exists(&pred).expect("checked"),
+            },
+            true,
+        ),
         // An aggregate reads THROUGH a one-item projection (item 2680).
         Plan::Aggregate { input, keys, aggs }
             if agg_through_project(&input, &keys, &aggs).is_some() =>

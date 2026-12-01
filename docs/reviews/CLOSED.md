@@ -134150,6 +134150,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2681: SHIPPED — a `PropertyExists` implied by a null-rejecting comparison is dropped from a filter: Gremlin `values('k').is(gt(50)).sum()` 47.2-47.8 -> 27.5-27.7 ms (1.72x), now AT PARITY with `has('k', gt(50)).values('k').sum()` — the spelling gap items 2678 / 2680 / 2681 closed from 69 ms
+
+### THE MECHANISM
+
+Item 2680's residual. The two filters were ALREADY merged into one conjunction; the difference was a
+conjunct. `values('k').is(gt(50))` ends as `Filter(z.k > 50 AND PropertyExists(z, k))` — `values(k)`
+lowers with its own existence guard — where `has('k', gt(50))` lowers to the comparison alone, so the
+frontier walk (item 2679) evaluated one predicate per id more.
+
+### THE CHANGE (opt.rs, `drop_implied_exists`)
+
+In a FILTER's top-level conjunction, `PropertyExists(s, k)` is dropped when another conjunct compares
+`Prop(s, k)` with a NON-NULL literal (either side). An absent `k` reads NULL and a stored null is
+NULL; a comparison with NULL is UNKNOWN for every operator — MEASURED on all six (`=`, `<>`, `<`, `<=`,
+`>`, `>=`), the existence test kept the same rows; so the row is dropped either way, and otherwise the
+comparison decides alone. The test cannot raise. FILTER context only — as a value, `And(false, ..)`
+and `And(UNKNOWN, ..)` differ.
+
+**The guard runs on every filter at every optimizer pass.** The first build allocated the conjunct
+list before declining, and two untouched controls read +2% / +4% across all three rounds (`g3sum`
+16.7 -> 17.1, `hop3sum` 6.2 -> 6.4 ms) — planning cost. A non-allocating `matches!(pred,
+Expr::And(..))` pre-check took both back to flat.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST (ms)
+    values('k').is(gt(50)).sum()           F=6   47.16-47.82 -> 27.46-27.68   1.72x
+    has('k', gt(50)).values('k').sum()     F=6   27.44-27.59 -> 27.53-27.80   (the twin: now equal)
+    values('k').is(gt(50)).count()         F=6    0.91-0.93  ->  0.85-0.89
+    WHERE z.k > 50 RETURN sum(z.k)         F=6   flat (no existence conjunct)
+    values('k').sum() (CONTROL)            F=6   17.06-17.15 -> 16.80-17.11   flat (after the pre-check)
+    hop3sum (CONTROL)                      F=4    6.19-6.45  ->  6.17-6.19    flat (after the pre-check)
+```
+
+### TEETH
+
+`an_implied_property_exists_is_dropped_from_a_filter` — on a graph where `k` is STORED NULL on some
+vertices and ABSENT on others: for all six operators, the literal on either side, the existence test is
+dropped and the rows are the raw plan's, in order; it STAYS for a NULL literal, another key, a
+property-to-property comparison, an `OR`, and a VALUE context (a projected conjunction).
+
+Four mutants behind the baseline gate, all caught: `rule-off`, `null-literal-ok`, `any-operand`, and
+`any-key` (4 rows, `rewrite_fuzz` among them — dropping another key's existence test is a real wrong
+answer).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1497 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0 (re-run after the
+pre-check).
+
 ## Item 2680: SHIPPED — an aggregate reads THROUGH a one-item infallible projection: Gremlin `values('k').is(gt(50)).sum()` 68.6-69.4 -> 47.1-47.7 ms (1.46x), GQL `WITH z.k AS k WHERE k > 50 RETURN sum(k)` 60.6-60.8 -> 37.2-37.8 ms (1.6x)
 
 ### THE MECHANISM
@@ -134179,7 +134230,7 @@ value per key / argument, and `e` cannot raise, so dropping the projection hides
     hop3sum (CONTROL)                                                                 flat
 ```
 
-**Residual: the `is()` spelling is still 47 ms against `has()`'s 27.6** — after both rewrites it
+**~~Residual: the `is()` spelling is still 47 ms against `has()`'s 27.6~~ DONE item 2681 (an implied existence test; now 27.6)** — after both rewrites it
 carries TWO stacked endpoint filters (`PropertyExists`, then the comparison), each a `keep_by_pred`
 pass, where `has()` lowers to one. Merging adjacent endpoint filters into one conjunction is the
 remaining lever. Recorded, not taken.

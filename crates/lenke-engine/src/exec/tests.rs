@@ -41165,3 +41165,111 @@ fn an_aggregate_reads_through_a_one_item_projection() {
         assert_eq!(!agg_over_project(&opt), moves, "{q}: {opt:?}");
     }
 }
+
+// ---- item 2681: a PropertyExists implied by a null-rejecting comparison --------------------------
+
+/// `Filter(Compare(Prop(s,k) op lit) AND PropertyExists(s,k))` keeps the same rows without the
+/// existence test. Raw against optimized, rows in order, on a graph where `k` is STORED NULL on some
+/// vertices and ABSENT on others, for every comparison operator and the literal on either side; the
+/// test must STAY where it is not implied — a NULL literal, another key, a property-to-property
+/// comparison, an `OR`, and a VALUE context.
+#[test]
+fn an_implied_property_exists_is_dropped_from_a_filter() {
+    use crate::ir::CompareOp::*;
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("j", n_val(i as f64))];
+                match i % 3 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => props.push(("k", n_val((i % 7) as f64))),
+                    _ => {}
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+        }
+        b.build()
+    };
+    let pe = || Expr::PropertyExists {
+        slot: 1,
+        key: "k".into(),
+    };
+    let filtered = |pred: Expr| Plan::Filter {
+        input: Box::new(hop(scan("P"), 0)),
+        pred,
+    };
+    let check = |raw: Plan, dropped: bool| {
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{raw:?}"
+        );
+        assert_eq!(
+            !format!("{opt:?}").contains("PropertyExists"),
+            dropped,
+            "{opt:?}"
+        );
+    };
+    for op in [Eq, Ne, Lt, Le, Gt, Ge] {
+        check(
+            filtered(Expr::And(
+                Box::new(cmp(op, prop(1, "k"), lit(n(3.0)))),
+                Box::new(pe()),
+            )),
+            true,
+        );
+        check(
+            filtered(Expr::And(
+                Box::new(pe()),
+                Box::new(cmp(op, lit(n(3.0)), prop(1, "k"))),
+            )),
+            true,
+        );
+    }
+    // Not implied: a NULL literal, another key, property-to-property, an OR.
+    check(
+        filtered(Expr::And(
+            Box::new(cmp(Eq, prop(1, "k"), lit(Value::Null))),
+            Box::new(pe()),
+        )),
+        false,
+    );
+    check(
+        filtered(Expr::And(
+            Box::new(cmp(Gt, prop(1, "j"), lit(n(3.0)))),
+            Box::new(pe()),
+        )),
+        false,
+    );
+    check(
+        filtered(Expr::And(
+            Box::new(cmp(Gt, prop(1, "k"), prop(1, "j"))),
+            Box::new(pe()),
+        )),
+        false,
+    );
+    check(
+        filtered(Expr::Or(
+            Box::new(cmp(Gt, prop(1, "k"), lit(n(3.0)))),
+            Box::new(pe()),
+        )),
+        false,
+    );
+    // A VALUE context: the conjunction is projected, not filtered on — it must not change.
+    check(
+        Plan::Project {
+            input: Box::new(hop(scan("P"), 0)),
+            items: vec![(
+                "v".into(),
+                Expr::And(Box::new(cmp(Gt, prop(1, "k"), lit(n(3.0)))), Box::new(pe())),
+            )],
+        },
+        false,
+    );
+}
