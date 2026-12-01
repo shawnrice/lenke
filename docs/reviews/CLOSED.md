@@ -134150,6 +134150,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2660: SHIPPED — Gremlin `tail(n)` reads FROM THE END of the source list: `out()x3.values('n').tail(3)` 179.31 / 395.06 MiB -> 0.00 at fanout 6 / 8, and 106.0-106.9 -> 0.53-0.54 ms (~200x)
+
+### THE SHAPE
+
+`Plan::Tail` pulled its whole input and gathered the last `n` rows. Item 2659's round-3 sweep priced
+`out()x3.values('n').tail(3)` at 179.31 MiB for 3 rows.
+
+### THE CHANGE — `exec::try_tail_from_the_end`, `!track` only
+
+A streamable chain's rows are the concatenation of each source's rows in source order, so the last
+`n` rows come from the LAST sources. Walk source blocks BACKWARDS (64 first, doubling) until at least
+`n` rows are in hand, concatenate those blocks in forward order, keep the last `n`. Byte-identical to
+materialize-then-slice, and the earlier sources are never evaluated.
+
+**That last property is a hazard, and it is gated.** The general path evaluates every row, so a fault
+in an EARLY row raises there and would vanish here. So the body must be INFALLIBLE
+(`tail_body_infallible`): `Row` / `Expand` / `Filter` / `Project` / `MapSlot` over a whitelist of
+expressions that cannot fail — `Slot`, `Lit`, `Prop`, `IsLabeled`, `PropertyExists`, and
+`IsNull`/`Not`/`And`/`Or` over those. Not `Compare` (a cross-type ordering faults, per `can_raise`'s
+doc), not a `Call`, a subquery, arithmetic or a cast. So `has('k', gt(5)).tail(3)` declines to the
+general path. (Item 2659 learned that `!can_raise` is not an infallibility test; this whitelist is
+the same lesson applied.) A fault inside the blocks it does read declines too, and `tail(0)` or no
+sources (no block read, so no width) declines.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                               peak HEAD -> POST        time HEAD -> POST (ms)
+    values('n').tail(3)  F=6   179.31 -> 0.00 MiB       106.0-106.9 -> 0.53-0.54   ~200x
+                         F=8   395.06 -> 0.00
+                         F=2                             4.22-4.25 -> 0.10-0.11
+    tail(50).values('k') F=6   146.31 -> 0.00
+                         F=4                             8.83-8.92 -> 0.10-0.16
+    hop3sum (CONTROL)                                    flat
+```
+
+NOT TAKEN: a fallible body (`has(k, gt(x)).tail(n)`) still materializes — reading from the end would
+skip a fault in an early row. Streaming it FORWARD keeping the last `n` would be bounded and honest
+about faults, at a time cost; priced, not built.
+
+### TEETH
+
+`tail_from_the_end_matches_the_general_slice` — three chains (two-hop values, a label-filtered chain
+whose blocks yield unevenly, three-hop elements) × `n` in {1, 3, 50, 1,000,000}, at the default and a
+forced first block of 1, against the general slice called DIRECTLY, every slot of every row in order,
+plus the served counter (`TAIL_FROM_END`). `tail_from_the_end_declines_a_fallible_body_and_tail_zero`.
+
+Mutants on a GREEN baseline (1475), every cargo suite, all caught: `no-reverse`,
+`whitelist-wildcard`, `window-off-by-one`, `stop-after-one-row` (2 rows), `empty-guard-removed`,
+`walk-from-the-wrong-place`. (A `block-from-front` mutant did not COMPILE and was replaced — a
+compile error proves nothing about the tests.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1475 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2659: SHIPPED — a row count is blind to `path()`: Gremlin `out()x3.path().count()` ran wasm OUT OF MEMORY at fanout 6 (3.29 GB) to return ONE number; now 0.00 MiB, and 696 -> 0.54 ms at fanout 4 (~1300x)
 
 ### THE DISCOVERY SWEEP, Gremlin round 3 (`alloc:wasm`, N=20,000, F=6)
@@ -134157,7 +134213,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     out()x3.path().count()                         OUT OF MEMORY 3286 MiB   <- this item
     out()x3.values('k').fold().count(local)        673.75 MiB  (fold builds the 4.3M-value list)
-    out()x3.values('n').tail(3)                    179.31      (3 rows)
+    out()x3.values('n').tail(3)                    179.31      (3 rows) <- DONE, item 2660 (0.00)
     as('a')..as('b').select('a','b').by('k').dedup().count()   154.69
     0.00: has(k, gt(50)).count(), mean(), max(), group().by(k).by(values(n).sum()),
           repeat(out()).times(3).count(), has(k,3).limit(5), both()x2.count(),

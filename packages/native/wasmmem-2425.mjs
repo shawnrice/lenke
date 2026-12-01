@@ -126,6 +126,7 @@ const SHAPES = {
   g3range: "g.V().out('E').out('E').out('E').order().by('k').range(5, 15).values('n')",
   g3groupcnt2: "g.V().out('E').out('E').out('E').groupCount().by('s')",
   g3tail: "g.V().out('E').out('E').out('E').values('n').tail(3)",
+  g3tail50: "g.V().out('E').out('E').out('E').tail(50).values('k')",
   g3countloc: "g.V().out('E').out('E').out('E').values('k').dedup().fold().count(local)",
 
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).

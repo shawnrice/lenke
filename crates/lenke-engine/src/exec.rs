@@ -1978,6 +1978,11 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             }
         }
         Plan::Tail { input, n } => {
+            if !track {
+                if let Some(b) = try_tail_from_the_end(input, *n, store) {
+                    return Ok(b);
+                }
+            }
             // The last `n` rows in input order (Gremlin tail): gather the tail window,
             // computing its start from the materialized row count. `gather` carries
             // the slots AND the lineage sidecar, so a path survives the trim.
@@ -6159,6 +6164,91 @@ fn per_element_branch_exec(
         outs.push(row_out);
     }
     Ok(concat_batches(&outs, store))
+}
+
+/// Item 2660: Gremlin `tail(n)` over a streamable chain, read FROM THE END. The rows a chain
+/// produces are the concatenation of each source's rows in source order, so the last `n` rows come
+/// from the LAST sources: walk source blocks backwards, doubling, until at least `n` rows are in
+/// hand, then concatenate those blocks in FORWARD order and keep the last `n`. Byte-identical to
+/// materialize-then-slice, and it never evaluates the earlier sources at all.
+///
+/// That last part is why the body must be INFALLIBLE: the general path evaluates every row, so a
+/// fault in an early row raises there and would vanish here. Only a whitelist of expressions that
+/// cannot fail is admitted (`tail_body_infallible`); anything else declines. A raise inside the
+/// blocks it does read also declines, so the general path raises it.
+///
+/// `out()x3.values('n').tail(3)`: 179.31 MiB at fanout 6 to return 3 rows.
+fn try_tail_from_the_end(input: &Plan, n: usize, store: &Store) -> Option<Batch> {
+    let (body, ids) = streaming_chain(input, store)?;
+    if !tail_body_infallible(&body) {
+        return None;
+    }
+    let mut parts: Vec<Batch> = Vec::new();
+    // 64 sources first, doubling; a test may force a smaller first block (it still doubles).
+    let first = aggregation::forced_fold_block().unwrap_or(64).max(1);
+    let (mut end, mut block, mut got) = (ids.len(), first, 0usize);
+    while end > 0 && got < n {
+        let start = end.saturating_sub(block);
+        let b = pull_body(
+            &body,
+            store,
+            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
+        )
+        .ok()?;
+        got += b.rows();
+        parts.push(b);
+        end = start;
+        block = block.saturating_mul(2);
+    }
+    // `tail(0)` or no sources reads no block, and a concatenation of nothing has no width: let the
+    // general path build the empty answer with the chain's real slots.
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    let all = if parts.len() == 1 {
+        parts.pop()?
+    } else {
+        concat_batches(&parts, store)
+    };
+    let rows = all.rows();
+    #[cfg(test)]
+    TAIL_FROM_END.with(|c| c.set(c.get() + 1));
+    Some(all.gather(&(rows.saturating_sub(n)..rows).collect::<Vec<usize>>()))
+}
+
+#[cfg(test)]
+thread_local! {
+    // Queries `try_tail_from_the_end` served (item 2660).
+    pub(crate) static TAIL_FROM_END: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Can no row of this streamed body FAULT? Every expression on the WHITELIST: reads that cannot
+/// fail and the boolean connectives over them. Not `Compare` (a cross-type ORDERING faults — see
+/// `opt::can_raise`), not a `Call`, a subquery, arithmetic or a cast.
+fn tail_body_infallible(body: &Plan) -> bool {
+    fn ok(e: &Expr) -> bool {
+        match e {
+            Expr::Slot(_)
+            | Expr::Lit(_)
+            | Expr::Prop { .. }
+            | Expr::IsLabeled { .. }
+            | Expr::PropertyExists { .. } => true,
+            Expr::IsNull { expr, .. } | Expr::Not(expr) => ok(expr),
+            Expr::And(a, b) | Expr::Or(a, b) => ok(a) && ok(b),
+            _ => false,
+        }
+    }
+    match body {
+        Plan::Row => true,
+        Plan::Expand { input, .. } => tail_body_infallible(input),
+        Plan::Filter { input, pred } => ok(pred) && tail_body_infallible(input),
+        Plan::Project { input, items } => {
+            items.iter().all(|(_, e)| ok(e)) && tail_body_infallible(input)
+        }
+        Plan::MapSlot { input, value, .. } => ok(value) && tail_body_infallible(input),
+        _ => false,
+    }
 }
 
 /// A streamed driver's body, split at a TOP `Filter` so block sizing can count what a block

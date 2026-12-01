@@ -39654,3 +39654,82 @@ fn a_row_count_keeps_a_raising_or_read_projection() {
         );
     }
 }
+
+// ---- item 2660: tail(n) from the end ----------------------------------------------------------
+
+/// `tail(n)` read backwards from the last sources equals the general materialize-then-slice, called
+/// DIRECTLY — every slot of every row in order — across n (1, 3, 50, more than the whole input),
+/// first blocks (1 and the default), and a chain whose label filters DROP rows, so blocks yield
+/// unevenly.
+#[test]
+fn tail_from_the_end_matches_the_general_slice() {
+    let st = distinct_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    for chain in [
+        "g.V().out('E').out('E').values('k')",
+        "g.V().hasLabel('Q').out('E').hasLabel('Q').values('n')",
+        "g.V().out('E').out('E').out('E')",
+    ] {
+        for n in [1usize, 3, 50, 1_000_000] {
+            let q = format!("{chain}.tail({n})");
+            let plan = crate::opt::optimize_indexed(
+                crate::gremlin::parse(&q).unwrap(),
+                &st as &dyn crate::opt::IndexOracle,
+            );
+            let mut p = &plan;
+            while let Plan::Project { input, .. } = p {
+                p = input;
+            }
+            let Plan::Tail { input, n: tn } = p else {
+                panic!("no Tail on top: {q}: {plan:?}")
+            };
+            let all = pull(input, &st, false).unwrap();
+            let r = all.rows();
+            let want = rows(&all.gather(&(r.saturating_sub(*tn)..r).collect::<Vec<usize>>()));
+            for block in [None, Some(1usize)] {
+                let before = TAIL_FROM_END.with(|c| c.get());
+                let got = match block {
+                    Some(b) => with_fold_block(b, || try_tail_from_the_end(input, *tn, &st)),
+                    None => try_tail_from_the_end(input, *tn, &st),
+                }
+                .unwrap_or_else(|| panic!("declined: {q}"));
+                assert_eq!(TAIL_FROM_END.with(|c| c.get()), before + 1);
+                assert_eq!(rows(&got), want, "{q} block {block:?}");
+            }
+        }
+    }
+}
+
+/// A body that can FAULT never reads from the end (an early row's fault would be skipped); and
+/// `tail(0)` declines so the general path builds the empty answer with its real width.
+#[test]
+fn tail_from_the_end_declines_a_fallible_body_and_tail_zero() {
+    let st = distinct_fixture();
+    for q in [
+        "g.V().out('E').has('k', gt(5)).values('n').tail(3)",
+        "g.V().out('E').values('k').tail(0)",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let mut p = &plan;
+        while let Plan::Project { input, .. } = p {
+            p = input;
+        }
+        let Plan::Tail { input, n } = p else {
+            panic!("no Tail on top: {q}: {plan:?}")
+        };
+        assert!(try_tail_from_the_end(input, *n, &st).is_none(), "{q}");
+    }
+}

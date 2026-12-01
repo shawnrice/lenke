@@ -93,6 +93,9 @@ const SHAPES = {
   g3path: "g.V().out('E').out('E').out('E').path().count()",
   g2pathrows: "g.V().out('E').out('E').path().limit(50)",
   g1pathby: "g.V().out('E').path().by('k').count()",
+  // Item 2660: tail(n) read from the end of the source list.
+  g3tail: "g.V().out('E').out('E').out('E').values('n').tail(3)",
+  g3tail50: "g.V().out('E').out('E').out('E').tail(50).values('k')",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
