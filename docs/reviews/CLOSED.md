@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2731: SHIPPED — `RETURN <key of a MIDDLE landing>, count(*)` is `prefix(x) * suffix(x)` per middle node, without a row: `MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k, count(*)` 11.31-11.33 -> 1.44-1.50 ms (7.7x), output digest-identical including group order
+
+### THE MECHANISM
+
+Round 14's fourth row. The count routes group by the ENDPOINT (`try_node_grouped_count`, item 2723) or the SOURCE (item
+2726's tagged fold); a key on a middle landing took the general path over all 720,000 rows.
+
+### THE CHANGE (fastpath.rs, `try_middle_grouped_count`)
+
+For a straight chain (`Expand`s, `IsLabeled` filters on landings), a single key reading only a middle landing `m`, and
+only `count(*)` aggregates: the paths through a middle node `x` number `prefix(x) * suffix(x)`. `prefix(x)` is how often
+`x` occurs in `frontier_ids` of the sub-plan up to landing `m` (its label filters included) — ROW order. `suffix(x)` is
+the number of ways the rest completes: a backward pass from the last landing (1 where a node passes its labels; each
+earlier landing sums its hop's values and keeps only the nodes passing its own labels), then `x`'s own hop. A row exists
+for `x` iff `suffix(x) > 0`, so the middle nodes with a non-zero product, in first-occurrence order, are the rows' `x`
+values in first-seen row order — and the key's groups open in the same first-seen order the general aggregate gives,
+which is a pinned contract for a grouped count. Integer counts are exact in f64.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians)
+
+```text
+                                                                      HEAD -> POST
+    MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k, count(*)    11.31-11.33 -> 1.44-1.50 ms   output digest identical
+```
+
+### TEETH
+
+`a_middle_grouped_count_matches_the_rows_in_order` — against `sum(1)` per group (the fold, from the rows) compared
+UNSORTED: two- and three-hop chains with the key on either middle landing, label filters at landings, dead ends (a middle
+node with no completion opens no group), stored-NULL keys, an expression key, two `count(*)` columns, an incoming chain;
+a `cfg(test)` counter asserts the route ran; a source key, an endpoint key and `count(z.k)` stay off it. (`count(x)` DOES
+take it — item 2729 makes it `count(*)`.)
+
+Five mutants behind the baseline gate, all caught: `route-off`, `zero-suffix-kept`, `mult-ignored`, `landing-label-skip`,
+`order-by-id` (groups in node-id order instead of first-seen).
+
+The first `bun run fuzz` failed ONE differential seed, `2847551715`: an `OPTIONAL MATCH` with a raising inline predicate —
+TS NULL rows, native `E_INVALID_VALUE`. It has no aggregate, and it REPRODUCES with this item's files reverted to HEAD, so it
+is the registered 15th divergence's class (owner decision #2's family), not this change; the seed is added to that entry.
+A second full sweep passed 57 / 0.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1543 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 on the second sweep (the first's one failure verified pre-existing; both logged), native `bun test`
+1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2730: SHIPPED — `count(*)` of a chain closed back to its source (`=`) or kept off it (`<>`) is counted by per-source path MULTIPLICITY: the triangle `(a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a)` 78.8-80.4 -> 27.7-28.1 ms (2.85x), `WHERE a <> z` over two hops 14.6-15.2 -> 4.7-4.9 ms (3.1x). Opens ROUND 14.
 
 ### ROUND 14 CENSUS (wasm, N=20,000, F=6; post item 2729; memory grew 0.00 MiB on every row)
@@ -134158,7 +134203,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a) RETURN count(*)       80.15 ms   <- THIS ITEM: 28
     RETURN count(DISTINCT a.k + z.k)  (two hops)                        20.91
     WHERE a <> z RETURN count(*)       (two hops)                       14.81      <- THIS ITEM: 4.8
-    RETURN x.k, count(*)               (by the MIDDLE node, two hops)   11.26
+    RETURN x.k, count(*)               (by the MIDDLE node, two hops)   11.26   <- item 2731: 1.47
     toString(z.k) grouped count  6.58 | avg + stddev + min  6.03 | where(not(out.out.has))  6.02
     WITH z, count(*) AS c WHERE c > 40  4.84 | z grouped ORDER BY c LIMIT 3  4.58 | groupCount by label  3.20
     in-in sum 2.51 | both.both count 1.03 | undirected count 0.66 | orderprop LIMIT 0.62 | out.in count 0.60

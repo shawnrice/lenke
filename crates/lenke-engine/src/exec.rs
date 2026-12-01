@@ -1829,6 +1829,7 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                         .or_else(|| try_nhop_sweep_count(input, keys, aggs, store))
                         .or_else(|| try_fused_count(input, keys, aggs, store))
                         .or_else(|| try_node_grouped_count(input, keys, aggs, store))
+                        .or_else(|| try_middle_grouped_count(input, keys, aggs, store))
                         .or_else(|| try_scan_dict_count(input, keys, aggs, store))
                         .or_else(|| try_frontier_dict_count(input, keys, aggs, store, track))
                         .or_else(|| try_scan_group_agg(input, keys, aggs, store))

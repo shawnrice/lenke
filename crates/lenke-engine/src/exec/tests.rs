@@ -44851,3 +44851,80 @@ fn a_closed_chain_count_matches_the_rows() {
         assert_eq!(got, num(one(&format!("{m} RETURN sum(1) AS c"))), "{m}");
     }
 }
+
+// ---- item 2731: a count grouped by a MIDDLE landing's key, without a row -----------------------------------
+
+/// `RETURN <middle key>, count(*)` answers from prefix multiplicity x suffix count per middle node. The oracle is
+/// `sum(1)` per group (the fold, from the rows), compared UNSORTED — the first-seen group order is a pinned
+/// contract. Two- and three-hop chains with the key on either middle landing, label filters at landings, dead
+/// ends (a middle node with no completion opens no group), stored-NULL keys, an expression key, two `count(*)`
+/// columns, an incoming chain. A counter asserts the route ran; a source key, an endpoint key and `count(z.k)`
+/// stay off it.
+#[test]
+fn a_middle_grouped_count_matches_the_rows_in_order() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                if i % 6 == 0 {
+                    props.push(("k", Value::Null));
+                } else {
+                    props.push(("k", n_val((i % 5) as f64)));
+                }
+                b.node(if i % 4 == 0 { &["Q"] } else { &["P"] }, &props)
+            })
+            .collect();
+        let mut s: u64 = 83;
+        for i in 0..n {
+            if i % 9 == 0 {
+                continue; // a dead end
+            }
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let served = || super::fastpath::MIDDLE_GROUP_SERVED.with(|c| c.get());
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    for (m, key) in [
+        ("MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)", "x.k"),
+        ("MATCH (a)-[:E]->(x)-[:E]->(z)", "x.k"),
+        ("MATCH (a:P)-[:E]->(x)-[:E]->(y:P)-[:E]->(z)", "x.k"),
+        ("MATCH (a:P)-[:E]->(x)-[:E]->(y:P)-[:E]->(z)", "y.k"),
+        ("MATCH (a:P)-[:E]->(x:Q)-[:E]->(z:P)", "x.n % 3"),
+        ("MATCH (a)<-[:E]-(x:P)<-[:E]-(z)", "x.k"),
+    ] {
+        let before = served();
+        let got = rows(&format!(
+            "{m} RETURN {key} AS g, count(*) AS c, count(*) AS d"
+        ));
+        assert!(served() > before, "did not take the route: {m} / {key}");
+        let want = rows(&format!("{m} RETURN {key} AS g, sum(1) AS c, sum(1) AS d"));
+        assert_eq!(got, want, "{m} / {key} (in first-seen order)");
+        assert!(
+            got.len() >= 2,
+            "{m} / {key}: the fixture must give several groups"
+        );
+    }
+    for q in [
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k AS g, count(*) AS c",
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c",
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k AS g, count(z.k) AS c",
+    ] {
+        let before = served();
+        let _ = rows(q);
+        assert_eq!(served(), before, "must not take the route: {q}");
+    }
+}
