@@ -134150,6 +134150,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2701: SHIPPED — `frontier_counts` applies ANY endpoint predicate per distinct node: `WHERE z.k IN [1, 2, 3] RETURN count(*)` over three hops 48.5-49.9 -> 0.87-0.90 ms at fanout 6 (~55x), 110.2-112.5 -> 1.01-1.03 ms at fanout 8 (~108x); Gremlin `has('k', within(1, 2, 3)).count()` 45.3-45.5 -> 0.86-0.89 ms (~52x)
+
+### THE DISCOVERY SWEEP, round 11 (`alloc:wasm` + time, wasm, N=20,000, F=6)
+
+Filters, expression / CASE group keys, collect per group, several aggregates, ordering by an element,
+Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `group().by().by(max)`.
+
+```text
+    peak: 0.00 MiB on every row.
+    time (plain three-hop sum: 17-20 ms):
+      label().groupCount()                         207.53
+      RETURN CASE .. END AS g, count(*)            182.93
+      RETURN a.k, collect(DISTINCT z.k)            166.21
+      group().by('k').by(values('n').max())        135.68
+      RETURN z.k % 10 AS g, count(*)                81.81
+      RETURN z ORDER BY z.n DESC LIMIT 5            77.79
+      RETURN z.k, size(collect(z.n))                58.04
+      avg / min / max / count together              50.97
+      WHERE z.k IN [1, 2, 3] count                  48.39   <- THIS ITEM
+      WHERE z.k > 10 AND z.k < 50 sum(z.n)          47.74
+      has('k', within(1, 2, 3)).count()             45.56   <- THIS ITEM
+      WITH z, count(*) AS c WHERE c > 200 ..        40.25
+      has('k', between(10, 50)).values('n').sum()  37.71
+      CHEAP: values('n').order().limit 0.78, project().count 0.71, properties('k').count 0.73,
+             values('k').mean 16.96
+```
+
+### THE MECHANISM
+
+A `count(*)` over a chain ending in an endpoint filter is Σ over distinct endpoint nodes of (path count x
+whether the filter holds) — the filter is a function of the NODE. `frontier_counts` already folded the
+per-node path counts, but saw through only label and `PropertyExists` tests (and, item 2700, a conjunction
+of them); an IN list, a range, an OR, a NOT fell to the general aggregate over all 4.3M rows.
+
+### THE CHANGE (exec.rs, fastpath.rs)
+
+- `frontier_counts`: an arm for `Filter(pred)` with `endpoint_pred(pred, w)` — the predicate evaluated ONCE
+  per distinct active node by the general evaluator (`keep_by_pred`: three-valued, UNKNOWN dropped; ANY
+  evaluation error declines, so the general path raises it), each kept node keeping its path count. The
+  label / exists / conjunction arms still answer first.
+- `count_fold_width`: sees through the same filter (its readers — the hop top-K routes and
+  `frontier_counts` — all take their rows from `frontier_counts`, which applies it).
+- `try_frontier_count`: admits a top-level endpoint-predicate filter.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                    HEAD -> POST (ms)
+    WHERE z.k IN [1, 2, 3] RETURN count(*)    F=6   48.53-49.86 -> 0.87-0.90    ~55x
+                                              F=8  110.15-112.46 -> 1.01-1.03   ~108x
+    has('k', within(1, 2, 3)).count()         F=6   45.25-45.46 -> 0.86-0.89    ~52x
+    WHERE z.k > 50 RETURN count(*)            F=6    1.77-1.78  -> 0.81-0.83    2.2x (this route now)
+    values('k').is(gt(50)).count()            F=6    0.87-1.26  -> 0.75-0.79    ~1.15x
+    ORDER BY n DESC LIMIT 10                  F=6    0.81-0.82  -> 0.80-0.83    flat
+    values('k').sum()          (CONTROL)      F=6   16.65-17.10 -> 16.78-17.05  flat
+```
+
+### TEETH
+
+`frontier_counts_applies_an_endpoint_predicate` — the arm against the pulled chain's per-node rows, on a
+graph where `k` is STORED NULL on some vertices and ABSENT on others: IN, a comparison (UNKNOWN drops), OR,
+NOT, IS NULL, each non-vacuous; a FAULTING predicate declines and the optimized count still RAISES; an
+earlier-slot predicate declines; GQL counts and a filtered top-K and Gremlin `within` / `between` counts raw
+against optimized; and the ROUTES asserted directly (`try_frontier_count` serves the counts,
+`try_hop_top_k` the filtered top-K) since both admissions are perf gates.
+
+Four mutants behind the baseline gate, all caught: `keep-all` (57 tests — the arm is reached widely),
+`swallow-error`, `admission-off`, `width-arm-off` (SURVIVED until the top-K route assertion was added:
+the count paths call `count_fold_width` BELOW the filter, so only the top-K routes depend on that arm).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1516 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 TWICE and native `bun test` 1477 / 0 (all logged),
+`bun run fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2700: SHIPPED — Gremlin's multi-key top-K reaches the multi-key hop top-K: `out()x3.order().by('k', desc).by('n').limit(10).values('n')` 178.9-185.2 -> 4.69-4.81 ms at fanout 6 (~38x), 406.0-409.0 -> 4.95-6.08 ms at fanout 8 (~75x)
 
 ### THE MECHANISM

@@ -4790,13 +4790,18 @@ pub(super) fn try_frontier_count(
     // Only worth the frontier fold when a plain filter/hop chain would otherwise
     // materialize — i.e. there IS a frontier filter (the bare-chain counts already have
     // their own fast-paths). Require a top-level IsLabeled or PropertyExists filter.
-    if !matches!(
-        input,
-        Plan::Filter {
-            pred: Expr::IsLabeled { .. } | Expr::PropertyExists { .. },
-            ..
-        }
-    ) {
+    // Item 2701: or ANY top-level filter `frontier_counts` applies per distinct endpoint node.
+    let endpoint_filter = matches!(input, Plan::Filter { input: below, pred }
+        if count_fold_width(below).is_some_and(|w| endpoint_pred(pred, w)));
+    if !endpoint_filter
+        && !matches!(
+            input,
+            Plan::Filter {
+                pred: Expr::IsLabeled { .. } | Expr::PropertyExists { .. },
+                ..
+            }
+        )
+    {
         return None;
     }
     // `count(*)` needs only the TOTAL, so building a per-node map for the LAST hop is

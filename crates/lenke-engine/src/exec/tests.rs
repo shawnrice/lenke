@@ -42480,3 +42480,150 @@ fn an_exists_conjunction_counts_and_the_gremlin_multi_key_top_k() {
     }
     }
 }
+
+// ---- item 2701: frontier_counts applies ANY endpoint predicate per distinct node -------------------
+
+/// `frontier_counts` over `Filter(<endpoint-only predicate>)`: every node's path count equals the pulled
+/// chain's rows for it, on a graph where `k` is STORED NULL on some vertices and ABSENT on others — an
+/// IN list, a comparison (UNKNOWN on a null drops), OR, NOT, IS NULL. A FAULTING predicate declines (the
+/// general path raises it) and so does one reading an earlier slot. End to end: GQL and Gremlin counts
+/// and a filtered top-K, raw against optimized.
+#[test]
+fn frontier_counts_applies_an_endpoint_predicate() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val((i % 11) as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let chain = || hop(hop(scan("P"), 0), 1);
+    let k2 = || prop(2, "k");
+    let list = |xs: &[f64]| Expr::List {
+        items: xs.iter().map(|&x| lit(n(x))).collect(),
+    };
+    for pred in [
+        Expr::In {
+            needle: Box::new(k2()),
+            haystack: Box::new(list(&[1.0, 2.0, 7.0])),
+        },
+        cmp(crate::ir::CompareOp::Gt, k2(), lit(n(5.0))),
+        Expr::Or(
+            Box::new(cmp(crate::ir::CompareOp::Lt, k2(), lit(n(3.0)))),
+            Box::new(cmp(crate::ir::CompareOp::Eq, prop(2, "n"), lit(n(4.0)))),
+        ),
+        Expr::Not(Box::new(cmp(crate::ir::CompareOp::Ge, k2(), lit(n(6.0))))),
+        Expr::IsNull {
+            expr: Box::new(k2()),
+            negated: false,
+        },
+    ] {
+        let plan = Plan::Filter {
+            input: Box::new(chain()),
+            pred: pred.clone(),
+        };
+        let counts = frontier_counts(&plan, &st).unwrap_or_else(|| panic!("declined: {pred:?}"));
+        let mut got = vec![0f64; st.node_count()];
+        counts.for_each(|v, c| got[v as usize] += c);
+        let mut want = vec![0f64; st.node_count()];
+        let b = pull(&plan, &st, false).unwrap();
+        let Col::Nodes(ids) = b.slot(2) else { panic!() };
+        for &id in ids {
+            want[id as usize] += 1.0;
+        }
+        assert_eq!(got, want, "{pred:?}");
+        assert!(got.iter().any(|&c| c > 0.0), "vacuous: {pred:?}");
+    }
+    let faulting = Plan::Filter {
+        input: Box::new(chain()),
+        pred: cmp(
+            crate::ir::CompareOp::Gt,
+            Expr::Arith {
+                op: crate::ir::ArithOp::Div,
+                left: Box::new(prop(2, "n")),
+                right: Box::new(lit(n(0.0))),
+            },
+            lit(n(1.0)),
+        ),
+    };
+    assert!(
+        pull(&faulting, &st, false).is_err(),
+        "the oracle must fault"
+    );
+    assert!(
+        frontier_counts(&faulting, &st).is_none(),
+        "a faulting predicate must decline"
+    );
+    let q = "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.n / 0 > 1 RETURN count(*) AS c";
+    assert!(
+        run_tracked(&optimized(q, &st), &st).is_err(),
+        "the count must still raise: {q}"
+    );
+    let off = Plan::Filter {
+        input: Box::new(chain()),
+        pred: cmp(crate::ir::CompareOp::Gt, prop(1, "k"), lit(n(5.0))),
+    };
+    assert!(frontier_counts(&off, &st).is_none());
+    for q in [
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k IN [1, 2, 7] RETURN count(*) AS c",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 5 OR z.n = 4 RETURN count(*) AS c",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 3 RETURN z.n AS n ORDER BY n DESC LIMIT 17",
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+        // The counts are SERVED by `try_frontier_count` — its admission is a perf gate no answer
+        // comparison can see.
+        if q.contains("count(*)") {
+            let (input, keys, aggs) = optimized_aggregate(q, &st);
+            assert!(
+                try_frontier_count(&input, &keys, &aggs, &st).is_some(),
+                "not served: {q}"
+            );
+        }
+        // And the filtered top-K reaches the hop top-K through `count_fold_width`'s arm for an
+        // endpoint predicate (the `width-arm-off` mutant survived without this).
+        if let Plan::OrderPage {
+            input,
+            keys,
+            skip,
+            limit,
+            ..
+        } = &opt
+        {
+            assert!(
+                super::order::try_hop_top_k(input, keys, *skip, *limit, &st).is_some(),
+                "top-K not served: {q}"
+            );
+        }
+    }
+    for q in [
+        "g.V().out('E').out('E').has('k', within(1, 2, 7)).count()",
+        "g.V().out('E').out('E').has('n', between(2, 6)).count()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+    }
+}

@@ -297,6 +297,32 @@ const SHAPES = {
   g10order2: "g.V().out('E').out('E').out('E').order().by('k', desc).by('n').limit(10).values('n')",
   g10max: "g.V().out('E').out('E').out('E').values('n').max()",
   g10groupsum: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').sum())",
+  q11in:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE z.k IN [1, 2, 3] RETURN count(*) AS c',
+  q11range:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE z.k > 10 AND z.k < 50 RETURN sum(z.n) AS s',
+  q11modgroup:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k % 10 AS g, count(*) AS c',
+  q11casegroup:
+    "MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN CASE WHEN z.k > 50 THEN 'hi' ELSE 'lo' END AS g, count(*) AS c",
+  q11collectgrp:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, size(collect(z.n)) AS c',
+  q11collectlist:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, collect(DISTINCT z.k) AS l',
+  q11multiagg:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN avg(z.k) AS a, min(z.n) AS lo, max(z.n) AS hi, count(*) AS c',
+  q11ordernode:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z AS z ORDER BY z.n DESC LIMIT 5',
+  q11withcount:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z, count(*) AS c WHERE c > 200 RETURN count(z) AS n',
+  g11within: "g.V().out('E').out('E').out('E').has('k', within(1, 2, 3)).count()",
+  g11between: "g.V().out('E').out('E').out('E').has('k', between(10, 50)).values('n').sum()",
+  g11valorder: "g.V().out('E').out('E').out('E').values('n').order().by(desc).limit(5)",
+  g11project: "g.V().out('E').out('E').out('E').project('a', 'b').by('k').by('n').count()",
+  g11label: "g.V().out('E').out('E').out('E').label().groupCount()",
+  g11props: "g.V().out('E').out('E').out('E').properties('k').count()",
+  g11mean: "g.V().out('E').out('E').out('E').values('k').mean()",
+  g11groupmax: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').max())",
 };
 
 /** An NDJSON graph, which is how the wasm engine is loaded (there is no host object graph). */

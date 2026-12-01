@@ -4871,6 +4871,14 @@ pub(super) fn count_fold_width(plan: &Plan) -> Option<usize> {
         // A CONJUNCTION of those tests on the endpoint (item 2700: the optimizer merges adjacent
         // filters, and Gremlin `order().by(k).by(n)` guards both keys) — `frontier_counts` applies
         // every conjunct in its arm for it below.
+        // ANY predicate reading only the endpoint (item 2701) — `frontier_counts` evaluates it per
+        // distinct node (`keep_by_pred`) in its arm for it below.
+        Plan::Filter { input, pred }
+            if endpoint_exists_conjuncts(pred).is_none()
+                && count_fold_width(input).is_some_and(|w| endpoint_pred(pred, w)) =>
+        {
+            count_fold_width(input)
+        }
         Plan::Filter { input, pred } if endpoint_exists_conjuncts(pred).is_some() => {
             let w = count_fold_width(input)?;
             endpoint_exists_conjuncts(pred)?
@@ -5208,7 +5216,7 @@ pub(super) fn frontier_walk_width(plan: &Plan) -> Option<usize> {
 
 /// Item 2679: does `pred` read nothing but the endpoint of a chain `w` wide — so a frontier walk can
 /// apply it to the frontier ids alone? (`refs_only_slot` already refuses subqueries and path reads.)
-fn endpoint_pred(pred: &Expr, w: usize) -> bool {
+pub(super) fn endpoint_pred(pred: &Expr, w: usize) -> bool {
     w >= 1 && crate::exec::fastpath::refs_only_slot(pred, w - 1)
 }
 
@@ -5599,6 +5607,42 @@ fn frontier_counts(plan: &Plan, store: &Store) -> Option<Counts> {
                 }
             }
             let counts = frontier_counts(input, store)?;
+            Some(match counts {
+                Counts::Sparse(v) => {
+                    Counts::Sparse(v.into_iter().filter(|&(id, _)| keep[id as usize]).collect())
+                }
+                Counts::Dense(mut a) => {
+                    for (i, c) in a.iter_mut().enumerate() {
+                        if *c != 0.0 && !keep[i] {
+                            *c = 0.0;
+                        }
+                    }
+                    Counts::Dense(a)
+                }
+            })
+        }
+        // ANY other predicate reading only the endpoint (item 2701): evaluated ONCE per distinct
+        // active node by the general evaluator (`keep_by_pred` — three-valued, UNKNOWN dropped; an
+        // evaluation error declines, so the general path raises it) and each kept node keeps its
+        // path count. A predicate's value is a function of the node, so it is what every row through
+        // that node would see. `WHERE z.k IN [1, 2, 3] RETURN count(*)` over three hops walked 4.3M
+        // rows: 48 ms at fanout 6.
+        Plan::Filter { input, pred } => {
+            let w = count_fold_width(input)?;
+            if !endpoint_pred(pred, w) {
+                return None;
+            }
+            let counts = frontier_counts(input, store)?;
+            let mut ids: Vec<u32> = Vec::new();
+            counts.for_each(|v, c| {
+                if c != 0.0 {
+                    ids.push(v);
+                }
+            });
+            let mut keep = vec![false; store.node_count()];
+            for id in keep_by_pred(ids, pred, w - 1, store)? {
+                keep[id as usize] = true;
+            }
             Some(match counts {
                 Counts::Sparse(v) => {
                     Counts::Sparse(v.into_iter().filter(|&(id, _)| keep[id as usize]).collect())
