@@ -134150,6 +134150,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2725: SHIPPED — a fold ARGUMENT over a frontier block is evaluated once per DISTINCT node and gathered back to the rows: `out()x2.coalesce(values('zz'), values('n')).sum()` 33.2-35.2 -> 21.9-22.8 ms (1.5x; 43 before item 2724); direct-column controls flat
+
+### THE MECHANISM
+
+Item 2724's follow-up. In the streamed fold's frontier mode a block is one `Nodes` column, each endpoint repeated by
+its path multiplicity, and an argument that is not a direct column read (item 2647's `direct_num_column`) went through
+the general evaluator on every row — the coalesce CASE on 720,000 rows over 20,000 nodes.
+
+### THE CHANGE (aggregation.rs, `eval_arg_per_node`)
+
+At the fold's six argument-evaluation sites: over a FRONTIER block of at least 1,024 rows and a quarter of the node
+count, evaluate the argument once on the block's distinct nodes (first-seen order; the `u32::MAX` sentinel as one more
+distinct "node") and `gather` each row's value back by its node's index. The frontier mode admits only arguments that
+read the endpoint, and an argument is a pure function of the node (no randomness; now-functions fold at parse), so every
+row gets the value per-row evaluation gives it, IN THE SAME ROW ORDER — the fold's accumulation is bit-identical. The
+same set of nodes is evaluated, so the same argument raises. Item 2719 applied the same memo to frontier PREDICATES.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                            HEAD -> POST
+    out()x2.coalesce(values('zz'), values('n')).sum()   33.15-35.19 -> 21.90-22.75 ms
+    out()x3.values('n').sum()              (CONTROL)    16.81-17.15 -> 16.92-17.26   direct column read
+    out()x3.has('k', between(..)).values('n').sum()     26.13-27.81 -> 26.39-27.64   direct column read
+```
+
+### TEETH
+
+`a_fold_argument_is_evaluated_once_per_node` — `eval_arg_per_node` against plain `eval` on one 3,002-row frontier block
+(repeats, the sentinel at the front, middle and end), value by value, for a coalesce CASE, fractional arithmetic, a
+NULL-producing sum of a stored-null property, a string function and a comparison; a raising argument raises on both;
+a small or non-frontier block stays plain (a `cfg(test)` counter); then fractional `sum` / `mean` over two and three hops
+on a 1,500-node graph (the streamed fold declines inputs of 1,024 sources or fewer), raw against optimized rendering
+the same bits, with the memo asserted to have run.
+
+Four mutants behind the baseline gate, all caught: `memo-off`, `frontier-ignored`, `sentinel-as-node0`, `gather-shift`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1538 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2724: SHIPPED — an aggregate reads through a Gremlin `coalesce(values(a), values(b))` projection: `infallible` admits a CASE over existence / label conditions, so item 2680 inlines it — `out()x2.coalesce(values('zz'), values('n')).sum()` 42.7-43.8 -> 33.1-33.5 ms (1.3x)
 
 ### THE MECHANISM
@@ -134335,7 +134375,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     GQL  RETURN a.k, avg(z.n)  (three hops, by SOURCE key)          87.82
     GQL  sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })      55.29   <- item 2721: 4.8
          groupCount().by('k')  (three hops, by ENDPOINT key)        49.13
-         coalesce(values('zz'), values('n')).sum()  (two hops)      42.74   <- item 2724: 33.3
+         coalesce(values('zz'), values('n')).sum()  (two hops)      42.74   <- item 2724: 33.3, item 2725: 22.2
          choose(has(k, gt(50)), values('n'), constant(0)).sum()      19.00
          values('n').mean()  (three hops)                           17.00
          RETURN a.k, count(*) ORDER BY c DESC LIMIT 5  (two hops)   11.53

@@ -1224,6 +1224,60 @@ fn expand_count(plan: &Plan) -> usize {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many fold blocks evaluated an argument once per distinct node (item 2725).
+    pub(crate) static FOLD_ARG_MEMO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2725: a fold ARGUMENT over a FRONTIER block — one `Nodes` column, each endpoint repeated by its path
+/// multiplicity — evaluated once per DISTINCT node in first-seen order and gathered back to the rows. The
+/// argument reads the endpoint alone (the frontier mode admits nothing else) and is a pure function of it, so
+/// every row gets the value per-row evaluation gives it, in the same row order: the fold's accumulation is
+/// bit-identical. The same SET of nodes is evaluated, so the same argument raises. Only for a large block (at
+/// least 1,024 rows and a quarter of the node count), so the O(nodes) index never costs more than four times
+/// the block. `coalesce(values('zz'), values('n')).sum()` evaluated its CASE on 720,000 rows over 20,000
+/// nodes. Anything else is the plain per-row `eval`.
+pub(super) fn eval_arg_per_node(
+    arg: &Expr,
+    store: &Store,
+    b: &Batch,
+    frontier: bool,
+) -> Result<Col, String> {
+    let n = store.node_count();
+    let rows = b.rows();
+    let ids = match (frontier, b.slots.as_slice()) {
+        (true, [Col::Nodes(ids)]) if rows >= 1024 && rows.saturating_mul(4) >= n => ids,
+        _ => return eval(arg, store, b),
+    };
+    // Each row's index into the distinct nodes; `u32::MAX` marks an unseen node.
+    let mut slot_of = vec![u32::MAX; n];
+    let mut uniq: Vec<u32> = Vec::new();
+    let mut sentinel_at: Option<u32> = None;
+    let mut gather: Vec<usize> = Vec::with_capacity(rows);
+    for &id in ids {
+        let at = match slot_of.get_mut(id as usize) {
+            Some(cell) => {
+                if *cell == u32::MAX {
+                    *cell = uniq.len() as u32;
+                    uniq.push(id);
+                }
+                *cell
+            }
+            // The optional-unmatched sentinel is evaluated once too, as its own distinct "node".
+            None => *sentinel_at.get_or_insert_with(|| {
+                uniq.push(u32::MAX);
+                (uniq.len() - 1) as u32
+            }),
+        };
+        gather.push(at as usize);
+    }
+    let col = eval(arg, store, &Batch::single(Col::Nodes(uniq)))?;
+    #[cfg(test)]
+    FOLD_ARG_MEMO.with(|c| c.set(c.get() + 1));
+    Ok(col.gather(&gather))
+}
+
 /// A frontier-mode argument the fold can read straight off the store: `Prop { slot: 0 }` (the
 /// retargeted frontier) on a plain key backed by a `Column::Num`. A dotted key reads a nested
 /// value through the evaluator, so it declines.
@@ -1451,7 +1505,7 @@ pub(super) fn try_streamed_fold(
             // `group_key_into` key) is skipped exactly as its sink would skip it, and every fed row
             // goes through the same fold step `fold_grouped` runs for that function.
             if agg.distinct || matches!(acc, Acc::List(_)) {
-                let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
                 if matches!(agg.func, AggFn::Sum | AggFn::Avg) {
                     let elem_or_list = match &col {
                         Col::Nodes(v) => !v.is_empty(),
@@ -1513,7 +1567,8 @@ pub(super) fn try_streamed_fold(
                     }
                 }
                 Acc::NonNull(t) => {
-                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    let col =
+                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
                     if keyless {
                         for i in 0..n {
                             if !col.is_null_at(i) {
@@ -1577,7 +1632,8 @@ pub(super) fn try_streamed_fold(
                             }
                         }
                     }
-                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    let col =
+                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
                     // `aggregate` faults a numeric reducer over a graph-ELEMENT or LIST column
                     // before folding; decline rather than re-derive which message it picks.
                     let elem_or_list = match &col {
@@ -1646,7 +1702,8 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Moments(m) => {
-                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    let col =
+                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
                     for i in 0..n {
                         let g = group_of.get(i).map_or(0, |&g| g as usize);
                         match col.value_at(i) {
@@ -1722,7 +1779,8 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Pct(counts, zeros) => {
-                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    let col =
+                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
                     if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
                         return None;
                     }
@@ -1796,7 +1854,8 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_MINMAX.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Best(best, is_num_group) => {
-                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    let col =
+                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
                     if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
                         return None;
                     }

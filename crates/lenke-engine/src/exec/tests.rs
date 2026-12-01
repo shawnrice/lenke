@@ -44417,3 +44417,162 @@ fn an_aggregate_reads_through_a_coalesce_case() {
         "a raising CASE condition must not be dropped: {opt:?}"
     );
 }
+
+// ---- item 2725: a fold argument over a frontier block is evaluated once per distinct node ------------------
+
+/// `eval_arg_per_node` against plain `eval` on the same frontier block — every row's value, rendered, in order —
+/// over 3,000 ids on a 70-node graph (repeats, the `u32::MAX` sentinel at the front, middle and end): a coalesce
+/// CASE, arithmetic with fractions, a NULL-producing division-free expression, a string function, and a
+/// predicate-valued argument; a raising argument raises on both. A small block, or a non-frontier one, is the
+/// plain `eval`. Then end to end: fractional sums over two and three hops, raw against optimized, render the
+/// same bits, and the memo ran.
+#[test]
+fn a_fold_argument_is_evaluated_once_per_node() {
+    let st = {
+        let n = 70usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![
+                    ("n", n_val(i as f64 * 0.37 + 0.1)),
+                    ("s", Value::Str(format!("v{i}").into())),
+                ];
+                if i % 3 == 0 {
+                    props.push(("zz", n_val(i as f64 / 7.0)));
+                } else if i % 3 == 1 {
+                    props.push(("zz", Value::Null));
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        let mut s: u64 = 17;
+        for i in 0..n {
+            for _ in 0..4 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let mut ids: Vec<u32> = vec![u32::MAX];
+    let mut s: u64 = 3;
+    for i in 0..3000 {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ids.push(if i == 1500 {
+            u32::MAX
+        } else {
+            ((s >> 33) % 70) as u32
+        });
+    }
+    ids.push(u32::MAX);
+    let block = Batch::single(Col::Nodes(ids.clone()));
+    let p = |k: &str| prop(0, k);
+    let args = [
+        Expr::Case {
+            branches: vec![(
+                Expr::PropertyExists {
+                    slot: 0,
+                    key: "zz".into(),
+                },
+                p("zz"),
+            )],
+            otherwise: Some(Box::new(p("n"))),
+        },
+        Expr::Arith {
+            op: crate::ir::ArithOp::Mul,
+            left: Box::new(p("n")),
+            right: Box::new(lit(n_val(1.5))),
+        },
+        Expr::Arith {
+            op: crate::ir::ArithOp::Add,
+            left: Box::new(p("zz")),
+            right: Box::new(p("n")),
+        },
+        Expr::Call {
+            name: "size".into(),
+            args: vec![p("s")],
+        },
+        cmp(crate::ir::CompareOp::Gt, p("n"), lit(n_val(10.0))),
+    ];
+    let render = |c: &Col| {
+        (0..c.len())
+            .map(|i| format!("{:?}", c.value_at(i)))
+            .collect::<Vec<_>>()
+    };
+    for arg in &args {
+        let before = super::aggregation::FOLD_ARG_MEMO.with(|c| c.get());
+        let memo = super::aggregation::eval_arg_per_node(arg, &st, &block, true).unwrap();
+        assert!(
+            super::aggregation::FOLD_ARG_MEMO.with(|c| c.get()) > before,
+            "the memo did not run: {arg:?}"
+        );
+        assert_eq!(
+            render(&memo),
+            render(&eval(arg, &st, &block).unwrap()),
+            "{arg:?}"
+        );
+    }
+    let raising = Expr::Call {
+        name: "size".into(),
+        args: vec![Expr::Slot(0)],
+    };
+    assert!(super::aggregation::eval_arg_per_node(&raising, &st, &block, true).is_err());
+    let before = super::aggregation::FOLD_ARG_MEMO.with(|c| c.get());
+    let small = Batch::single(Col::Nodes(ids[..500].to_vec()));
+    let _ = super::aggregation::eval_arg_per_node(&args[0], &st, &small, true).unwrap();
+    let _ = super::aggregation::eval_arg_per_node(&args[0], &st, &block, false).unwrap();
+    assert_eq!(
+        super::aggregation::FOLD_ARG_MEMO.with(|c| c.get()),
+        before,
+        "small / non-frontier blocks stay plain"
+    );
+
+    // End to end needs more than the streamed fold's first block of 1,024 SOURCES, or the fold declines.
+    let st = {
+        let n = 1500usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64 * 0.37 + 0.1))];
+                if i % 3 == 0 {
+                    props.push(("zz", n_val(i as f64 / 7.0)));
+                } else if i % 3 == 1 {
+                    props.push(("zz", Value::Null));
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        let mut s: u64 = 23;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let before = super::aggregation::FOLD_ARG_MEMO.with(|c| c.get());
+    for q in [
+        "g.V().out('E').out('E').coalesce(values('zz'), values('n')).sum()",
+        "g.V().out('E').out('E').out('E').coalesce(values('zz'), values('n')).sum()",
+        "g.V().out('E').out('E').out('E').coalesce(values('zz'), values('n')).mean()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+    }
+    assert!(
+        super::aggregation::FOLD_ARG_MEMO.with(|c| c.get()) > before,
+        "no end-to-end query used the memo"
+    );
+}
