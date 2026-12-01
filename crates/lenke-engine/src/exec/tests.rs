@@ -41334,3 +41334,53 @@ fn size_of_an_infallible_list_literal_folds_to_its_count() {
         assert_eq!(!has_size(&opt), folds, "{q}: {opt:?}");
     }
 }
+
+// ---- item 2683: coalesce drops an all-null argument column ---------------------------------------
+
+/// `coalesce` over a key NO element carries (`z.zz`, an all-null column) gives the same rows as the
+/// `CASE` spelling of the same choice — leading, middle, every argument all-null, a default literal —
+/// on a graph where `k` is ABSENT on every fifth vertex (so the surviving column is itself
+/// null-bearing in some cases). A FAULTING later argument still raises: the dropped column is
+/// dropped AFTER every argument is evaluated.
+#[test]
+fn coalesce_drops_an_all_null_argument_column() {
+    let st = null_bearing_fixture();
+    let rows = |q: &str| {
+        let mut r = run_tracked(&crate::gql::parse(q).unwrap(), &st).unwrap();
+        r.sort();
+        r
+    };
+    let m = "MATCH (a:P)-[:E]->(z:P) RETURN a.k AS a, ";
+    for (got, want) in [
+        (
+            "coalesce(z.zz, z.k)",
+            "CASE WHEN z.k IS NULL THEN NULL ELSE z.k END",
+        ),
+        (
+            "coalesce(z.zz, z.k, 7)",
+            "CASE WHEN z.k IS NULL THEN 7 ELSE z.k END",
+        ),
+        (
+            "coalesce(z.k, z.zz, 7)",
+            "CASE WHEN z.k IS NULL THEN 7 ELSE z.k END",
+        ),
+        ("coalesce(z.zz, z.zz)", "z.zz"),
+        ("coalesce(z.zz, z.zz, a.k)", "a.k"),
+        ("coalesce(z.zz, 3)", "3"),
+    ] {
+        assert_eq!(
+            rows(&format!("{m}{got} AS v")),
+            rows(&format!("{m}{want} AS v")),
+            "{got}"
+        );
+    }
+    assert_eq!(
+        rows("MATCH (a:P)-[:E]->(z:P) RETURN sum(coalesce(z.zz, z.k)) AS s"),
+        rows("MATCH (a:P)-[:E]->(z:P) RETURN sum(z.k) AS s")
+    );
+    let q = "MATCH (a:P)-[:E]->(z:P) RETURN coalesce(z.zz, 1, z.k / 0) AS v";
+    assert!(
+        run_tracked(&crate::gql::parse(q).unwrap(), &st).is_err(),
+        "{q}"
+    );
+}

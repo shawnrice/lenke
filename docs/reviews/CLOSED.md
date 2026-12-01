@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2683: SHIPPED — `coalesce` drops an ALL-NULL argument column after evaluating it: GQL `RETURN sum(coalesce(z.zz, z.k))` (no element carries `zz`) 100.9-104.2 -> 46.8-49.3 ms (2.1x)
+
+### THE MECHANISM
+
+Round 8's `sum(coalesce(z.zz, z.k))` at 104 ms against `sum(z.k)`'s 20. `read_property` returns a key
+NO element carries as `Col::Gen(vec![Null; n])`; `coalesce`'s own arm (evaluator.rs) returns the first
+column unboxed only when it is TYPED, so an all-null first column sent every row through the per-row
+loop, boxing each `z.k` into a fresh `Value` in a fresh `Gen` the aggregate then re-read.
+
+### THE CHANGE (evaluator.rs, the `coalesce` arm)
+
+After EVERY argument is evaluated (raise semantics untouched — a later faulting argument still raises),
+a column with no non-null cell is dropped: it can never be the first non-null. All dropped -> a null
+column; otherwise a typed first survivor is returned unboxed. The typed-first return runs BEFORE the
+scan: the first build scanned first, and `coalesce(z.k, z.zz)` — typed first, never helped — read
++2.5-6% in all three rounds, paying a full scan of the all-null `z.zz`. Reordered, it is back to noise
+(head 45.3-47.7, post 45.5-48.0).
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    RETURN sum(coalesce(z.zz, z.k))            F=6  100.92-103.12 -> 46.83-49.29   2.1x
+    RETURN sum(coalesce(z.k, z.zz))  (new row q8coalkz)  45.3-47.7 -> 45.5-48.0   noise (same path)
+    Gremlin coalesce(values('zz'), values('k')).sum()   268-272 -> 268-272        flat (a Case, not this arm)
+    values('k').sum()  (CONTROL)                        16.9-18.0 -> 16.7-17.1    flat
+```
+
+**Residual, recorded not taken: both coalesce rows still sit at ~47 ms against `sum(z.k)`'s 20**, and
+`q8coalkz` shows where: the absent key is still MATERIALIZED as `vec![Value::Null; n]` per block before
+anything looks at it. An absent-everywhere property that does not allocate (a null column that is a
+length, not a vector) is the lever — it also serves every other read of a missing key.
+
+### TEETH
+
+`coalesce_drops_an_all_null_argument_column` — against the `CASE` spelling of the same choice, on
+`null_bearing_fixture` (absent `k` on every fifth vertex, so a survivor can itself carry nulls): an
+all-null column leading, in the middle, every argument all-null, a default literal, and a sum; a
+faulting LATER argument (`z.k / 0` after a literal) still raises.
+
+Four mutants behind the baseline gate, all caught (by this test and the existing coalesce suite):
+`drop-any-null` (drop a column with ANY null), `drop-first-always`, `keep-only-first-live`,
+`empty-is-num` (all-dropped returns zeros).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1499 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 twice (first sweep's log KEPT both times), native
+`bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0 — all re-run after the reorder.
+No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2682: SHIPPED — `size([..])` of an infallible list LITERAL folds to its item count inside an aggregate argument: GQL `RETURN sum(size([z.k, z.n]))` 187.5-190.8 -> 20.2-21.2 ms (9x), AT the `sum(2)` floor
 
 ### THE MECHANISM
@@ -134365,7 +134414,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     time against a plain three-hop sum (17-22 ms):
           values('k').is(gt(50)).count()           126 ms   <- has('k', gt(50)).count() 0.95 ms: 133x
           sum(size([z.k, z.n]))                    189   <- DONE item 2682: 20 ms (size of a literal folds)
-          sum(coalesce(z.zz, z.k))                 104
+          sum(coalesce(z.zz, z.k))                 104   <- item 2683: 47 ms (all-null column dropped; absent-key alloc open)
           sum(nullif(z.k, 3))                       65
           sum(abs(z.k - 50)) 37, WHERE a.k = z.k 45, math('_ + 1').by('k') 39, sack(sum).by('k') 44
 ```

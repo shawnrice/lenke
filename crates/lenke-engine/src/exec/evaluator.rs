@@ -2070,7 +2070,24 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                     return Ok(cols.into_iter().next().unwrap_or(Col::Gen(Vec::new())));
                 }
 
+                // An ALL-NULL argument column can never be the first non-null, so it is dropped
+                // AFTER evaluation (item 2683; the raise semantics above are untouched). A key no
+                // element carries reads as `Col::Gen` of nulls, and `coalesce(z.zz, z.k)` boxed
+                // every `z.k` into a fresh `Gen` behind it: 104 ms at fanout 6 against `sum(z.k)`'s
+                // 20. With it dropped, the typed column is returned unboxed. The
+                // scan stops at a column's first non-null; a TYPED first argument (no nulls) returns
+                // above before any scan — measured: scanning first cost `coalesce(z.k, z.zz)` 2.5-6%.
                 let n = batch.rows();
+                if cols.len() > 1 {
+                    cols.retain(|c| (0..n).any(|i| !c.is_null_at(i)));
+                    if cols.is_empty() {
+                        return Ok(Col::Gen(vec![Value::Null; n]));
+                    }
+                    if matches!(cols[0], Col::Num(_) | Col::Bool(_) | Col::Str(_)) {
+                        return Ok(cols.swap_remove(0));
+                    }
+                }
+
                 let mut out: Vec<Value> = Vec::with_capacity(n);
 
                 // ASK BY REFERENCE, THEN MOVE (item 1201). This loop used to box every candidate

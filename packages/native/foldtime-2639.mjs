@@ -164,6 +164,7 @@ const SHAPES = {
   // Item 2678 round-8 speed pricing (all memory-bounded).
   q8coalesce:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(coalesce(z.zz, z.k)) AS s',
+  q8coalkz: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(coalesce(z.k, z.zz)) AS s',
   q8nullif: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(nullif(z.k, 3)) AS s',
   q8abs: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(abs(z.k - 50)) AS s',
   q8size: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(size([z.k, z.n])) AS s',
