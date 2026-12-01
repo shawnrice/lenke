@@ -134150,6 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2748: REJECTED, REVERTED — the forward label map's per-node `Vec<u32>` stored INLINE (two ids, spilling to a boxed slice): load memory -0.5 to -1.0 MiB of 22-125 (one allocator chunk per node, ~16 B), but `RETURN labels(a)` 1.5x SLOWER. Do not re-try without a fix for the projection
+
+### ROUND 17 OPENED: load footprint
+
+The wasm load (`wasmmem-2425.mjs`, 50,000 nodes): **21.69 MiB at fanout 0, 124.50 at fanout 6** (300,000 edges) — the
+linear-memory high-water, so it includes the NDJSON text and the decode's transients, not just the store. Native
+`ingest_bench -- mem` reads ~171 B per node (two properties) and ~73 per edge resident.
+
+Per node, the store holds two adjacency `Vec`s, the external id and its map entry, the label bucket entry, the property
+cells, and `node_labels[id]` — a `Vec<u32>` that allocates a heap chunk to hold ONE 4-byte label id. That was the
+lever priced here.
+
+### THE CHANGE, AND WHAT IT MEASURED
+
+`node_labels: Vec<LabelIds>`, `enum LabelIds { Inline(u8, [u32; 2]), Heap(Box<[u32]>) }` — no larger than the `Vec` on
+64-bit, and no allocation for a node with one or two labels.
+
+```text
+    wasm load (exact page counts)          HEAD          POST
+    fanout 6 (50,000 nodes, 300,000 edges) 124.50 MiB -> 123.50
+    fanout 0 (50,000 nodes)                 21.69     ->  21.19        ~16 B a node: the one allocator chunk
+
+    time (wasm, N=20,000, F=6, two rounds)
+    MATCH (a:P) RETURN labels(a)            3.07 / 2.80 -> 4.58 / 4.27 ms   1.5x SLOWER, identical answers
+    MATCH (a:P)-[:E]->(z:P) count(z)        0.32 / 0.34 -> 0.34 / 0.48      mixed
+    g.V()...out('E').hasLabel('P').label()  0.31 / 0.33 -> 0.31 / 0.39      mixed
+```
+
+A 2-4% saving on load against a 1.5x regression on the one read that walks the map per row: rejected and reverted, no
+code shipped. Not diagnosed — the `as_slice` match per read, or `labels_of_refs`' collect, are the obvious suspects,
+and `executor-edits-perturb` says a 1.5x on one row can also be layout. **A retry needs `labels(a)` measured first.**
+
+### AND A MEASUREMENT LESSON: native RSS deltas cannot price this
+
+`ingest_bench -- mem` measures RSS before and after a decode IN ONE PROCESS, after the previous fixture was dropped. Its
+"nodes + 5 edges/node" row read 101.4-101.7 MiB on head and 58.3-60.3 on post — a 42 MiB "saving" a label-map change
+cannot produce — while "nodes only" moved 172 -> 165 and 181 -> 179. The allocator's retention from the earlier row
+decides the delta. **Price a footprint change on the wasm page count (fresh instance per run, exact) or with a counting
+allocator, never on an in-process RSS delta.**
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0. `store.rs` restored byte-identical to HEAD (`git diff` empty).
+
 ## Item 2747: SHIPPED — a created node's and edge's synthesized external id is formatted on the STACK, not by `to_string()` / `format!` into a `String` plus an `Arc` that were both dropped at once: edge insert 2.13 -> 1.39 ms (1.5x) over 20,000 edges; node insert ~5% (inside noise, not claimed). And node insert's remaining cost is PRICED: ~31% is the external-id map insert
 
 ### PRICED
