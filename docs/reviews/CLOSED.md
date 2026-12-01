@@ -134150,6 +134150,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2758: PRICED BY READING — the HOST side of the per-query floor is already near its minimum on both backends; what is left is the engine running as wasm, and the engine's per-call re-optimization (a plan cache, a design question)
+
+### THE HOST PATHS, READ
+
+- **FFI (`backend-ffi-engine.ts`)**: `graph.query` -> `queryJson` -> the backend's `queryText` FAST ROUTE, which already
+  makes TWO FFI calls a query (`lnk_query`, `lnk_free`) and passes the JS strings' bytes by pointer (`ptr()`), with no
+  `lnk_alloc`. What remains is three `ptr()` conversions, a `BigUint64Array(1)` per call and the `CString` decode —
+  tens of ns. Item 2755's 0.975 µs `RETURN 1` against item 2756's 0.425 µs engine leaves ~0.37 µs for two Bun FFI
+  calls plus ~0.18 µs of JS encode / `JSON.parse` / row reshaping.
+- **wasm (`backend-wasm-engine.ts`)**: no `queryText`, so `graph.query` goes through `abi.query` — the route item 2757
+  changed, so that refutation stands on the right path. JIT'd wasm calls are a few ns each, which is why removing six
+  of them was invisible. With JS work at ~0.2 µs, most of the 1.27 µs wasm floor is the ENGINE ITSELF executing as wasm
+  (no native wasm profiler on this box, so this is the residual, not a direct reading).
+- **`graph.query`** (`graph.ts`): `compileGql` (string form: no template work; params only when given),
+  `live()` (two flag checks), `queryJson`, `decodeRows` (`JSON.parse` + a reshape loop already measured and tuned —
+  its own comment records the 2.0x it took at 200,000 rows). Nothing per-call worth a change.
+
+### WHAT REMAINS, AND WHY IT IS NOT A TICK
+
+The engine's largest per-call slice is `run_query` re-running the optimizer on the parse-cached plan EVERY call:
+~130 ns of `RETURN 1`'s 425 and ~380 of a point lookup's 953 (item 2756). Caching the OPTIMIZED plan needs a key that
+changes whenever anything the optimizer reads from the store changes — indexes (hash and range), and any label or
+statistics read — and the `graph-counters-are-async` memory records that keying a cache on the version counter has
+already produced a wrong answer here once. The next item reads the optimizer's store inputs to price whether a CORRECT
+key is small enough to be worth it; this one builds nothing.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2757: REFUTED, REVERTED — cutting the wasm backend's boundary calls per query from EIGHT to TWO (a reused scratch buffer and length slot) is invisible on `bench:usage`: the host-side ~0.5 µs item 2756 found is NOT the call count
 
 ### THE CHANGE TRIED (`packages/native/src/backend-wasm-engine.ts`)
