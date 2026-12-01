@@ -44761,3 +44761,93 @@ fn count_of_a_bound_element_is_count_star() {
         check(q, false);
     }
 }
+
+// ---- item 2730: count(*) of a chain closed back to (or kept off) its source, by multiplicity --------------
+
+/// `count(*)` over a chain whose final filter is `endpoint = source` (a cycle) or `endpoint <> source`, with label
+/// tests on landings and on the endpoint, answers per source from path multiplicities. The oracle is `sum(1)`,
+/// which the fold computes from the rows. A graph with self-loops, parallel edges, two labels and dead ends;
+/// both comparison orders, `=` and `<>`, out / in / undirected chains, an unknown edge type. A counter asserts
+/// the route ran; a comparison with a MIDDLE slot, or on a property, declines.
+#[test]
+fn a_closed_chain_count_matches_the_rows() {
+    let st = {
+        let n = 50usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    if i % 4 == 0 { &["Q"] } else { &["P"] },
+                    &[("k", n_val((i % 5) as f64))],
+                )
+            })
+            .collect();
+        let mut s: u64 = 71;
+        for i in 0..n {
+            if i % 7 == 0 {
+                continue; // a dead end
+            }
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(
+                    ids[i],
+                    ids[((s >> 33) % (n as u64 / 2)) as usize * 2 % n],
+                    "E",
+                );
+            }
+        }
+        for i in [3usize, 9, 21] {
+            b.edge(ids[i], ids[i], "E"); // self-loops
+            b.edge(ids[i], ids[(i + 1) % n], "E");
+            b.edge(ids[i], ids[(i + 1) % n], "E"); // a parallel pair
+        }
+        b.build()
+    };
+    let served = || super::fastpath::CLOSED_CHAIN_SERVED.with(|c| c.get());
+    let one = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    let num = |r: Vec<String>| -> f64 {
+        let t: String = r[0]
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        t.parse().unwrap_or(0.0)
+    };
+    let mut nonzero = 0;
+    for m in [
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a)",
+        "MATCH (a)-[:E]->(b)-[:E]->(c) WHERE c = a",
+        "MATCH (a)-[:E]->(b)-[:E]->(c) WHERE a = c",
+        "MATCH (a)-[:E]->(b) WHERE a = b",
+        "MATCH (a:P)-[:E]->(x)-[:E]->(z) WHERE a <> z",
+        "MATCH (a)-[:E]->(x:P)-[:E]->(z) WHERE z <> a AND z:P",
+        "MATCH (a)<-[:E]-(x)<-[:E]-(z) WHERE a <> z",
+        "MATCH (a)-[:E]-(x)-[:E]-(z) WHERE a = z",
+        "MATCH (a)-[:E]->(x)-[:NOPE]->(z) WHERE a = z",
+    ] {
+        let before = served();
+        let got = num(one(&format!("{m} RETURN count(*) AS c")));
+        assert!(served() > before, "did not take the route: {m}");
+        assert_eq!(got, num(one(&format!("{m} RETURN sum(1) AS c"))), "{m}");
+        if got > 0.0 {
+            nonzero += 1;
+        }
+    }
+    assert!(nonzero >= 6, "the fixture must close cycles: {nonzero}");
+    for m in [
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE x <> z",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE a.k = z.k",
+    ] {
+        let before = served();
+        let got = num(one(&format!("{m} RETURN count(*) AS c")));
+        assert_eq!(served(), before, "must decline: {m}");
+        assert_eq!(got, num(one(&format!("{m} RETURN sum(1) AS c"))), "{m}");
+    }
+}

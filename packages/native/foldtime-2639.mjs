@@ -297,6 +297,28 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH a, collect(z.k) AS l FOR v IN l RETURN a.k AS g, count(v) AS c',
   q13edgestar: 'MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(*) AS c',
   q13noedge: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN count(*) AS c',
+  // Round 14 census (2026-12-01): shapes no earlier round measured.
+  q14twomatch: 'MATCH (a:P)-[:E]->(b:P) MATCH (b)-[:E]->(c:P) RETURN count(*) AS c',
+  q14notsame: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE a <> z RETURN count(*) AS c',
+  q14groupnode:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN z AS z, count(*) AS c ORDER BY c DESC LIMIT 3',
+  q14havingcnt:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH z, count(*) AS c WHERE c > 40 RETURN count(*) AS n',
+  q14undirected: 'MATCH (a:P)-[:E]-(x:P)-[:E]-(z:P) RETURN count(*) AS c',
+  q14incoming: 'MATCH (a:P)<-[:E]-(x:P)<-[:E]-(z:P) RETURN sum(z.n) AS s',
+  q14twostats:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN avg(z.n) AS a, stddev_pop(z.n) AS s, min(z.k) AS m',
+  q14distinctsum: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k) AS c',
+  q14tostr: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN toString(z.k) AS s, count(*) AS c',
+  q14orderprop: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
+  q14midprop: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k AS g, count(*) AS c',
+  q14triangle: 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a) RETURN count(*) AS c',
+  g14bothcount: "g.V().both('E').both('E').count()",
+  g14repeatdedup: "g.V().repeat(out('E')).times(2).dedup().count()",
+  g14grouplabel: "g.V().out('E').out('E').group().by(label).by(count())",
+  g14orderlimit: "g.V().out('E').out('E').values('n').order().by(desc).limit(10)",
+  g14inout: "g.V().out('E').in('E').count()",
+  g14wherenot: "g.V().where(__.not(out('E').out('E').has('k', 3))).count()",
   q13strstart:
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:

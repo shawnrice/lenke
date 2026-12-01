@@ -134150,6 +134150,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2730: SHIPPED — `count(*)` of a chain closed back to its source (`=`) or kept off it (`<>`) is counted by per-source path MULTIPLICITY: the triangle `(a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a)` 78.8-80.4 -> 27.7-28.1 ms (2.85x), `WHERE a <> z` over two hops 14.6-15.2 -> 4.7-4.9 ms (3.1x). Opens ROUND 14.
+
+### ROUND 14 CENSUS (wasm, N=20,000, F=6; post item 2729; memory grew 0.00 MiB on every row)
+
+```text
+    MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a) RETURN count(*)       80.15 ms   <- THIS ITEM: 28
+    RETURN count(DISTINCT a.k + z.k)  (two hops)                        20.91
+    WHERE a <> z RETURN count(*)       (two hops)                       14.81      <- THIS ITEM: 4.8
+    RETURN x.k, count(*)               (by the MIDDLE node, two hops)   11.26
+    toString(z.k) grouped count  6.58 | avg + stddev + min  6.03 | where(not(out.out.has))  6.02
+    WITH z, count(*) AS c WHERE c > 40  4.84 | z grouped ORDER BY c LIMIT 3  4.58 | groupCount by label  3.20
+    in-in sum 2.51 | both.both count 1.03 | undirected count 0.66 | orderprop LIMIT 0.62 | out.in count 0.60
+    two MATCH clauses 0.52 | repeat.dedup.count 0.47
+```
+
+### THE MECHANISM
+
+Both rows are a keyless `count(*)` over a straight chain whose final filter compares the ENDPOINT slot with the SOURCE
+slot — `Compare(Eq)` for a pattern that closes on a bound variable, `Compare(Ne)` for `a <> z`. No count route admitted a
+filter reading two slots, so every path row was materialized and compared.
+
+### THE CHANGE (fastpath.rs, `try_closed_chain_count`)
+
+For a chain of straight `Expand`s with `IsLabeled` filters on landings, and a final filter of exactly one endpoint-vs-
+source `=` / `<>` ANDed with label tests on the endpoint: walk each source's frontier as DENSE path-multiplicity counts
+(reset through a touched list, so a source costs its own frontier), with each landing's labels as a mask built once. The
+closed count is the multiplicity AT the source; `<>` is the total minus that. Two graph elements are equal exactly when
+they are the same node, and a chain slot is never NULL, so this is the per-row verdict; integer counts are exact in f64.
+No var-length hop (item 2712), no bound edge, no other conjunct.
+
+A FIRST version used a hash map per level per source and was SLOWER (triangle 80 -> 83 ms, `<>` 14.7 -> 29.6): a hash
+insert per edge, plus a label lookup per neighbour, cost more than the enumeration. Dense arrays and per-landing masks are
+why it wins.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                                    HEAD -> POST
+    (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a) RETURN count(*)    78.82-80.40 -> 27.73-28.12 ms   216
+    (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE a <> z count           14.55-15.16 ->  4.67- 4.85      719952
+```
+
+### TEETH
+
+`a_closed_chain_count_matches_the_rows` — against `sum(1)` (the fold, from the rows) on a graph with self-loops, parallel
+edges, two labels and dead ends: the labelled triangle, `c = a` and `a = c`, a one-hop self-loop count, `<>` with labels at
+a landing and on the endpoint, incoming and undirected chains, an unknown edge type; at least six cases close real
+cycles; a `cfg(test)` counter asserts the route ran; a MIDDLE-slot comparison and a property comparison decline.
+
+Five mutants behind the baseline gate, all caught: `route-off`, `eq-ne-swap`, `end-labels-dropped`, `ne-no-subtract`,
+`no-reset` (counts leaking from one source into the next).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1542 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2729: SHIPPED — `count(<a bound element>)` over a plain chain is `count(*)`: `MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(e)` 8.93-9.24 -> 0.45-0.46 ms at fanout 6 (~20x), the same as its `count(*)` spelling
 
 ### THE MECHANISM

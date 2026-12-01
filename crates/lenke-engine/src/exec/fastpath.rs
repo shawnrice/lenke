@@ -7686,6 +7686,205 @@ pub(super) fn try_scan_distinct_count(
     Some(scalar_num(count as f64))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many counts item 2730's closed-chain route answered.
+    pub(crate) static CLOSED_CHAIN_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2730: `count(*)` over a straight chain whose final filter compares the ENDPOINT with the SOURCE —
+/// `=` (a cycle: `(a)-[:E]->(b)-[:E]->(c)-[:E]->(a)`) or `<>` (`WHERE a <> z`), ANDed with label tests on the
+/// endpoint — counted per source by path MULTIPLICITY, never by enumerating a row: walk each source's frontier as
+/// a sparse map of node -> number of paths (label filters applied at each landing), and the closed count is the
+/// multiplicity AT the source; `<>` is the total minus that. Two graph elements compare equal exactly when they
+/// are the same node, and a chain slot is never NULL, so this is the per-row verdict. Integer counts are exact in
+/// `f64`. Straight `Expand`s (no bound edge, no var-length — item 2712's budget), `IsLabeled` filters on the
+/// current landing; anything else declines. The triangle count enumerated 4.3M rows: 80 ms at fanout 6.
+pub(super) fn try_closed_chain_count(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+    store: &Store,
+) -> Option<Batch> {
+    let agg = sole_agg(keys, aggs)?;
+    if agg.func != AggFn::Count || agg.arg.is_some() || agg.distinct {
+        return None;
+    }
+    let Plan::Filter { input: chain, pred } = input else {
+        return None;
+    };
+    // The chain: leaf Scan, then (Expand, labels on its landing)*.
+    struct Hop<'a> {
+        dir: Dir,
+        edge_label: &'a [String],
+        double_loops: bool,
+        labels: Vec<&'a [String]>,
+    }
+    fn walk<'a>(p: &'a Plan, hops: &mut Vec<Hop<'a>>) -> Option<&'a Option<String>> {
+        match p {
+            Plan::Scan { label } => Some(label),
+            Plan::Expand {
+                input,
+                from,
+                dir,
+                edge_label,
+                bind_edge: false,
+                double_loops,
+            } => {
+                let leaf = walk(input, hops)?;
+                if *from != hops.len() {
+                    return None; // a straight chain expands from its current endpoint
+                }
+                hops.push(Hop {
+                    dir: *dir,
+                    edge_label,
+                    double_loops: *double_loops,
+                    labels: Vec::new(),
+                });
+                Some(leaf)
+            }
+            Plan::Filter {
+                input,
+                pred: Expr::IsLabeled { slot, labels },
+            } => {
+                let leaf = walk(input, hops)?;
+                if hops.is_empty() || *slot != hops.len() {
+                    return None; // only a LANDING's labels (the source's are the scan's)
+                }
+                hops.last_mut()?.labels.push(labels);
+                Some(leaf)
+            }
+            _ => None,
+        }
+    }
+    let mut hops: Vec<Hop> = Vec::new();
+    let leaf_label = walk(chain, &mut hops)?;
+    let last = hops.len();
+    if last == 0 {
+        return None;
+    }
+    // The final filter: one endpoint-vs-source comparison, plus label tests on the endpoint.
+    fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match e {
+            Expr::And(l, r) => {
+                conjuncts(l, out);
+                conjuncts(r, out);
+            }
+            other => out.push(other),
+        }
+    }
+    let mut parts = Vec::new();
+    conjuncts(pred, &mut parts);
+    let mut closed: Option<bool> = None; // Some(true) for `=`, Some(false) for `<>`
+    let mut end_labels: Vec<&[String]> = Vec::new();
+    for c in parts {
+        match c {
+            Expr::Compare { op, left, right }
+                if matches!(op, CompareOp::Eq | CompareOp::Ne)
+                    && matches!((left.as_ref(), right.as_ref()),
+                        (Expr::Slot(a), Expr::Slot(b)) if (*a == 0 && *b == last) || (*a == last && *b == 0))
+                    && closed.is_none() =>
+            {
+                closed = Some(*op == CompareOp::Eq);
+            }
+            Expr::IsLabeled { slot, labels } if *slot == last => end_labels.push(labels),
+            _ => return None,
+        }
+    }
+    let closed = closed?;
+    let mut wants: Vec<Vec<u32>> = Vec::with_capacity(last);
+    for h in &hops {
+        match want_etypes(store, h.edge_label) {
+            Ok(w) => wants.push(w),
+            Err(()) => {
+                #[cfg(test)]
+                CLOSED_CHAIN_SERVED.with(|c| c.set(c.get() + 1));
+                return Some(scalar_num(0.0)); // an unknown edge type: no path
+            }
+        }
+    }
+    // Per-landing membership, built once: a landing passes every label test on it (the endpoint's include
+    // the final filter's). `None` is "no test".
+    let n = store.node_count();
+    let mask_of = |labels: &[&[String]]| -> Option<Vec<bool>> {
+        if labels.is_empty() {
+            return None;
+        }
+        let mut ok = vec![true; n];
+        for ls in labels {
+            let mut any = vec![false; n];
+            for l in ls.iter() {
+                for &id in store.nodes_with_label(l) {
+                    any[id as usize] = true;
+                }
+            }
+            for (o, a) in ok.iter_mut().zip(&any) {
+                *o &= *a;
+            }
+        }
+        Some(ok)
+    };
+    let masks: Vec<Option<Vec<bool>>> = hops
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let mut ls = h.labels.clone();
+            if i + 1 == last {
+                ls.extend(end_labels.iter().copied());
+            }
+            mask_of(&ls)
+        })
+        .collect();
+    let sources: Vec<u32> = match leaf_label {
+        Some(l) => store.nodes_with_label(l).to_vec(),
+        None => (0..n as u32).collect(),
+    };
+    // Dense counts reset through a TOUCHED list, so a source costs its own frontier, not the graph.
+    let mut cur = vec![0f64; n];
+    let mut next = vec![0f64; n];
+    let mut cur_touched: Vec<u32> = Vec::new();
+    let mut next_touched: Vec<u32> = Vec::new();
+    let mut total = 0f64;
+    for &s in &sources {
+        cur[s as usize] = 1.0;
+        cur_touched.push(s);
+        for (i, h) in hops.iter().enumerate() {
+            let mask = masks[i].as_deref();
+            for &v in &cur_touched {
+                let c = cur[v as usize];
+                for_each_nbr(store, v, h.dir, &wants[i], h.double_loops, |nbr, _| {
+                    if mask.is_none_or(|m| m[nbr as usize]) {
+                        let cell = &mut next[nbr as usize];
+                        if *cell == 0.0 {
+                            next_touched.push(nbr);
+                        }
+                        *cell += c;
+                    }
+                });
+            }
+            for &v in &cur_touched {
+                cur[v as usize] = 0.0;
+            }
+            cur_touched.clear();
+            std::mem::swap(&mut cur, &mut next);
+            std::mem::swap(&mut cur_touched, &mut next_touched);
+        }
+        let at_source = cur[s as usize];
+        total += if closed {
+            at_source
+        } else {
+            cur_touched.iter().map(|&v| cur[v as usize]).sum::<f64>() - at_source
+        };
+        for &v in &cur_touched {
+            cur[v as usize] = 0.0;
+        }
+        cur_touched.clear();
+    }
+    #[cfg(test)]
+    CLOSED_CHAIN_SERVED.with(|c| c.set(c.get() + 1));
+    Some(scalar_num(total))
+}
+
 /// The frontier sibling of [`try_scan_distinct_count`]: `count(DISTINCT <frontier prop>)`
 /// over a hop chain, deduped over the DISTINCT reached endpoints (`frontier_counts`) rather
 /// than materializing the exploded path multiset and byte-keying every row through the
