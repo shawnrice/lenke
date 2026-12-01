@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2721: SHIPPED — a LABELLED multi-hop `COUNT { .. }` over a large batch is counted backward over the graph: `MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })` 55.1-55.4 -> 4.78-4.79 ms at fanout 6 (11.5x), 117.4 -> 8.1 at 8 (14.5x)
+
+### THE MECHANISM
+
+Round 13's third row. `degree_count_subquery` answers an UNFILTERED hop chain (and one label on the last landing) by a
+degree product; a label on a MIDDLE landing declines it, because a degree cannot say which edges land on a node that
+passes. The body then ran item 2692's blocked enumeration: 4.3M sub-rows tallied per anchor.
+
+### THE CHANGE (evaluator.rs, `labeled_chain_count_subquery`)
+
+For item 2718's chain shape (`exists_hop_chain`: a straight chain of two or more hops off one outer slot, `IsLabeled`
+filters at any landing, no bound edge), over a batch at least a quarter of the node count: `w[L](v)` is 1 where `v`
+passes the last landing's labels; `w[i](v)` is the sum of `w[i+1]` over the neighbours `v` reaches by hop `i` (every
+edge once, a `both()` self-loop twice where the plan sets `double_loops`), kept only where `v` passes landing `i`'s
+labels; a row's count is the sum of `w[1]` over its anchor's first-hop neighbours. O(hops x E) once for the batch.
+Integer path counts are exact in `f64` below 2^53 — where the enumeration's own `+1` tally would also stop being exact —
+so the order of addition cannot change a count. A smaller batch keeps the blocked enumeration (a one-row lookup must
+not pay for the whole graph). `ExistsHop` gained the `double_loops` field the count needs.
+
+RUNG PRECEDENCE: item 2692's test asserted its blocked route ran for `COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) }`, a pure-label
+chain this rung now takes first. Retargeted to the same chain with a property predicate (`WHERE z.n >= 0`), which this
+rung declines, so it keeps testing what it was written to test.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds at F=6, medians; answers identical)
+
+```text
+                                                                          HEAD -> POST
+    sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })   F=6   55.13-55.38 -> 4.78-4.79 ms   4320000
+                                                             F=8  117.38       -> 8.07        10240000
+```
+
+### TEETH
+
+`a_labelled_count_subquery_matches_the_grouped_path_count` — PER ROW (a sum could hide compensating errors), against
+`MATCH (a:P), <chain> RETURN a.n, count(*)`: the non-zero rows equal it and there is one row per anchor; out, in and
+undirected chains, labels at every landing, an unknown edge type, dead ends, parallel edges and a self-loop; and Gremlin
+`local(both()...count())` zipped by stream order against `select('a').groupCount()`, where the self-loop vertex counts
+its loop twice. A `cfg(test)` counter asserts the programme ran.
+
+Six mutants behind the baseline gate, all caught: `gate-off`, `last-labels-off`, `mid-labels-off`, `wrong-landing`,
+`no-double-loops` (survived GQL-only — GQL never sets the flag — and is why the Gremlin case exists), `first-out`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1534 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2720: SHIPPED — `count(DISTINCT <endpoint node>)` is the number of distinct reached nodes, read off `frontier_counts`: `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z)` 106.1-106.5 -> 0.68-0.72 ms at fanout 6 (~150x), 239.7-241.8 -> 0.81-0.82 at 8 (~295x). Opens ROUND 13.
 
 ### ROUND 13 CENSUS (wasm, N=20,000, F=6; post item 2719; memory grew 0.00 MiB on every row)
@@ -134157,7 +134202,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     GQL  RETURN count(DISTINCT z)  (three hops)                    105.65 ms   <- THIS ITEM: 0.70
     GQL  RETURN a.k, avg(z.n)  (three hops, by SOURCE key)          87.82
-    GQL  sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })      55.29
+    GQL  sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })      55.29   <- item 2721: 4.8
          groupCount().by('k')  (three hops, by ENDPOINT key)        49.13
          coalesce(values('zz'), values('n')).sum()  (two hops)      42.74
          choose(has(k, gt(50)), values('n'), constant(0)).sum()      19.00

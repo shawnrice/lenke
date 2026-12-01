@@ -41910,7 +41910,9 @@ fn a_correlated_count_runs_per_block_of_outer_rows() {
     let st = distinct_fixture();
     let blocked = || super::evaluator::COUNT_SUB_BLOCKED.with(|c| c.get());
     for q in [
-        "MATCH (a:P) RETURN a.n AS n, COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) } AS c",
+        // A pure-LABEL chain is item 2721's (counted backward over the graph, above this rung), so the
+        // labelled chain carries a property predicate to keep testing the blocked enumeration.
+        "MATCH (a:P) RETURN a.n AS n, COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) WHERE z.n >= 0 } AS c",
         "MATCH (a) RETURN a.n AS n, COUNT { (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 40 } AS c",
         "MATCH (a) RETURN a.n AS n, COUNT { (a)-[:E]->(x)-[:E]->(z) WHERE z.k < a.k } AS c",
     ] {
@@ -44043,4 +44045,120 @@ fn count_distinct_of_the_endpoint_is_the_reached_set() {
         let _ = rows(q);
         assert_eq!(served(), before, "must not take the arm: {q}");
     }
+}
+
+// ---- item 2721: a labelled multi-hop COUNT subquery is counted backward over the graph ----------------------
+
+/// `MATCH (a:P) RETURN a.n, COUNT { <labelled chain> }` answers per row from `labeled_chain_count_subquery`. The
+/// oracle is the grouped path count `MATCH (a:P), <chain> RETURN a.n, count(*)` (another route): every non-zero
+/// row must equal it, and the zero rows must be exactly the anchors it does not list. A sparse graph with dead
+/// ends, two labels, a self-loop and parallel edges; out, in and undirected chains; labels at every landing; an
+/// unknown edge type (all zero). A counter asserts the programme ran.
+#[test]
+fn a_labelled_count_subquery_matches_the_grouped_path_count() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    if i % 3 == 0 { &["Q"] } else { &["P"] },
+                    &[("n", n_val(i as f64))],
+                )
+            })
+            .collect();
+        for i in 0..n {
+            if i % 5 == 0 {
+                continue;
+            }
+            b.edge(ids[i], ids[(i * 7 + 2) % n], "E");
+            b.edge(ids[i], ids[(i * 11 + 5) % n], "E");
+            if i % 9 == 0 {
+                b.edge(ids[i], ids[(i * 7 + 2) % n], "E"); // a parallel edge
+            }
+        }
+        b.edge(ids[4], ids[4], "E"); // a self-loop
+        b.build()
+    };
+    let served = || super::evaluator::LABELED_COUNT_SERVED.with(|c| c.get());
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let mut r = run_tracked(&opt, &st).unwrap();
+        r.sort();
+        r
+    };
+    for chain in [
+        "(a)-[:E]->(x:P)-[:E]->(z:P)",
+        "(a)-[:E]->(x:P)-[:E]->(y)-[:E]->(z:Q)",
+        "(a)<-[:E]-(x:Q)<-[:E]-(z)",
+        "(a)-[:E]-(x:P)-[:E]-(z:P)",
+        "(a)-[:E]->(x:P)-[:NOPE]->(z:P)",
+    ] {
+        let before = served();
+        let per_row = rows(&format!(
+            "MATCH (a:P) RETURN a.n AS n, COUNT {{ {chain} }} AS c"
+        ));
+        assert!(served() > before, "did not take the programme: {chain}");
+        let grouped = rows(&format!(
+            "MATCH (a:P), {chain} RETURN a.n AS n, count(*) AS c"
+        ));
+        let nonzero: Vec<String> = per_row
+            .iter()
+            .filter(|r| !r.ends_with("Num(0.0)"))
+            .cloned()
+            .collect();
+        assert_eq!(nonzero, grouped, "{chain}");
+        let anchors = rows("MATCH (a:P) RETURN a.n AS n");
+        assert_eq!(per_row.len(), anchors.len(), "{chain}: one row per anchor");
+    }
+    // Gremlin `both()` keeps BOTH copies of a self-loop (`double_loops`); GQL never sets it. Per vertex,
+    // against `select('a').groupCount()` over the same walk.
+    let g = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    let before = served();
+    let per_vertex =
+        g("g.V().hasLabel('P').local(both('E').hasLabel('P').both('E').hasLabel('P').count())");
+    assert!(
+        served() > before,
+        "Gremlin both() count did not take the programme"
+    );
+    let names = g("g.V().hasLabel('P').values('n')");
+    let grouped = g("g.V().hasLabel('P').as('a').both('E').hasLabel('P').both('E').hasLabel('P').select('a').groupCount().by('n')");
+    // Stream order is a Gremlin contract, so `local` and `values` line up vertex by vertex.
+    let num = |r: &str| -> f64 {
+        let t: String = r
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        t.parse().unwrap_or_else(|e| panic!("{r:?}: {e}"))
+    };
+    let joined = grouped.join(" ");
+    let toks: Vec<f64> = joined
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|t| !t.is_empty())
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    let map: std::collections::HashMap<i64, i64> =
+        toks.chunks(2).map(|p| (p[0] as i64, p[1] as i64)).collect();
+    assert_eq!(per_vertex.len(), names.len());
+    for (c, n) in per_vertex.iter().zip(&names) {
+        let n = num(n) as i64;
+        assert_eq!(
+            num(c) as i64,
+            map.get(&n).copied().unwrap_or(0),
+            "vertex n={n}"
+        );
+    }
+    assert!(
+        map.contains_key(&4),
+        "the self-loop vertex must have paths: {map:?}"
+    );
 }

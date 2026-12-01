@@ -2894,6 +2894,11 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // row's sub-rows depend on that row alone, so the tallies are the same, and only one
             // block's sub-rows are ever held. `MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->
             // (z:P) })` held all 720,000 sub-rows at once: 20.25 MiB at fanout 6.
+            // A LABELLED multi-hop chain over a batch that covers a good part of the graph (item 2721):
+            // per-landing path counts by dynamic programming over the whole graph, O(hops x E) once.
+            if let Some(counts) = labeled_chain_count_subquery(body, *outer_width, store, batch) {
+                return Ok(Col::Num(counts));
+            }
             if let Some(counts) = blocked_count_subquery(body, store, batch) {
                 return Ok(Col::Num(counts));
             }
@@ -3192,6 +3197,8 @@ thread_local! {
 /// landing node must carry (each an `any of`, ANDed).
 struct ExistsHop<'a> {
     dir: Dir,
+    /// Gremlin `both()` visits a self-loop twice (item 2721's count reads it; existence does not care).
+    double_loops: bool,
     want: Vec<u32>,
     labels: Vec<&'a [String]>,
 }
@@ -3250,6 +3257,7 @@ fn exists_hop_chain<'a>(
             from,
             dir,
             edge_label,
+            double_loops,
             ..
         } = expand
         else {
@@ -3276,6 +3284,7 @@ fn exists_hop_chain<'a>(
         };
         hops.push(ExistsHop {
             dir: *dir,
+            double_loops: *double_loops,
             want,
             labels: labels.into_iter().map(|(_, l)| l).collect(),
         });
@@ -3324,4 +3333,96 @@ fn exists_path(
         dead.insert((level as u32, v));
     }
     found
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many COUNT columns item 2721's dynamic programme answered.
+    pub(crate) static LABELED_COUNT_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2721: `COUNT { (a)-[..]->(x:L)-[..]->(z:M) }` — a straight chain of two or more hops off one outer
+/// slot with LABEL filters at any landing (item 2718's `exists_hop_chain` shape) — answered for a whole batch
+/// by counting backward: `w[L](v)` is 1 where `v` passes the last landing's labels, `w[i](v)` is the sum of
+/// `w[i+1]` over the neighbours `v` reaches by hop `i` (each edge once, a `both()` self-loop twice where the
+/// plan says so), kept only where `v` passes landing `i`'s labels; a row's count is the sum of `w[1]` over its
+/// anchor's first-hop neighbours. Integer path counts are exact in `f64` below 2^53, so the order of addition
+/// cannot change one. O(hops x E) for the batch, so only when the batch is at least a quarter of the node
+/// count; a smaller one keeps the blocked enumeration. `sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })`
+/// over 20,000 anchors enumerated 4.3M sub-rows: 55 ms at fanout 6.
+fn labeled_chain_count_subquery(
+    body: &Plan,
+    outer_width: usize,
+    store: &Store,
+    batch: &Batch,
+) -> Option<Vec<f64>> {
+    if batch.slots.len() != outer_width {
+        return None;
+    }
+    let (from, hops) = exists_hop_chain(body, outer_width, store)?;
+    let Some(Col::Nodes(anchors)) = batch.slots.get(from) else {
+        return None;
+    };
+    let n = store.node_count();
+    if anchors.len().saturating_mul(4) < n {
+        return None;
+    }
+    #[cfg(test)]
+    LABELED_COUNT_SERVED.with(|c| c.set(c.get() + 1));
+    let Some(hops) = hops else {
+        return Some(vec![0f64; anchors.len()]); // an unknown edge type: no path
+    };
+    let passes = |labels: &[&[String]], v: u32| {
+        labels
+            .iter()
+            .all(|ls| ls.iter().any(|l| store.is_labeled(v, l)))
+    };
+    let last = hops.len();
+    // w for landing `last`: 1 where the node passes the last hop's labels.
+    let mut w: Vec<f64> = (0..n as u32)
+        .map(|v| {
+            if passes(&hops[last - 1].labels, v) {
+                1.0
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    // Landings last-1 .. 1: w_i(v) = [v passes landing i] * sum over hop i of w_{i+1}.
+    for i in (1..last).rev() {
+        let hop = &hops[i];
+        let mut next = vec![0f64; n];
+        for v in 0..n as u32 {
+            if !passes(&hops[i - 1].labels, v) {
+                continue;
+            }
+            let mut acc = 0f64;
+            for_each_nbr(store, v, hop.dir, &hop.want, hop.double_loops, |nbr, _| {
+                acc += w[nbr as usize]
+            });
+            next[v as usize] = acc;
+        }
+        w = next;
+    }
+    let first = &hops[0];
+    Some(
+        anchors
+            .iter()
+            .map(|&a| {
+                if a == u32::MAX {
+                    return 0f64; // the OPTIONAL sentinel expands to nothing
+                }
+                let mut acc = 0f64;
+                for_each_nbr(
+                    store,
+                    a,
+                    first.dir,
+                    &first.want,
+                    first.double_loops,
+                    |nbr, _| acc += w[nbr as usize],
+                );
+                acc
+            })
+            .collect(),
+    )
 }
