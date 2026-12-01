@@ -2506,13 +2506,23 @@ fn count_blind(p: &Plan) -> bool {
     // binder that divides by zero passed it and had its fault dropped
     // (`let-subquery-inline.test.ts`, "a ZERO-read binder is still EVALUATED"). Only reads that
     // cannot fail: a slot, a constant, a property, the path itself, and the vertex path render.
-    let infallible = |e: &Expr| match e {
-        Expr::Slot(_) | Expr::Lit(_) | Expr::Prop { .. } | Expr::Path => true,
-        Expr::Call { name, args } => {
-            name == "path_nodes" && matches!(args.as_slice(), [Expr::Path])
+    fn infallible(e: &Expr) -> bool {
+        match e {
+            Expr::Slot(_) | Expr::Lit(_) | Expr::Prop { .. } | Expr::Path => true,
+            Expr::Call { name, args } => {
+                name == "path_nodes" && matches!(args.as_slice(), [Expr::Path])
+            }
+            // Item 2674: a map / list LITERAL of infallible parts cannot raise either — its keys
+            // are literal strings — and a projection of one keeps every row (`omit_absent` drops
+            // ENTRIES, never rows). Gremlin `project('a','b').by('k').by('n').count()` lowers to
+            // exactly that and held 61.50 MiB at fanout 6 building maps nobody read.
+            Expr::MapLit { entries, .. } => entries.iter().all(|(_, v)| infallible(v)),
+            Expr::List { items } => items.iter().all(infallible),
+            // GQL's map literal `{a: ..}` is a `Record`; same reasoning.
+            Expr::Record { fields } => fields.iter().all(|(_, v)| infallible(v)),
+            _ => false,
         }
-        _ => false,
-    };
+    }
     match p {
         Plan::PathRecord { .. } => true,
         Plan::Project { items, .. } => items.iter().all(|(_, e)| infallible(e)),

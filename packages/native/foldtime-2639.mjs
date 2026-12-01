@@ -148,6 +148,8 @@ const SHAPES = {
   q5pct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN percentile_cont(z.k, 0.5) AS p',
   q5pctn:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, percentile_disc(z.n, 0.9) AS p',
+  // Item 2674: a count is blind to a project() map.
+  g6project: "g.V().out('E').out('E').out('E').project('a', 'b').by('k').by('n').count()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

@@ -40637,3 +40637,96 @@ fn a_projection_ending_a_reducing_local_keeps_its_rows() {
     );
     assert!(raw("g.V().local(out().values('k').math('_ / 0').count())").is_err());
 }
+
+// ---- item 2674: a row count is blind to a map / list literal of infallible parts ----------------
+
+/// `project(..).by(..).count()` (a `MapLit` projection) answers as the RAW plan does and keeps no
+/// map; a map or list literal holding a RAISING entry is not peeled — the query still raises.
+#[test]
+fn a_row_count_is_blind_to_an_infallible_map_literal() {
+    let st = cyclic_fixture();
+    for q in [
+        "g.V().out().out().project('a', 'b').by('k').by(id()).count()",
+        "g.V().out().project('a').by('k').count()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+        if !q.contains("id()") {
+            assert!(!plan_has(&opt, "MapLit"), "{q}: {opt:?}");
+        }
+    }
+    // A Gremlin `MapLit` holding a RAISING entry, built by hand (no Gremlin step projects a fallible
+    // value into `project()` here): the count must still raise.
+    let maplit_raises = Plan::Aggregate {
+        input: Box::new(Plan::Project {
+            input: Box::new(Plan::Scan { label: None }),
+            items: vec![(
+                "project".to_string(),
+                Expr::MapLit {
+                    entries: vec![(
+                        "a".to_string(),
+                        Expr::Arith {
+                            op: crate::ir::ArithOp::Div,
+                            left: Box::new(Expr::Prop {
+                                slot: 0,
+                                key: "k".to_string(),
+                            }),
+                            right: Box::new(Expr::Lit(Value::Num(0.0))),
+                        },
+                    )],
+                    omit_absent: true,
+                },
+            )],
+        }),
+        keys: Vec::new(),
+        aggs: vec![crate::ir::Agg {
+            func: crate::ir::AggFn::Count,
+            arg: None,
+            distinct: false,
+            name: "count".to_string(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        }],
+    };
+    let opt =
+        crate::opt::optimize_indexed(maplit_raises.clone(), &st as &dyn crate::opt::IndexOracle);
+    assert!(
+        run_tracked(&maplit_raises, &st).is_err(),
+        "the oracle must raise"
+    );
+    assert!(
+        run_tracked(&opt, &st).is_err(),
+        "a raising MapLit entry must not be peeled"
+    );
+    let ds = distinct_fixture();
+    for (q, raises) in [
+        (
+            "MATCH (n) WITH {a: n.k, b: [n.k, n.s]} AS m RETURN count(*) AS c",
+            false,
+        ),
+        (
+            "MATCH (n) WITH {a: n.k / 0} AS m RETURN count(*) AS c",
+            true,
+        ),
+        (
+            "MATCH (n) WITH [n.k, n.k / 0] AS m RETURN count(*) AS c",
+            true,
+        ),
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &ds as &dyn crate::opt::IndexOracle);
+        let (r, o) = (run_tracked(&raw, &ds), run_tracked(&opt, &ds));
+        assert_eq!(r.is_err(), raises, "the oracle: {q}");
+        assert_eq!(o.is_err(), raises, "{q}: {o:?}");
+        if !raises {
+            assert_eq!(o.unwrap(), r.unwrap(), "{q}");
+            assert!(!plan_has(&opt, "Record"), "{q}: {opt:?}");
+        }
+    }
+}

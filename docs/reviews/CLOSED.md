@@ -134150,6 +134150,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2674: SHIPPED — a row count is blind to a map / list / record literal of infallible parts: Gremlin `out()x3.project('a','b').by('k').by('n').count()` 61.50 / 172.06 MiB -> 0.00 at fanout 6 / 8, and 486-501 -> 0.71 ms (~700x)
+
+### THE SHAPE
+
+Round 6's only memory target. `project('a','b').by('k').by('n')` lowers to `Project [MapLit {a: Prop k,
+b: Prop n}]`; a count over it built one map per row (4.3M at fanout 6) that nothing read. Item 2659's
+count-blind peel declined it: its infallible WHITELIST had `Slot` / `Lit` / `Prop` / `Path` /
+`path_nodes(Path)` and no literal containers.
+
+### THE CHANGE (opt.rs, `count_blind`'s whitelist, now a recursive fn)
+
+A `MapLit` (Gremlin `project()`), `List`, or `Record` (GQL's `{a: ..}` map literal) is infallible when
+every part is: its keys are literal strings, and a projection of one keeps every row (`omit_absent`
+drops ENTRIES, never rows). The count then reaches the existing hop-count arithmetic — the same
+~1000x the bare chain gets.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                              peak HEAD -> POST       time HEAD -> POST (ms)
+    project('a','b').by('k').by('n').count()  F=6   61.50 -> 0.00 MiB    486.3-501.4 -> 0.71-0.72  ~700x
+                                              F=8  172.06 -> 0.00
+                                              F=2                          17.86 -> 0.37-0.38
+    hop3sum (CONTROL)                                                      flat
+```
+
+### TEETH
+
+`a_row_count_is_blind_to_an_infallible_map_literal` — Gremlin `project(..).count()` shapes raw against
+optimized (no `MapLit` left); GQL `{a: n.k, b: [n.k, n.s]}` peeled (no `Record` left); a RAISING entry
+kept: GQL `{a: n.k / 0}` (a `Record`) and `[n.k, n.k / 0]` (a `List`), and a HAND-BUILT `MapLit` holding
+`n.k / 0` — each still raises.
+
+**The first draft's raising "map" case was a `Record`, not a `MapLit`** — GQL lowers `{..}` to
+`Expr::Record`; only Gremlin `project()` emits `MapLit` — so `maplit-any` SURVIVED. The fix was to
+whitelist `Record` too (its own reasoning) and hand-build the raising `MapLit`, since no Gremlin step
+here projects a fallible value into `project()`. Then five mutants behind the baseline gate, all
+caught: `maplit-any`, `list-any`, `maplit-off`, `record-any`, `record-off`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1490 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2673: FIXED — a WRONG ANSWER: Gremlin `local(<hops>.values(k) / id() / label() .fold())` answered `[]` per vertex and `local(<hops>.values(k).count())` answered 0, ONE hop included — the trailing projection dropped the provenance column
 
 ### THE MECHANISM
@@ -134315,7 +134358,7 @@ Gap recorded: the Gremlin fuzzer does not generate a multi-hop `local(...)`.
           ANY SHORTEST + count, WITH a, sum() then max(), WITH .. count WHERE c > 10,
           aggregate('x').count(), sack().sum(), valueMap('k').dedup().count()
     12.19 MiB  OPTIONAL MATCH after a hop, count(z)
-    61.50 MiB  project('a','b').by('k').by('n').count()   <- a count-blind candidate (MapLit)
+    61.50 MiB  project('a','b').by('k').by('n').count()   <- a count-blind candidate (MapLit) <- DONE, item 2674
 ```
 
 GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
