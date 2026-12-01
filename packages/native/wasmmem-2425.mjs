@@ -144,6 +144,8 @@ const SHAPES = {
     'MATCH (a:P) CALL (a) { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c } RETURN sum(c) AS s',
   q4exists:
     'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
+  q4exists2:
+    'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.n = 7 } RETURN a.k AS k',
   q4countsub: 'MATCH (a:P) RETURN sum(COUNT { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) }) AS s',
   q4varorder: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
   q4vardistinct: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN DISTINCT z.k AS k',

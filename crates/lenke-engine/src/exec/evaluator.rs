@@ -2791,21 +2791,44 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // tagging each with a unique provenance id so surviving sub-rows point
             // back to the outer row they came from. An outer row is TRUE iff at
             // least one sub-row carries its id.
+            //
+            // ITEM 2665: in BLOCKS of outer rows. Running every outer row at once materialized the
+            // body's whole expansion — `WHERE EXISTS { (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE
+            // z.k = 3 }` over 20,000 nodes held 207.63 MiB at fanout 6 for one count. Blocks are
+            // sized like the other streamed drivers (items 2639 / 2658): 64 outer rows first, then
+            // ~65,536 MATERIALIZED sub-rows per block (`SizedBody`). The provenance id stays the
+            // GLOBAL row index, so `hit` is filled exactly as before; the body evaluates the same
+            // rows in the same order, so a fault surfaces as it did.
             let n = batch.rows();
             let prov = batch.slots.len(); // provenance rides at the first free slot
-            let mut slots = batch.slots.clone();
-            slots.push(Col::Num((0..n).map(|i| i as f64).collect()));
-            // The body reads no path (EXISTS discards lineage), so seed without one.
-            let seed = Batch::of(slots);
-            let survivors = pull_body(body, store, &seed)?;
             let mut hit = vec![false; n];
-            if let Some(Col::Num(ids)) = survivors.slots.get(prov) {
-                for &id in ids {
-                    let i = id as usize;
-                    if i < n {
-                        hit[i] = true;
+            let sized = super::SizedBody::new(body);
+            let forced = super::aggregation::forced_fold_block().map(|b| b.max(1));
+            let (mut start, mut block, mut made_so_far) = (0usize, forced.unwrap_or(64), 0usize);
+            while start < n {
+                let end = start.saturating_add(block).min(n);
+                let mut slots = if start == 0 && end == n {
+                    batch.slots.clone()
+                } else {
+                    batch.gather(&(start..end).collect::<Vec<usize>>()).slots
+                };
+                slots.push(Col::Num((start..end).map(|i| i as f64).collect()));
+                // The body reads no path (EXISTS discards lineage), so seed without one.
+                let seed = Batch::of(slots);
+                let (survivors, made) = sized.run(store, &seed)?;
+                if let Some(Col::Num(ids)) = survivors.slots.get(prov) {
+                    for &id in ids {
+                        let i = id as usize;
+                        if i < n {
+                            hit[i] = true;
+                        }
                     }
                 }
+                made_so_far += made;
+                block = forced.unwrap_or_else(|| {
+                    (65_536usize.saturating_mul(end) / made_so_far.max(1)).clamp(1, 65_536)
+                });
+                start = end;
             }
             Col::Bool(hit)
         }

@@ -134150,6 +134150,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2665: SHIPPED — a correlated `EXISTS` runs its body in row-sized BLOCKS of outer rows: `WHERE EXISTS { (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*)` 207.63 / 540.75 MiB -> 0.00 at fanout 6 / 8, ~8% faster at 6
+
+### THE SHAPE
+
+From item 2663's round-4 sweep. `Filter { Scan(P), Exists { body } }`. Past the one-hop fast paths,
+the general correlated EXISTS ran its body over ALL outer rows at once, each tagged with a provenance
+id (its row index), and marked a row TRUE when any surviving sub-row carried its id. So the body's
+whole expansion for every outer row materialized together.
+
+### THE CHANGE (evaluator.rs, the general `Expr::Exists` arm)
+
+The same run, in blocks of outer rows sized like the other streamed drivers (items 2639 / 2658): 64
+outer rows first, then ~65,536 MATERIALIZED sub-rows per block (`SizedBody`, before a top filter), at
+most 65,536 rows. The provenance id stays the GLOBAL row index, so `hit` is filled exactly as before;
+the body evaluates the same rows in the same order, so a fault surfaces as it did. One block (a small
+outer batch) clones the slots as before; others gather their row range.
+
+NOT TAKEN, same shape, same fix: the general `CountSubquery`, `CollectSubquery` and `AggSubquery`
+arms just below run the identical all-rows provenance sub-run. Round 4 found them bounded through
+other routes (`COUNT {}` hit the degree path), so no measured target yet.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                              peak HEAD -> POST     time HEAD -> POST (ms)
+    EXISTS { 3 hops WHERE z.k = 3 } count  F=6  207.63 -> 0.00    62.0-62.2 -> 56.8-57.2   ~8% faster
+                                           F=8  540.75 -> 0.00
+                                           F=2                     2.54-2.56 -> 2.63-2.72   +3-7% (~0.1 ms:
+                                                                   the 64-row first block adds blocks)
+    EXISTS { 2 hops WHERE z.n = 7 } rows   F=8   29.50 -> 0.00    F=4: 3.60-3.64 -> 3.65-3.67  flat
+    EXISTS { 1 hop } (the fast path, untouched)                    1.46-1.47 -> 1.46-1.50   flat
+    hop3sum (CONTROL)                                              flat
+```
+
+### TEETH
+
+`exists_in_blocks_answers_as_the_whole_batch` — through the whole query, blocks of 1 and 7 against ONE
+block (`usize::MAX`: the old whole-batch run): a selective three-hop body returning rows, a body true
+for every row, one true for none, `NOT EXISTS`, an EXISTS projected in RETURN, and a body that raises
+on every row (both must raise).
+
+Mutants on a GREEN baseline (1481): `local-provenance` and `one-block-only` caught;
+`hit-drops-last-row` caught (by the new test and an existing one — note the oracle runs the same code
+at one block, so a mutant breaking every block size alike is caught only by other tests);
+`size-on-survivors` SURVIVES as predicted (memory only). A `block-skips-a-row` mutant did not compile
+and was replaced.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1481 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2664: SHIPPED — a bare `count(*)` over `UNION ALL` is the SUM of each arm's count: `CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)` 219.81 / 522.31 MiB -> 0.00 at fanout 6 / 8, and 121 -> 1.2 ms (~100x)
 
 ### THE SHAPE
@@ -134205,7 +134256,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     MATCH <3 hops> RETURN z.k AS k UNION MATCH <3 hops> RETURN z.n AS k   531.81 MiB (20,000 rows)
     CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)                  219.81 MiB (1 row) <- DONE, item 2664
     MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE z.k = 3 }
-      RETURN count(*)                                                     207.63 MiB (1 row)
+      RETURN count(*)                                                     207.63 MiB (1 row) <- DONE, item 2665
     MATCH <3 hops> RETURN stddev_pop(z.k)                                  97.63 MiB  <- this item
     count(DISTINCT [a.k, z.k])  5.31;  sum(path_length(p)) over {1,3}  12.13 then the var-length cap
     0.00: CALL (a) { count } + sum, COUNT { } subquery sum, {1,3} DISTINCT, avg, WHERE + count,

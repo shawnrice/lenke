@@ -112,6 +112,13 @@ const SHAPES = {
     'CALL { MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k } RETURN count(*) AS c',
   q4unionall3:
     'CALL { MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN z.k AS k } RETURN count(*) AS c',
+  // Item 2665: a correlated EXISTS runs its body in row-sized blocks of outer rows.
+  q4exists:
+    'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
+  q4exists2:
+    'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.n = 7 } RETURN a.k AS k',
+  q4exists1:
+    'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

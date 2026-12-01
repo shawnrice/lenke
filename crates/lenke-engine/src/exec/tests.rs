@@ -40014,3 +40014,49 @@ fn a_union_all_count_is_the_sum_of_the_arm_counts() {
         "the Aggregate arm must reach the route"
     );
 }
+
+// ---- item 2665: a correlated EXISTS runs in blocks of outer rows -------------------------------
+
+/// The EXISTS body run in blocks of 1 and 7 outer rows against ONE block (`usize::MAX` — the old
+/// whole-batch run), through the whole query: a selective three-hop body, a body true for every
+/// row, one true for none, `NOT EXISTS`, an EXISTS inside a RETURN expression, and a body that
+/// RAISES on every row (both must raise).
+#[test]
+fn exists_in_blocks_answers_as_the_whole_batch() {
+    let st = null_bearing_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    for q in [
+        "MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z:P) WHERE z.k = 3.5 } RETURN a.s AS s, a.k AS k",
+        "MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.k > 0 } RETURN count(*) AS c",
+        "MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.k > 1000 } RETURN count(*) AS c",
+        "MATCH (a:P) WHERE NOT EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.k = 3.5 } RETURN a.k AS k",
+        "MATCH (a:P) RETURN a.s AS s, EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.s = 's3' } AS e",
+    ] {
+        let plan = optimized(q, &st);
+        let want = with_fold_block(usize::MAX, || pull(&plan, &st, false)).unwrap();
+        for block in [1usize, 7] {
+            let got = with_fold_block(block, || pull(&plan, &st, false)).unwrap();
+            assert_eq!(rows(&got), rows(&want), "block {block}: {q}");
+        }
+    }
+    let q = "MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.k / 0 > 1 } RETURN count(*) AS c";
+    let plan = optimized(q, &st);
+    assert!(
+        with_fold_block(usize::MAX, || pull(&plan, &st, false)).is_err(),
+        "{q}"
+    );
+    assert!(
+        with_fold_block(7, || pull(&plan, &st, false)).is_err(),
+        "{q}"
+    );
+}
