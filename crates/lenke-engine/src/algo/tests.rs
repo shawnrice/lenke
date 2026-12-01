@@ -1032,3 +1032,61 @@ fn peer_pressure_matches_the_map_reference() {
         }
     }
 }
+
+/// Item 2761: unweighted `closeness` sums distances from a reused scratch BFS instead of building `bfs_distances`'
+/// result per source. The ORACLE is the old formula on `bfs_distances` itself (unchanged): `1 / sum` of every reached
+/// distance, 0 when nothing is reached. Exact equality — the sums are of integers — on random graphs with isolated and
+/// send-only vertices, two edge types under four label filters, deletions, serial and on eight threads. Several
+/// sources per graph run through ONE scratch, so a missed reset of the distance array would surface.
+#[test]
+fn closeness_matches_the_bfs_distances_formula() {
+    for seed in 1..=10u64 {
+        let mut b = Builder::default();
+        let n = 30 + (seed as usize % 4) * 13;
+        let ids: Vec<u32> = (0..n).map(|_| b.node(&["N"], &[])).collect();
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = || {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) as usize
+        };
+        for i in 4..n {
+            for _ in 0..(1 + next() % 3) {
+                let to = next() % n;
+                b.edge(ids[i], ids[to], if next() % 3 == 0 { "B" } else { "A" });
+            }
+        }
+        let mut st = b.build();
+        if seed % 2 == 0 {
+            st.delete_node(ids[n / 2]);
+        }
+        for label in [None, Some("A"), Some("B"), Some("NOPE")] {
+            let want: Vec<(u32, f64)> = st
+                .all_nodes()
+                .into_iter()
+                .map(|v| {
+                    let sum: f64 = bfs_distances(&st, v, Dir::Out, label)
+                        .into_iter()
+                        .map(|(_, d)| f64::from(d))
+                        .sum();
+                    (v, if sum == 0.0 { 0.0 } else { 1.0 / sum })
+                })
+                .collect();
+            assert!(
+                want.iter().any(|&(_, c)| c > 0.0) || label == Some("NOPE"),
+                "seed {seed}: some reach"
+            );
+            assert_eq!(
+                closeness(&st, label, None, 1),
+                want,
+                "seed {seed}, label {label:?}, serial"
+            );
+            assert_eq!(
+                closeness(&st, label, None, 8),
+                want,
+                "seed {seed}, label {label:?}, 8 threads"
+            );
+        }
+    }
+}

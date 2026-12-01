@@ -1010,17 +1010,16 @@ pub fn closeness(
     // distances), so there is no cross-source reduction to pin — parallelizing the
     // outer per-source map is bit-identical to the serial map. The per-source sum
     // itself is over `bfs_distances`/`dijkstra_dist` output in ascending id, unchanged.
-    let closeness_of = |s: u32| -> (u32, f64) {
+    let want = want_etype(store, edge_label);
+    let n = store.node_count();
+    let closeness_of = |s: u32, scratch: &mut (Vec<u32>, Vec<u32>)| -> (u32, f64) {
         let sum = match weight_property {
-            None => {
-                // `bfs_distances` yields reached nodes (incl. the source at 0),
-                // ascending id — the same set/order the TS engine sums.
-                let mut acc = 0.0f64;
-                for (_, d) in bfs_distances(store, s, Dir::Out, edge_label) {
-                    acc += f64::from(d);
-                }
-                acc
-            }
+            // The same reached set the TS engine sums (the source at 0 included). Summed in BFS order rather than
+            // ascending id, which cannot change the result: the distances are integers, so their f64 sum below 2^53
+            // is exact in any order. A reused distance array and queue per worker (item 2761) — `bfs_distances`
+            // allocated an `Option<u32>` array of the node count, a `VecDeque` and a result vector of every reached
+            // pair per SOURCE, only for this to add the distances up.
+            None => bfs_distance_sum(store, s, want, &mut scratch.0, &mut scratch.1),
             Some(wk) => {
                 let dist = dijkstra_dist(store, s, Dir::Out, edge_label, wk);
                 let mut acc = 0.0f64;
@@ -1036,15 +1035,63 @@ pub fn closeness(
         (s, c)
     };
     let nodes = store.all_nodes();
+    let fresh = || (vec![u32::MAX; n], Vec::<u32>::new());
     #[cfg(feature = "parallel")]
     if threads > 1 {
         return parallel::with_pool(threads, || {
-            nodes.par_iter().map(|&s| closeness_of(s)).collect()
+            nodes
+                .par_iter()
+                .map_init(fresh, |scratch, &s| closeness_of(s, scratch))
+                .collect()
         });
     }
     #[cfg(not(feature = "parallel"))]
     let _ = threads;
-    nodes.iter().map(|&s| closeness_of(s)).collect()
+    let mut scratch = fresh();
+    nodes
+        .iter()
+        .map(|&s| closeness_of(s, &mut scratch))
+        .collect()
+}
+
+/// The sum of unweighted out-distances from `s` to every node it reaches — `bfs_distances` summed, without building
+/// its result (item 2761). `dist` is all `u32::MAX` on entry and is left so: only the visited nodes, which are exactly
+/// `queue`'s contents, are reset. `want` is `want_etype`'s answer: `None` (an unknown label) reaches nothing but the
+/// source, whose distance is 0.
+fn bfs_distance_sum(
+    store: &Store,
+    s: u32,
+    want: Option<Option<u32>>,
+    dist: &mut [u32],
+    queue: &mut Vec<u32>,
+) -> f64 {
+    let Some(want) = want else {
+        return 0.0;
+    };
+    if (s as usize) >= dist.len() || !store.is_alive(s) {
+        return 0.0;
+    }
+    queue.clear();
+    queue.push(s);
+    dist[s as usize] = 0;
+    let mut sum: u64 = 0;
+    let mut head = 0;
+    while head < queue.len() {
+        let v = queue[head];
+        head += 1;
+        let d = dist[v as usize];
+        sum += u64::from(d);
+        for_each_nbr(store, v, Dir::Out, want, |nbr| {
+            if dist[nbr as usize] == u32::MAX {
+                dist[nbr as usize] = d + 1;
+                queue.push(nbr);
+            }
+        });
+    }
+    for &v in queue.iter() {
+        dist[v as usize] = u32::MAX;
+    }
+    sum as f64
 }
 
 /// Strongly connected components (Tarjan, iterative): partition the directed graph

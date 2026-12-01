@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2761: SHIPPED — unweighted `closeness` sums distances from a reused per-worker scratch BFS instead of building `bfs_distances`' full result per source: 53.7-54.3 -> 44.7-46.0 ms (1.2x) at 2,000 nodes, identical values
+
+### PRICED BY READING
+
+`closeness` ran `bfs_distances` once per source, and that allocated a `Vec<Option<u32>>` of the node count, a
+`VecDeque`, and a result vector of every reached `(node, distance)` pair — for `closeness` to add the distances and drop
+everything. At 2,000 sources over 2,000 nodes that is ~27 µs a source, of which the BFS itself is most.
+`betweenness_source` has the same per-source shape (five or six vectors of the node count: `sigma`, `PredLists`,
+`dist`, `stack`, the queue, `delta`, `contrib`), but its allocations are the same order as its O(V+E) traversal, so it
+is priced separately rather than folded in here.
+
+### THE CHANGE (algo.rs)
+
+`bfs_distance_sum(store, s, want, dist, queue)`: a BFS over one reused `u32` distance array (`u32::MAX` = unvisited)
+and a `Vec` queue with a head index, summing distances as nodes are dequeued, and resetting only the visited nodes —
+which are exactly the queue's contents. One scratch per worker (`map_init` on the parallel path; one for the serial
+path). The weighted (`dijkstra_dist`) branch is unchanged, and so is the public `bfs_distances`.
+
+**The values cannot move.** The comment it replaced said the sum ran in ascending id, "the same set/order the TS engine
+sums". The SET is unchanged, and the order no longer matters: the distances are integers, so their `f64` sum below 2^53
+is exact in any order. The new comment says so. An unknown edge label (`want_etype` -> `None`) reaches nothing but the
+source, so its sum is 0 and its closeness 0, as before.
+
+### MEASURED (native `algo_bench -- run`, head and post binaries side by side, three rounds)
+
+```text
+                     HEAD                        POST
+    closeness        54.28 / 53.74 / 53.66   ->  44.71 / 46.03 / 44.69 ms   1.2x, outside this family's spread
+    betweenness     169.33 / 168.10 / 167.16  -> 167.96 / 167.84 / 168.39    control (separate code)
+    label_prop(10)   24.66 / 24.57 / 24.50   ->  25.03 / 24.47 / 24.52       control
+```
+
+A modest cut, because the traversal itself (`for_each_nbr` over the store's adjacency, a type test per edge) is most of
+each source's cost; the allocations were the part a reused scratch could remove without changing the walk.
+
+### TEETH
+
+`closeness_matches_the_bfs_distances_formula`: the old formula computed on the unchanged `bfs_distances` as the ORACLE
+— `1/sum` of every reached distance, 0 when none — against the new code on ten random graphs (isolated and send-only
+vertices, two edge types, a deleted vertex on half the seeds) under four label filters, serial and on eight threads,
+compared EXACTLY. Every graph runs many sources through one scratch, so a missed reset of the distance array surfaces.
+
+Three mutants behind the baseline gate, all caught: `no-reset`, `step-two` (distance + 2), `unknown-label-reaches`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1561 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2760: SHIPPED — native `peer_pressure` tallies cluster energy in a dense array with a touched list, as `label_propagation` already did, instead of a SipHash `HashMap` cleared and refilled per vertex per iteration: 43.4-44.0 -> 19.7 ms (2.2x) at 50,000 nodes, identical clusters
 
 ### ROUND 20 OPENED: the native graph algorithms (`algo_bench -- run`, one measured pass each)
