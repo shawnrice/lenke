@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2684: SHIPPED — the streamed fold's `sum` / `avg` of `nullif(x, <number>)` over a NUMBER column feeds `x` without the equal rows: GQL `RETURN sum(nullif(z.k, 3))` 65.9-67.0 -> 29.7-30.1 ms (2.2x), `avg(..)` 64.0-65.6 -> 29.0-30.1 ms
+
+### THE MECHANISM
+
+The last of round 8's priced speed rows. `nullif` is vectorized (`eval_nullif`, item 787), but it must
+return a boxed `Col::Gen` — a row can be NULL and `Col` has no nullable typed variant — so the fold read
+back a `Value` per row, after evaluating the literal into a broadcast column. A sum SKIPS a NULL, so
+the NULL rows need not exist at all.
+
+### THE CHANGE (aggregation.rs, `Acc::Sum` in `try_streamed_fold`)
+
+When the argument is `nullif(x, Lit(Num c))` and `x` evaluates to a `Col::Num`, feed `x`'s values that
+are `!= c` (`feed_nums`, keyless as one slice, grouped per row) and skip the general evaluation. Exact:
+`==` is `eval_nullif`'s own numeric comparison (NaN equals nothing, `-0.0 == 0.0`); the kept values are
+RAW, as `nullif` returns them; `x` is evaluated as before, so a fault declines the same way; a literal
+cannot fault. `Acc::Sum` also serves `avg`, whose count is of fed values — the skipped rows were NULLs,
+which it did not count either. DISTINCT never reaches this arm (the generic path above takes it). A
+null-bearing `x` (boxed) declines to the general path.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                              HEAD -> POST (ms)
+    RETURN sum(nullif(z.k, 3))           F=6  65.86-66.95 -> 29.70-30.14   2.2x
+    RETURN avg(nullif(z.k, 3))  (new row)     63.95-65.64 -> 28.99-30.07   2.2x
+    RETURN sum(z.k)            (CONTROL)      19.72-20.55 -> 19.62-20.43   flat
+    RETURN sum(abs(z.k - 50))  (CONTROL)      36.76-37.46 -> 36.71-36.86   flat
+    values('k').sum()          (CONTROL)      16.68-17.02 -> 16.77-16.96   flat
+    hop3sum                    (CONTROL, F=4)  6.19-6.45  ->  6.19-6.87    one-round outlier, else flat
+```
+
+Residual ~10 ms over `sum(z.k)`: the filtered `Vec<f64>` per block. Not chased.
+
+### TEETH
+
+`a_nullif_with_a_literal_folds_without_the_equal_rows` — the fold against the materialized aggregate
+(`with_fold_block(usize::MAX)`) at blocks 1 / 7 / 59: keyless and grouped, `sum` and `avg`, beside
+another aggregate, for five literals, plus a null-bearing `x` the arm declines. The first draft used
+literals 0-4 and its own guard (some `nullif` sum must differ from the plain sum) FAILED — the
+fixture's `k` is `i % 7 + 0.25`, so no literal matched and the arm was never exercised; the literals
+are now the fixture's values.
+
+Four mutants behind the baseline gate, all caught: `no-filter`, `lt-not-ne`, `group-zero`,
+`no-continue` (double feed).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1500 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 (first sweep, log kept), native `bun test` 1477 / 0,
+`bun run fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2683: SHIPPED — `coalesce` drops an ALL-NULL argument column after evaluating it: GQL `RETURN sum(coalesce(z.zz, z.k))` (no element carries `zz`) 100.9-104.2 -> 46.8-49.3 ms (2.1x)
 
 ### THE MECHANISM
@@ -134415,7 +134464,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
           values('k').is(gt(50)).count()           126 ms   <- has('k', gt(50)).count() 0.95 ms: 133x
           sum(size([z.k, z.n]))                    189   <- DONE item 2682: 20 ms (size of a literal folds)
           sum(coalesce(z.zz, z.k))                 104   <- item 2683: 47 ms (all-null column dropped; absent-key alloc open)
-          sum(nullif(z.k, 3))                       65
+          sum(nullif(z.k, 3))                       65   <- DONE item 2684: 30 ms (fold skips the equal rows)
           sum(abs(z.k - 50)) 37, WHERE a.k = z.k 45, math('_ + 1').by('k') 39, sack(sum).by('k') 44
 ```
 

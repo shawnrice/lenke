@@ -1529,6 +1529,37 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Sum(s) => {
+                    // `nullif(x, <number>)` over a NUMBER column (item 2684): a row equal to the
+                    // literal is NULL, which a sum skips, and any other row is the RAW `x` — so
+                    // feed `x`'s column without the equal rows. `eval_nullif` built a boxed `Gen`
+                    // of every row (and a broadcast column of the literal) for the fold to unbox
+                    // again: `sum(nullif(z.k, 3))` 65 ms at fanout 6 against `sum(z.k)`'s 20.
+                    // `x` is evaluated exactly as before, so a faulting `x` declines the same way;
+                    // a literal cannot fault; `==` is `eval_nullif`'s own numeric comparison
+                    // (NaN equals nothing, `-0.0 == 0.0`), and the kept values are raw.
+                    if let Some(Expr::Call { name, args }) = agg.arg.as_ref() {
+                        if let (true, [x, Expr::Lit(Value::Num(c))]) =
+                            (name == "nullif", args.as_slice())
+                        {
+                            if let Col::Num(xs) = eval(x, store, &b).ok()? {
+                                let c = *c;
+                                if keyless {
+                                    let kept: Vec<f64> =
+                                        xs.iter().copied().filter(|&v| v != c).collect();
+                                    s[0].feed_nums(&kept).ok()?;
+                                } else {
+                                    for (&v, &g) in xs.iter().zip(&group_of) {
+                                        if v != c {
+                                            s[g as usize]
+                                                .feed_nums(std::slice::from_ref(&v))
+                                                .ok()?;
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
                     // `aggregate` faults a numeric reducer over a graph-ELEMENT or LIST column
                     // before folding; decline rather than re-derive which message it picks.

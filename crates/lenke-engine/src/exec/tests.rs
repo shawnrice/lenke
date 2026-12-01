@@ -41384,3 +41384,54 @@ fn coalesce_drops_an_all_null_argument_column() {
         "{q}"
     );
 }
+
+// ---- item 2684: sum / avg of nullif(x, <number>) feeds x's column without the equal rows ----------
+
+/// The streamed fold's `nullif(x, <number>)` arm against the materialized aggregate, at several block
+/// sizes: keyless and grouped, `sum` and `avg`, beside another aggregate, five literals that are
+/// `fold_fixture`'s own `k` values (`i % 7 + 0.25`), and a null-bearing `x` the arm declines.
+/// The literal must actually REMOVE rows for some value — otherwise the arm is untested — so the
+/// plain `sum(c.k)` has to differ from at least one `nullif` sum.
+#[test]
+fn a_nullif_with_a_literal_folds_without_the_equal_rows() {
+    let st = fold_fixture(60, 3);
+    let mut differed = false;
+    for c in 0..5 {
+        for q in [
+            format!(
+                "MATCH (a)-[:E]->(b)-[:E]->(z) RETURN sum(nullif(z.k, {c}.25)) AS s, sum(z.k) AS t"
+            ),
+            format!(
+                "MATCH (a)-[:E]->(b)-[:E]->(z) RETURN avg(nullif(z.k, {c}.25)) AS v, count(*) AS n"
+            ),
+            format!("MATCH (a)-[:E]->(b)-[:E]->(z) RETURN a.k AS g, sum(nullif(z.k, {c}.25)) AS s"),
+            format!("MATCH (a)-[:E]->(b)-[:E]->(z) RETURN b.k AS g, avg(nullif(z.k, {c}.25)) AS v"),
+            // A NULL-bearing `x` (`m` is absent on two vertices in three) is a boxed column: the
+            // arm declines to the general path, which must agree.
+            format!(
+                "MATCH (a)-[:E]->(b)-[:E]->(z) RETURN sum(nullif(z.m, {c})) AS s, count(*) AS n"
+            ),
+        ] {
+            let plan = crate::gql::parse(&q).unwrap();
+            let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+            for block in [1usize, 7, 59] {
+                let before = fold_served();
+                let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+                assert_eq!(got, want, "block {block}: {q}");
+                assert_eq!(
+                    fold_served(),
+                    before + 1,
+                    "block {block} did not stream: {q}"
+                );
+            }
+        }
+        let p = |q: &str| fold_render(&run(&crate::gql::parse(q).unwrap(), &st));
+        differed |= p(&format!(
+            "MATCH (a)-[:E]->(b)-[:E]->(z) RETURN sum(nullif(z.k, {c}.25)) AS s"
+        )) != p("MATCH (a)-[:E]->(b)-[:E]->(z) RETURN sum(z.k) AS s");
+    }
+    assert!(
+        differed,
+        "no literal matched any z.k: the arm was never exercised"
+    );
+}
