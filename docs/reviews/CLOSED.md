@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2690: SHIPPED — `size(collect_list([DISTINCT] x))` whose list is read only through `size` is `count([DISTINCT] x)`: GQL `RETURN size(collect(DISTINCT z.k))` over three hops 102.2-103.2 -> 0.79-0.81 ms at fanout 6 (~128x), 243.8-244.4 -> 0.94-0.96 ms at fanout 8 (~255x)
+
+### THE MECHANISM
+
+The last of round 9's four spellings of the distinct-count question. It planned `Project [size(Slot 0)]
+<- Aggregate(collect_list(DISTINCT z.k))`: the fold (item 2653) built each group's list — deduping
+per row — only for `size` to read its length. Making `collect(DISTINCT)` itself faster was NOT taken:
+any route that reorders its list breaks the differential fuzzers, which compare lists positionally
+(CLAUDE.md, item 2404).
+
+### THE CHANGE (opt.rs, `size_of_collect_list`)
+
+The GQL sibling of item 2661 (Gremlin `fold().count(local)`). Over `Project <- Aggregate`, an aggregate
+`collect_list([DISTINCT] x)` at output slot `j`, read by the projection ONLY as `size(Slot j)` /
+`cardinality(Slot j)`, becomes `count([DISTINCT] x)` and those items read `Slot j`. Exact: GQL
+`collect_list` (`AggFn::CollectList`) SKIPS nulls, as `count(x)` does; under DISTINCT both dedup the
+non-null values by `group_key_into`; an empty or all-null group is `[]` (size 0) and a count of 0.
+Gremlin's `fold` (`AggFn::Collect`) KEEPS nulls and is excluded. Any other read of slot `j` — or one the
+conservative walker cannot classify — keeps the list.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    RETURN size(collect(DISTINCT z.k))           F=6  102.16-103.23 -> 0.79-0.81   ~128x
+                                                 F=8  243.77-244.40 -> 0.94-0.96   ~255x
+    RETURN count(DISTINCT z.k)   (the twin)      F=6    1.03-1.05   -> 1.06-1.08   flat
+    values('k').sum()            (CONTROL)       F=6   16.82-17.16  -> 17.04-17.18 flat
+    hop3sum                      (CONTROL, F=4)         6.13-6.51   -> 6.14-6.46   flat
+    MEMORY F=8: 0.00 -> 0.00 MiB
+```
+
+Round 9's distinct-count question now costs ~1 ms in all four spellings (`count(DISTINCT)`,
+`RETURN DISTINCT` item 2687, `dedup().count()` item 2688, `size(collect(DISTINCT))` this item).
+
+### TEETH
+
+`a_size_of_collect_list_is_a_count` — raw against optimized as multisets on a graph where `k` is STORED
+NULL on some vertices and ABSENT on others: DISTINCT and not, `cardinality`, grouped with two sized
+lists; the list STAYS when also returned, when read inside an expression (`size(..) + 1`), when only
+collected, and — the case the `walker-blind` mutant needed, which SURVIVED the first suite — when ONE
+slot is read both through `size` and as itself (`WITH collect(z.k) AS l RETURN size(l), l`; GQL gives a
+separately returned `collect` its own aggregate, so only a `WITH` shares the slot).
+
+Four mutants behind the baseline gate, all caught: `rule-off`, `walker-blind` (after the added case),
+`drop-distinct`, `slot-off-by-one`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (`type_complexity`:
+`AggKeys`), cargo test 1506 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11
+passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2689: SHIPPED — `try_node_grouped_count` sees through an endpoint `PropertyExists`: Gremlin `out()x3.groupCount().by('k')` 144.1-146.3 -> 47.6-48.9 ms at fanout 6 (3x), 335.9-341.6 -> 90.6-95.1 ms at fanout 8 (3.6x)
 
 ### THE MECHANISM
@@ -134312,7 +134364,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
     time (plain three-hop sum: 17-20 ms):
       SPELLING GAPS — one question, several costs:
         distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 (DONE item 2687: 1.1) |
-                     values('k').dedup().count() 48.70 (DONE item 2688: 1.1) | size(collect(DISTINCT z.k)) 103.91
+                     values('k').dedup().count() 48.70 (DONE item 2688: 1.1) | size(collect(DISTINCT z.k)) 103.91 (DONE item 2690: 0.8)
         top 10 by n: GQL ORDER BY n DESC LIMIT 10 0.78 | Gremlin order().by('n',desc)..values('n') 98.17  <- THIS ITEM
         count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89  <- item 2689: 48 (wasm gap open)
       OTHERS:

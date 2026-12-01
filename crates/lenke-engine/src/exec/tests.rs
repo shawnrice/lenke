@@ -41779,3 +41779,66 @@ fn a_grouped_count_takes_the_node_route_through_an_endpoint_exists() {
         );
     }
 }
+
+// ---- item 2690: size(collect_list(x)) read only through size is count(x) -------------------------
+
+/// `size(collect([DISTINCT] x))` whose list is read ONLY through `size` / `cardinality` becomes
+/// `count([DISTINCT] x)`. Raw against optimized (rows as multisets) on a graph where `k` is STORED NULL
+/// on some vertices and ABSENT on others — `collect` and `count` both skip them — keyless and grouped,
+/// DISTINCT and not; the list must STAY when it is also returned, read inside an expression, or
+/// read only as itself. The CollectList count in the optimized plan says which aggregates moved.
+#[test]
+fn a_size_of_collect_list_is_a_count() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("j", n_val((i % 5) as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let lists = |p: &Plan| format!("{p:?}").matches("CollectList").count();
+    let check = |q: String, left: usize| {
+        let raw = crate::gql::parse(&q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        assert_eq!(lists(&opt), left, "{q}: {opt:?}");
+    };
+    let m = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN ";
+    for (ret, left) in [
+        ("size(collect(DISTINCT z.k)) AS c", 0),
+        ("size(collect(z.k)) AS c", 0),
+        ("cardinality(collect(DISTINCT z.k)) AS c", 0),
+        (
+            "a.j AS g, size(collect(DISTINCT z.k)) AS c, size(collect(z.k)) AS d",
+            0,
+        ),
+        ("size(collect(z.k)) AS c, collect(z.k) AS l", 1),
+        ("size(collect(z.k)) + 1 AS c", 1),
+        ("collect(DISTINCT z.k) AS l", 1),
+    ] {
+        check(format!("{m}{ret}"), left);
+    }
+    // ONE slot read both through `size` and as itself (a `WITH` names the list once): it must stay.
+    let w = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH collect(z.k) AS l RETURN ";
+    check(format!("{w}size(l) AS c, l AS m"), 1);
+    check(format!("{w}size(l) AS c"), 0);
+}

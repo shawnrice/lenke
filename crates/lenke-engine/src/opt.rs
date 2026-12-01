@@ -2557,6 +2557,73 @@ fn one_column_dedup(input: &Plan) -> bool {
         if key_slots.as_slice() == [0] && width(inner) == 1)
 }
 
+/// Item 2690: `Project [.. size(Slot j) ..] <- Aggregate(.. collect_list([DISTINCT] x) at j ..)`, where
+/// slot `j` is read ONLY as `size(Slot j)` / `cardinality(Slot j)`, becomes the same aggregate with
+/// `count([DISTINCT] x)` at `j` and those items reading `Slot j`. Exact: GQL `collect_list`
+/// (`AggFn::CollectList`) SKIPS nulls, as `count(x)` does; under DISTINCT both dedup the non-null
+/// values by `group_key_into`; an empty or all-null group is `[]` (size 0) and a count of 0; both are
+/// numbers. Gremlin's `fold` (`AggFn::Collect`) KEEPS nulls and is item 2661's, not this. `RETURN
+/// size(collect(DISTINCT z.k))` built every group's list to read its length: 104 ms at fanout 6
+/// against `count(DISTINCT z.k)`'s 1.1. Any other read of the slot — or one the walker cannot
+/// classify — keeps the list. Returns the new aggregates and items, or `None`.
+fn size_of_collect_list(input: &Plan, items: &[(String, Expr)]) -> Option<(Vec<Agg>, AggKeys)> {
+    let Plan::Aggregate { keys, aggs, .. } = input else {
+        return None;
+    };
+    fn is_size_of(e: &Expr, j: usize) -> bool {
+        matches!(e, Expr::Call { name, args }
+            if matches!(name.as_str(), "size" | "cardinality")
+                && matches!(args.as_slice(), [Expr::Slot(s)] if *s == j))
+    }
+    // Conservative: an expression it cannot classify counts as reading `j`.
+    fn may_read(e: &Expr, j: usize) -> bool {
+        match e {
+            Expr::Slot(n)
+            | Expr::Prop { slot: n, .. }
+            | Expr::PropertyExists { slot: n, .. }
+            | Expr::IsLabeled { slot: n, .. } => *n == j,
+            Expr::Lit(_) | Expr::Param(_) => false,
+            Expr::Compare { left, right, .. }
+            | Expr::Arith { left, right, .. }
+            | Expr::And(left, right)
+            | Expr::Or(left, right)
+            | Expr::Xor(left, right) => may_read(left, j) || may_read(right, j),
+            Expr::Not(x) => may_read(x, j),
+            Expr::IsNull { expr, .. } => may_read(expr, j),
+            Expr::In { needle, haystack } => may_read(needle, j) || may_read(haystack, j),
+            Expr::Call { args, .. } | Expr::List { items: args } => {
+                args.iter().any(|a| may_read(a, j))
+            }
+            _ => true,
+        }
+    }
+    let mut aggs = aggs.clone();
+    let mut items = items.to_vec();
+    let mut changed = false;
+    for (i, agg) in aggs.iter_mut().enumerate() {
+        let j = keys.len() + i;
+        if agg.func != AggFn::CollectList || agg.arg.is_none() {
+            continue;
+        }
+        let sized = items.iter().filter(|(_, e)| is_size_of(e, j)).count();
+        if sized == 0
+            || items
+                .iter()
+                .any(|(_, e)| !is_size_of(e, j) && may_read(e, j))
+        {
+            continue;
+        }
+        agg.func = AggFn::Count;
+        for (_, e) in items.iter_mut() {
+            if is_size_of(e, j) {
+                *e = Expr::Slot(j);
+            }
+        }
+        changed = true;
+    }
+    changed.then_some((aggs, items))
+}
+
 /// An aggregate's grouping keys: `(output name, expression)`.
 type AggKeys = Vec<(String, Expr)>;
 
@@ -2870,6 +2937,27 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     input: Box::new(Plan::Distinct { input: inner }),
                     keys,
                     aggs,
+                },
+                true,
+            )
+        }
+        // `size(collect_list(x))` read only through `size` is `count(x)` (item 2690).
+        Plan::Project { input, items } if size_of_collect_list(&input, &items).is_some() => {
+            let (aggs, items) = size_of_collect_list(&input, &items).expect("checked");
+            let Plan::Aggregate {
+                input: inner, keys, ..
+            } = *input
+            else {
+                unreachable!("size_of_collect_list checked an Aggregate")
+            };
+            (
+                Plan::Project {
+                    input: Box::new(Plan::Aggregate {
+                        input: inner,
+                        keys,
+                        aggs,
+                    }),
+                    items,
                 },
                 true,
             )
