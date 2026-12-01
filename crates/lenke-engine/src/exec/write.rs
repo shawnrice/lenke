@@ -35,14 +35,16 @@ pub(super) fn run_update(
                     let vals = eval(value, store, batch)?;
                     match batch.slot(*slot) {
                         Col::Nodes(ids) => {
+                            let mut run = Vec::with_capacity(ids.len());
                             for (i, &id) in ids.iter().enumerate() {
                                 // A string `id` is the element's fixed identity —
                                 // re-keying it would break element_id / round-trip.
                                 if key == "id" && node_id_is_identity(store, id) {
                                     return Err(ID_IMMUTABLE_ERR.into());
                                 }
-                                applied.push(Applied::Set(id, key, vals.value_at(i)));
+                                run.push((id, vals.value_at(i)));
                             }
+                            applied.push(Applied::SetRun(key, run));
                         }
                         Col::Edges(eids) => {
                             for (i, &e) in eids.iter().enumerate() {
@@ -109,7 +111,7 @@ pub(super) fn run_update(
     let mut node_deletes: Vec<(u32, bool)> = Vec::new();
     for a in applied {
         match a {
-            Applied::Set(node, key, value) => store.set_prop(node, key, value),
+            Applied::SetRun(key, writes) => store.set_props(key, writes),
             Applied::Remove(node, key) => store.remove_prop(node, key),
             Applied::AddLabel(node, label) => store.add_label(node, label),
             Applied::RemoveLabel(node, label) => store.remove_label(node, label),

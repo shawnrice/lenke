@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2738: SHIPPED — a node `SET` writes each op's rows as ONE same-key run (`Store::set_props`): the column lookup, the version bump and the epoch stamp once per run instead of per row, and the change record shares item 2737's key `Arc`. `MATCH (a:P)-[:E]->(z:P) SET z.y = a.k` 13.3 -> 8.8 ms (1.5x; 16.2 before item 2737), Gremlin `out('E').property(..)` the same, whole-label `SET` 2.1 -> 1.4, filtered `SET` 1.1 -> 0.7
+
+### PRICED FIRST: a no-write floor
+
+The same statement with the per-row `store.set_prop` stubbed to `black_box` (a build-only arm, restored): the hop `SET`
+**13.31 -> 2.47 ms**, the whole-label `SET` 2.15 -> 0.44. So ~90 ns of each write was `set_prop` itself — `touch`,
+`bump_epoch` (a key hash), `restore_cell` (`has_prop` + `prop`: two more), `apply_set_prop` (the two index checks,
+`contains_key` + `get_mut`: four more), and a THIRD per-row key allocation item 2737 missed: `Change::NodeProp { key:
+key.to_string() }` — the change list is on whenever a transaction is, and a statement always runs in one.
+
+### THE CHANGE
+
+- `Change::NodeProp`'s key is `Arc<str>`, from the same `shared_key` cache as the undo record. Nothing reads it but a
+  test (consumers match `NodeProp { node, .. }`). On its own: 5-13% across three rows, two rounds — kept, not enough to
+  ship alone.
+- `Store::set_props(key, Vec<(u32, Value)>)`: exactly `set_prop` per write — the undo record taken BEFORE the write
+  (from the column directly: `present_at`, `read`), the column promoted to `Gen` when a value's type differs, the cell
+  write, the change record after — with the per-KEY work once: the column looked up (created from the first value if
+  new), the version advanced by the write count (ending where N `touch`es would), the epoch stamped at the end. A key
+  under a property or range index, and bulk-load mode, fall back to `set_prop` per write, since index upkeep reads
+  each old value.
+- `run_update` collects a node `SET` op as `Applied::SetRun(key, writes)` (op-major order was already the order of
+  application, so a run is exactly one op's rows), and the per-row `Applied::Set` is gone.
+
+### MEASURED (wasm, N=20,000, fanout 6, two rounds)
+
+```text
+    row             HEAD (2737)         POST
+    q15sethop       13.26 / 13.43   ->  8.75 / 8.81 ms
+    g15prophop      13.12 / 13.14   ->  8.70 / 8.67
+    q15setall        2.14 /  2.11   ->  1.37 / 1.35
+    q15setwhere      1.07 /  1.16   ->  0.75 / 0.72
+    q15removeall     1.67 /  1.65   ->  1.55 / 1.55     (REMOVE keeps the per-row path; the shared change key only)
+```
+
+### TEETH
+
+`set_props_matches_set_prop_per_write`: two stores take the same writes, one through `set_props` and one through a
+`set_prop` loop, and must agree on every cell, the version, each key's epoch and the committed change list — over a key
+not yet existing, a Num column promoted to Gen mid-run, a node written twice, a stored null and an INDEXED key (index
+seeks checked on both stores, including the replaced value's entry gone); then a rolled-back second transaction
+restores every cell, including a twice-written node's original.
+
+Six mutants behind the baseline gate, all caught — four ONLY by the new test: `version-once`, `fallback-off`,
+`no-promote`, `no-epoch`; and `prev-null`, `no-change` (also by the unique-constraint `SET` tests, whose deferred check
+reads the change list).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1550 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2737: SHIPPED — a `SET`/`REMOVE` no longer allocates its property key per row TWICE: the pending-write list borrows it from the plan and the undo log shares one `Arc<str>` while the key repeats. `MATCH (a:P)-[:E]->(z:P) SET z.y = a.k` 16.2 -> 13.2 ms (1.23x) and its wasm memory growth 64 -> 32 MiB (HALVED); Gremlin `out('E').property('y', 2)` the same; a whole-label `SET` 2.64 -> 2.11, `REMOVE` 2.11 -> 1.68
 
 ### ROUND 15 CENSUS: WRITES (first time the census has measured a write; wasm, N=20,000, fanout 6)

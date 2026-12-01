@@ -975,7 +975,8 @@ fn rows_from_batch(tail: &Plan, batch: &Batch, store: &Store) -> Rows {
 /// immutably borrowed (the read phase) so the write phase can mutate freely.
 // The keys and labels BORROW from the plan's ops: owning them cost an allocation per row (item 2737).
 enum Applied<'a> {
-    Set(u32, &'a str, Value),
+    /// One `SET` op's node writes, in row order: applied by `Store::set_props` (item 2738).
+    SetRun(&'a str, Vec<(u32, Value)>),
     Remove(u32, &'a str),
     AddLabel(u32, &'a str),
     RemoveLabel(u32, &'a str),

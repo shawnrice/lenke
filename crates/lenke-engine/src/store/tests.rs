@@ -3165,3 +3165,92 @@ fn rollback_restores_every_cell_when_undo_keys_alternate() {
     assert!(!st.has_prop(a, "z"));
     assert!(!st.has_prop(b, "z"));
 }
+
+/// Item 2738: `set_props` is `set_prop` per write with the per-key work done once. Two stores take the same writes,
+/// one through `set_props` and one through a `set_prop` loop, and must agree on EVERYTHING observable: every cell
+/// (presence and value), the version, the key's epoch, the committed change list, and — in a second transaction that
+/// rolls back — every cell restored. The runs cover a key that does not exist yet (the column is created from the
+/// first value), a type change mid-run (Num column promoted to Gen), a node written twice (last write wins and the
+/// rollback still restores the ORIGINAL), a stored null, and an indexed key (the per-write fallback).
+#[test]
+fn set_props_matches_set_prop_per_write() {
+    let build = || {
+        let mut st = Builder::default().build();
+        for i in 0..8 {
+            let props: Vec<(&str, Value)> = if i % 3 == 0 {
+                vec![("x", n(f64::from(i))), ("ix", n(f64::from(i)))]
+            } else {
+                vec![("ix", n(1.0))]
+            };
+            st.add_node(&["P"], &props);
+        }
+        st.create_index("ix");
+        st
+    };
+    let runs: Vec<(&str, Vec<(u32, Value)>)> = vec![
+        (
+            "x",
+            vec![
+                (1, n(10.0)),
+                (3, n(30.0)),
+                (1, n(11.0)),
+                (5, s("five")),
+                (6, Value::Null),
+            ],
+        ),
+        ("fresh", vec![(2, s("a")), (0, n(2.0)), (7, s("b"))]),
+        ("ix", vec![(0, n(5.0)), (4, n(5.0)), (0, n(6.0))]),
+    ];
+    let cells = |st: &Store| -> Vec<(bool, String)> {
+        let mut out = Vec::new();
+        for key in ["x", "fresh", "ix"] {
+            for node in 0..8 {
+                out.push((st.has_prop(node, key), format!("{:?}", st.prop(node, key))));
+            }
+        }
+        out
+    };
+    let (mut a, mut b) = (build(), build());
+    let before = cells(&a);
+    for st in [&mut a, &mut b] {
+        st.begin();
+    }
+    for (key, writes) in &runs {
+        a.set_props(key, writes.clone());
+        for (node, value) in writes.clone() {
+            b.set_prop(node, key, value);
+        }
+    }
+    for st in [&mut a, &mut b] {
+        st.commit();
+    }
+    assert_eq!(cells(&a), cells(&b));
+    assert_ne!(cells(&a), before);
+    assert_eq!(a.version(), b.version());
+    for key in ["x", "fresh", "ix"] {
+        assert_eq!(a.epoch(key), b.epoch(key), "epoch {key}");
+    }
+    assert_eq!(a.last_commit_changes(), b.last_commit_changes());
+    assert_eq!(a.last_commit_changes().len(), 11);
+    // The index is maintained through the fallback: a seek on each value finds exactly the nodes holding it.
+    for st in [&a, &b] {
+        let mut five = st.index_lookup("ix", &n(5.0)).expect("indexed");
+        five.sort_unstable();
+        assert_eq!(five, vec![4]);
+        // Node 6 held `ix = 6` from the start; node 0 was written to it.
+        let mut six = st.index_lookup("ix", &n(6.0)).expect("indexed");
+        six.sort_unstable();
+        assert_eq!(six, vec![0, 6]);
+        // Node 0's FIRST write (5) was replaced: its entry under 5 must be gone.
+    }
+
+    // Rolled back, the batched writes restore every cell, including the twice-written node's original value.
+    let committed = cells(&a);
+    a.begin();
+    for (key, writes) in &runs {
+        a.set_props(key, writes.clone());
+    }
+    a.set_props("x", vec![(0, s("z")), (0, n(9.0))]);
+    a.rollback();
+    assert_eq!(cells(&a), committed);
+}

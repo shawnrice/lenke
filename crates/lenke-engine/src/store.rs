@@ -788,7 +788,8 @@ pub enum Change {
     NodeDeleted(u32),
     NodeProp {
         node: u32,
-        key: String,
+        // Shared with the undo record's key (item 2738): one allocation per run of same-key writes, not per row.
+        key: std::sync::Arc<str>,
     },
     /// A node gained or lost a label (`SET n:Label` / `REMOVE n:Label`). Treated
     /// like a node change for CDC scoping — the node's current label set/props are
@@ -4366,18 +4367,33 @@ impl Store {
             .is_some_and(|c| c.present_at(node as usize))
     }
 
-    /// The undo record restoring node `node`'s `key` cell, or `None` outside a transaction. Its key is
-    /// `undo_key`'s shared `Arc` (item 2737).
-    fn restore_cell(&mut self, node: u32, key: &str) -> Option<Undo> {
-        self.undo.as_ref()?;
-        let key_arc = match &self.undo_key {
+    /// `key` as the store's shared `Arc`, reused while the key repeats (items 2737, 2738).
+    fn shared_key(&mut self, key: &str) -> std::sync::Arc<str> {
+        match &self.undo_key {
             Some(k) if **k == *key => k.clone(),
             _ => {
                 let k: std::sync::Arc<str> = std::sync::Arc::from(key);
                 self.undo_key = Some(k.clone());
                 k
             }
-        };
+        }
+    }
+
+    /// Record a node-property change (only while a transaction is open), its key shared (item 2738).
+    fn record_node_prop(&mut self, node: u32, key: &str) {
+        if self.changes.is_some() {
+            let key = self.shared_key(key);
+            if let Some(ch) = &mut self.changes {
+                ch.push(Change::NodeProp { node, key });
+            }
+        }
+    }
+
+    /// The undo record restoring node `node`'s `key` cell, or `None` outside a transaction. Its key is
+    /// `undo_key`'s shared `Arc` (item 2737).
+    fn restore_cell(&mut self, node: u32, key: &str) -> Option<Undo> {
+        self.undo.as_ref()?;
+        let key_arc = self.shared_key(key);
         Some(Undo::RestoreCell {
             node,
             key: key_arc,
@@ -4396,10 +4412,60 @@ impl Store {
         if let (Some(rec), Some(log)) = (rec, self.undo.as_mut()) {
             log.push(rec);
         }
-        self.record_change_with(|| Change::NodeProp {
-            node,
-            key: key.to_string(),
-        });
+        self.record_node_prop(node, key);
+    }
+
+    /// Set `key` on each `(node, value)` in order — exactly [`set_prop`] per write (an undo record taken before
+    /// the write, the column promoted to `Gen` when a value's type differs, a change record after), with the
+    /// per-KEY work done once: the column lookup, the version bump (by the write count, so it ends where N
+    /// `touch`es would) and the epoch stamp (item 2738). A key under a property or range index, and bulk-load
+    /// mode, take `set_prop` per write — index upkeep reads the old value per row.
+    pub fn set_props(&mut self, key: &str, writes: Vec<(u32, Value)>) {
+        let Some(first) = writes.first() else {
+            return;
+        };
+        if self.loading || self.index_on_base(key) || self.is_range_indexed(key) {
+            for (node, value) in writes {
+                self.set_prop(node, key, value);
+            }
+            return;
+        }
+        self.version = self.version.wrapping_add(writes.len() as u64);
+        let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
+        let n = self.node_count;
+        if !self.props.contains_key(key) {
+            self.props
+                .insert(key.to_string(), Column::new_absent(&first.1, n));
+        }
+        let col = self.props.get_mut(key).expect("present or just inserted");
+        let (undo, changes) = (&mut self.undo, &mut self.changes);
+        for (node, value) in writes {
+            let i = node as usize;
+            if let (Some(log), Some(k)) = (undo.as_mut(), &karc) {
+                let prev_present = col.present_at(i);
+                log.push(Undo::RestoreCell {
+                    node,
+                    key: k.clone(),
+                    prev_present,
+                    prev_value: if prev_present {
+                        col.read(i)
+                    } else {
+                        Value::Null
+                    },
+                });
+            }
+            if !col.accepts(&value) {
+                *col = col.to_gen();
+            }
+            col.set(i, value);
+            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+                ch.push(Change::NodeProp {
+                    node,
+                    key: k.clone(),
+                });
+            }
+        }
+        self.bump_epoch(key);
     }
 
     /// The value stored in the node's typed/`Gen` COLUMN (ignoring the present-null side
@@ -4471,10 +4537,7 @@ impl Store {
         if let (Some(rec), Some(log)) = (rec, self.undo.as_mut()) {
             log.push(rec);
         }
-        self.record_change_with(|| Change::NodeProp {
-            node,
-            key: key.to_string(),
-        });
+        self.record_node_prop(node, key);
     }
 
     /// Add `label` to a node's label set (`SET n:Label`). Idempotent — a no-op if
