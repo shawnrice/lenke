@@ -134150,6 +134150,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2734: SHIPPED — the node-grouped count's tally walks a WEIGHTED, DEDUPLICATED frontier instead of every path: `RETURN z.k, count(*)` over three hops 18.7 -> 1.48 ms at fanout 6 (12.6x), 37.2 -> 1.66 at 8 (22x); `groupCount().by('k')` 24.3 -> 1.56 (15.6x), 46.2 -> 1.82 at 8 (25x); the filtered forms alike — all digest-identical, group order included
+
+### THE MECHANISM
+
+Found by the fanout-8 re-sweep (item 2733): the endpoint-grouped counts read 37-46 ms. `try_node_grouped_count` (per-node
+tally fused into the final hop) took its input as `frontier_ids(inner)` — the PATH frontier, each node repeated by its
+multiplicity, 10M entries at fanout 8 over three hops — and walked every one, adding 1.
+
+### THE CHANGE (exec.rs `frontier_weighted`; fastpath.rs `try_node_grouped_count`)
+
+`frontier_weighted` is `frontier_ids` collapsed: the distinct nodes, each with its path multiplicity, in first-occurrence
+order. Each level is built by walking the previous level's distinct nodes in their first-occurrence order and adding the
+node's weight to every neighbour — so a node first appears through the same predecessor, at the same adjacency
+position, as in the full frontier, and the order IS the full frontier's first-occurrence order (which is the row order,
+item 2642). Label filters and endpoint predicates (evaluated on the distinct nodes — the same nodes as per row) keep their
+nodes' weights; the same arms as `frontier_ids`. O(hops x E) where `frontier_ids` is O(paths). The tally adds each
+distinct node's weight instead of 1 per path, so groups open in the same first-seen order and every count is the same
+integer (exact in f64).
+
+### MEASURED (wasm, N=20,000; answers md5-identical, group order included)
+
+```text
+                                                              F=6 HEAD -> POST       F=8 HEAD -> POST
+    RETURN z.k, count(*)                  (three hops)       18.65 -> 1.48 ms        37.21 -> 1.66
+    groupCount().by('k')                  (three hops)       24.34 -> 1.56           46.16 -> 1.82
+    WHERE z.k IS NOT NULL RETURN z.k, count(*)               18.91 -> 1.70           38.04 -> 1.75
+    WHERE z.k > 50 RETURN z.k, count(*)                      18.82 -> 1.49           37.09 -> 1.69
+    RETURN a.k, count(*)            (source key, CONTROL)     0.89 -> 0.89            0.97 -> 0.96
+```
+
+### TEETH
+
+`the_weighted_frontier_is_the_collapsed_frontier` — `frontier_weighted` against `frontier_ids` collapsed BY HAND
+(first-occurrence order, occurrence counts), checked directly over one to three hops, out / in / undirected, labels, an
+endpoint predicate, dead ends, self-loops and parallel edges, and on the chains inside two Gremlin `both()` plans (where
+`double_loops` counts a self-loop twice); then endpoint-grouped counts against `sum(1)` UNSORTED.
+
+Four mutants behind the baseline gate, all caught: `weight-one`, `order-by-id`, `label-filter-off`, and
+`no-double-loops` — which survived two versions of the test: GQL never sets the flag, and a Gremlin chain ENDING in
+`both()` never reaches this route (its final hop must not double loops), so the check reads the chain inside the plan.
+
+(Process note: a test edit anchored on a comment line that item 2721's test also opened with, and overwrote 2721's
+Gremlin block; repaired by restoring `tests.rs` from HEAD and re-appending only this item's test — the diff is additions
+only.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1546 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2733: SHIPPED — item 2731's middle-landing count takes the SOURCE landing (each source's suffix is its path count) and any predicate up to the keyed landing: `RETURN a.k, count(*)` over three hops 33.4 -> 0.88 ms (38x), Gremlin `select('a').groupCount().by('k')` 33.1 -> 0.85 ms (39x); digest-identical at F=6 and F=8
 
 ### HOW IT WAS FOUND

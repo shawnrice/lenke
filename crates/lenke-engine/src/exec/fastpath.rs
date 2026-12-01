@@ -9943,7 +9943,10 @@ pub(super) fn try_node_grouped_count(
         Ok(w) => w,
         Err(()) => return Some(Batch::of(vec![Col::Nodes(vec![]), Col::Gen(vec![])])),
     };
-    let src = frontier_ids(inner, store)?; // nodes feeding the final hop, w/ multiplicity
+    // Item 2734: the nodes feeding the final hop, DISTINCT and weighted by their path multiplicity, in the full
+    // frontier's first-occurrence order — `frontier_ids` handed over every path (10M rows at fanout 8, three
+    // hops) for a tally that only needs each node once with its weight.
+    let (src, src_weight) = crate::exec::frontier_weighted(inner, store)?;
 
     // Level 1: count per endpoint node id via a direct-mapped array (no hashing —
     // node ids are dense), with the final hop fused in so endpoints never
@@ -9956,6 +9959,7 @@ pub(super) fn try_node_grouped_count(
     fn tally(
         store: &Store,
         src: &[u32],
+        src_weight: &[f64],
         dir: Dir,
         want: &[u32],
         keep: impl Fn(u32) -> bool,
@@ -9963,7 +9967,7 @@ pub(super) fn try_node_grouped_count(
         let mut group_of = vec![u32::MAX; store.node_count()];
         let mut rep_ids: Vec<u32> = Vec::new();
         let mut node_count: Vec<f64> = Vec::new();
-        for &v in src {
+        for (&v, &c) in src.iter().zip(src_weight) {
             for_each_nbr(store, v, dir, want, false, |nbr, _| {
                 if !keep(nbr) {
                     return; // the endpoint's label filter drops this row
@@ -9972,17 +9976,17 @@ pub(super) fn try_node_grouped_count(
                 if *slot == u32::MAX {
                     *slot = u32::try_from(rep_ids.len()).expect("group count fits in u32");
                     rep_ids.push(nbr);
-                    node_count.push(1.0);
+                    node_count.push(c);
                 } else {
-                    node_count[*slot as usize] += 1.0;
+                    node_count[*slot as usize] += c;
                 }
             });
         }
         (rep_ids, node_count)
     }
     let (rep_ids, node_count) = match &far_member {
-        None => tally(store, &src, *dir, &want, |_| true),
-        Some(m) => tally(store, &src, *dir, &want, |nbr| m[nbr as usize]),
+        None => tally(store, &src, &src_weight, *dir, &want, |_| true),
+        Some(m) => tally(store, &src, &src_weight, *dir, &want, |nbr| m[nbr as usize]),
     };
     // Item 2723: an endpoint predicate other than a label / existence test (`WHERE z.k IS NOT NULL`,
     // `z.k > 5`) is a function of the node, so it is evaluated ONCE per distinct REACHED node — never on

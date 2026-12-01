@@ -5056,6 +5056,98 @@ fn keep_labeled(mut ids: Vec<u32>, labels: &[String], store: &Store) -> Vec<u32>
     ids
 }
 
+/// Item 2734: [`frontier_ids`] DEDUPLICATED, with each distinct node's path MULTIPLICITY — `(order, weight)`, `order`
+/// the distinct nodes in first-occurrence order of `frontier_ids`' own sequence. Each level is built by walking the
+/// previous level's distinct nodes in their first-occurrence order and adding the node's weight to every neighbour,
+/// so a node first appears through the same predecessor (and in the same adjacency position) as in the full frontier:
+/// the order is the full frontier's first-occurrence order, which is the row order (item 2642). O(hops x E) where
+/// `frontier_ids` is O(paths). Integer weights are exact in f64. Label filters and endpoint predicates (evaluated on
+/// the distinct nodes, so the same nodes as per row) keep their nodes' weights; anything else declines.
+pub(super) fn frontier_weighted(plan: &Plan, store: &Store) -> Option<(Vec<u32>, Vec<f64>)> {
+    match plan {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => {
+            let ids = frontier_ids(plan, store)?;
+            let mut seen = vec![false; store.node_count()];
+            let mut order = Vec::with_capacity(ids.len());
+            for id in ids {
+                if !std::mem::replace(seen.get_mut(id as usize)?, true) {
+                    order.push(id);
+                }
+            }
+            let weight = vec![1.0; order.len()];
+            Some((order, weight))
+        }
+        Plan::Expand {
+            input,
+            from,
+            dir,
+            edge_label,
+            double_loops,
+            ..
+        } => {
+            if *from + 1 != frontier_walk_width(input)? {
+                return None;
+            }
+            let (src, w) = frontier_weighted(input, store)?;
+            let want = match want_etypes(store, edge_label) {
+                Ok(w) => w,
+                Err(()) => return Some((Vec::new(), Vec::new())),
+            };
+            let mut acc = vec![0f64; store.node_count()];
+            let mut order = Vec::new();
+            for (&v, &c) in src.iter().zip(&w) {
+                for_each_nbr(store, v, *dir, &want, *double_loops, |nbr, _eid| {
+                    let cell = &mut acc[nbr as usize];
+                    if *cell == 0.0 {
+                        order.push(nbr);
+                    }
+                    *cell += c;
+                });
+            }
+            let weight = order.iter().map(|&v| acc[v as usize]).collect();
+            Some((order, weight))
+        }
+        Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { slot, labels },
+        } => {
+            if *slot + 1 != frontier_walk_width(input)? {
+                return None;
+            }
+            let (order, w) = frontier_weighted(input, store)?;
+            let kept = keep_labeled(order.clone(), labels, store);
+            let mut keep = vec![false; store.node_count()];
+            for id in kept {
+                keep[id as usize] = true;
+            }
+            let (order, w): (Vec<u32>, Vec<f64>) = order
+                .into_iter()
+                .zip(w)
+                .filter(|(v, _)| keep[*v as usize])
+                .unzip();
+            Some((order, w))
+        }
+        Plan::Filter { input, pred } => {
+            let width = frontier_walk_width(input)?;
+            if !endpoint_pred(pred, width) {
+                return None;
+            }
+            let (order, w) = frontier_weighted(input, store)?;
+            let mut keep = vec![false; store.node_count()];
+            for id in keep_by_pred(order.clone(), pred, width - 1, store)? {
+                keep[id as usize] = true;
+            }
+            let (order, w): (Vec<u32>, Vec<f64>) = order
+                .into_iter()
+                .zip(w)
+                .filter(|(v, _)| keep[*v as usize])
+                .unzip();
+            Some((order, w))
+        }
+        _ => None,
+    }
+}
+
 /// Item 2726: [`frontier_ids_from`] with each row TAGGED by the source it descends from — the same walk, the
 /// same rows in the same order, plus a parallel column of source ids. A label filter builds its membership once
 /// for the block; an endpoint predicate is evaluated once per distinct reached node (`keep_by_pred` on the

@@ -45112,3 +45112,138 @@ fn a_source_grouped_count_is_the_suffix_count() {
         "Gremlin select('a').groupCount() did not take the route"
     );
 }
+
+// ---- item 2734: the node-grouped tally walks the weighted, deduplicated frontier -----------------------------
+
+/// `frontier_weighted` IS `frontier_ids` collapsed: the distinct nodes in first-occurrence order, each weighted by its
+/// occurrence count — checked directly over chains of one to three hops, out / in / undirected, with labels, an
+/// endpoint predicate, dead ends, self-loops and parallel edges. Then end to end: endpoint-grouped counts against
+/// `sum(1)` per group (the fold), UNSORTED, so the pinned first-seen group order is checked too.
+#[test]
+fn the_weighted_frontier_is_the_collapsed_frontier() {
+    let st = {
+        let n = 70usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                if i % 6 != 0 {
+                    props.push(("k", n_val((i % 7) as f64)));
+                }
+                b.node(if i % 4 == 0 { &["Q"] } else { &["P"] }, &props)
+            })
+            .collect();
+        let mut s: u64 = 101;
+        for i in 0..n {
+            if i % 11 == 0 {
+                continue;
+            }
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        for i in [5usize, 13] {
+            b.edge(ids[i], ids[i], "E");
+            b.edge(ids[i], ids[(i + 2) % n], "E");
+            b.edge(ids[i], ids[(i + 2) % n], "E");
+        }
+        b.build()
+    };
+    for q in [
+        "MATCH (a:P)-[:E]->(z) RETURN z",
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z) RETURN z",
+        "MATCH (a)-[:E]->(x)-[:E]->(y:P)-[:E]->(z:Q) RETURN z",
+        "MATCH (a)<-[:E]-(x)<-[:E]-(z) RETURN z",
+        "MATCH (a:P)-[:E]-(x)-[:E]-(z) RETURN z",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 2 RETURN z",
+    ] {
+        let plan = optimized(q, &st);
+        let chain = match &plan {
+            Plan::Project { input, .. } => input.as_ref(),
+            other => other,
+        };
+        let Some(full) = super::frontier_ids(chain, &st) else {
+            panic!("not frontier-walkable: {q}: {chain:?}");
+        };
+        let (order, weight) = super::frontier_weighted(chain, &st).expect(q);
+        let mut want_order: Vec<u32> = Vec::new();
+        let mut want_weight: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+        for &v in &full {
+            let e = want_weight.entry(v).or_insert(0.0);
+            if *e == 0.0 {
+                want_order.push(v);
+            }
+            *e += 1.0;
+        }
+        assert_eq!(order, want_order, "first-occurrence order: {q}");
+        let got: Vec<f64> = weight;
+        let want: Vec<f64> = want_order.iter().map(|v| want_weight[v]).collect();
+        assert_eq!(got, want, "weights: {q}");
+        assert!(
+            full.len() > order.len(),
+            "{q}: the fixture must repeat nodes"
+        );
+    }
+    // Gremlin `both()` keeps BOTH copies of a self-loop (`double_loops`); GQL never sets it. Directly, on the chain
+    // INSIDE a Gremlin plan (the input of its final hop).
+    fn inner_chain(p: &Plan) -> Option<&Plan> {
+        match p {
+            Plan::GroupToMap { input }
+            | Plan::Aggregate { input, .. }
+            | Plan::Filter { input, .. } => inner_chain(input),
+            Plan::Expand { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+    for g in [
+        "g.V().both('E').both('E').out('E').groupCount().by('k')",
+        "g.V().hasLabel('P').both('E').both('E').groupCount().by('k')",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(g).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let chain = inner_chain(&plan).unwrap_or_else(|| panic!("{g}: {plan:?}"));
+        let full = super::frontier_ids(chain, &st).expect(g);
+        let (order, weight) = super::frontier_weighted(chain, &st).expect(g);
+        let mut want_order: Vec<u32> = Vec::new();
+        let mut want_weight: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+        for &v in &full {
+            let e = want_weight.entry(v).or_insert(0.0);
+            if *e == 0.0 {
+                want_order.push(v);
+            }
+            *e += 1.0;
+        }
+        assert_eq!(order, want_order, "{g}");
+        assert_eq!(
+            weight,
+            want_order
+                .iter()
+                .map(|v| want_weight[v])
+                .collect::<Vec<f64>>(),
+            "{g}"
+        );
+    }
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    for m in [
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)",
+        "MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE z.k IS NOT NULL",
+        "MATCH (a)<-[:E]-(x:P)<-[:E]-(z)",
+    ] {
+        assert_eq!(
+            rows(&format!("{m} RETURN z.k AS g, count(*) AS c")),
+            rows(&format!("{m} RETURN z.k AS g, sum(1) AS c")),
+            "{m}"
+        );
+    }
+}
