@@ -277,6 +277,26 @@ const SHAPES = {
   g9order: "g.V().out('E').out('E').out('E').order().by('n', desc).limit(10).values('n')",
   g9localcount: "g.V().local(out('E').out('E').count()).sum()",
   g9wherecount: "g.V().where(out('E').out('E').count().is(gt(30))).count()",
+  q10undir: 'MATCH (a:P)-[:E]-(x:P)-[:E]-(z:P) RETURN count(*) AS c',
+  q10undirsum: 'MATCH (a:P)-[:E]-(x:P)-[:E]-(z:P) RETURN sum(z.k) AS s',
+  q10order2:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10',
+  q10skip:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n SKIP 100000 LIMIT 10',
+  q10notexists:
+    'MATCH (a:P) WHERE NOT EXISTS { (a)-[:E]->(x:P)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
+  q10max: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN max(z.n) AS m',
+  q10countnode: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT a) AS c',
+  g10both: "g.V().both('E').both('E').count()",
+  g10bothsum: "g.V().both('E').both('E').values('k').sum()",
+  g10repeat: "g.V().repeat(out('E')).times(3).count()",
+  g10repeatsum: "g.V().repeat(out('E')).times(3).values('k').sum()",
+  g10union: "g.V().union(out('E'), in('E')).count()",
+  g10outEinV: "g.V().outE('E').inV().outE('E').inV().outE('E').inV().count()",
+  g10outEinVsum: "g.V().outE('E').inV().outE('E').inV().outE('E').inV().values('k').sum()",
+  g10order2: "g.V().out('E').out('E').out('E').order().by('k', desc).by('n').limit(10).values('n')",
+  g10max: "g.V().out('E').out('E').out('E').values('n').max()",
+  g10groupsum: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').sum())",
 };
 
 /** An NDJSON graph, which is how the wasm engine is loaded (there is no host object graph). */

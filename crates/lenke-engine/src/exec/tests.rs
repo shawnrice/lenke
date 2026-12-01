@@ -42124,3 +42124,95 @@ fn two_number_group_keys_key_on_the_pair_of_bits() {
     assert!(matches!(ix, super::aggregation::GroupIx::Num2(_)));
     assert_eq!(group_of, vec![0, 0, 1], "+0.0 and -0.0 are one group");
 }
+
+// ---- item 2696: count(DISTINCT <source>) computed backward -----------------------------------------
+
+/// `count(DISTINCT a)` over a straight chain is the number of sources with at least one complete path,
+/// and `try_source_distinct_count` computes it backward. Against the general aggregate over the pulled
+/// chain on a SPARSE graph — dead ends, nodes with only in-edges, two labels — out, in and undirected,
+/// labeled and not, one to three hops, an unknown edge type; each case must be SELECTIVE (neither 0 nor
+/// every seed) unless stated, or the route would pass by counting every seed. A label filter on an
+/// EARLIER slot declines.
+#[test]
+fn a_source_distinct_count_is_computed_backward() {
+    let st = {
+        let n = 120usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| b.node(&[if i % 3 == 0 { "Q" } else { "P" }], &[]))
+            .collect();
+        for i in 0..n {
+            // A third of the nodes have no out-edge at all (dead ends); the rest one or two.
+            if i % 3 != 1 {
+                b.edge(ids[i], ids[(i * i * 7 + 5) % n], "E");
+            }
+            if i % 5 == 0 {
+                b.edge(ids[i], ids[(i * 11 + 2) % n], "E");
+            }
+        }
+        b.build()
+    };
+    let one = |q: &str| -> f64 {
+        let plan = optimized(q, &st);
+        let Plan::Project { input, .. } = &plan else {
+            panic!("expected a projection: {q}")
+        };
+        let Plan::Aggregate { input, keys, aggs } = input.as_ref() else {
+            panic!("expected an aggregate: {q}")
+        };
+        let routed = try_source_distinct_count(input, keys, aggs, &st)
+            .unwrap_or_else(|| panic!("declined: {q}"));
+        let want =
+            super::aggregation::aggregate(&pull(input, &st, false).unwrap(), &st, keys, aggs)
+                .unwrap();
+        let (Value::Num(r), Value::Num(w)) =
+            (routed.slots[0].value_at(0), want.slots[0].value_at(0))
+        else {
+            panic!("not numbers: {q}")
+        };
+        assert_eq!(r, w, "{q}");
+        r
+    };
+    for (q, selective) in [
+        ("MATCH (a)-[:E]->(x) RETURN count(DISTINCT a) AS c", true),
+        (
+            "MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(DISTINCT a) AS c",
+            true,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(x:Q)-[:E]->(z:P) RETURN count(DISTINCT a) AS c",
+            true,
+        ),
+        (
+            "MATCH (a)<-[:E]-(x)<-[:E]-(z) RETURN count(DISTINCT a) AS c",
+            true,
+        ),
+        (
+            "MATCH (a:Q)-[:E]-(x)-[:E]-(z:Q) RETURN count(DISTINCT a) AS c",
+            true,
+        ),
+        (
+            "MATCH (a)-[:NOPE]->(x) RETURN count(DISTINCT a) AS c",
+            false,
+        ),
+    ] {
+        let c = one(q);
+        if selective {
+            assert!(c > 0.0 && c < 120.0, "not selective ({c}): {q}");
+        } else {
+            assert_eq!(c, 0.0, "{q}");
+        }
+    }
+    // A label filter on slot 1 placed above the second hop is not this route's to apply.
+    let off = labeled(hop(hop(scan("P"), 0), 1), 1, &["Q"]);
+    let aggs = vec![crate::ir::Agg {
+        func: crate::ir::AggFn::Count,
+        arg: Some(Expr::Slot(0)),
+        distinct: true,
+        name: "c".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only: false,
+    }];
+    assert!(try_source_distinct_count(&off, &[], &aggs, &st).is_none());
+}

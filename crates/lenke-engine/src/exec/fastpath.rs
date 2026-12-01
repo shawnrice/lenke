@@ -7684,6 +7684,124 @@ pub(super) fn try_scan_distinct_count(
 /// than materializing the exploded path multiset and byte-keying every row through the
 /// general grouped fold. Path multiplicity is irrelevant to DISTINCT, so visiting each
 /// endpoint once yields the identical value set — byte-identical count, far less work.
+/// Item 2696: `count(DISTINCT <source>)` — the chain's FIRST slot — over a straight Scan/Expand chain
+/// with label filters on each new endpoint: the number of sources with at least one complete path,
+/// computed BACKWARD without enumerating a path. `alive[k]` = the nodes that pass level `k`'s label
+/// filters; for `i` from the last hop down, `alive[i]` keeps the nodes with a matching neighbour in
+/// `alive[i + 1]`; the answer is the distinct seeds alive at level 0. O(hops x E). `MATCH (a:P)-[:E]->
+/// (x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT a)` walked all 4.3M paths: 124 ms at fanout 6.
+/// A filter on an earlier slot, a bound edge, a var-length hop, or any other shape declines.
+pub(super) fn try_source_distinct_count(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+    store: &Store,
+) -> Option<Batch> {
+    let agg = sole_agg(keys, aggs)?;
+    if agg.func != AggFn::Count || !agg.distinct || !matches!(agg.arg, Some(Expr::Slot(0))) {
+        return None;
+    }
+    // The chain from the leaf up: each hop's (dir, wanted edge types), and per level the label sets
+    // its endpoint must carry (every filter is an AND of `any of these labels`).
+    struct Hop<'a> {
+        dir: Dir,
+        edge_label: &'a [String],
+    }
+    fn walk<'a>(
+        p: &'a Plan,
+        hops: &mut Vec<Hop<'a>>,
+        filters: &mut Vec<Vec<&'a [String]>>,
+    ) -> Option<&'a Plan> {
+        match p {
+            Plan::Scan { .. } => {
+                filters.push(Vec::new());
+                Some(p)
+            }
+            Plan::Expand {
+                input,
+                from,
+                dir,
+                edge_label,
+                bind_edge: false,
+                ..
+            } => {
+                let leaf = walk(input, hops, filters)?;
+                if *from != hops.len() {
+                    return None; // a straight chain expands from its current endpoint
+                }
+                hops.push(Hop {
+                    dir: *dir,
+                    edge_label,
+                });
+                filters.push(Vec::new());
+                Some(leaf)
+            }
+            Plan::Filter {
+                input,
+                pred: Expr::IsLabeled { slot, labels },
+            } => {
+                let leaf = walk(input, hops, filters)?;
+                if *slot != hops.len() {
+                    return None; // only the CURRENT endpoint's labels
+                }
+                filters.last_mut()?.push(labels);
+                Some(leaf)
+            }
+            _ => None,
+        }
+    }
+    let (mut hops, mut filters) = (Vec::new(), Vec::new());
+    let leaf = walk(input, &mut hops, &mut filters)?;
+    if hops.is_empty() {
+        return None; // a bare scan's distinct count is the scan's own route
+    }
+    let n = store.node_count();
+    let passes = |level: usize| -> Vec<bool> {
+        let mut ok = vec![true; n];
+        for labels in &filters[level] {
+            let mut any = vec![false; n];
+            for l in labels.iter() {
+                for &id in store.nodes_with_label(l) {
+                    any[id as usize] = true;
+                }
+            }
+            for (o, a) in ok.iter_mut().zip(&any) {
+                *o &= *a;
+            }
+        }
+        ok
+    };
+    let mut alive = passes(hops.len());
+    for i in (0..hops.len()).rev() {
+        let want = match want_etypes(store, hops[i].edge_label) {
+            Ok(w) => w,
+            Err(()) => return Some(scalar_num(0.0)), // an unknown edge type: no path at all
+        };
+        let pass = passes(i);
+        let mut next = vec![false; n];
+        for v in 0..n {
+            if !pass[v] {
+                continue;
+            }
+            let mut hit = false;
+            for_each_nbr(store, v as u32, hops[i].dir, &want, false, |nbr, _| {
+                hit |= alive[nbr as usize];
+            });
+            next[v] = hit;
+        }
+        alive = next;
+    }
+    let mut seen = vec![false; n];
+    let mut count = 0usize;
+    for id in frontier_ids(leaf, store)? {
+        if id != u32::MAX && alive[id as usize] && !std::mem::replace(&mut seen[id as usize], true)
+        {
+            count += 1;
+        }
+    }
+    Some(scalar_num(count as f64))
+}
+
 pub(super) fn try_frontier_distinct_count(
     input: &Plan,
     keys: &[(String, Expr)],

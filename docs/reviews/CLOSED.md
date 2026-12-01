@@ -134150,6 +134150,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2696: SHIPPED — `count(DISTINCT <source>)` over a straight chain is computed BACKWARD, without a path: `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT a)` 124.8-129.0 -> 0.59-0.60 ms at fanout 6 (~215x), 280.9-288.6 -> 0.68-0.69 ms at fanout 8 (~415x)
+
+### THE DISCOVERY SWEEP, round 10 (`alloc:wasm` + time, wasm, N=20,000, F=6)
+
+Shapes no earlier round had: undirected hops, `both()`, `repeat().times()`, `union`, two-key ORDER BY,
+deep SKIP, NOT EXISTS, `max`, the source's distinct count, `outE().inV()`, `group().by().by(sum)`.
+
+```text
+    peak: 0.00 MiB on every row.
+    time (plain three-hop sum: 17-20 ms):
+      count(DISTINCT a)  (the SOURCE, 3 hops)                       124.37   <- THIS ITEM
+      ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84
+                                    (one key: 0.8 — the hop top-K takes one key only)
+      group().by('k').by(values('n').sum())                         160.55
+      repeat(out()).times(3).values('k').sum()                       40.02  (out()x3 spelling: 17)
+      CHEAP: undirected count 0.70 / sum 9.30, both() count 1.01 / sum 7.68, repeat count 1.47,
+             union 0.04, outE().inV()x3 count 2.46 / sum 17.08, SKIP 100000 LIMIT 10 0.74,
+             NOT EXISTS 8.60, max(z.n) 0.72 / Gremlin 0.67
+```
+
+### THE MECHANISM
+
+`count(DISTINCT a)` with `a` the chain's FIRST slot asks how many sources have at least one complete
+path. Every DISTINCT-count route keys on the frontier (the far end); the source's fell to the general
+path and walked all 4.3M paths to answer with a set of 20,000.
+
+### THE CHANGE (fastpath.rs, `try_source_distinct_count`; dispatched after `try_frontier_distinct_count`)
+
+For a straight Scan / Expand chain whose label filters each test the CURRENT endpoint: `alive[k]` = the
+nodes passing level `k`'s label filters; for each hop from the last down, `alive[i]` keeps the passing
+nodes with a matching neighbour (that hop's direction and edge types) in `alive[i + 1]`; the answer is
+the distinct seeds alive at level 0. O(hops x E), no path. An unknown edge type answers 0 (no path
+exists); a filter on an earlier slot, a bound edge, a var-length hop or anything else declines.
+`double_loops` changes a path's MULTIPLICITY, never its existence, so it cannot change this answer.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    RETURN count(DISTINCT a)   (3 labeled hops)  F=6  124.76-129.04 -> 0.59-0.60   ~215x
+                                                 F=8  280.86-288.58 -> 0.68-0.69   ~415x
+    RETURN count(DISTINCT z.k)  (the far end)    F=6    1.05-1.06   -> 1.04-1.07   flat
+    values('k').sum()           (CONTROL)        F=6   16.79-17.12  -> 16.71-17.10 flat
+```
+
+### TEETH
+
+`a_source_distinct_count_is_computed_backward` — the route against the general aggregate over the
+pulled chain on a SPARSE graph (dead ends, nodes with only in-edges, two labels): out, in and undirected,
+labeled and not, one to three hops, and an unknown edge type (0). The probe fixture answers 20,000 —
+EVERY seed — so a route counting every seed would pass there; each case here must be SELECTIVE. A label
+filter on an earlier slot declines.
+
+Five mutants behind the baseline gate, all caught: `no-backward`, `ignore-filters` (caught first by the
+`corpus_tests_a` integration suite — corpus queries reach this route), `dir-out`, `any-slot`,
+`last-nbr` (one neighbour's verdict instead of any).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1512 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2695: SHIPPED — the grouped fold keys TWO number columns on the pair of canonical bits: `RETURN a.k, z.k, count(*)` over three hops (9,409 groups) 216.7-221.7 -> 104.3-104.9 ms at fanout 6 (2.1x), 486.7-511.4 -> 229.6-234.3 ms at fanout 8 (2.2x)
 
 ### THE MECHANISM
