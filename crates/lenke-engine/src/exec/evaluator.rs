@@ -2727,7 +2727,27 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                 }
             }
         }
-        Expr::Exists { body, .. } => {
+        Expr::Exists { body, outer_width } => {
+            // Item 2718: a MULTI-hop chain (`EXISTS { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) }`,
+            // Gremlin `where(out().out().out())`) answers by a depth-first search per outer row that
+            // stops at the first complete path, with a per-batch memo of `(level, node)` pairs already
+            // shown to lead nowhere — so a batch costs at most O(hops x E). The provenance path below
+            // materialized every sub-row: 51 ms at fanout 6 to count 20,000 sources.
+            if let Some((from, hops)) = exists_hop_chain(body, *outer_width, store) {
+                if let Col::Nodes(ids) = batch.slot(from) {
+                    #[cfg(test)]
+                    EXISTS_CHAIN_SERVED.with(|c| c.set(c.get() + 1));
+                    let Some(hops) = hops else {
+                        return Ok(Col::Bool(vec![false; ids.len()])); // an unknown edge type
+                    };
+                    let mut dead: FnvSet<(u32, u32)> = FnvSet::default();
+                    return Ok(Col::Bool(
+                        ids.iter()
+                            .map(|&v| v != u32::MAX && exists_path(store, &hops, 0, v, &mut dead))
+                            .collect(),
+                    ));
+                }
+            }
             // Fast path: a bare vertex-hop existence semi-join (`where(out/in/both)`)
             // only asks "does this row have ANY matching neighbour?" — check the
             // adjacency per row and short-circuit, instead of expanding EVERY neighbour
@@ -3160,4 +3180,148 @@ fn blocked_count_subquery(body: &Plan, store: &Store, batch: &Batch) -> Option<V
     #[cfg(test)]
     COUNT_SUB_BLOCKED.with(|c| c.set(c.get() + 1));
     Some(counts)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many EXISTS columns the item-2718 chain search answered.
+    pub(crate) static EXISTS_CHAIN_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One hop of an item-2718 existence chain: the direction, the wanted edge types, and the label sets its
+/// landing node must carry (each an `any of`, ANDed).
+struct ExistsHop<'a> {
+    dir: Dir,
+    want: Vec<u32>,
+    labels: Vec<&'a [String]>,
+}
+
+/// One peeled level of an item-2718 body: the `(slot, labels)` filters on an endpoint, over the `Expand` that
+/// made it.
+type ExistsLevel<'a> = (Vec<(usize, &'a [String])>, &'a Plan);
+
+/// Item 2718: the body of an `EXISTS` that is a straight chain of TWO or more `Expand`s off one outer slot —
+/// `Row` at the leaf, each later hop expanding from the previous hop's endpoint, `IsLabeled` filters on the
+/// current endpoint only, no bound edge. The seed is the outer row plus the provenance slot, so the first
+/// hop's endpoint is slot `outer_width + 1` and each hop appends one. Returns the outer slot the chain starts
+/// from and its hops (`None` inside when an edge type is unknown: no path exists), or `None` for any other
+/// body — a single hop keeps its own arms.
+fn exists_hop_chain<'a>(
+    body: &'a Plan,
+    outer_width: usize,
+    store: &Store,
+) -> Option<(usize, Option<Vec<ExistsHop<'a>>>)> {
+    // Peel from the top: each level is the IsLabeled filters on an endpoint over the Expand that made it.
+    let mut levels: Vec<ExistsLevel<'a>> = Vec::new();
+    let mut cur = body;
+    loop {
+        let mut labels = Vec::new();
+        while let Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { slot, labels: ls },
+        } = cur
+        {
+            labels.push((*slot, ls.as_slice()));
+            cur = input;
+        }
+        let Plan::Expand {
+            input,
+            bind_edge: false,
+            ..
+        } = cur
+        else {
+            return None;
+        };
+        levels.push((labels, cur));
+        cur = input;
+        if matches!(cur, Plan::Row) {
+            break;
+        }
+    }
+    if levels.len() < 2 {
+        return None; // one hop keeps the single-hop arms
+    }
+    levels.reverse(); // bottom-up: level i's endpoint is slot outer_width + 1 + i
+    let mut start = None;
+    let mut hops: Vec<ExistsHop<'a>> = Vec::with_capacity(levels.len());
+    let mut unknown = false;
+    for (i, (labels, expand)) in levels.into_iter().enumerate() {
+        let Plan::Expand {
+            from,
+            dir,
+            edge_label,
+            ..
+        } = expand
+        else {
+            return None;
+        };
+        if i == 0 {
+            if *from >= outer_width {
+                return None; // the chain must start at an OUTER slot
+            }
+            start = Some(*from);
+        } else if *from != outer_width + i {
+            return None; // a straight chain: each hop expands from the previous endpoint
+        }
+        let endpoint = outer_width + 1 + i;
+        if labels.iter().any(|&(slot, _)| slot != endpoint) {
+            return None; // only the CURRENT endpoint's labels
+        }
+        let want = match want_etypes(store, edge_label) {
+            Ok(w) => w,
+            Err(()) => {
+                unknown = true;
+                Vec::new()
+            }
+        };
+        hops.push(ExistsHop {
+            dir: *dir,
+            want,
+            labels: labels.into_iter().map(|(_, l)| l).collect(),
+        });
+    }
+    Some((start?, (!unknown).then_some(hops)))
+}
+
+/// Item 2718: is there a complete path from `v` through `hops[level..]`? Depth-first, stopping at the first;
+/// a `(level, node)` that led nowhere is remembered in `dead` for the rest of the batch.
+fn exists_path(
+    store: &Store,
+    hops: &[ExistsHop<'_>],
+    level: usize,
+    v: u32,
+    dead: &mut FnvSet<(u32, u32)>,
+) -> bool {
+    let Some(hop) = hops.get(level) else {
+        return true;
+    };
+    if dead.contains(&(level as u32, v)) {
+        return false;
+    }
+    let has_extra = store.has_multi_label_edges();
+    let type_ok = |et: u32, eid: u32| {
+        hop.want.is_empty()
+            || hop
+                .want
+                .iter()
+                .any(|&w| w == et || (has_extra && store.edge_type_matches(et, eid, w)))
+    };
+    let lands = |n: u32| {
+        hop.labels
+            .iter()
+            .all(|ls| ls.iter().any(|l| store.is_labeled(n, l)))
+    };
+    let step = |adj: &[crate::store::Adj], dead: &mut FnvSet<(u32, u32)>| {
+        adj.iter().any(|a| {
+            type_ok(a.etype, a.eid)
+                && lands(a.nbr)
+                && exists_path(store, hops, level + 1, a.nbr, dead)
+        })
+    };
+    let found = (matches!(hop.dir, Dir::Out | Dir::Both) && step(store.out(v), dead))
+        || (matches!(hop.dir, Dir::In | Dir::Both) && step(store.inc(v), dead));
+    if !found {
+        dead.insert((level as u32, v));
+    }
+    found
 }

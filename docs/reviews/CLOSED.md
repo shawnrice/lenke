@@ -134150,6 +134150,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2718: SHIPPED — a multi-hop `EXISTS` chain answers by a depth-first search per outer row with a dead-end memo: GQL `WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) }` count 50.7-51.0 -> 1.96-1.99 ms at fanout 6 (~26x), 106.8 -> 1.96 at 8; Gremlin `where(out()x3).count()` 33.5-33.7 -> 0.67-0.68 ms (~50x), 63.6 -> 0.73 at 8
+
+### THE MECHANISM
+
+Round 12's EXISTS rows. The evaluator's `Exists` arm has fast paths for ONE hop only (bare, and with neighbour
+predicates); a longer chain fell to the provenance path, which materializes every sub-row of every outer row in blocks
+(item 2665) — no early exit, so 20,000 sources over a 216-way fan-out built 4.3M sub-rows to learn that each had one.
+
+### THE CHANGE (evaluator.rs, `exists_hop_chain` / `exists_path`)
+
+A body that is a straight chain of two or more `Expand`s off one OUTER slot — `Row` at the leaf, each later hop
+expanding from the previous hop's endpoint (slot `outer_width + i`, the seed carrying the provenance slot), `IsLabeled`
+filters on the current endpoint only, no bound edge — answers per outer row by a depth-first search that stops at the
+first complete path. A `(level, node)` pair shown to lead nowhere is memoized for the rest of the batch, so a batch
+costs at most O(hops x E) however the paths branch. An unknown edge type: no row has a path. Anything else — a forked
+body (a second hop from the outer node again), a property predicate, a bound edge — keeps the existing arms.
+
+Walk semantics, as the plan's: no edge-uniqueness check between hops, because the plan has none. A self-loop and a
+cycle are ordinary edges to the search.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds at F=6, medians)
+
+```text
+                                                              HEAD -> POST
+    WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) }   F=6   50.70-51.01 ->  1.96-1.99 ms
+      RETURN count(*)                                          F=8  106.80       ->  1.96
+    g.V().where(out('E').out('E').out('E')).count()            F=6   33.54-33.74 ->  0.67-0.68
+                                                               F=8   63.62       ->  0.73
+    answers identical (20000)
+```
+
+That fixture gives every source a path, so it prices the early exit; the dead-end memo is priced by nothing here and
+is exercised by the test's sparse graph.
+
+### TEETH
+
+`a_multi_hop_exists_matches_its_oracles` — raw and optimized both evaluate through the arm, so the ORACLES are other
+implementations: `COUNT { same } > 0` and `MATCH <same pattern> RETURN DISTINCT a`, plus `EXISTS` and `NOT EXISTS`
+partitioning the sources. A sparse graph with dead ends, cycles, a self-loop, two labels and two edge types; out, in and
+undirected chains; labels at two levels; an unknown edge type; Gremlin `where(out()x3)` against `where(out()x3.count()
+.is(gt(0)))`; and a hand-built FORKED body (both hops from the outer node), which must decline and answer as the
+conjunction of two single-hop EXISTS. A `cfg(test)` counter asserts the search ran.
+
+Seven mutants behind the baseline gate, all caught: `route-off`, `labels-ignored`, `memo-poison` (memoized on success
+too), `memo-no-level` (the memo keyed without the level), `both-out-only`, `unknown-true`, `from-unchecked` — the last
+survived the first version of the test and is why the forked body was added.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (after a `type_complexity` alias),
+cargo test 1531 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` /
+`check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2717: SHIPPED — `RETURN DISTINCT <source>.k1, <endpoint>.k2` walks each source-key group's endpoint SET instead of every path: `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k` 99.6-100.1 -> 44.3-45.0 ms at fanout 6 (2.2x), 220.8 -> 50.8 ms at fanout 8 (4.3x); 9,409 rows, identical answers
 
 ### THE MECHANISM
@@ -134558,8 +134609,8 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
     TIME:
       as('a')..select('a').groupCount().by('k')    192.91 ms  <- item 2716: 129 (plan gap closed; a non-plan gap to GQL's 65 remains)
       RETURN DISTINCT a.k, z.k   (9,409 rows)        99.47 ms  <- DONE item 2717: 44.5
-      EXISTS { 3 hops } count                         50.59 ms
-      where(out()x3).count()                          33.38 ms
+      EXISTS { 3 hops } count                         50.59 ms  <- DONE item 2718: 1.97
+      where(out()x3).count()                          33.38 ms  <- DONE item 2718: 0.67
     WRONG ANSWER:
       g.V().local(out()x3.limit(1)).count()           [1]       <- THIS ITEM
     (two probe rows were my own GQL syntax errors: `collect(..)[0]`, an OPTIONAL MATCH spelling)

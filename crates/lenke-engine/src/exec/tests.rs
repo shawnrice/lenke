@@ -43731,3 +43731,136 @@ fn a_source_endpoint_distinct_is_the_deduped_pairs() {
         }
     }
 }
+
+// ---- item 2718: a multi-hop EXISTS chain is a depth-first search with a dead-end memo -----------------------
+
+/// `EXISTS { (a)-[..]->(..)-[..]->(..) }` of two or more hops answers by `exists_hop_chain` / `exists_path`.
+/// Raw and optimized both evaluate through it, so the ORACLES are other implementations: `COUNT { same } > 0`
+/// and `MATCH <same pattern> RETURN DISTINCT a`. A sparse graph with dead ends, cycles, two labels, a self-loop
+/// and an edge type `F`; `NOT EXISTS`; In / undirected hops; an unknown edge type; Gremlin `where(out().out())`
+/// against `where(out().out().count().is(gt(0)))`. A counter asserts the chain search ran.
+#[test]
+fn a_multi_hop_exists_matches_its_oracles() {
+    let st = {
+        let n = 70usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    if i % 3 == 0 { &["Q"] } else { &["P"] },
+                    &[("n", n_val(i as f64))],
+                )
+            })
+            .collect();
+        for i in 0..n {
+            if i % 4 == 0 {
+                continue; // a dead end
+            }
+            b.edge(ids[i], ids[(i * 7 + 2) % n], "E");
+            if i % 5 == 0 {
+                b.edge(ids[i], ids[(i * 3 + 1) % n], "F");
+            }
+        }
+        b.edge(ids[5], ids[5], "E"); // a self-loop
+        b.build()
+    };
+    let served = || super::evaluator::EXISTS_CHAIN_SERVED.with(|c| c.get());
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let mut r = run_tracked(&opt, &st).unwrap();
+        r.sort();
+        r
+    };
+    for pat in [
+        "(a)-[:E]->(x:P)-[:E]->(z:P)",
+        "(a)-[:E]->(x)-[:E]->(y)-[:E]->(z)",
+        "(a)-[:E]->(x:P)-[:E]->(y:Q)-[:E]->(z)",
+        "(a)<-[:E]-(x)<-[:E]-(z:P)",
+        "(a)-[:E]-(x:Q)-[:E]-(z)",
+        "(a)-[:E]->(x)-[:F]->(z)",
+        "(a)-[:E]->(x)-[:NOPE]->(z)",
+    ] {
+        let before = served();
+        let got = rows(&format!(
+            "MATCH (a:P) WHERE EXISTS {{ {pat} }} RETURN a.n AS n"
+        ));
+        assert!(served() > before, "did not take the chain search: {pat}");
+        assert_eq!(
+            got,
+            rows(&format!(
+                "MATCH (a:P) WHERE COUNT {{ {pat} }} > 0 RETURN a.n AS n"
+            )),
+            "{pat} vs COUNT"
+        );
+        assert_eq!(
+            got,
+            rows(&format!("MATCH {pat} WHERE a:P RETURN DISTINCT a.n AS n")),
+            "{pat} vs MATCH"
+        );
+        let mut not = rows(&format!(
+            "MATCH (a:P) WHERE NOT EXISTS {{ {pat} }} RETURN a.n AS n"
+        ));
+        not.extend(got.iter().cloned());
+        not.sort();
+        assert_eq!(
+            not,
+            rows("MATCH (a:P) RETURN a.n AS n"),
+            "{pat}: EXISTS and NOT EXISTS partition the sources"
+        );
+    }
+    // NOT a straight chain (hand-built: GQL's EXISTS takes one path pattern): the second hop leaves the OUTER
+    // node again. Read as a chain it would ask for an F-edge out of x; it must decline (no counter) and answer
+    // as two independent hops — the conjunction of two single-hop EXISTS.
+    let hop = |input: Plan, from: usize, label: &str| Plan::Expand {
+        input: Box::new(input),
+        from,
+        dir: crate::ir::Dir::Out,
+        edge_label: vec![label.into()],
+        bind_edge: false,
+        double_loops: false,
+    };
+    for (first, second) in [("F", "E"), ("E", "F")] {
+        let fork = Plan::Project {
+            input: Box::new(Plan::Filter {
+                input: Box::new(scan("P")),
+                pred: Expr::Exists {
+                    body: Box::new(hop(hop(Plan::Row, 0, first), 0, second)),
+                    outer_width: 1,
+                },
+            }),
+            items: vec![("n".into(), prop(0, "n"))],
+        };
+        let before = served();
+        let mut got = run_tracked(&fork, &st).unwrap();
+        got.sort();
+        assert_eq!(
+            served(),
+            before,
+            "{first}/{second}: a forked body must decline"
+        );
+        let want = rows(&format!(
+            "MATCH (a:P) WHERE EXISTS {{ (a)-[:{first}]->() }} AND EXISTS {{ (a)-[:{second}]->() }} RETURN a.n AS n"
+        ));
+        assert!(!want.is_empty(), "the fixture must have such sources");
+        assert_eq!(got, want, "{first}/{second}");
+    }
+    let g = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    let before = served();
+    assert_eq!(
+        g("g.V().where(out('E').out('E').out('E')).values('n').order()"),
+        g("g.V().where(out('E').out('E').out('E').count().is(gt(0))).values('n').order()")
+    );
+    assert!(
+        served() > before,
+        "Gremlin where() did not take the chain search"
+    );
+}
