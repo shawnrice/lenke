@@ -134150,6 +134150,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2750: REFUTED, REVERTED — trimming the staged NDJSON vectors (`shrink_to_fit`) before the store is built does NOT lower the load high-water: fanout 6 96.56 -> 99.13 MiB (WORSE), fanout 8 110.31 -> 107.81, fanout 0 19.81 -> 19.56
+
+### THE IDEA
+
+After item 2749 the load still peaks at ~2.1x the resident store. Staging grows its record vectors by doubling, so
+300,000 edge records sat in capacity for 524,288 (~27 MiB held for ~15.6 MiB of records, at ~52 B a wasm32 record), and
+that slack lived under the store's growth. `shrink_to_fit` on the four staged vectors at the top of `build_store` —
+before any of the store exists — looked like it would move the slack's copy to the cheapest moment of the load.
+
+### MEASURED (`wasmmem-2425.mjs SPLIT=1`, exact pages, fresh instance)
+
+```text
+                    load A (high-water)          load B, A alive
+    fanout 0        19.81 -> 19.56 MiB            8.69 -> 7.06
+    fanout 6        96.56 -> 99.13      WORSE     45.69 -> 52.75
+    fanout 8       110.31 -> 107.81               53.25 -> 58.81
+```
+
+No consistent direction, and the "resident" column (load B) moved 7 MiB at fanout 6 with no change to the store at all.
+A shrink is a realloc into NEW space; on wasm's allocator the region it vacates is not handed back in a shape the
+store's later, differently-sized allocations reuse, so the trim trades slack for fragmentation. Reverted; `ndjson.rs`
+byte-identical to HEAD.
+
+**The instrument's resolution for an ALLOCATOR-LAYOUT change is a few MiB**, and its sign is not stable across fanouts —
+item 2749's 28 MiB is far outside it, this is inside it. A future layout lever must win at every fanout to count.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2749: SHIPPED — the NDJSON load drops each staged part the moment its last reader is done, instead of holding the whole staged document under the finished store's rebuilds: wasm load high-water 124.5 -> 96.6 MiB (-22%) at 50,000 nodes / 300,000 edges, 21.7 -> 19.8 (-9%) nodes only; decode time neutral
 
 ### PRICED: the load high-water, SPLIT (a new mode in `wasmmem-2425.mjs`)
