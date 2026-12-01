@@ -5389,7 +5389,14 @@ impl Parser {
                 let from = self.current;
                 let width = self.slots;
                 let save = self.pos;
-                let (body, _oc, _os) = self.parse_sub_body(from, width)?;
+                // ITEM 2671: the reducing arms below become a correlated `CountSubquery` /
+                // `CollectSubquery`, whose exec inserts a PROVENANCE column at `width`, so the body's
+                // own hops land from `width + 1` on. Parsed with `width`, a body of more than one hop
+                // read its second hop `from` the provenance column (a row index, not a node) and
+                // expanded nothing: `g.V().local(out().out().count())` answered 0 for every vertex.
+                // (One hop reads only `from`, below `width`, which is why it was right.) The
+                // non-reducing arm re-parses from `save`, so this numbering is the reducing arms'.
+                let (body, _oc, _os) = self.parse_sub_body(from, width + 1)?;
                 match body {
                     Plan::Aggregate { input, keys, aggs }
                         if keys.is_empty()
@@ -5404,6 +5411,12 @@ impl Parser {
                         let p = plan.project(vec![("local".to_string(), expr)]);
                         self.current = 0;
                         self.slots = 1;
+                        // Item 2671: a per-element COUNT is a number, not the element the frontier
+                        // was. Left set, `local(out().count()).sum()` was refused at parse time as
+                        // "sum() over graph elements" — a query TinkerPop and the pure-TS build
+                        // (whose frontier after `local` is 'unknown') both answer.
+                        self.current_is_element = false;
+                        self.current_is_path = false;
                         p
                     }
                     // `local(<hop>.fold())` — a per-element COLLECT into a list.
@@ -5413,10 +5426,9 @@ impl Parser {
                             && matches!(aggs[0].func, AggFn::Collect) =>
                     {
                         self.expect(&Tok::RParen)?;
-                        // The CollectSubquery exec inserts a provenance column at
-                        // `outer_width`, so a body slot at/after it shifts up by one.
-                        let mut scalar = aggs[0].arg.clone().unwrap_or(Expr::Slot(self.current));
-                        shift_body_slots(&mut scalar, width);
+                        // The body was parsed past the provenance column (`width + 1`, above), so
+                        // its folded scalar is already in the exec's slot numbering.
+                        let scalar = aggs[0].arg.clone().unwrap_or(Expr::Slot(self.current));
                         let expr = Expr::CollectSubquery {
                             body: input,
                             scalar: Box::new(scalar),
@@ -5425,6 +5437,9 @@ impl Parser {
                         let p = plan.project(vec![("local".to_string(), expr)]);
                         self.current = 0;
                         self.slots = 1;
+                        // A per-element FOLD is a list, not an element (item 2671, as above).
+                        self.current_is_element = false;
+                        self.current_is_path = false;
                         p
                     }
                     // A non-reducing hop/value chain — `local(outE().inV())` — is per

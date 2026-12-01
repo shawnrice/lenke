@@ -132,6 +132,21 @@ const SHAPES = {
 
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
+  // Item 2671 discovery sweep, round 6.
+  q6opt1: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z) AS c',
+  q6opt2: 'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN count(z) AS c',
+  q6join: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P), (y)-[:E]->(z:P) RETURN count(*) AS c',
+  q6shared: 'MATCH (a:P)-[:E]->(x:P)<-[:E]-(b:P) RETURN count(*) AS c',
+  q6shortest: 'MATCH p = ANY SHORTEST (a:P {k: 0})-[:E]->{1,4}(b:P {k: 1}) RETURN count(*) AS c',
+  q6sumwith:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH a, sum(z.k) AS s RETURN max(s) AS m',
+  q6groupwhere:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k, count(*) AS c WHERE c > 10 RETURN count(*) AS n',
+  g6aggregate: "g.V().out('E').out('E').out('E').aggregate('x').count()",
+  g6sack: "g.withSack(1).V().out('E').out('E').out('E').sack().sum()",
+  g6project: "g.V().out('E').out('E').out('E').project('a', 'b').by('k').by('n').count()",
+  g6local: "g.V().local(out('E').out('E').out('E').count()).sum()",
+  g6valmap: "g.V().out('E').out('E').out('E').valueMap('k').dedup().count()",
   // Item 2667 discovery sweep, round 5 (GQL + Gremlin).
   q5order2:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10',

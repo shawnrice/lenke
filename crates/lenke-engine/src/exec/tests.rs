@@ -40386,3 +40386,92 @@ fn streamed_percentiles_match_the_materialized_fold() {
         "{q}"
     );
 }
+
+// ---- item 2671: a reducing local() yields a number, not an element ---------------------------
+
+fn gremlin_scalar(q: &str, st: &Store) -> Value {
+    let p = crate::opt::optimize_indexed(
+        crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+        st as &dyn crate::opt::IndexOracle,
+    );
+    let b = pull(&p, st, crate::exec::render::needs_lineage(&p)).unwrap();
+    assert_eq!(b.rows(), 1, "{q}");
+    b.slot(0).value_at(0)
+}
+
+/// `local(<hops>.count())` / `local(<hops>.fold())` produce a number / a list, so a numeric reducer
+/// after them PARSES (it was refused as "sum() over graph elements"; TinkerPop and the pure-TS build
+/// both answer). The answers against independent spellings: the sum of per-vertex k-hop counts IS
+/// the k-hop count; the max of per-vertex out-counts IS the largest out-degree read off the store. A
+/// `local(out())` (no reducer) is still a VERTEX frontier and still refused.
+#[test]
+fn a_reducing_local_is_a_number_for_the_next_reducer() {
+    let st = cyclic_fixture();
+    for k in 1..=3 {
+        let hops = "out().".repeat(k);
+        let summed = gremlin_scalar(&format!("g.V().local({hops}count()).sum()"), &st);
+        let direct = gremlin_scalar(&format!("g.V().{hops}count()"), &st);
+        assert_eq!(format!("{summed:?}"), format!("{direct:?}"), "k={k}");
+    }
+    // The max out-degree through GQL — a different language path to the same number (a vertex with
+    // no out-edge cannot raise a max, so the inner join loses nothing).
+    let gql = optimized(
+        "MATCH (a)-[]->(b) WITH a, count(*) AS c RETURN max(c) AS m",
+        &st,
+    );
+    let max_deg = pull(&gql, &st, false).unwrap().slot(0).value_at(0);
+    let got = gremlin_scalar("g.V().local(out().count()).max()", &st);
+    assert_eq!(format!("{got:?}"), format!("{max_deg:?}"));
+    // THE WRONG ANSWER (pre-existing): per-vertex multi-hop counts and folds were 0 / [] because the
+    // body's second hop read the provenance column. Per vertex, in scan order, against GQL's
+    // correlated `COUNT { }` — a different language path to the same numbers.
+    let col = |q: &str| -> Vec<String> {
+        let p = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let b = pull(&p, &st, false).unwrap();
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+            .collect()
+    };
+    let gql_col = |q: &str| -> Vec<String> {
+        let b = pull(&optimized(q, &st), &st, false).unwrap();
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+            .collect()
+    };
+    let two = col("g.V().local(out().out().count())");
+    assert!(
+        two.iter().any(|v| v != "Num(0.0)"),
+        "the fixture must have two-hop paths"
+    );
+    assert_eq!(
+        two,
+        gql_col("MATCH (a) RETURN COUNT { MATCH (a)-[]->()-[]->() } AS c")
+    );
+    assert_eq!(
+        // Directed in both languages: Gremlin `both()` walks a SELF-LOOP twice where GQL's
+        // undirected `-[]-` binds it once, so `both()` is not this oracle's to compare.
+        col("g.V().local(out().in().out().count())"),
+        gql_col("MATCH (a) RETURN COUNT { MATCH (a)-[]->()<-[]-()-[]->() } AS c")
+    );
+    // The fold arm: list LENGTHS per vertex (`count(local)`) equal the counts (one and two hops).
+    for hops in ["out()", "out().out()"] {
+        assert_eq!(
+            col(&format!("g.V().local({hops}.fold()).count(local)")),
+            col(&format!("g.V().local({hops}.count())")),
+            "{hops}: fold length vs count"
+        );
+    }
+    // A sibling correlated site, `where(<two hops>)` (an EXISTS), against GQL.
+    assert_eq!(
+        col("g.V().where(out().out()).count()"),
+        gql_col("MATCH (a) WHERE EXISTS { MATCH (a)-[]->()-[]->() } RETURN count(*) AS c")
+    );
+    assert!(crate::gremlin::parse("g.V().local(out().fold()).count()").is_ok());
+    assert!(
+        crate::gremlin::parse("g.V().local(out()).sum()").is_err(),
+        "an element frontier"
+    );
+}

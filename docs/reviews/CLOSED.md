@@ -134150,6 +134150,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2671: FIXED — a WRONG ANSWER: Gremlin `local(<two or more hops>.count())` answered 0 for every vertex (and `.fold()` an empty list), because the body's second hop read the PROVENANCE column. Found by the round-6 sweep; also `local(<hops>.count()).sum()` no longer refused at parse time
+
+### HOW IT SURFACED
+
+The round-6 discovery sweep ran `g.V().local(out().out().out().count()).sum()` and native REFUSED it at
+parse time — "sum() over graph elements is not supported". TinkerPop answers it (a per-traverser
+count is a number), and so does the pure-TS build (its build-time frontier after `local` is
+`'unknown'`, so nothing faults). So item one was a cross-engine divergence in the builder's type
+tracking: the reducing `local()` arms reset `current` / `slots` but left `current_is_element` set.
+
+Clearing that flag let the query run — and its answer was **0** against the correct **640**. Then
+`g.V().local(out().out().count())` alone, which ALWAYS parsed: **0 for every vertex**. A silent wrong
+answer, older than this item; the parse refusal had only been hiding it behind `.sum()`.
+
+### THE MECHANISM
+
+The reducing arms lower to `Expr::CountSubquery` / `Expr::CollectSubquery`, whose exec inserts a
+PROVENANCE column (the outer row index) at `outer_width`, so the body's own hops land from
+`width + 1` on. The builder parsed the body with `parse_sub_body(from, width)`, numbering the first
+hop at `width`. An `Expand` node records only the slot it reads (`from`), not where it lands — so a
+ONE-hop body (it reads `from`, below `width`) was right, and every LONGER body's second hop read
+`from: width`, the provenance column: a row index, not a node id, which expands to nothing. The
+`fold()` arm patched the FOLDED SCALAR (`shift_body_slots`) and never the body's hops. The sibling
+`by(<traversal>)` builder handles exactly ONE hop by hand (`(b, width + 1)`), which is why it was
+right.
+
+### THE FIX (gremlin.rs, the `local` arm)
+
+Parse the reducing body PAST the provenance column — `parse_sub_body(from, width + 1)` — so every hop
+and filter is numbered as the exec runs it; the `fold()` scalar is then already in that numbering and
+its shift is dropped. Both reducing arms clear `current_is_element` / `current_is_path` (a count is a
+number, a fold a list). The non-reducing arm re-parses from `save` and is untouched.
+
+### TEETH
+
+`a_reducing_local_is_a_number_for_the_next_reducer`, every oracle INDEPENDENT of the code under test:
+`local(<k hops>.count()).sum()` == the plain `<k hops>.count()` for k = 1, 2, 3; `local(out().count())
+.max()` == GQL's `WITH a, count(*) AS c RETURN max(c)`; per vertex, `local(out().out().count())` ==
+GQL's correlated `COUNT { MATCH (a)-[]->()-[]->() }` and `local(out().in().out().count())` == its
+directed three-hop twin; `local(<hops>.fold()).count(local)` == `local(<hops>.count())` at one and two
+hops; `where(out().out()).count()` == GQL `EXISTS` (a sibling correlated site — already right); and
+`local(out()).sum()` (a real element frontier) is still refused. (A first draft compared
+`out().both().out()` with GQL's `-[]-` and disagreed 128 vs 112 — not a bug: Gremlin `both()` walks a
+SELF-LOOP twice, GQL's undirected edge binds it once; the fixture has self-loops.)
+
+Mutants behind the baseline gate, all caught — **by the new test alone**: `parse-at-width`,
+`head-numbering` (exactly HEAD's two arms) and `flags-kept`. Every other one of the 1,486 lib tests,
+and the cross-engine Gremlin fuzzer, passed on HEAD's numbering: the wrong answer had NO coverage.
+Gap recorded: the Gremlin fuzzer does not generate a multi-hop `local(...)`.
+
+### ROUND-6 SWEEP (`alloc:wasm`, N=20,000, F=6) — no new memory target
+
+```text
+    0.00: OPTIONAL MATCH one hop + count, multi-pattern join, shared endpoint (a)->(x)<-(b),
+          ANY SHORTEST + count, WITH a, sum() then max(), WITH .. count WHERE c > 10,
+          aggregate('x').count(), sack().sum(), valueMap('k').dedup().count()
+    12.19 MiB  OPTIONAL MATCH after a hop, count(z)
+    61.50 MiB  project('a','b').by('k').by('n').count()   <- a count-blind candidate (MapLit)
+```
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1487 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2670: SHIPPED — percentiles join the streamed fold as a COUNT per value: a three-hop `percentile_cont(z.k, 0.5)` 193.75 / 430.63 MiB -> 0.00 at fanout 6 / 8 and 1.40x faster; a near-unique grouped `percentile_disc` 170.31 -> 26.38 MiB at parity
 
 ### THE SHAPE
