@@ -156,6 +156,11 @@ const SHAPES = {
   g7coalesce: "g.V().out('E').out('E').out('E').coalesce(values('zz'), values('k')).sum()",
   g7chooserows:
     "g.V().out('E').out('E').choose(values('k').is(gt(50)), values('n'), constant(-1)).limit(40)",
+  // Item 2677 pricing: where does coalesce(values('zz'), values('k')).sum() spend 18x a plain sum?
+  g8or: "g.V().out('E').out('E').out('E').or(has('zz'), has('k')).values('k').sum()",
+  g8has: "g.V().out('E').out('E').out('E').has('k').values('k').sum()",
+  g8coal1: "g.V().out('E').out('E').out('E').coalesce(values('k')).sum()",
+  g8coalkk: "g.V().out('E').out('E').out('E').coalesce(values('k'), values('n')).sum()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

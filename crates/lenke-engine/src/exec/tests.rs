@@ -40868,3 +40868,79 @@ fn value_arm_branches_take_the_whole_stream_and_match_the_per_row_loop() {
         assert_eq!(rows(&whole), rows(&per_row), "{q}");
     }
 }
+
+// ---- item 2677: coalesce(values(..)) drops the last arm's guard -----------------------------
+
+/// `coalesce(values(a), .., values(z))` now lowers its LAST arm unguarded (`ELSE Prop(z)`), and a
+/// single-key one to exactly `values(z)`. Against an INDEPENDENT lowering of the same question —
+/// `choose(has(a), values(a), values(z))` through the per-element branch router — row for row in
+/// order, on a graph where `a` is STORED NULL on some vertices and absent on others and `z` is
+/// absent on some (so the guard semantics matter: a stored null is PRESENT). The single-key form
+/// must optimize to the very plan `values(z)` does.
+#[test]
+fn coalesce_of_values_needs_no_guard_on_its_last_arm() {
+    let st = {
+        let n = 120usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = Vec::new();
+                match i % 4 {
+                    0 => props.push(("a", Value::Null)),
+                    1 => props.push(("a", Value::Num(i as f64))),
+                    _ => {}
+                }
+                if i % 3 != 0 {
+                    props.push(("z", Value::Num(1000.0 + i as f64)));
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            for j in 0..3 {
+                b.edge(ids[i], ids[(i * 7 + j * 11 + 1) % n], "E");
+            }
+        }
+        b.build()
+    };
+    let rows = |q: &str| -> Vec<String> {
+        let p = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let b = pull(&p, &st, false).unwrap();
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+            .collect()
+    };
+    let got = rows("g.V().out().coalesce(values('a'), values('z'))");
+    assert!(
+        got.iter().any(|v| v == "Null"),
+        "a stored null must come through: {got:?}"
+    );
+    assert_eq!(
+        got,
+        rows("g.V().out().choose(has('a'), values('a'), values('z'))")
+    );
+    // Three keys, the middle one sometimes absent.
+    assert_eq!(
+        rows("g.V().out().coalesce(values('q'), values('a'), values('z'))"),
+        rows(
+            "g.V().out().choose(has('q'), values('q'), choose(has('a'), values('a'), values('z')))"
+        )
+    );
+    // One key IS `values(k)`.
+    let plan = |q: &str| {
+        format!(
+            "{:?}",
+            crate::opt::optimize_indexed(
+                crate::gremlin::parse(q).unwrap(),
+                &st as &dyn crate::opt::IndexOracle
+            )
+        )
+    };
+    assert_eq!(
+        plan("g.V().out().coalesce(values('z')).sum()").replace("\"coalesce\"", "\"z\""),
+        plan("g.V().out().values('z').sum()")
+    );
+}

@@ -134150,6 +134150,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2677: SHIPPED — Gremlin `coalesce(values(..))` drops its LAST arm's guard: a one-key `coalesce(values('k')).sum()` over three hops 213-215 -> 16.8 ms (~12.8x, the same as `values('k').sum()`), two keys ~10% faster
+
+### PRICED
+
+The round-7 leftover, `out()x3.coalesce(values('zz'), values('k')).sum()`, already streams through the
+fold (10.06 / 40.13 MiB at fanout 6 / 8) but takes 300 ms against 19 for the same sum spelled
+`values('k').sum()`. Isolating variants at fanout 6:
+
+```text
+    values('k').sum()                                   19 ms
+    has('k').values('k').sum()                           71
+    or(has('zz'), has('k')).values('k').sum()            99
+    coalesce(values('k')).sum()                         219   <- the Case projection, ~35 ns a row
+    coalesce(values('k'), values('n')).sum()            250
+    coalesce(values('zz'), values('k')).sum()           302
+```
+
+### THE CHANGE (gremlin.rs, the all-`values` coalesce lowering)
+
+It lowered to `filter(Or(PropertyExists ..)).project(Case { (PropertyExists k_i -> Prop k_i) .., ELSE
+none })`. The filter keeps only rows where SOME key is present, so a row reaching the LAST arm has that
+key: `ELSE Prop(last)` is exact (independent of how `Prop` reads an absent key, and a stored NULL is
+present either way). With one key the whole coalesce IS `filter(PropertyExists k).project(Prop k)` —
+`values(k)`'s own plan, which every fast route already knows.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                    HEAD -> POST (ms)
+    coalesce(values('k')).sum()               F=6   212.9-215.0 -> 16.75-16.84   ~12.8x
+    coalesce(values('k'), values('n')).sum()  F=6   249.5-251.1 -> 225.8-228.0   ~10%
+    coalesce(values('zz'), values('k')).sum() F=6   297.9-300.5 -> 267.4-272.2   ~10%
+                                              F=2    11.4-12.0  ->  10.1-10.4
+    hop3sum (CONTROL)                                flat
+```
+
+Peak memory unchanged (the two-key shape keeps a `Case`; a vectorized `Case` is the remaining lever).
+
+### TEETH
+
+`coalesce_of_values_needs_no_guard_on_its_last_arm` — on a graph where `a` is STORED NULL on some
+vertices and ABSENT on others and `z` absent on some: `coalesce(values('a'), values('z'))` row for row
+in order against an INDEPENDENT lowering, `choose(has('a'), values('a'), values('z'))` (the per-element
+branch router), with a stored null asserted to come through; a three-key coalesce against nested
+`choose`s; and a one-key coalesce must optimize to the very plan of `values('z')`.
+
+Three mutants behind the baseline gate, all caught: `no-guards`, `wrong-key-unguarded`, and
+`single-still-guarded` — HEAD's lowering for one key, CORRECT but slow, caught only by the plan-equality
+assertion (a correctness oracle alone cannot see a perf regression).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1493 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2676: SHIPPED — a `Project` keeps the provenance sidecar, so a branch with `values()` / `constant()` arms takes the whole-stream router: `out()x3.choose(values('k').is(gt(50)), constant(1), constant(0)).sum()` 3.36 s -> 0.19 s at fanout 6 (~17.5x)
 
 ### THE MECHANISM

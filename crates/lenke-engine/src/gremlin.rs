@@ -2560,27 +2560,29 @@ impl Parser {
                             Some(p) => Expr::Or(Box::new(p), Box::new(present(k))),
                         });
                     }
-                    let branches = keys
-                        .iter()
-                        .map(|k| {
-                            (
-                                present(k),
-                                Expr::Prop {
-                                    slot: from,
-                                    key: k.clone(),
-                                },
-                            )
-                        })
-                        .collect();
+                    // Item 2677: the LAST key needs no guard. The filter above keeps only rows
+                    // where SOME key is present, so a row that reaches the last arm has that key
+                    // — `ELSE Prop(last)` is exact, and with one key the whole coalesce IS
+                    // `values(k)`: `filter(PropertyExists k).project(Prop k)`, the plan every
+                    // fast route already knows. A guarded single-branch `Case` cost ~35 ns a row
+                    // to evaluate: `out()x3.coalesce(values('k')).sum()` 219 ms against 19 for the
+                    // same sum spelled `values('k')`.
+                    let prop = |k: &String| Expr::Prop {
+                        slot: from,
+                        key: k.clone(),
+                    };
+                    let (last, init) = keys.split_last().expect("coalesce has at least one body");
+                    let item = if init.is_empty() {
+                        prop(last)
+                    } else {
+                        Expr::Case {
+                            branches: init.iter().map(|k| (present(k), prop(k))).collect(),
+                            otherwise: Some(Box::new(prop(last))),
+                        }
+                    };
                     let p = plan
                         .filter(any.expect("coalesce has at least one body"))
-                        .project(vec![(
-                            "coalesce".to_string(),
-                            Expr::Case {
-                                branches,
-                                otherwise: None,
-                            },
-                        )]);
+                        .project(vec![("coalesce".to_string(), item)]);
                     self.current = 0;
                     self.slots = 1;
                     self.edge_scope = Some(false); // an all-values coalesce yields a scalar
