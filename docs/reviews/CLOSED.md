@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2751: SHIPPED — `mergeNdjson` gets item 2749's early drops and loses its per-element `Arc`s and per-node `Vec`s: merging 50,000 nodes / 400,000 edges into an empty graph 193.3 -> 170.7 MiB (-12%) and 253 -> 240 ms; at 300,000 edges 181.9 -> 166.7 MiB (-8%), 208 -> 197 ms; nodes only flat
+
+### PRICED (`wasmmem-2425.mjs MERGE=1`, new this item: the document merged into a fresh empty graph)
+
+```text
+                         merge (mergeNdjson)          load (graphFromNdjson, item 2749)
+    fanout 0              27.81 MiB    36 ms           19.81 MiB
+    fanout 6             181.88       208              96.56
+```
+
+`merge_ndjson` builds the same graph in nearly TWICE the load's high-water. It cannot use bulk mode (it looks up existing
+node ids as it goes), and it has its OWN loop rather than `build_store` — so item 2749's fix never reached it. In that
+loop: the staged document and the edge-id map lived through `rebuild_csr` / `rebuild_edge_num`; every node and every
+edge with an explicit id built an `Arc::from(&**ext)` only to pass a `&str` (`add_node_with_id` and `add_edge_with_id`
+take `&str`), as did every phantom vertex; and every node allocated two fresh `Vec`s for its label and property refs.
+
+### THE CHANGE (ndjson.rs, `merge_ndjson`, `resolve_or_phantom`)
+
+The reference lists are reused across records (`clear` + `extend`, as `build_store` does); the `Arc`s are gone (the
+`std::sync::Arc` import with them); and `lrefs`, `prefs`, `ext_to_eid` and `staged` are dropped before the rebuilds.
+
+### MEASURED (exact pages, min-of-3 fresh instances, two rounds — identical)
+
+```text
+                  memory HEAD -> POST           time HEAD -> POST
+    fanout 0       27.81 -> 28.06 MiB            36.0 -> 34.2 ms      (flat: within layout resolution, item 2750)
+    fanout 6      181.88 -> 166.69               209.4 / 206.1 -> 195.7 / 198.3
+    fanout 8      193.25 -> 170.69               254.1 / 252.5 -> 240.0 / 240.4
+```
+
+The merge path is still ~1.7x the load's high-water. What remains is non-bulk insertion — per-edge adjacency growth and
+epoch upkeep that `begin_bulk` defers — and that needs the id lookups to work in deferred mode. Recorded, not taken.
+
+### TEETH
+
+The reuse is the one change that can produce a wrong answer, so it was mutated first: dropping either `clear()` (one
+record's labels or properties leaking into the next) **SURVIVED the whole suite** — the only merge-into-empty test used
+two nodes with the same label and the same key, where a leak is invisible. `merge_keeps_each_records_own_labels_and_props`
+merges nodes with different label sets and keys (two labels and three properties, then one label and none, then a third
+label), asserts each node's own labels and properties, and compares the whole store with a fresh load of the document.
+Both mutants are now caught by it alone.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (after removing the now-unused `Arc`
+import), cargo test 1559 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged),
+`bun run fmt` / `check` / `fmt:check` / `lint` 0 (after two blank-line fixes in the uncommitted instrument).
+
 ## Item 2750: REFUTED, REVERTED — trimming the staged NDJSON vectors (`shrink_to_fit`) before the store is built does NOT lower the load high-water: fanout 6 96.56 -> 99.13 MiB (WORSE), fanout 8 110.31 -> 107.81, fanout 0 19.81 -> 19.56
 
 ### THE IDEA

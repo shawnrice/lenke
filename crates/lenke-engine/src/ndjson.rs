@@ -21,7 +21,6 @@
 
 use crate::gstr::GStr;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use crate::store::Store;
 use crate::value::Value;
@@ -646,22 +645,28 @@ pub fn merge_ndjson(store: &mut Store, text: &str) -> Result<MergeReport, String
         store.create_required_constraint(label, key)?;
     }
 
-    // Nodes first (first-wins), so a same-batch edge can reference one.
+    // Nodes first (first-wins), so a same-batch edge can reference one. The label / property reference lists are
+    // reused across records, as `build_store`'s are, not allocated per node (item 2751).
+    let mut lrefs: Vec<&str> = Vec::new();
+    let mut prefs: Vec<(&str, Value)> = Vec::new();
     for (ext, lsp, psp) in &staged.nodes {
         let (labels, props) = (span_of(&staged.labels, *lsp), span_of(&staged.props, *psp));
         if store.node_by_ext(ext).is_some() {
             report.nodes_skipped.push(ext.to_string()); // first-wins: existing kept
             continue;
         }
-        let lrefs: Vec<&str> = labels.iter().map(|s| &**s).collect();
+        lrefs.clear();
+        lrefs.extend(labels.iter().map(|s| &**s));
         for label in &lrefs {
             crate::store::validate_label(label)?;
         }
         for (k, _) in props {
             crate::store::validate_prop_key(k)?;
         }
-        let prefs: Vec<(&str, Value)> = props.iter().map(|(k, v)| (&**k, v.clone())).collect();
-        store.add_node_with_id(&Arc::from(&**ext), &lrefs, &prefs);
+        prefs.clear();
+        prefs.extend(props.iter().map(|(k, v)| (&**k, v.clone())));
+        // `add_node_with_id` takes a `&str`; an `Arc` built per node only to be dereferenced is gone (item 2751).
+        store.add_node_with_id(ext, &lrefs, &prefs);
         report.nodes_added += 1;
     }
 
@@ -692,7 +697,7 @@ pub fn merge_ndjson(store: &mut Store, text: &str) -> Result<MergeReport, String
         let t = resolve_or_phantom(store, to, &mut report);
         let etype = &labels[0];
         let eid = match edge_id {
-            Some(id) => store.add_edge_with_id(&Arc::from(&**id), f, t, etype),
+            Some(id) => store.add_edge_with_id(id, f, t, etype),
             None => store.add_edge(f, t, etype),
         };
         if labels.len() > 1 {
@@ -707,6 +712,12 @@ pub fn merge_ndjson(store: &mut Store, text: &str) -> Result<MergeReport, String
         }
         report.edges_added += 1;
     }
+    // As `build_store` (item 2749): the staged document and the edge-id map are dead here — drop them before the
+    // rebuilds allocate the overlays, instead of holding them under those allocations (item 2751).
+    drop(lrefs);
+    drop(prefs);
+    drop(ext_to_eid);
+    drop(staged);
     store.rebuild_csr();
     store.rebuild_edge_num();
     Ok(report)
@@ -719,7 +730,7 @@ fn resolve_or_phantom(store: &mut Store, ext: &str, report: &mut MergeReport) ->
         return id;
     }
     report.phantom_vertices.push(ext.to_string());
-    store.add_node_with_id(&Arc::from(ext), &[], &[])
+    store.add_node_with_id(ext, &[], &[])
 }
 
 /// Load a store from NDJSON in the [`to_ndjson`] format. Node lines
@@ -1886,6 +1897,31 @@ mod tests {
         let mut merged = Builder::default().build();
         merge_ndjson(&mut merged, doc).unwrap();
         assert_eq!(to_ndjson(&merged), to_ndjson(&from_ndjson(doc).unwrap()));
+    }
+
+    /// Item 2751: `merge_ndjson` reuses its label / property reference lists across records. Nodes with DIFFERENT
+    /// label sets and property keys (one with two labels and three properties followed by one with one label and
+    /// none, then a third with a different label) must each come out with exactly their own — a list not cleared
+    /// between records would hand one node's labels or properties to the next — and the merged store must render
+    /// byte-identically to a fresh load of the same document.
+    #[test]
+    fn merge_keeps_each_records_own_labels_and_props() {
+        let doc =
+            "{\"id\":\"1\",\"labels\":[\"P\",\"Q\"],\"props\":{\"a\":1,\"b\":\"x\",\"c\":true}}\n\
+                   {\"id\":\"2\",\"labels\":[\"P\"],\"props\":{}}\n\
+                   {\"id\":\"3\",\"labels\":[\"R\"],\"props\":{\"d\":2}}\n\
+                   {\"from\":\"1\",\"to\":\"3\",\"type\":\"E\",\"props\":{}}\n";
+        let mut merged = Builder::default().build();
+        merge_ndjson(&mut merged, doc).unwrap();
+        assert_eq!(to_ndjson(&merged), to_ndjson(&from_ndjson(doc).unwrap()));
+        let two = merged.node_by_ext("2").unwrap();
+        assert_eq!(merged.labels_of(two), vec!["P".to_string()]);
+        for k in ["a", "b", "c", "d"] {
+            assert!(!merged.has_prop(two, k), "node 2 must not carry {k}");
+        }
+        let three = merged.node_by_ext("3").unwrap();
+        assert_eq!(merged.labels_of(three), vec!["R".to_string()]);
+        assert!(merged.has_prop(three, "d") && !merged.has_prop(three, "a"));
     }
 
     #[test]
