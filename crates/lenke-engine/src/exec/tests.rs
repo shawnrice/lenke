@@ -45247,3 +45247,66 @@ fn the_weighted_frontier_is_the_collapsed_frontier() {
         );
     }
 }
+
+// ---- item 2735: the closed-chain count meets in the middle --------------------------------------------------
+
+/// Item 2730's route now walks half the chain forward from each source and half backward into it. Longer cycles put
+/// the split inside the chain (four and five hops), with labels on landings in BOTH halves and on the endpoint, out /
+/// in / undirected; `<>` uses the global path total. Oracle `sum(1)`; at least five cases close real cycles.
+#[test]
+fn a_closed_chain_count_meets_in_the_middle() {
+    let st = {
+        let n = 40usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    if i % 3 == 0 { &["Q"] } else { &["P"] },
+                    &[("k", n_val((i % 5) as f64))],
+                )
+            })
+            .collect();
+        let mut s: u64 = 113;
+        for i in 0..n {
+            if i % 13 == 0 {
+                continue;
+            }
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.edge(ids[7], ids[7], "E");
+        b.edge(ids[8], ids[9], "E");
+        b.edge(ids[8], ids[9], "E");
+        b.build()
+    };
+    let one = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    let served = || super::fastpath::CLOSED_CHAIN_SERVED.with(|c| c.get());
+    let mut nonzero = 0;
+    for m in [
+        "MATCH (a:P)-[:E]->(b)-[:E]->(c:P)-[:E]->(d)-[:E]->(a)",
+        "MATCH (a)-[:E]->(b:P)-[:E]->(c)-[:E]->(d:Q)-[:E]->(e)-[:E]->(a)",
+        "MATCH (a)<-[:E]-(b)<-[:E]-(c:P)<-[:E]-(d)<-[:E]-(a)",
+        "MATCH (a:P)-[:E]-(b)-[:E]-(c:P)-[:E]-(a)",
+        "MATCH (a)-[:E]->(b)-[:E]->(c:P)-[:E]->(z) WHERE z <> a AND z:Q",
+        "MATCH (a)-[:E]->(b:Q)-[:E]->(c)-[:E]->(d)-[:E]->(z) WHERE a <> z",
+    ] {
+        let before = served();
+        let got = one(&format!("{m} RETURN count(*) AS c"));
+        assert!(served() > before, "did not take the route: {m}");
+        assert_eq!(got, one(&format!("{m} RETURN sum(1) AS c")), "{m}");
+        if !got[0].contains("Num(0.0)") {
+            nonzero += 1;
+        }
+    }
+    assert!(nonzero >= 5, "the fixture must close cycles: {nonzero}");
+}

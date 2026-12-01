@@ -7839,47 +7839,147 @@ pub(super) fn try_closed_chain_count(
         Some(l) => store.nodes_with_label(l).to_vec(),
         None => (0..n as u32).collect(),
     };
-    // Dense counts reset through a TOUCHED list, so a source costs its own frontier, not the graph.
-    let mut cur = vec![0f64; n];
-    let mut next = vec![0f64; n];
-    let mut cur_touched: Vec<u32> = Vec::new();
-    let mut next_touched: Vec<u32> = Vec::new();
-    let mut total = 0f64;
-    for &s in &sources {
-        cur[s as usize] = 1.0;
-        cur_touched.push(s);
-        for (i, h) in hops.iter().enumerate() {
-            let mask = masks[i].as_deref();
-            for &v in &cur_touched {
-                let c = cur[v as usize];
-                for_each_nbr(store, v, h.dir, &wants[i], h.double_loops, |nbr, _| {
-                    if mask.is_none_or(|m| m[nbr as usize]) {
-                        let cell = &mut next[nbr as usize];
-                        if *cell == 0.0 {
-                            next_touched.push(nbr);
-                        }
-                        *cell += c;
+    // MEET IN THE MIDDLE (item 2735). Per source `s`: walk the first `f = last / 2` hops FORWARD from `s` and the
+    // other `last - f` hops BACKWARD into `s` (reversed edges), both as dense path multiplicities reset through a
+    // touched list; the closed paths through landing `f` number `sum_v fwd[v] * bwd[v]`. A landing's labels are
+    // applied once — forward up to `f`, backward above it — and `s` itself must pass the endpoint's. The walk is
+    // ~F^f + F^(last - f) per source instead of item 2730's F^last. `<>` is the GLOBAL path total (one backward
+    // pass over the whole graph) minus the closed count.
+    let reverse = |d: Dir| match d {
+        Dir::Out => Dir::In,
+        Dir::In => Dir::Out,
+        Dir::Both => Dir::Both,
+    };
+    let f = last / 2;
+    let mut fwd = vec![0f64; n];
+    let mut fwd_next = vec![0f64; n];
+    let mut bwd = vec![0f64; n];
+    let mut bwd_next = vec![0f64; n];
+    let (mut ft, mut ftn, mut bt, mut btn): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let step = |cur: &mut Vec<f64>,
+                next: &mut Vec<f64>,
+                cur_t: &mut Vec<u32>,
+                next_t: &mut Vec<u32>,
+                dir: Dir,
+                want: &[u32],
+                double_loops: bool,
+                mask: Option<&[bool]>| {
+        for &v in cur_t.iter() {
+            let c = cur[v as usize];
+            for_each_nbr(store, v, dir, want, double_loops, |nbr, _| {
+                if mask.is_none_or(|m| m[nbr as usize]) {
+                    let cell = &mut next[nbr as usize];
+                    if *cell == 0.0 {
+                        next_t.push(nbr);
                     }
-                });
-            }
-            for &v in &cur_touched {
-                cur[v as usize] = 0.0;
-            }
-            cur_touched.clear();
-            std::mem::swap(&mut cur, &mut next);
-            std::mem::swap(&mut cur_touched, &mut next_touched);
+                    *cell += c;
+                }
+            });
         }
-        let at_source = cur[s as usize];
-        total += if closed {
-            at_source
-        } else {
-            cur_touched.iter().map(|&v| cur[v as usize]).sum::<f64>() - at_source
-        };
-        for &v in &cur_touched {
+        for &v in cur_t.iter() {
             cur[v as usize] = 0.0;
         }
-        cur_touched.clear();
+        cur_t.clear();
+        std::mem::swap(cur, next);
+        std::mem::swap(cur_t, next_t);
+    };
+    let end_mask = masks[last - 1].as_deref();
+    let mut closed_total = 0f64;
+    for &s in &sources {
+        if !end_mask.is_none_or(|m| m[s as usize]) {
+            continue; // the endpoint IS the source, and it fails the endpoint's labels
+        }
+        fwd[s as usize] = 1.0;
+        ft.push(s);
+        for i in 0..f {
+            step(
+                &mut fwd,
+                &mut fwd_next,
+                &mut ft,
+                &mut ftn,
+                hops[i].dir,
+                &wants[i],
+                hops[i].double_loops,
+                masks[i].as_deref(),
+            );
+        }
+        bwd[s as usize] = 1.0;
+        bt.push(s);
+        for i in (f..last).rev() {
+            // Reversed hop i lands on landing i: its labels are masks[i - 1], except at the meeting landing (applied
+            // forward) and at landing 0 (the source itself).
+            let mask = if i > f { masks[i - 1].as_deref() } else { None };
+            step(
+                &mut bwd,
+                &mut bwd_next,
+                &mut bt,
+                &mut btn,
+                reverse(hops[i].dir),
+                &wants[i],
+                hops[i].double_loops,
+                mask,
+            );
+        }
+        closed_total += ft
+            .iter()
+            .map(|&v| fwd[v as usize] * bwd[v as usize])
+            .sum::<f64>();
+        for &v in &ft {
+            fwd[v as usize] = 0.0;
+        }
+        ft.clear();
+        for &v in &bt {
+            bwd[v as usize] = 0.0;
+        }
+        bt.clear();
     }
+    let total = if closed {
+        closed_total
+    } else {
+        // Every path from the sources: w[last](v) = endpoint mask; w[i](v) = landing i's mask * sum over hop i.
+        let mut w: Vec<f64> = (0..n)
+            .map(|v| {
+                if end_mask.is_none_or(|m| m[v]) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        for i in (1..last).rev() {
+            let mask = masks[i - 1].as_deref();
+            let mut nw = vec![0f64; n];
+            for v in 0..n as u32 {
+                if !mask.is_none_or(|m| m[v as usize]) {
+                    continue;
+                }
+                let mut acc = 0f64;
+                for_each_nbr(
+                    store,
+                    v,
+                    hops[i].dir,
+                    &wants[i],
+                    hops[i].double_loops,
+                    |nbr, _| acc += w[nbr as usize],
+                );
+                nw[v as usize] = acc;
+            }
+            w = nw;
+        }
+        let mut all = 0f64;
+        for &s in &sources {
+            for_each_nbr(
+                store,
+                s,
+                hops[0].dir,
+                &wants[0],
+                hops[0].double_loops,
+                |nbr, _| all += w[nbr as usize],
+            );
+        }
+        all - closed_total
+    };
     #[cfg(test)]
     CLOSED_CHAIN_SERVED.with(|c| c.set(c.get() + 1));
     Some(scalar_num(total))

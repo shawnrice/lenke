@@ -134150,6 +134150,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2735: SHIPPED — the closed-chain count (item 2730) MEETS IN THE MIDDLE: the triangle 27.9 -> 4.9 ms at fanout 6 (5.7x; 80 before item 2730), 48.1 -> 6.7 at 8 (7.1x); `WHERE a <> z` 4.8 -> 1.7 (2.8x), 7.3 -> 2.05 at 8 (3.6x); answers identical
+
+### THE MECHANISM
+
+Item 2730 walked each source's frontier FORWARD through every hop — about F^last node expansions per source — to read the
+multiplicity back at the source. At fanout 8 the triangle still cost 48 ms.
+
+### THE CHANGE (fastpath.rs, `try_closed_chain_count`)
+
+Per source `s`: walk the first `f = last / 2` hops forward from `s` and the other `last - f` hops BACKWARD into `s` along
+reversed edges (`Out` <-> `In`, `Both` stays `Both`, `double_loops` kept), both as dense path multiplicities reset through
+touched lists; the closed paths through the meeting landing number `sum_v fwd[v] * bwd[v]`. Each landing's labels are
+applied exactly once — forward up to `f`, backward above it — and `s` itself must pass the endpoint's labels. About
+`F^f + F^(last - f)` per source instead of `F^last`. `<>` is now the GLOBAL path total (one backward pass over the whole
+graph, as item 2721's) minus the closed count, so it never walks a source's full frontier at all.
+
+### MEASURED (wasm, N=20,000; answers identical)
+
+```text
+                                                                   F=6 HEAD -> POST      F=8 HEAD -> POST
+    (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a) RETURN count(*)       27.87 -> 4.90 ms       48.07 -> 6.74      216 / 512
+    (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE a <> z count               4.83 -> 1.73           7.31 -> 2.05
+```
+
+### TEETH
+
+Item 2730's `a_closed_chain_count_matches_the_rows` (nine cases, `sum(1)` oracle) unchanged and passing, plus
+`a_closed_chain_count_meets_in_the_middle`: four- and five-hop cycles that put the split INSIDE the chain, labels on
+landings in both halves and on the endpoint, out / in / undirected, `<>` with middle labels; at least five close real
+cycles.
+
+Four mutants behind the baseline gate, all caught: `no-reverse`, `bwd-mask-skip`, `end-mask-skip`, `total-ignores-end`.
+(Moving the split point is answer-invisible — any `f` is exact — so it is a cost property, not mutated.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1547 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2734: SHIPPED — the node-grouped count's tally walks a WEIGHTED, DEDUPLICATED frontier instead of every path: `RETURN z.k, count(*)` over three hops 18.7 -> 1.48 ms at fanout 6 (12.6x), 37.2 -> 1.66 at 8 (22x); `groupCount().by('k')` 24.3 -> 1.56 (15.6x), 46.2 -> 1.82 at 8 (25x); the filtered forms alike — all digest-identical, group order included
 
 ### THE MECHANISM
