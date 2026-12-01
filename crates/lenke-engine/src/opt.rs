@@ -2545,6 +2545,18 @@ fn project_of_page_key(input: &Plan, items: &[(String, Expr)]) -> bool {
             .all(|k| matches!(&k.expr, Expr::Prop { slot: s, key: kk } if s == slot && kk == key))
 }
 
+/// Item 2688: is this a Gremlin `dedup()` over a ONE-column input — `DistinctBy { key_slots: [0] }`
+/// whose input is one slot wide? Then it keeps exactly the rows a whole-row `Distinct` keeps: both key
+/// by `group_key_into` over that one column and keep the first occurrence. Only under an AGGREGATE,
+/// which reads no lineage, so a traverser's path through the dedup is never observed. Gremlin
+/// `values('k').dedup().count()` lowers to this and missed every DISTINCT route (49 ms at fanout 6
+/// against `count(DISTINCT z.k)`'s 1.1). NOT `count(DISTINCT ..)`: a stored null is a value to
+/// `dedup` and skipped by `count(DISTINCT)`.
+fn one_column_dedup(input: &Plan) -> bool {
+    matches!(input, Plan::DistinctBy { input: inner, key_slots }
+        if key_slots.as_slice() == [0] && width(inner) == 1)
+}
+
 /// An aggregate's grouping keys: `(output name, expression)`.
 type AggKeys = Vec<(String, Expr)>;
 
@@ -2844,6 +2856,20 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     skip,
                     limit,
                     fault_on_element,
+                },
+                true,
+            )
+        }
+        // A one-column `DistinctBy([0])` under an aggregate is a whole-row `Distinct` (item 2688).
+        Plan::Aggregate { input, keys, aggs } if one_column_dedup(&input) => {
+            let Plan::DistinctBy { input: inner, .. } = *input else {
+                unreachable!("one_column_dedup checked a DistinctBy")
+            };
+            (
+                Plan::Aggregate {
+                    input: Box::new(Plan::Distinct { input: inner }),
+                    keys,
+                    aggs,
                 },
                 true,
             )

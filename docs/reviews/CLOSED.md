@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2688: SHIPPED — a one-column Gremlin `dedup()` under an aggregate is a whole-row `Distinct`: `out()x3.values('k').dedup().count()` 49.2-51.9 -> 1.07-1.12 ms at fanout 6 (~46x), 109.0-109.5 -> 1.17-1.20 ms at fanout 8 (~92x) — `count(DISTINCT z.k)`'s cost
+
+### THE MECHANISM
+
+Round 9's Gremlin spelling of the distinct-count question. It lowered to `Aggregate(count) <-
+DistinctBy(key_slots [0]) <- Project [z.k] <- Filter(exists k) <- chain`, and the DISTINCT routes
+(item 2687's endpoint set among them) match `Plan::Distinct`, not `DistinctBy`.
+
+### THE CHANGE (opt.rs, `one_column_dedup`)
+
+Under an `Aggregate`, `DistinctBy { key_slots: [0] }` over an input ONE slot wide becomes `Distinct`.
+Exact: both key by `group_key_into` over that one column and keep the first occurrence. Under an
+aggregate only, which reads no lineage, so a traverser's path through the dedup is never observed.
+NOT a rewrite to `count(DISTINCT ..)`: a stored null is a VALUE to `dedup` and skipped by
+`count(DISTINCT)` — the test's graph carries stored nulls for exactly that reason.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    out()x3.values('k').dedup().count()        F=6   49.18-51.94 -> 1.07-1.12   ~46x
+                                               F=8  108.95-109.48 -> 1.17-1.20  ~92x
+    out()x3.dedup().count()   (elements; untouched)  4.30-4.36 -> 4.31-4.33   flat
+    out()x3.dedup().by('k').values('n') (no aggregate)  189.1-191.5 -> 190.9-203.1  one-round outlier, else flat
+    count(DISTINCT z.k)       (the twin)              1.06-1.07 -> 1.05-1.07   flat
+    values('k').sum()         (CONTROL)              16.9-17.3  -> 16.8-17.1   flat
+    MEMORY F=8: 0.00 -> 0.00 MiB
+```
+
+Round 9's DISTINCT question now costs ~1.1 ms in three of its four spellings; `size(collect(DISTINCT
+z.k))` (104 ms) is the one left.
+
+### TEETH
+
+`a_one_column_dedup_under_an_aggregate_is_a_distinct` — raw against optimized on a graph where `k` is
+STORED NULL on some vertices and ABSENT on others: `values(k).dedup()` with count at one to three hops,
+sum, and `max` over another key; a dedup over ELEMENTS, `dedup().by(k)`, and `dedup('a')` (key slot 0
+over a WIDER input — added so the `any-width` mutant had a case to fail) must not move.
+
+Four mutants behind the baseline gate, all caught: `rule-off`, `any-key-slots` (5 rows),
+`any-width`, `dedup-dropped`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1504 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2687: SHIPPED — a fixed chain of 2+ hops hands its DISTINCT routes the deduped ENDPOINT SET: `RETURN DISTINCT z.k` over three hops 53.2-53.8 -> 1.06-1.12 ms at fanout 6 (~50x), 115.5-116.2 -> 1.14-1.20 ms at fanout 8 (~100x) — now `count(DISTINCT z.k)`'s cost
 
 ### THE MECHANISM
@@ -134214,7 +134260,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
     time (plain three-hop sum: 17-20 ms):
       SPELLING GAPS — one question, several costs:
         distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 (DONE item 2687: 1.1) |
-                     values('k').dedup().count() 48.70 | size(collect(DISTINCT z.k)) 103.91
+                     values('k').dedup().count() 48.70 (DONE item 2688: 1.1) | size(collect(DISTINCT z.k)) 103.91
         top 10 by n: GQL ORDER BY n DESC LIMIT 10 0.78 | Gremlin order().by('n',desc)..values('n') 98.17  <- THIS ITEM
         count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89
       OTHERS:

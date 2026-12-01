@@ -41639,3 +41639,58 @@ fn a_multi_hop_distinct_reads_the_deduped_endpoint_set() {
         "the block driver streamed paths for a three-hop chain"
     );
 }
+
+// ---- item 2688: a one-column dedup under an aggregate is a whole-row Distinct ---------------------
+
+/// Gremlin `values(k).dedup().<aggregate>` — `DistinctBy([0])` over a one-column projection — becomes
+/// `Distinct` under its aggregate and reaches the DISTINCT routes. Raw against optimized on a graph
+/// where `k` is STORED NULL on some vertices (a value to `dedup`, which `count(DISTINCT)` would skip)
+/// and ABSENT on others, at one to three hops; a dedup over ELEMENTS (wider input) and `dedup().by(k)`
+/// must not move.
+#[test]
+fn a_one_column_dedup_under_an_aggregate_is_a_distinct() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("j", n_val((i % 11) as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let over_distinct = |p: &Plan| matches!(p, Plan::Aggregate { input, .. } if matches!(input.as_ref(), Plan::Distinct { .. }));
+    for (q, moves) in [
+        ("g.V().out('E').values('k').dedup().count()", true),
+        ("g.V().out('E').out('E').values('k').dedup().count()", true),
+        (
+            "g.V().out('E').out('E').out('E').values('k').dedup().count()",
+            true,
+        ),
+        ("g.V().out('E').out('E').values('k').dedup().sum()", true),
+        ("g.V().out('E').out('E').values('j').dedup().max()", true),
+        ("g.V().out('E').out('E').dedup().count()", false),
+        ("g.V().out('E').out('E').dedup().by('k').count()", false),
+        // `key_slots: [0]` over a WIDER input: a whole-row Distinct would key on every slot.
+        ("g.V().as('a').out('E').dedup('a').count()", false),
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+        assert_eq!(over_distinct(&opt), moves, "{q}: {opt:?}");
+    }
+}
