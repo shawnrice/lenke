@@ -41091,3 +41091,77 @@ fn a_filter_on_a_projected_value_moves_below_the_projection() {
         assert_eq!(!filter_over_project(&opt), moves, "{q}: {opt:?}");
     }
 }
+
+// ---- item 2680: an aggregate reads through a one-item projection --------------------------------
+
+/// `Aggregate <- Project [one slot / property / constant]`, keys and arguments reading only the
+/// projected value, becomes the aggregate with the item inlined over the projection's input. Raw
+/// against optimized (rows, or the error): Gremlin `values(k).is(p)` summed / averaged / min / max /
+/// counted, GQL `WITH x AS k` aggregated and GROUPED by `k`; a FALLIBLE item (`z.k / 0`) and a
+/// two-item projection must not move. Where it moves, no aggregate is left over a projection.
+#[test]
+fn an_aggregate_reads_through_a_one_item_projection() {
+    let st = null_bearing_fixture();
+    let agg_over_project = |p: &Plan| {
+        fn any(p: &Plan) -> bool {
+            match p {
+                Plan::Aggregate { input, .. } => {
+                    matches!(input.as_ref(), Plan::Project { .. }) || any(input)
+                }
+                Plan::Project { input, .. } | Plan::Filter { input, .. } => any(input),
+                _ => false,
+            }
+        }
+        any(p)
+    };
+    for (q, moves) in [
+        ("g.V().out().out().values('k').is(gt(5)).sum()", true),
+        ("g.V().out().out().values('k').is(gt(5)).mean()", true),
+        ("g.V().out().values('k').min()", true),
+        ("g.V().out().values('k').is(lt(6)).max()", true),
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+        assert_eq!(!agg_over_project(&opt), moves, "{q}: {opt:?}");
+    }
+    for (q, moves, raises) in [
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.k AS k RETURN sum(k) AS s, count(k) AS c",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.s AS g RETURN g AS g, count(*) AS c",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.k / 0 AS k RETURN sum(k) AS s",
+            false,
+            true,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) WITH z.k AS k, a.k AS j RETURN sum(k) AS s",
+            false,
+            false,
+        ),
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (r, o) = (run_tracked(&raw, &st), run_tracked(&opt, &st));
+        assert_eq!(r.is_err(), raises, "the oracle: {q}");
+        assert_eq!(o.is_err(), raises, "{q}");
+        if !raises {
+            let (mut rr, mut oo) = (r.unwrap(), o.unwrap());
+            rr.sort();
+            oo.sort();
+            assert_eq!(oo, rr, "{q}");
+        }
+        assert_eq!(!agg_over_project(&opt), moves, "{q}: {opt:?}");
+    }
+}

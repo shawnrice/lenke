@@ -2447,6 +2447,56 @@ fn agg_is_order_free(a: &Agg) -> bool {
     )
 }
 
+/// An aggregate's grouping keys: `(output name, expression)`.
+type AggKeys = Vec<(String, Expr)>;
+
+/// Item 2680: `Aggregate(keys, aggs) <- Project [one item e]`, every key and argument reading only the
+/// projected value (`Slot(0)`) and `e` a slot, property or constant, is the aggregate with `e` inlined
+/// over the projection's INPUT. Exact for the reasons item 2678 gives: the projection keeps rows one
+/// for one, each key / argument evaluates the same value per row, and `e` cannot raise, so dropping
+/// the projection hides no fault. Then the aggregate sees the chain itself — Gremlin
+/// `values('k').is(gt(50)).sum()` (69 ms: its `sum` read a Project slot) reaches the fold's frontier
+/// mode (item 2679) like `has('k', gt(50)).values('k').sum()`.
+fn agg_through_project(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+) -> Option<(AggKeys, Vec<Agg>)> {
+    let Plan::Project { items, .. } = input else {
+        return None;
+    };
+    let [(_, e)] = items.as_slice() else {
+        return None;
+    };
+    if !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
+        return None;
+    }
+    let inline = |x: &Expr| {
+        if reads_slot_other_than_0(x) {
+            None
+        } else {
+            crate::gremlin::subst_slot0(x, e)
+        }
+    };
+    let keys = keys
+        .iter()
+        .map(|(n, k)| Some((n.clone(), inline(k)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let aggs = aggs
+        .iter()
+        .map(|a| {
+            Some(Agg {
+                arg: match &a.arg {
+                    None => None,
+                    Some(x) => Some(inline(x)?),
+                },
+                ..a.clone()
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((keys, aggs))
+}
+
 /// Item 2678: `Filter(pred) <- Project [one item e]`, with `pred` reading only the projected value
 /// (`Slot(0)`) and `e` a slot, property or constant, is `Project [e] <- Filter(pred[Slot(0) := e])`.
 /// Exact: a projection keeps rows one for one, `pred` sees the same value either way, so the same
@@ -2633,6 +2683,23 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         // much as a sort — TinkerPop drops a traverser whose key is absent. The drop itself lives
         // in a separate `Filter(PropertyExists)` the lowering emits, so it would survive this
         // rewrite; the runtime element fault is the reason to decline, not the drop.
+        // An aggregate reads THROUGH a one-item projection (item 2680).
+        Plan::Aggregate { input, keys, aggs }
+            if agg_through_project(&input, &keys, &aggs).is_some() =>
+        {
+            let (keys, aggs) = agg_through_project(&input, &keys, &aggs).expect("checked");
+            let Plan::Project { input: inner, .. } = *input else {
+                unreachable!("agg_through_project matched a Project")
+            };
+            (
+                Plan::Aggregate {
+                    input: inner,
+                    keys,
+                    aggs,
+                },
+                true,
+            )
+        }
         // A filter on a projected value moves BELOW the projection (item 2678).
         Plan::Filter { input, pred } if filter_through_project(&input, &pred).is_some() => {
             let pushed = filter_through_project(&input, &pred).expect("checked");

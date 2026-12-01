@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2680: SHIPPED — an aggregate reads THROUGH a one-item infallible projection: Gremlin `values('k').is(gt(50)).sum()` 68.6-69.4 -> 47.1-47.7 ms (1.46x), GQL `WITH z.k AS k WHERE k > 50 RETURN sum(k)` 60.6-60.8 -> 37.2-37.8 ms (1.6x)
+
+### THE MECHANISM
+
+Item 2679's recorded leftover. After item 2678 moved the `is()` filter below the projection, the plan
+was `Aggregate(sum(Slot 0)) <- Project [Prop z.k] <- <filtered chain>`: the aggregate's argument named a
+PROJECT slot, so the fold's frontier mode (which needs arguments reading only the chain's endpoint)
+could not take it, though `has('k', gt(50)).values('k').sum()` — the same question with the projection
+already folded in by lowering — rode it at 27.6 ms.
+
+### THE CHANGE (opt.rs, `agg_through_project`)
+
+`Aggregate(keys, aggs) <- Project [one item e]`, every key and argument reading only `Slot(0)`
+(`reads_slot_other_than_0`) and `e` a slot, property or constant, becomes the aggregate with `e`
+inlined (`subst_slot0`) over the projection's INPUT. Exact for item 2678's reasons: 1:1 rows, the same
+value per key / argument, and `e` cannot raise, so dropping the projection hides no fault.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                      HEAD -> POST (ms)
+    values('k').is(gt(50)).sum()               F=6  68.55-69.42 -> 47.08-47.73   1.46x
+    WITH z.k AS k WHERE k > 50 RETURN sum(k)   F=6  60.59-60.78 -> 37.24-37.79   1.6x
+    values('k').sum()        (CONTROL: its own route)    16.98-17.08 -> 16.73-17.05   flat
+    out()x2.values('k').sum()  (CONTROL)                  2.47-2.52 -> 2.47-2.54     flat
+    has('k', gt(50)).values('k').sum()  (CONTROL)        27.46-27.86 -> 27.55-27.60   flat
+    hop3sum (CONTROL)                                                                 flat
+```
+
+**Residual: the `is()` spelling is still 47 ms against `has()`'s 27.6** — after both rewrites it
+carries TWO stacked endpoint filters (`PropertyExists`, then the comparison), each a `keep_by_pred`
+pass, where `has()` lowers to one. Merging adjacent endpoint filters into one conjunction is the
+remaining lever. Recorded, not taken.
+
+### TEETH
+
+`an_aggregate_reads_through_a_one_item_projection` — raw against optimized: Gremlin `values(k).is(p)`
+with sum / mean / min / max, GQL `WITH x AS k` aggregated and GROUPED by the projected value (keys read
+`Slot 0`); a FALLIBLE item (`z.k / 0`) must not move and still raises; a two-item projection must not
+move. Where it moves, no aggregate is left over a projection.
+
+Four mutants behind the baseline gate, all caught: `rule-off`, `any-item` (4 rows),
+`key-not-inlined`, `arg-not-inlined` (6 rows).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (`type_complexity`: an
+`AggKeys` alias), cargo test 1496 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000`
+11 passed, `bun run fuzz` 57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` /
+`lint` 0.
+
 ## Item 2679: SHIPPED — the frontier walk applies an ENDPOINT predicate, so a filtered multi-hop sum takes the fold's frontier mode: GQL `WHERE z.k > 50 RETURN sum(z.k)` 60.0-60.3 -> 37.6-38.1 ms (1.6x), Gremlin `has('k', gt(50)).values('k').sum()` 48.1-48.2 -> 27.3-28.0 ms (1.75x)
 
 ### PRICED
