@@ -9403,6 +9403,12 @@ pub(crate) fn remap_slot(expr: &Expr, from: usize, to: usize) -> Expr {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many node-grouped counts applied item 2723's endpoint predicate after the tally.
+    pub(crate) static NODE_GROUP_PRED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `count(*)` grouped by a single property of the frontier node, computed by
 /// grouping on the integer node id FIRST, then merging node groups by the
 /// property value. The property is a function of the node, so two rows on the
@@ -9462,6 +9468,9 @@ pub(super) fn try_node_grouped_count(
     enum Far<'a> {
         Labels(&'a [String]),
         Exists(&'a str),
+        /// Item 2723: any other predicate reading only the endpoint — applied AFTER the tally, to the
+        /// distinct reached nodes.
+        Pred(&'a Expr),
     }
     let (input, far_filter) = match input {
         Plan::Filter {
@@ -9472,6 +9481,9 @@ pub(super) fn try_node_grouped_count(
             input: inner,
             pred: Expr::PropertyExists { slot, key },
         } => (inner.as_ref(), Some((*slot, Far::Exists(key)))),
+        Plan::Filter { input: inner, pred } => {
+            (inner.as_ref(), Some((usize::MAX, Far::Pred(pred))))
+        }
         other => (other, None),
     };
     // The group node is the endpoint of a final Expand over a Scan/Expand chain.
@@ -9518,8 +9530,16 @@ pub(super) fn try_node_grouped_count(
     };
     // The endpoint label filter must test the ENDPOINT, slot w — a filter on an earlier slot is
     // not this route's to apply.
+    let mut far_pred: Option<&Expr> = None;
     let far_member: Option<Vec<bool>> = match far_filter {
         None => None,
+        Some((_, Far::Pred(p))) => {
+            if !crate::exec::fastpath::refs_only_slot(p, w) {
+                return None; // only an ENDPOINT predicate is this route's to apply
+            }
+            far_pred = Some(p);
+            None
+        }
         Some((fslot, _)) if fslot != w => return None,
         Some((_, Far::Labels(labels))) => {
             let mut m = vec![false; store.node_count()];
@@ -9579,6 +9599,33 @@ pub(super) fn try_node_grouped_count(
     let (rep_ids, node_count) = match &far_member {
         None => tally(store, &src, *dir, &want, |_| true),
         Some(m) => tally(store, &src, *dir, &want, |nbr| m[nbr as usize]),
+    };
+    // Item 2723: an endpoint predicate other than a label / existence test (`WHERE z.k IS NOT NULL`,
+    // `z.k > 5`) is a function of the node, so it is evaluated ONCE per distinct REACHED node — never on
+    // a node the walk does not reach, which could raise where the query answers — and a failing node's
+    // whole tally is dropped, which is dropping each of its rows. An evaluation error declines, so the
+    // general path raises it. `WHERE z.k IS NOT NULL RETURN z.k, count(*)` over three hops fell to the
+    // streamed fold over 4.3M rows: 44 ms natively against 20 unfiltered.
+    let (rep_ids, node_count) = match far_pred {
+        None => (rep_ids, node_count),
+        Some(p) => {
+            let b = Batch::single(Col::Nodes(rep_ids));
+            let mask = as_truth(&eval(&remap_slot(p, w, 0), store, &b).ok()?).ok()?;
+            let Some(Col::Nodes(ids)) = b.slots.into_iter().next() else {
+                return None;
+            };
+            let mut kept_ids = Vec::with_capacity(ids.len());
+            let mut kept_counts = Vec::with_capacity(ids.len());
+            for ((id, c), m) in ids.into_iter().zip(node_count).zip(mask) {
+                if m == Some(true) {
+                    kept_ids.push(id);
+                    kept_counts.push(c);
+                }
+            }
+            #[cfg(test)]
+            NODE_GROUP_PRED.with(|c| c.set(c.get() + 1));
+            (kept_ids, kept_counts)
+        }
     };
 
     // Read the grouping property for the DISTINCT endpoint nodes only.

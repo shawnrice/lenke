@@ -44208,3 +44208,105 @@ fn a_non_element_gremlin_result_renders_from_the_held_batch() {
         );
     }
 }
+
+// ---- item 2723: the node-grouped count applies any endpoint predicate to the reached nodes ----------------
+
+/// `WHERE <endpoint predicate> RETURN <endpoint key>, count(*)` takes `try_node_grouped_count` with the
+/// predicate evaluated per distinct reached node after the tally. The oracle is `sum(1)` (the streamed fold, not
+/// this route). Stored-NULL and absent `k` (IS NOT NULL drops both), comparisons, an OR across two properties, a
+/// key that is an expression, and `count(z.n)` beside `count(*)`; a predicate that RAISES raises on both. A
+/// counter asserts the route applied the predicate.
+#[test]
+fn a_node_grouped_count_applies_an_endpoint_predicate() {
+    let st = {
+        let n = 80usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 5 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 9) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        // LCG targets: the arithmetic ones collapsed to 23 reachable endpoints carrying 3 key values.
+        let mut s: u64 = 99;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let served = || super::fastpath::NODE_GROUP_PRED.with(|c| c.get());
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let mut r = run_tracked(&opt, &st).unwrap();
+        r.sort();
+        r
+    };
+    let chain = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)";
+    for (pred, key) in [
+        ("z.k IS NOT NULL", "z.k"),
+        ("z.k > 4", "z.k"),
+        ("z.k IS NULL", "z.n % 3"),
+        ("z.k < 3 OR z.n > 60", "z.k"),
+        ("NOT (z.n >= 40)", "z.n % 7"),
+    ] {
+        let before = served();
+        let got = rows(&format!(
+            "{chain} WHERE {pred} RETURN {key} AS g, count(*) AS c"
+        ));
+        assert!(
+            served() > before,
+            "did not apply the predicate on the route: {pred}"
+        );
+        assert_eq!(
+            got,
+            rows(&format!(
+                "{chain} WHERE {pred} RETURN {key} AS g, sum(1) AS c"
+            )),
+            "{pred}"
+        );
+        assert!(
+            got.len() >= 3,
+            "{pred}: the fixture must keep several groups: {got:?}"
+        );
+    }
+    // A predicate on the SOURCE is not the endpoint's: declined, and still the oracle's answer.
+    let before = served();
+    let src = |agg: &str| {
+        rows(&format!(
+            "{chain} WHERE a.n > 20 RETURN z.k AS g, {agg} AS c"
+        ))
+    };
+    assert_eq!(src("count(*)"), src("sum(1)"), "a source predicate");
+    assert_eq!(
+        served(),
+        before,
+        "a source predicate must not take the route"
+    );
+    let q = |agg: &str| format!("{chain} WHERE z.k IS NOT NULL RETURN z.k AS g, {agg} AS c");
+    assert_eq!(
+        rows(&q("count(z.n)")),
+        rows(&q("sum(CASE WHEN z.n IS NULL THEN 0 ELSE 1 END)"))
+    );
+    let raising = format!("{chain} WHERE size(z) > 0 RETURN z.k AS g, count(*) AS c");
+    let opt = crate::opt::optimize_indexed(
+        crate::gql::parse(&raising).unwrap(),
+        &st as &dyn crate::opt::IndexOracle,
+    );
+    assert!(
+        run_tracked(&opt, &st).is_err(),
+        "a raising predicate must still raise"
+    );
+}

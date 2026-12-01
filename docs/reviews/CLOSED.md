@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2723: SHIPPED — the node-grouped count applies ANY endpoint predicate to the distinct reached nodes after the tally: GQL `WHERE z.k IS NOT NULL RETURN z.k, count(*)` over three hops 55.6-56.7 -> 19.9-20.3 ms (2.8x), `WHERE z.k > 50` 40.8-41.8 -> 19.6-19.8 (2.1x) — both now at the unfiltered twin (~20)
+
+### THE MECHANISM
+
+Found while pricing item 2722: natively, `RETURN z.k, count(*)` took 20 ms and the same with `WHERE z.k IS NOT NULL`
+took 44. `try_node_grouped_count` (per-node tally fused into the final hop, then merged by key) admitted an endpoint
+filter only when it was an `IsLabeled` or `PropertyExists`; any other predicate sent the query to the streamed fold
+over all 4.3M rows. GQL's `IS NOT NULL` is not `PropertyExists` (a STORED null fails it), so even that spelling fell off.
+
+### THE CHANGE (fastpath.rs, `try_node_grouped_count`, `Far::Pred`)
+
+Any filter over the final hop whose predicate reads only the endpoint (`refs_only_slot(pred, w)`) is applied AFTER the
+tally: evaluated once on the distinct REACHED endpoint nodes (first-seen order), and a node that does not pass has its
+whole tally dropped — which is dropping each of its rows, since the predicate is a function of the node. Only reached
+nodes are evaluated, never the whole graph, so a predicate that would raise on an unreached node's value cannot make
+the query fail (the `CountSink` lesson); an evaluation error declines and the general path raises it. The key and the
+`count(x)` / `min` / `max` arguments are then evaluated on the passing nodes only, as the general path evaluates them
+on passing rows only.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers md5-identical)
+
+```text
+                                                                        HEAD -> POST
+    WHERE z.k IS NOT NULL RETURN z.k, count(*)   (three hops)   55.64-56.70 -> 19.89-20.27 ms
+    WHERE z.k > 50 RETURN z.k, count(*)                         40.79-41.82 -> 19.63-19.84
+    RETURN z.k, count(*)                         (CONTROL)      19.79-20.30 -> 19.96-20.19
+```
+
+### TEETH
+
+`a_node_grouped_count_applies_an_endpoint_predicate` — against `sum(1)` (the streamed fold, not this route) on a graph
+with stored-NULL and absent `k`: `IS NOT NULL`, `>`, `IS NULL` with an expression key, an `OR` across two properties, a
+`NOT`, with at least three groups kept each; `count(z.n)` beside the filter; a SOURCE predicate declines and still
+matches; a predicate that raises still raises. A `cfg(test)` counter asserts the route applied the predicate.
+
+The test's first fixture (`(i*i*7+3) % n`, `(i*5+1) % n`) reached 23 of 80 nodes carrying 3 key values, and `z.k > 4`
+kept NOTHING — on both sides, so the comparison was vacuous. Found by the test's own "must keep rows" guard, then by
+counting the distinct endpoints (CLAUDE.md's fixture-statistics rule); now LCG targets, three per node.
+
+Four mutants behind the baseline gate, all caught: `pred-ignored`, `unknown-kept` (an UNKNOWN verdict kept),
+`any-slot` (also caught by `rewrite_fuzz`), `arm-off`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1536 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2722: FIXED — every Gremlin `groupCount()` / `group()` query RAN TWICE through the JSON entry: the fused map sink pulled the whole plan, declined on a non-element result, and `try_run` computed it again. Now the held batch is rendered: `out()x3.groupCount().by('k')` 48.3-49.9 -> 24.4-24.9 ms, `as('a')..select('a').groupCount().by('k')` 128.7-129.5 -> 64.5-65.3, `group().by('k').by(values('n').sum())` 115.8 -> 60.5 — each now at its GQL twin. Closes item 2716's and item 2697's open "Gremlin is ~2x its GQL twin" gaps
 
 ### HOW IT WAS FOUND

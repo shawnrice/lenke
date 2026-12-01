@@ -288,6 +288,9 @@ const SHAPES = {
   q13trivial: 'MATCH (a) RETURN count(*) AS c LIMIT 1',
   g13hop3count: "g.V().out('E').out('E').out('E').count()",
   q13hop3count: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c',
+  q13zknotnull:
+    'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE z.k IS NOT NULL RETURN z.k AS k, count(*) AS c',
+  q13zkgt: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE z.k > 50 RETURN z.k AS k, count(*) AS c',
   q13strstart:
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:
