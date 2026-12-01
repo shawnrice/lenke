@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2753: CENSUS, NO CODE — round 18 opens on the pure-TS engine (`bun run bench`, ts vs wasm, 200,000 nodes). The rows where TS "beats" wasm are NOT wasm targets: TS's 0.0 ms three-hop count is the first query's 352 ms amortized across reps, not a faster algorithm
+
+### THE SWEEP (`BENCH_ENGINES=ts,wasm bun run bench`, best of 5 on ONE loaded graph per case)
+
+Where TS lags wasm most (ts/wasm):
+
+```text
+    min boolean [short-circuits]                       1234x     top-k by boolean           859x
+    traverse 1-hop + filter          42.2 / 1.2 ms      34.5x     min property [fused scan]  33.7x
+    OPTIONAL + GROUP BY, far key    104.9 / 3.7         28.5x     2-hop subquery item        22.6x
+    count + filter, 2 exclusions      6.7 / 0.3         20.7x     count + prop filter ~2%    18.6x
+    percentile_cont                  12.3 / 0.7         17.0x     hop min+max over a dict    19.0x
+    decode pg-text (5 edges/node)  3421.5 / 453.5        7.5x     decode ndjson (5 e/n)       5.1x
+```
+
+And the rows where wasm reads SLOWER than TS: `count 3-hop` 0.0 vs 7.8 ms, `count 2-hop` 0.4 vs 5.3, `count 4-hop`
+6.1 vs 11.5, `element_id IN [10k ids]` 1.9 vs 11.4, `traverse 1-hop project` 18.5 vs 187.9, `project 3 columns` 5.6 vs 63.8.
+
+### WHY THE COUNT ROWS ARE NOT A WASM TARGET (a throwaway per-rep probe, one graph per engine, 5 reps)
+
+```text
+    3-hop count   ts    351.85  7.41  0.03  0.01  0.00 ms     wasm  12.27  8.28  7.62  7.61  7.68    (25,000,000)
+    2-hop count   ts     69.66  1.27  0.50  0.49  0.49        wasm   9.22  6.56  6.12  5.88  6.18     (5,000,000)
+    2-hop, FIRST query on a fresh TS graph, three graphs: 92.29 / 97.23 / 94.32 ms
+```
+
+The bench loads each case's graph ONCE and reports the best of five reps on it, so TS's figure is what its per-graph
+caches (built by the first query) leave for later reps. wasm is FLAT from the second rep — about three passes over a
+million edges, close to bandwidth. (A first three-hop query on a fresh TS graph read 0.07 ms in the probe; every vertex
+there has out-degree exactly 5, and the probe had already warmed the process and the parse cache, so TS may be answering
+that fixture in closed form — not chased, since it is a TS-side fact about a uniform-degree fixture.) The projection rows
+are the bench's own `[ts lazy]` rows, where TS does not build the element objects at all (item 341); wasm pays FFI
+rendering. Neither family is a native target.
+
+### ROUND 18's CANDIDATES (TS side, `packages/gql`)
+
+The rows above where TS lags by 12-34x, beginning with `traverse 1-hop + filter`
+(`MATCH (a:Person)-[:KNOWS]->(x) WHERE x.age > 45 RETURN count(*)`, 42.2 ms) and `min property`
+(`MATCH (n:Person) RETURN min(n.age)`). **CLOSED.md is checked per row before pricing any of them** — several TS
+per-row costs are recorded closed (keyed property loads need codegen, `no-runtime-codegen` is FIRM; TS ingest is
+constant-factor), and this census does not reopen any of them.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0. The probe was not committed.
+
 ## Item 2752: SHIPPED — the typed CSR partitions are sized exactly instead of grown by `push`: the RESIDENT store at 50,000 nodes 45.7 -> 40.1 MiB at fanout 6 (-12%), 53.3 -> 50.4 at 8, 20.1 -> 19.4 at 2, flat at 0; load time neutral. And the CSR overlay is PRICED: ~45% of the resident store
 
 ### PRICED: the overlay's share of the resident store
