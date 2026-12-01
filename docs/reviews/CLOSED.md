@@ -134150,6 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2759: PRICED, NOT BUILT — a native OPTIMIZED-plan cache: a CORRECT key exists (query text, bound parameter values, an index-definition counter, the store version), but on the serving workload that pays the per-query floor it would almost never HIT, because the optimized plan depends on the parameter VALUES and a point lookup binds a new value every call
+
+### WHAT THE OPTIMIZER READS FROM THE STORE (`opt.rs`, `impl IndexOracle for Store`)
+
+Only through `IndexOracle`, and the inputs split by what a stale reading would cost:
+
+```text
+    input                                   read by                       stale reading costs
+    has_hash_index / has_range_index        seed choice                   a WRONG ANSWER (a seek on a dropped index)
+    live_node_count                         seed_fraction, cost gates     speed only
+    index_bucket_len, range counts          seed_fraction (the VALUE)     speed only
+    bool_eq_fraction, column_is_bool        unindexed_eq_fraction         speed only
+    scan_is_cheap                           route choice                  speed only
+```
+
+The fraction-driven choices pick between routes that give the same answer (that is what `rewrite_fuzz` asserts), so
+stale statistics cost speed; index EXISTENCE is the one correctness-bearing input. A correct key is therefore: the
+query text, the BOUND parameter values (`seed_fraction` and `interval_fraction` take the value), a counter bumped by
+every index create / drop (the store version does NOT move on `create_index`), and the store version for freshness.
+`PATH_RECORDS_INERT`, the optimizer's thread-local, is set and cleared inside one `optimize_indexed` call and read
+nowhere else, so a cache hit that skips the optimizer loses nothing there. (The TS engine's `graph-counters-are-async`
+rule does not transfer as such — the native version is synchronous — but its lesson does: version alone is not the
+key, here because index definitions do not move it.)
+
+### WHY IT IS NOT WORTH BUILDING NOW
+
+The per-query floor matters to the SERVING workload (`bench:usage`), and its reads bind a parameter that changes
+every call (`MATCH (u:User) WHERE u.name = $n ...` with a new `$n`). With the values in the key, that workload never
+hits; without them, the cache would serve a plan optimized for a different value — a speed hazard by design, and the
+kind of cache this repo has learned not to build. It would only help a literal query repeated verbatim (`RETURN 1`,
+a fixed count), where it saves item 2756's ~130-380 ns. The lever that WOULD reach the serving workload is a
+value-independent prepared plan that defers the value-dependent seek decision to execution — a redesign of how the
+optimizer treats parameters, recorded here, not taken.
+
+### ROUND 19 CLOSED
+
+Per-query floor, items 2755-2759: priced (~1 µs; engine 0.43 native), the host side read down to its floor (FFI 2
+calls; wasm calls cheap — item 2757 refuted the call-count lever), and the engine's re-optimization priced against a
+cache that cannot hit on the workload that pays it. No code shipped in the round; the record is the deliverable.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2758: PRICED BY READING — the HOST side of the per-query floor is already near its minimum on both backends; what is left is the engine running as wasm, and the engine's per-call re-optimization (a plan cache, a design question)
 
 ### THE HOST PATHS, READ
