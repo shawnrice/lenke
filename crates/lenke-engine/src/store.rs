@@ -2341,6 +2341,33 @@ impl Store {
         eids
     }
 
+    /// The live edges whose PRIMARY type is one of `tids`, ascending by eid — [`all_edges`](Self::all_edges)
+    /// filtered to those types, without collecting and sorting every edge (item 2746). Read from the per-type CSR
+    /// partitions while the overlay is fresh (only the matching edges are touched), else from one pass over the
+    /// adjacency comparing type ids. A caller wanting LABEL semantics must first rule out a named type ever being
+    /// carried as a SECONDARY label (`type_ever_secondary`), which this does not see.
+    #[must_use]
+    pub fn edges_of_types(&self, tids: &[u32]) -> Vec<u32> {
+        let mut eids: Vec<u32> = Vec::new();
+        if self.csr_fresh {
+            for &t in tids {
+                if let Some(adj) = self.out_typed_flat(t) {
+                    eids.extend(adj.iter().map(|a| a.eid));
+                }
+            }
+        } else {
+            for adj in &self.out_adj {
+                eids.extend(
+                    adj.iter()
+                        .filter(|a| tids.contains(&a.etype))
+                        .map(|a| a.eid),
+                );
+            }
+        }
+        eids.sort_unstable();
+        eids
+    }
+
     /// How many edges [`all_edges`](Self::all_edges) would return, WITHOUT building or sorting
     /// the vector.
     ///

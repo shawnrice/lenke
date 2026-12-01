@@ -45435,3 +45435,117 @@ fn a_detach_free_delete_batches_and_still_rolls_back_whole() {
         "the SET was undone"
     );
 }
+
+/// Item 2746: `g.E().hasLabel(T…)` reads the named types' edges directly. Every edge carries a unique `w`, so
+/// `values('w')` names exactly which edges came out and in what order; the expectation is built from the store itself
+/// (every live edge, ascending eid, kept when one of its labels is named). Covers one label, two, a repeated one, an
+/// unknown one; a FRESH CSR and a STALE one (after a write — the adjacency fallback); a deleted edge; `path()` (the
+/// edge lineage); and a type that a multi-label edge carries SECONDARILY, where the route must decline and the generic
+/// filter answer.
+#[test]
+fn a_gremlin_edge_label_scan_reads_the_type_partitions() {
+    let build = || {
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..12).map(|_| b.node(&["P"], &[])).collect();
+        for i in 0..12usize {
+            for (j, t) in ["A", "B", "C"].iter().enumerate() {
+                if (i + j) % 2 == 0 {
+                    b.edge(ids[i], ids[(i + j + 1) % 12], t);
+                }
+            }
+        }
+        let mut st = b.build();
+        for (n, eid) in st.all_edges().into_iter().enumerate() {
+            st.set_edge_prop(eid, "w", n_val(n as f64 * 10.0));
+        }
+        st
+    };
+    let expect = |st: &Store, labels: &[&str]| -> Vec<String> {
+        st.all_edges()
+            .into_iter()
+            .filter(|&e| {
+                labels
+                    .iter()
+                    .any(|l| st.etype_id(l).is_some_and(|t| st.edge_has_label(e, t)))
+            })
+            .filter(|&e| st.has_edge_prop(e, "w"))
+            .map(|e| format!("{:?}", st.edge_prop(e, "w")))
+            .collect()
+    };
+    let routed = || crate::exec::TYPED_EDGE_SCAN.with(|c| c.get());
+    let check = |st: &Store, labels: &[&str], route: bool| {
+        let args = labels
+            .iter()
+            .map(|l| format!("'{l}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let before = routed();
+        let got = first_col(st, &format!("g.E().hasLabel({args}).values('w')"), true);
+        assert_eq!(got, expect(st, labels), "hasLabel({args})");
+        assert_eq!(
+            routed() > before,
+            route,
+            "route taken for hasLabel({args})?"
+        );
+    };
+
+    let mut st = build();
+    // One `A` edge WITHOUT `w`: `values('w')` adds a `PropertyExists` conjunct the seeded batch must still apply.
+    let bare = st
+        .all_edges()
+        .into_iter()
+        .find(|&e| st.etype_id("A").is_some_and(|t| st.edge_has_label(e, t)))
+        .unwrap();
+    st.remove_edge_prop(bare, "w");
+    st.rebuild_csr();
+    for labels in [
+        &["A"][..],
+        &["B", "C"],
+        &["C", "C"],
+        &["NOPE"],
+        &["A", "NOPE"],
+    ] {
+        check(&st, labels, true);
+    }
+    assert!(!expect(&st, &["A"]).is_empty() && !expect(&st, &["B", "C"]).is_empty());
+    // A conjunct that is not an existence or label test keeps the generic filter (it could raise on an edge the seed
+    // would skip); the answer is the same either way.
+    let before = routed();
+    let got = first_col(
+        &st,
+        "g.E().hasLabel('A').has('w', gt(25)).values('w')",
+        true,
+    );
+    let want: Vec<String> = st
+        .all_edges()
+        .into_iter()
+        .filter(|&e| st.etype_id("A").is_some_and(|t| st.edge_has_label(e, t)))
+        .filter(|&e| matches!(st.edge_prop(e, "w"), Value::Num(x) if x > 25.0))
+        .map(|e| format!("{:?}", st.edge_prop(e, "w")))
+        .collect();
+    assert_eq!(got, want);
+    assert!(!want.is_empty());
+    assert_eq!(routed(), before, "a Compare conjunct declines the route");
+    // `path()` keeps the edge lineage: one single-element path per edge.
+    let paths = first_col(&st, "g.E().hasLabel('B').path()", true);
+    assert_eq!(paths.len(), expect(&st, &["B"]).len());
+
+    // A write leaves the CSR stale: the adjacency fallback, same answers; a deleted edge is gone from both.
+    let (u, v) = st.edge_endpoints(st.all_edges()[0]).unwrap();
+    let victim = st.all_edges()[0];
+    st.delete_edge(u, v, victim);
+    for labels in [&["A"][..], &["B", "C"]] {
+        check(&st, labels, true);
+    }
+
+    // A type carried SECONDARILY by some edge: the route declines, and the generic filter still sees that edge.
+    let mut st = build();
+    let first_c = st
+        .all_edges()
+        .into_iter()
+        .find(|&e| st.etype_id("C").is_some_and(|t| st.edge_has_label(e, t)))
+        .unwrap();
+    st.set_edge_extra_labels(first_c, &["A"]);
+    check(&st, &["A"], false);
+    check(&st, &["B"], true);
+}

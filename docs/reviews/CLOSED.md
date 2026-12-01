@@ -134150,6 +134150,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2746: SHIPPED — Gremlin `g.E().hasLabel(T…)` reads the named types' edges directly instead of collecting, sorting and label-testing EVERY edge: `g.E().hasLabel('F').values('k').count()` 10.1 -> 0.45 ms (22x), `g.E().hasLabel('F').drop()` 3.6 -> 1.3 (2.8x), and with no matching edges 1.7 -> 0.03
+
+### ROUND 16 OPENED: Gremlin write steps and GQL's compound writes (wasm, N=20,000, fanout 6)
+
+```text
+    g16addv        g.V().hasLabel('P').addV('T').count()                  5.38 ms
+    g16adde        g.V().hasLabel('P').as('a').addE('F').to('a').count()  1.58
+    g16dropv       g.V().hasLabel('T').drop()                             2.44
+    g16drope       g.E().hasLabel('F').drop()                             3.53    <- 2.2x GQL's DELETE of the same edges (1.6)
+    q16insertpath  MATCH (a:P) INSERT (a)-[:F]->(:T {k: a.k})             9.35
+    q16detach      MATCH (t:T) DETACH DELETE t                            3.18
+```
+
+### PRICED: the drop's extra cost is the SOURCE, not the delete
+
+The same statements with NOTHING to match: `g.E().hasLabel('F').drop()` **1.73 ms**, GQL `MATCH ()-[f:F]->() DELETE f`
+**0.05**. Gremlin plans `Filter { EdgeScan, IsLabeled { slot: 0, labels } }`; `EdgeScan` collects every eid from the
+adjacency and SORTS them (140,000 here), and the filter then tests each one's labels. GQL walks the type's partition.
+A bare `count()` already had a fast path for this shape (item 877); nothing else did.
+
+### THE CHANGE
+
+- `Store::edges_of_types(tids)`: the live edges whose PRIMARY type is named, ascending by eid — from the per-type CSR
+  partitions while fresh (only matching edges are touched), else one pass over the adjacency comparing type ids (a write
+  leaves the CSR stale, which is exactly the state a drop runs in).
+- `try_typed_edge_scan`, first in `pull`'s `Filter` arm: one `IsLabeled` conjunct on the edge seeds from those types.
+  Every OTHER conjunct must be `PropertyExists` or `IsLabeled` — tests that cannot raise, because `And` evaluates in
+  written order and a raising conjunct would raise on edges the seed now skips — and is applied to the seeded batch.
+  That widening matters: Gremlin's `values(k)` lowers to `And(PropertyExists(k), IsLabeled(..))`, and the first version
+  (bare `IsLabeled` only) never fired on it. Declines when a named type is ever carried as a SECONDARY label (those
+  edges are not in its primary partition). An unknown label contributes nothing, as the filter would. Lineage is
+  seeded for `path()`.
+
+### MEASURED (two rounds)
+
+```text
+    row                                                       HEAD            POST
+    g16fvalues   g.E().hasLabel('F').values('k').count()   10.10 / 10.09  ->  0.45 / 0.45 ms   (CSR stale after setup)
+    g16drope     g.E().hasLabel('F').drop()                  3.63 / 3.55  ->  1.28 / 1.28
+    g16dropnone  the same, nothing to drop                    1.73 / 1.70  ->  0.03 / 0.03
+    g16evalues   g.E().hasLabel('E').values('k').count()      2.01 / 2.03  ->  1.80 / 1.81      (E is every edge)
+    g16fid       g.E().hasLabel('F').id().count()             0.04 / 0.04  ->  0.03 / 0.03      (already fast)
+```
+
+**The `pull` alignment toll** (its doc comment: any edit to `pull` has moved the filtered-count cluster 1.08-1.24x):
+native `query_bench`, head and post built side by side, three rounds — `filter age>50` 30.7/26.9/27.0 vs 26.8/32.1/27.9,
+`has age>50` 28.7/27.8/28.4 vs 28.1/28.6/28.1, `filtered` 30.8/27.8/27.9 vs 28.2/29.4/28.0. Overlapping: no toll this time.
+
+### TEETH
+
+`a_gremlin_edge_label_scan_reads_the_type_partitions`: every edge carries a unique `w` (one `A` edge none), so
+`values('w')` names exactly which edges came out, in order, against an expectation built from the store — one label,
+two, a repeated one, an unknown one; a FRESH CSR and a STALE one after a delete; `path()`; a `Compare` conjunct that
+must DECLINE the route with the same answer; and a type carried secondarily by a multi-label edge, which must decline
+while another type still routes. A `cfg(test)` counter asserts each route choice.
+
+Five mutants behind the baseline gate, all caught — four ONLY by the new test: `stale-type-inverted`, `rest-dropped`
+(needed the `A` edge without `w`, added before mutating), `any-conjunct`, `unsorted`; `secondary-ignored` also by two
+existing multi-label tests.
+
+(A slip, caught before building: the function was first inserted BETWEEN `pull`'s two doc paragraphs, which would have
+moved `pull`'s first paragraph onto it — the cursor's doc-comment lesson, a fifth time. Moved above the whole comment.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1557 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at 500,000 seeds ok (103 s), `bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged),
+`bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2745: PRICED, NOT TAKEN — round 15's fanout-8 re-census, and edge `SET`'s remaining 53 MiB is the NEW PROPERTY'S OWN STORAGE, paid once: overwriting an existing edge property grows nothing
 
 ### ROUND 15 AT FANOUT 8 (wasm, N=20,000; after items 2737-2744)

@@ -989,6 +989,75 @@ enum Applied<'a> {
     RemoveEdgeRun(&'a str, Vec<u32>),
 }
 
+/// Item 2746: `Filter { EdgeScan, IsLabeled { slot: 0, labels } }` — Gremlin's `g.E().hasLabel(T…)` — as the named
+/// types' edges, ascending by eid exactly as `EdgeScan` then the filter would leave them. `EdgeScan` collected and
+/// sorted EVERY edge and the filter tested each one's labels: 1.8 ms on 140,000 edges even when none matched, where
+/// GQL's `MATCH ()-[f:F]->()` walks the type's partition in 0.05. Declines when a named type is ever carried as a
+/// SECONDARY label (those edges are not in its primary partition); an unknown label contributes nothing, as the
+/// filter would.
+fn try_typed_edge_scan(pred: &Expr, input: &Plan, store: &Store, track: bool) -> Option<Batch> {
+    if !matches!(input, Plan::EdgeScan) {
+        return None;
+    }
+    // The predicate's conjuncts: ONE `IsLabeled` on the edge seeds; every other conjunct must be an existence or label
+    // test, which never raises — `And` evaluates in written order, so a conjunct that could raise would raise on edges
+    // the seed now skips. Gremlin's `values(k)` adds exactly such a conjunct (`PropertyExists`).
+    fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        if let Expr::And(l, r) = e {
+            conjuncts(l, out);
+            conjuncts(r, out);
+        } else {
+            out.push(e);
+        }
+    }
+    let mut parts = Vec::new();
+    conjuncts(pred, &mut parts);
+    let seed_at = parts
+        .iter()
+        .position(|p| matches!(p, Expr::IsLabeled { slot: 0, .. }))?;
+    if !parts
+        .iter()
+        .all(|p| matches!(p, Expr::PropertyExists { .. } | Expr::IsLabeled { .. }))
+    {
+        return None;
+    }
+    let Expr::IsLabeled { labels, .. } = parts.remove(seed_at) else {
+        return None;
+    };
+    let mut tids: Vec<u32> = Vec::with_capacity(labels.len());
+    for l in labels {
+        if let Some(t) = store.etype_id(l) {
+            if store.type_ever_secondary(t) {
+                return None;
+            }
+            if !tids.contains(&t) {
+                tids.push(t);
+            }
+        }
+    }
+    let ids = store.edges_of_types(&tids);
+    #[cfg(test)]
+    TYPED_EDGE_SCAN.with(|c| c.set(c.get() + 1));
+    let lineage = track.then(|| Lineage::seed_edges(&ids));
+    let mut batch = Batch::single(Col::Edges(ids));
+    batch.lineage = lineage;
+    let Some(rest) = parts
+        .into_iter()
+        .cloned()
+        .reduce(|l, r| Expr::And(Box::new(l), Box::new(r)))
+    else {
+        return Some(batch);
+    };
+    let keep = filter_keep(&rest, store, &batch).ok()?;
+    Some(batch.gather(&keep))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many edge scans `try_typed_edge_scan` answered (item 2746).
+    pub(crate) static TYPED_EDGE_SCAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Pull a batch up through a (non-terminal) plan node. `track` is the plan-global
 /// lineage decision: when true, row-producing operators build the path sidecar.
 ///
@@ -1339,6 +1408,10 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             )
         }
         Plan::Filter { input, pred } => {
+            // `g.E().hasLabel(T…)`: the named types' edges directly, not every edge then a label test (item 2746).
+            if let Some(b) = try_typed_edge_scan(pred, input, store, track) {
+                return Ok(b);
+            }
             // Anchor flip: a selective indexed `=` on the traversal TARGET is far
             // cheaper to seed-and-walk-in-reverse than to scan every source and
             // filter. Same slot layout, multiset-preserving.
