@@ -2061,10 +2061,26 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // loop, so a later argument that faults raises there, and skipping it here would be
             // a divergence rather than an optimization.
             if name == "coalesce" && !args.is_empty() {
+                // A property read of a key NO node carries, on a NODE column, is all-null and
+                // cannot raise (`read_property` is infallible and answers exactly this case with
+                // `vec![Null; n]`) — so it is never the first non-null and is not evaluated at all
+                // (item 2685). Item 2683 dropped such a column AFTER building it; building it was
+                // the remaining ~27 ms of `sum(coalesce(z.zz, z.k))`. Any other argument is
+                // evaluated exactly as before, so a faulting one still raises.
+                let absent = |a: &Expr| match a {
+                    Expr::Prop { slot, key } => {
+                        matches!(batch.slot(*slot), Col::Nodes(_)) && store.column(key).is_none()
+                    }
+                    _ => false,
+                };
                 let mut cols = args
                     .iter()
+                    .filter(|a| !absent(a))
                     .map(|a| eval(a, store, batch))
                     .collect::<Result<Vec<_>, String>>()?;
+                if cols.is_empty() {
+                    return Ok(Col::Gen(vec![Value::Null; batch.rows()]));
+                }
 
                 if matches!(cols[0], Col::Num(_) | Col::Bool(_) | Col::Str(_)) {
                     return Ok(cols.into_iter().next().unwrap_or(Col::Gen(Vec::new())));

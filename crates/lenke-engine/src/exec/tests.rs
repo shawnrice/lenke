@@ -41435,3 +41435,50 @@ fn a_nullif_with_a_literal_folds_without_the_equal_rows() {
         "no literal matched any z.k: the arm was never exercised"
     );
 }
+
+// ---- item 2685: coalesce skips a node property no node carries ------------------------------------
+
+/// `coalesce` does not evaluate a property read of a key no node carries, on a NODE column — and only
+/// there. Against the `CASE` spelling on `null_bearing_fixture`: the absent key leading, alone, and
+/// after an OPTIONAL miss (the null sentinel); a RECORD carrying a field of that same absent name
+/// must still read the field (the store knows nothing of record fields); a faulting argument still
+/// raises.
+#[test]
+fn coalesce_skips_a_node_property_no_node_carries() {
+    let st = null_bearing_fixture();
+    let rows = |q: &str| {
+        let mut r = run_tracked(&crate::gql::parse(q).unwrap(), &st).unwrap();
+        r.sort();
+        r
+    };
+    let m = "MATCH (a:P)-[:E]->(z:P) RETURN a.k AS a, ";
+    for (got, want) in [
+        (
+            "coalesce(z.zz, z.k)",
+            "CASE WHEN z.k IS NULL THEN NULL ELSE z.k END",
+        ),
+        ("coalesce(z.zz, z.zz)", "z.zz"),
+        ("coalesce(z.zz, 4)", "4"),
+    ] {
+        assert_eq!(
+            rows(&format!("{m}{got} AS v")),
+            rows(&format!("{m}{want} AS v")),
+            "{got}"
+        );
+    }
+    // A record field named like the absent key is READ, not skipped.
+    assert_eq!(
+        rows("MATCH (a:P)-[:E]->(z:P) LET r = {zz: z.k} RETURN a.k AS a, coalesce(r.zz, 1) AS v"),
+        rows("MATCH (a:P)-[:E]->(z:P) RETURN a.k AS a, CASE WHEN z.k IS NULL THEN 1 ELSE z.k END AS v"),
+    );
+    // An OPTIONAL miss: the node column carries the null sentinel.
+    assert_eq!(
+        rows("MATCH (a:P) OPTIONAL MATCH (a)-[:NOPE]->(z:P) RETURN a.k AS a, coalesce(z.zz, a.k) AS v"),
+        rows("MATCH (a:P) RETURN a.k AS a, a.k AS v"),
+    );
+    let q = "MATCH (a:P)-[:E]->(z:P) RETURN coalesce(z.zz, 1, z.k / 0) AS v";
+    assert!(
+        run_tracked(&crate::gql::parse(q).unwrap(), &st).is_err(),
+        "{q}"
+    );
+}

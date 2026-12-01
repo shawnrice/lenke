@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2685: SHIPPED — `coalesce` does not EVALUATE a node property no node carries: `sum(coalesce(z.zz, z.k))` 48.6-49.4 -> 24.9-25.2 ms, `sum(coalesce(z.k, z.zz))` 45.2-47.8 -> 25.1-25.9 ms (~1.9x; 104 ms before item 2683)
+
+### THE MECHANISM
+
+Item 2683's recorded residual. `read_property` answers a key absent from `store.props`, on a node
+column, with `Col::Gen(vec![Value::Null; n])` — a `Value` per row, built per block — and item 2683 could
+only drop that column after it existed.
+
+### THE CHANGE (evaluator.rs, the `coalesce` arm)
+
+An argument `Prop { slot, key }` whose slot is a `Col::Nodes` and whose key has no store column is not
+evaluated: it is all-null (`read_property`'s own answer for exactly that case, sentinel rows
+included) and cannot raise (`read_property` is infallible). Every other argument is evaluated as
+before, so a faulting one still raises. Nothing evaluated -> a null column. NODE slots only: a record
+slot reads FIELDS, which the store does not list — `LET r = {zz: z.k} ... coalesce(r.zz, 1)` must read
+the field, and the `no-nodes-check` mutant is caught by exactly that case.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                    HEAD -> POST (ms)
+    RETURN sum(coalesce(z.zz, z.k))          F=6  48.64-49.37 -> 24.88-25.19   1.95x
+    RETURN sum(coalesce(z.k, z.zz))          F=6  45.22-47.75 -> 25.11-25.92   1.8x
+    Gremlin coalesce(values('zz'), values('k')).sum()   269.8-270.9 -> 268.1-269.8  flat (a Case)
+    RETURN sum(z.k)            (CONTROL)              19.64-20.68 -> 20.47-20.52  flat
+    values('k').sum()          (CONTROL)              17.00-17.06 -> 16.75-17.00  flat
+```
+
+Both rows are now ~5 ms over `sum(z.k)`. The Gremlin spelling (a multi-branch `Case`, ~270 ms) is the
+larger remaining coalesce cost — item 2677 recorded it as a vectorized-`Case` lever.
+
+### TEETH
+
+`coalesce_skips_a_node_property_no_node_carries` — against the `CASE` spelling: the absent key leading,
+twice, with a literal; a RECORD field of the same name is read; an OPTIONAL miss (the null sentinel on
+the node column); a faulting argument still raises.
+
+Four mutants behind the baseline gate, all caught: `no-nodes-check` (by the record case alone),
+`no-absent-check`, `empty-zero`, `skip-all` (skips the faulting argument).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1501 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 (log kept), `bun run fmt` / `check` / `fmt:check` /
+`lint` 0. Native `bun test` read 1476 / 1: the in-suite differential fuzz on a random seed. Hunted with
+logs kept (fail on the 12th of 30 runs): `FUZZ_SEED=335536894`, an OPTIONAL MATCH with a RAISING
+inline predicate — TS raises `E_INVALID_VALUE`, native returns the null rows. The seed fails
+IDENTICALLY on a HEAD build (this item's evaluator.rs backed out), so it is pre-existing: owner
+decision #2's family, the reverse direction of the earlier seeds. Registered in the divergence memo,
+not fixed here.
+
 ## Item 2684: SHIPPED — the streamed fold's `sum` / `avg` of `nullif(x, <number>)` over a NUMBER column feeds `x` without the equal rows: GQL `RETURN sum(nullif(z.k, 3))` 65.9-67.0 -> 29.7-30.1 ms (2.2x), `avg(..)` 64.0-65.6 -> 29.0-30.1 ms
 
 ### THE MECHANISM
@@ -134227,7 +134276,7 @@ scan: the first build scanned first, and `coalesce(z.k, z.zz)` — typed first, 
     values('k').sum()  (CONTROL)                        16.9-18.0 -> 16.7-17.1    flat
 ```
 
-**Residual, recorded not taken: both coalesce rows still sit at ~47 ms against `sum(z.k)`'s 20**, and
+**~~Residual, recorded not taken: both coalesce rows still sit at ~47 ms against `sum(z.k)`'s 20~~ DONE item 2685 (~25 ms: the absent key is not evaluated)**, and
 `q8coalkz` shows where: the absent key is still MATERIALIZED as `vec![Value::Null; n]` per block before
 anything looks at it. An absent-everywhere property that does not allocate (a null column that is a
 length, not a vector) is the lever — it also serves every other read of a missing key.
@@ -134463,7 +134512,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     time against a plain three-hop sum (17-22 ms):
           values('k').is(gt(50)).count()           126 ms   <- has('k', gt(50)).count() 0.95 ms: 133x
           sum(size([z.k, z.n]))                    189   <- DONE item 2682: 20 ms (size of a literal folds)
-          sum(coalesce(z.zz, z.k))                 104   <- item 2683: 47 ms (all-null column dropped; absent-key alloc open)
+          sum(coalesce(z.zz, z.k))                 104   <- DONE items 2683 + 2685: 25 ms
           sum(nullif(z.k, 3))                       65   <- DONE item 2684: 30 ms (fold skips the equal rows)
           sum(abs(z.k - 50)) 37, WHERE a.k = z.k 45, math('_ + 1').by('k') 39, sack(sum).by('k') 44
 ```
