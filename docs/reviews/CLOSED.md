@@ -134150,6 +134150,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2764: REJECTED, REVERTED — a weighted CSR (neighbour and weight side by side) plus a reused distance array and heap for weighted `closeness`: 401-414 -> 376-378 ms, -7%, below the 1.2x bar set before building. The weighted search is dominated by its HEAP, not its edge reads
+
+### THE LEVER
+
+After item 2763 weighted closeness still cost ~10x its unweighted twin (~200 µs a Dijkstra over ~16,000 edges at
+2,000 nodes). Built: `WeightedCsr` (offsets, neighbours, and the `weight_table` value of each edge beside it, built once
+from `store.out` under the same `adj_wanted` filter, so relaxations and heap pushes are identical), and
+`dijkstra_csr_sum` over it with a per-worker `dist` array and `BinaryHeap` reused across sources, the finite distances
+summed in ASCENDING NODE ID — required here, because these are f64 sums of NON-integers, unlike item 2761's BFS.
+
+### MEASURED (native `algo_bench -- run`, three rounds)
+
+```text
+                     HEAD                        POST
+    closeness w    401.60 / 413.71 / 401.46  ->  377.79 / 376.48 / 377.98 ms    -7%
+    betweenness w  457.96 / 458.82 / 456.27  ->  459.32 / 454.31 / 456.88      control
+    closeness      42.60 / 42.85 / 42.53     ->  40.12 / 39.96 / 40.01        <- a path this change does not touch
+```
+
+A 7% cut was not worth two new types and a second Dijkstra beside `dijkstra_dist`, so it was reverted against the
+pre-set 1.2x bar. What remains of weighted closeness's cost is the heap: `(f64, u32)` entries pushed per relaxation,
+including stale ones, and popped in O(log) — a different algorithmic lever (a radix / bucketed queue for bounded
+integer-ish weights, or a decrease-key heap), not a layout one.
+
+**And the control row says something about item 2763.** Unweighted closeness read 42.6 here and 40.0 with this change,
+which does not touch its code — the same swing item 2763 recorded as a "+3.5%" regression and attributed to layout.
+Confirmed: that number was code placement, not the change.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0. `algo.rs` restored byte-identical to HEAD.
+
 ## Item 2763: SHIPPED — the weighted algorithms resolve edge weights ONCE into a dense per-eid table instead of a map lookup per relaxed edge: weighted closeness 726-774 -> 403 ms (1.8x), weighted betweenness 794-846 -> 455-460 (1.75x), weighted single-source shortest path 11.4-11.7 -> 6.5 (1.75x); identical results. And `algo_bench -- run` gains the rows it was missing
 
 ### THE INSTRUMENT, EXTENDED (`examples/support/algo.rs`)
