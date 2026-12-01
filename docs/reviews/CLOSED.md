@@ -134150,6 +134150,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2698: DECLINED — an exactly-`m`-hop WALK under an aggregate is NOT rewritten to `m` plain `Expand`s: it measured `repeat(out('E')).times(3).values('k').sum()` 39.9 -> 17.2 ms (2.3x) and the answers matched, but the rewrite drops the var-length's per-source HOP BUDGET, which mirrors the TS matcher so both engines raise on the same queries
+
+### WHAT WAS BUILT AND MEASURED
+
+Round 10's `repeat(out('E')).times(3).values('k').sum()` at 40 ms against `out()x3`'s 17. Gremlin lowers
+`repeat(<hop>).times(m)` to `VarLength { min: m, max: m, mode: Walk }`, which no frontier route walks. An
+opt.rs rule (`fixed_walk_hops`) rewrote it, under an aggregate reading only the walk's endpoint (and
+through endpoint-only filters, re-stacked with remapped predicates), into `m` chained `Expand`s:
+
+```text
+    wasm, N=20,000, F=6, single runs, answers identical
+    repeat(out('E')).times(3).values('k').sum()   39.88 -> 17.15 ms
+    repeat(out('E')).times(3).count()              1.49 ->  0.69 ms
+```
+
+### WHY IT IS DECLINED
+
+`varlen.rs` raises `E_RESOURCE_EXHAUSTED` when one source's traversal exceeds the trail budget
+(`ConfigId::LimitsTrail`, default 1,000,000 hops), and its comment is explicit: the per-source hop budget
+"mirrors the TS matcher exactly ... so the two engines agree on which queries raise". Plain `Expand`s have
+no such budget. So for a walk the var-length REFUSES — a hub source at `m = 8` — the rewritten plan would
+ANSWER while the TS engine raises: a new cross-engine error-vs-answer divergence, the same class as owner
+decision #2. The optimizer sees no degrees, so it cannot prove the budget never trips. The test's own
+`times(9)` case raised `E_RESOURCE_EXHAUSTED` on a 40-node graph — the budget is reachable, not
+theoretical.
+
+**What would make it shippable:** an exec-time route that applies the same per-source step budget (or
+proves from the store's maximum degree that `maxdeg^m` hops cannot reach it), or an owner ruling that
+the budget is native protection only. Neither is taken here. Reverted; no code change ships.
+
 ## Item 2697: SHIPPED — the frontier walk applies an endpoint `PropertyExists` straight off the column: Gremlin `has('k').values('k').sum()` over three hops 42.7-45.6 -> 21.0-22.6 ms (1.95x), `group().by('k').by(values('n').sum())` 161.4-162.5 -> 120.2-120.4 ms (1.35x); a ~3% cost on comparison-filtered rows, recorded
 
 ### THE MECHANISM
@@ -134214,7 +134244,7 @@ deep SKIP, NOT EXISTS, `max`, the source's distinct count, `outE().inV()`, `grou
       ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84
                                     (one key: 0.8 — the hop top-K takes one key only)
       group().by('k').by(values('n').sum())                         160.55   <- item 2697: 120 (twin 57: open)
-      repeat(out()).times(3).values('k').sum()                       40.02  (out()x3 spelling: 17)
+      repeat(out()).times(3).values('k').sum()                       40.02  (out()x3 spelling: 17)  <- DECLINED item 2698 (trail budget)
       CHEAP: undirected count 0.70 / sum 9.30, both() count 1.01 / sum 7.68, repeat count 1.47,
              union 0.04, outE().inV()x3 count 2.46 / sum 17.08, SKIP 100000 LIMIT 10 0.74,
              NOT EXISTS 8.60, max(z.n) 0.72 / Gremlin 0.67
