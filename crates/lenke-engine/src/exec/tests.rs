@@ -44928,3 +44928,100 @@ fn a_middle_grouped_count_matches_the_rows_in_order() {
         assert_eq!(served(), before, "must not take the route: {q}");
     }
 }
+
+// ---- item 2732: count(DISTINCT f(source.k0, endpoint.k1)) from the distinct pairs ---------------------------
+
+/// The distinct values of a function of one source property and one endpoint property, counted from item 2717's
+/// distinct pairs. Oracle: `WITH DISTINCT f AS v WHERE v IS NOT NULL RETURN count(*)` (the generic DISTINCT). On an
+/// absent-only graph the route must run; a stored-NULL graph makes the pair route decline (answers only). Sums,
+/// string concatenation, a CASE, a NULL-producing division, two and three hops with labels. A middle-slot read, two
+/// keys on one side, and a raising `f` decline (the raise still raises).
+#[test]
+fn a_pair_expression_distinct_count_matches_the_rows() {
+    let graph = |stored_null: bool| {
+        let n = 70usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val((i % 9) as f64))];
+                match i % 5 {
+                    0 if stored_null => props.push(("k", Value::Null)),
+                    0 => {}
+                    _ => props.push(("k", n_val((i % 7) as f64))),
+                }
+                b.node(if i % 4 == 0 { &["Q"] } else { &["P"] }, &props)
+            })
+            .collect();
+        let mut s: u64 = 97;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    for (st, must_route) in [(graph(false), true), (graph(true), false)] {
+        let served = || super::distinct::PAIR_EXPR_DISTINCT.with(|c| c.get());
+        let rows = |q: &str| {
+            let opt = crate::opt::optimize_indexed(
+                crate::gql::parse(q).unwrap(),
+                &st as &dyn crate::opt::IndexOracle,
+            );
+            run_tracked(&opt, &st)
+        };
+        for (m, f) in [
+            ("MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)", "a.k + z.k"),
+            (
+                "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)",
+                "toString(a.k) || '/' || toString(z.n)",
+            ),
+            // Two hops: item 2717's pair route starts at two (one hop has no fan-out to save).
+            (
+                "MATCH (a)-[:E]->(x)-[:E]->(z)",
+                "CASE WHEN a.k > z.k THEN a.k ELSE z.k * 10 END",
+            ),
+            (
+                "MATCH (a:P)-[:E]->(x)-[:E]->(y)-[:E]->(z:Q)",
+                "a.n * 100 + z.k",
+            ),
+            ("MATCH (a)-[:E]->(x)-[:E]->(z)", "a.k * z.k"),
+        ] {
+            let before = served();
+            let got = rows(&format!("{m} RETURN count(DISTINCT {f}) AS c")).unwrap();
+            assert!(
+                !must_route || served() > before,
+                "did not take the route: {f}"
+            );
+            let want = rows(&format!(
+                "{m} WITH DISTINCT {f} AS v WHERE v IS NOT NULL RETURN count(*) AS c"
+            ))
+            .unwrap();
+            assert_eq!(got, want, "{m} / {f}");
+        }
+        for (m, f) in [
+            ("MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)", "a.k + x.k"),
+            ("MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)", "a.k + a.n + z.k"),
+        ] {
+            let before = served();
+            let got = rows(&format!("{m} RETURN count(DISTINCT {f}) AS c")).unwrap();
+            assert_eq!(served(), before, "must decline: {f}");
+            let want = rows(&format!(
+                "{m} WITH DISTINCT {f} AS v WHERE v IS NOT NULL RETURN count(*) AS c"
+            ))
+            .unwrap();
+            assert_eq!(got, want, "{m} / {f}");
+        }
+        for raising in [
+            "MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT size(a.k) + z.k) AS c",
+            "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN count(DISTINCT a.k / z.k) AS c",
+        ] {
+            assert!(
+                rows(raising).is_err(),
+                "a raising f must still raise: {raising}"
+            );
+        }
+    }
+}

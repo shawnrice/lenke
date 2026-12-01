@@ -915,6 +915,160 @@ pub(super) fn try_distinct_identical_cols(
 
 #[cfg(test)]
 thread_local! {
+    /// How many `count(DISTINCT f(source.k0, endpoint.k1))` item 2732 answered from the distinct pairs.
+    pub(crate) static PAIR_EXPR_DISTINCT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2732: `count(DISTINCT f(a.k0, z.k1))` over a chain, where `f` reads exactly one property of the SOURCE
+/// and one of the ENDPOINT and nothing else of either: `f` is a function of the pair of values, so its distinct
+/// values over the rows are its values over the DISTINCT PAIRS — which item 2717's route computes without
+/// enumerating a path (9,409 pairs from 720,000 rows at fanout 6). Evaluate `f` once per pair (the property reads
+/// replaced by the pair's columns) and count the distinct non-NULL results under `group_key_into`, the key
+/// `count(DISTINCT)` dedups by. The pairs are a subset of the rows' pairs, so `f` raises iff a row would make it.
+/// `count(DISTINCT a.k + z.k)` over two hops keyed every row: 21 ms at fanout 6.
+pub(super) fn try_pair_expr_distinct_count(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+    store: &Store,
+) -> Option<Batch> {
+    let [agg] = aggs else {
+        return None;
+    };
+    if !keys.is_empty() || agg.func != AggFn::Count || !agg.distinct {
+        return None;
+    }
+    let arg = agg.arg.as_ref()?;
+    let last = chain_pull_width(input)?.checked_sub(1)?;
+    if last == 0 {
+        return None;
+    }
+    // The one source key and the one endpoint key `f` reads.
+    fn props(e: &Expr, out: &mut Vec<(usize, String)>) -> bool {
+        match e {
+            Expr::Prop { slot, key } => {
+                out.push((*slot, key.clone()));
+                true
+            }
+            Expr::Lit(_) | Expr::Param(_) => true,
+            Expr::Compare { left, right, .. }
+            | Expr::Arith { left, right, .. }
+            | Expr::And(left, right)
+            | Expr::Or(left, right)
+            | Expr::Xor(left, right) => props(left, out) && props(right, out),
+            Expr::Not(x) => props(x, out),
+            Expr::IsNull { expr, .. } => props(expr, out),
+            Expr::Call { args, .. } | Expr::List { items: args } => {
+                args.iter().all(|a| props(a, out))
+            }
+            Expr::Case {
+                branches,
+                otherwise,
+            } => {
+                branches.iter().all(|(c, v)| props(c, out) && props(v, out))
+                    && otherwise.as_deref().is_none_or(|o| props(o, out))
+            }
+            _ => false,
+        }
+    }
+    let mut seen = Vec::new();
+    if !props(arg, &mut seen) {
+        return None;
+    }
+    let k0 = seen.iter().find(|(s, _)| *s == 0)?.1.clone();
+    let k1 = seen.iter().find(|(s, _)| *s == last)?.1.clone();
+    if seen
+        .iter()
+        .any(|(s, k)| !((*s == 0 && *k == k0) || (*s == last && *k == k1)))
+        || k0.contains('.')
+        || k1.contains('.')
+    {
+        return None;
+    }
+    fn sub(e: &Expr, last: usize, k0: &str, k1: &str) -> Expr {
+        let r = |x: &Expr| Box::new(sub(x, last, k0, k1));
+        match e {
+            Expr::Prop { slot: 0, key } if key == k0 => Expr::Slot(0),
+            Expr::Prop { slot, key } if *slot == last && key == k1 => Expr::Slot(1),
+            Expr::Compare { op, left, right } => Expr::Compare {
+                op: *op,
+                left: r(left),
+                right: r(right),
+            },
+            Expr::Arith { op, left, right } => Expr::Arith {
+                op: *op,
+                left: r(left),
+                right: r(right),
+            },
+            Expr::And(l, x) => Expr::And(r(l), r(x)),
+            Expr::Or(l, x) => Expr::Or(r(l), r(x)),
+            Expr::Xor(l, x) => Expr::Xor(r(l), r(x)),
+            Expr::Not(x) => Expr::Not(r(x)),
+            Expr::IsNull { expr, negated } => Expr::IsNull {
+                expr: r(expr),
+                negated: *negated,
+            },
+            Expr::Call { name, args } => Expr::Call {
+                name: name.clone(),
+                args: args.iter().map(|a| sub(a, last, k0, k1)).collect(),
+            },
+            Expr::List { items } => Expr::List {
+                items: items.iter().map(|a| sub(a, last, k0, k1)).collect(),
+            },
+            Expr::Case {
+                branches,
+                otherwise,
+            } => Expr::Case {
+                branches: branches
+                    .iter()
+                    .map(|(c, v)| (sub(c, last, k0, k1), sub(v, last, k0, k1)))
+                    .collect(),
+                otherwise: otherwise.as_deref().map(|o| Box::new(sub(o, last, k0, k1))),
+            },
+            other => other.clone(),
+        }
+    }
+    let project = Plan::Project {
+        input: Box::new(input.clone()),
+        items: vec![
+            (
+                "p0".to_string(),
+                Expr::Prop {
+                    slot: 0,
+                    key: k0.clone(),
+                },
+            ),
+            (
+                "p1".to_string(),
+                Expr::Prop {
+                    slot: last,
+                    key: k1.clone(),
+                },
+            ),
+        ],
+    };
+    let pairs = try_distinct_source_endpoint(&project, store)?;
+    let col = eval(&sub(arg, last, &k0, &k1), store, &pairs).ok()?;
+    let mut distinct: FnvSet<Vec<u8>> = FnvSet::default();
+    let mut buf = Vec::new();
+    for i in 0..col.len() {
+        let v = col.value_at(i);
+        if v.is_null() {
+            continue;
+        }
+        buf.clear();
+        value::group_key_into(&v, &mut buf);
+        if !distinct.contains(buf.as_slice()) {
+            distinct.insert(buf.clone());
+        }
+    }
+    #[cfg(test)]
+    PAIR_EXPR_DISTINCT.with(|c| c.set(c.get() + 1));
+    Some(crate::exec::fastpath::scalar_num(distinct.len() as f64))
+}
+
+#[cfg(test)]
+thread_local! {
     /// How many DISTINCTs `try_distinct_source_endpoint` served (item 2717).
     pub(crate) static SOURCE_ENDPOINT_DISTINCT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

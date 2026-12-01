@@ -134150,6 +134150,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2732: SHIPPED — `count(DISTINCT f(a.k0, z.k1))` over a chain is counted from the DISTINCT (source, endpoint) value pairs: `RETURN count(DISTINCT a.k + z.k)` over two hops 20.9-22.7 -> 11.2-11.3 ms (1.9x)
+
+### THE MECHANISM
+
+Round 14's second row. A `count(DISTINCT)` of an expression reading BOTH ends took no route: the general aggregate keyed
+the expression's value on every one of 720,000 rows.
+
+### THE CHANGE (distinct.rs, `try_pair_expr_distinct_count`)
+
+When the counted expression reads exactly one property of the source and one of the endpoint and nothing else of either
+(a conservative walker; any other slot read or unknown expression kind declines), it is a function of the PAIR of
+values, so its distinct values over the rows are its values over the distinct pairs. Item 2717's
+`try_distinct_source_endpoint` computes those pairs without a path (9,409 from 720,000 rows at fanout 6); the
+expression is evaluated once per pair with the two property reads replaced by the pair's columns, and the distinct
+non-NULL results counted under `group_key_into`, the key `count(DISTINCT)` dedups by. The pairs are a subset of the
+rows' pairs, so the expression raises iff a row would make it raise (the evaluation error declines the route and the
+general path raises it). Two hops and up, and keyable columns only — item 2717's own gates.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                              HEAD -> POST
+    MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k)   20.88-22.70 -> 11.18-11.26 ms   193
+```
+
+### TEETH
+
+`a_pair_expression_distinct_count_matches_the_rows` — against `WITH DISTINCT f AS v WHERE v IS NOT NULL RETURN count(*)`
+(the generic DISTINCT): a sum, string concatenation (`||`), a CASE, a NULL-producing product, a three-hop chain with
+labels; the route asserted on an absent-only graph, answers-only on a stored-NULL graph (the pair route declines a
+generic column); a middle-slot read and two keys on one side decline; a raising `size(..)` and a division by zero still
+raise.
+
+Four mutants behind the baseline gate, all caught: `route-off`, `nulls-counted`, `sub-swap` (source and endpoint
+columns crossed), `extra-read-ok`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1544 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2731: SHIPPED — `RETURN <key of a MIDDLE landing>, count(*)` is `prefix(x) * suffix(x)` per middle node, without a row: `MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k, count(*)` 11.31-11.33 -> 1.44-1.50 ms (7.7x), output digest-identical including group order
 
 ### THE MECHANISM
@@ -134201,7 +134240,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 
 ```text
     MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(a) RETURN count(*)       80.15 ms   <- THIS ITEM: 28
-    RETURN count(DISTINCT a.k + z.k)  (two hops)                        20.91
+    RETURN count(DISTINCT a.k + z.k)  (two hops)                        20.91   <- item 2732: 11.2
     WHERE a <> z RETURN count(*)       (two hops)                       14.81      <- THIS ITEM: 4.8
     RETURN x.k, count(*)               (by the MIDDLE node, two hops)   11.26   <- item 2731: 1.47
     toString(z.k) grouped count  6.58 | avg + stddev + min  6.03 | where(not(out.out.has))  6.02
