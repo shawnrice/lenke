@@ -1036,6 +1036,12 @@ thread_local! {
     pub(crate) static TOPK_STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many folds ran in item 2726's source-tagged frontier mode.
+    pub(crate) static FOLD_TAGGED_SERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The streamed fold's FIRST block, in source ids. Inputs no larger than this decline: one
 /// block is the materialized batch, so there is nothing to bound.
 const FOLD_FIRST_BLOCK: usize = 1024;
@@ -1352,7 +1358,25 @@ pub(super) fn try_streamed_fold(
                     .iter()
                     .all(|a| a.arg.as_ref().is_none_or(|e| refs_only_slot(e, last)))
         });
-    let (body, ids) = match frontier_slot {
+    // SOURCE-TAGGED frontier mode (item 2726): keys and arguments read only the chain's FIRST slot (the
+    // source) and its LAST (the endpoint) — `RETURN a.k, avg(z.n)` — so a block needs just those two
+    // columns. Each source's frontier is walked on its own (`frontier_ids_from` of one source is that
+    // source's contiguous run of the block's frontier, item 2642), and the block is `[source repeated per
+    // row, endpoint]`: the same rows in the same order the full-row stream gives, so every accumulation is
+    // bit-identical. The full-row stream materialized every slot of 4.3M rows: 87.5 ms at fanout 6.
+    let tagged_last: Option<usize> = match frontier_slot {
+        Some(_) => None,
+        None => super::frontier_walk_width(input)
+            .map(|w| w - 1)
+            .filter(|&last| {
+                let within = |e: &Expr| refs_only_slot(&remap_slot(e, last, 0), 0);
+                last >= 1
+                    && frontier_walkable(input)
+                    && keys.iter().all(|(_, e)| within(e))
+                    && aggs.iter().all(|a| a.arg.as_ref().is_none_or(within))
+            }),
+    };
+    let (body, ids) = match frontier_slot.or(tagged_last) {
         Some(_) => (None, frontier_ids(chain_leaf(input), store)?),
         None => {
             let (b, ids) = streaming_chain(input, store)?;
@@ -1375,9 +1399,26 @@ pub(super) fn try_streamed_fold(
                 })
                 .collect(),
         ),
-        None => (keys.to_vec(), aggs.to_vec()),
+        None => match tagged_last {
+            Some(last) => (
+                keys.iter()
+                    .map(|(n, e)| (n.clone(), remap_slot(e, last, 1)))
+                    .collect(),
+                aggs.iter()
+                    .map(|a| Agg {
+                        arg: a.arg.as_ref().map(|e| remap_slot(e, last, 1)),
+                        ..a.clone()
+                    })
+                    .collect(),
+            ),
+            None => (keys.to_vec(), aggs.to_vec()),
+        },
     };
     let (keys, aggs) = (&keys_r[..], &aggs_r[..]);
+    // A ONE-column frontier block: the direct column reads and item 2725's per-node memo assume it.
+    let single = frontier_slot.is_some();
+    // Item 2726: in the tagged mode, keys that read only the source (slot 0) are grouped per run.
+    let source_keys = tagged_last.is_some() && keys.iter().all(|(_, e)| refs_only_slot(e, 0));
 
     enum Acc {
         Rows(Vec<f64>),
@@ -1454,6 +1495,11 @@ pub(super) fn try_streamed_fold(
             Some(sized) => sized
                 .run(store, &Batch::single(Col::Nodes(ids[start..end].to_vec())))
                 .ok()?,
+            None if tagged_last.is_some() => {
+                let (end_ids, src) = super::frontier_tagged_from(input, store, &ids[start..end])?;
+                let made = end_ids.len();
+                (Batch::of(vec![Col::Nodes(src), Col::Nodes(end_ids)]), made)
+            }
             None => {
                 let f = frontier_ids_from(input, store, &ids[start..end])?;
                 let made = f.len();
@@ -1474,7 +1520,49 @@ pub(super) fn try_streamed_fold(
         // expand materializes its columns in whatever representation `empty()` picks, which need
         // not match a populated block's (item 2640 measured 10 needless declines from exactly
         // this before the guard).
-        if !keys.is_empty() && n > 0 {
+        if !keys.is_empty() && n > 0 && source_keys {
+            // Item 2726: every key reads only the SOURCE, which is constant along a source's run of rows —
+            // evaluate and group once per run, then repeat the run's group across its rows. The runs are in
+            // row order, so groups open in the same first-seen order the per-row assignment gives.
+            let Col::Nodes(src) = b.slot(0) else {
+                return None;
+            };
+            let mut run_src: Vec<u32> = Vec::new();
+            let mut run_len: Vec<usize> = Vec::new();
+            for &v in src {
+                if run_src.last() == Some(&v) {
+                    *run_len.last_mut()? += 1;
+                } else {
+                    run_src.push(v);
+                    run_len.push(1);
+                }
+            }
+            let runs = Batch::single(Col::Nodes(run_src));
+            let key_cols: Vec<Col> = eval_all(keys.iter().map(|(_, e)| e), store, &runs).ok()?;
+            opened.clear();
+            let mut run_group: Vec<u32> = Vec::new();
+            group_ix.assign(
+                &key_cols,
+                run_len.len(),
+                &mut n_groups,
+                &mut run_group,
+                &mut opened,
+            )?;
+            for (&g, &len) in run_group.iter().zip(&run_len) {
+                group_of.extend(std::iter::repeat_n(g, len));
+            }
+            if !opened.is_empty() {
+                key_parts.push(Batch::of(
+                    key_cols.iter().map(|c| c.gather(&opened)).collect(),
+                ));
+                for acc in &mut accs {
+                    acc.grow(n_groups);
+                }
+                for sets in seen.iter_mut().flatten() {
+                    sets.resize_with(n_groups, FnvSet::default);
+                }
+            }
+        } else if !keys.is_empty() && n > 0 {
             let key_cols: Vec<Col> = eval_all(keys.iter().map(|(_, e)| e), store, &b).ok()?;
             opened.clear();
             group_ix.assign(&key_cols, n, &mut n_groups, &mut group_of, &mut opened)?;
@@ -1505,7 +1593,7 @@ pub(super) fn try_streamed_fold(
             // `group_key_into` key) is skipped exactly as its sink would skip it, and every fed row
             // goes through the same fold step `fold_grouped` runs for that function.
             if agg.distinct || matches!(acc, Acc::List(_)) {
-                let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
+                let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, single).ok()?;
                 if matches!(agg.func, AggFn::Sum | AggFn::Avg) {
                     let elem_or_list = match &col {
                         Col::Nodes(v) => !v.is_empty(),
@@ -1567,8 +1655,7 @@ pub(super) fn try_streamed_fold(
                     }
                 }
                 Acc::NonNull(t) => {
-                    let col =
-                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
+                    let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, single).ok()?;
                     if keyless {
                         for i in 0..n {
                             if !col.is_null_at(i) {
@@ -1589,7 +1676,7 @@ pub(super) fn try_streamed_fold(
                 Acc::Sum(s)
                     if keyless
                         && multi_hop
-                        && body.is_none()
+                        && single
                         && direct_num_column(agg.arg.as_ref(), store).is_some() =>
                 {
                     let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
@@ -1632,8 +1719,7 @@ pub(super) fn try_streamed_fold(
                             }
                         }
                     }
-                    let col =
-                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
+                    let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, single).ok()?;
                     // `aggregate` faults a numeric reducer over a graph-ELEMENT or LIST column
                     // before folding; decline rather than re-derive which message it picks.
                     let elem_or_list = match &col {
@@ -1681,7 +1767,7 @@ pub(super) fn try_streamed_fold(
                 Acc::Moments(m)
                     if keyless
                         && multi_hop
-                        && body.is_none()
+                        && single
                         && direct_num_column(agg.arg.as_ref(), store).is_some() =>
                 {
                     let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
@@ -1702,8 +1788,7 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Moments(m) => {
-                    let col =
-                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
+                    let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, single).ok()?;
                     for i in 0..n {
                         let g = group_of.get(i).map_or(0, |&g| g as usize);
                         match col.value_at(i) {
@@ -1727,7 +1812,7 @@ pub(super) fn try_streamed_fold(
                 Acc::Pct(counts, zeros)
                     if keyless
                         && multi_hop
-                        && body.is_none()
+                        && single
                         && direct_num_column(agg.arg.as_ref(), store).is_some() =>
                 {
                     let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
@@ -1779,8 +1864,7 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Pct(counts, zeros) => {
-                    let col =
-                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
+                    let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, single).ok()?;
                     if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
                         return None;
                     }
@@ -1813,7 +1897,7 @@ pub(super) fn try_streamed_fold(
                 Acc::Best(best, is_num_group)
                     if keyless
                         && multi_hop
-                        && body.is_none()
+                        && single
                         && direct_num_column(agg.arg.as_ref(), store).is_some() =>
                 {
                     let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
@@ -1854,8 +1938,7 @@ pub(super) fn try_streamed_fold(
                     FOLD_DIRECT_MINMAX.with(|c| c.set(c.get() + 1));
                 }
                 Acc::Best(best, is_num_group) => {
-                    let col =
-                        eval_arg_per_node(agg.arg.as_ref()?, store, &b, sized.is_none()).ok()?;
+                    let col = eval_arg_per_node(agg.arg.as_ref()?, store, &b, single).ok()?;
                     if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
                         return None;
                     }
@@ -1960,6 +2043,9 @@ pub(super) fn try_streamed_fold(
     #[cfg(test)]
     {
         FOLD_SERVED.with(|c| c.set(c.get() + 1));
+        if tagged_last.is_some() {
+            FOLD_TAGGED_SERVED.with(|c| c.set(c.get() + 1));
+        }
         if body.is_none() {
             FOLD_FRONTIER_SERVED.with(|c| c.set(c.get() + 1));
         }

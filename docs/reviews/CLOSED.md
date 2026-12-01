@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2726: SHIPPED — the streamed fold gets a SOURCE-TAGGED frontier mode: keys and arguments reading only the source and the endpoint stream as `[source, endpoint]` blocks from a tagged walk, with source-only keys grouped once per run — `RETURN a.k, avg(z.n)` over three hops 87.5-88.6 -> 51.7-52.1 ms (1.7x; 196 -> 117 at F=8), `RETURN a.k, count(*)` 64.9 -> 33.1 (2.0x), Gremlin `select('a').groupCount().by('k')` 64.9 -> 33.0 (2.0x)
+
+### THE MECHANISM
+
+Round 13's second row. The fold's frontier mode (item 2642) needs every key and argument to read the chain's LAST slot,
+so a SOURCE key (`a.k`) sent the chain through `pull_body`: every slot of every one of 4.3M rows, then a key evaluation
+and a group assignment per row.
+
+### THE CHANGE (exec.rs `frontier_tagged_from`; aggregation.rs `try_streamed_fold`)
+
+- `frontier_tagged_from`: `frontier_ids_from`'s walk with a parallel column of SOURCE ids — the same rows in the same
+  order. A label filter builds its membership once per block; an endpoint predicate is evaluated once per distinct
+  reached node (`keep_by_pred` on the distinct ids) and applied to the pairs.
+- Tagged mode: when the plain frontier mode declines and every key and argument reads only slot 0 and the last slot,
+  each block is `[source, endpoint]` (endpoint reads retargeted to slot 1). Same rows, same order as the full-row
+  stream, so every accumulation is bit-identical and groups open in the same first-seen order.
+- Source-only keys are evaluated and grouped once per RUN of equal sources (a source's rows are contiguous), and the
+  run's group repeated across its rows.
+- The direct column reads (item 2647) and item 2725's per-node memo assume a ONE-column block and are gated off here.
+
+A FIRST version walked each source separately through `frontier_ids_from` — and was 4-6x SLOWER (88 -> 385-528 ms):
+`keep_labeled` allocates a node-count membership array per call, i.e. per source per level. Recorded so it is not
+re-tried; the block-level tagged walk is why it is 1.17x, and run-level keys took it to 1.7x.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds at F=6, medians; answers md5-identical)
+
+```text
+                                                                     HEAD -> POST
+    RETURN a.k, avg(z.n)                    (three hops)   F=6   87.48-88.64 -> 51.74-52.08 ms
+                                                           F=8  195.95       -> 116.50
+    WHERE a.k IS NOT NULL RETURN a.k, count(*)             F=6   64.85-64.99 -> 33.01-33.13
+    g.V().as('a')..select('a').groupCount().by('k')         F=6   64.94       -> 32.97
+```
+
+### TEETH
+
+`the_fold_streams_source_and_endpoint_reads_tagged` — against the materialized aggregate (`with_fold_block(usize::MAX)`),
+rendered EXACTLY and in order, at forced blocks of 1 and 7 and the adaptive default: avg; sum / count / min / max
+together; stddev by an expression key on the source; `collect(DISTINCT)` (its list order is the row order); a MIXED
+source-and-endpoint key (per-row grouping); an argument reading both ends; an endpoint predicate; label filters at
+every landing; fractional values, stored NULLs and absent properties. A `cfg(test)` counter asserts the tagged mode ran
+at the forced blocks (the default declines below the fold's 1,024-source first block).
+
+Four mutants behind the baseline gate (two files), all caught: `tagged-off`, `run-merge`, `source-keys-any`,
+`tag-parent` (each row tagged with its parent, not its source).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1539 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed (logged), `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0
+(both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2725: SHIPPED — a fold ARGUMENT over a frontier block is evaluated once per DISTINCT node and gathered back to the rows: `out()x2.coalesce(values('zz'), values('n')).sum()` 33.2-35.2 -> 21.9-22.8 ms (1.5x; 43 before item 2724); direct-column controls flat
 
 ### THE MECHANISM
@@ -134372,7 +134422,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 
 ```text
     GQL  RETURN count(DISTINCT z)  (three hops)                    105.65 ms   <- THIS ITEM: 0.70
-    GQL  RETURN a.k, avg(z.n)  (three hops, by SOURCE key)          87.82
+    GQL  RETURN a.k, avg(z.n)  (three hops, by SOURCE key)          87.82   <- item 2726: 51.9
     GQL  sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })      55.29   <- item 2721: 4.8
          groupCount().by('k')  (three hops, by ENDPOINT key)        49.13
          coalesce(values('zz'), values('n')).sum()  (two hops)      42.74   <- item 2724: 33.3, item 2725: 22.2

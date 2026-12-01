@@ -5051,6 +5051,107 @@ fn keep_labeled(mut ids: Vec<u32>, labels: &[String], store: &Store) -> Vec<u32>
     ids
 }
 
+/// Item 2726: [`frontier_ids_from`] with each row TAGGED by the source it descends from — the same walk, the
+/// same rows in the same order, plus a parallel column of source ids. A label filter builds its membership once
+/// for the block; an endpoint predicate is evaluated once per distinct reached node (`keep_by_pred` on the
+/// distinct ids), so the same nodes are evaluated and the same predicate raises. `None` for anything
+/// `frontier_ids_from` would refuse.
+pub(super) fn frontier_tagged_from(
+    plan: &Plan,
+    store: &Store,
+    seed: &[u32],
+) -> Option<(Vec<u32>, Vec<u32>)> {
+    match plan {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => {
+            Some((seed.to_vec(), seed.to_vec()))
+        }
+        Plan::Expand {
+            input,
+            from,
+            dir,
+            edge_label,
+            double_loops,
+            ..
+        } => {
+            if *from + 1 != frontier_walk_width(input)? {
+                return None;
+            }
+            let (src, tags) = frontier_tagged_from(input, store, seed)?;
+            let want = match want_etypes(store, edge_label) {
+                Ok(w) => w,
+                Err(()) => return Some((Vec::new(), Vec::new())),
+            };
+            let dl = *double_loops;
+            let (mut out, mut out_tags) = (Vec::new(), Vec::new());
+            for (&v, &t) in src.iter().zip(&tags) {
+                for_each_nbr(store, v, *dir, &want, dl, |nbr, _eid| {
+                    out.push(nbr);
+                    out_tags.push(t);
+                });
+            }
+            Some((out, out_tags))
+        }
+        Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { slot, labels },
+        } => {
+            if *slot + 1 != frontier_walk_width(input)? {
+                return None;
+            }
+            let (ids, tags) = frontier_tagged_from(input, store, seed)?;
+            let mut member = vec![false; store.node_count()];
+            for l in labels.iter() {
+                for &id in store.nodes_with_label(l) {
+                    member[id as usize] = true;
+                }
+            }
+            Some(retain_tagged(ids, tags, |id| {
+                member.get(id as usize).copied().unwrap_or(false)
+            }))
+        }
+        Plan::Filter { input, pred } => {
+            let w = frontier_walk_width(input)?;
+            if !endpoint_pred(pred, w) {
+                return None;
+            }
+            let (ids, tags) = frontier_tagged_from(input, store, seed)?;
+            let mut seen = vec![false; store.node_count()];
+            let uniq: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    seen.get_mut(id as usize)
+                        .is_some_and(|c| !std::mem::replace(c, true))
+                })
+                .collect();
+            let mut member = vec![false; store.node_count()];
+            for id in keep_by_pred(uniq, pred, w - 1, store)? {
+                member[id as usize] = true;
+            }
+            Some(retain_tagged(ids, tags, |id| {
+                member.get(id as usize).copied().unwrap_or(false)
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Keep the `(id, tag)` pairs whose id passes, in order.
+fn retain_tagged(
+    ids: Vec<u32>,
+    tags: Vec<u32>,
+    keep: impl Fn(u32) -> bool,
+) -> (Vec<u32>, Vec<u32>) {
+    let (mut out, mut out_tags) = (Vec::with_capacity(ids.len()), Vec::with_capacity(ids.len()));
+    for (id, t) in ids.into_iter().zip(tags) {
+        if keep(id) {
+            out.push(id);
+            out_tags.push(t);
+        }
+    }
+    (out, out_tags)
+}
+
 /// [`frontier_ids`] SEEDED: the same walk with the chain's leaf (Scan/IndexSeek/RangeSeek)
 /// replaced by `seed`. `frontier_ids` expands level by level, appending each vertex's neighbours
 /// in order, so a source's whole subtree stays contiguous — the frontier of `seed[..k]` followed

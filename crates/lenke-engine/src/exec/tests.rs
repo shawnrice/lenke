@@ -44576,3 +44576,76 @@ fn a_fold_argument_is_evaluated_once_per_node() {
         "no end-to-end query used the memo"
     );
 }
+
+// ---- item 2726: the fold's source-tagged frontier mode ------------------------------------------------------
+
+/// Keys and arguments reading only the SOURCE and the ENDPOINT stream as `[source, endpoint]` blocks from the
+/// tagged walk, with source-only keys grouped once per run. Against the materialized aggregate
+/// (`with_fold_block(usize::MAX)` makes the fold decline), rendered EXACTLY and in order — every bit and the
+/// first-seen group order — at forced blocks of 1 and 7 and the adaptive default: avg / sum / count / min / max /
+/// stddev / collect by a source key, an expression key on the source, a mixed source-and-endpoint key (per-row
+/// grouping), label filters at every landing, and an endpoint predicate. Fractional values, stored NULLs and
+/// absent properties. A counter asserts the tagged mode ran.
+#[test]
+fn the_fold_streams_source_and_endpoint_reads_tagged() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64 * 0.31 + 0.07))];
+                match i % 5 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 6) as f64))),
+                }
+                b.node(if i % 4 == 0 { &["Q"] } else { &["P"] }, &props)
+            })
+            .collect();
+        let mut s: u64 = 41;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let tagged = || super::aggregation::FOLD_TAGGED_SERVED.with(|c| c.get());
+    let render = |q: &str, block: Option<usize>| -> Vec<String> {
+        let plan = optimized(q, &st);
+        match block {
+            Some(b) => with_fold_block(b, || run_tracked(&plan, &st)).unwrap(),
+            None => run_tracked(&plan, &st).unwrap(),
+        }
+    };
+    let chain = "MATCH (a:P)-[:E]->(x:P)-[:E]->(y)-[:E]->(z:P)";
+    for ret in [
+        "RETURN a.k AS g, avg(z.n) AS v",
+        "RETURN a.k AS g, sum(z.n) AS s, count(*) AS c, min(z.n) AS lo, max(z.n) AS hi",
+        "RETURN a.n % 3 AS g, stddev_pop(z.n) AS v",
+        "RETURN a.k AS g, collect(DISTINCT z.n) AS l",
+        "RETURN a.k AS g, z.k AS h, count(*) AS c",
+        "RETURN a.k AS g, sum(z.n + a.n) AS s",
+    ] {
+        let q = format!("{chain} {ret}");
+        let want = render(&q, Some(usize::MAX));
+        assert!(!want.is_empty(), "{q}");
+        for block in [Some(1usize), Some(7), None] {
+            let before = tagged();
+            assert_eq!(render(&q, block), want, "block {block:?}: {q}");
+            // The default declines below the fold's first block of 1,024 sources (90 here) — answers only.
+            assert!(
+                block.is_none() || tagged() > before,
+                "block {block:?} did not take the tagged mode: {q}"
+            );
+        }
+    }
+    let q = format!("{chain} WHERE z.n > 9.5 RETURN a.k AS g, sum(z.n) AS s");
+    let want = render(&q, Some(usize::MAX));
+    for block in [Some(1usize), Some(7), None] {
+        assert_eq!(render(&q, block), want, "block {block:?}: {q}");
+    }
+}
