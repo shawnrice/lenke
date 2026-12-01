@@ -1017,6 +1017,8 @@ pub fn closeness(
         (None, Some(w)) => Some(Csr::build(store, Dir::Out, w, n)),
         _ => None,
     };
+    // The weights resolved once for every source's Dijkstra (item 2763).
+    let wtable = weight_property.map(|wk| weight_table(store, wk));
     let closeness_of = |s: u32, scratch: &mut (Vec<u32>, Vec<u32>)| -> (u32, f64) {
         let sum = match weight_property {
             // The same reached set the TS engine sums (the source at 0 included). Summed in BFS order rather than
@@ -1025,8 +1027,11 @@ pub fn closeness(
             // allocated an `Option<u32>` array of the node count, a `VecDeque` and a result vector of every reached
             // pair per SOURCE, only for this to add the distances up.
             None => bfs_distance_sum(store, s, csr.as_ref(), &mut scratch.0, &mut scratch.1),
-            Some(wk) => {
-                let dist = dijkstra_dist(store, s, Dir::Out, edge_label, wk);
+            Some(_) => {
+                let weights = wtable
+                    .as_deref()
+                    .expect("built when weight_property is Some");
+                let dist = dijkstra_dist(store, s, Dir::Out, edge_label, weights);
                 let mut acc = 0.0f64;
                 for d in dist {
                     if d.is_finite() {
@@ -1280,7 +1285,9 @@ pub fn betweenness(
     };
     let want = want_etype(store, edge_label);
     let mut cb = vec![0f64; n];
-    // One CSR for every source's unweighted BFS (item 2762); the weighted path walks the store as before.
+    // One CSR for every source's unweighted BFS (item 2762), and the weights resolved once for every weighted
+    // source (item 2763).
+    let wtable = weight_property.map(|wk| weight_table(store, wk));
     let csr = match (weight_property, want) {
         (None, Some(w)) => Some(Csr::build(store, Dir::Out, w, n)),
         _ => None,
@@ -1300,7 +1307,9 @@ pub fn betweenness(
             for part in sources.chunks(chunk) {
                 let parts: Vec<Vec<(u32, f64)>> = part
                     .par_iter()
-                    .map(|&s| betweenness_source(store, s, n, want, weight_property, csr.as_ref()))
+                    .map(|&s| {
+                        betweenness_source(store, s, n, want, wtable.as_deref(), csr.as_ref())
+                    })
                     .collect();
                 for contrib in &parts {
                     for &(w, d) in contrib {
@@ -1311,7 +1320,7 @@ pub fn betweenness(
         });
     } else {
         for &s in &sources {
-            for (w, d) in betweenness_source(store, s, n, want, weight_property, csr.as_ref()) {
+            for (w, d) in betweenness_source(store, s, n, want, wtable.as_deref(), csr.as_ref()) {
                 cb[w as usize] += d;
             }
         }
@@ -1320,7 +1329,7 @@ pub fn betweenness(
     {
         let _ = threads;
         for &s in &sources {
-            for (w, d) in betweenness_source(store, s, n, want, weight_property, csr.as_ref()) {
+            for (w, d) in betweenness_source(store, s, n, want, wtable.as_deref(), csr.as_ref()) {
                 cb[w as usize] += d;
             }
         }
@@ -1424,7 +1433,7 @@ fn betweenness_source(
     s: u32,
     n: usize,
     want: Option<Option<u32>>,
-    weight_property: Option<&str>,
+    weights: Option<&[f64]>,
     csr: Option<&Csr>,
 ) -> Vec<(u32, f64)> {
     // By EDGE ID, not primary type: `edge_carries_type` consults the whole label
@@ -1438,7 +1447,7 @@ fn betweenness_source(
     let mut stack: Vec<u32> = Vec::new();
     sigma[s as usize] = 1.0;
     dist[s as usize] = 0.0;
-    if let Some(wk) = weight_property {
+    if let Some(weights) = weights {
         // Weighted Dijkstra SSSP: settle in (dist, idx) heap order (== stack order);
         // sigma RESETS on a strictly shorter path, ACCUMULATES on an equal-length one —
         // the TS engine's weighted `sssp` branch exactly.
@@ -1457,7 +1466,7 @@ fn betweenness_source(
                     continue;
                 }
                 let to = a.nbr;
-                let nd = dv + edge_weight(store, a.eid, wk);
+                let nd = dv + weights[a.eid as usize];
                 if nd < dist[to as usize] {
                     dist[to as usize] = nd;
                     sigma[to as usize] = sigma[v as usize];
@@ -1587,6 +1596,22 @@ fn edge_weight(store: &Store, eid: u32, key: &str) -> f64 {
     }
 }
 
+/// Every edge's weight under `key`, indexed by eid — exactly `edge_weight`'s answer (`Num(n)` -> `n`, anything else or
+/// absent -> `0.0`), resolved ONCE (item 2763). `edge_weight` cost a string-keyed map lookup, an eid map lookup and a
+/// `Value` clone per relaxed edge, and weighted closeness / betweenness relax every edge from every source: 18x and 4.8x
+/// their unweighted twins. Sized by `edge_count()`, which bounds every eid ever issued.
+fn weight_table(store: &Store, key: &str) -> Vec<f64> {
+    let mut w = vec![0.0f64; store.edge_count()];
+    if let Some(map) = store.edge_prop_map(key) {
+        for (&eid, v) in map {
+            if let (Value::Num(n), Some(slot)) = (v, w.get_mut(eid as usize)) {
+                *slot = *n;
+            }
+        }
+    }
+    w
+}
+
 /// Weighted single-source shortest paths (Dijkstra) from `src` along `dir`/
 /// `edge_label`, edge costs read from the `weight` property. Ported from the now-removed lenke-core's
 /// weighted `shortestPath`: the same min-heap `(dist, idx)` ordering, stale-entry
@@ -1604,13 +1629,14 @@ fn dijkstra(
 ) -> Vec<(u32, f64)> {
     // Negative/NaN weights make Dijkstra unsound — reject the whole run (the TS engine errs
     // here, only for shortestPath; closeness/betweenness run the SSSP unchecked).
+    let weights = weight_table(store, weight);
     for eid in store.all_edges() {
-        let w = edge_weight(store, eid, weight);
+        let w = weights[eid as usize];
         if w.is_nan() || w < 0.0 {
             return Vec::new();
         }
     }
-    let dist = dijkstra_dist(store, src, dir, edge_label, weight);
+    let dist = dijkstra_dist(store, src, dir, edge_label, &weights);
     (0..dist.len() as u32)
         .filter(|&v| dist[v as usize].is_finite())
         .map(|v| (v, dist[v as usize]))
@@ -1626,7 +1652,7 @@ fn dijkstra_dist(
     src: u32,
     dir: Dir,
     edge_label: Option<&str>,
-    weight: &str,
+    weights: &[f64],
 ) -> Vec<f64> {
     let n = store.node_count();
     let want = want_etype(store, edge_label);
@@ -1653,7 +1679,7 @@ fn dijkstra_dist(
             if !type_ok(eid) {
                 return;
             }
-            let nd = du + edge_weight(store, eid, weight);
+            let nd = du + weights[eid as usize];
             if nd < dist[nbr as usize] {
                 dist[nbr as usize] = nd;
                 heap.push(DijkstraState { dist: nd, idx: nbr });

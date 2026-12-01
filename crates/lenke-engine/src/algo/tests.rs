@@ -1200,3 +1200,175 @@ fn betweenness_matches_the_for_each_nbr_reference() {
         );
     }
 }
+
+/// Item 2763: the weighted paths read a dense per-eid `weight_table` resolved once, not `edge_weight` per relaxed
+/// edge. (1) The table IS `edge_weight` for every eid — a number, a non-number, an absent weight, a deleted edge, NaN and
+/// a negative. (2) Weighted `shortest_path` equals a reference Dijkstra kept here over `edge_weight` per edge, from every
+/// source, on random weighted graphs, exactly. (3) Weighted `closeness` / `betweenness` agree serial and on eight threads
+/// (their per-source code reads the same table on both paths). (4) A NaN or negative weight still empties
+/// `shortest_path`, as the validation pass over the table must.
+#[test]
+fn weighted_paths_read_the_same_weights_from_the_table() {
+    fn reference_dist(store: &Store, src: u32, key: &str) -> Vec<(u32, f64)> {
+        let n = store.node_count();
+        let mut dist = vec![f64::INFINITY; n];
+        dist[src as usize] = 0.0;
+        let mut heap = std::collections::BinaryHeap::new();
+        heap.push(DijkstraState {
+            dist: 0.0,
+            idx: src,
+        });
+        while let Some(DijkstraState { dist: du, idx: u }) = heap.pop() {
+            if du > dist[u as usize] {
+                continue;
+            }
+            for a in store.out(u) {
+                let nd = du + edge_weight(store, a.eid, key);
+                if nd < dist[a.nbr as usize] {
+                    dist[a.nbr as usize] = nd;
+                    heap.push(DijkstraState {
+                        dist: nd,
+                        idx: a.nbr,
+                    });
+                }
+            }
+        }
+        (0..n as u32)
+            .filter(|&v| dist[v as usize].is_finite())
+            .map(|v| (v, dist[v as usize]))
+            .collect()
+    }
+
+    // The previous weighted Brandes, over `edge_weight` per edge, as the betweenness ORACLE.
+    fn reference_betweenness(store: &Store, key: &str) -> Vec<(u32, f64)> {
+        let n = store.node_count();
+        let live = store.all_nodes();
+        let mut cb = vec![0f64; n];
+        for &s in &live {
+            let mut sigma = vec![0f64; n];
+            let mut pred = PredLists::new(n);
+            let mut dist = vec![f64::INFINITY; n];
+            let mut stack: Vec<u32> = Vec::new();
+            sigma[s as usize] = 1.0;
+            dist[s as usize] = 0.0;
+            let mut settled = vec![false; n];
+            let mut heap = std::collections::BinaryHeap::new();
+            heap.push(DijkstraState { dist: 0.0, idx: s });
+            while let Some(DijkstraState { idx: v, .. }) = heap.pop() {
+                if settled[v as usize] {
+                    continue;
+                }
+                settled[v as usize] = true;
+                stack.push(v);
+                let dv = dist[v as usize];
+                for a in store.out(v) {
+                    let to = a.nbr;
+                    let nd = dv + edge_weight(store, a.eid, key);
+                    if nd < dist[to as usize] {
+                        dist[to as usize] = nd;
+                        sigma[to as usize] = sigma[v as usize];
+                        pred.set_one(to as usize, v);
+                        heap.push(DijkstraState { dist: nd, idx: to });
+                    } else if nd == dist[to as usize] {
+                        sigma[to as usize] += sigma[v as usize];
+                        pred.push(to as usize, v);
+                    }
+                }
+            }
+            let mut delta = vec![0f64; n];
+            for &w in stack.iter().rev() {
+                let coeff = 1.0 + delta[w as usize];
+                for v in pred.iter(w as usize) {
+                    delta[v as usize] += (sigma[v as usize] / sigma[w as usize]) * coeff;
+                }
+                if w != s {
+                    cb[w as usize] += delta[w as usize];
+                }
+            }
+        }
+        live.into_iter().map(|v| (v, cb[v as usize])).collect()
+    }
+
+    for seed in 1..=6u64 {
+        let mut b = Builder::default();
+        let n = 30 + (seed as usize % 3) * 9;
+        let ids: Vec<u32> = (0..n).map(|_| b.node(&["N"], &[])).collect();
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = || {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) as usize
+        };
+        for i in 0..n {
+            for _ in 0..(1 + next() % 3) {
+                b.edge(ids[i], ids[next() % n], "R");
+            }
+        }
+        let mut st = b.build();
+        let eids = st.all_edges();
+        for (k, &e) in eids.iter().enumerate() {
+            match k % 6 {
+                0 => {}                                                    // absent -> 0.0
+                1 => st.set_edge_prop(e, "w", Value::Str("heavy".into())), // a non-number -> 0.0
+                _ => st.set_edge_prop(e, "w", Value::Num(0.5 + (k % 5) as f64)),
+            }
+        }
+        let gone = eids[eids.len() / 2];
+        let (u, v) = st.edge_endpoints(gone).unwrap();
+        st.delete_edge(u, v, gone);
+
+        // (1) the table is edge_weight, eid by eid.
+        let table = weight_table(&st, "w");
+        assert_eq!(table.len(), st.edge_count());
+        for eid in 0..st.edge_count() as u32 {
+            assert_eq!(
+                table[eid as usize].to_bits(),
+                edge_weight(&st, eid, "w").to_bits(),
+                "seed {seed} eid {eid}"
+            );
+        }
+        // (2) shortest_path from every source against the reference Dijkstra.
+        for src in st.all_nodes() {
+            let ext = st.node_ext_id_ref(src).map(str::to_string);
+            assert_eq!(
+                shortest_path(&st, ext.as_deref(), Dir::Out, None, Some("w"), None),
+                reference_dist(&st, src, "w"),
+                "seed {seed} src {src}"
+            );
+        }
+        // (3) closeness / betweenness weighted: serial == 8 threads, and something nonzero.
+        let c1 = closeness(&st, None, Some("w"), 1);
+        assert_eq!(
+            c1,
+            closeness(&st, None, Some("w"), 8),
+            "seed {seed} closeness"
+        );
+        assert!(c1.iter().any(|&(_, c)| c > 0.0));
+        let bw = reference_betweenness(&st, "w");
+        assert!(
+            bw.iter().any(|&(_, c)| c > 0.0),
+            "seed {seed}: some weighted betweenness"
+        );
+        assert_eq!(
+            betweenness(&st, None, Some("w"), None, 1),
+            bw,
+            "seed {seed} betweenness serial"
+        );
+        assert_eq!(
+            betweenness(&st, None, Some("w"), None, 8),
+            bw,
+            "seed {seed} betweenness 8 threads"
+        );
+        // (4) one NaN / negative weight empties shortest_path.
+        let src = st.node_ext_id_ref(st.all_nodes()[0]).map(str::to_string);
+        for bad in [f64::NAN, -1.0] {
+            let mut bad_st = st.clone();
+            bad_st.set_edge_prop(eids[2], "w", Value::Num(bad));
+            assert!(
+                shortest_path(&bad_st, src.as_deref(), Dir::Out, None, Some("w"), None).is_empty(),
+                "{bad}"
+            );
+        }
+    }
+}

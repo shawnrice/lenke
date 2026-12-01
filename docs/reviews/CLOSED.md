@@ -134150,6 +134150,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2763: SHIPPED — the weighted algorithms resolve edge weights ONCE into a dense per-eid table instead of a map lookup per relaxed edge: weighted closeness 726-774 -> 403 ms (1.8x), weighted betweenness 794-846 -> 455-460 (1.75x), weighted single-source shortest path 11.4-11.7 -> 6.5 (1.75x); identical results. And `algo_bench -- run` gains the rows it was missing
+
+### THE INSTRUMENT, EXTENDED (`examples/support/algo.rs`)
+
+`algo/run` had no row for `strongly_connected_components`, `on_cycle`, `personalized_pagerank` or `shortest_path`, and
+none for ANY weighted path (its fixture has no edge weights). Added, with a numeric `w` set on every edge for the
+weighted rows (wasm-irrelevant: native only):
+
+```text
+    scc (50,000) 2.44 ms   on_cycle 2.70   ppr(20, 10 seeds) 10.07   shortest_path (1 src) 0.81
+    shortest_path w (1 src) 11.66      closeness w (2,000) 723.04      betweenness w (2,000) 789.05
+```
+
+Weighted against unweighted: shortest path 14x, closeness 18x, betweenness 4.8x — far more than Dijkstra's heap over
+BFS's queue accounts for.
+
+### THE MECHANISM
+
+`edge_weight(store, eid, key)` = `store.edge_prop(eid, key)`: a string-keyed lookup into the edge-property map, an eid
+lookup in that key's `HashMap<u32, Value>`, and a `Value` clone — per RELAXED edge, and weighted closeness /
+betweenness relax every edge from every source. (`dijkstra`'s NaN / negative validation also called it once per edge.)
+
+### THE CHANGE (algo.rs)
+
+`weight_table(store, key) -> Vec<f64>`, indexed by eid and sized by `edge_count()` (every eid ever issued): exactly
+`edge_weight`'s answer — `Num(n)` -> `n`, anything else or absent -> `0.0`. `dijkstra_dist` takes the table instead of
+the key; `dijkstra` builds it once and validates over it; `closeness` and `betweenness` build it once per CALL and hand
+it to every source (`betweenness_source` takes `Option<&[f64]>` for the weighted branch). Every distance is the same
+f64 sum of the same values in the same order, so results are bit-identical. (Two other callers — path enumeration at
+lines ~1712 and ~1982 — still use `edge_weight`; not on a measured row.)
+
+### MEASURED (native `algo_bench -- run`, head and post side by side, three rounds)
+
+```text
+                            HEAD                        POST
+    closeness w           773.85 / 726.38 / 728.72 -> 404.25 / 404.02 / 402.87 ms
+    betweenness w         845.74 / 793.99 / 798.47 -> 459.51 / 457.48 / 454.75
+    shortest_path w        11.69 / 11.44 / 11.37   ->   6.63 / 6.56 / 6.50
+    shortest_path (unw)     0.80 / 0.80 / 0.80     ->   0.83 / 0.82 / 0.81    control
+    betweenness (unw)     163.77 / 164.65 / 161.62 -> 160.39 / 160.38 / 160.51  control
+    closeness (unw)        41.13 / 40.72 / 40.51   ->  42.65 / 42.76 / 41.99   +3.5%: the only change on that path is
+                                                                                one `Option` built as `None`; recorded,
+                                                                                inside this family's noise, not chased
+```
+
+### TEETH — TWO GAPS FOUND ON THE WAY
+
+`weighted_paths_read_the_same_weights_from_the_table`: (1) the table equals `edge_weight` bit for bit for EVERY eid —
+numbers, a string, absent weights, a deleted edge; (2) weighted `shortest_path` from every source equals a reference
+Dijkstra kept in the test over `edge_weight`; (3) weighted `closeness` serial == 8 threads; (4) weighted
+`betweenness` equals the previous weighted Brandes, kept verbatim in the test, serial AND on 8 threads; (5) one NaN or
+negative weight still empties `shortest_path`.
+
+Mutants behind the baseline gate: `table-ignores-values`, `non-num-is-one`, `validation-skipped` caught.
+`betweenness-weight-doubled` SURVIVED — and is EQUIVALENT: scaling every weight uniformly leaves every shortest path,
+sigma and dependency unchanged, so betweenness cannot move. A NON-uniform twin (`+ 1.0` per edge) then also survived
+the suite: **nothing checked weighted betweenness VALUES**, only serial == parallel. Part (4) of the test was written
+for it; the twin now fails it.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1563 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2762: SHIPPED (small) — unweighted `closeness` and `betweenness` walk one `Csr` built per call instead of `for_each_nbr` per source: closeness 44.9 -> 40.3 ms (-10%), betweenness flat (168 -> 166, noise). AND a betweenness test gap closed: a REVERSED-direction walk survived every existing betweenness test
 
 ### PRICED

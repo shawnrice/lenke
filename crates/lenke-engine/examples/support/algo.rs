@@ -83,6 +83,69 @@ pub fn run(cfg: &Cfg) {
             small_n,
             best_ms(reps, || algo::betweenness(&small, None, None, None, 1)),
         );
+        // Item 2763: the procedures this case had no row for, and the WEIGHTED paths (a numeric `w` on every edge;
+        // the fixture has none of its own).
+        row(
+            "scc",
+            big_n,
+            best_ms(reps, || algo::strongly_connected_components(&big, None)),
+        );
+        row(
+            "on_cycle",
+            big_n,
+            best_ms(reps, || algo::on_cycle(&big, None)),
+        );
+        let seeds: Vec<String> = (0..10u32)
+            .filter_map(|i| big.node_ext_id_ref(i * (big_n / 10)).map(str::to_string))
+            .collect();
+        row(
+            "ppr(20, 10 seeds)",
+            big_n,
+            best_ms(reps, || {
+                algo::personalized_pagerank(&big, None, &seeds, 0.85, 20, 1)
+            }),
+        );
+        let src = big.node_ext_id_ref(0).map(str::to_string);
+        row(
+            "shortest_path (1 src)",
+            big_n,
+            best_ms(reps, || {
+                algo::shortest_path(&big, src.as_deref(), Dir::Out, None, None, None)
+            }),
+        );
+        let weighted = |n: u32, deg: u32| {
+            let mut st = social_store(n, deg);
+            for (k, eid) in st.all_edges().into_iter().enumerate() {
+                st.set_edge_prop(
+                    eid,
+                    "w",
+                    lenke_engine::value::Value::Num(1.0 + (k % 7) as f64),
+                );
+            }
+            st
+        };
+        let big_w = weighted(big_n, 5);
+        let small_w = weighted(small_n, 8);
+        let src_w = big_w.node_ext_id_ref(0).map(str::to_string);
+        row(
+            "shortest_path w (1 src)",
+            big_n,
+            best_ms(reps, || {
+                algo::shortest_path(&big_w, src_w.as_deref(), Dir::Out, None, Some("w"), None)
+            }),
+        );
+        row(
+            "closeness w",
+            small_n,
+            best_ms(reps, || algo::closeness(&small_w, None, Some("w"), 1)),
+        );
+        row(
+            "betweenness w",
+            small_n,
+            best_ms(reps, || {
+                algo::betweenness(&small_w, None, Some("w"), None, 1)
+            }),
+        );
     }
 
     if cfg.want("algo/parallel") {
