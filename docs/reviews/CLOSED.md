@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2756: PRICED — item 2755's ~1 µs per-query floor split by stage: the ENGINE is ~0.43 µs of `RETURN 1` and ~0.95 of an indexed point lookup; the HOST side (eight FFI / wasm calls a query, plus text encoding) is the other ~0.4-0.55 µs, and re-optimizing the plan on every call is the largest engine-side slice
+
+### THE INSTRUMENT
+
+A throwaway native example (deleted; `clippy --all-targets` would build anything left in `examples/`) timing each
+stage of `lnk_query` 200,000 times, best of 3, on 20,000 users with a hash index on `name`, and `lnk_query` itself
+called directly from Rust (`--features capi`), so no Bun FFI is involved.
+
+```text
+                                                 RETURN 1      point lookup (literal)
+    lnk_query, called from Rust                  424.5 ns      953.3 ns     <- the ENGINE, whole
+    parse_for_run + run_query + gql JSON         402.9         922.5         (the same pipeline, unwrapped)
+      parse_for_run (the parse cache)             73.0         145.4
+      run_query (optimizes the plan EVERY call)  130.2         382.0
+      plan.clone()                                33.9          88.6
+    params: JSON parse + params_from_obj        124.9 (one `$n`)
+    through Bun FFI (item 2755)                  975           1,374        -> host side ~550 / ~420 ns
+```
+
+(A first reading timed `try_run_gql_json` on the UNOPTIMIZED plan `parse_for_run` returns: 19.6 µs for the lookup,
+because without `optimize_indexed` it scans all 20,000 users. Not a finding — the real path optimizes inside
+`run_query`. Caught because 19.6 µs could not sit inside a measured 1.37 µs total.)
+
+### WHERE THE FLOOR IS
+
+1. **The host side, ~0.4-0.55 µs.** Each query makes EIGHT calls across the boundary from the TS backends
+   (`backend-wasm-engine.ts` / `backend-ffi-engine.ts`): `lnk_alloc` for the query text, the params and a 4-byte length
+   slot, then `lnk_query`, then `lnk_free` for the result and three `lnk_dealloc`s — plus a `TextEncoder` per string.
+   A per-graph reusable scratch buffer and length slot would remove five of the eight.
+2. **Plan optimization per call, ~0.13-0.38 µs.** The parse cache stores the parsed plan; `run_query` optimizes it on
+   every call. Caching the optimized plan needs a key on whatever the optimizer reads from the store (indexes, label
+   statistics) — the `graph-counters-are-async` memory warns that keying a cache on the version can give a wrong answer.
+   A design question, not taken here.
+3. **The rest** — the parse-cache lookup (73-145 ns), execution, and the one-row JSON render — is small per stage.
+
+### NEXT
+
+Price and take (1) in the TS backends: it reaches every query on both backends and changes no answer.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0. The probe was deleted before committing.
+
 ## Item 2755: PRICED, OPEN — the native engine's FIXED PER-QUERY COST is ~1 µs and most of it is ENGINE-side, not the wasm boundary: `RETURN 1` costs 0.98 µs through the FFI and 1.27 through wasm, so an indexed point lookup (1.37-2.49 µs) is mostly the floor. A `$param` adds ~0.45-0.6 µs on top
 
 ### THE INSTRUMENT, AND ITS PRIOR SWEEPS (searched first, per item 2364's rule)
