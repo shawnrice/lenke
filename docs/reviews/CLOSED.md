@@ -134150,6 +134150,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2769: SHIPPED — REQUIRED and node TYPE constraints check only the TOUCHED nodes instead of the whole label: a one-row `SET` on a 20,000-node label 0.23 -> 0.07-0.08 ms (required) and 0.28-0.32 -> 0.07 ms (type), the unconstrained cost; no index needed
+
+### THE CHANGE (store.rs)
+
+The same whole-label shape as item 2767, in the two siblings `run_deferred_checks` calls beside the unique check:
+`check_required_for_label` and `check_type_for_target(label, false)` scanned every member of each touched label for
+every write statement. Both constraints are PER-NODE predicates (present and non-NULL; of the declared type), so one
+can only become violated on a node whose properties or labels changed — and every such change is in the change list,
+the label having been valid before (each constraint is checked when declared). `check_required_for_touched` and
+`check_type_for_touched_nodes` evaluate the same predicate, with the same error, on the touched live members only
+(item 2768's `touched` set). Unlike the unique check, no index is needed and there is no bulk fallback: the touched
+set is never larger than the label.
+
+Edge type constraints (`check_type_for_target(etype, true)`) still scan the edge type: unchanged, not measured here.
+
+Also fixed in the test of item 2768: it drove statements through `execute`, which does not dispatch
+`START TRANSACTION`/`COMMIT`, so its "caught at COMMIT" scenario was in fact checked per statement. Both tests now go
+through `run_query`; item 2768's test still passes.
+
+### MEASURED (wasm, N=20,000, rows added to `foldtime-2639.mjs`)
+
+```text
+    row                                                    HEAD r1 / r2      POST r1 / r2
+    q22onebare  one-row SET a.k = a.k, no constraint       0.08 / 0.07  ->   0.08 / 0.07
+    q22onereq   the same, required(P.k)                    0.23 / 0.23  ->   0.07 / 0.08
+    q22onetype  the same, type(P.k, number)                0.28 / 0.32  ->   0.07 / 0.07
+```
+
+### TEETH
+
+`required_and_type_checks_on_touched_nodes_match_the_label_scan`: twelve scenarios (remove the key, set NULL, a
+fine set, INSERT with and without the key, a node joining the label without the key or with a string, a node leaving
+the label then dropping the key, a string SET or INSERT, a violation fixed before COMMIT, one left until COMMIT, and a
+node that LEFT the label checked beside a touched member in one commit). Each checks its outcome, and every accepted
+run is checked against the ORACLE: the full-label checks this replaced must still pass on the whole store.
+
+Four mutants: `required-never`, `type-never`, `touched-empty` caught. `required-ignores-label` SURVIVED the first draft
+— its "leave then drop" scenario touched no `P` member, so `P`'s check never ran; the last scenario above was added
+and catches it.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1565 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2768: SHIPPED — with a hash index on a unique constraint's key, a write statement checks only the nodes it TOUCHED instead of re-validating the whole label: a one-row `SET` under a unique constraint on a 20,000-node label 0.19-0.20 -> 0.08-0.10 ms, back to the unconstrained cost; without an index, unchanged
 
 ### THE CHANGE (store.rs)

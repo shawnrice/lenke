@@ -45581,7 +45581,11 @@ fn unique_check_on_touched_nodes_matches_the_label_scan() {
         }
         st
     };
-    let go = |q: &str, st: &mut Store| execute(&crate::gql::parse(q).unwrap(), st).map(|_| ());
+    let go = |q: &str, st: &mut Store| -> Result<(), String> {
+        // `run_query`, not `execute`: only it dispatches START TRANSACTION / COMMIT, so a scenario that opens a
+        // transaction really runs inside one (through `execute` each statement was checked standalone).
+        crate::exec::run_query(crate::gql::parse(q).unwrap(), st).map(|_| ())
+    };
     let emails = |st: &Store| -> Vec<String> {
         let mut v: Vec<String> = st
             .nodes_with_label("User")

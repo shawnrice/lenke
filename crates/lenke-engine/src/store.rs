@@ -3231,6 +3231,51 @@ impl Store {
         UNIQUE_INDEXED_CHECKS.with(std::cell::Cell::get)
     }
 
+    /// The required constraints on `label`, checked on the TOUCHED members only (item 2769). A required key is a
+    /// per-node predicate — present and non-NULL — so it can only change for a node whose properties or labels
+    /// changed, and every such change is in the change list; the rest of the label was valid before (each constraint
+    /// is checked when declared). The full-label scan this replaces cost O(label) per write statement. Same error.
+    fn check_required_for_touched(&self, label: &str, touched: &[u32]) -> Result<(), String> {
+        for (l, key) in &self.required {
+            if l != label {
+                continue;
+            }
+            for &id in touched {
+                if self.is_alive(id) && self.is_labeled(id, label) && self.prop(id, key).is_null() {
+                    return Err(format!(
+                        "E_REQUIRED: required constraint on {label}({key}) violated"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The node type constraints on `label`, checked on the TOUCHED members only (item 2769) — per-node, so the same
+    /// argument as `check_required_for_touched`. Same predicate and error as `check_target_type`'s write-time arm.
+    fn check_type_for_touched_nodes(&self, label: &str, touched: &[u32]) -> Result<(), String> {
+        for rule in &self.v_type {
+            if rule.target != label {
+                continue;
+            }
+            for &id in touched {
+                if !self.is_alive(id) || !self.is_labeled(id, label) {
+                    continue;
+                }
+                let v = self.prop(id, &rule.key);
+                let ok =
+                    !(rule.not_null && matches!(v, Value::Null)) && value_matches(&v, &rule.ty);
+                if !ok {
+                    return Err(
+                        "E_TYPE: write violates a type constraint (a value is not of the declared type)"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `check_unique_for_label`, checking only the TOUCHED nodes where it can (item 2768). The label satisfied every
     /// unique constraint before these changes — each is validated when declared, and every later write statement and
     /// commit checks it — so a new duplicate must involve a touched node. With a hash index on the constraint's first
@@ -3457,8 +3502,8 @@ impl Store {
         touched.dedup();
         for l in &labels {
             self.check_unique_for_label_touched(l, &touched)?;
-            self.check_required_for_label(l)?;
-            self.check_type_for_target(l, false)?;
+            self.check_required_for_touched(l, &touched)?;
+            self.check_type_for_touched_nodes(l, &touched)?;
         }
         // Edge constraints on every touched edge type.
         for t in &etypes {

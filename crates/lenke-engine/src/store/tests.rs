@@ -3622,3 +3622,140 @@ fn synthesized_ids_match_the_formatted_ones() {
         Some(format!("e{e11}"))
     );
 }
+
+/// Item 2769: required and node type constraints are checked on the TOUCHED nodes only. Each scenario is checked two
+/// ways: its outcome (accepted, or rejected with the expected code), and — the ORACLE — after every accepted run the
+/// FULL-label checks this replaced (`check_required_for_label`, `check_type_for_target`) must still pass on the whole
+/// store, so a violation the touched-node check let through fails here.
+#[test]
+fn required_and_type_checks_on_touched_nodes_match_the_label_scan() {
+    let build = || {
+        let mut b = Builder::default();
+        for i in 0..30 {
+            b.node(
+                &["P"],
+                &[("k", n(f64::from(i))), ("name", s(&format!("p{i}")))],
+            );
+        }
+        b.node(&["Q"], &[("name", s("no-k"))]); // lacks `k` entirely
+        b.node(&["Q"], &[("k", s("text")), ("name", s("str-k"))]); // `k` of the wrong type
+        let mut st = b.build();
+        st.create_required_constraint("P", "k").unwrap();
+        st.create_type_constraint("P", "k", "number", false)
+            .unwrap();
+        st
+    };
+    let go = |q: &str, st: &mut Store| -> Result<(), String> {
+        // `run_query`, not `execute`: only it dispatches START TRANSACTION / COMMIT, so a scenario that opens a
+        // transaction really runs inside one (through `execute` each statement was checked standalone).
+        crate::exec::run_query(crate::gql::parse(q).unwrap(), st).map(|_| ())
+    };
+    let scenarios: Vec<(&str, Vec<&str>, Option<&str>)> = vec![
+        (
+            "remove key",
+            vec!["MATCH (a:P) WHERE a.name = 'p1' REMOVE a.k"],
+            Some("E_REQUIRED"),
+        ),
+        (
+            "set null",
+            vec!["MATCH (a:P) WHERE a.name = 'p2' SET a.k = null"],
+            Some("E_REQUIRED"),
+        ),
+        (
+            "set fine",
+            vec!["MATCH (a:P) WHERE a.name = 'p3' SET a.k = 99"],
+            None,
+        ),
+        (
+            "insert without key",
+            vec!["INSERT (:P {name: 'new'})"],
+            Some("E_REQUIRED"),
+        ),
+        ("insert fine", vec!["INSERT (:P {name: 'new', k: 1})"], None),
+        (
+            "join without key",
+            vec!["MATCH (q:Q) WHERE q.name = 'no-k' SET q:P"],
+            Some("E_REQUIRED"),
+        ),
+        (
+            "leave then drop",
+            vec![
+                "MATCH (a:P) WHERE a.name = 'p4' REMOVE a:P",
+                "MATCH (a) WHERE a.name = 'p4' REMOVE a.k",
+            ],
+            None,
+        ),
+        (
+            // The node that LEFT `P` is still in the touched set when another `P` member is touched in the same
+            // commit — so `P`'s checks run, and must skip the non-member.
+            "left label, checked beside a member",
+            vec![
+                "START TRANSACTION",
+                "MATCH (a:P) WHERE a.name = 'p9' REMOVE a:P",
+                "MATCH (a) WHERE a.name = 'p9' REMOVE a.k",
+                "MATCH (a:P) WHERE a.name = 'p8' SET a.k = 8",
+                "COMMIT",
+            ],
+            None,
+        ),
+        (
+            "set string",
+            vec!["MATCH (a:P) WHERE a.name = 'p5' SET a.k = 'oops'"],
+            Some("E_TYPE"),
+        ),
+        (
+            "insert string",
+            vec!["INSERT (:P {name: 'bad', k: 'x'})"],
+            Some("E_TYPE"),
+        ),
+        (
+            "join with string",
+            vec!["MATCH (q:Q) WHERE q.name = 'str-k' SET q:P"],
+            Some("E_TYPE"),
+        ),
+        (
+            "fixed before commit",
+            vec![
+                "START TRANSACTION",
+                "MATCH (a:P) WHERE a.name = 'p6' SET a.k = null",
+                "MATCH (a:P) WHERE a.name = 'p6' SET a.k = 6",
+                "COMMIT",
+            ],
+            None,
+        ),
+        (
+            "left until commit",
+            vec![
+                "START TRANSACTION",
+                "MATCH (a:P) WHERE a.name = 'p7' SET a.k = 'late'",
+                "COMMIT",
+            ],
+            Some("E_TYPE"),
+        ),
+    ];
+    for (name, stmts, want) in scenarios {
+        let mut st = build();
+        let mut result = Ok(());
+        for q in &stmts {
+            result = go(q, &mut st);
+            if result.is_err() {
+                break;
+            }
+        }
+        match (want, &result) {
+            (None, Ok(())) => {
+                // The oracle: nothing the touched-node checks accepted may violate the full-label checks.
+                assert!(
+                    st.check_required_for_label("P").is_ok(),
+                    "{name}: a required violation slipped through"
+                );
+                assert!(
+                    st.check_type_for_target("P", false).is_ok(),
+                    "{name}: a type violation slipped through"
+                );
+            }
+            (Some(code), Err(e)) => assert!(e.contains(code), "{name}: want {code}, got {e}"),
+            _ => panic!("{name}: want {want:?}, got {result:?}"),
+        }
+    }
+}
