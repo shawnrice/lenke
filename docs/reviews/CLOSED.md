@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2710: SHIPPED — Gremlin `fold().unfold()` under an aggregate is the folded stream: `out()x3.values('n').fold().unfold().sum()` grew 3714.88 MiB at fanout 6 (3512.00 at 8) and then THREW `E_RESOURCE_EXHAUSTED` -> 0.00 MiB, 20.8-22.3 ms, the SAME answer as `values('n').sum()` (17.1 ms)
+
+### THE MECHANISM
+
+Round 12's second memory row. The plan was `Aggregate(sum Slot 1) <- Unwind(list Slot 0 -> Slot 1) <- Aggregate(keyless
+Collect(z.n)) <- chain`: the whole 4.3M-element list was built to be unwound one element at a time.
+
+### THE CHANGE (opt.rs, `fold_unfold_input`)
+
+`Aggregate(keys, aggs reading only Slot 1) <- Unwind(list: Slot 0, var_slot: 1, no ordinal) <- Aggregate(no keys, one
+non-DISTINCT Collect(e)) <- X` becomes the aggregate over `Project [e] <- X`, its reads moved from `Slot 1` to `Slot 0`.
+Exact: Gremlin's `fold` (`AggFn::Collect`) gathers EVERY row's `e`, nulls included, in stream order, and `unfold` emits
+each element as one row; an empty `X` folds to `[]`, which unfolds to nothing — as `Project <- X` gives; `e` is evaluated
+once per row of `X` either way. NOT for GQL's `CollectList` (it SKIPS nulls, so its unwind drops rows), a DISTINCT fold,
+an ordinal, or an outer aggregate that reads the LIST (`Slot 0`). Items 2680 / 2679 then take the projection and the fold.
+
+### MEASURED (wasm, N=20,000)
+
+```text
+    out()x3.values('n').fold().unfold().sum()  MEMORY  F=6  3714.88 MiB, THREW E_RESOURCE_EXHAUSTED -> 0.00 MiB
+                                                       F=8  3512.00 MiB, THREW                      -> 0.00 MiB
+                                               TIME    F=6  (head: throws) -> 20.81-22.27 ms, 3 rounds
+    out()x3.values('n').sum()   (the direct twin, post)     17.05-17.10 ms, answer 43197840000 — the same answer
+```
+
+(No head time exists to compare against: the head build exhausts memory. The answer is checked against the direct
+twin instead; a new probe row, `g12nsum`.)
+
+### TEETH
+
+`fold_unfold_under_an_aggregate_is_the_stream` — raw against optimized as multisets on a graph where `k` is STORED NULL
+on some vertices (a null `fold` keeps and `unfold` emits): sum, count, max, groupCount, an EMPTY input; hand-built, the
+unwind STAYS when the outer aggregate reads the LIST, for GQL's null-skipping `CollectList`, and for a DISTINCT fold.
+
+Five mutants behind the baseline gate, all caught: `rule-off`, `collect-list-ok`, `distinct-ok`, `list-read-ok`,
+`no-remap`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1524 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both
+logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2709: SHIPPED — a path-reading keyless LIMIT streams with lineage seeded per block: Gremlin `out()x3.path().by('k').limit(10)` grew 3510.25 MiB at fanout 6 (3772.75 at 8) and then THREW `E_RESOURCE_EXHAUSTED` -> 0.00 MiB and answers; `out()x2.path().limit(50)` 327.6-332.1 -> 0.24-0.25 ms at fanout 6 (~1,370x), 550.4-566.1 -> 0.19 ms at fanout 8
 
 ### THE MECHANISM
@@ -134205,7 +134246,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
 ```text
     MEMORY (peak growth) and failures:
       out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop  <- DONE item 2709: 0.00
-      out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity
+      out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity  <- DONE item 2710: 0.00
       RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
       MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)
       out()x3.sample(10).count()                   332.06 MiB, 31 ms

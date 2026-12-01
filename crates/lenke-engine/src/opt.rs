@@ -2588,6 +2588,54 @@ fn project_of_page_key(input: &Plan, items: &[(String, Expr)]) -> bool {
             .all(|k| matches!(&k.expr, Expr::Prop { slot: s, key: kk } if s == slot && kk == key))
 }
 
+/// Item 2710: `Aggregate(keys, aggs reading only Slot 1) <- Unwind(list: Slot 0, var_slot: 1, no ordinal) <-
+/// Aggregate(no keys, one non-DISTINCT Gremlin `Collect(e)`) <- X` — Gremlin `values(k).fold().unfold()` under an
+/// aggregate — is the aggregate over `Project [e] <- X` with its reads moved to `Slot 0`. Exact: Gremlin's `fold`
+/// (`AggFn::Collect`, unlike GQL's null-skipping `collect_list`) gathers EVERY row's `e`, nulls included, in
+/// stream order, and `unfold` emits each element as one row; an empty `X` folds to `[]`, which unfolds to no
+/// rows, as `Project <- X` gives; `e` is evaluated once per row of `X` either way. The outer aggregate must not
+/// read the list itself (`Slot 0`). `values('n').fold().unfold().sum()` built the 4.3M-element list: 3.7 GB at
+/// fanout 6, then `E_RESOURCE_EXHAUSTED`. Returns the projected input, or `None`.
+fn fold_unfold_input(input: &Plan, keys: &[(String, Expr)], aggs: &[Agg]) -> Option<Plan> {
+    let Plan::Unwind {
+        input: folded,
+        list,
+        var_slot: 1,
+        ordinal: None,
+    } = input
+    else {
+        return None;
+    };
+    if !matches!(list.as_ref(), Expr::Slot(0)) {
+        return None;
+    }
+    let Plan::Aggregate {
+        input: x,
+        keys: inner_keys,
+        aggs: inner_aggs,
+    } = folded.as_ref()
+    else {
+        return None;
+    };
+    let [fold] = inner_aggs.as_slice() else {
+        return None;
+    };
+    if !inner_keys.is_empty() || fold.func != AggFn::Collect || fold.distinct {
+        return None;
+    }
+    let e = fold.arg.as_ref()?;
+    let elem_only = |x: &Expr| crate::exec::fastpath::refs_only_slot(x, 1);
+    if !keys.iter().all(|(_, k)| elem_only(k))
+        || !aggs.iter().all(|a| a.arg.as_ref().is_none_or(elem_only))
+    {
+        return None;
+    }
+    Some(Plan::Project {
+        input: x.clone(),
+        items: vec![("unfold".to_string(), e.clone())],
+    })
+}
+
 /// Item 2688: is this a Gremlin `dedup()` over a ONE-column input — `DistinctBy { key_slots: [0] }`
 /// whose input is one slot wide? Then it keeps exactly the rows a whole-row `Distinct` keeps: both key
 /// by `group_key_into` over that one column and keep the first occurrence. Only under an AGGREGATE,
@@ -3015,6 +3063,27 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     skip,
                     limit,
                     fault_on_element,
+                },
+                true,
+            )
+        }
+        // `fold().unfold()` under an aggregate reading only the element is the folded stream (item 2710).
+        Plan::Aggregate { input, keys, aggs }
+            if fold_unfold_input(&input, &keys, &aggs).is_some() =>
+        {
+            let projected = fold_unfold_input(&input, &keys, &aggs).expect("checked");
+            let to0 = |e: &Expr| crate::exec::fastpath::remap_slot(e, 1, 0);
+            (
+                Plan::Aggregate {
+                    input: Box::new(projected),
+                    keys: keys.iter().map(|(n, e)| (n.clone(), to0(e))).collect(),
+                    aggs: aggs
+                        .into_iter()
+                        .map(|mut a| {
+                            a.arg = a.arg.as_ref().map(to0);
+                            a
+                        })
+                        .collect(),
                 },
                 true,
             )

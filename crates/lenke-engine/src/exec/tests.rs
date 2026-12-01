@@ -43201,3 +43201,107 @@ fn a_path_reading_limit_streams_with_lineage() {
         assert_eq!(run_tracked(&opt, &st).unwrap(), want, "{paged}");
     }
 }
+
+// ---- item 2710: fold().unfold() under an aggregate is the folded stream ----------------------------------
+
+/// Gremlin `fold().unfold()` under an aggregate reading only the unfolded element becomes the aggregate over the
+/// stream itself. Raw against optimized as multisets on a graph where `k` is STORED NULL on some vertices (a null
+/// `fold` keeps and `unfold` emits) — sum, count, max, groupCount, and an EMPTY input (no rows either way); the
+/// unwind must STAY when the outer aggregate reads the LIST itself, for GQL's null-skipping `CollectList`, and
+/// for a DISTINCT fold.
+#[test]
+fn fold_unfold_under_an_aggregate_is_the_stream() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let has_unwind = |p: &Plan| format!("{p:?}").contains("Unwind");
+    let check = |raw: Plan, rewritten: bool, what: &str| {
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{what}");
+        assert_eq!(!has_unwind(&opt), rewritten, "{what}: {opt:?}");
+    };
+    for q in [
+        "g.V().out('E').out('E').values('n').fold().unfold().sum()",
+        "g.V().out('E').values('k').fold().unfold().count()",
+        "g.V().out('E').out('E').values('k').fold().unfold().max()",
+        "g.V().out('E').values('k').fold().unfold().groupCount()",
+        "g.V().out('NOPE').values('n').fold().unfold().count()",
+    ] {
+        check(crate::gremlin::parse(q).unwrap(), true, q);
+    }
+    let collect = |func, distinct: bool| crate::ir::Agg {
+        func,
+        arg: Some(prop(1, "k")),
+        distinct,
+        name: "l".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only: false,
+    };
+    let outer = |inner_func, distinct: bool, outer_arg: Expr| Plan::Aggregate {
+        input: Box::new(Plan::Unwind {
+            input: Box::new(Plan::Aggregate {
+                input: Box::new(hop(scan("P"), 0)),
+                keys: vec![],
+                aggs: vec![collect(inner_func, distinct)],
+            }),
+            list: Box::new(Expr::Slot(0)),
+            var_slot: 1,
+            ordinal: None,
+        }),
+        keys: vec![],
+        aggs: vec![crate::ir::Agg {
+            func: crate::ir::AggFn::Count,
+            arg: Some(outer_arg),
+            distinct: false,
+            name: "c".into(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        }],
+    };
+    use crate::ir::AggFn::*;
+    check(
+        outer(Collect, false, Expr::Slot(1)),
+        true,
+        "hand-built Collect",
+    );
+    check(
+        outer(Collect, false, Expr::Slot(0)),
+        false,
+        "the outer aggregate reads the LIST",
+    );
+    check(
+        outer(CollectList, false, Expr::Slot(1)),
+        false,
+        "GQL collect_list skips nulls",
+    );
+    check(
+        outer(Collect, true, Expr::Slot(1)),
+        false,
+        "a DISTINCT fold",
+    );
+}

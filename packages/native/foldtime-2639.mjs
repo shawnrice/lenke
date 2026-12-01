@@ -271,6 +271,7 @@ const SHAPES = {
     'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) } RETURN count(*) AS c',
   g12fold: "g.V().out('E').out('E').out('E').values('n').fold().count(local)",
   g12foldsum: "g.V().out('E').out('E').out('E').values('n').fold().unfold().sum()",
+  g12nsum: "g.V().out('E').out('E').out('E').values('n').sum()",
   g12pathby: "g.V().out('E').out('E').out('E').path().by('k').limit(10)",
   g12where3: "g.V().where(out('E').out('E').out('E')).count()",
   g12local1: "g.V().local(out('E').out('E').out('E').limit(1)).count()",
