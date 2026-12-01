@@ -129,27 +129,58 @@ pub(super) fn try_distinct_by_streamed(
     if ids.is_empty() {
         return Ok(None);
     }
-    // A fixed block bounds the peak intermediate (block × fan-out) without the
-    // early-stop adaptive sizing the capped streamers need (here we scan everything).
-    const BLOCK: usize = 2048;
+    distinct_by_blocks(&body, &ids, key_slots, store).map(Some)
+}
+
+/// The block loop of [`try_distinct_by_streamed`], without its size gate, so a test can drive it
+/// over a small fixture against the materialized dedup.
+pub(super) fn distinct_by_blocks(
+    body: &Plan,
+    ids: &[u32],
+    key_slots: &[usize],
+    store: &Store,
+) -> Result<Batch, String> {
+    // A block bounds the peak intermediate (block × fan-out) without the early-stop adaptive
+    // sizing the capped streamers need (here we scan everything).
+    //
+    // ITEM 2662: blocks are sized in ROWS, not sources. A fixed 2,048-source block is 442k rows at
+    // fanout 6 over three hops, and when each row carries a built value (Gremlin
+    // `select('a','b').by('k')` makes a map per row) that one block held 154.69 MiB. Same scheme as
+    // the other streamed drivers (items 2639 / 2658): a small first block, then ~65,536
+    // MATERIALIZED rows per block from the rows-per-source seen so far (`SizedBody`).
+    const FIRST: usize = 64;
+    const TARGET_ROWS: usize = 65_536;
+    const MAX_BLOCK: usize = 65_536;
+    let forced = super::aggregation::forced_fold_block().map(|b| b.max(1));
+    let sized = super::SizedBody::new(body);
     let mut seen_ids = SeenIds::default();
     let mut seen_bytes: FnvSet<Vec<u8>> = FnvSet::default();
     let mut typed: Option<bool> = None;
     let mut acc: Vec<Batch> = Vec::new();
-    let mut start = 0usize;
+    let (mut start, mut block, mut made_so_far) = (0usize, forced.unwrap_or(FIRST), 0usize);
     while start < ids.len() {
-        let end = (start + BLOCK).min(ids.len());
-        let b = pull_body(
-            &body,
-            store,
-            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
-        )?;
+        let end = start.saturating_add(block).min(ids.len());
+        let (b, made) = sized.run(store, &Batch::single(Col::Nodes(ids[start..end].to_vec())))?;
+        made_so_far += made;
+        block = forced.unwrap_or_else(|| {
+            (TARGET_ROWS.saturating_mul(end) / made_so_far.max(1)).clamp(1, MAX_BLOCK)
+        });
+        start = end;
+        // An EMPTY block keeps nothing and must not fix `typed`: an empty expand materializes its
+        // columns in whatever representation `empty()` picks, and a typed (`u32`) choice made from
+        // one would meet a later non-id column at the `unreachable!` in `distinct_by_keep`. The
+        // smaller first block (64 sources) makes an empty one likelier than the old 2,048 did.
+        // It is still PUSHED, as every block was before: an all-empty input must come back with
+        // the chain's width, and a concatenation of nothing has none.
+        if b.rows() == 0 {
+            acc.push(b);
+            continue;
+        }
         let t = *typed.get_or_insert_with(|| distinct_by_typed(&b, key_slots));
         let keep = distinct_by_keep(&b, key_slots, t, &mut seen_ids, &mut seen_bytes);
         acc.push(b.gather(&keep));
-        start = end;
     }
-    Ok(Some(concat_batches(&acc, store)))
+    Ok(concat_batches(&acc, store))
 }
 
 // See the doc on the static inside.

@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2662: SHIPPED — the streamed `DistinctBy` sized its blocks in SOURCES (a fixed 2,048), so one block was 442k rows at fanout 6: Gremlin `as('a')..select('a','b').by('k').dedup().count()` 154.69 / 387.31 MiB -> 2.31 / 0.00 at fanout 6 / 8, and item 2657's `dedup().by('k')` residual 24.25 -> 0.00
+
+### THE MECHANISM
+
+The last target of item 2659's round-3 sweep. The plan is `Aggregate(count) { DistinctBy { Project
+[MapLit {a: k, b: k}] (Expand x3) } }`, and it DID reach `try_distinct_by_streamed` — but that loop
+used a fixed `BLOCK = 2048` sources. At fanout 6 over three hops one block is 2,048 × 216 = 442k
+rows, and each row here carries a built map for the `select`: ~155 MiB in one block. Item 2658's
+lesson in a fourth place: a source count bounds nothing when the fan-out varies.
+
+### THE CHANGE (order.rs)
+
+Blocks are now sized in MATERIALIZED rows, as the other streamed drivers are (items 2639 / 2658): a
+64-source first block, then ~65,536 rows per block from the rows-per-source seen so far, counted by
+`SizedBody` (before a top filter), at most 65,536 sources. The loop is split out as
+`distinct_by_blocks` (no size gate) so a test can drive it. An EMPTY block is still pushed (an
+all-empty input keeps the chain's width) but no longer fixes `typed` — the smaller first block makes
+an empty one likelier, and item 2639 met an empty expand whose representation differed.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                          peak HEAD -> POST       time HEAD -> POST (ms)
+    as/select('a','b').by('k').dedup().count()  F=6  154.69 -> 2.31 MiB   906-908 -> 889-896   1-2% faster
+                                                F=8  387.31 -> 0.00       F=4: 277-279 -> 260-263  ~6%
+    out()x3.dedup().by('k')                     F=6    3.44 -> 0.00       190.5-190.8 -> 190.5-194.7  flat
+                                                F=8   24.25 -> 0.00       F=4: 56.2-56.7 -> 57.2-57.4  +1-2%
+    hop3sum (CONTROL)                                                     flat
+```
+
+### TEETH
+
+`streamed_distinct_by_blocks_match_the_materialized_dedup` — the route had NO direct test before (its
+300k-row gate keeps every unit fixture off it). Five Gremlin dedups — a `select().by()` MAP key (the
+byte-key path), a `by('k')` key, a typed node key, a selective `has('k', 96)` chain that leaves many
+blocks empty (asserted), and a `has('k', 1000)` chain that leaves EVERY block empty — at forced blocks
+1 and 7 and the adaptive default, against `pull` + `distinct_by_keep` called directly, every slot of
+every row in order, and the width.
+
+Mutants on a GREEN baseline (1478): `empty-not-pushed` and `no-dedup` caught; `stalled-advance` (the
+loop stops advancing at a forced block of 1) KILLED by the timeout (exit 143) — non-termination,
+caught; `size-on-output` SURVIVES as predicted (memory only); **`empty-guard-removed` SURVIVES** — on
+these fixtures an empty block's key column has the same representation as a full one's, so the
+`unreachable!` the guard protects against does not arise here. Recorded as a defensive guard, not a
+tested one.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1478 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2661: SHIPPED — Gremlin `fold().count(local)` is a ROW count: `out()x3.values('k').fold().count(local)` built a 4.3M-element list to measure it, 673.75 / 1567.13 MiB at fanout 6 / 8 -> 0.00, and 31.5-32.0 -> 0.60 ms at fanout 4 (~50x)
 
 ### THE REWRITE (opt.rs, `fold_count_local`)
@@ -134255,7 +134305,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     out()x3.path().count()                         OUT OF MEMORY 3286 MiB   <- this item
     out()x3.values('k').fold().count(local)        673.75 MiB  (fold builds the 4.3M-value list) <- DONE, item 2661 (0.00)
     out()x3.values('n').tail(3)                    179.31      (3 rows) <- DONE, item 2660 (0.00)
-    as('a')..as('b').select('a','b').by('k').dedup().count()   154.69
+    as('a')..as('b').select('a','b').by('k').dedup().count()   154.69   <- DONE, item 2662 (2.31)
     0.00: has(k, gt(50)).count(), mean(), max(), group().by(k).by(values(n).sum()),
           repeat(out()).times(3).count(), has(k,3).limit(5), both()x2.count(),
           order().by(k).range(5,15), groupCount().by('s'), dedup().fold().count(local)

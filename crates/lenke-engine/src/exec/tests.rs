@@ -39832,3 +39832,76 @@ fn fold_count_local_guard_refuses_the_lookalikes() {
         assert!(!crate::opt::fold_count_local_for_test(&p, &its), "{why}");
     }
 }
+
+// ---- item 2662: the streamed DistinctBy sizes its blocks in rows ---------------------------------
+
+/// `distinct_by_blocks` (the streamed `DistinctBy` without its 300k-row gate) against the
+/// materialized dedup — `pull` then `distinct_by_keep` — every slot of every row IN ORDER, at forced
+/// blocks of 1 and 7 and the adaptive default. Includes a `select(..).by(..)` MAP key (the byte-key
+/// path), a typed node key, a selective filter that leaves MANY blocks empty (the empty-block guard),
+/// and a filter that leaves EVERY block empty (the width must survive).
+#[test]
+fn streamed_distinct_by_blocks_match_the_materialized_dedup() {
+    let st = distinct_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut saw_empty_block = false;
+    for q in [
+        "g.V().as('a').out('E').out('E').as('b').select('a', 'b').by('k').dedup()",
+        "g.V().out('E').out('E').dedup().by('k')",
+        "g.V().out('E').out('E').dedup()",
+        "g.V().out('E').has('k', 96).out('E').dedup().by('s')",
+        "g.V().out('E').has('k', 1000).dedup().by('s')",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        fn find(p: &Plan) -> Option<(&Plan, &[usize])> {
+            match p {
+                Plan::DistinctBy { input, key_slots } => Some((input, key_slots)),
+                Plan::Project { input, .. } | Plan::Filter { input, .. } => find(input),
+                _ => None,
+            }
+        }
+        let (inner, key_slots) =
+            find(&plan).unwrap_or_else(|| panic!("no DistinctBy: {q} {plan:?}"));
+        let all = pull(inner, &st, false).unwrap();
+        let want = if all.rows() == 0 {
+            all.clone()
+        } else {
+            let typed = distinct_by_typed(&all, key_slots);
+            let (mut si, mut sb) = (SeenIds::default(), FnvSet::default());
+            let keep = distinct_by_keep(&all, key_slots, typed, &mut si, &mut sb);
+            all.gather(&keep)
+        };
+        let (body, ids) = streaming_chain(inner, &st).unwrap_or_else(|| panic!("declined: {q}"));
+        for block in [None, Some(1usize), Some(7)] {
+            let got = match block {
+                Some(b) => with_fold_block(b, || distinct_by_blocks(&body, &ids, key_slots, &st)),
+                None => distinct_by_blocks(&body, &ids, key_slots, &st),
+            }
+            .unwrap();
+            assert_eq!(rows(&got), rows(&want), "{q} block {block:?}");
+            assert_eq!(got.slots.len(), all.slots.len(), "{q}: width");
+        }
+        if q.contains("96") {
+            let first =
+                pull_body(&body, &st, &Batch::single(Col::Nodes(ids[..1].to_vec()))).unwrap();
+            saw_empty_block |= first.rows() == 0;
+        }
+    }
+    assert!(
+        saw_empty_block,
+        "the selective chain must give an empty block at block size 1"
+    );
+}
