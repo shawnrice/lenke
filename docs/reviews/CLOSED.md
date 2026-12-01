@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2676: SHIPPED — a `Project` keeps the provenance sidecar, so a branch with `values()` / `constant()` arms takes the whole-stream router: `out()x3.choose(values('k').is(gt(50)), constant(1), constant(0)).sum()` 3.36 s -> 0.19 s at fanout 6 (~17.5x)
+
+### THE MECHANISM
+
+Item 2675's recorded speed target. That query took 3.3 s on both builds: the per-row
+`per_element_branch_exec` loop (a `gather(&[i])` per input row, ~0.8 µs a row — item 623 priced the
+per-row router at 44x the whole-stream one). The whole-stream router (item 624) regroups an arm's
+output by the input row it came from, through the `Batch::prov` sidecar, and REFUSES an arm that drops
+it. `pull_body`'s `Project` built a fresh `Batch` and handed over only the lineage — so EVERY branch
+whose arm or condition contains a projection (`values(k)`, `constant(x)`, `math(..)`) fell to the
+per-row loop. `Reconverge` had the same gap once and carries a comment saying so; `Project` did not.
+
+### THE CHANGE (exec.rs)
+
+- `pull_body`'s `Project` hands `b.prov` on (`out.prov = b.prov`). Sound: 1:1 on rows, each output row
+  computed from its own input row.
+- `arm_is_row_local` accepts `Project` — it decides no row's fate by looking at another (the property
+  the function guards; `Aggregate`, which collapses rows, stays out). Its doc listed `Project` with
+  `Aggregate` as "caught twice over"; that was the fresh-batch incidental, not a semantic reason.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                           HEAD -> POST (ms)
+    choose(values('k').is(gt(50)), constant(1), constant(0)).sum()   F=6  3354.7-3455.6 -> 188.9-195.6  ~17.5x
+                                                                   F=2   125.8-126.4  ->  7.16-7.32   ~17x
+    choose(values('k').is(gt(50)), values('n'), constant(-1)).limit(40)  F=4  0.19-0.21 -> 0.09-0.10
+    coalesce(values('zz'), values('k')).sum()  (another node)      F=6   flat
+    hop3sum (CONTROL)                                                    flat
+```
+
+### TEETH
+
+`value_arm_branches_take_the_whole_stream_and_match_the_per_row_loop` — seven branch shapes (`choose`
+with value / constant / `math()` / hop arms, a condition-only `choose`, `coalesce`, `optional`) on
+`null_bearing_fixture` (`k` ABSENT on every fifth vertex): each MUST now be served by the whole-stream
+router (a new `cfg(test)` counter, `BRANCH_WHOLE_STREAM` — measured 0 hits for all seven on HEAD, 1 each
+after), and must answer exactly as the PER-ROW loop (the same plan pulled with lineage tracked, which
+keeps the router off) — every slot of every row in order.
+
+Three mutants behind the baseline gate, all caught: `project-drops-prov`, `project-not-row-local`, and
+`project-prov-garbled` (every projected row claims input row 0 — a WRONG regrouping, caught by this test
+AND item 2675's block-equivalence test).
+
+CI NOTE: item 2675's run went red on owner decision #2 again — a THIRD seed (`FUZZ_SEED=843947238`,
+`OPTIONAL MATCH .. WHERE (replace(-2.5, ..) = false) AND ..`: ts 6 null rows, native
+`E_INVALID_VALUE`). GQL; the change was Gremlin streaming. Recorded with the other two.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1492 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2675: SHIPPED — a VALUE-yielding Gremlin `choose` streams: `out()x3.choose(values('k').is(gt(50)), constant(1), constant(0)).sum()` 917.69 / 2155.00 MiB -> 25.38 / 77.38 at fanout 6 / 8; a `choose(..).limit(40)` 531 -> 0.20 ms. ELEMENT-yielding branches are refused, and the reason is a measured identity loss
 
 ### THE DISCOVERY SWEEP, round 7 (`alloc:wasm`, N=20,000, F=6)
@@ -134192,7 +134244,7 @@ gt(30)), constant(-1))` rendered `Num(38)` where `Node(38)` belonged.
     hop3sum (CONTROL)                                                     flat
 ```
 
-**OPEN, and large: `choose(..).sum()` takes 3.3 s at fanout 6 on BOTH builds** — ~0.8 µs per row,
+**~~OPEN, and large: `choose(..).sum()` takes 3.3 s at fanout 6 on BOTH builds~~ DONE item 2676 (0.19 s)** — ~0.8 µs per row,
 the per-row `per_element_branch_exec` loop (a `gather` per row); its whole-stream route declines this
 shape. A speed target. `coalesce(values(..), values(..))` lowers to another node (unchanged here).
 

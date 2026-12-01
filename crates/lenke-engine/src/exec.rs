@@ -5870,16 +5870,19 @@ fn combine_call_groups(
 /// one row of output stands for N inputs; `OrderPage`, `Distinct`, `DistinctBy`, `SortLocal`,
 /// `Tail` and `Sample` all decide a row's fate by looking at OTHER rows — and all of them
 /// `gather`, so the sidecar SURVIVES them and its presence alone would wave them through;
-/// `Project` and `Aggregate` build a fresh `Batch` and drop the sidecar, so they are caught
-/// twice over.
+/// `Aggregate` builds a fresh `Batch` and drops the sidecar, so it is caught twice over. (`Project`
+/// was listed with it until item 2676; it is row-local, and `pull_body` now hands the sidecar on.)
 fn arm_is_row_local(p: &Plan) -> bool {
     match p {
         Plan::Row => true,
         // `Reconverge` is here because the instrumentation put it here: every Gremlin branch
         // arm is wrapped in one, so without it the router refuses every arm it exists for.
+        // `Project` (item 2676): each output row is computed from its own input row alone, so it
+        // decides no row's fate by looking at another — unlike `Aggregate`, which collapses them.
         Plan::Expand { input, .. }
         | Plan::EdgeVertex { input, .. }
         | Plan::Filter { input, .. }
+        | Plan::Project { input, .. }
         | Plan::Reconverge { input, .. } => arm_is_row_local(input),
         _ => false,
     }
@@ -6139,6 +6142,8 @@ fn per_element_branch_exec(
         if let Some(fast) =
             per_element_branch_whole_stream(&inb, kind, cond.as_deref(), arms, source_slot, store)
         {
+            #[cfg(test)]
+            BRANCH_WHOLE_STREAM.with(|c| c.set(c.get() + 1));
             return fast;
         }
     }
@@ -6443,6 +6448,12 @@ fn count_arms_summed(
 
 #[cfg(test)]
 thread_local! {
+    // Branches the whole-stream router (`per_element_branch_whole_stream`, item 624) served.
+    pub(crate) static BRANCH_WHOLE_STREAM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
     // Queries `try_count_union_all` served (item 2664).
     pub(crate) static COUNT_UNION_ALL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -6738,6 +6749,12 @@ fn pull_body(plan: &Plan, store: &Store, seed: &Batch) -> Result<Batch, String> 
             let cols = eval_all(items.iter().map(|(_, e)| e), store, &b)?;
             let mut out = Batch::of(cols);
             out.lineage = b.lineage;
+            // Item 2676: 1:1 on rows, each output row computed from its own input row — so the
+            // provenance sidecar still describes the output, as at `Reconverge`. Dropping it sent
+            // every branch with a `values()` / `constant()` arm or condition to the per-row loop:
+            // `out()x3.choose(values('k').is(gt(50)), constant(1), constant(0)).sum()` took 3.3 s
+            // at fanout 6 there (~0.8 µs a row, a `gather` per row).
+            out.prov = b.prov;
             out
         }
         // Append/overwrite one column — a `choose(...identity())` else arm copies the

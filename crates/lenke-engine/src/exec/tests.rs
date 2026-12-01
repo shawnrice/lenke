@@ -40820,3 +40820,51 @@ fn a_per_element_branch_streams_block_by_block_like_the_whole_pull() {
     // node (its 40 MiB was unchanged by item 2675), so it skips above.
     assert!(saw >= 2, "the value-arm choose shapes must stream ({saw})");
 }
+
+// ---- item 2676: a `Project` keeps the provenance sidecar, so value arms take the whole stream ----
+
+/// Branches whose arms / condition run through a `Project` (`values()`, `constant()`, `math()`)
+/// now take the whole-stream router. Against the PER-ROW loop — the same plan pulled with lineage
+/// tracked, which keeps the router off — every slot of every row IN ORDER, on a graph where `k` is
+/// ABSENT on every fifth vertex (a false condition, an empty `values()` arm, a pass-through).
+#[test]
+fn value_arm_branches_take_the_whole_stream_and_match_the_per_row_loop() {
+    let st = null_bearing_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    for q in [
+        "g.V().out().out().choose(values('k').is(gt(5)), constant(1), constant(0))",
+        "g.V().out().choose(values('k').is(gt(5)), values('k'), constant(-1))",
+        "g.V().out().choose(values('k').is(gt(5)), values('k').math('_ * 2'), values('s'))",
+        "g.V().out().coalesce(values('k'), constant(-7))",
+        "g.V().out().optional(values('k'))",
+        "g.V().out().choose(values('k').is(lt(3)), values('k'))",
+        "g.V().out().choose(values('k').is(gt(5)), out().values('k'), constant(0))",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let per_row = pull(&plan, &st, true).unwrap();
+        let before = BRANCH_WHOLE_STREAM.with(|c| c.get());
+        let whole = pull(&plan, &st, false).unwrap();
+        // Every shape here took the per-row loop before item 2676 (measured: 0 whole-stream hits
+        // on HEAD, 1 each after) — the router must serve it now.
+        assert_eq!(
+            BRANCH_WHOLE_STREAM.with(|c| c.get()),
+            before + 1,
+            "{q}: not whole-stream"
+        );
+        assert!(per_row.rows() > 0, "{q}");
+        assert_eq!(rows(&whole), rows(&per_row), "{q}");
+    }
+}
