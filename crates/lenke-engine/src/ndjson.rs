@@ -811,6 +811,10 @@ pub(crate) fn build_store(staged: StagedNdjson<'_>, threads: u32) -> Result<Stor
     }
     drop(lrefs);
     drop(prefs);
+    // Each staged part is dropped the moment its last reader is done (item 2749), not at the end of the function:
+    // the post-pass rebuilds below allocate the CSR overlay and friends, and the staged records (plus their arenas)
+    // were still alive under them — the load's high-water held the staged document AND the finished store at once.
+    drop(nodes);
     store.materialize_ext();
     // Resolve every edge's endpoints through the reverse map — a read-only `node_by_ext`
     // per end, so it parallelizes (the store is only READ here). The serial insert below
@@ -851,6 +855,12 @@ pub(crate) fn build_store(staged: StagedNdjson<'_>, threads: u32) -> Result<Stor
             store.set_edge_prop(eid, k, v.clone());
         }
     }
+    drop(edges);
+    drop(resolved);
+    drop(outdeg);
+    drop(indeg);
+    drop(labels_arena);
+    drop(props_arena);
     // Incremental loading left the CSR + numeric-edge overlays stale (edges arrive via
     // add_edge, which invalidates); rebuild both once so a loaded snapshot gets the
     // contiguous read path and the typed edge-property reads without a later rebuild.

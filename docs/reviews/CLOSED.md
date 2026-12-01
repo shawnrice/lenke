@@ -134150,6 +134150,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2749: SHIPPED — the NDJSON load drops each staged part the moment its last reader is done, instead of holding the whole staged document under the finished store's rebuilds: wasm load high-water 124.5 -> 96.6 MiB (-22%) at 50,000 nodes / 300,000 edges, 21.7 -> 19.8 (-9%) nodes only; decode time neutral
+
+### PRICED: the load high-water, SPLIT (a new mode in `wasmmem-2425.mjs`)
+
+`SPLIT=1` loads A in a fresh instance, then an identical B WITHOUT freeing A (B's transients can reuse what A's decode
+freed, so B's growth approaches one resident store), then frees both and loads C (0 growth: freed memory is reused).
+
+```text
+                                       fanout 0 (50,000 nodes)    fanout 6 (+300,000 edges)
+    load A (the high-water)                 21.69 MiB                  124.50 MiB
+    load B, A alive (~ one resident store)   7.94                       45.19
+    the NDJSON text copied in                3.65                       29.73
+    left over: the decode's transients      10.10                       49.58
+```
+
+So the peak was ~2.75x the resident store, and the decode's own transients exceeded the store. The resident figure
+(~167 B a node) agrees with native's `ingest_bench -- mem` (~171).
+
+### THE MECHANISM AND THE CHANGE (ndjson.rs, `build_store`)
+
+`build_store` destructures the staged document — node records, edge records, the label arena, the property arena —
+then the endpoint resolution vector and the degree counts, and all of it lived to the END of the function: through
+`end_bulk`, `rebuild_csr` (which allocates the typed CSR overlay), `rebuild_edge_num` and `dict_encode_columns`. Now
+`nodes` is dropped after the node loop, and `edges`, `resolved`, `outdeg`, `indeg` and both arenas after the edge loop,
+before any of the rebuilds. Nothing else changes; the borrow checker rejects any drop placed before a use.
+
+### MEASURED
+
+```text
+    wasm load high-water (exact pages)     HEAD          POST
+    fanout 6                               124.50 MiB -> 96.56     -27.9 MiB
+    fanout 0                                21.69     -> 19.81      -1.9
+    resident (load B)                       45.19 / 7.94 -> 45.69 / 8.69     allocator placement, not the store
+
+    native decode_ms (ingest_bench -- phases, three rounds; post <= head in all nine pairs)
+    nodes x1 prop          54.6 / 47.5 / 48.8  ->  46.7 / 46.7 / 47.0
+    nodes x4 props         99.2 / 92.4 / 94.6  ->  89.5 / 89.2 / 90.3
+    nodes+5edges x2 props  421.3 / 409.7 / 407.0 -> 412.0 / 396.9 / 404.3
+```
+
+### TEETH
+
+No new test and no mutants: the change only shortens lifetimes. A drop cannot move before a use (it would not compile),
+and removing one restores the previous code, which differs only in memory — so the decode's correctness stays with the
+existing decode, round-trip and codec tests, and all seven fuzzers. The memory claim is pinned by the exact page counts
+above, reproducible with `SPLIT=1`.
+
+NEXT in this round: the text copy (29.7 MiB) is alive for the whole decode because staged records borrow `Cow`s from it;
+the binary codec feeds the same `build_store` (`binary.rs`), so it gets this saving too. (`merge_ndjson` does NOT —
+it has its own loop — although `StagedNdjson`'s doc comment says it shares the path; checked by grep, not assumed.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1558 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2748: REJECTED, REVERTED — the forward label map's per-node `Vec<u32>` stored INLINE (two ids, spilling to a boxed slice): load memory -0.5 to -1.0 MiB of 22-125 (one allocator chunk per node, ~16 B), but `RETURN labels(a)` 1.5x SLOWER. Do not re-try without a fix for the projection
 
 ### ROUND 17 OPENED: load footprint
