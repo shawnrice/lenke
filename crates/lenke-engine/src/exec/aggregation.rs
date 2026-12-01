@@ -1336,24 +1336,24 @@ pub(super) fn try_streamed_fold(
     let mut group_of: Vec<u32> = Vec::new();
     let mut opened: Vec<usize> = Vec::new();
 
+    let sized = body.as_ref().map(super::SizedBody::new);
     let (mut start, mut block, mut rows_seen) = (0usize, first, 0usize);
     while start < ids.len() {
         let end = start.saturating_add(block).min(ids.len());
-        let b = match &body {
-            Some(body) => pull_body(
-                body,
-                store,
-                &Batch::single(Col::Nodes(ids[start..end].to_vec())),
-            )
-            .ok()?,
-            None => Batch::single(Col::Nodes(frontier_ids_from(
-                input,
-                store,
-                &ids[start..end],
-            )?)),
+        // `made` counts what the block MATERIALIZED, before a top filter (item 2658): sizing from
+        // the survivors let a selective filter grow every block to the cap.
+        let (b, made) = match &sized {
+            Some(sized) => sized
+                .run(store, &Batch::single(Col::Nodes(ids[start..end].to_vec())))
+                .ok()?,
+            None => {
+                let f = frontier_ids_from(input, store, &ids[start..end])?;
+                let made = f.len();
+                (Batch::single(Col::Nodes(f)), made)
+            }
         };
         let n = b.rows();
-        rows_seen += n;
+        rows_seen += made;
         start = end;
         // Size the next block from the fan-out observed so far: ~FOLD_TARGET_ROWS rows, at
         // least one source (the loop must advance), at most FOLD_MAX_BLOCK.

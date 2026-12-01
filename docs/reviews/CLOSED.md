@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2658: SHIPPED — the streamed drivers sized their blocks from the rows a filter KEPT, not the rows a block MATERIALIZED: a selective filter grew every block to the cap. `out()x3.cyclicPath().count()` 283.06 / 683.50 MiB -> 0.00 / 20.06 at fanout 6 / 8, and 3-10% faster
+
+### THE MECHANISM
+
+Item 2655's residual. `cyclicPath().count()` and `simplePath().count()` lower to IDENTICAL plans but
+for a `Not`, and both reach the streamed fold (`FOLD_SERVED`). The difference was the adaptive block
+size: `FOLD_TARGET_ROWS * sources_so_far / rows_seen`, where `rows_seen` summed the block's OUTPUT. A
+`cyclicPath` keeps 162 rows of ~81k on the test fixture, so rows-per-source looked tiny, the block
+jumped to `FOLD_MAX_BLOCK` (65,536 sources — at N=20,000, the WHOLE graph), and that one block expanded
+the full unfiltered three-hop fan-out. `simplePath` keeps nearly everything, so it sized correctly.
+
+The same arithmetic, fed the same way, sat in two siblings: the streamed `DistinctBy`
+(`distinct.rs`) and item 2656's streamed top-K (`order.rs`).
+
+### THE CHANGE — `SizedBody` (exec.rs), used by all three
+
+Split a streamed body at its TOP `Filter`: run the part under it, count those rows (`made` — what the
+block materialized), then apply the filter through `pull_body` as a `Filter` over `Row`, so which rows
+it keeps keeps ONE derivation (the `pull_body` arm, whose comments record why a second derivation is
+refused). Each driver now sizes on `made`. The top-K's 2M-row decline gate now also projects
+MATERIALIZED rows, which is the quantity that costs memory. The frontier-mode loops
+(`frontier_ids_from`) carry no predicate and are unchanged. Only a TOP filter is peeled; a filter
+under a `Project` / `MapSlot` still sizes on its survivors — not seen to grow here, left.
+
+### MEASURED (wasm, N=20,000; time 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                         peak HEAD -> POST            time HEAD -> POST (ms)
+    g3cyclic   F=4    76.56 -> 0.00 MiB         43.5-46.5 -> 40.0-42.0    3-10% FASTER
+               F=6   283.06 -> 0.00            141.8-143.5 -> 136.7-140.7
+               F=8   683.50 -> 20.06
+    g3simple   F=8    20.06 -> 20.06 (unchanged; sized right already)
+               F=4/6  42.5-44.1 / 141.7-147.1 -> 43.0-44.4 / 142.6-148.3   noise, both directions
+    g3top F=6, g3dedupby F=6       +1% / flat;   peak at F=8 unchanged (0.00 / 24.25)
+    hop3sum (CONTROL)              flat
+```
+
+The extra `Row` clone per block (the filter's input) is not visible against the expansion.
+
+### TEETH
+
+`sized_body_counts_rows_before_the_top_filter` — on the repeat-dense `cyclic_fixture`, for a
+`cyclicPath`, a `simplePath` and an unfiltered chain, blocks of 7: `SizedBody::run`'s output equals
+`pull_body` of the whole body (every slot, every row, in order), `made` equals the rows under the
+filter, and the fixture must give a block where they differ.
+
+Five mutants on a GREEN baseline (1471), every cargo suite: `made-counts-output` (1 row, that test),
+`filter-dropped` (8 rows across the streamed suites). **`fold-` / `distinct-` / `topk-sizes-on-output`
+SURVIVE, as predicted**: reverting one driver to size on its survivors changes memory, never an
+answer, and no test measures a block's size. The arithmetic they feed is pinned by the test above; a
+guard on the drivers themselves would need a per-driver block counter over a fixture large enough to
+leave the first block — priced, not built.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1471 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2657: SHIPPED — `streaming_chain` accepts a `MapSlot`: Gremlin `out()x3.dedup().by('k')` 245.31 / 556.44 MiB -> 3.44 / 24.25 at fanout 6 / 8 (97 rows), at a measured 1.07-1.11x time cost where it streams
 
 ### THE SHAPE
@@ -134304,7 +134361,7 @@ lineage on by itself.
                                    F=8   OUT OF MEMORY       20.06
       out()x3.cyclicPath().count() F=4    933.88              76.56
                                    F=6   OUT OF MEMORY      283.06
-                                   F=8   OUT OF MEMORY      683.50   <- residual, see below
+                                   F=8   OUT OF MEMORY      683.50   <- residual, DONE item 2658 (20.06)
       out()x2.simplePath().count() F=4/6/8  263.50/738.38/1047.63   0.00/0.00/0.00
 
     time (wasm, 3 alternated rounds, medians, ms) — answers md5-identical raw and sorted

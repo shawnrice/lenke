@@ -39520,3 +39520,54 @@ fn a_map_slot_chain_streams_block_by_block_like_the_whole_pull() {
         "every shape must put a MapSlot under the dedup"
     );
 }
+
+/// Item 2658: `SizedBody` splits a streamed body at its top `Filter` so block sizing counts what a
+/// block MATERIALIZES. Its output must be `pull_body` of the whole body (every slot, every row, in
+/// order), and `made` must be the rows BEFORE the filter — the quantity the drivers size on. A
+/// selective filter (`cyclicPath`, a few rows of thousands) separates the two counts; an unfiltered
+/// body counts its own output.
+#[test]
+fn sized_body_counts_rows_before_the_top_filter() {
+    let st = cyclic_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut separated = false;
+    for q in [
+        "g.V().out().out().out().cyclicPath()",
+        "g.V().out().out().simplePath()",
+        "g.V().out().out().out()",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let mut p = &plan;
+        while let Plan::Project { input, .. } = p {
+            p = input;
+        }
+        let (body, ids) = streaming_chain(p, &st).unwrap_or_else(|| panic!("declined: {q}"));
+        let sized = SizedBody::new(&body);
+        for c in ids.chunks(7) {
+            let seed = Batch::single(Col::Nodes(c.to_vec()));
+            let (got, made) = sized.run(&st, &seed).unwrap();
+            let want = pull_body(&body, &st, &seed).unwrap();
+            assert_eq!(rows(&got), rows(&want), "{q}");
+            let unfiltered = match &body {
+                Plan::Filter { input, .. } => pull_body(input, &st, &seed).unwrap().rows(),
+                _ => want.rows(),
+            };
+            assert_eq!(made, unfiltered, "{q}");
+            separated |= made > got.rows();
+        }
+    }
+    assert!(separated, "the fixture must give a filter that drops rows");
+}

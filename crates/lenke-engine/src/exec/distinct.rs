@@ -432,17 +432,16 @@ pub(super) fn try_streamed_distinct(input: &Plan, store: &Store) -> Option<Batch
     let mut group_ix = super::aggregation::GroupIx::Unset;
     let (mut n_groups, mut group_of, mut opened) = (0usize, Vec::new(), Vec::new());
     let mut parts: Vec<Batch> = Vec::new();
+    let sized = super::SizedBody::new(&body);
     let (mut start, mut block, mut rows) = (0usize, first, 0usize);
     while start < ids.len() {
         let end = start.saturating_add(block).min(ids.len());
-        let b = pull_body(
-            &body,
-            store,
-            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
-        )
-        .ok()?;
+        // Sized from what the block MATERIALIZED, before a top filter (item 2658).
+        let (b, made) = sized
+            .run(store, &Batch::single(Col::Nodes(ids[start..end].to_vec())))
+            .ok()?;
         let n = b.rows();
-        rows += n;
+        rows += made;
         start = end;
         block = forced.unwrap_or_else(|| {
             (TARGET_ROWS.saturating_mul(start) / rows.max(1)).clamp(1, MAX_BLOCK)

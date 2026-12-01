@@ -1169,18 +1169,17 @@ pub(super) fn try_streamed_top_k(
     if ids.len() <= first {
         return None;
     }
+    let sized = super::SizedBody::new(&body);
     let mut kept: Option<Batch> = None;
     let mut first_block = true;
     let (mut start, mut block, mut rows) = (0usize, first, 0usize);
     while start < ids.len() {
         let end = start.saturating_add(block).min(ids.len());
-        let b = pull_body(
-            &body,
-            store,
-            &Batch::single(Col::Nodes(ids[start..end].to_vec())),
-        )
-        .ok()?;
-        rows += b.rows();
+        // Sized from what the block MATERIALIZED, before a top filter (item 2658).
+        let (b, made) = sized
+            .run(store, &Batch::single(Col::Nodes(ids[start..end].to_vec())))
+            .ok()?;
+        rows += made;
         start = end;
         block = forced
             .unwrap_or_else(|| (65_536usize.saturating_mul(start) / rows.max(1)).clamp(1, 65_536));

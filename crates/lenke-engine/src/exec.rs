@@ -6161,6 +6161,46 @@ fn per_element_branch_exec(
     Ok(concat_batches(&outs, store))
 }
 
+/// A streamed driver's body, split at a TOP `Filter` so block sizing can count what a block
+/// MATERIALIZES rather than what survives (item 2658). The drivers size each block from the
+/// rows-per-source seen so far; counting the filter's OUTPUT made a selective filter grow the blocks
+/// to the cap, and every block then expanded the whole unfiltered fan-out:
+/// `out()x3.cyclicPath().count()` keeps 162 rows of ~81k and grew 283.06 / 683.50 MiB at fanout
+/// 6 / 8. The filter itself still runs through `pull_body` (a `Filter` over `Row`), so which rows it
+/// keeps has ONE derivation — the arm below, not a copy of it.
+pub(super) struct SizedBody {
+    inner: Plan,
+    filter: Option<Plan>,
+}
+
+impl SizedBody {
+    pub(super) fn new(body: &Plan) -> Self {
+        match body {
+            Plan::Filter { input, pred } => SizedBody {
+                inner: input.as_ref().clone(),
+                filter: Some(Plan::Filter {
+                    input: Box::new(Plan::Row),
+                    pred: pred.clone(),
+                }),
+            },
+            _ => SizedBody {
+                inner: body.clone(),
+                filter: None,
+            },
+        }
+    }
+
+    /// The block's output, and the rows it materialized BEFORE the top filter.
+    pub(super) fn run(&self, store: &Store, seed: &Batch) -> Result<(Batch, usize), String> {
+        let b = pull_body(&self.inner, store, seed)?;
+        let made = b.rows();
+        match &self.filter {
+            Some(f) => Ok((pull_body(f, store, &b)?, made)),
+            None => Ok((b, made)),
+        }
+    }
+}
+
 fn pull_body(plan: &Plan, store: &Store, seed: &Batch) -> Result<Batch, String> {
     Ok(match plan {
         Plan::Row => seed.clone(),
