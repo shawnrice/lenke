@@ -134150,6 +134150,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2686: SHIPPED — Gremlin `order().by(k[, desc]).<page>.values(k)` plans like GQL's `ORDER BY` and reaches the hop top-K: `out()x3.order().by('n', desc).limit(10).values('n')` 97.4-98.1 -> 0.80-0.83 ms at fanout 6 (~120x), 221.7-223.6 -> 0.93-0.94 ms at fanout 8 (~240x) — the GQL spelling's own cost
+
+### THE DISCOVERY SWEEP, round 9 (`alloc:wasm` + time, wasm, N=20,000, F=6)
+
+New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in both probes as `q9*` / `g9*`.
+
+```text
+    peak: COUNT { (a)-[:E]->(x)-[:E]->(z) } summed per row  20.25 MiB; every other row 0.00
+    time (plain three-hop sum: 17-20 ms):
+      SPELLING GAPS — one question, several costs:
+        distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 |
+                     values('k').dedup().count() 48.70 | size(collect(DISTINCT z.k)) 103.91
+        top 10 by n: GQL ORDER BY n DESC LIMIT 10 0.78 | Gremlin order().by('n',desc)..values('n') 98.17  <- THIS ITEM
+        count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89
+      OTHERS:
+        RETURN a.k, z.k, count(*) (9409 groups)        218.10
+        percentile_cont(z.k, 0.5)                        65.80
+        WHERE a.k < z.k RETURN count(*)                  60.01
+        stddev_pop(z.k)                                  41.02
+        order().by('k', desc).limit(10).values('n')     ~105   (key != projection; not this item)
+      CHEAP: EXISTS {..} count 8.54, COUNT {..} 8.09 (but 20 MiB), dedup().count() 4.34,
+             local(out().out().count()).sum() 0.75, where(out().out().count().is(gt(30))) 0.99
+```
+
+### THE MECHANISM
+
+Gremlin lowered `Project [z.n] <- Filter(PropertyExists n) <- OrderPage(by z.n) <- Filter(PropertyExists
+n) <- chain` — `by('n')` guards below the page, `values('n')` guards above — while GQL lowers
+`OrderPage(by Slot 0) <- Project [z.n] <- chain`, which `try_hop_top_k` answers from per-node path
+COUNTS without materializing a row. Three things kept Gremlin off that route, each removed:
+
+1. **opt.rs `exists_already_below_page`**: the upper `PropertyExists(s, k)` is dropped when the page's
+   input filter already tests it — a page only drops and reorders rows, never rewrites a slot.
+2. **opt.rs `project_of_page_key`**: `Project [Prop(s, k)] <- OrderPage(every key Prop(s, k))` swaps to
+   `OrderPage(keys Slot 0) <- Project`. Exact: 1:1 rows, a property read cannot raise, the keys read the
+   same values, and tied rows have EQUAL projected values, so which one a limit keeps is invisible.
+3. **order.rs `try_hop_top_k`**: its width gate is now `count_fold_width` (item 1135's, seeing through a
+   frontier `PropertyExists`) instead of `chain_width`. Safe for the reason the count folds are: the
+   width is read ONLY for the frontier-slot check, and every row comes from `frontier_counts`, which
+   re-applies that filter. `chain_width` itself is NOT widened (its 18 callers re-check labels only).
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                        HEAD -> POST (ms)
+    out()x3.order().by('n',desc).limit(10).values('n')  F=6   97.38-98.12 -> 0.80-0.83   ~120x
+                                       (g3top)          F=8  221.72-223.60 -> 0.93-0.94  ~240x
+    order().by('k',desc).limit(10).values('n')         F=6  104.2-104.8 -> 104.6-104.9  flat (key != item)
+    order().by('k').range(5,15).values('n')            F=6  102.1-103.1 -> 102.8-103.4  flat
+    GQL ORDER BY n DESC LIMIT 10   (the twin)          F=6    0.78-0.80 -> 0.82-0.83    flat
+    values('k').sum()              (CONTROL)           F=6   16.7-17.1  -> 16.8-17.2    flat
+    MEMORY g9order: 0.00 -> 0.00 MiB (item 2656's streamed top-K had already bounded it)
+```
+
+### TEETH
+
+`a_gremlin_order_by_its_own_values_takes_the_hop_top_k` — raw against optimized, rows IN ORDER, on a
+graph where `k` is ABSENT on some vertices, and again where it is also STORED NULL (a stored null boxes
+the column, which the hop top-K declines by design — that graph checks answers only): `by(k, desc)`
+and `by(k)` with `limit`, a `range`; a page keyed on ANOTHER property, a two-key page, and an unbounded
+order must not reach the route and keep their answers.
+
+`the_order_page_dispatch_reaches_the_streamed_top_k` (item 2656) went RED: its query
+(`by('k', desc).limit(10).values('k')`) now takes the hop top-K ABOVE the streamed route — rung
+precedence, the intended effect. Retargeted to `.values('n')`, a shape this item does not move.
+
+Four mutants behind the baseline gate, all caught: `swap-off`, `drop-off`, `gate-back`
+(`chain_width` again), `drop-any-key` (drops an existence test on ANOTHER key — a wrong answer).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1502 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0 and native `bun test` 1477 / 0 (both logged to files), `bun run fmt` / `check` / `fmt:check` /
+`lint` 0.
+
 ## Item 2685: SHIPPED — `coalesce` does not EVALUATE a node property no node carries: `sum(coalesce(z.zz, z.k))` 48.6-49.4 -> 24.9-25.2 ms, `sum(coalesce(z.k, z.zz))` 45.2-47.8 -> 25.1-25.9 ms (~1.9x; 104 ms before item 2683)
 
 ### THE MECHANISM
@@ -135710,7 +135784,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 57 / 0 (incl. the cross-engine Gremlin fuzzer), native `bun test` 1477 / 0, `bun run fmt` / `check` /
 `fmt:check` / `lint` 0.
 
-## Item 2656: SHIPPED — a STREAMED top-K for the `OrderPage` shapes every bounded top-K route declined: Gremlin `out()x3.order().by('n',desc).limit(10)` 245.25 / 556.31 MiB -> 0.00 at fanout 6 / 8, at a MEASURED 1.17-1.23x time cost, and ADAPTIVE so small inputs keep the faster materialized sort
+## Item 2656: SHIPPED — a STREAMED top-K for the `OrderPage` shapes every bounded top-K route declined: Gremlin `out()x3.order().by('n',desc).limit(10)` 245.25 / 556.31 MiB -> 0.00 at fanout 6 / 8, at a MEASURED ~~1.17-1.23x time cost~~ (that `by(n)..values(n)` shape: item 2686, ~120x FASTER via the hop top-K), and ADAPTIVE so small inputs keep the faster materialized sort
 
 ### THE SHAPE
 

@@ -1047,7 +1047,12 @@ pub(super) fn try_hop_top_k(
     let Expr::Prop { slot, key } = item_expr else {
         return None;
     };
-    let width = super::chain_width(pinput)?;
+    // `count_fold_width`, not `chain_width` (item 2686): it also sees through a frontier
+    // `PropertyExists`, which `frontier_counts` below RE-APPLIES — the width is read only for the
+    // frontier-slot check. Gremlin `order().by('n')` guards its key with exactly that filter, so
+    // `chain_width` sent `out()x3.order().by('n', desc).limit(10).values('n')` to the streamed sort:
+    // 98 ms at fanout 6 where GQL's `ORDER BY n DESC LIMIT 10` took this route at 0.78.
+    let width = super::count_fold_width(pinput)?;
     if width < 2 {
         return None; // a bare scan belongs to `try_scan_top_k` and its measured gates
     }

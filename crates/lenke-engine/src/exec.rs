@@ -4837,8 +4837,9 @@ fn chain_width(plan: &Plan) -> Option<usize> {
 /// `PropertyExists` predicate they do not apply — a WRONG ANSWER that returns a plausible
 /// count, which is the exact failure mode item 1135's own fuzzer mutants were written to
 /// catch. So only [`frontier_counts`], which DOES apply the predicate (the arm below), reads
-/// this wider notion.
-fn count_fold_width(plan: &Plan) -> Option<usize> {
+/// this wider notion — and `try_hop_top_k` (item 2686), which reads the width ONLY to check that
+/// its sort key is a frontier property and then takes every row from `frontier_counts`.
+pub(super) fn count_fold_width(plan: &Plan) -> Option<usize> {
     match plan {
         Plan::Filter {
             input,

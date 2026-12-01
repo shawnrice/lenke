@@ -39520,7 +39520,9 @@ fn the_order_page_dispatch_reaches_the_streamed_top_k() {
     let st = distinct_fixture();
     let plan = crate::opt::optimize_indexed(
         crate::gremlin::parse(
-            "g.V().out('E').out('E').order().by('k', desc).limit(10).values('k')",
+            // `.values('n')`, not `.values('k')`: since item 2686 a page sorted by the property it
+            // projects plans as GQL's `ORDER BY` and takes the hop top-K ABOVE this route.
+            "g.V().out('E').out('E').order().by('k', desc).limit(10).values('n')",
         )
         .unwrap(),
         &st as &dyn crate::opt::IndexOracle,
@@ -41481,4 +41483,86 @@ fn coalesce_skips_a_node_property_no_node_carries() {
         run_tracked(&crate::gql::parse(q).unwrap(), &st).is_err(),
         "{q}"
     );
+}
+
+// ---- item 2686: Gremlin order().by(k)..values(k) reaches the hop top-K ---------------------------
+
+/// Gremlin `out()x2.order().by(k[, desc]).<page>.values(k)` — the projection sorted by its OWN
+/// property — plans like GQL `RETURN z.k AS v ORDER BY v LIMIT n` and is answered by `try_hop_top_k`
+/// through the `PropertyExists` guard `by(k)` adds. Raw against optimized, rows IN ORDER, where `k` is
+/// ABSENT on some vertices, and again where it is also STORED NULL on others; a page keyed on another property,
+/// a two-key page, and an unbounded order must not move and keep their answers.
+#[test]
+fn a_gremlin_order_by_its_own_values_takes_the_hop_top_k() {
+    let graph = |stored_null: bool| {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("j", n_val((i % 11) as f64))];
+                match i % 4 {
+                    0 if stored_null => props.push(("k", Value::Null)),
+                    0 => {}
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    // A stored null boxes `k` into a mixed column, which the hop top-K declines BY DESIGN (its
+    // order would cross type ranks): that graph checks ANSWERS; the absent-only one, the ROUTE.
+    for stored_null in [false, true] {
+        let st = graph(stored_null);
+        let served = |p: &Plan| match p {
+            Plan::OrderPage {
+                input,
+                keys,
+                skip,
+                limit,
+                ..
+            } => crate::exec::order::try_hop_top_k(input, keys, *skip, *limit, &st).is_some(),
+            _ => false,
+        };
+        for (q, hop) in [
+            (
+                "g.V().out('E').out('E').order().by('k', desc).limit(7).values('k')",
+                true,
+            ),
+            (
+                "g.V().out('E').out('E').order().by('k').limit(7).values('k')",
+                true,
+            ),
+            (
+                "g.V().out('E').out('E').order().by('k').range(3, 12).values('k')",
+                true,
+            ),
+            (
+                "g.V().out('E').out('E').order().by('j').limit(7).values('k')",
+                false,
+            ),
+            (
+                "g.V().out('E').out('E').order().by('k').by('j').limit(7).values('k')",
+                false,
+            ),
+            ("g.V().out('E').out('E').order().by('k').values('k')", false),
+        ] {
+            let raw = crate::gremlin::parse(q).unwrap();
+            let opt =
+                crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+            assert_eq!(
+                run_tracked(&opt, &st).unwrap(),
+                run_tracked(&raw, &st).unwrap(),
+                "{q}"
+            );
+            if !stored_null {
+                assert_eq!(served(&opt), hop, "{q}: {opt:?}");
+            }
+        }
+    }
 }

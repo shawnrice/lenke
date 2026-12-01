@@ -257,6 +257,26 @@ const SHAPES = {
   g3group: "g.V().out('E').out('E').out('E').groupCount().by('k')",
   hop3groupsumfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
   hop3groupfarhi: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS g, count(*) AS c',
+  q9cntdistinct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z.k) AS c',
+  q9distinctrows: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS k',
+  q9group2:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, z.k AS h, count(*) AS c',
+  q9orderlimit:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
+  q9pct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN percentile_cont(z.k, 0.5) AS p',
+  q9stddev: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN stddev_pop(z.k) AS s',
+  q9ineq: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE a.k < z.k RETURN count(*) AS c',
+  q9collectdistinct:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN size(collect(DISTINCT z.k)) AS c',
+  q9exists:
+    'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
+  q9countsub: 'MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) }) AS s',
+  g9groupcount: "g.V().out('E').out('E').out('E').groupCount().by('k')",
+  g9dedupcount: "g.V().out('E').out('E').out('E').dedup().count()",
+  g9valdedup: "g.V().out('E').out('E').out('E').values('k').dedup().count()",
+  g9order: "g.V().out('E').out('E').out('E').order().by('n', desc).limit(10).values('n')",
+  g9localcount: "g.V().local(out('E').out('E').count()).sum()",
+  g9wherecount: "g.V().where(out('E').out('E').count().is(gt(30))).count()",
 };
 
 /** An NDJSON graph, which is how the wasm engine is loaded (there is no host object graph). */

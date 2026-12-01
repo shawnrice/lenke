@@ -9,7 +9,7 @@
 //! ROWS are unchanged (run original vs optimized, compare as bags) and the plan
 //! SHAPE changed as intended.
 
-use crate::ir::{Agg, AggFn, CompareOp, ElemKind, Expr, Plan};
+use crate::ir::{Agg, AggFn, CompareOp, ElemKind, Expr, Plan, SortKey};
 use crate::store::Store;
 use crate::value::Value;
 
@@ -2499,6 +2499,52 @@ fn drop_implied_exists(pred: &Expr) -> Option<Expr> {
     Some(it.fold(first, |acc, c| Expr::And(Box::new(acc), Box::new(c))))
 }
 
+/// Item 2686: `Filter(PropertyExists(s, k)) <- OrderPage <- Filter(.. AND PropertyExists(s, k) ..)`
+/// drops the upper filter. A page only DROPS and reorders rows — it never rewrites a slot — so every
+/// row reaching the upper filter passed the lower conjunct already, and the test cannot raise. Gremlin
+/// `order().by('n')..values('n')` lowers to exactly this pair (`by` guards below, `values` above), and
+/// the upper one hid the projection from `project_of_page_key`.
+fn exists_already_below_page(input: &Plan, pred: &Expr) -> bool {
+    let Expr::PropertyExists { slot, key } = pred else {
+        return false;
+    };
+    let Plan::OrderPage { input: below, .. } = input else {
+        return false;
+    };
+    let Plan::Filter { pred: lower, .. } = below.as_ref() else {
+        return false;
+    };
+    fn has(e: &Expr, slot: usize, key: &str) -> bool {
+        match e {
+            Expr::And(a, b) => has(a, slot, key) || has(b, slot, key),
+            Expr::PropertyExists { slot: s, key: k } => *s == slot && k == key,
+            _ => false,
+        }
+    }
+    has(lower, *slot, key)
+}
+
+/// Item 2686: `Project [Prop(s, k)] <- OrderPage(every key Prop(s, k))` — Gremlin
+/// `order().by('n').limit(10).values('n')` — is `OrderPage(every key Slot 0) <- Project [Prop(s, k)]`,
+/// which is how GQL `RETURN z.n AS n ORDER BY n LIMIT 10` already plans. Exact: the projection keeps
+/// every row one for one; a property read cannot raise, so evaluating it on every row rather than on
+/// the page's survivors hides no fault; each key reads the same value before and after; and rows the
+/// sort ties are rows whose projected value is EQUAL, so which of them survives a limit is invisible
+/// in the output. The page's other fields carry over. The GQL shape's routes took 0.78 ms at fanout 6
+/// where the Gremlin shape's streamed top-K (item 2656) took 98.
+fn project_of_page_key(input: &Plan, items: &[(String, Expr)]) -> bool {
+    let [(_, Expr::Prop { slot, key })] = items else {
+        return false;
+    };
+    let Plan::OrderPage { keys, .. } = input else {
+        return false;
+    };
+    !keys.is_empty()
+        && keys
+            .iter()
+            .all(|k| matches!(&k.expr, Expr::Prop { slot: s, key: kk } if s == slot && kk == key))
+}
+
 /// An aggregate's grouping keys: `(output name, expression)`.
 type AggKeys = Vec<(String, Expr)>;
 
@@ -2767,6 +2813,41 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
             },
             true,
         ),
+        // A `PropertyExists` above a page whose input already filtered on it is dropped (item 2686).
+        Plan::Filter { input, pred } if exists_already_below_page(&input, &pred) => (*input, true),
+        // A one-property projection over a page sorted by THAT property swaps below it (item 2686).
+        Plan::Project { input, items } if project_of_page_key(&input, &items) => {
+            let Plan::OrderPage {
+                input: inner,
+                keys,
+                skip,
+                limit,
+                fault_on_element,
+            } = *input
+            else {
+                unreachable!("project_of_page_key checked an OrderPage")
+            };
+            let keys = keys
+                .into_iter()
+                .map(|k| SortKey {
+                    expr: Expr::Slot(0),
+                    ..k
+                })
+                .collect();
+            (
+                Plan::OrderPage {
+                    input: Box::new(Plan::Project {
+                        input: inner,
+                        items,
+                    }),
+                    keys,
+                    skip,
+                    limit,
+                    fault_on_element,
+                },
+                true,
+            )
+        }
         // `size` of an infallible list literal is its item count (item 2682).
         Plan::Aggregate { input, keys, aggs }
             if aggs.iter().any(|a| {
