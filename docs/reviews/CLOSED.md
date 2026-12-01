@@ -134150,6 +134150,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2765: CENSUS — round 21 checks two surfaces: the ENCODERS are already closed (items 704-707, 828-830), and ARROW egress, never priced before, is in good shape: 2.1-2.4x faster than JSON rows on both backends, with IPC framing free on wasm and ~5 ms of host-side cost on FFI
+
+### ENCODE — CLOSED BY READING
+
+Item 2753's census showed the native encoders only at parity with TS (`encode csv` 95.4 / 95.0 ms, `pg-json` 1.07x). The
+record already holds both halves: items 704-707 took csv 514 -> 247 ms (2.08x) and left its per-byte gap to pg-text at
+1.8x (today's `ingest_bench -- codecs`: csv 0.152 MiB/ms, pg-text 0.284 — 1.9x, unchanged), and items 828-830 priced
+the shared ~2.1 ns per (element, key) as the irreducible "does this element carry this key" question, with csv's
+extra cost its own wider output. Nothing new to price.
+
+### ARROW EGRESS — FIRST PRICING (a throwaway probe: 200,000 nodes, a 3-column projection, best of 5)
+
+```text
+                                           ffi (native .so)       wasm
+    query (JSON rows -> objects)           35.9 ms                40.5 ms
+    queryArrowIpc (Feather / IPC stream)   17.0                   16.9      5,289,416 bytes
+    queryArrow (raw ARW1 blob)             12.1                   16.0      5,289,072 bytes
+```
+
+- Arrow is the bulk-egress path it is documented as: ~2.1x (FFI) and ~2.4x (wasm) the JSON rows path for the same
+  projection.
+- IPC framing over the raw blob costs nothing on wasm (16.9 vs 16.0) but ~5 ms on FFI (17.0 vs 12.1) for byte-for-byte
+  the same payload size, so the FFI difference is host-side — how that backend hands a large result to JS — not
+  `to_arrow_ipc`. Small; the next item looks at it before deciding.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0. The probe was not committed.
+
 ## Item 2764: REJECTED, REVERTED — a weighted CSR (neighbour and weight side by side) plus a reused distance array and heap for weighted `closeness`: 401-414 -> 376-378 ms, -7%, below the 1.2x bar set before building. The weighted search is dominated by its HEAP, not its edge reads
 
 ### THE LEVER
