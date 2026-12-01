@@ -4804,6 +4804,11 @@ impl Store {
             }
             return;
         }
+        // One `touch` per write, as `set_edge_prop` does (deferred in bulk-load mode), and the epoch once (item 2740).
+        if !self.loading {
+            self.version = self.version.wrapping_add(writes.len() as u64);
+        }
+        self.bump_epoch(key);
         let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
         if !self.edge_props.contains_key(key) {
             self.edge_props.insert(key.to_string(), EdgeMap::default());
@@ -4838,6 +4843,10 @@ impl Store {
 
     /// Set edge `eid`'s `key` to `value`.
     pub fn set_edge_prop(&mut self, eid: u32, key: &str, value: Value) {
+        // Version and epoch, as `remove_edge_prop` always did: without them an edge SET left a `deps: null` live
+        // query AND one declaring the key serving the old rows (item 2740).
+        self.touch();
+        self.bump_epoch(key);
         let rec = self.restore_edge_cell(eid, key);
         // Same as `apply_set_prop`: look the key up before paying to own it (item 331).
         if let Some(m) = self.edge_props.get_mut(key) {

@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2740: FIXED — a WRONG ANSWER through the public API: an edge-property `SET` moved neither the store's version nor the key's epoch, so after `MATCH ()-[e:E]->() SET e.w = 2` a `liveQuery` with `deps: null` AND one with `deps: ['w']` both kept returning `w = 1` while a direct query returned 2. `set_edge_prop` / `set_edge_props` now `touch` and `bump_epoch` as `remove_edge_prop` always did
+
+### FOUND BY ITEM 2739
+
+The batching item noticed that `remove_edge_prop` calls `touch()` + `bump_epoch(key)` and `set_edge_prop` called
+neither — and recorded it rather than change semantics inside a perf item. This item checked what reads them: the
+reactive store (`packages/native/src/store.ts`) notifies on `mutate` only when `version` moved, and a live query
+gated on `deps` recomputes only when the SUM of those tokens' epochs moved. Both are exactly what an edge `SET` skipped.
+
+### REPRODUCED THROUGH THE PUBLIC API FIRST
+
+A throwaway probe (FFI backend, `createStore`, two edges' worth of NDJSON):
+
+```text
+    before the fix: {"versionMoved":false,"epochMoved":false, "nullDeps":"[{w:1}]", "wDeps":"[{w:1}]", "direct":"[{w:2}]"}
+    after the fix:  {"versionMoved":true, "epochMoved":true,  "nullDeps":"[{w:2}]", "wDeps":"[{w:2}]", "direct":"[{w:2}]"}
+```
+
+### THE AUDIT OF EVERY PUBLIC MUTATOR
+
+Every `pub fn …(&mut self` in `store.rs`, checked for a version bump: `set_edge_prop` was the only data mutator a user
+statement reaches that skipped it. `set_edge_extra_labels` also skips it, but it is INGEST-ONLY (codec, NDJSON, the
+fuzzer's fixture) and always called right after `add_edge_with_id`, which bumps — so no observable gap; the test says
+so in a comment. (`set_props` advances the version itself, item 2738.)
+
+### THE FIX
+
+`set_edge_prop`: `touch()` and `bump_epoch(key)` at the top, as `remove_edge_prop`. `set_edge_props`: the version
+advanced by its write count (skipped in bulk-load mode, where `touch` defers) and the epoch stamped once. Edge type and
+label epochs are NOT bumped — `remove_edge_prop` does not either, and the property key is the token a live query over
+an edge property declares.
+
+Cost: none measurable — `q15edgeset` 8.91 -> 8.71 ms, `g15edgeprop` 9.49 -> 9.48 (one `bump_epoch` per run in the batch).
+
+### TEETH
+
+- `store.test.ts` "an edge-property SET recomputes live queries over that property": `deps: null` and `deps: ['w']`
+  both read `w = 2` after the `SET`, the version moved, and a cell declaring an UNRELATED key keeps its reference (the
+  deps contract, so the fix is not "recompute everything"). **Run against the pre-fix `.so`: FAILS** (10 pass, 1 fail);
+  after: 11 / 0.
+- `version_bumps_on_every_mutation` widened to every data mutator, each on its own: `set_edge_prop`, `set_edge_props`,
+  `set_props`, `remove_edge_prop`, `remove_prop`, `add_label`, `remove_label`, `delete_nodes`, `delete_node`.
+- `edge_property_writes_bump_the_key_epoch`: both edge writers move `w`'s epoch, never past the version, and leave an
+  untouched key at 0.
+
+Four mutants behind the baseline gate, all caught: `edge-set-no-touch`, `edge-set-no-epoch`, `batch-no-version`,
+`batch-no-epoch`. (`edge-set-no-epoch`'s first anchor matched `remove_edge_prop` too; the runner refused it
+(APPLY-FAILED) rather than mutate the wrong site, and the re-anchored mutant was run on its own: FAILED.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (after dropping an unneeded `mut` the
+first run caught), cargo test 1553 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both
+logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2739: SHIPPED — an edge `SET` writes each op's rows as ONE same-key run (`Store::set_edge_props`), and the edge undo / change records share item 2737's key `Arc`: `MATCH (a:P)-[e:E]->(z:P) SET e.w = a.k` 14.9 -> 8.8 ms (1.7x) and its wasm memory growth 69 -> 53 MiB; Gremlin `g.E().property('w', 1)` 15.8 -> 9.4; edge `REMOVE` 7.7 -> 5.9 (shared keys only)
 
 ### PRICED (round 15's edge rows, added this item; wasm, N=20,000, fanout 6 — 120,000 edges)
@@ -134202,7 +134255,7 @@ Five mutants behind the baseline gate. `overlay-skip`, `prev-none`, `no-change` 
 `shared-key-stale` by six existing rollback tests. **`interval-fallback-off` SURVIVED the suite** — nothing batched a
 write to an interval axis — and the second test was written for it and kills it (re-run under the cap: FAILED).
 
-### OBSERVED, NOT CHANGED: `set_edge_prop` bumps neither the version nor the key's epoch
+### ~~OBSERVED, NOT CHANGED: `set_edge_prop` bumps neither the version nor the key's epoch~~ FIXED at item 2740 — it was a stale-live-query wrong answer
 
 `remove_edge_prop` calls `touch()` and `bump_epoch(key)`; `set_edge_prop` does neither, and never has. The batch
 preserves that exactly (the equivalence test pins the version). Whether it is a defect — a cache keyed on a key's epoch

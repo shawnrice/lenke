@@ -176,4 +176,35 @@ suite('@lenke/native reactive store', () => {
     expect(() => q.getSnapshot()).toThrow();
     expect(() => q.getSnapshot()).toThrow();
   });
+
+  // Item 2740: an edge-property SET moved neither the version nor the key's epoch, so BOTH a `deps: null` live
+  // query and one declaring the key kept serving the old rows after it.
+  test('an edge-property SET recomputes live queries over that property', () => {
+    const backend = createFfiEngineBackend(LIB);
+    const g = graphFromNdjson(
+      backend,
+      new TextEncoder().encode(
+        [
+          '{"type":"node","id":"a","labels":["P"],"properties":{}}',
+          '{"type":"node","id":"b","labels":["P"],"properties":{}}',
+          '{"type":"edge","id":"e1","labels":["E"],"from":"a","to":"b","properties":{"w":1}}',
+        ].join('\n'),
+      ),
+    );
+    const store = createStore(g);
+    const text = 'MATCH ()-[e:E]->() RETURN e.w AS w';
+    const all = store.liveQuery(text, { deps: null });
+    const byKey = store.liveQuery(text, { deps: ['w'] });
+    const unrelated = store.liveQuery(text, { deps: ['name'] });
+    expect(all.getSnapshot()).toEqual([{ w: 1 }]);
+    expect(byKey.getSnapshot()).toEqual([{ w: 1 }]);
+    const pinned = unrelated.getSnapshot();
+    const v0 = store.version;
+    store.mutate((graph) => graph.query('MATCH ()-[e:E]->() SET e.w = 2'));
+    expect(store.version).not.toBe(v0);
+    expect(all.getSnapshot()).toEqual([{ w: 2 }]);
+    expect(byKey.getSnapshot()).toEqual([{ w: 2 }]);
+    // A key the query did not declare is not this write's: that cell keeps its reference (the deps contract).
+    expect(unrelated.getSnapshot()).toBe(pinned);
+  });
 });

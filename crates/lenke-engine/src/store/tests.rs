@@ -18,6 +18,48 @@ fn version_bumps_on_every_mutation() {
     let v4 = s.version();
     s.delete_edge(a, b, e);
     assert!(s.version() > v4, "delete_edge bumps");
+    // Item 2740: EVERY data mutator, each checked on its own — an edge SET moved neither the version nor the key's
+    // epoch, so a live query over an edge property served stale rows.
+    let e2 = s.add_edge(a, b, "R");
+    let step = |s: &mut Store, what: &str, f: &dyn Fn(&mut Store)| {
+        let v = s.version();
+        f(s);
+        assert!(s.version() > v, "{what} bumps the version");
+    };
+    step(&mut s, "set_edge_prop", &|s| {
+        s.set_edge_prop(e2, "w", Value::Num(1.0))
+    });
+    step(&mut s, "set_edge_props", &|s| {
+        s.set_edge_props("w", vec![(e2, Value::Num(2.0))])
+    });
+    step(&mut s, "set_props", &|s| {
+        s.set_props("k", vec![(a, Value::Num(2.0))])
+    });
+    step(&mut s, "remove_edge_prop", &|s| s.remove_edge_prop(e2, "w"));
+    step(&mut s, "remove_prop", &|s| s.remove_prop(a, "k"));
+    step(&mut s, "add_label", &|s| s.add_label(a, "M"));
+    step(&mut s, "remove_label", &|s| s.remove_label(a, "M"));
+    // (`set_edge_extra_labels` is ingest-only, called right after `add_edge_with_id`, which bumps.)
+    step(&mut s, "delete_nodes", &|s| s.delete_nodes(&[b]));
+    step(&mut s, "delete_node", &|s| s.delete_node(a));
+}
+
+/// Item 2740: an edge-property write moves THAT key's epoch — what a live query declaring the key gates on.
+#[test]
+fn edge_property_writes_bump_the_key_epoch() {
+    let mut st = Store::default();
+    let a = st.add_node(&["P"], &[]);
+    let b = st.add_node(&["P"], &[]);
+    let e = st.add_edge(a, b, "R");
+    let w0 = st.epoch("w");
+    st.set_edge_prop(e, "w", Value::Num(1.0));
+    let w1 = st.epoch("w");
+    assert!(w1 > w0, "set_edge_prop");
+    st.set_edge_props("w", vec![(e, Value::Num(2.0))]);
+    let w2 = st.epoch("w");
+    assert!(w2 > w1, "set_edge_props");
+    assert!(w2 <= st.version());
+    assert_eq!(st.epoch("other"), 0, "an untouched key stays 0");
 }
 
 #[test]
