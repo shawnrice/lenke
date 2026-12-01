@@ -134150,6 +134150,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2668: SHIPPED — the GQL projection top-K streams: `RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10` over three hops 170.31 / 404.94 MiB -> 0.00 at fanout 6 / 8, and ~1.18x faster
+
+### THE SHAPE
+
+A round-5 target. `OrderPage { Project { <filtered 3-hop chain> }, keys: [Slot(0) desc, Slot(1)],
+limit 10 }`. Item 2656's streamed top-K sits LAST in the `OrderPage` dispatch, and
+`try_late_materialize`, above it, CLAIMS every `OrderPage` over a `Project`: past its single-key
+bare-scan lift it pulled the whole base, sorted the key columns and projected the window. So a GQL
+`RETURN .. ORDER BY .. LIMIT` over a multi-hop chain never reached the stream.
+
+### THE CHANGE (order.rs, `try_late_materialize`)
+
+Before the pull, without lineage: map the sort keys through the aliases (already done above it) and
+offer them to `try_streamed_top_k` over the projection's INPUT; when it serves, project only the
+surviving rows. Same rows in the same order: both routes sort with `sort_idx`, ties by index (the
+stable sort), and the stream keeps its kept rows ahead of each new block. The stream's own 2M-row
+gate keeps small inputs on the old path.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                            peak HEAD -> POST    time HEAD -> POST (ms)
+    ORDER BY k DESC, n LIMIT 10      F=6   170.31 -> 0.00 MiB   149.9-151.8 -> 124.8-127.2  ~1.18x faster
+                                     F=8   404.94 -> 0.00
+                                     F=2   (under the gate)       4.85-4.87 -> 4.88-5.01   flat
+    ORDER BY k, a DESC SKIP 20 LIMIT 5  F=6                     144.0-145.7 -> 122.7-123.8
+    ORDER BY n DESC LIMIT 10 (one key; another route, CONTROL)    0.78-0.81 -> 0.79-0.81   flat
+    hop3sum (CONTROL)                                             flat
+```
+
+### TEETH
+
+`the_projection_top_k_streams_and_matches_the_late_materialize` — through the whole query, forced
+block 7 (streams, past the gate) against `usize::MAX` (the stream declines: the old path), every slot
+of every row in order, the served counter moving: two keys in mixed directions over tie-heavy values,
+NULL keys, a SKIP, a source-side alias key.
+
+Five mutants, run by a script that REFUSES on a non-green baseline (item 2667's lesson) — `BASELINE
+GREEN (5 suites)` — all caught: `route-off`, `direction-dropped`, `nulls-flipped`, `first-key-only`,
+`skip-dropped`. **`skip-dropped` first SURVIVED**: the SKIP query projected only `(k, s)`, and over
+tie-heavy keys rows 0-11 and 7-18 RENDERED identically, so a dropped SKIP was invisible. Projecting
+the node `z` too makes every row distinct; then it is caught. A window test over tied keys needs a
+column that tells the tied rows apart.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1484 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2667: SHIPPED — `min` / `max` join the streamed fold: a three-hop `a.k AS g, min(z.n), max(z.n)` 170.31 / 404.94 MiB -> 0.00 at fanout 6 / 8 at time parity, a far-end grouped `max` 64.63 -> 0.00 for +5-10% time
 
 ### THE DISCOVERY SWEEP, round 5 (`alloc:wasm`, N=20,000, F=6)
@@ -134157,7 +134205,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     MATCH <3 hops> RETURN percentile_cont(z.k, 0.5)                193.75 MiB (1 row)
     MATCH <3 hops> RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi 170.31 MiB (97 rows)   <- this item
-    MATCH <3 hops> RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10  170.31 MiB (10 rows)
+    MATCH <3 hops> RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10  170.31 MiB (10 rows) <- DONE, item 2668
     g.V().union(out()x3, out()x2).count()                          146.31 MiB (1 row)
     project('k','n').by.by.dedup().count()  7.19
     0.00: two-key GROUP BY, grouped collect(DISTINCT)/count(DISTINCT), group by ELEMENT, DISTINCT

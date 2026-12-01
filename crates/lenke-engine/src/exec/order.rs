@@ -1294,6 +1294,29 @@ pub(super) fn try_late_materialize(
         }
     }
 
+    // ITEM 2668: over a STREAMABLE multi-hop input, take the streamed top-K (item 2656) on the
+    // projection's input with the keys mapped through the aliases, then project the survivors —
+    // instead of pulling the whole base below. GQL `RETURN z.k AS k, z.n AS n ORDER BY k DESC, n
+    // LIMIT 10` over three hops held 170.31 MiB at fanout 6 here. Same rows in the same order: both
+    // sort with `sort_idx` (ties by index — the stable sort), and the streamed route keeps the kept
+    // rows ahead of each new block. Its own 2M-row gate keeps small inputs on the path below.
+    if !track {
+        let lifted: Vec<crate::ir::SortKey> = keys
+            .iter()
+            .zip(&key_exprs)
+            .map(|(k, e)| crate::ir::SortKey {
+                expr: (*e).clone(),
+                descending: k.descending,
+                nulls_first: k.nulls_first,
+            })
+            .collect();
+        if let Some(top) = try_streamed_top_k(pinput, &lifted, skip, Some(limit), store, false) {
+            let cols = eval_all(items.iter().map(|(_, e)| e), store, &top)?;
+            let mut out = Batch::of(cols);
+            out.lineage = top.lineage;
+            return Ok(Some(out));
+        }
+    }
     let base = pull(pinput, store, track)?;
     let n = base.rows();
     let start = skip.unwrap_or(0).min(n);

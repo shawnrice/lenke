@@ -40202,3 +40202,45 @@ fn streamed_min_max_match_the_materialized_fold() {
     assert!(with_fold_block(7, || try_streamed_fold(&input, &keys, &aggs, &st)).is_none());
     assert!(aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).is_err());
 }
+
+// ---- item 2668: the GQL projection top-K streams -------------------------------------------------
+
+/// `RETURN .. ORDER BY .. LIMIT` over a multi-hop chain through the whole query, the streamed
+/// top-K (forced block 7, past its size gate) against the old pull-everything late-materialize path
+/// (`usize::MAX`: the stream declines), every slot of every row IN ORDER: two keys in mixed
+/// directions over TIE-heavy values, NULL keys (`k` absent on every fifth vertex), a SKIP, and a
+/// key that is a source-side alias. The served counter must move.
+#[test]
+fn the_projection_top_k_streams_and_matches_the_late_materialize() {
+    let st = null_bearing_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let h3 = "(a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P)";
+    for q in [
+        format!("MATCH {h3} RETURN z.k AS k, z.s AS s ORDER BY k DESC, s LIMIT 10"),
+        // `z` makes every row DISTINCT: with only `(k, s)` the tie-heavy window rendered rows 0-11
+        // and 7-18 identically, and a dropped SKIP survived (item 2668's first draft).
+        format!("MATCH {h3} RETURN z.k AS k, a.s AS s, z AS z ORDER BY s, k DESC SKIP 7 LIMIT 12"),
+        format!("MATCH {h3} RETURN a.k AS a, z.k AS k ORDER BY k, a LIMIT 25"),
+    ] {
+        let plan = optimized(&q, &st);
+        let want = with_fold_block(usize::MAX, || pull(&plan, &st, false)).unwrap();
+        let before = TOPK_STREAMED.with(|c| c.get());
+        let got = with_fold_block(7, || pull(&plan, &st, false)).unwrap();
+        assert!(
+            TOPK_STREAMED.with(|c| c.get()) > before,
+            "{q}: did not stream"
+        );
+        assert!(want.rows() > 0, "{q}");
+        assert_eq!(rows(&got), rows(&want), "{q}");
+    }
+}
