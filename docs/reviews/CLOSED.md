@@ -134150,6 +134150,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2713: SHIPPED — Gremlin `sample(n)` under a bare `count()` is a keyless `limit(n)`: `out()x3.sample(10).count()` 332.06 MiB -> 0.00 MiB at fanout 6 (723.31 -> 0.00 at 8), 32.1-32.3 -> 0.07-0.09 ms (~400x)
+
+### THE MECHANISM
+
+Round 12's `sample(10).count()`: `Aggregate(count(*)) <- Sample{n} <- chain`. `Sample` holds EVERY row to pick ten, and
+the count then reads only how many it picked — `min(n, |X|)`, whichever rows they were.
+
+### THE CHANGE (opt.rs, `sample_chain_cannot_raise`)
+
+A keyless aggregate whose every agg is a non-DISTINCT `count(*)` over `Sample{n} <- X` reads `OrderPage{keys: [],
+limit: n} <- X` instead, which item 2709's capped stream stops after `n` rows. Exact for the count: any `n`-row subset
+counts `min(n, |X|)`. The one observable difference is that a limit STOPS reading `X` where the sample reads all of it
+— so a row the limit never reaches could have RAISED under the sample (TS's `sample` is eager). Item 2712 is the lesson:
+`X` must be unable to raise on a row. Admitted: scans, seeks, plain hops, and `IsLabeled` / `PropertyExists` filters.
+NOT: a general predicate, a var-length walk (its per-source hop budget raises), any projection, a keyed count, or
+`count(k)` (it skips NULLs, so it reads which rows were sampled).
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians)
+
+```text
+                                          HEAD -> POST
+    out()x3.sample(10).count()  MEMORY  F=6  332.06 MiB -> 0.00 MiB
+                                        F=8  723.31 MiB -> 0.00 MiB
+                                TIME    F=6  32.09-32.34 ms -> 0.07-0.09 ms   answer 10 both
+```
+
+### TEETH
+
+`sample_under_a_bare_count_is_a_limit` — raw against optimized for `n` below, AT and above the row count and `n = 0`,
+through `hasLabel` and `has(k)`; the `Sample` STAYS for `has('k', gt(10))`, `repeat(out()).times(2)`, a keyed count
+and `count(k)`.
+
+Five mutants behind the baseline gate, all caught: `rule-off`, `keyed-ok`, `arg-ok`, `any-pred`, `varlen-ok`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1526 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both
+logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2712: REVERTED item 2711 — `count(p)` is NOT `count(*)`: under a hop budget one source exceeds, the TS engine ANSWERS `count(*)` but RAISES on `count(p)`, and 2711 made native answer both. Its "the count route keeps the hop budget" was WRONG; the rule is gone and a test pins the raise
 
 ### WHAT WAS WRONG
@@ -134332,7 +134370,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
       out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity  <- DONE item 2710: 0.00
       RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
       MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)  <- count(p) taken at 2711, REVERTED at 2712: needs a hop-budgeted route
-      out()x3.sample(10).count()                   332.06 MiB, 31 ms
+      out()x3.sample(10).count()                   332.06 MiB, 31 ms  <- DONE item 2713: 0.00 MiB, 0.07 ms
       WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms
     TIME:
       as('a')..select('a').groupCount().by('k')    192.91 ms

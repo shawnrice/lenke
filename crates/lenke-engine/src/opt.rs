@@ -2588,6 +2588,23 @@ fn project_of_page_key(input: &Plan, items: &[(String, Expr)]) -> bool {
             .all(|k| matches!(&k.expr, Expr::Prop { slot: s, key: kk } if s == slot && kk == key))
 }
 
+/// Item 2713: may a `sample(n)` over this input become a `limit(n)` under a bare `count(*)`? Any `n`-row subset
+/// counts `min(n, |X|)`, so WHICH rows are kept cannot be observed. But a limit STOPS reading `X` where the
+/// sample reads all of it, so `X` must be unable to raise on a row the limit never reaches — scans, seeks,
+/// plain hops and label / property-existence filters only. No var-length (its per-source hop budget raises;
+/// item 2712), no projection, no general predicate. `out()x3.sample(10).count()` held every row: 332 MiB.
+fn sample_chain_cannot_raise(p: &Plan) -> bool {
+    match p {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => true,
+        Plan::Expand { input, .. } => sample_chain_cannot_raise(input),
+        Plan::Filter { input, pred } => {
+            matches!(pred, Expr::IsLabeled { .. } | Expr::PropertyExists { .. })
+                && sample_chain_cannot_raise(input)
+        }
+        _ => false,
+    }
+}
+
 /// Item 2710: `Aggregate(keys, aggs reading only Slot 1) <- Unwind(list: Slot 0, var_slot: 1, no ordinal) <-
 /// Aggregate(no keys, one non-DISTINCT Gremlin `Collect(e)`) <- X` — Gremlin `values(k).fold().unfold()` under an
 /// aggregate — is the aggregate over `Project [e] <- X` with its reads moved to `Slot 0`. Exact: Gremlin's `fold`
@@ -3063,6 +3080,33 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     skip,
                     limit,
                     fault_on_element,
+                },
+                true,
+            )
+        }
+        // `sample(n)` under a bare `count(*)` is a keyless `limit(n)` (item 2713).
+        Plan::Aggregate { input, keys, aggs }
+            if keys.is_empty()
+                && !aggs.is_empty()
+                && aggs
+                    .iter()
+                    .all(|a| a.func == AggFn::Count && a.arg.is_none() && !a.distinct)
+                && matches!(input.as_ref(), Plan::Sample { input: x, .. } if sample_chain_cannot_raise(x)) =>
+        {
+            let Plan::Sample { input: x, n } = *input else {
+                unreachable!("matched above")
+            };
+            (
+                Plan::Aggregate {
+                    input: Box::new(Plan::OrderPage {
+                        input: x,
+                        keys: vec![],
+                        skip: None,
+                        limit: Some(n),
+                        fault_on_element: false,
+                    }),
+                    keys,
+                    aggs,
                 },
                 true,
             )

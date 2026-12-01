@@ -43331,3 +43331,95 @@ fn count_of_a_path_raises_under_the_hop_budget_as_ts_does() {
         assert!(err.starts_with("E_RESOURCE_EXHAUSTED"), "{q}: {err}");
     }
 }
+
+// ---- item 2713: sample(n) under a bare count(*) is a keyless limit(n) ---------------------------------------
+
+/// `sample(n).count()` over a chain that cannot raise becomes `limit(n).count()`: any `n`-row subset counts
+/// `min(n, |X|)`. Raw against optimized for `n` below, at and above the row count and `n = 0`, through label and
+/// property-existence filters. The `Sample` STAYS for a general predicate (a limit would skip a row the sample
+/// evaluates, and that row could raise), a var-length walk (its hop budget raises), and a keyed count.
+#[test]
+fn sample_under_a_bare_count_is_a_limit() {
+    let st = distinct_fixture();
+    let has_sample = |p: &Plan| format!("{p:?}").contains("Sample");
+    let check = |raw: Plan, rewritten: bool, what: &str| {
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{what}");
+        assert_eq!(!has_sample(&opt), rewritten, "{what}: {opt:?}");
+    };
+    let rendered = run_tracked(
+        &crate::gremlin::parse("g.V().out('E').out('E').count()").unwrap(),
+        &st,
+    )
+    .unwrap();
+    let digits: String = rendered[0]
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let total = digits
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("{rendered:?}: {e}")) as usize;
+    assert!(
+        total > 10,
+        "the fixture must exceed the small sample: {total}"
+    );
+    for q in [
+        "g.V().out('E').out('E').sample(10).count()".to_string(),
+        format!("g.V().out('E').out('E').sample({total}).count()"),
+        format!("g.V().out('E').out('E').sample({}).count()", total + 7),
+        "g.V().out('E').out('E').sample(0).count()".to_string(),
+        "g.V().hasLabel('P').out('E').has('k').sample(5).count()".to_string(),
+    ] {
+        check(crate::gremlin::parse(&q).unwrap(), true, &q);
+    }
+    for q in [
+        "g.V().out('E').has('k', gt(10)).sample(5).count()",
+        "g.V().repeat(out('E')).times(2).sample(5).count()",
+    ] {
+        check(crate::gremlin::parse(q).unwrap(), false, q);
+    }
+    let keyed = Plan::Aggregate {
+        input: Box::new(Plan::Sample {
+            input: Box::new(hop(scan("P"), 0)),
+            n: 5,
+        }),
+        keys: vec![("k".into(), prop(1, "k"))],
+        aggs: vec![crate::ir::Agg {
+            func: crate::ir::AggFn::Count,
+            arg: None,
+            distinct: false,
+            name: "c".into(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        }],
+    };
+    let opt = crate::opt::optimize_indexed(keyed.clone(), &st as &dyn crate::opt::IndexOracle);
+    assert!(
+        has_sample(&opt),
+        "a keyed count reads WHICH rows were sampled: {opt:?}"
+    );
+    let Plan::Aggregate {
+        input, mut aggs, ..
+    } = keyed
+    else {
+        unreachable!()
+    };
+    aggs[0].arg = Some(prop(1, "k"));
+    let counts_k = Plan::Aggregate {
+        input,
+        keys: vec![],
+        aggs,
+    };
+    let opt = crate::opt::optimize_indexed(counts_k, &st as &dyn crate::opt::IndexOracle);
+    assert!(
+        has_sample(&opt),
+        "count(k) skips NULLs, so it reads WHICH rows were sampled: {opt:?}"
+    );
+}
