@@ -134150,6 +134150,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2728: SHIPPED — item 2710 with a GROUP KEY: a keyed `collect` unwound under an order-insensitive aggregate is the keyed stream — `WITH a, collect(z.k) AS l FOR v IN l RETURN a.k, count(v)` over two hops 175.9-176.3 -> 14.9-15.0 ms (11.8x) and 2,694.44 MiB -> 0.00 MiB grown
+
+### THE MECHANISM
+
+Round 13's `FOR` row (repaired at item 2727): GQL `WITH a, collect(z.k) AS l FOR v IN l RETURN ..` lowers to
+`Aggregate <- Unwind(Slot 1 -> Slot 2) <- Aggregate(keys [a], CollectList(z.k)) <- chain`, and item 2710's rule takes only
+a KEYLESS inner Gremlin `Collect`. Every group's list was built to be unwound one element at a time.
+
+### THE CHANGE (opt.rs, `keyed_collect_unwind` and `reads_only`)
+
+`Aggregate(outer) <- Unwind(list: Slot k, var_slot: k + 1, no ordinal) <- Aggregate(k >= 1 keys K, one non-DISTINCT
+`Collect(e)`/`CollectList(e)`) <- X` becomes the outer aggregate over `Project [K.., e] <- X` — over `Filter(e IS NOT
+NULL)` first for `CollectList`, which skips NULLs — with the element's reads moved from slot `k + 1` to `k`. The unwound
+rows are exactly the `(key, element)` pairs of `X`'s rows, but in ROW order rather than GROUP-major order, so only an
+outer aggregate that cannot see order is admitted: `count`, `min`, `max`, DISTINCT or not. A float `sum` / `avg` would
+re-associate and a `collect` would reorder its list — those keep the Unwind (the census `sum(v)` row is unchanged, 12.0
+ms). The outer aggregate must not read the list (slot `k`); `reads_only` is a conservative walker for that (an unknown
+expression kind counts as reading it). Keys and `e` are evaluated once per row of `X` either way, so the same
+evaluations raise.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers md5-identical)
+
+```text
+                                                                                HEAD -> POST
+    WITH a, collect(z.k) AS l FOR v IN l RETURN a.k, count(v)  (two hops)  175.94-176.34 -> 14.86-14.96 ms
+                                                               memory      2694.44 MiB  -> 0.00 MiB
+    WITH a, collect(z.k) AS l FOR v IN l RETURN sum(v)   (one hop, NOT admitted)  11.91-12.09 -> 11.91-12.10
+```
+
+### TEETH
+
+`a_keyed_collect_unwound_under_count_is_the_stream` — raw against optimized as multisets on a graph where `k` is stored
+NULL or absent on some vertices: `count(v)`, `count(*)` (counts only non-null elements), `min` / `max`, `count(DISTINCT)`,
+two inner keys, an outer key reading the element; the Unwind STAYS for `sum`, an outer read of the list, WITH
+ORDINALITY, and an inner `collect(DISTINCT ..)`.
+
+Five mutants behind the baseline gate, all caught: `rule-off`, `sum-ok`, `no-null-filter`, `list-read-ok`, and
+`distinct-ok` — which SURVIVED the first version and is why the DISTINCT-collect case exists.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1540 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed (logged), `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0
+(both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2727: FINDING + PROBES REPAIRED — native REFUSES a multi-hop GQL `OPTIONAL MATCH` at parse where TS answers (registered divergence, not taken in the perf loop); three round-12/13 probe rows fixed
 
 ### THE FINDING

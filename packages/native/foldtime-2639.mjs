@@ -293,6 +293,8 @@ const SHAPES = {
   q13zknotnull:
     'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE z.k IS NOT NULL RETURN z.k AS k, count(*) AS c',
   q13zkgt: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE z.k > 50 RETURN z.k AS k, count(*) AS c',
+  q13unwindcnt:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH a, collect(z.k) AS l FOR v IN l RETURN a.k AS g, count(v) AS c',
   q13strstart:
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:

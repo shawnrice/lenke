@@ -2653,6 +2653,111 @@ fn fold_unfold_input(input: &Plan, keys: &[(String, Expr)], aggs: &[Agg]) -> Opt
     })
 }
 
+/// Item 2728: does `e` read only slots `allowed` accepts? Conservative: an expression kind it does not know
+/// counts as reading a forbidden slot.
+fn reads_only(e: &Expr, allowed: &dyn Fn(usize) -> bool) -> bool {
+    let r = |x: &Expr| reads_only(x, allowed);
+    match e {
+        Expr::Slot(n)
+        | Expr::Prop { slot: n, .. }
+        | Expr::PropertyExists { slot: n, .. }
+        | Expr::IsLabeled { slot: n, .. } => allowed(*n),
+        Expr::Lit(_) | Expr::Param(_) => true,
+        Expr::Compare { left, right, .. }
+        | Expr::Arith { left, right, .. }
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Xor(left, right) => r(left) && r(right),
+        Expr::Not(x) => r(x),
+        Expr::IsNull { expr, .. } => r(expr),
+        Expr::In { needle, haystack } => r(needle) && r(haystack),
+        Expr::Call { args, .. } | Expr::List { items: args } => args.iter().all(r),
+        Expr::Case {
+            branches,
+            otherwise,
+        } => branches.iter().all(|(c, v)| r(c) && r(v)) && otherwise.as_deref().is_none_or(r),
+        _ => false,
+    }
+}
+
+/// Item 2728: item 2710 with a GROUP KEY. `Aggregate(outer) <- Unwind(list: Slot k, var_slot: k + 1, no ordinal) <-
+/// Aggregate(k keys K, one non-DISTINCT `Collect(e)` / `CollectList(e)`) <- X` — GQL `WITH a, collect(z.k) AS l FOR v
+/// IN l RETURN ..` — is the outer aggregate over `Project [K.., e] <- X` (for `CollectList`, which skips NULLs, over
+/// `Filter(e IS NOT NULL)` first), its reads of the element moved from slot `k + 1` to `k`. The unwound rows are
+/// exactly the `(key, element)` pairs of `X`'s rows — but in ROW order rather than GROUP-major order, so only an
+/// outer aggregate that cannot see order is admitted: `count`, `min`, `max` (DISTINCT or not). A float `sum` / `avg`
+/// would re-associate, and a `collect` would reorder its list. The outer aggregate must not read the list (slot
+/// `k`). Keys and `e` are evaluated once per row of `X` either way, so the same evaluations raise. Returns the
+/// projected input and `k`.
+fn keyed_collect_unwind(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+) -> Option<(Plan, usize)> {
+    let Plan::Unwind {
+        input: folded,
+        list,
+        var_slot,
+        ordinal: None,
+    } = input
+    else {
+        return None;
+    };
+    let Plan::Aggregate {
+        input: x,
+        keys: inner_keys,
+        aggs: inner_aggs,
+    } = folded.as_ref()
+    else {
+        return None;
+    };
+    let k = inner_keys.len();
+    if k == 0 || *var_slot != k + 1 || !matches!(list.as_ref(), Expr::Slot(s) if *s == k) {
+        return None;
+    }
+    let [fold] = inner_aggs.as_slice() else {
+        return None;
+    };
+    if !matches!(fold.func, AggFn::Collect | AggFn::CollectList) || fold.distinct {
+        return None;
+    }
+    let e = fold.arg.as_ref()?;
+    if !aggs
+        .iter()
+        .all(|a| matches!(a.func, AggFn::Count | AggFn::Min | AggFn::Max))
+    {
+        return None;
+    }
+    let not_list = |s: usize| s != k && s <= k + 1;
+    if !keys.iter().all(|(_, x)| reads_only(x, &not_list))
+        || !aggs
+            .iter()
+            .all(|a| a.arg.as_ref().is_none_or(|x| reads_only(x, &not_list)))
+    {
+        return None;
+    }
+    let x = if fold.func == AggFn::CollectList {
+        Plan::Filter {
+            input: x.clone(),
+            pred: Expr::IsNull {
+                expr: Box::new(e.clone()),
+                negated: true,
+            },
+        }
+    } else {
+        x.as_ref().clone()
+    };
+    let mut items: Vec<(String, Expr)> = inner_keys.clone();
+    items.push(("unwound".to_string(), e.clone()));
+    Some((
+        Plan::Project {
+            input: Box::new(x),
+            items,
+        },
+        k,
+    ))
+}
+
 /// Item 2688: is this a Gremlin `dedup()` over a ONE-column input — `DistinctBy { key_slots: [0] }`
 /// whose input is one slot wide? Then it keeps exactly the rows a whole-row `Distinct` keeps: both key
 /// by `group_key_into` over that one column and keep the first occurrence. Only under an AGGREGATE,
@@ -3153,6 +3258,27 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                         .into_iter()
                         .map(|mut a| {
                             a.arg = a.arg.as_ref().map(to0);
+                            a
+                        })
+                        .collect(),
+                },
+                true,
+            )
+        }
+        // A KEYED collect unwound under an order-insensitive aggregate is the keyed stream (item 2728).
+        Plan::Aggregate { input, keys, aggs }
+            if keyed_collect_unwind(&input, &keys, &aggs).is_some() =>
+        {
+            let (projected, k) = keyed_collect_unwind(&input, &keys, &aggs).expect("checked");
+            let down = |e: &Expr| crate::exec::fastpath::remap_slot(e, k + 1, k);
+            (
+                Plan::Aggregate {
+                    input: Box::new(projected),
+                    keys: keys.iter().map(|(n, e)| (n.clone(), down(e))).collect(),
+                    aggs: aggs
+                        .into_iter()
+                        .map(|mut a| {
+                            a.arg = a.arg.as_ref().map(down);
                             a
                         })
                         .collect(),

@@ -44649,3 +44649,73 @@ fn the_fold_streams_source_and_endpoint_reads_tagged() {
         assert_eq!(render(&q, block), want, "block {block:?}: {q}");
     }
 }
+
+// ---- item 2728: a keyed collect unwound under an order-insensitive aggregate is the keyed stream ------------
+
+/// `WITH <keys>, collect(e) AS l FOR v IN l RETURN <count / min / max over keys and v>` drops the list: raw against
+/// optimized as multisets on a graph where `k` is stored NULL or absent on some vertices (collect_list skips
+/// them, so `count(*)` after the unwind counts only non-null elements). count(v), count(*), min, max, DISTINCT,
+/// two inner keys, an outer key reading the element. The Unwind STAYS for `sum` (row order would re-associate),
+/// for an outer read of the list, and for WITH ORDINALITY.
+#[test]
+fn a_keyed_collect_unwound_under_count_is_the_stream() {
+    let st = {
+        let n = 80usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val((i % 11) as f64))];
+                match i % 5 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 7) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        let mut s: u64 = 61;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let unwinds = |p: &Plan| format!("{p:?}").contains("Unwind");
+    let check = |q: &str, rewritten: bool| {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        assert_eq!(!unwinds(&opt), rewritten, "{q}: {opt:?}");
+        assert!(!r.is_empty(), "{q}");
+    };
+    let m = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)";
+    for ret in [
+        "WITH a, collect(z.k) AS l FOR v IN l RETURN a.n AS g, count(v) AS c",
+        "WITH a, collect(z.k) AS l FOR v IN l RETURN count(*) AS c",
+        "WITH a, collect(z.k) AS l FOR v IN l RETURN a.n AS g, min(v) AS lo, max(v) AS hi",
+        "WITH a, collect(z.k) AS l FOR v IN l RETURN a.n AS g, count(DISTINCT v) AS c",
+        "WITH a, x, collect(z.n) AS l FOR v IN l RETURN x.n AS g, count(*) AS c",
+        "WITH a, collect(z.n) AS l FOR v IN l RETURN v AS g, count(*) AS c",
+    ] {
+        check(&format!("{m} {ret}"), true);
+    }
+    for ret in [
+        "WITH a, collect(z.k) AS l FOR v IN l RETURN a.n AS g, sum(v) AS s",
+        "WITH a, collect(z.k) AS l FOR v IN l RETURN size(l) AS g, count(*) AS c",
+        // A DISTINCT collect dedups within each group; the stream would count every duplicate.
+        "WITH a, collect(DISTINCT z.k) AS l FOR v IN l RETURN a.n AS g, count(v) AS c",
+        "WITH a, collect(z.k) AS l FOR v IN l WITH ORDINALITY i RETURN max(i) AS c",
+    ] {
+        check(&format!("{m} {ret}"), false);
+    }
+}
