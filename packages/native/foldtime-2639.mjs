@@ -267,6 +267,8 @@ const SHAPES = {
   q12pathlen: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN sum(path_length(p)) AS s',
   q12distinct2end:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k AS g, z.k AS h',
+  // q12optional is TWO-hop OPTIONAL MATCH, which native REFUSES at parse and TS answers (item 2727,
+  // registered divergence) — it throws here by design until that is decided.
   q12optional: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x:P)-[:E]->(z:P) RETURN count(z) AS c',
   q12withcollect:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN sum(size(l)) AS s',
@@ -295,9 +297,8 @@ const SHAPES = {
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN sum(CASE WHEN z.k > 50 THEN 1 ELSE 0 END) AS s',
-  q13optcount:
-    'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k AS k, count(z) AS c',
-  q13unwind: 'MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l UNWIND l AS v RETURN sum(v) AS s',
+  q13optcount: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS k, count(z) AS c',
+  q13unwind: 'MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l FOR v IN l RETURN sum(v) AS s',
   q13orderlimit:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k AS k, count(*) AS c ORDER BY c DESC LIMIT 5',
   q13avggrp: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS k, avg(z.n) AS v',

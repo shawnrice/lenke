@@ -134150,6 +134150,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2727: FINDING + PROBES REPAIRED — native REFUSES a multi-hop GQL `OPTIONAL MATCH` at parse where TS answers (registered divergence, not taken in the perf loop); three round-12/13 probe rows fixed
+
+### THE FINDING
+
+Two probe rows (`q12optional`, `q13optcount`) THREW instead of timing. Narrowed natively:
+
+```text
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z) RETURN count(z)               parses
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z)             parses
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x)-[:E]->(z) RETURN count(z)     "expected RETURN, SET, REMOVE, WITH, INSERT, or MATCH"
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x:P)-[:E]->(z) RETURN count(z)   the same
+```
+
+The TS engine answers both multi-hop forms (6-vertex probe: one row per anchor, `count(z)` 1 where a complete two-hop path
+exists, 0 elsewhere). ISO GQL's `<optional match statement>` takes any graph pattern. So: a native CONFORMANCE GAP and an
+error-vs-answer divergence, registered in `cross-engine-divergences-open.md`. NOT implemented here — a multi-hop optional
+needs its own semantics decision (every optional variable NULL when no COMPLETE path exists; where a WHERE applies),
+possibly lowered through the already-supported `OPTIONAL CALL`; that is language work, not a perf lever.
+
+### THE PROBES
+
+- `q13unwind` used Cypher's `UNWIND`; ISO GQL spells it `FOR x IN list` (shipped July 2026). Fixed: 12.15 ms, 44.00 MiB
+  grown — a GQL `collect` immediately unwound under an aggregate, the GQL twin of item 2710's `fold().unfold()`, and the
+  next target.
+- `q13optcount` is now the ONE-hop form: 2.29 ms, 0 MiB.
+- `q12optional` stays two-hop as the divergence's probe, commented, and throws by design until it is decided.
+- `g13inE` (skipped by a case-sensitive shape grep in the census loop): 0.59 ms — not a target.
+
+No engine change; no gates beyond `bun run fmt` / `fmt:check`.
+
 ## Item 2726: SHIPPED — the streamed fold gets a SOURCE-TAGGED frontier mode: keys and arguments reading only the source and the endpoint stream as `[source, endpoint]` blocks from a tagged walk, with source-only keys grouped once per run — `RETURN a.k, avg(z.n)` over three hops 87.5-88.6 -> 51.7-52.1 ms (1.7x; 196 -> 117 at F=8), `RETURN a.k, count(*)` 64.9 -> 33.1 (2.0x), Gremlin `select('a').groupCount().by('k')` 64.9 -> 33.0 (2.0x)
 
 ### THE MECHANISM
