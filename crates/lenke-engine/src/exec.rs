@@ -4912,7 +4912,7 @@ fn frontier_ids(plan: &Plan, store: &Store) -> Option<Vec<u32>> {
         } => {
             // Must expand the CURRENT frontier (the last slot); a linear pattern
             // always does, but a hand-built plan might not.
-            if *from + 1 != chain_width(input)? {
+            if *from + 1 != frontier_walk_width(input)? {
                 return None;
             }
             let src = frontier_ids(input, store)?;
@@ -4937,10 +4937,17 @@ fn frontier_ids(plan: &Plan, store: &Store) -> Option<Vec<u32>> {
             input,
             pred: Expr::IsLabeled { slot, labels },
         } => {
-            if *slot + 1 != chain_width(input)? {
+            if *slot + 1 != frontier_walk_width(input)? {
                 return None; // the filter must test the current frontier
             }
             Some(keep_labeled(frontier_ids(input, store)?, labels, store))
+        }
+        Plan::Filter { input, pred } => {
+            let w = frontier_walk_width(input)?;
+            if !endpoint_pred(pred, w) {
+                return None;
+            }
+            keep_by_pred(frontier_ids(input, store)?, pred, w - 1, store)
         }
         _ => None,
     }
@@ -4977,7 +4984,7 @@ pub(super) fn frontier_ids_from(plan: &Plan, store: &Store, seed: &[u32]) -> Opt
             double_loops,
             ..
         } => {
-            if *from + 1 != chain_width(input)? {
+            if *from + 1 != frontier_walk_width(input)? {
                 return None;
             }
             let src = frontier_ids_from(input, store, seed)?;
@@ -4996,7 +5003,7 @@ pub(super) fn frontier_ids_from(plan: &Plan, store: &Store, seed: &[u32]) -> Opt
             input,
             pred: Expr::IsLabeled { slot, labels },
         } => {
-            if *slot + 1 != chain_width(input)? {
+            if *slot + 1 != frontier_walk_width(input)? {
                 return None;
             }
             Some(keep_labeled(
@@ -5004,6 +5011,13 @@ pub(super) fn frontier_ids_from(plan: &Plan, store: &Store, seed: &[u32]) -> Opt
                 labels,
                 store,
             ))
+        }
+        Plan::Filter { input, pred } => {
+            let w = frontier_walk_width(input)?;
+            if !endpoint_pred(pred, w) {
+                return None;
+            }
+            keep_by_pred(frontier_ids_from(input, store, seed)?, pred, w - 1, store)
         }
         _ => None,
     }
@@ -5120,14 +5134,69 @@ pub(super) fn frontier_walkable(plan: &Plan) -> bool {
     match plan {
         Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => true,
         Plan::Expand { input, from, .. } => {
-            chain_width(input).is_some_and(|w| *from + 1 == w) && frontier_walkable(input)
+            frontier_walk_width(input).is_some_and(|w| *from + 1 == w) && frontier_walkable(input)
         }
         Plan::Filter {
             input,
             pred: Expr::IsLabeled { slot, .. },
-        } => chain_width(input).is_some_and(|w| *slot + 1 == w) && frontier_walkable(input),
+        } => frontier_walk_width(input).is_some_and(|w| *slot + 1 == w) && frontier_walkable(input),
+        // Item 2679: any predicate reading only the ENDPOINT (see `keep_by_pred`).
+        Plan::Filter { input, pred } => {
+            frontier_walk_width(input).is_some_and(|w| endpoint_pred(pred, w))
+                && frontier_walkable(input)
+        }
         _ => false,
     }
+}
+
+/// Item 2679: the slot count of a chain a FRONTIER WALK can traverse — `chain_width`, additionally
+/// seeing through an ENDPOINT predicate filter. Read only by the walk itself (`frontier_walkable`,
+/// `frontier_ids`, `frontier_ids_from`, `chain_leaf`) and by the streamed fold's frontier gate, all of
+/// which RE-APPLY that predicate (`keep_by_pred`). NOT a widening of `chain_width`, whose 18 callers
+/// re-check only labels — handing them a property filter would be item 1135's wrong count.
+pub(super) fn frontier_walk_width(plan: &Plan) -> Option<usize> {
+    match plan {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => Some(1),
+        Plan::Expand {
+            input, bind_edge, ..
+        } => Some(frontier_walk_width(input)? + if *bind_edge { 2 } else { 1 }),
+        Plan::Filter {
+            input,
+            pred: Expr::IsLabeled { .. },
+        } => frontier_walk_width(input),
+        Plan::Filter { input, pred } => {
+            let w = frontier_walk_width(input)?;
+            endpoint_pred(pred, w).then_some(w)
+        }
+        _ => None,
+    }
+}
+
+/// Item 2679: does `pred` read nothing but the endpoint of a chain `w` wide — so a frontier walk can
+/// apply it to the frontier ids alone? (`refs_only_slot` already refuses subqueries and path reads.)
+fn endpoint_pred(pred: &Expr, w: usize) -> bool {
+    w >= 1 && crate::exec::fastpath::refs_only_slot(pred, w - 1)
+}
+
+/// Item 2679: keep the frontier ids whose ENDPOINT predicate holds — the general `Filter`'s meaning,
+/// by the general evaluator: `pred` retargeted to slot 0 over a one-column `Nodes` batch, kept where
+/// `as_truth` says TRUE (the three-valued mask; UNKNOWN dropped), order preserved. `None` on any
+/// evaluation error, so a frontier route DECLINES and the general path raises (or, with its ordered
+/// short-circuit, never meets) the fault. A filtered multi-hop sum fell off every frontier route
+/// (`WHERE z.k > 50 RETURN sum(z.k)`: 60 ms against 17 unfiltered).
+fn keep_by_pred(ids: Vec<u32>, pred: &Expr, slot: usize, store: &Store) -> Option<Vec<u32>> {
+    let p = crate::exec::fastpath::remap_slot(pred, slot, 0);
+    let b = Batch::single(Col::Nodes(ids));
+    let mask = as_truth(&eval(&p, store, &b).ok()?).ok()?;
+    let Col::Nodes(ids) = b.slots.into_iter().next()? else {
+        return None;
+    };
+    Some(
+        ids.into_iter()
+            .zip(mask)
+            .filter_map(|(id, m)| (m == Some(true)).then_some(id))
+            .collect(),
+    )
 }
 
 /// The LEAF of a pure Scan/Expand chain — the plan `frontier_ids` seeds from.
@@ -5138,6 +5207,12 @@ pub(super) fn chain_leaf(plan: &Plan) -> &Plan {
             input,
             pred: Expr::IsLabeled { .. },
         } => chain_leaf(input),
+        // An endpoint predicate (item 2679) is walked through like a label test.
+        Plan::Filter { input, pred }
+            if frontier_walk_width(input).is_some_and(|w| endpoint_pred(pred, w)) =>
+        {
+            chain_leaf(input)
+        }
         other => other,
     }
 }

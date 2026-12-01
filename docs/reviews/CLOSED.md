@@ -134150,6 +134150,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2679: SHIPPED — the frontier walk applies an ENDPOINT predicate, so a filtered multi-hop sum takes the fold's frontier mode: GQL `WHERE z.k > 50 RETURN sum(z.k)` 60.0-60.3 -> 37.6-38.1 ms (1.6x), Gremlin `has('k', gt(50)).values('k').sum()` 48.1-48.2 -> 27.3-28.0 ms (1.75x)
+
+### PRICED
+
+Every spelling of a filtered three-hop sum cost about the same — GQL `WHERE` 60 ms, `WITH .. WHERE`
+61, Gremlin `has()` 48, `is()` 69 — so no spelling gap: a filtered sum is 3-4x the unfiltered one
+(17 ms). The unfiltered sum rides the streamed fold's FRONTIER mode (one node column per block, the
+property read straight off its column); a filter on the endpoint sent the fold to the general per-row
+body, because a frontier walk saw through LABEL filters only.
+
+### THE CHANGE (exec.rs, aggregation.rs)
+
+- `keep_by_pred`: keep the frontier ids whose predicate holds — by the GENERAL evaluator, the predicate
+  retargeted to slot 0 over a one-column `Nodes` batch, kept where `as_truth` says TRUE (UNKNOWN
+  dropped), order preserved; `None` on any evaluation error, so a frontier route DECLINES and the
+  general path raises (or, with its ordered short-circuit, never meets) the fault.
+- `frontier_walkable` / `frontier_ids` / `frontier_ids_from` / `chain_leaf` see through a `Filter`
+  whose predicate reads ONLY the endpoint (`refs_only_slot`, which refuses subqueries and path reads)
+  and apply it with `keep_by_pred`.
+- `frontier_walk_width`: `chain_width` additionally seeing through such a filter — read ONLY by the walk
+  functions and the fold's frontier gate, all of which re-apply the predicate. **`chain_width` itself
+  is NOT widened**: its 18 callers re-check labels only (item 1135's documented wrong-count trap), and
+  the first draft, which left the fold's gate on `chain_width`, engaged nowhere — measured flat — which
+  is how the gate was found.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                    HEAD -> POST (ms)
+    WHERE z.k > 50 RETURN sum(z.k)             F=6   59.96-60.33 -> 37.64-38.05   1.6x
+                                               F=2    2.74-2.78  ->  1.64-1.65
+    has('k', gt(50)).values('k').sum()         F=6   48.05-48.22 -> 27.34-27.96   1.75x
+    values('k').is(gt(50)).sum()   (a Project arg; not frontier)     68.3 -> 68.8   flat
+    WHERE z.k > 50 count / has(k, gt(50)).count()  (their own routes, CONTROL)      flat
+    hop3sum (CONTROL)                                                              flat
+```
+
+### TEETH
+
+`an_endpoint_property_filter_is_walkable_and_applied` (replaces `a_property_filter_is_not_walkable`,
+which pinned the old contract): an endpoint predicate IS walkable, `frontier_walk_width` sees through
+it, `chain_width` still does NOT, and `frontier_ids` equals the pulled endpoint column; a predicate on
+the SOURCE slot is not walkable. `the_fold_frontier_mode_takes_an_endpoint_filter` — keyless and
+grouped, `sum` / `count` / `min`, predicates that are UNKNOWN on a missing property (`z.k > 5` where `k`
+is absent, `z.k IS NULL`, an `OR`), at forced blocks 1 and 7, against `aggregate(pull(..))` called
+directly, and the frontier-served counter must move; a RAISING predicate (`z.k / 0 > 1`) declines
+while the general path raises.
+
+Five mutants behind the baseline gate, all caught: `pred-ignored` (8 rows), `unknown-kept` (5),
+`any-slot-is-endpoint` (10), `width-sees-any-filter`, `fold-gate-chain-width`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1495 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2678: SHIPPED — a filter on a projected value moves below the projection: Gremlin `values('k').is(gt(50)).count()` 127 -> 0.92 ms (~138x, now `has('k', gt(50))`'s cost) and GQL `WITH z.k AS k WHERE k > 50 RETURN count(*)` 105 -> 1.78 ms (~59x, now `WHERE z.k > 50`'s) — two SPELLING gaps closed
 
 ### THE DISCOVERY SWEEP, round 8 (`alloc:wasm`, N=20,000, F=6) — memory is bounded; speed priced

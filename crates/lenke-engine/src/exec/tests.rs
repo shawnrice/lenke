@@ -38584,16 +38584,88 @@ fn a_label_filter_off_the_frontier_slot_is_refused() {
     assert!(frontier_walkable(&labeled(hop(scan("P"), 0), 1, &["Q"])));
 }
 
-/// `frontier_walkable` sees through a LABEL filter and nothing else: a property filter is not a
-/// frontier walk. Its `Filter` arm is masked in the fold by `chain_width`, which also sees through
-/// labels only — so the fold's own tests cannot reach this check, and a direct call must.
+/// Item 2679 changed this contract. A frontier walk now sees through an ENDPOINT predicate filter
+/// and RE-APPLIES it (`keep_by_pred`), so it is walkable and `frontier_walk_width` sees through it —
+/// but `chain_width` must STILL refuse it (its 18 callers re-check labels only; item 1135), and a
+/// predicate on a NON-endpoint slot is still not a frontier walk.
 #[test]
-fn a_property_filter_is_not_walkable() {
-    let prop_filtered = Plan::Filter {
+fn an_endpoint_property_filter_is_walkable_and_applied() {
+    let st = fold_fixture(60, 3);
+    let on_endpoint = Plan::Filter {
         input: Box::new(hop(scan("P"), 0)),
         pred: cmp(CompareOp::Gt, prop(1, "k"), lit(n(1.0))),
     };
-    assert!(!frontier_walkable(&prop_filtered));
+    assert!(frontier_walkable(&on_endpoint));
+    assert_eq!(frontier_walk_width(&on_endpoint), Some(2));
+    assert_eq!(
+        chain_width(&on_endpoint),
+        None,
+        "chain_width must not see through it"
+    );
+    let pulled = pull(&on_endpoint, &st, false).unwrap();
+    let Col::Nodes(want) = pulled.slot(1) else {
+        panic!("a node endpoint")
+    };
+    assert_eq!(
+        frontier_ids(&on_endpoint, &st).unwrap(),
+        *want,
+        "the walk applies the predicate"
+    );
+    let on_source = Plan::Filter {
+        input: Box::new(hop(scan("P"), 0)),
+        pred: cmp(CompareOp::Gt, prop(0, "k"), lit(n(1.0))),
+    };
+    assert!(!frontier_walkable(&on_source));
+    assert_eq!(frontier_walk_width(&on_source), None);
+}
+
+/// The streamed fold's FRONTIER mode over a chain with an endpoint predicate (item 2679): keyless
+/// and grouped, sum / count / min, predicates that yield UNKNOWN on a missing property, at forced
+/// blocks 1 and 7 — against `aggregate(pull(..))` called directly, every cell. A RAISING predicate
+/// must decline (the fold returns `None`) while the general path raises.
+#[test]
+fn the_fold_frontier_mode_takes_an_endpoint_filter() {
+    let st = null_bearing_fixture();
+    let render = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    for q in [
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 5 RETURN sum(z.k) AS s, count(*) AS c",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 5 OR z.s = 's3' RETURN min(z.k) AS m",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k IS NULL RETURN count(*) AS c",
+        "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k < 7 RETURN z.s AS g, sum(z.k) AS s",
+    ] {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let want =
+            render(&aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap());
+        for block in [1usize, 7] {
+            let before = FOLD_FRONTIER_SERVED.with(|c| c.get());
+            let got = with_fold_block(block, || try_streamed_fold(&input, &keys, &aggs, &st))
+                .unwrap_or_else(|| panic!("declined at block {block}: {q}"));
+            assert!(
+                FOLD_FRONTIER_SERVED.with(|c| c.get()) > before,
+                "not frontier mode: {q}"
+            );
+            assert_eq!(render(&got), want, "block {block}: {q}");
+        }
+    }
+    let q = "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k / 0 > 1 RETURN sum(z.k) AS s";
+    let (input, keys, aggs) = optimized_aggregate(q, &st);
+    assert!(
+        with_fold_block(7, || try_streamed_fold(&input, &keys, &aggs, &st)).is_none(),
+        "{q}"
+    );
+    // The general path raises — in the pull's filter, or in the aggregate.
+    let general = pull(&input, &st, false).and_then(|b| aggregate(&b, &st, &keys, &aggs));
+    assert!(general.is_err(), "{q}");
 }
 
 // ---- item 2644: try_node_grouped_count sees through the ENDPOINT's label filter ---------------

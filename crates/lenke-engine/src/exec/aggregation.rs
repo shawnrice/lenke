@@ -1270,13 +1270,17 @@ pub(super) fn try_streamed_fold(
     // per row: that route measured 1.05-1.17x faster than the full-row fold for exactly this
     // reason, and this keeps its narrow work while bounding its peak (97.63 MiB at fanout 6 for
     // ONE `sum`). Otherwise the chain streams through `pull_body`.
-    let frontier_slot = chain_width(input).map(|w| w - 1).filter(|&last| {
-        frontier_walkable(input)
-            && keys.iter().all(|(_, e)| refs_only_slot(e, last))
-            && aggs
-                .iter()
-                .all(|a| a.arg.as_ref().is_none_or(|e| refs_only_slot(e, last)))
-    });
+    // `frontier_walk_width` (item 2679): the frontier walk below re-applies an endpoint predicate, so
+    // a filtered chain (`WHERE z.k > 50 RETURN sum(z.k)`) can take frontier mode too.
+    let frontier_slot = super::frontier_walk_width(input)
+        .map(|w| w - 1)
+        .filter(|&last| {
+            frontier_walkable(input)
+                && keys.iter().all(|(_, e)| refs_only_slot(e, last))
+                && aggs
+                    .iter()
+                    .all(|a| a.arg.as_ref().is_none_or(|e| refs_only_slot(e, last)))
+        });
     let (body, ids) = match frontier_slot {
         Some(_) => (None, frontier_ids(chain_leaf(input), store)?),
         None => {

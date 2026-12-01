@@ -177,6 +177,11 @@ const SHAPES = {
   q8withwhere:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k WHERE k > 50 RETURN count(*) AS c',
   g8issum: "g.V().out('E').out('E').out('E').values('k').is(gt(50)).sum()",
+  // Item 2679 pricing.
+  q9gtsum: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE z.k > 50 RETURN sum(z.k) AS s',
+  q9withsum:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k WHERE k > 50 RETURN sum(k) AS s',
+  g9hasgtsum: "g.V().out('E').out('E').out('E').has('k', gt(50)).values('k').sum()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',
