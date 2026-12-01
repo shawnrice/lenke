@@ -1090,3 +1090,113 @@ fn closeness_matches_the_bfs_distances_formula() {
         }
     }
 }
+
+/// Item 2762: unweighted `betweenness` walks a once-built `Csr` instead of `for_each_nbr` per source. The ORACLE is the
+/// previous Brandes code, kept here verbatim over `for_each_nbr`, compared EXACTLY (the CSR preserves neighbour order,
+/// so every `sigma` sum and predecessor list is the same). Random DIRECTED graphs, where reversing the edges changes the
+/// answer — the existing betweenness tests could not tell a reversed walk apart (a mutant that built the CSR on `In`
+/// survived them all) — under four label filters, with and without pivots, serial and on eight threads.
+#[test]
+fn betweenness_matches_the_for_each_nbr_reference() {
+    fn reference(
+        store: &Store,
+        edge_label: Option<&str>,
+        pivots: Option<usize>,
+    ) -> Vec<(u32, f64)> {
+        let n = store.node_count();
+        let live = store.all_nodes();
+        let nlive = live.len();
+        let sources: Vec<u32> = match pivots {
+            Some(k) if k > 0 && k < nlive => (0..k).map(|i| live[i * nlive / k]).collect(),
+            _ => live.clone(),
+        };
+        let want = want_etype(store, edge_label);
+        let mut cb = vec![0f64; n];
+        for &s in &sources {
+            let mut sigma = vec![0f64; n];
+            let mut pred = PredLists::new(n);
+            let mut dist = vec![f64::INFINITY; n];
+            let mut stack: Vec<u32> = Vec::new();
+            sigma[s as usize] = 1.0;
+            dist[s as usize] = 0.0;
+            let mut queue = std::collections::VecDeque::new();
+            queue.push_back(s);
+            while let Some(v) = queue.pop_front() {
+                stack.push(v);
+                let dv = dist[v as usize];
+                if let Some(w) = want {
+                    for_each_nbr(store, v, Dir::Out, w, |to| {
+                        if dist[to as usize].is_infinite() {
+                            dist[to as usize] = dv + 1.0;
+                            queue.push_back(to);
+                        }
+                        if dist[to as usize] == dv + 1.0 {
+                            sigma[to as usize] += sigma[v as usize];
+                            pred.push(to as usize, v);
+                        }
+                    });
+                }
+            }
+            let mut delta = vec![0f64; n];
+            for &w in stack.iter().rev() {
+                let coeff = 1.0 + delta[w as usize];
+                for v in pred.iter(w as usize) {
+                    delta[v as usize] += (sigma[v as usize] / sigma[w as usize]) * coeff;
+                }
+                if w != s {
+                    cb[w as usize] += delta[w as usize];
+                }
+            }
+        }
+        // The engine's pivot scaling, copied as-is: a sampled run is scaled up to a full-graph estimate.
+        if sources.len() < nlive {
+            let scale = nlive as f64 / sources.len() as f64;
+            for c in &mut cb {
+                *c *= scale;
+            }
+        }
+        live.into_iter().map(|v| (v, cb[v as usize])).collect()
+    }
+
+    for seed in 1..=8u64 {
+        let mut b = Builder::default();
+        let n = 25 + (seed as usize % 3) * 11;
+        let ids: Vec<u32> = (0..n).map(|_| b.node(&["N"], &[])).collect();
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = || {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) as usize
+        };
+        for i in 3..n {
+            for _ in 0..(1 + next() % 3) {
+                b.edge(
+                    ids[i],
+                    ids[next() % n],
+                    if next() % 3 == 0 { "B" } else { "A" },
+                );
+            }
+        }
+        let st = b.build();
+        for label in [None, Some("A"), Some("B"), Some("NOPE")] {
+            for pivots in [None, Some(7)] {
+                let want = reference(&st, label, pivots);
+                assert_eq!(
+                    betweenness(&st, label, None, pivots, 1),
+                    want,
+                    "seed {seed} {label:?} {pivots:?} serial"
+                );
+                assert_eq!(
+                    betweenness(&st, label, None, pivots, 8),
+                    want,
+                    "seed {seed} {label:?} {pivots:?} 8 threads"
+                );
+            }
+        }
+        assert!(
+            reference(&st, None, None).iter().any(|&(_, c)| c > 0.0),
+            "seed {seed}: some betweenness"
+        );
+    }
+}

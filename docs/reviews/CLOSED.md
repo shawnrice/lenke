@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2762: SHIPPED (small) — unweighted `closeness` and `betweenness` walk one `Csr` built per call instead of `for_each_nbr` per source: closeness 44.9 -> 40.3 ms (-10%), betweenness flat (168 -> 166, noise). AND a betweenness test gap closed: a REVERSED-direction walk survived every existing betweenness test
+
+### PRICED
+
+After item 2761, each source's BFS still walked `store.out(v)` — a 12-byte `Adj` per edge with a type test — once per
+source. `label_propagation` already builds a `Csr` (4-byte neighbour ids, built once from `for_each_nbr` in the SAME
+order, so its own doc comment guarantees byte-identical results) and walks that. Betweenness's per-source allocations
+(~32 B a node: `sigma`, `dist`, `delta` as f64 plus `PredLists`' `head` / `tail`) were priced at ~5% of its ~84 µs a
+source — below what this bench resolves — and not taken.
+
+### THE CHANGE (algo.rs)
+
+`closeness` and `betweenness` build `Csr::build(store, Dir::Out, want, n)` once when the run is unweighted and the label
+is known; `bfs_distance_sum` (item 2761) and `betweenness_source`'s unweighted branch loop over `csr.nbrs(v)`. An unknown
+label builds no `Csr` and traverses nothing, as before; the weighted (Dijkstra) branches still walk the store.
+
+### MEASURED (native `algo_bench -- run`, head and post side by side, three rounds)
+
+```text
+                   HEAD                        POST
+    closeness      45.45 / 44.75 / 44.35   ->  39.85 / 40.37 / 40.54 ms    -10%, consistent
+    betweenness   168.57 / 167.83 / 168.47 -> 165.59 / 164.91 / 166.67     -1.5%: noise, NOT claimed
+    label_prop(10) 24.95 / 24.53 / 25.00   ->  24.77 / 24.52 / 24.52       control
+```
+
+Betweenness's cost is not the walk: it is the predecessor arena pushes and the f64 divisions of the back-propagation,
+which this does not touch. Kept for betweenness anyway — identical answers, no cost, and one code path for both BFSes.
+
+### TEETH — AND THE GAP THE MUTANT FOUND
+
+Mutant `betweenness-csr-in` (build the betweenness CSR on `Dir::In`, i.e. walk every edge BACKWARDS) **SURVIVED the
+whole suite**: the existing betweenness tests use fixtures whose values do not change when every edge is reversed.
+`betweenness_matches_the_for_each_nbr_reference` closes it: the previous Brandes code, kept verbatim in the test over
+`for_each_nbr`, as the ORACLE, compared EXACTLY on eight random DIRECTED graphs under four label filters, with and
+without pivots, serial and on eight threads. (Its first draft failed against the real engine — my reference omitted the
+`nlive / k` pivot scaling the engine applies; copied in, it passes, and it fails the mutant.) `closeness-csr-in` was
+already caught by item 2761's oracle and the existing closeness tests.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1562 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2761: SHIPPED — unweighted `closeness` sums distances from a reused per-worker scratch BFS instead of building `bfs_distances`' full result per source: 53.7-54.3 -> 44.7-46.0 ms (1.2x) at 2,000 nodes, identical values
 
 ### PRICED BY READING

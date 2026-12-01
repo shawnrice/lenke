@@ -1012,6 +1012,11 @@ pub fn closeness(
     // itself is over `bfs_distances`/`dijkstra_dist` output in ascending id, unchanged.
     let want = want_etype(store, edge_label);
     let n = store.node_count();
+    // One CSR for every source's unweighted BFS (item 2762).
+    let csr = match (weight_property, want) {
+        (None, Some(w)) => Some(Csr::build(store, Dir::Out, w, n)),
+        _ => None,
+    };
     let closeness_of = |s: u32, scratch: &mut (Vec<u32>, Vec<u32>)| -> (u32, f64) {
         let sum = match weight_property {
             // The same reached set the TS engine sums (the source at 0 included). Summed in BFS order rather than
@@ -1019,7 +1024,7 @@ pub fn closeness(
             // is exact in any order. A reused distance array and queue per worker (item 2761) — `bfs_distances`
             // allocated an `Option<u32>` array of the node count, a `VecDeque` and a result vector of every reached
             // pair per SOURCE, only for this to add the distances up.
-            None => bfs_distance_sum(store, s, want, &mut scratch.0, &mut scratch.1),
+            None => bfs_distance_sum(store, s, csr.as_ref(), &mut scratch.0, &mut scratch.1),
             Some(wk) => {
                 let dist = dijkstra_dist(store, s, Dir::Out, edge_label, wk);
                 let mut acc = 0.0f64;
@@ -1056,16 +1061,16 @@ pub fn closeness(
 
 /// The sum of unweighted out-distances from `s` to every node it reaches — `bfs_distances` summed, without building
 /// its result (item 2761). `dist` is all `u32::MAX` on entry and is left so: only the visited nodes, which are exactly
-/// `queue`'s contents, are reset. `want` is `want_etype`'s answer: `None` (an unknown label) reaches nothing but the
-/// source, whose distance is 0.
+/// `queue`'s contents, are reset. `csr` is the caller's out-adjacency (item 2762); `None` (an unknown label) reaches
+/// nothing but the source, whose distance is 0.
 fn bfs_distance_sum(
     store: &Store,
     s: u32,
-    want: Option<Option<u32>>,
+    csr: Option<&Csr>,
     dist: &mut [u32],
     queue: &mut Vec<u32>,
 ) -> f64 {
-    let Some(want) = want else {
+    let Some(csr) = csr else {
         return 0.0;
     };
     if (s as usize) >= dist.len() || !store.is_alive(s) {
@@ -1081,12 +1086,12 @@ fn bfs_distance_sum(
         head += 1;
         let d = dist[v as usize];
         sum += u64::from(d);
-        for_each_nbr(store, v, Dir::Out, want, |nbr| {
+        for &nbr in csr.nbrs(v) {
             if dist[nbr as usize] == u32::MAX {
                 dist[nbr as usize] = d + 1;
                 queue.push(nbr);
             }
-        });
+        }
     }
     for &v in queue.iter() {
         dist[v as usize] = u32::MAX;
@@ -1275,6 +1280,11 @@ pub fn betweenness(
     };
     let want = want_etype(store, edge_label);
     let mut cb = vec![0f64; n];
+    // One CSR for every source's unweighted BFS (item 2762); the weighted path walks the store as before.
+    let csr = match (weight_property, want) {
+        (None, Some(w)) => Some(Csr::build(store, Dir::Out, w, n)),
+        _ => None,
+    };
 
     // Each source's dependency contribution is fully independent (its own SSSP + back-
     // prop); the ONLY cross-source state is `cb`. `betweenness_source` returns that
@@ -1290,7 +1300,7 @@ pub fn betweenness(
             for part in sources.chunks(chunk) {
                 let parts: Vec<Vec<(u32, f64)>> = part
                     .par_iter()
-                    .map(|&s| betweenness_source(store, s, n, want, weight_property))
+                    .map(|&s| betweenness_source(store, s, n, want, weight_property, csr.as_ref()))
                     .collect();
                 for contrib in &parts {
                     for &(w, d) in contrib {
@@ -1301,7 +1311,7 @@ pub fn betweenness(
         });
     } else {
         for &s in &sources {
-            for (w, d) in betweenness_source(store, s, n, want, weight_property) {
+            for (w, d) in betweenness_source(store, s, n, want, weight_property, csr.as_ref()) {
                 cb[w as usize] += d;
             }
         }
@@ -1310,7 +1320,7 @@ pub fn betweenness(
     {
         let _ = threads;
         for &s in &sources {
-            for (w, d) in betweenness_source(store, s, n, want, weight_property) {
+            for (w, d) in betweenness_source(store, s, n, want, weight_property, csr.as_ref()) {
                 cb[w as usize] += d;
             }
         }
@@ -1415,6 +1425,7 @@ fn betweenness_source(
     n: usize,
     want: Option<Option<u32>>,
     weight_property: Option<&str>,
+    csr: Option<&Csr>,
 ) -> Vec<(u32, f64)> {
     // By EDGE ID, not primary type: `edge_carries_type` consults the whole label
     // set, so a multi-label edge matches the same way it does for a query (see
@@ -1465,8 +1476,11 @@ fn betweenness_source(
         while let Some(v) = queue.pop_front() {
             stack.push(v);
             let dv = dist[v as usize];
-            if let Some(w) = want {
-                for_each_nbr(store, v, Dir::Out, w, |to| {
+            // The out-neighbours from the caller's `Csr` (item 2762) — built once per call in the SAME order
+            // `for_each_nbr` yields, so every `sigma` sum and predecessor list is identical — instead of a 12-byte
+            // `Adj` walk with a type test per edge, per source. `None` exactly when `want` is (an unknown label).
+            if let Some(csr) = csr {
+                for &to in csr.nbrs(v) {
                     if dist[to as usize].is_infinite() {
                         dist[to as usize] = dv + 1.0;
                         queue.push_back(to);
@@ -1477,7 +1491,7 @@ fn betweenness_source(
                         sigma[to as usize] += sigma[v as usize];
                         pred.push(to as usize, v);
                     }
-                });
+                }
             }
         }
     }
