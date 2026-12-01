@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2747: SHIPPED — a created node's and edge's synthesized external id is formatted on the STACK, not by `to_string()` / `format!` into a `String` plus an `Arc` that were both dropped at once: edge insert 2.13 -> 1.39 ms (1.5x) over 20,000 edges; node insert ~5% (inside noise, not claimed). And node insert's remaining cost is PRICED: ~31% is the external-id map insert
+
+### PRICED
+
+`q15insertnode` (20,000 nodes) 5.5 ms against `q15insertedge` 2.1: ~270 ns a node. A build-only floor skipping
+`add_node_with_id`'s `ext_to_node.insert` took node insert to **3.76 ms** and `addV` 5.00 -> **3.62** — the external-id
+map is ~31% of a node insert. It is already an `FnvMap<GStr, u32>`, so the ~85 ns is the table's cache misses at
+~40,000 entries, not hashing. The lever there is a DESIGN — synthesized ids resolved arithmetically instead of stored
+(`"123"` -> node 123), with the duplicate rule for an explicit string id that collides with one — not one item.
+Recorded, not taken.
+
+### THE CHANGE (store.rs, `add_node` / `add_edge`)
+
+`add_node` built `Arc::from(self.node_count.to_string().as_str())` and `add_edge` `Arc::from(format!("e{}", ..))` —
+a heap `String` and an `Arc` per element — only to pass a `&str` to `add_node_with_id` / `add_edge_with_id`, which
+stores a `GStr` (inline for any string up to 12 bytes, so these ids never allocate there). `synth_id` writes
+`prefix` + decimal digits into a 24-byte stack buffer instead.
+
+### MEASURED (wasm, N=20,000, fanout 6, three rounds)
+
+```text
+    row              HEAD (2746)              POST
+    q15insertedge    2.22 / 2.08 / 2.10  ->  1.40 / 1.38 / 1.39 ms     1.5x — `format!` was the cost
+    q15insertnode    5.25 / 5.33 / 5.39  ->  5.00 / 5.04 / 4.98        ~5%, consistent, but inside the noise
+    g16addv          4.86 / 4.97 / 5.13  ->  4.97 / 4.78 / 4.89        mixed
+```
+
+**THE NOISE FLOOR, MEASURED BY ACCIDENT.** The first "post" build carried NO change — the patch's anchor missed (it had
+been read through a comment-stripping view), its assertion fired, and the unchanged code was rebuilt. Head against that
+identical code read `q16insertpath` 9.49 / 9.49 vs 9.10 / 8.91 and `q15insertnode` 5.30 / 5.32 vs 5.42 / 5.20: **up to
+~6% between identical builds on these rows**, which is why the node figure is not claimed. (Caught by the assertion,
+and by `git diff` showing nothing, before any number was believed.)
+
+### TEETH
+
+`synthesized_ids_match_the_formatted_ones`: `synth_id` against `to_string()` and `format!("e{n}")` at every power of ten
+and its neighbours up to `u64::MAX`, plus 0, 9, 10, 99, `u32::MAX`; then twelve inserted nodes and twelve edges found by
+exactly those ids (`node_by_ext`, `edge_by_ext`, `edge_ext_id`) — past one digit, which existing tests never reach.
+
+Four mutants behind the baseline gate, all caught: `digit-off` (eight existing tests), `prefix-dropped` and
+`edge-no-prefix` (an existing NDJSON dump test too), and `stop-early` — a multi-digit truncation — ONLY by the new test.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1558 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2746: SHIPPED — Gremlin `g.E().hasLabel(T…)` reads the named types' edges directly instead of collecting, sorting and label-testing EVERY edge: `g.E().hasLabel('F').values('k').count()` 10.1 -> 0.45 ms (22x), `g.E().hasLabel('F').drop()` 3.6 -> 1.3 (2.8x), and with no matching edges 1.7 -> 0.03
 
 ### ROUND 16 OPENED: Gremlin write steps and GQL's compound writes (wasm, N=20,000, fanout 6)

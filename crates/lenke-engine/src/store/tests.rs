@@ -3574,3 +3574,51 @@ fn a_rolled_back_delete_restores_exactly_the_present_cells() {
     assert_eq!(cells(&st), before);
     assert_eq!(st.labels_of(v), vec!["P".to_string(), "Q".to_string()]);
 }
+
+/// Item 2747: the synthesized external ids are formatted on the stack. They must be byte-identical to the
+/// `to_string()` / `format!("e{}")` they replace — every digit count, the boundaries, and the extremes — and an
+/// inserted node and edge must be findable by exactly that id.
+#[test]
+fn synthesized_ids_match_the_formatted_ones() {
+    let mut cases: Vec<u64> = vec![
+        0,
+        1,
+        9,
+        10,
+        99,
+        100,
+        101,
+        1_000,
+        65_535,
+        u64::from(u32::MAX),
+        u64::MAX,
+    ];
+    let mut p: u64 = 1;
+    while p < u64::MAX / 10 {
+        cases.extend([p - 1, p, p + 1]);
+        p *= 10;
+    }
+    for n in cases {
+        let mut buf = [0u8; 24];
+        assert_eq!(synth_id(&mut buf, "", n), n.to_string(), "node id {n}");
+        let mut buf = [0u8; 24];
+        assert_eq!(synth_id(&mut buf, "e", n), format!("e{n}"), "edge id {n}");
+    }
+
+    let mut st = Store::default();
+    let ids: Vec<u32> = (0..12).map(|_| st.add_node(&["P"], &[])).collect();
+    for &id in &ids {
+        assert_eq!(st.node_by_ext(&id.to_string()), Some(id));
+    }
+    let e = st.add_edge(ids[0], ids[11], "R");
+    for _ in 0..10 {
+        st.add_edge(ids[1], ids[2], "R");
+    }
+    let e11 = st.add_edge(ids[3], ids[4], "R");
+    assert_eq!(st.edge_by_ext(&format!("e{e}")), Some(e));
+    assert_eq!(st.edge_by_ext(&format!("e{e11}")), Some(e11));
+    assert_eq!(
+        st.edge_ext_id(e11).map(|g| g.to_string()),
+        Some(format!("e{e11}"))
+    );
+}

@@ -3765,8 +3765,11 @@ impl Store {
         // A created node mints its external id from its dense id (stable for the
         // life of the store — dense ids are never reused). Ingest supplies the
         // file's id via `add_node_with_id`.
-        let ext: Arc<str> = Arc::from(self.node_count.to_string().as_str());
-        self.add_node_with_id(&ext, labels, props)
+        // Formatted on the STACK (item 2747): it was a `to_string()` and an `Arc` per node, both dropped at once —
+        // `add_node_with_id` takes a `&str` and stores a `GStr`, inline for an id this short.
+        let mut buf = [0u8; 24];
+        let ext = synth_id(&mut buf, "", self.node_count as u64);
+        self.add_node_with_id(ext, labels, props)
     }
 
     /// Add a node carrying an explicit external id (used by ingest, which preserves
@@ -3928,8 +3931,10 @@ impl Store {
     pub fn add_edge(&mut self, from: u32, to: u32, label: &str) -> u32 {
         // A created edge mints its external id as `e<eid>`; ingest supplies the
         // file's id via `add_edge_with_id`.
-        let ext: Arc<str> = Arc::from(format!("e{}", self.next_eid).as_str());
-        self.add_edge_with_id(&ext, from, to, label)
+        // As `add_node` (item 2747): `e<eid>` on the stack, not a `format!` and an `Arc` per edge.
+        let mut buf = [0u8; 24];
+        let ext = synth_id(&mut buf, "e", u64::from(self.next_eid));
+        self.add_edge_with_id(ext, from, to, label)
     }
 
     /// Pre-reserve the edge-indexed vectors and each node's adjacency for a bulk load of
@@ -7126,4 +7131,24 @@ fn edge_num_step(
             edge_num.insert(key.to_string(), (data, present));
         }
     }
+}
+
+/// `prefix` then `n` in decimal, written into `buf` (item 2747) — the synthesized external id of an inserted node
+/// (`""`) or edge (`"e"`), without a heap `String`. `buf` holds any `u64` behind a prefix of up to 4 bytes.
+fn synth_id<'b>(buf: &'b mut [u8; 24], prefix: &str, mut n: u64) -> &'b str {
+    let mut digits = [0u8; 20];
+    let mut d = digits.len();
+    loop {
+        d -= 1;
+        digits[d] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let p = prefix.len();
+    buf[..p].copy_from_slice(prefix.as_bytes());
+    let tail = &digits[d..];
+    buf[p..p + tail.len()].copy_from_slice(tail);
+    std::str::from_utf8(&buf[..p + tail.len()]).expect("ASCII digits")
 }
