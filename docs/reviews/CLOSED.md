@@ -134150,6 +134150,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2707: REFUTED — fusing an endpoint comparison CONJUNCTION into `keep_by_pred` (bypassing the general evaluator) does not speed the filtered frontier fold, and it SLOWED the single-comparison spelling: `has('k', gt(50)).values('k').sum()` 28.0 -> 37.1 ms. Reverted; no code change ships
+
+### WHAT WAS TRIED
+
+Round 11's range-filtered sum, `WHERE z.k > 10 AND z.k < 50 RETURN sum(z.n)` over three hops, 47-49 ms (and Gremlin
+`has('k', between(10, 50)).values('n').sum()` 39). The fold's frontier walk applies the endpoint filter
+through `keep_by_pred`, which evaluates it with the general evaluator per block: a one-column batch, a
+`typed_num_mask` per comparison, a `Col` per conjunct, an `And` over them, `as_truth`. The hypothesis was that
+this per-block machinery was the cost. A `fused_endpoint_conjunction` built a per-node test from an `And` of
+endpoint `PropertyExists` tests and `Prop <op> Lit(Num)` comparisons over NUMBER columns (`num_pred`, the mask's
+own predicate) and filtered the ids with it.
+
+### MEASURED (wasm, N=20,000, F=6, single runs, answers identical)
+
+```text
+                                                    HEAD -> POST (ms)
+    WHERE z.k > 10 AND z.k < 50 RETURN sum(z.n)    49.10 -> 48.41     flat
+    has('k', between(10, 50)).values('n').sum()    38.64 -> 40.18     worse
+    WHERE z.k > 50 RETURN sum(z.k)                 39.23 -> 38.71     flat
+    has('k', gt(50)).values('k').sum()             27.97 -> 37.12     1.33x WORSE
+```
+
+### WHY
+
+The per-block evaluator overhead was NOT where the time is: `typed_num_mask` is already a tight typed loop over
+the ids, and the batch / mask / `as_truth` around it is per BLOCK, not per row. The fused version replaced that
+tight loop with a closure iterating a `Vec` of enum tests per id — dynamic dispatch per row — which is slower.
+The range sum's remaining cost is elsewhere (likely the walk itself and the `sum` read of a second key `n`, the
+filter reading `k`). Next attempt, if any: profile the range-sum fold before touching the filter.
+
 ## Item 2706: SHIPPED — `min` / `max` in the fold's frontier mode read the store column directly: `RETURN avg(z.k), min(z.n), max(z.n), count(*)` over three hops 49.9-51.1 -> 36.9-38.1 ms at fanout 6 (1.33x), 115.1-116.1 -> 81.3-84.7 ms at fanout 8 (1.4x)
 
 ### THE MECHANISM
@@ -134390,9 +134420,9 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
       RETURN z.k, size(collect(z.n))                58.04  <- item 2705: 24.8
       avg / min / max / count together              50.97  <- item 2706: 37.8
       WHERE z.k IN [1, 2, 3] count                  48.39   <- THIS ITEM
-      WHERE z.k > 10 AND z.k < 50 sum(z.n)          47.74
+      WHERE z.k > 10 AND z.k < 50 sum(z.n)          47.74  <- fused-filter lever REFUTED item 2707
       has('k', within(1, 2, 3)).count()             45.56   <- THIS ITEM
-      WITH z, count(*) AS c WHERE c > 200 ..        40.25
+      WITH z, count(*) AS c WHERE c > 200 ..        40.25  <- 28 since item 2702 (node key)
       has('k', between(10, 50)).values('n').sum()  37.71
       CHEAP: values('n').order().limit 0.78, project().count 0.71, properties('k').count 0.73,
              values('k').mean 16.96
