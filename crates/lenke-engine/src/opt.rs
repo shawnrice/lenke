@@ -2524,6 +2524,49 @@ fn exists_already_below_page(input: &Plan, pred: &Expr) -> bool {
     has(lower, *slot, key)
 }
 
+/// Is `e` the property read `Prop(slot, key)` that `p` is? (`Expr` has no `PartialEq`.)
+fn expr_is_prop(p: &Expr, e: &Expr) -> bool {
+    matches!((p, e), (Expr::Prop { slot: a, key: x }, Expr::Prop { slot: b, key: y }) if a == b && x == y)
+}
+
+/// Item 2700: `Project [Prop(s, k)] <- OrderPage(keys over 2+ DISTINCT properties of slot s, one of them
+/// k)` — Gremlin `order().by('k', desc).by('n').limit(10).values('n')` — becomes `Project [Slot j] <-
+/// OrderPage(keys over Slots) <- Project [each distinct key property]`, which the multi-key hop top-K
+/// (item 2699) answers. Exact: the inner projection keeps every row one for one and a property read
+/// cannot raise; the keys read the same values; and rows tying on EVERY key carry the same value of each
+/// key — the projected one among them — so which of them a limit keeps is invisible. One distinct key is
+/// item 2686's. Returns the inner projection's items and the projected key's position, or `None`.
+fn project_of_multi_page_keys(input: &Plan, items: &[(String, Expr)]) -> Option<(AggKeys, usize)> {
+    let [(_, item @ Expr::Prop { slot, .. })] = items else {
+        return None;
+    };
+    let Plan::OrderPage { keys, .. } = input else {
+        return None;
+    };
+    let mut props: Vec<&Expr> = Vec::new();
+    for k in keys {
+        let Expr::Prop { slot: s, .. } = &k.expr else {
+            return None;
+        };
+        if s != slot {
+            return None;
+        }
+        if !props.iter().any(|p| expr_is_prop(p, &k.expr)) {
+            props.push(&k.expr);
+        }
+    }
+    if props.len() < 2 {
+        return None;
+    }
+    let item_at = props.iter().position(|p| expr_is_prop(p, item))?;
+    let key_props = props
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| (format!("__k{i}"), p.clone()))
+        .collect();
+    Some((key_props, item_at))
+}
+
 /// Item 2686: `Project [Prop(s, k)] <- OrderPage(every key Prop(s, k))` — Gremlin
 /// `order().by('n').limit(10).values('n')` — is `OrderPage(every key Slot 0) <- Project [Prop(s, k)]`,
 /// which is how GQL `RETURN z.n AS n ORDER BY n LIMIT 10` already plans. Exact: the projection keeps
@@ -2894,6 +2937,48 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         ),
         // A `PropertyExists` above a page whose input already filtered on it is dropped (item 2686).
         Plan::Filter { input, pred } if exists_already_below_page(&input, &pred) => (*input, true),
+        // A one-property projection over a page sorted by SEVERAL properties of its slot, one of them
+        // the projected one, sorts a projection of every key instead (item 2700).
+        Plan::Project { input, items } if project_of_multi_page_keys(&input, &items).is_some() => {
+            let (key_props, item_at) = project_of_multi_page_keys(&input, &items).expect("checked");
+            let Plan::OrderPage {
+                input: inner,
+                keys,
+                skip,
+                limit,
+                fault_on_element,
+            } = *input
+            else {
+                unreachable!("project_of_multi_page_keys checked an OrderPage")
+            };
+            let at = |e: &Expr| key_props.iter().position(|(_, k)| expr_is_prop(k, e));
+            let keys = keys
+                .into_iter()
+                .map(|k| SortKey {
+                    expr: Expr::Slot(at(&k.expr).expect("every key is a projected property")),
+                    ..k
+                })
+                .collect();
+            let [(name, _)] = items.as_slice() else {
+                unreachable!("one item")
+            };
+            (
+                Plan::Project {
+                    input: Box::new(Plan::OrderPage {
+                        input: Box::new(Plan::Project {
+                            input: inner,
+                            items: key_props,
+                        }),
+                        keys,
+                        skip,
+                        limit,
+                        fault_on_element,
+                    }),
+                    items: vec![(name.clone(), Expr::Slot(item_at))],
+                },
+                true,
+            )
+        }
         // A one-property projection over a page sorted by THAT property swaps below it (item 2686).
         Plan::Project { input, items } if project_of_page_key(&input, &items) => {
             let Plan::OrderPage {

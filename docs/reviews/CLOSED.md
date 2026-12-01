@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2700: SHIPPED — Gremlin's multi-key top-K reaches the multi-key hop top-K: `out()x3.order().by('k', desc).by('n').limit(10).values('n')` 178.9-185.2 -> 4.69-4.81 ms at fanout 6 (~38x), 406.0-409.0 -> 4.95-6.08 ms at fanout 8 (~75x)
+
+### THE MECHANISM
+
+Item 2699's open row. Gremlin planned `Project [n] <- OrderPage(by k desc, by n) <- Filter(PropertyExists k
+AND PropertyExists n) <- chain`. Two things kept it off item 2699's route: the projection sits ABOVE the
+page and holds one of two keys (item 2686's swap needs every key to BE the item), and the guard is a
+CONJUNCTION — the optimizer merges adjacent filters — which `count_fold_width` / `frontier_counts` did not
+see through (they took one `PropertyExists` or label test per filter).
+
+### THE CHANGE
+
+1. **opt.rs `project_of_multi_page_keys`**: `Project [Prop(s, k)] <- OrderPage(keys over 2+ DISTINCT
+properties of slot s, one of them k)` becomes `Project [Slot j] <- OrderPage(keys over Slots) <- Project
+[each distinct key property]`. Exact: the inner projection is 1:1 and cannot raise; the keys read the
+   same values; rows tying on EVERY key carry the same value of each key, the projected one included.
+   One distinct key stays item 2686's.
+2. **exec.rs `endpoint_exists_conjuncts`**: `count_fold_width` sees through an `And` of ONLY endpoint
+   `PropertyExists` / `IsLabeled` tests, and `frontier_counts` has the matching arm, keeping a node's
+   count only if EVERY conjunct holds (`present_at` per key — a stored null passes, an absent column
+   passes nothing — and label membership). `frontier_counts` is the only reader that sees through such a
+   filter without re-checking it, and it applies every conjunct.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                        HEAD -> POST (ms)
+    out()x3.order().by('k',desc).by('n').limit(10)  F=6  178.93-185.19 -> 4.69-4.81   ~38x
+      .values('n')                                  F=8  405.97-408.96 -> 4.95-6.08   ~75x
+    GQL ORDER BY k DESC, n LIMIT 10   (item 2699)   F=6    2.32-2.42   -> 2.35-2.38   flat
+    out()x3.order().by('n',desc).limit(10) (2686)   F=6    0.79        -> 0.77-0.79   flat
+    out()x3.groupCount().by('k')        (2689)      F=6   48.58-49.59  -> 48.45-49.23 flat
+    values('k').sum()                   (CONTROL)   F=6   16.74-17.22  -> 16.72-17.12 flat
+```
+
+### TEETH
+
+`an_exists_conjunction_counts_and_the_gremlin_multi_key_top_k` — `frontier_counts` over a conjunction
+against the pulled chain's per-node row counts, on a graph with STORED-NULL and ABSENT keys: two keys, a
+key with a label, three conjuncts, and a key no vertex carries; a conjunct on an earlier slot declines.
+And three Gremlin spellings (two and three keys, a `range`) raw against optimized, rows IN ORDER — on the
+stored-null graph for answers, and on an absent-only variant also asserting the page reaches
+`try_hop_top_k_multi` (a stored null boxes the column, which that route declines by design).
+
+Four mutants behind the baseline gate, all caught: `conj-has-value`, `conj-absent-all`, `rule-off`,
+`item-at-zero`. An endpoint-SLOT mutant was not run: `count_fold_width`'s check and `frontier_counts`'
+per-conjunct guards each decline an off-endpoint conjunct alone, so removing either is equivalent.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1515 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2699: SHIPPED — a hop top-K for SEVERAL number sort keys: GQL `RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10` over three hops 125.5-125.8 -> 2.34-2.71 ms at fanout 6 (~50x), 280.1-281.8 -> 2.47-3.10 ms at fanout 8 (~100x)
 
 ### THE MECHANISM
@@ -134179,7 +134231,7 @@ emitted row is null — the representation the route it pre-empts (`try_late_mat
     values('k').sum()             (CONTROL)       F=6    16.75-17.07  -> 16.90-17.11 flat
 ```
 
-**Open:** the Gremlin two-key spelling (178 ms) does not reach this route — its plan is `Project [n] <-
+**~~Open:~~ DONE item 2700 (4.7 ms):** the Gremlin two-key spelling (178 ms) does not reach this route — its plan is `Project [n] <-
 OrderPage(by k, by n)` with `PropertyExists` guards, and item 2686's swap requires every key to BE the
 projected item.
 
@@ -134294,7 +134346,7 @@ deep SKIP, NOT EXISTS, `max`, the source's distinct count, `outE().inV()`, `grou
     peak: 0.00 MiB on every row.
     time (plain three-hop sum: 17-20 ms):
       count(DISTINCT a)  (the SOURCE, 3 hops)                       124.37   <- THIS ITEM
-      ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84  <- GQL DONE item 2699: 2.4
+      ORDER BY k DESC, n LIMIT 10   GQL 125.52 | Gremlin order().by(k,desc).by(n).limit(10) 178.84  <- GQL DONE item 2699: 2.4, Gremlin DONE item 2700: 4.7
                                     (one key: 0.8 — the hop top-K takes one key only)
       group().by('k').by(values('n').sum())                         160.55   <- item 2697: 120 (twin 57: open)
       repeat(out()).times(3).values('k').sum()                       40.02  (out()x3 spelling: 17)  <- DECLINED item 2698 (trail budget)

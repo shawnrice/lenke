@@ -4831,6 +4831,26 @@ fn chain_width(plan: &Plan) -> Option<usize> {
     }
 }
 
+/// Item 2700: the conjuncts of `pred` when it is an `And` of ONLY `PropertyExists` / `IsLabeled` tests,
+/// else `None` (a lone test is the existing arms').
+fn endpoint_exists_conjuncts(pred: &Expr) -> Option<Vec<&Expr>> {
+    fn go<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) -> bool {
+        match e {
+            Expr::And(a, b) => go(a, out) && go(b, out),
+            Expr::PropertyExists { .. } | Expr::IsLabeled { .. } => {
+                out.push(e);
+                true
+            }
+            _ => false,
+        }
+    }
+    if !matches!(pred, Expr::And(..)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    go(pred, &mut out).then_some(out)
+}
+
 /// `chain_width`, additionally seeing through a frontier `PropertyExists` filter — item 1135.
 ///
 /// SEPARATE from [`chain_width`] on purpose. That one is read by 18 call sites across
@@ -4848,6 +4868,16 @@ pub(super) fn count_fold_width(plan: &Plan) -> Option<usize> {
             input,
             pred: Expr::PropertyExists { .. } | Expr::IsLabeled { .. },
         } => count_fold_width(input),
+        // A CONJUNCTION of those tests on the endpoint (item 2700: the optimizer merges adjacent
+        // filters, and Gremlin `order().by(k).by(n)` guards both keys) — `frontier_counts` applies
+        // every conjunct in its arm for it below.
+        Plan::Filter { input, pred } if endpoint_exists_conjuncts(pred).is_some() => {
+            let w = count_fold_width(input)?;
+            endpoint_exists_conjuncts(pred)?
+                .iter()
+                .all(|c| matches!(c, Expr::PropertyExists { slot, .. } | Expr::IsLabeled { slot, .. } if *slot + 1 == w))
+                .then_some(w)
+        }
         other => chain_width(other),
     }
 }
@@ -5519,6 +5549,7 @@ fn frontier_counts(plan: &Plan, store: &Store) -> Option<Counts> {
             let Some(col) = store.column(key) else {
                 return Some(Counts::Sparse(Vec::new()));
             };
+            // (The conjunction arm below generalizes this one to several tests, item 2700.)
             let keep = |id: u32| col.present_at(id as usize);
             Some(match counts {
                 Counts::Sparse(v) => {
@@ -5527,6 +5558,54 @@ fn frontier_counts(plan: &Plan, store: &Store) -> Option<Counts> {
                 Counts::Dense(mut a) => {
                     for (i, c) in a.iter_mut().enumerate() {
                         if *c != 0.0 && !keep(i as u32) {
+                            *c = 0.0;
+                        }
+                    }
+                    Counts::Dense(a)
+                }
+            })
+        }
+        // A CONJUNCTION of endpoint `PropertyExists` / `IsLabeled` tests (item 2700): a node keeps
+        // its count only if EVERY conjunct holds — `present_at` for a key (a stored null passes, an
+        // absent column passes nothing), label membership for a label set.
+        Plan::Filter { input, pred } if endpoint_exists_conjuncts(pred).is_some() => {
+            let w = count_fold_width(input)?;
+            let conjuncts = endpoint_exists_conjuncts(pred)?;
+            let n = store.node_count();
+            let mut keep = vec![true; n];
+            for c in conjuncts {
+                match c {
+                    Expr::PropertyExists { slot, key } if *slot + 1 == w => match store.column(key)
+                    {
+                        Some(col) => {
+                            for (i, k) in keep.iter_mut().enumerate() {
+                                *k &= col.present_at(i);
+                            }
+                        }
+                        None => keep.iter_mut().for_each(|k| *k = false),
+                    },
+                    Expr::IsLabeled { slot, labels } if *slot + 1 == w => {
+                        let mut member = vec![false; n];
+                        for l in labels {
+                            for &id in store.nodes_with_label(l) {
+                                member[id as usize] = true;
+                            }
+                        }
+                        for (k, m) in keep.iter_mut().zip(member) {
+                            *k &= m;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            let counts = frontier_counts(input, store)?;
+            Some(match counts {
+                Counts::Sparse(v) => {
+                    Counts::Sparse(v.into_iter().filter(|&(id, _)| keep[id as usize]).collect())
+                }
+                Counts::Dense(mut a) => {
+                    for (i, c) in a.iter_mut().enumerate() {
+                        if *c != 0.0 && !keep[i] {
                             *c = 0.0;
                         }
                     }

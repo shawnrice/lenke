@@ -42369,3 +42369,114 @@ fn a_multi_key_hop_top_k_matches_the_general_sort() {
         );
     }
 }
+
+// ---- item 2700: an endpoint-exists conjunction in frontier_counts; the Gremlin multi-key top-K ---------
+
+/// `frontier_counts` sees through a CONJUNCTION of endpoint `PropertyExists` / `IsLabeled` tests: every
+/// node's path count equals the pulled chain's row count for it, on a graph where keys are STORED NULL
+/// on some vertices (kept) and ABSENT on others (dropped), with a label conjunct, and with a key no vertex
+/// carries (nothing). A conjunct on an EARLIER slot declines. And Gremlin's multi-key top-K — rewritten to
+/// project every key under the page — answers what the raw plan answers, rows IN ORDER, and its page
+/// reaches the multi-key hop top-K.
+#[test]
+fn an_exists_conjunction_counts_and_the_gremlin_multi_key_top_k() {
+    let graph = |stored_null: bool| {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![];
+                match i % 4 {
+                    0 if stored_null => props.push(("k", Value::Null)),
+                    0 => {}
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 5) as f64))),
+                }
+                if i % 7 != 0 {
+                    props.push(("n", n_val((i % 11) as f64)));
+                }
+                props.push(("m", n_val((i % 3) as f64)));
+                b.node(&[if i % 3 == 0 { "Q" } else { "P" }], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let st = graph(true);
+    let pe = |slot: usize, key: &str| Expr::PropertyExists {
+        slot,
+        key: key.into(),
+    };
+    let lab = |slot: usize, l: &str| Expr::IsLabeled {
+        slot,
+        labels: vec![l.into()],
+    };
+    let and = |a: Expr, b: Expr| Expr::And(Box::new(a), Box::new(b));
+    let chain = || hop(hop(scan("P"), 0), 1);
+    for pred in [
+        and(pe(2, "k"), pe(2, "n")),
+        and(pe(2, "n"), lab(2, "Q")),
+        and(and(pe(2, "k"), lab(2, "P")), pe(2, "m")),
+        and(pe(2, "k"), pe(2, "zz")),
+    ] {
+        let plan = Plan::Filter {
+            input: Box::new(chain()),
+            pred: pred.clone(),
+        };
+        let counts = frontier_counts(&plan, &st).unwrap_or_else(|| panic!("declined: {pred:?}"));
+        let mut got = vec![0f64; st.node_count()];
+        counts.for_each(|v, c| got[v as usize] += c);
+        let mut want = vec![0f64; st.node_count()];
+        let b = pull(&plan, &st, false).unwrap();
+        let Col::Nodes(ids) = b.slot(2) else { panic!() };
+        for &id in ids {
+            want[id as usize] += 1.0;
+        }
+        assert_eq!(got, want, "{pred:?}");
+    }
+    let off = Plan::Filter {
+        input: Box::new(chain()),
+        pred: and(pe(2, "k"), pe(1, "n")),
+    };
+    assert!(frontier_counts(&off, &st).is_none());
+    // A stored null boxes `k` into a mixed column, which the hop top-K declines by design: the
+    // stored-null graph checks ANSWERS, the absent-only one also the ROUTE.
+    for stored_null in [true, false] {
+        let st = graph(stored_null);
+        for q in [
+        "g.V().out('E').out('E').order().by('k', desc).by('n').limit(9).values('n')",
+        "g.V().out('E').out('E').order().by('n').by('k', desc).limit(40).values('k')",
+        "g.V().out('E').out('E').order().by('m').by('k', desc).by('n').range(20, 45).values('n')",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+        let Plan::Project { input, .. } = &opt else {
+            panic!("expected the outer projection: {q}\n{opt:?}")
+        };
+        let Plan::OrderPage {
+            input,
+            keys,
+            skip,
+            limit,
+            ..
+        } = input.as_ref()
+        else {
+            panic!("expected the page: {q}\n{opt:?}")
+        };
+        if !stored_null {
+            assert!(
+                super::order::try_hop_top_k_multi(input, keys, *skip, *limit, &st).is_some(),
+                "the page did not reach the multi-key hop top-K: {q}"
+            );
+        }
+    }
+    }
+}
