@@ -44162,3 +44162,49 @@ fn a_labelled_count_subquery_matches_the_grouped_path_count() {
         "the self-loop vertex must have paths: {map:?}"
     );
 }
+
+// ---- item 2722: a non-element Gremlin result is rendered from the batch already pulled, not re-run ----------
+
+/// `try_fused_map_json`'s projection-less arm pulled the WHOLE plan, saw a non-element slot and declined, and
+/// `try_run` computed it again. It now renders the held batch as `try_run` renders an unnamed column: the JSON
+/// must be byte-identical to `gremlin_results_json(try_run(plan))` for every Gremlin result shape — maps,
+/// scalars, lists, element frontiers (still the fused element path), empty results — and the new branch must
+/// have run for the non-element ones.
+#[test]
+fn a_non_element_gremlin_result_renders_from_the_held_batch() {
+    let st = distinct_fixture();
+    let held = || super::json_out::RENDERED_HELD_BATCH.with(|c| c.get());
+    for (q, renders_held) in [
+        ("g.V().out('E').out('E').groupCount().by('k')", true),
+        (
+            "g.V().as('a').out('E').select('a').groupCount().by('k')",
+            true,
+        ),
+        ("g.V().out('E').group().by('k').by(values('n').sum())", true),
+        ("g.V().out('E').group().by('k').by(count())", true),
+        ("g.V().out('NOPE').groupCount().by('k')", true),
+        // Projection-less too, but another sink answers it before this one pulls — never ran twice.
+        (
+            "g.V().out('E').choose(has('k', gt(5)), constant(1), constant(2))",
+            false,
+        ),
+        ("g.V().out('E').out('E')", false),
+        ("g.V().has('k', gt(1000))", false),
+        ("g.V().out('E').values('k').count()", false),
+        ("g.V().out('E').values('n').fold()", false),
+    ] {
+        let opt = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let want = crate::json::gremlin_results_json(&crate::exec::try_run(&opt, &st).unwrap());
+        let before = held();
+        let got = super::json_out::try_run_gremlin_json(&opt, &st).unwrap();
+        assert_eq!(got, want, "{q}");
+        assert_eq!(
+            held() > before,
+            renders_held,
+            "{q}: rendered from the held batch?"
+        );
+    }
+}

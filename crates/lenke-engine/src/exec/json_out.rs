@@ -414,6 +414,12 @@ fn try_fused_fold_json(plan: &Plan, store: &Store) -> Option<String> {
     Some(out)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many Gremlin results item 2722 rendered from the batch the fused sink had already pulled.
+    pub(crate) static RENDERED_HELD_BATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Serialize a terminal single-column ELEMENT-map projection directly to JSON, skipping the
 /// per-row `Value::Map` tree. Returns `None` (→ the caller's slower path) for a scalar
 /// projection, a lineage-tracked plan, or a non-`Slot` map argument.
@@ -467,6 +473,34 @@ fn try_fused_map_json(plan: &Plan, store: &Store) -> Option<String> {
         _ => return None,
     };
     let batch = pull(input, store, false).ok()?;
+    // The projection-LESS arm admits any plan without output names, which includes one whose result
+    // is NOT an element frontier — `groupCount()` (`GroupToMap`), a scalar aggregate. Declining after
+    // the pull threw the whole result away and `try_run` computed it AGAIN: every such Gremlin query
+    // ran twice (item 2722 — `out()x3.groupCount().by('k')` 45 ms against `try_run`'s 22). Render the
+    // batch we hold exactly as `try_run` renders an unnamed single column instead.
+    if std::ptr::eq(input, plan)
+        && !matches!(
+            batch.slots.get(slot),
+            Some(Col::Nodes(_) | Col::Edges(_)) | None
+        )
+    {
+        let n = batch.rows();
+        let col = batch
+            .slots
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Col::Gen(vec![Value::Null; n]));
+        let rows = super::Rows {
+            names: vec!["_".to_string()],
+            rows: super::Flat {
+                data: super::col_into_values(col, store),
+                ncols: 1,
+            },
+        };
+        #[cfg(test)]
+        RENDERED_HELD_BATCH.with(|c| c.set(c.get() + 1));
+        return Some(crate::json::gremlin_results_json(&rows));
+    }
     let mut out = String::from("[");
     // An empty frontier narrowed below this slot (a zero-row batch after `limit(0)`) renders
     // as no rows. Guard the slot read — `batch.slot()` would panic-index the FFI.

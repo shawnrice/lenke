@@ -283,6 +283,11 @@ const SHAPES = {
   g12groupcountsrc: "g.V().as('a').out('E').out('E').out('E').select('a').groupCount().by('k')",
   g12aggregate: "g.V().out('E').out('E').out('E').aggregate('x').count()",
   // Round 13 census (2026-12-01): shapes no earlier round measured.
+  q13zkcount: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS k, count(*) AS c',
+  g13trivial: 'g.V().limit(1).count()',
+  q13trivial: 'MATCH (a) RETURN count(*) AS c LIMIT 1',
+  g13hop3count: "g.V().out('E').out('E').out('E').count()",
+  q13hop3count: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c',
   q13strstart:
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:

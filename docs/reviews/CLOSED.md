@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2722: FIXED — every Gremlin `groupCount()` / `group()` query RAN TWICE through the JSON entry: the fused map sink pulled the whole plan, declined on a non-element result, and `try_run` computed it again. Now the held batch is rendered: `out()x3.groupCount().by('k')` 48.3-49.9 -> 24.4-24.9 ms, `as('a')..select('a').groupCount().by('k')` 128.7-129.5 -> 64.5-65.3, `group().by('k').by(values('n').sum())` 115.8 -> 60.5 — each now at its GQL twin. Closes item 2716's and item 2697's open "Gremlin is ~2x its GQL twin" gaps
+
+### HOW IT WAS FOUND
+
+Round 13's `groupCount().by('k')` row read 49 ms against its GQL twin's 21, and item 2716 had left the same 2x open
+("NOT in the plan — unexplained"). Natively, on the instrument's exact fixture, the two run at the same speed through
+`try_run` (22.2 against 21.0 ms) and trivial queries show no per-call overhead in wasm. Timing the Gremlin JSON entry
+itself settled it: `try_run_gremlin_json` took 45.4 ms where `try_run` took 22.5 — exactly twice — for both
+`groupCount` shapes, and the same as `try_run` for a scalar sum.
+
+### THE BUG AND THE FIX (json_out.rs, `try_fused_map_json`)
+
+The fused element-map sink's projection-LESS arm admits any plan whose `output_names` is `None` — meant for a bare
+element frontier (`g.V()`), but `GroupToMap` has no output names either. It pulled the plan, found slot 0 was not a
+`Nodes` / `Edges` column, and returned `None`; `try_run_gremlin_json_inner` then fell through to `try_run`, which pulled
+it again. Now, when the arm's input IS the plan and the slot is not an element column, it renders the batch it holds
+exactly as `try_run` renders an unnamed single column (`col_into_values` -> `Rows` -> `gremlin_results_json`):
+byte-identical output, one execution. Element frontiers keep the fused path. (`choose(..)` is projection-less too, but
+another sink answers it before this one pulls, so it never ran twice.)
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                                       HEAD -> POST           GQL twin
+    out()x3.groupCount().by('k')                                  48.31-49.87 -> 24.35-24.87   ~20 (RETURN z.k, count(*))
+    as('a').out()x3.select('a').groupCount().by('k')             128.73-129.51 -> 64.48-65.30   ~65 (item 2716)
+    out()x3.group().by('k').by(values('n').sum())                115.76       -> 60.47         57 (item 2697)
+    RETURN z.k, count(*)                         (GQL control)    18.39-18.89  -> 19.89-20.20   untouched path
+```
+
+### TEETH
+
+`a_non_element_gremlin_result_renders_from_the_held_batch` — `try_run_gremlin_json` byte-identical to
+`gremlin_results_json(try_run(plan))` for `groupCount` (plain, through `select`, over an empty frontier), `group().by()
+.by(sum)` and `.by(count())`, element frontiers, a scalar count, a `fold`, and `choose`; a `cfg(test)` counter asserts
+the held-batch render ran exactly for the non-element ones.
+
+Three mutants: `branch-off` and `elements-too` caught; `last-col` (render the batch's LAST column instead of its first)
+SURVIVES and is equivalent on every reachable plan — a Gremlin result batch is one column wide by construction (probed
+over nine shapes: `constant`, `map`, `local`, `id`, `label`, `select..values`, `coalesce`, `choose`, `math`).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1535 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2721: SHIPPED — a LABELLED multi-hop `COUNT { .. }` over a large batch is counted backward over the graph: `MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })` 55.1-55.4 -> 4.78-4.79 ms at fanout 6 (11.5x), 117.4 -> 8.1 at 8 (14.5x)
 
 ### THE MECHANISM
@@ -134398,7 +134442,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 `bun run fuzz` 57 / 0 TWICE and native `bun test` 1477 / 0 (all logged), `bun run fmt` / `check` / `fmt:check` /
 `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
 
-## Item 2716: SHIPPED — `subst_slot0` moves an element read of slot 0 to the slot a one-slot projection copies, so items 2678 / 2680 see through Gremlin `select('a')`: `select('a').groupCount().by('k')` over three hops 192.1-193.4 -> 129.0-129.6 ms (1.49x) in wasm; natively it now equals its GQL twin (~47 ms each)
+## Item 2716: SHIPPED — `subst_slot0` moves an element read of slot 0 to the slot a one-slot projection copies, so items 2678 / 2680 see through Gremlin `select('a')`: `select('a').groupCount().by('k')` over three hops 192.1-193.4 -> 129.0-129.6 ms (1.49x) in wasm; natively it now equals its GQL twin (~47 ms each). ~~The remaining wasm 2x is open~~ CLOSED at item 2722: the Gremlin JSON entry ran the query twice; now 65 ms
 
 ### THE MECHANISM
 
@@ -134427,7 +134471,7 @@ fixed, the 500k sweep is clean.
     native, same plan after the change: Gremlin 47.7 ms, GQL twin 46.3 ms, unfiltered twin 46.4 ms
 ```
 
-The remaining wasm gap (129 against 65) is NOT in the plan — the two optimize to the same tree and run at the same
+**[Item 2722 found it: the Gremlin JSON entry ran these queries TWICE.]** The remaining wasm gap (129 against 65) is NOT in the plan — the two optimize to the same tree and run at the same
 native time. Unexplained; OPEN.
 
 ### TEETH
@@ -135262,7 +135306,7 @@ theoretical.
 proves from the store's maximum degree that `maxdeg^m` hops cannot reach it), or an owner ruling that
 the budget is native protection only. Neither is taken here. Reverted; no code change ships.
 
-## Item 2697: SHIPPED — the frontier walk applies an endpoint `PropertyExists` straight off the column: Gremlin `has('k').values('k').sum()` over three hops 42.7-45.6 -> 21.0-22.6 ms (1.95x), `group().by('k').by(values('n').sum())` 161.4-162.5 -> 120.2-120.4 ms (1.35x); a ~3% cost on comparison-filtered rows, recorded
+## Item 2697: SHIPPED — the frontier walk applies an endpoint `PropertyExists` straight off the column: Gremlin `has('k').values('k').sum()` over three hops 42.7-45.6 -> 21.0-22.6 ms (1.95x), `group().by('k').by(values('n').sum())` 161.4-162.5 -> 120.2-120.4 ms (1.35x); a ~3% cost on comparison-filtered rows, recorded. ~~The group-sum stays ~2x its GQL twin~~ item 2722: the JSON entry ran it twice; 60.5 ms against the twin's 57
 
 ### THE MECHANISM
 
