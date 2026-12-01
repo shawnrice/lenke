@@ -41960,3 +41960,115 @@ fn a_frontier_stddev_reads_the_column_directly() {
         }
     }
 }
+
+// ---- item 2694: a frontier percentile reads the column and tallies repeated nodes -----------------
+
+/// `percentile_cont` / `percentile_disc` over a multi-hop chain in the fold's frontier mode: the
+/// direct column read, with a block's repeated frontier nodes tallied before they are pushed. Against
+/// the materialized aggregate bit for bit at blocks 1 (few ids: the per-row branch) and 7 / 59 (the
+/// dense tally), several fractions, over `k`, over `v` (NaN and infinities among the values, skipped)
+/// and over `w` (both +0.0 and -0.0, which must DECLINE and still answer right). Each run asserts the
+/// direct read ran where it can.
+#[test]
+fn a_frontier_percentile_reads_the_column_and_tallies() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let v = match i % 9 {
+                    0 => f64::NAN,
+                    1 => f64::INFINITY,
+                    2 => f64::NEG_INFINITY,
+                    _ => (i % 13) as f64 - 4.0,
+                };
+                let w = match i % 6 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    _ => (i % 5) as f64,
+                };
+                b.node(
+                    &["P"],
+                    &[
+                        ("k", n_val((i % 7) as f64 + 0.25)),
+                        ("v", n_val(v)),
+                        ("w", n_val(w)),
+                    ],
+                )
+            })
+            .collect();
+        // UNEVEN in-degree (quadratic targets): a uniform one gives every node the same frontier
+        // multiplicity, so a tally that dropped multiplicities would scale every count alike and
+        // leave the percentile unchanged — the `tally-once` mutant survived exactly that fixture.
+        for i in 0..n {
+            for j in 0..3 {
+                b.edge(ids[i], ids[(i * i * 7 + j * 13 + 1) % n], "E");
+            }
+        }
+        b.build()
+    };
+    for (q, direct) in [
+        (
+            "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN percentile_cont(c.k, 0.5) AS p",
+            true,
+        ),
+        (
+            "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN percentile_disc(c.k, 0.9) AS p",
+            true,
+        ),
+        (
+            "MATCH (a)-[:E]->(b)-[:E]->(c)-[:E]->(d) RETURN percentile_cont(d.v, 0.25) AS p",
+            true,
+        ),
+        (
+            "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN percentile_disc(c.v, 0.0) AS p",
+            true,
+        ),
+        (
+            "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN percentile_cont(c.w, 0.75) AS p",
+            false,
+        ),
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 7, 59] {
+            let before = FOLD_DIRECT_READS.with(|c| c.get());
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+            if direct {
+                assert!(
+                    FOLD_DIRECT_READS.with(|c| c.get()) > before,
+                    "block {block} did not read directly: {q}"
+                );
+            }
+        }
+    }
+    // MOSTLY-DISTINCT values switch `PctGroup` to its `Values` form (distinct * 2 > pushed past 256
+    // pushes), which `push_n` extends: mostly one edge per node, a ninth of them with a second.
+    let st = {
+        let n = 900usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| b.node(&["P"], &[("u", n_val(i as f64 * 1.5 - 300.0))]))
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+            // Some nodes reached TWICE, so `push_n` meets counts above one in the `Values` form.
+            if i % 9 == 0 {
+                b.edge(ids[i], ids[(i * 11 + 5) % n], "E");
+            }
+        }
+        b.build()
+    };
+    for q in [
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN percentile_cont(c.u, 0.37) AS p",
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN percentile_disc(c.u, 0.81) AS p",
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 300, 899] {
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+        }
+    }
+}

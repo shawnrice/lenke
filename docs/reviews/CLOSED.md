@@ -134150,6 +134150,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2694: SHIPPED — a frontier-mode percentile reads the store column and TALLIES a block's repeated frontier nodes before hashing them: `percentile_cont(z.k, 0.5)` over three hops 63.4-65.7 -> 34.4-35.4 ms at fanout 6 (1.85x), 144.9-146.8 -> 78.3-80.6 ms at fanout 8 (1.85x)
+
+### THE MECHANISM
+
+Round 9's `percentile_cont` at 66 ms. The fold's `Acc::Pct` arm evaluated a column per block and then
+pushed EVERY row into `PctGroup`, whose `Counts` form hashes each value's bits — 4.3M hash updates at
+fanout 6, though a three-hop frontier repeats each of its ~20,000 nodes ~216 times.
+
+### THE CHANGE (aggregation.rs)
+
+1. The frontier direct read items 2647 / 2693 gave `Sum` and `Moments`, under the same guard, folded by
+   the general loop's own rules (non-finite skipped; a `+0.0` / `-0.0` pair declines). ALONE it measured
+   only 64 -> 60 ms: the hashing was the cost, not the column.
+2. Within a block, the frontier ids are tallied in a dense `u32` array and each DISTINCT node's value is
+   pushed ONCE with its multiplicity (`PctGroup::push_n`) — when `node_count <= 4 x` the block's ids, so
+   the array's clearing never outweighs it; otherwise per row. `push_n` checks the counts->values switch
+   once after the `c` copies rather than after each: the switch is a cost decision and both forms give
+   the same percentile (item 2670), so no answer can change.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                     HEAD -> POST (ms)
+    RETURN percentile_cont(z.k, 0.5)        F=6   63.42-65.71 -> 34.41-35.43   1.85x
+                                            F=8  144.89-146.79 -> 78.26-80.58  1.85x
+    RETURN stddev_pop(z.k)    (item 2693's) F=6   26.84-27.61 -> 26.46-27.44   flat
+    RETURN sum(z.k)           (CONTROL)     F=6   20.34-20.48 -> 19.63-20.54   flat
+    values('k').sum()         (CONTROL)     F=6   16.81-17.24 -> 16.74-16.86   flat
+    hop3sum                   (CONTROL)     F=4    6.14-6.24  ->  6.16-6.43    flat
+```
+
+### TEETH
+
+`a_frontier_percentile_reads_the_column_and_tallies` — `percentile_cont` / `percentile_disc` against the
+materialized aggregate bit for bit at blocks 1 (few ids: the per-row branch) and 7 / 59 (the dense
+tally), over `k`, over `v` (NaN and infinities, skipped) and `w` (both zeros: declines, still right),
+each asserting the direct read ran; and a MOSTLY-DISTINCT graph that switches `PctGroup` to its `Values`
+form, where `push_n` extends.
+
+**Two mutants SURVIVED the first draft — the fixture lesson again.** `tally-once` (drop each node's
+multiplicity) passed because the main graph had UNIFORM in-degree: every node's frontier multiplicity was
+equal, so dropping them scaled every count alike and left the percentile unchanged. `values-once` passed
+because the distinct graph reached every node exactly ONCE, so `c` was always 1. Quadratic edge targets
+(uneven in-degree) and a second edge on a ninth of the distinct graph's nodes made both fail.
+
+Five mutants behind the baseline gate, all caught after that: `tally-once`, `values-once`,
+`keep-nonfinite`, `no-zero-decline`, `arm-off`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1510 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2693: SHIPPED — `stddev_pop` / `stddev_samp` in the fold's frontier mode read the store column directly: `RETURN stddev_pop(z.k)` over three hops 41.0-44.5 -> 26.6-26.8 ms at fanout 6 (1.55x), 90.4-94.3 -> 58.3-60.1 ms at fanout 8 (1.55x)
 
 ### THE MECHANISM
@@ -134512,7 +134564,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
         count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89  <- item 2689: 48 (wasm gap open)
       OTHERS:
         RETURN a.k, z.k, count(*) (9409 groups)        218.10
-        percentile_cont(z.k, 0.5)                        65.80
+        percentile_cont(z.k, 0.5)                        65.80   <- item 2694: 34.6 (direct read + node tally)
         WHERE a.k < z.k RETURN count(*)                  60.01
         stddev_pop(z.k)                                  41.02   <- item 2693: 26.6 (direct column read)
         order().by('k', desc).limit(10).values('n')     ~105   (key != projection; not this item)

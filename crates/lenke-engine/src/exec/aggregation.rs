@@ -1647,6 +1647,63 @@ pub(super) fn try_streamed_fold(
                 // `fold_grouped`'s Percentile loop: a NULL and a non-finite number are skipped, any
                 // other non-number is its data exception (decline so the general path raises it),
                 // and an ELEMENT column is the fault `aggregate` raises before folding.
+                // The frontier direct read (items 2647, 2693) for a percentile (item 2694): a PRESENT
+                // cell is a number, folded by the general loop's own rules — non-finite skipped, a
+                // +0.0 / -0.0 pair declines — and an absent cell is skipped as its NULL was.
+                Acc::Pct(counts, zeros)
+                    if keyless
+                        && multi_hop
+                        && body.is_none()
+                        && direct_num_column(agg.arg.as_ref(), store).is_some() =>
+                {
+                    let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
+                    let Col::Nodes(ids) = b.slot(0) else {
+                        return None;
+                    };
+                    // A frontier repeats its nodes, and every push hashes the value: tally the block's
+                    // ids in a dense array first and push each DISTINCT node's value once with its
+                    // multiplicity — when the graph is not much larger than the block, or the array's
+                    // clearing would cost more than it saves.
+                    let mut fold_one = |x: f64, c: u64| -> Option<()> {
+                        if !x.is_finite() {
+                            return Some(());
+                        }
+                        if x == 0.0 {
+                            zeros[0] |= if x.is_sign_negative() { 2 } else { 1 };
+                            if zeros[0] == 3 {
+                                return None;
+                            }
+                        }
+                        counts[0].push_n(x, c);
+                        Some(())
+                    };
+                    if store.node_count() <= ids.len().saturating_mul(4) {
+                        let mut tally = vec![0u32; store.node_count()];
+                        let mut touched: Vec<u32> = Vec::new();
+                        for &id in ids {
+                            let t = &mut tally[id as usize];
+                            if *t == 0 {
+                                touched.push(id);
+                            }
+                            *t += 1;
+                        }
+                        for &id in &touched {
+                            let i = id as usize;
+                            if present[i] {
+                                fold_one(data[i], u64::from(tally[i]))?;
+                            }
+                        }
+                    } else {
+                        for &id in ids {
+                            let i = id as usize;
+                            if present[i] {
+                                fold_one(data[i], 1)?;
+                            }
+                        }
+                    }
+                    #[cfg(test)]
+                    FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
+                }
                 Acc::Pct(counts, zeros) => {
                     let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
                     if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
@@ -2012,6 +2069,26 @@ pub(super) enum PctGroup {
 const PCT_PROBE: u64 = 256;
 
 impl PctGroup {
+    /// `push(x)` `c` times (item 2694). The representation switch is only a cost decision — the
+    /// counts and the values give the same percentile — so checking it once after the `c` copies
+    /// rather than after each one cannot change an answer.
+    fn push_n(&mut self, x: f64, c: u64) {
+        match self {
+            PctGroup::Counts(m, pushed) => {
+                *m.entry(x.to_bits()).or_insert(0) += c;
+                *pushed += c;
+                if *pushed >= PCT_PROBE && (m.len() as u64) * 2 > *pushed {
+                    let mut v = Vec::new();
+                    for (&bits, &k) in m.iter() {
+                        v.extend(std::iter::repeat_n(f64::from_bits(bits), k as usize));
+                    }
+                    *self = PctGroup::Values(v);
+                }
+            }
+            PctGroup::Values(v) => v.extend(std::iter::repeat_n(x, c as usize)),
+        }
+    }
+
     fn push(&mut self, x: f64) {
         match self {
             PctGroup::Counts(m, pushed) => {
