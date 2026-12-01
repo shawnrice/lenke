@@ -16,7 +16,6 @@
 use crate::ir::Dir;
 use crate::store::Store;
 use crate::value::Value;
-use std::collections::HashMap;
 
 // Opt-in multicore (feature `parallel`, native-only). The dedicated-pool helper
 // ([`crate::parallel`]) and the rayon parallel-iterator traits are pulled in only on a
@@ -871,16 +870,25 @@ pub fn peer_pressure(
     // one map (cleared per node), the parallel path allocates one per thread
     // (`map_init`); both call the same `pp_winner`. One `with_pool` wraps the loop.
     let run = |use_par: bool, mut cluster: Vec<u32>| -> Vec<u32> {
-        let mut energy: HashMap<u32, f64> = HashMap::new();
+        // A dense per-cluster energy array and a touched list, as `lp_winner` uses (item 2760) — not a SipHash
+        // `HashMap` cleared and refilled per vertex per iteration.
+        let mut energy: Vec<f64> = vec![0.0; n];
+        let mut touched: Vec<u32> = Vec::new();
         for _ in 0..iterations {
             let mut next = cluster.clone();
             #[cfg(feature = "parallel")]
             if use_par {
                 let ups: Vec<(u32, Option<u32>)> = live
                     .par_iter()
-                    .map_init(HashMap::<u32, f64>::new, |energy, &u| {
-                        (u, pp_winner(store, u, &cluster, &vote, want, energy))
-                    })
+                    .map_init(
+                        || (vec![0.0f64; n], Vec::<u32>::new()),
+                        |(energy, touched), &u| {
+                            (
+                                u,
+                                pp_winner(store, u, &cluster, &vote, want, energy, touched),
+                            )
+                        },
+                    )
                     .collect();
                 for (u, nc) in ups {
                     if let Some(c) = nc {
@@ -889,7 +897,9 @@ pub fn peer_pressure(
                 }
             } else {
                 for &u in &live {
-                    if let Some(c) = pp_winner(store, u, &cluster, &vote, want, &mut energy) {
+                    if let Some(c) =
+                        pp_winner(store, u, &cluster, &vote, want, &mut energy, &mut touched)
+                    {
                         next[u as usize] = c;
                     }
                 }
@@ -898,7 +908,9 @@ pub fn peer_pressure(
             {
                 let _ = use_par;
                 for &u in &live {
-                    if let Some(c) = pp_winner(store, u, &cluster, &vote, want, &mut energy) {
+                    if let Some(c) =
+                        pp_winner(store, u, &cluster, &vote, want, &mut energy, &mut touched)
+                    {
                         next[u as usize] = c;
                     }
                 }
@@ -939,24 +951,32 @@ fn pp_winner(
     cluster: &[u32],
     vote: &[f64],
     want: Option<u32>,
-    energy: &mut HashMap<u32, f64>,
+    energy: &mut [f64],
+    touched: &mut Vec<u32>,
 ) -> Option<u32> {
-    energy.clear();
-    let mut any = false;
+    // `energy` is all zeros on entry and is left all zeros on exit: only the clusters this vertex touched are reset.
+    // A cluster's energy accumulates in adjacency order exactly as the map did, so every sum is bit-identical, and the
+    // winner rule below is a total order (energy, then the unique external id), so candidate ORDER cannot matter.
+    touched.clear();
     for a in store.inc(u) {
         if adj_wanted(store, a, want) {
-            *energy.entry(cluster[a.nbr as usize]).or_insert(0.0) += vote[a.nbr as usize];
-            any = true;
+            let c = cluster[a.nbr as usize];
+            // First touch: every vote is positive (`1/outdeg`, and the voter has at least this edge), so a zero
+            // means untouched — the O(1) test `lp_winner` uses, not a scan of `touched` per edge.
+            if energy[c as usize] == 0.0 {
+                touched.push(c);
+            }
+            energy[c as usize] += vote[a.nbr as usize];
         }
     }
-    if !any {
+    if touched.is_empty() {
         return None; // no incoming vote → keep own cluster
     }
     let mut best: Option<(u32, f64)> = None;
-    for (&c, &e) in energy.iter() {
+    for &c in touched.iter() {
+        let e = energy[c as usize];
         let better = match best {
             None => true,
-            // The peer-pressure twin of `lp_winner`'s tiebreak; same reasoning (item 719).
             Some((bc, be)) => {
                 e > be || (e == be && store.node_ext_id_ref(c) < store.node_ext_id_ref(bc))
             }
@@ -964,6 +984,9 @@ fn pp_winner(
         if better {
             best = Some((c, e));
         }
+    }
+    for &c in touched.iter() {
+        energy[c as usize] = 0.0;
     }
     best.map(|(c, _)| c)
 }

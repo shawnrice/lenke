@@ -929,3 +929,106 @@ fn a_valid_config_passes_and_a_wrong_type_does_not() {
     );
     assert!(validate_config(&[("iterations".to_string(), Value::Str("5".into()))]).is_err());
 }
+
+/// Item 2760: `peer_pressure` tallies energy in a dense array, not a `HashMap`. The ORACLE is the previous
+/// implementation, kept here verbatim in its map form: on random graphs — with tie-prone uniform votes, isolated and
+/// source-only vertices, two edge types filtered by label, deletions — both must assign every vertex the same cluster,
+/// serially and on eight threads.
+#[test]
+fn peer_pressure_matches_the_map_reference() {
+    fn reference(store: &Store, edge_label: Option<&str>, iterations: u32) -> Vec<(u32, u32)> {
+        let n = store.node_count();
+        let live = store.all_nodes();
+        let mut cluster: Vec<u32> = (0..n as u32).collect();
+        let Some(want) = want_etype(store, edge_label) else {
+            return live.into_iter().map(|v| (v, v)).collect();
+        };
+        let mut outdeg = vec![0u32; n];
+        for &u in &live {
+            let mut c = 0u32;
+            for_each_nbr(store, u, Dir::Out, want, |_| c += 1);
+            outdeg[u as usize] = c;
+        }
+        let vote: Vec<f64> = outdeg
+            .iter()
+            .map(|&d| if d > 0 { 1.0 / f64::from(d) } else { 0.0 })
+            .collect();
+        let mut energy: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+        for _ in 0..iterations {
+            let mut next = cluster.clone();
+            for &u in &live {
+                energy.clear();
+                let mut any = false;
+                for a in store.inc(u) {
+                    if adj_wanted(store, a, want) {
+                        *energy.entry(cluster[a.nbr as usize]).or_insert(0.0) +=
+                            vote[a.nbr as usize];
+                        any = true;
+                    }
+                }
+                if !any {
+                    continue;
+                }
+                let mut best: Option<(u32, f64)> = None;
+                for (&c, &e) in &energy {
+                    let better = match best {
+                        None => true,
+                        Some((bc, be)) => {
+                            e > be
+                                || (e == be && store.node_ext_id_ref(c) < store.node_ext_id_ref(bc))
+                        }
+                    };
+                    if better {
+                        best = Some((c, e));
+                    }
+                }
+                if let Some((c, _)) = best {
+                    next[u as usize] = c;
+                }
+            }
+            if next == cluster {
+                break;
+            }
+            cluster = next;
+        }
+        live.into_iter().map(|v| (v, cluster[v as usize])).collect()
+    }
+
+    for seed in 1..=12u64 {
+        let mut b = Builder::default();
+        let n = 40 + (seed as usize % 5) * 17;
+        let ids: Vec<u32> = (0..n).map(|_| b.node(&["N"], &[])).collect();
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = || {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) as usize
+        };
+        // Vertices 0..5 stay isolated; 5..10 only send. Two edge types so a label filter changes the votes.
+        for i in 5..n {
+            for _ in 0..(1 + next() % 4) {
+                let to = 10 + next() % (n - 10);
+                b.edge(ids[i], ids[to], if next() % 3 == 0 { "B" } else { "A" });
+            }
+        }
+        let mut st = b.build();
+        if seed % 3 == 0 {
+            let victim = ids[n - 1];
+            st.delete_node(victim);
+        }
+        for label in [None, Some("A"), Some("B"), Some("NOPE")] {
+            let want = reference(&st, label, DEFAULT_PEER_PRESSURE_ITERATIONS);
+            assert_eq!(
+                peer_pressure(&st, label, DEFAULT_PEER_PRESSURE_ITERATIONS, 1),
+                want,
+                "seed {seed}, label {label:?}, serial"
+            );
+            assert_eq!(
+                peer_pressure(&st, label, DEFAULT_PEER_PRESSURE_ITERATIONS, 8),
+                want,
+                "seed {seed}, label {label:?}, 8 threads"
+            );
+        }
+    }
+}

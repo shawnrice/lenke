@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2760: SHIPPED — native `peer_pressure` tallies cluster energy in a dense array with a touched list, as `label_propagation` already did, instead of a SipHash `HashMap` cleared and refilled per vertex per iteration: 43.4-44.0 -> 19.7 ms (2.2x) at 50,000 nodes, identical clusters
+
+### ROUND 20 OPENED: the native graph algorithms (`algo_bench -- run`, one measured pass each)
+
+Searched first for prior sweeps of the instrument (item 2364's rule): the TS procedures have their own instrument and
+were swept at items 1467-1470 (`ts-algorithms-bench`); the native ones had a parallelism item (1166) and a PageRank
+boundary check (2531), but no per-algorithm comparison.
+
+```text
+    degree 0.19 ms   wcc 0.99   pagerank(20) 12.47   label_prop(10) 24.38   peer_pressure(10) 43.60
+    closeness (2,000 nodes) 54.91   betweenness (2,000) 169.29
+```
+
+`peer_pressure` cost 1.8x `label_prop` for the same shape of work (a label vote per vertex per iteration). Reading both:
+`lp_winner` counts into a dense `count[label]` array over the CSR with a touched list and resets only what it touched;
+`pp_winner` accumulated into a `std::HashMap<u32, f64>` — SipHash, the hasher the store replaced everywhere else — and
+cleared and refilled it for every vertex on every iteration.
+
+### THE CHANGE (algo.rs, `pp_winner` and its callers)
+
+A dense `energy: Vec<f64>` of the node count plus a `touched` list, serial and per rayon worker (`map_init`). A cluster
+is "first touched" when its energy is `0.0` — every vote is positive (`1/outdeg`, and a voter has at least the edge
+being counted), so that is exact, and O(1) where the first draft's `touched.contains` scan was quadratic in degree
+(caught on reading, before measuring). **Answers cannot move:** each cluster's energy accumulates over the in-adjacency
+in the same order as before, so every sum is bit-identical, and the winner rule — highest energy, ties to the smaller
+external id, which is unique — is a total order, so the order candidates are visited in does not matter.
+
+### MEASURED (native `algo_bench -- run`, head and post binaries side by side, three rounds)
+
+```text
+                       HEAD                       POST
+    peer_pressure(10)  44.04 / 43.39 / 43.51  ->  19.72 / 19.71 / 19.76 ms
+    label_prop(10)     24.55 / 24.27 / 24.42  ->  24.61 / 24.41 / 24.46      control
+    pagerank(20)       12.63 / 12.40 / 12.48  ->  12.75 / 12.55 / 12.62      control
+```
+
+### TEETH
+
+`peer_pressure_matches_the_map_reference`: the previous map-based implementation, kept verbatim in the test as the
+ORACLE, against the new one on twelve random graphs (isolated and send-only vertices, uniform tie-prone votes, two edge
+types, a deleted vertex on some seeds) under four label filters (`None`, `A`, `B`, an unknown label), serial AND on
+eight threads — every vertex's cluster must match.
+
+Three mutants behind the baseline gate, scoped to `pp_winner` (`lp_winner` holds the same tie-break text), all caught:
+`no-reset` (the oracle and an existing algorithm test), `tie-flipped`, `first-touch-never`.
+
+(The non-default `--no-default-features --features capi,codecs` clippy — the wasm feature set — flags
+`StagedNdjson::empty` in `ndjson.rs` as dead without `parallel`; pre-existing, untouched here, and outside the standard
+gate, which runs default features. Noted for whoever next touches that file.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1560 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2759: PRICED, NOT BUILT — a native OPTIMIZED-plan cache: a CORRECT key exists (query text, bound parameter values, an index-definition counter, the store version), but on the serving workload that pays the per-query floor it would almost never HIT, because the optimized plan depends on the parameter VALUES and a point lookup binds a new value every call
 
 ### WHAT THE OPTIMIZER READS FROM THE STORE (`opt.rs`, `impl IndexOracle for Store`)
