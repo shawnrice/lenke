@@ -134150,6 +134150,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2767: PRICED, OPEN — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
+
+### ROUND 22 OPENED: writes under declared constraints (new rows in `foldtime-2639.mjs`, with a `CONSTRAINTS` hook)
+
+```text
+    wasm, N=20,000                                       no constraint      unique on the key
+    q22setu / q22setuniq     MATCH (a:P) SET a.u = a.n   1.43 / 1.46 ms     3.01 / 2.75     ~70 ns per written row
+    q22insu / q22insuniq     ... INSERT (:T {id2: a.n})  5.81 / 5.68        7.50 / 7.48     ~85 ns per written row
+    q22oneu / q22oneuniq     ... WHERE a.n = 7 SET ...   0.08 / 0.08        0.23 / 0.18     ONE row: +0.10-0.15 ms
+```
+
+The bulk rows look like a fair per-row price. The single-row row does not: one written node pays ~120 µs, which is
+~6 ns for each of the label's 20,000 members.
+
+### THE MECHANISM (store.rs)
+
+`run_deferred_checks` collects every label any changed node carries and calls `check_unique_for_label` for each, which
+runs `check_label_unique` over ALL of `nodes_with_label(label)`: two `prop` clones and a fresh `Vec<u8>` key per member,
+into a set — the whole label, for every statement, however few nodes it wrote. A serving workload updating one row in a
+million-node label would pay milliseconds per write.
+
+The TS engine does not: `core/README.md` documents `createUniqueConstraint(label, key)` as **index-backed**.
+
+### THE LEVERS
+
+1. **Check only the CHANGED nodes when a hash index covers the key** (no design change, nothing observable). The store
+   satisfied every unique constraint before the statement, so any new violation involves a changed node; with an
+   index, each changed node's check is a bucket lookup filtered by label and liveness. Without an index the full scan
+   stays (it is the only correct check then).
+2. **Back every unique constraint with an index, as TS does** — the general fix, but it changes observable state (the
+   index list, the schema dump) and costs memory: an OWNER decision, recorded, not taken.
+
+Lever 1 is the next item.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0. (The new rows live in the uncommitted instrument.)
+
 ## Item 2766: SHIPPED — Arrow IPC framing sizes its buffers up front instead of growing them from empty: `queryArrowIpc` for 200,000 rows x 3 columns 16.5-18.1 -> 11.0-11.6 ms (1.5x) on the FFI backend, both layouts, now level with the raw ARW1 blob; bytes unchanged. Item 2765's "host-side" attribution was WRONG
 
 ### THE CORRECTION FIRST
