@@ -134150,7 +134150,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2767: PRICED, OPEN — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
+## Item 2768: SHIPPED — with a hash index on a unique constraint's key, a write statement checks only the nodes it TOUCHED instead of re-validating the whole label: a one-row `SET` under a unique constraint on a 20,000-node label 0.19-0.20 -> 0.08-0.10 ms, back to the unconstrained cost; without an index, unchanged
+
+### THE CHANGE (store.rs)
+
+Item 2767 priced it: `run_deferred_checks` re-ran `check_label_unique` over the whole label for every statement.
+`run_deferred_checks` now also collects the touched live nodes, and `check_unique_for_label_touched` tries
+`check_label_unique_touched` first:
+
+- **Applicable** only when a hash index covers the constraint's FIRST key and the touched nodes are under a quarter of
+  the label (a bulk write keeps the one-pass scan, which is cheaper there).
+- **Sound** because the label satisfied every unique constraint before these changes (each is validated when declared,
+  and every write statement or commit is checked), so a new duplicate must involve a touched node. For each touched
+  live member with no NULL (unindexable) key component, the index bucket of its first-key value — live nodes, the same
+  `group_key` equality the scan uses — is filtered to OTHER members of the label and compared on the FULL key tuple.
+- **One stated difference** from the scan: on a store that already held a duplicate (reachable only by loading such a
+  snapshot), the scan rejected every later write to the label; this rejects only writes that touch a duplicate.
+
+Not taken: backing every unique constraint with an index (as the TS engine's index-backed constraint does) — that is
+observable (the index list, the schema dump) and costs memory: an owner decision, as item 2767 recorded.
+
+### MEASURED (wasm, N=20,000, rows added to `foldtime-2639.mjs`)
+
+```text
+    row                                                       HEAD r1 / r2       POST r1 / r2
+    q22oneix   one-row SET, unique + hash index on the key    0.19 / 0.20 ms  -> 0.10 / 0.08
+    q22oneu    the same SET, no constraint (control)          0.07 / 0.07     -> 0.08 / 0.08
+    q22oneuniq the same SET, unique, NO index (unchanged path) 0.18-0.23 both arms, three extra rounds (one 0.34 outlier
+                                                              in an early round did not reproduce)
+    q22setix   SET on all 20,000, unique + index (scan kept)  7.33 / 7.59     -> 7.33 / 7.34
+```
+
+The saving grows with the label: the scan it replaces is O(label) per statement.
+
+### TEETH
+
+`unique_check_on_touched_nodes_matches_the_label_scan`: every scenario runs on TWO stores, the key indexed and not,
+which must end identically (accepted, or rejected with `E_UNIQUE`, and the same surviving values); the indexed store
+must take the index-backed path (a `cfg(test)` counter). Scenarios: a colliding `SET`; re-setting a node's own value; a
+fresh value; a value another LABEL already holds (allowed); setting to NULL; a duplicate `INSERT`; a fresh `INSERT`; a
+node from another label JOINING the label with a duplicate; a two-key constraint where only the FIRST key collides
+(allowed); and a duplicate built across two statements inside one transaction, caught at `COMMIT`.
+
+The first draft passed immediately, and two of its scenarios could not fail: "another label" collided with nothing,
+and nothing exercised a first-key-only collision. Both fixed BEFORE mutating. Five mutants, all caught by the new
+test: `accept-all`, `no-label-filter`, `self-compare`, `never-indexed`, and `first-key-only` (its first spelling did not
+compile — a `Value` has no `==` — and was rewritten and run on its own).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1564 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
+## Item 2767: PRICED, ~~OPEN~~ **LEVER 1 TAKEN at item 2768 (indexed keys); lever 2 an owner decision** — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
 
 ### ROUND 22 OPENED: writes under declared constraints (new rows in `foldtime-2639.mjs`, with a `CONSTRAINTS` hook)
 

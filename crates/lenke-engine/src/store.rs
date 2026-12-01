@@ -3226,6 +3226,78 @@ impl Store {
 
     /// The keys of a unique constraint on `label` all of which appear in `have` —
     /// the `_MERGE` conflict-target inference. `None` if no such constraint.
+    #[cfg(test)]
+    pub(crate) fn unique_indexed_checks() -> usize {
+        UNIQUE_INDEXED_CHECKS.with(std::cell::Cell::get)
+    }
+
+    /// `check_unique_for_label`, checking only the TOUCHED nodes where it can (item 2768). The label satisfied every
+    /// unique constraint before these changes — each is validated when declared, and every later write statement and
+    /// commit checks it — so a new duplicate must involve a touched node. With a hash index on the constraint's first
+    /// key, each touched member's check is one bucket lookup (live nodes, the same `group_key` equality as the scan)
+    /// filtered to the label and compared on the full key tuple. Without such an index, or when the touched nodes are
+    /// a large share of the label (a bulk write, where one pass over the label is cheaper), it is the full scan.
+    /// (One difference from the scan, by construction: on a store that ALREADY held a duplicate — only reachable by
+    /// loading such a snapshot — the scan rejects every write to the label, this rejects only writes touching it.)
+    fn check_unique_for_label_touched(&self, label: &str, touched: &[u32]) -> Result<(), String> {
+        for (l, keys) in &self.unique {
+            if l != label {
+                continue;
+            }
+            match self.check_label_unique_touched(l, keys, touched) {
+                Some(result) => result?,
+                None => self.check_label_unique(l, keys)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The index-backed half of `check_unique_for_label_touched`; `None` = not applicable here, scan instead.
+    fn check_label_unique_touched(
+        &self,
+        label: &str,
+        keys: &[String],
+        touched: &[u32],
+    ) -> Option<Result<(), String>> {
+        let k0 = keys.first()?;
+        if !self.has_hash_index(k0)
+            || touched.len().saturating_mul(4) > self.nodes_with_label(label).len()
+        {
+            return None;
+        }
+        #[cfg(test)]
+        UNIQUE_INDEXED_CHECKS.with(|c| c.set(c.get() + 1));
+        let tuple = |id: u32| -> Option<Vec<u8>> {
+            let mut buf = Vec::new();
+            for k in keys {
+                let v = self.prop(id, k);
+                if !is_indexable(&v) {
+                    return None; // a NULL (or unindexable) component is exempt, as in the scan
+                }
+                crate::value::group_key_into(&v, &mut buf);
+            }
+            Some(buf)
+        };
+        for &n in touched {
+            if !self.is_alive(n) || !self.is_labeled(n, label) {
+                continue;
+            }
+            let Some(mine) = tuple(n) else {
+                continue;
+            };
+            let bucket = self.index_lookup(k0, &self.prop(n, k0))?;
+            for m in bucket {
+                if m != n && self.is_labeled(m, label) && tuple(m).as_ref() == Some(&mine) {
+                    return Some(Err(format!(
+                        "E_UNIQUE: unique constraint on {label}({}) violated",
+                        keys.join(", ")
+                    )));
+                }
+            }
+        }
+        Some(Ok(()))
+    }
+
     #[must_use]
     pub fn unique_keys_for(&self, label: &str, have: &[String]) -> Option<Vec<String>> {
         self.unique
@@ -3353,10 +3425,13 @@ impl Store {
         let mut labels: Vec<String> = Vec::new();
         let mut etypes: Vec<String> = Vec::new();
         let mut edge_changed = false;
+        // The touched nodes themselves, for the index-backed unique check (item 2768).
+        let mut touched: Vec<u32> = Vec::new();
         for c in changes {
             match c {
                 Change::NodeAdded(n) | Change::NodeProp { node: n, .. } | Change::NodeLabel(n) => {
                     if self.is_alive(*n) {
+                        touched.push(*n);
                         for l in self.labels_of(*n) {
                             if !labels.contains(&l) {
                                 labels.push(l);
@@ -3378,8 +3453,10 @@ impl Store {
         }
 
         // Vertex constraints on every touched label.
+        touched.sort_unstable();
+        touched.dedup();
         for l in &labels {
-            self.check_unique_for_label(l)?;
+            self.check_unique_for_label_touched(l, &touched)?;
             self.check_required_for_label(l)?;
             self.check_type_for_target(l, false)?;
         }
@@ -7163,4 +7240,10 @@ fn synth_id<'b>(buf: &'b mut [u8; 24], prefix: &str, mut n: u64) -> &'b str {
     let tail = &digits[d..];
     buf[p..p + tail.len()].copy_from_slice(tail);
     std::str::from_utf8(&buf[..p + tail.len()]).expect("ASCII digits")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many unique checks took the index-backed touched-node path (item 2768).
+    static UNIQUE_INDEXED_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

@@ -45549,3 +45549,124 @@ fn a_gremlin_edge_label_scan_reads_the_type_partitions() {
     check(&st, &["A"], false);
     check(&st, &["B"], true);
 }
+
+/// Item 2768: with a hash index on a unique constraint's key, a write statement checks only the nodes it touched.
+/// Every scenario runs on TWO stores — the key indexed and not — and must end the same way (accepted or rejected with
+/// `E_UNIQUE`, same surviving values); the indexed store must have taken the index-backed path. The label is large
+/// enough (40 members) that a one-row write is under the bulk cutoff.
+#[test]
+fn unique_check_on_touched_nodes_matches_the_label_scan() {
+    let build = |indexed: bool| {
+        let mut b = Builder::default();
+        for i in 0..40 {
+            b.node(
+                &["User"],
+                &[
+                    ("email", s(&format!("u{i}"))),
+                    ("org", n_val(f64::from(i % 3))),
+                ],
+            );
+        }
+        b.node(&["Other"], &[("email", s("ext"))]); // a different label may share the value
+        b.node(&["Other"], &[("email", s("u11"))]); // ... until it JOINS the label
+        b.node(&["User"], &[("email", Value::Null), ("org", n_val(9.0))]);
+        b.node(&["User"], &[("email", Value::Null), ("org", n_val(9.0))]); // NULLs are exempt
+        let mut st = b.build();
+        st.create_unique_constraint("User", &["email"]).unwrap();
+        st.create_unique_constraint("User", &["org", "email"])
+            .unwrap();
+        if indexed {
+            st.create_index("email");
+            st.create_index("org");
+        }
+        st
+    };
+    let go = |q: &str, st: &mut Store| execute(&crate::gql::parse(q).unwrap(), st).map(|_| ());
+    let emails = |st: &Store| -> Vec<String> {
+        let mut v: Vec<String> = st
+            .nodes_with_label("User")
+            .iter()
+            .map(|&id| format!("{:?}", st.prop(id, "email")))
+            .collect();
+        v.sort();
+        v
+    };
+    let scenarios: Vec<(&str, Vec<&str>, bool)> = vec![
+        (
+            "collide",
+            vec!["MATCH (u:User) WHERE u.email = 'u1' SET u.email = 'u2'"],
+            false,
+        ),
+        (
+            "self",
+            vec!["MATCH (u:User) WHERE u.email = 'u3' SET u.email = 'u3'"],
+            true,
+        ),
+        (
+            "fresh",
+            vec!["MATCH (u:User) WHERE u.email = 'u4' SET u.email = 'new'"],
+            true,
+        ),
+        (
+            "other-label value",
+            vec!["MATCH (u:User) WHERE u.email = 'u5' SET u.email = 'ext'"],
+            true,
+        ),
+        (
+            "first key only",
+            vec!["MATCH (u:User) WHERE u.email = 'u10' SET u.org = 2"],
+            true,
+        ),
+        (
+            "to null",
+            vec!["MATCH (u:User) WHERE u.email = 'u6' SET u.email = null"],
+            true,
+        ),
+        ("insert dup", vec!["INSERT (:User {email: 'u7'})"], false),
+        ("insert fresh", vec!["INSERT (:User {email: 'zz'})"], true),
+        (
+            "label join dup",
+            vec!["MATCH (o:Other) WHERE o.email = 'u11' SET o:User"],
+            false,
+        ),
+        (
+            "two statements, one txn",
+            vec![
+                "START TRANSACTION",
+                "MATCH (u:User) WHERE u.email = 'u8' SET u.email = 'dup'",
+                "MATCH (u:User) WHERE u.email = 'u9' SET u.email = 'dup'",
+                "COMMIT",
+            ],
+            false,
+        ),
+    ];
+    for (name, stmts, ok) in scenarios {
+        let mut outcomes = Vec::new();
+        for indexed in [false, true] {
+            let mut st = build(indexed);
+            let before = Store::unique_indexed_checks();
+            let mut result = Ok(());
+            for q in &stmts {
+                result = go(q, &mut st);
+                if result.is_err() {
+                    break;
+                }
+            }
+            if let Err(e) = &result {
+                assert!(e.contains("E_UNIQUE"), "{name}: {e}");
+            }
+            assert_eq!(result.is_ok(), ok, "{name}, indexed={indexed}");
+            if indexed {
+                assert!(
+                    Store::unique_indexed_checks() > before,
+                    "{name}: indexed path taken"
+                );
+            }
+            outcomes.push((result.is_ok(), emails(&st)));
+        }
+        assert_eq!(
+            outcomes[0], outcomes[1],
+            "{name}: indexed and scanned stores agree"
+        );
+    }
+}
