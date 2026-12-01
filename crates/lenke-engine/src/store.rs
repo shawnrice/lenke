@@ -2161,11 +2161,23 @@ impl Store {
         // layout, which is item 825's class of decision rather than a tick.
         let ntypes = self.etype_ids.len();
         let build_typed = |adjs: &[Vec<Adj>]| -> Vec<(Vec<u32>, Vec<Adj>)> {
-            let mut typed: Vec<(Vec<u32>, Vec<Adj>)> = (0..ntypes)
-                .map(|_| {
+            // Each partition sized EXACTLY from a counting pass (item 2752): grown by `push`, each held up to half
+            // its capacity as doubling slack — resident for the store's life, since the overlay is only rebuilt at
+            // load. The count is one more pass over the adjacency, the allocation is one per type.
+            let mut counts = vec![0usize; ntypes];
+            for adj in adjs {
+                for a in adj {
+                    if let Some(c) = counts.get_mut(a.etype as usize) {
+                        *c += 1;
+                    }
+                }
+            }
+            let mut typed: Vec<(Vec<u32>, Vec<Adj>)> = counts
+                .iter()
+                .map(|&c| {
                     let mut off = Vec::with_capacity(n + 1);
                     off.push(0u32);
-                    (off, Vec::new())
+                    (off, Vec::with_capacity(c))
                 })
                 .collect();
             for adj in adjs {

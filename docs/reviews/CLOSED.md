@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2752: SHIPPED — the typed CSR partitions are sized exactly instead of grown by `push`: the RESIDENT store at 50,000 nodes 45.7 -> 40.1 MiB at fanout 6 (-12%), 53.3 -> 50.4 at 8, 20.1 -> 19.4 at 2, flat at 0; load time neutral. And the CSR overlay is PRICED: ~45% of the resident store
+
+### PRICED: the overlay's share of the resident store
+
+A build-only floor skipping `rebuild_csr` at load (`wasmmem SPLIT=1`'s "load B" = one resident store):
+
+```text
+                       with overlay    without     overlay share
+    fanout 6            45.69 MiB      26.06        19.6 MiB (43%)
+    fanout 8            53.25          28.50        24.8 MiB (47%)
+```
+
+The load HIGH-WATER did not move in either arm (96.56 / 110.31): the peak comes earlier in the load, so the overlay is a
+RESIDENT cost, paid for the store's life. The overlay holds an untyped CSR (`csr_out`, `csr_in`) AND per-type partitions
+(`csr_out_typed`, `csr_in_typed`), each a copy of every edge — so on a ONE-type graph the typed partitions duplicate the
+untyped arrays exactly. That duplication is a layout decision (item 825's class — the dense per-type offsets are the
+same kind of question), recorded here as the larger lever, not taken.
+
+### THE CHANGE (store.rs, `rebuild_csr`'s `build_typed`)
+
+The partitions' edge arrays were `Vec::new()` grown by `push`, so each held up to half its capacity as doubling slack,
+retained for as long as the overlay lives (it is rebuilt only at load). A counting pass over the adjacency now sizes
+each partition exactly; the pushes and their order are unchanged, so the overlay's CONTENTS are identical.
+
+### MEASURED (`wasmmem SPLIT=1`, exact pages, fresh instance; a layout change, so it must win at EVERY fanout — it does)
+
+```text
+                       resident (load B)             load high-water (load A)
+    fanout 0           8.69 -> 8.69 MiB              19.81 -> 19.81
+    fanout 2          20.13 -> 19.44                 43.44 -> 43.44
+    fanout 6          45.69 -> 40.06                 96.56 -> 96.56
+    fanout 8          53.25 -> 50.44                110.31 -> 110.31
+
+    native decode_ms, nodes+5edges (ingest_bench -- phases, three rounds):
+                      412.8 / 401.9 / 411.4  ->  406.5 / 406.6 / 402.6     neutral
+```
+
+### TEETH
+
+None new, and no mutant has a wrong answer to produce: the change is capacity only, with the same pushes in the same
+order, so a miscounted capacity still yields an identical overlay (the vector just grows again). The overlay's contents
+stay covered by the existing CSR tests (`csr_overlay_matches_and_invalidates_on_write` and the typed-partition tests)
+and every fuzzer.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1559 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2751: SHIPPED — `mergeNdjson` gets item 2749's early drops and loses its per-element `Arc`s and per-node `Vec`s: merging 50,000 nodes / 400,000 edges into an empty graph 193.3 -> 170.7 MiB (-12%) and 253 -> 240 ms; at 300,000 edges 181.9 -> 166.7 MiB (-8%), 208 -> 197 ms; nodes only flat
 
 ### PRICED (`wasmmem-2425.mjs MERGE=1`, new this item: the document merged into a fresh empty graph)
