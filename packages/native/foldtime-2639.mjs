@@ -140,6 +140,10 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS a, z.k AS k ORDER BY k, a DESC SKIP 20 LIMIT 5',
   q5order1:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
+  // Item 2669: a count over a Gremlin union() sums per-body counts.
+  g5union: "g.V().union(out('E').out('E').out('E'), out('E').out('E')).count()",
+  g5unionf: "g.V().union(out('E').has('k', gt(50)).out('E'), out('E')).count()",
+  g5union1: "g.V().union(out('E'), in('E')).count()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

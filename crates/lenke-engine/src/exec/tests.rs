@@ -40244,3 +40244,77 @@ fn the_projection_top_k_streams_and_matches_the_late_materialize() {
         assert_eq!(rows(&got), rows(&want), "{q}");
     }
 }
+
+// ---- item 2669: a count over a Gremlin union() sums per-body counts -----------------------------
+
+/// The Gremlin `Aggregate(count) { Branch }` against `aggregate(pull(input))` called DIRECTLY, cell
+/// by cell: chains with filters, `in` / `both`, three bodies, an EMPTY input; and the declines — a
+/// non-chain body (`values()` projects), a grouped count, and lineage. The whole query through
+/// `pull` must reach the route.
+#[test]
+fn a_union_step_count_is_the_sum_of_the_body_counts() {
+    let st = cyclic_fixture();
+    let render = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let gaggr = |q: &str| -> AggParts {
+        fn find(p: &Plan) -> Option<AggParts> {
+            match p {
+                Plan::Aggregate { input, keys, aggs } => {
+                    Some((input.as_ref().clone(), keys.clone(), aggs.clone()))
+                }
+                Plan::Project { input, .. } => find(input),
+                _ => None,
+            }
+        }
+        let p = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        find(&p).unwrap_or_else(|| panic!("no Aggregate: {q} {p:?}"))
+    };
+    for (q, serve) in [
+        ("g.V().union(out().out().out(), out().out()).count()", true),
+        (
+            "g.V().union(out().has('k', gt(5)).out(), in(), both()).count()",
+            true,
+        ),
+        ("g.V().hasLabel('NoSuch').union(out(), in()).count()", true),
+        ("g.V().union(out().values('k'), out()).count()", false),
+    ] {
+        let (input, keys, aggs) = gaggr(q);
+        let want =
+            render(&aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap());
+        let before = COUNT_UNION_ALL.with(|c| c.get());
+        let got = try_count_union_all(&input, &keys, &aggs, &st, false).unwrap();
+        assert_eq!(got.is_some(), serve, "{q}");
+        if let Some(b) = got {
+            assert!(COUNT_UNION_ALL.with(|c| c.get()) > before, "{q}");
+            assert_eq!(render(&b), want, "{q}");
+        }
+    }
+    // Lineage declines (a path read keeps the general route).
+    let (input, keys, aggs) = gaggr("g.V().union(out().out(), out()).count()");
+    assert!(try_count_union_all(&input, &keys, &aggs, &st, true)
+        .unwrap()
+        .is_none());
+    // The dispatch.
+    let plan = crate::opt::optimize_indexed(
+        crate::gremlin::parse("g.V().union(out().out(), in()).count()").unwrap(),
+        &st as &dyn crate::opt::IndexOracle,
+    );
+    let before = COUNT_UNION_ALL.with(|c| c.get());
+    pull(&plan, &st, false).unwrap();
+    assert!(
+        COUNT_UNION_ALL.with(|c| c.get()) > before,
+        "the Aggregate arm must reach the route"
+    );
+}

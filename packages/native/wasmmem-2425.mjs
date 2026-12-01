@@ -155,6 +155,7 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k, count(*) AS c RETURN max(c) AS m',
   g5project: "g.V().out('E').out('E').out('E').project('k', 'n').by('k').by('n').dedup().count()",
   g5union: "g.V().union(out('E').out('E').out('E'), out('E').out('E')).count()",
+  g5unionf: "g.V().union(out('E').has('k', gt(50)).out('E'), out('E')).count()",
   g5emit: "g.V().repeat(out('E')).times(3).emit().count()",
   g5grpelem: "g.V().out('E').out('E').out('E').groupCount().by(id())",
   g5order2: "g.V().out('E').out('E').out('E').order().by('k', desc).by('n').limit(10).values('n')",

@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2669: SHIPPED — a count over a Gremlin `union()` is the sum of its bodies' counts: `union(out()x3, out()x2).count()` 146.31 / 316.81 MiB -> 0.00 at fanout 6 / 8, and 48-51 -> 1.2-1.3 ms (~40x)
+
+### THE SHAPE
+
+A round-5 target. Gremlin `union(a, b)` lowers to `Branch { input, bodies }`: every body runs over the
+SAME input frontier (`pull_body` seeded with it — `Row` is the seed) and the results concatenate. The
+count materialized the whole concatenation.
+
+### THE CHANGE (exec.rs, extending item 2664's `try_count_union_all`)
+
+A bare keyless `count(*)` over a `Branch` (no lineage) is the sum of each body's row count over the
+input. A body that is a chain of `Expand` / `Filter` over `Row`, optionally under ONE `Reconverge`
+(which keeps every row, so a count may drop it), IS that chain re-rooted on the branch's input
+(`branch_body_on`) — the shapes where `pull` of the re-rooted chain is `pull_body` of the body. Each
+re-rooted body becomes its own keyless `count(*)` and reaches the existing count routes; the sum
+reuses item 2664's `count_arms_summed` (the first arm's count batch, each cell set to the total). Any
+other body shape declines the whole branch.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                peak HEAD -> POST     time HEAD -> POST (ms)
+    union(out()x3, out()x2).count()    F=6   146.31 -> 0.00 MiB    47.6-51.2 -> 1.22-1.30   ~40x
+                                       F=8   316.81 -> 0.00
+                                       F=2                           2.52-2.55 -> 0.66-0.81
+    union(out().has(k,gt(50)).out(), out()).count()  F=4             1.96-1.99 -> 0.92-0.93   ~2x
+    union(out(), in()).count()         F=4                           0.96-0.98 -> 0.03-0.04   ~25x
+    hop3sum (CONTROL)                                                flat
+```
+
+### TEETH
+
+`a_union_step_count_is_the_sum_of_the_body_counts` — on `cyclic_fixture`, against
+`aggregate(pull(input))` called directly, cell by cell: chains with a filter, `in` / `both`, three
+bodies, an EMPTY input; a `values()` body declines; lineage declines; and the whole query through
+`pull` reaches the route.
+
+Five mutants behind the baseline gate (`BASELINE GREEN (5 suites)`), all caught: `branch-route-off`,
+`track-ok`, `first-body-only`, `filter-dropped`, `any-body-ok`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1485 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2668: SHIPPED — the GQL projection top-K streams: `RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10` over three hops 170.31 / 404.94 MiB -> 0.00 at fanout 6 / 8, and ~1.18x faster
 
 ### THE SHAPE
@@ -134206,7 +134250,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     MATCH <3 hops> RETURN percentile_cont(z.k, 0.5)                193.75 MiB (1 row)
     MATCH <3 hops> RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi 170.31 MiB (97 rows)   <- this item
     MATCH <3 hops> RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10  170.31 MiB (10 rows) <- DONE, item 2668
-    g.V().union(out()x3, out()x2).count()                          146.31 MiB (1 row)
+    g.V().union(out()x3, out()x2).count()                          146.31 MiB (1 row) <- DONE, item 2669
     project('k','n').by.by.dedup().count()  7.19
     0.00: two-key GROUP BY, grouped collect(DISTINCT)/count(DISTINCT), group by ELEMENT, DISTINCT
           pair, WITH-aggregate then max, repeat().times(3).emit().count(), groupCount().by(id()),

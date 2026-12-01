@@ -6304,6 +6304,28 @@ fn try_count_union_all(
         }
         body = right;
     }
+    // ITEM 2669: a Gremlin `union(a, b)` is a `Branch` whose bodies each run over the SAME input
+    // frontier and concatenate — so its row count is the sum of each body's count over that input.
+    // A body that is a plain hop chain over `Row` IS that chain with the branch input in place of
+    // `Row`, so each becomes an ordinary keyless `count(*)` reaching the existing count routes;
+    // `union(out()x3, out()x2).count()` held 146.31 MiB at fanout 6 to return one number.
+    if let Plan::Branch {
+        input: binput,
+        bodies,
+    } = body
+    {
+        if track || bodies.is_empty() {
+            return Ok(None);
+        }
+        let Some(arms) = bodies
+            .iter()
+            .map(|b| branch_body_on(b, binput))
+            .collect::<Option<Vec<Plan>>>()
+        else {
+            return Ok(None);
+        };
+        return count_arms_summed(arms, aggs, store, track);
+    }
     let Plan::Union {
         left,
         right,
@@ -6313,11 +6335,62 @@ fn try_count_union_all(
     else {
         return Ok(None);
     };
+    count_arms_summed(
+        vec![left.as_ref().clone(), right.as_ref().clone()],
+        aggs,
+        store,
+        track,
+    )
+}
+
+/// A `Branch` body re-rooted on the branch's input, or `None` unless the body is a chain of
+/// `Expand` / `Filter` over `Row` (optionally under one `Reconverge`, which keeps every row, so a
+/// count may drop it) — the shapes where `pull` of the re-rooted chain is `pull_body` of the body.
+fn branch_body_on(body: &Plan, input: &Plan) -> Option<Plan> {
+    fn reroot(p: &Plan, input: &Plan) -> Option<Plan> {
+        Some(match p {
+            Plan::Row => input.clone(),
+            Plan::Expand {
+                input: inner,
+                from,
+                dir,
+                edge_label,
+                bind_edge,
+                double_loops,
+            } => Plan::Expand {
+                input: Box::new(reroot(inner, input)?),
+                from: *from,
+                dir: *dir,
+                edge_label: edge_label.clone(),
+                bind_edge: *bind_edge,
+                double_loops: *double_loops,
+            },
+            Plan::Filter { input: inner, pred } => Plan::Filter {
+                input: Box::new(reroot(inner, input)?),
+                pred: pred.clone(),
+            },
+            _ => return None,
+        })
+    }
+    match body {
+        Plan::Reconverge { input: inner, .. } => reroot(inner, input),
+        other => reroot(other, input),
+    }
+}
+
+/// Each arm counted as its own keyless `count(*)` aggregate, summed. The answer is the first arm's
+/// count batch with each cell set to the total, so its representation is the general count's.
+fn count_arms_summed(
+    arms: Vec<Plan>,
+    aggs: &[Agg],
+    store: &Store,
+    track: bool,
+) -> Result<Option<Batch>, String> {
     let mut total = 0f64;
     let mut shape: Option<Batch> = None;
-    for arm in [left, right] {
+    for arm in arms {
         let counted = Plan::Aggregate {
-            input: arm.clone(),
+            input: Box::new(arm),
             keys: Vec::new(),
             aggs: aggs.to_vec(),
         };
