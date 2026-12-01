@@ -43020,3 +43020,57 @@ fn a_node_grouped_count_counts_non_null_values() {
     }
     assert!(try_node_grouped_count(&input, &keys, &[agg(Some(prop(2, "k")), true)], &st).is_none());
 }
+
+// ---- item 2706: min / max in frontier mode read the store column directly ---------------------------
+
+/// `min` / `max` over a multi-hop chain in the fold's frontier mode take the direct column read, and render
+/// exactly what the materialized aggregate renders at blocks 1 / 7 / 59: over `k` (present everywhere) and
+/// `m` (ABSENT on two vertices in three, skipped), beside `avg` and `count(*)`; a dedicated counter pins
+/// THIS arm (the `avg` beside it direct-reads too).
+#[test]
+fn a_frontier_min_max_reads_the_column_directly() {
+    let st = fold_fixture(60, 3);
+    for q in [
+        // `min` + `max` alone are `try_frontier_multi_agg`'s; an `avg` beside them sends the shape to
+        // the fold, and the dedicated counter tells this arm's reads from the `avg`'s.
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN min(c.k) AS lo, max(c.m) AS hi, avg(c.k) AS a",
+        "MATCH (a)-[:E]->(b)-[:E]->(c)-[:E]->(d) RETURN avg(d.k) AS a, min(d.m) AS lo, max(d.k) AS hi, count(*) AS n",
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 7, 59] {
+            let before = super::aggregation::FOLD_DIRECT_MINMAX.with(|c| c.get());
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+            assert!(super::aggregation::FOLD_DIRECT_MINMAX.with(|c| c.get()) > before, "block {block}: {q}");
+        }
+    }
+    // `+0.0` and `-0.0` compare EQUAL under `cmp_num_total`, so which one `min` keeps is the first-seen
+    // tie rule — a non-strict comparison (the `non-strict` mutant survived without this) keeps the last.
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let w = match i % 6 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    _ => i as f64,
+                };
+                b.node(&["P"], &[("w", n_val(w)), ("k", n_val(1.0))])
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let q = "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN min(c.w) AS lo, max(c.w) AS hi, avg(c.k) AS a";
+    let plan = crate::gql::parse(q).unwrap();
+    let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+    for block in [1usize, 7, 59] {
+        let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+        assert_eq!(got, want, "signed zero, block {block}: {q}");
+    }
+}

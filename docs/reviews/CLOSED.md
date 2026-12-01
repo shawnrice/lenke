@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2706: SHIPPED — `min` / `max` in the fold's frontier mode read the store column directly: `RETURN avg(z.k), min(z.n), max(z.n), count(*)` over three hops 49.9-51.1 -> 36.9-38.1 ms at fanout 6 (1.33x), 115.1-116.1 -> 81.3-84.7 ms at fanout 8 (1.4x)
+
+### THE MECHANISM
+
+Round 11's several-aggregates row at 51 ms. In frontier mode the fold's `Sum` / `Moments` / `Pct` arms read the
+store column at the frontier ids directly (items 2647, 2693, 2694); `Acc::Best` (`min` / `max`) evaluated a
+`Col::Num` per block first. (A lone keyless `min` / `max` is `try_frontier_multi_agg`'s at 0.7 ms; it is the
+mix with `avg` that sends the shape to the fold.)
+
+### THE CHANGE (aggregation.rs, `try_streamed_fold`)
+
+An `Acc::Best` arm under the same direct-read guard (keyless, multi-hop, frontier mode, a plain key on a
+`Column::Num`): a PRESENT cell is a number, folded by the typed branch's own rule — a STRICT improvement
+replaces (the first-seen tie rule), numeric-only bookkeeping — and an absent cell is skipped as the
+evaluated column's NULL was. A dedicated `cfg(test)` counter, `FOLD_DIRECT_MINMAX`, since
+`FOLD_DIRECT_READS` is shared with the `avg` beside it.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    avg(z.k), min(z.n), max(z.n), count(*)    F=6   49.94-51.06 -> 36.88-38.10   1.33x
+                                              F=8  115.12-116.05 -> 81.27-84.65  1.4x
+    max(z.n) alone      (another route)       F=6    0.70-0.72  ->  0.71-0.72    flat
+    stddev_pop(z.k)     (item 2693)           F=6   26.62-27.61 -> 26.70-27.48   flat
+    values('k').sum()   (CONTROL)             F=6   16.84-17.19 -> 17.01-17.21   flat
+    RETURN sum(z.k)     (CONTROL)             F=6   19.66-19.73 -> 19.52-20.74   +3-5% in two rounds, -1% in one
+```
+
+The `sum(z.k)` reading is recorded rather than called flat: post sat higher in two of three rounds, within
+its own observed spread; it does not reach this arm.
+
+### TEETH
+
+`a_frontier_min_max_reads_the_column_directly` — the fold against the materialized aggregate at blocks 1 / 7
+/ 59: `min` / `max` over a key present everywhere and one absent on two vertices in three, beside `avg` and
+`count(*)`, each run asserting THIS arm ran; and a graph where `+0.0` and `-0.0` are BOTH the minimum —
+equal under `cmp_num_total`, so which one survives is the first-seen tie rule.
+
+Four mutants behind the baseline gate, all caught: `arm-off`, `ignore-present`, `min-max-swap`, and
+`non-strict` (replace on ties), which SURVIVED until the signed-zero graph was added — on numbers with
+distinct values a tie is invisible.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1521 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` /
+`check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2705: SHIPPED — the node-grouped route counts non-null values (`count(e)`): `RETURN z.k AS g, size(collect(z.n))` (item 2690 makes it `count(z.n)`) over three hops 56.7-58.6 -> 24.6-25.2 ms at fanout 6 (2.3x), 129.5-134.2 -> 46.5-48.1 ms at fanout 8 (2.8x)
 
 ### THE MECHANISM
@@ -134341,7 +134388,7 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
       RETURN z.k % 10 AS g, count(*)                81.81  <- item 2702: 24.7
       RETURN z ORDER BY z.n DESC LIMIT 5            77.79
       RETURN z.k, size(collect(z.n))                58.04  <- item 2705: 24.8
-      avg / min / max / count together              50.97
+      avg / min / max / count together              50.97  <- item 2706: 37.8
       WHERE z.k IN [1, 2, 3] count                  48.39   <- THIS ITEM
       WHERE z.k > 10 AND z.k < 50 sum(z.n)          47.74
       has('k', within(1, 2, 3)).count()             45.56   <- THIS ITEM

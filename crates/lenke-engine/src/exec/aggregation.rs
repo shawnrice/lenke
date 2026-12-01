@@ -1027,6 +1027,9 @@ thread_local! {
     // Blocks whose numeric argument was read straight off the store column (item 2647). The direct
     // read changes no answer, only the per-block work, so only this counter can pin its gate.
     pub(crate) static FOLD_DIRECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many blocks the `min` / `max` direct read folded (item 2706) — `FOLD_DIRECT_READS` is shared
+    /// with `sum`, so a query holding both could not pin this arm with it.
+    pub(crate) static FOLD_DIRECT_MINMAX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Queries the streamed general DISTINCT (`distinct::try_streamed_distinct`, item 2652) served.
     pub(crate) static DISTINCT_STREAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Queries the streamed top-K (`order::try_streamed_top_k`, item 2656) served.
@@ -1745,6 +1748,53 @@ pub(super) fn try_streamed_fold(
                 // column is the fault `aggregate` raises before folding, and a Gremlin
                 // (`numeric_only`) group mixing a number with a non-number is its cross-type
                 // fault: decline both, so the general path raises them.
+                // The frontier direct read (items 2647, 2693, 2694) for `min` / `max` (item 2706): a
+                // PRESENT cell is a number, folded by the typed branch's own rule below (a strict
+                // improvement replaces; numeric-only bookkeeping); an absent cell is skipped as the
+                // evaluated column's NULL was. `avg, min, max, count` over three hops: 51 ms at fanout 6.
+                Acc::Best(best, is_num_group)
+                    if keyless
+                        && multi_hop
+                        && body.is_none()
+                        && direct_num_column(agg.arg.as_ref(), store).is_some() =>
+                {
+                    let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
+                    let Col::Nodes(ids) = b.slot(0) else {
+                        return None;
+                    };
+                    let want_min = agg.func == AggFn::Min;
+                    for &id in ids {
+                        let i = id as usize;
+                        if !present[i] {
+                            continue;
+                        }
+                        let x = data[i];
+                        if agg.numeric_only {
+                            match is_num_group[0] {
+                                None => is_num_group[0] = Some(true),
+                                Some(false) => return None,
+                                Some(true) => {}
+                            }
+                        }
+                        match &mut best[0] {
+                            None => best[0] = Some(Value::Num(x)),
+                            Some(Value::Num(cur)) => {
+                                let ord = value::cmp_num_total(x, *cur);
+                                if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
+                                    *cur = x;
+                                }
+                            }
+                            Some(cur) => {
+                                let ord = value::cmp_total(&Value::Num(x), cur);
+                                if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
+                                    best[0] = Some(Value::Num(x));
+                                }
+                            }
+                        }
+                    }
+                    #[cfg(test)]
+                    FOLD_DIRECT_MINMAX.with(|c| c.set(c.get() + 1));
+                }
                 Acc::Best(best, is_num_group) => {
                     let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
                     if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
