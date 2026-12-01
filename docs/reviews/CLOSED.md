@@ -134150,6 +134150,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2672: FIXED — a WRONG ANSWER: Gremlin `where(<two or more hops>.count().is(<pred>))` kept NO rows (`where(out().out().count().is(gt(3)))` → 0 rows where every vertex qualifies). Found auditing item 2671's siblings; one more pre-existing wrong answer recorded, not fixed
+
+### THE AUDIT (item 2671's follow-up)
+
+Item 2671 found a body-numbering bug in `local()`. Every other Gremlin site that builds a correlated
+subquery was probed against an independent per-vertex answer (`local(out().out().count())`, itself
+checked against GQL at 2671):
+
+```text
+    CORRECT   filter(out().out()), not(out().out()), map(out().out().count()),
+              coalesce(out().out().count(), constant(-1)), choose(out().out().count().is(..), ..),
+              where(out().out().has('k', gt(3))), sideEffect(out().out()).count(),
+              where(out().count().is(..))   (ONE hop)
+    WRONG     where(out().out().count().is(<pred>))        -> 0 rows          <- FIXED here
+    WRONG     local(out().values('k').fold()), local(out().id().fold()), and the 2-hop forms
+              -> an EMPTY list per vertex, ONE hop included                <- OPEN, recorded below
+    REFUSED   project().by(<hops>.count()), group().by(k).by(<hops>.count()),
+              order().by(<hops>.count()), groupCount().by(<trav>), local(<hops>.values(k).sum())
+```
+
+Both wrong answers are PRE-EXISTING: the pre-2671 `gremlin.rs` gives the same results.
+
+### THE MECHANISM (this fix)
+
+The filter-child builder hand-handles ONE hop and then `.count().is(..)` as a correlated
+`CountSubquery` compared by the predicate. With a second hop, `.out()` sends it to the multi-step
+branch, which wraps the WHOLE remaining chain — `.out().count().is(gt(3))` — in an `Exists`. The chain
+parses to `Filter(pred on Slot(0)) <- Aggregate(count(*)) <- <hops>`, and an aggregate INSIDE an
+Exists body collapses the provenance column (the hazard the one-hop arm's own comment names), so the
+Exists matches nothing and every row fails.
+
+### THE FIX (gremlin.rs)
+
+`where_count_is` recognises exactly that body and lowers it as the one-hop arm does: the predicate
+with its `Slot(0)` (the count) replaced by a `CountSubquery` over the chain — already parsed past the
+provenance column (`width + 1`), the subquery's own numbering. `subst_slot0` walks the shapes `is()`
+builds (comparisons, `And` / `Or` / `Xor` / `Not`, null tests, calls, lists, `In`); anything else
+returns `None` and the old Exists lowering stands.
+
+### TEETH
+
+`a_multi_hop_where_count_is_keeps_the_right_rows` — against GQL's correlated `COUNT { }` (a different
+language path), the kept vertices' `k` as a sorted multiset, for `gt`, `lt`, a literal, `neq`,
+`within`, `inside`, `between`, `outside`, a FILTERED chain, and the one-hop control. **The fixture
+mattered:** `distinct_fixture` was tried first and its spread assertion failed — every edge family
+there is a PERMUTATION, so every vertex has in-degree 3 and two-hop in-count 9, and no predicate could
+be told apart. The test builds its own: vertex `i` has `i % 5` out-edges.
+
+Mutants behind the baseline gate: `always-exists` (re-run on the FINAL code after a clippy refactor),
+`count-not-substituted`, `or-becomes-and` caught — each by this test ALONE (the rest of the suite and
+the cross-engine fuzzer pass on HEAD's lowering). Two SURVIVE as EQUIVALENT: `in-needle-kept` —
+`within(..)` lowers to an `Or` of comparisons, never an `In`; `outer-width-off` — the general
+correlated count places provenance at `batch.slots.len()` and reads `outer_width` only in its one-hop
+degree shortcut.
+
+### OPEN — recorded, NOT fixed (one item per tick)
+
+**`local(<hops>.values('k').fold())` / `.id().fold()` answer an EMPTY list per vertex, one hop
+included** (`k` is present on every vertex of `cyclic_fixture`). Not 2671's numbering: one hop is
+wrong too. Likely mechanism, unverified: a `values()` / `id()` step is a `Project`, which REPLACES the
+batch's slots — dropping the provenance column the `CollectSubquery` reads back. Next item.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (`result_large_err` on
+a first draft returning `Result<Expr, Plan>`; now `Option<Expr>` over a borrow), cargo test
+1488 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0 (re-run on the final code), native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` /
+`lint` 0.
+
 ## Item 2671: FIXED — a WRONG ANSWER: Gremlin `local(<two or more hops>.count())` answered 0 for every vertex (and `.fold()` an empty list), because the body's second hop read the PROVENANCE column. Found by the round-6 sweep; also `local(<hops>.count()).sum()` no longer refused at parse time
 
 ### HOW IT SURFACED

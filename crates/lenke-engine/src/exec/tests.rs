@@ -40475,3 +40475,80 @@ fn a_reducing_local_is_a_number_for_the_next_reducer() {
         "an element frontier"
     );
 }
+
+// ---- item 2672: a multi-hop where(<chain>.count().is(..)) ------------------------------------
+
+/// `where(<two hops>.count().is(<pred>))` kept NO rows (an aggregate inside the Exists body collapsed
+/// its provenance). Against GQL's correlated `COUNT { }` — a different language path — as the sorted
+/// multiset of the kept vertices' `k`, over a graph whose two-hop in-counts VARY by vertex, for
+/// every predicate shape `is()` builds; plus a filtered chain and the one-hop control.
+#[test]
+fn a_multi_hop_where_count_is_keeps_the_right_rows() {
+    // Degrees VARY by construction: vertex `i` has `i % 5` out-edges to spread targets.
+    // (`distinct_fixture` was tried first: each of its edge families is a PERMUTATION, so every
+    // vertex has in-degree 3 and two-hop in-count 9 — the spread check below caught it.)
+    let st = {
+        let n = 300usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| b.node(&["P"], &[("k", n_val(i as f64))]))
+            .collect();
+        for i in 0..n {
+            for j in 0..(i % 5) {
+                b.edge(ids[i], ids[(i * i + 37 * j + 11) % n], "E");
+            }
+        }
+        b.build()
+    };
+    let sorted = |b: Batch| -> Vec<String> {
+        let mut v: Vec<String> = (0..b.rows())
+            .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+            .collect();
+        v.sort();
+        v
+    };
+    let g = |q: &str| {
+        let p = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        sorted(pull(&p, &st, false).unwrap())
+    };
+    let gql = |q: &str| sorted(pull(&optimized(q, &st), &st, false).unwrap());
+    let two_in = "COUNT { MATCH (a)<-[]-()<-[]-() }";
+    let mut spread = std::collections::BTreeSet::new();
+    for v in g("g.V().local(in().in().count())") {
+        spread.insert(v);
+    }
+    assert!(
+        spread.len() > 3,
+        "the fixture's two-hop in-counts must vary: {spread:?}"
+    );
+    for (pred, gql_pred) in [
+        ("gt(9)", format!("{two_in} > 9")),
+        ("lt(9)", format!("{two_in} < 9")),
+        ("9", format!("{two_in} = 9")),
+        ("neq(9)", format!("{two_in} <> 9")),
+        ("within(6, 9, 12)", format!("{two_in} IN [6, 9, 12]")),
+        ("inside(5, 12)", format!("{two_in} > 5 AND {two_in} < 12")),
+        ("between(6, 12)", format!("{two_in} >= 6 AND {two_in} < 12")),
+        ("outside(5, 12)", format!("{two_in} < 5 OR {two_in} > 12")),
+    ] {
+        let got = g(&format!(
+            "g.V().where(in().in().count().is({pred})).values('k')"
+        ));
+        let want = gql(&format!("MATCH (a) WHERE {gql_pred} RETURN a.k AS k"));
+        assert_eq!(got, want, "is({pred})");
+    }
+    // A filtered chain, and the one-hop control (which was right).
+    assert_eq!(
+        g("g.V().where(out().has('k', gt(40)).out().count().is(gt(2))).values('k')"),
+        gql(
+            "MATCH (a) WHERE COUNT { MATCH (a)-[]->(x)-[]->() WHERE x.k > 40 } > 2 RETURN a.k AS k"
+        )
+    );
+    assert_eq!(
+        g("g.V().where(in().count().is(gt(3))).values('k')"),
+        gql("MATCH (a) WHERE COUNT { MATCH (a)<-[]-() } > 3 RETURN a.k AS k")
+    );
+}

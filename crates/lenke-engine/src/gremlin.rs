@@ -551,6 +551,77 @@ fn key_present_gate(key_exprs: &[&Expr]) -> Option<Expr> {
 /// Shift every slot reference `>= threshold` up by one — used when a correlated
 /// subquery body gets a provenance column inserted at `threshold`, pushing the body's
 /// own appended slots up. Recurses through the common scalar Expr shapes.
+/// Item 2672: `<chain>.count().is(<pred>)` parsed as a filter child — `Filter(pred) <-
+/// Aggregate(count(*)) <- chain` — as `pred` with its `Slot(0)` (the count) replaced by a correlated
+/// `CountSubquery` over the chain. `None` for any other shape, or a predicate holding something
+/// [`subst_slot0`] does not walk — the caller then keeps its Exists lowering.
+fn where_count_is(body: &Plan, width: usize) -> Option<Expr> {
+    match body {
+        Plan::Filter { input, pred } => match input.as_ref() {
+            Plan::Aggregate {
+                input: chain,
+                keys,
+                aggs,
+            } if keys.is_empty()
+                && aggs.len() == 1
+                && aggs[0].func == AggFn::Count
+                && aggs[0].arg.is_none()
+                && !aggs[0].distinct =>
+            {
+                let cnt = Expr::CountSubquery {
+                    body: chain.clone(),
+                    outer_width: width,
+                };
+                subst_slot0(pred, &cnt)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `e` with every `Slot(0)` replaced by `with` — over the shapes Gremlin's `is(<predicate>)` builds
+/// (comparisons, `within`'s `In`, `inside`/`outside`/`between`'s connectives, `not`, null tests,
+/// calls). `None` for anything else, so the caller keeps its old lowering.
+fn subst_slot0(e: &Expr, with: &Expr) -> Option<Expr> {
+    let b = |x: &Expr| subst_slot0(x, with).map(Box::new);
+    Some(match e {
+        Expr::Slot(0) => with.clone(),
+        Expr::Slot(_) | Expr::Lit(_) | Expr::Param(_) => e.clone(),
+        Expr::Compare { op, left, right } => Expr::Compare {
+            op: *op,
+            left: b(left)?,
+            right: b(right)?,
+        },
+        Expr::And(l, r) => Expr::And(b(l)?, b(r)?),
+        Expr::Or(l, r) => Expr::Or(b(l)?, b(r)?),
+        Expr::Xor(l, r) => Expr::Xor(b(l)?, b(r)?),
+        Expr::Not(x) => Expr::Not(b(x)?),
+        Expr::In { needle, haystack } => Expr::In {
+            needle: b(needle)?,
+            haystack: b(haystack)?,
+        },
+        Expr::IsNull { expr, negated } => Expr::IsNull {
+            expr: b(expr)?,
+            negated: *negated,
+        },
+        Expr::Call { name, args } => Expr::Call {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|a| subst_slot0(a, with))
+                .collect::<Option<Vec<_>>>()?,
+        },
+        Expr::List { items } => Expr::List {
+            items: items
+                .iter()
+                .map(|a| subst_slot0(a, with))
+                .collect::<Option<Vec<_>>>()?,
+        },
+        _ => return None,
+    })
+}
+
 fn shift_body_slots(e: &mut Expr, threshold: usize) {
     match e {
         Expr::Slot(s) => {
@@ -6522,9 +6593,20 @@ impl Parser {
                     let width = self.slots;
                     let (body, _oc, _os) =
                         self.parse_sub_body_seeded(Plan::Row, self.current, width + 1)?;
-                    Expr::Exists {
-                        body: Box::new(body),
-                        outer_width: width,
+                    // ITEM 2672: a multi-hop child ending `.count().is(<pred>)` parses to
+                    // `Filter(pred on Slot(0)) <- Aggregate(count(*)) <- <chain>`, and an aggregate
+                    // INSIDE an Exists body collapses its provenance (the hazard the one-hop arm
+                    // above already names), so the Exists matched nothing:
+                    // `where(out().out().count().is(gt(3)))` kept NO rows. Lower it as the one-hop
+                    // arm does — a correlated `CountSubquery` over the chain, compared by the
+                    // predicate. The chain was parsed past the provenance column (`width + 1`),
+                    // which is the CountSubquery's numbering too.
+                    match where_count_is(&body, width) {
+                        Some(pred) => pred,
+                        None => Expr::Exists {
+                            body: Box::new(body),
+                            outer_width: width,
+                        },
                     }
                 } else {
                     Expr::Exists {
