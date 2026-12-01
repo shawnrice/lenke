@@ -6062,10 +6062,15 @@ impl Store {
             // 53 ms. Same set (`the_forward_label_map_agrees_with_the_bucket_sweep`), and the order is not observed:
             // the restore re-adds each label with a sorted bucket insert, and `labels_of_refs` sorts by name.
             let labels = node_labels;
+            // PRESENT cells only (item 2744). Capturing every column cloned every key and read every cell per deleted
+            // node — O(store width), 1.7 us a node at 52 columns. An absent cell's record only replayed
+            // `apply_remove_prop` onto a cell the delete itself left absent, and every later write to this node is
+            // undone before this record replays, so dropping it is exact.
             let props = self
                 .props
                 .iter()
-                .map(|(k, c)| (k.clone(), c.present_at(i), c.read(i)))
+                .filter(|(_, c)| c.present_at(i))
+                .map(|(k, c)| (k.clone(), true, c.read(i)))
                 .collect();
             (labels, props)
         } else {

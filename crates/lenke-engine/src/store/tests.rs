@@ -3525,3 +3525,52 @@ fn batched_removes_match_the_per_element_removes() {
     a.rollback();
     assert_eq!(snapshot(&a), committed);
 }
+
+/// Item 2744: a deleted node's undo record captures only its PRESENT cells. Rolled back, the node must come back exactly
+/// — present values, a STORED null (present, reads NULL: `has_prop` true), columns it never carried still absent — in
+/// a store with many columns, and with property writes to the same node earlier in the transaction (a value SET over
+/// an existing one, a key it did not have, a REMOVE), which replay after the restore.
+#[test]
+fn a_rolled_back_delete_restores_exactly_the_present_cells() {
+    let mut st = Store::default();
+    let other = st.add_node(&["P"], &[]);
+    for k in 0..40 {
+        st.set_prop(other, &format!("c{k}"), n(f64::from(k)));
+    }
+    let v = st.add_node(
+        &["P", "Q"],
+        &[
+            ("x", n(1.0)),
+            ("z", Value::Null),
+            ("c3", s("three")),
+            ("gone", n(9.0)),
+        ],
+    );
+    let keys: Vec<String> = ["x", "z", "c3", "gone", "y", "c7", "never"]
+        .iter()
+        .map(|k| (*k).to_string())
+        .chain((0..40).map(|k| format!("c{k}")))
+        .collect();
+    let cells = |st: &Store| -> Vec<(bool, String)> {
+        keys.iter()
+            .map(|k| (st.has_prop(v, k), format!("{:?}", st.prop(v, k))))
+            .collect()
+    };
+    let before = cells(&st);
+    assert!(st.has_prop(v, "z"), "the fixture's stored null is present");
+    assert!(
+        !st.has_prop(v, "c7"),
+        "and a column it never carried is absent"
+    );
+
+    st.begin();
+    st.set_prop(v, "x", n(2.0));
+    st.set_prop(v, "y", n(5.0));
+    st.remove_prop(v, "gone");
+    st.delete_node(v);
+    assert!(!st.is_alive(v));
+    st.rollback();
+    assert!(st.is_alive(v));
+    assert_eq!(cells(&st), before);
+    assert_eq!(st.labels_of(v), vec!["P".to_string(), "Q".to_string()]);
+}

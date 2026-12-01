@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2744: SHIPPED — a deleted node's undo record captures only its PRESENT cells, not every column in the store: deleting 20,000 one-property nodes from a store with ~52 property columns 37.4 -> 6.6 ms (5.7x); on the two-column fixture 2.95 -> 2.47
+
+### PRICED (item 2743's floor named it; a wide row makes it visible)
+
+Item 2743's floor put the undo property capture at 1.3 ms of the 10.3 on a TWO-column fixture, and noted it is
+O(columns) per deleted node. `q15deletewide` is `q15deletenode` with a once-only `PRE` that gives ONE `P` node 50 more
+properties (`foldtime-2639.mjs` gained the hook), so the store carries ~52 columns while every deleted `T` carries one:
+**36.73 ms against 2.98 — 12x for the same deletes**, ~1.7 us a node. `delete_node_inner` captured
+`(k.clone(), c.present_at(i), c.read(i))` for EVERY column — a key `String` cloned and a cell read per column per node.
+
+### THE CHANGE (store.rs, `delete_node_inner`)
+
+Filter to `c.present_at(i)` before cloning. Exact, because the dropped records only ever replayed `apply_remove_prop`
+onto a cell the delete itself had left absent (`set_absent` on every column), and rollback replays in REVERSE — every
+later write to this node in the transaction is undone before the `RestoreNode` record runs, and every EARLIER write is
+undone after it, by its own record. A stored null is PRESENT (`present_at` reads the nulls bit), so it is still
+captured and restored as a stored null.
+
+### MEASURED (wasm, N=20,000, fanout 6, two rounds)
+
+```text
+    row              HEAD (2743)         POST
+    q15deletewide    37.17 / 37.57   ->  6.60 / 6.58 ms
+    q15deletenode     2.94 /  2.96   ->  2.47 / 2.46
+    q15insertnode     5.63 /  5.45   ->  5.42 / 5.24     (control)
+```
+
+Still O(columns) per deleted node: the `set_absent` sweep over every column. A bit clear per column, so cheap — the
+remaining 4 ms gap at 52 columns is mostly it. Not taken.
+
+### TEETH
+
+`a_rolled_back_delete_restores_exactly_the_present_cells`: in a store with 40+ columns, a two-label node with a value,
+a STORED null and other values is written in the transaction (a value overwritten, a new key added, a key removed),
+then deleted, then rolled back — every one of 47 keys' presence and value matches the pre-transaction state, labels
+included.
+
+Three mutants behind the baseline gate, all caught: `drops-stored-null` (ONLY by the new test — a filter that also
+skips present NULLs would turn a stored null into absence on rollback), `flag-false`, `capture-nothing` (both also by
+five existing index-after-rollback tests).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1556 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2743: SHIPPED — a DETACH-free `DELETE` statement deletes its nodes as ONE batch: `MATCH (t:T) DELETE t` over 20,000 nodes 10.3 -> 3.1 ms (3.3x; 52.9 before item 2742). AND IT CORRECTS ITEM 2742's REFUTATION OF THIS SAME CHANGE
 
 ### PRICED WITH THREE FLOORS (build-only arms, each restored)
