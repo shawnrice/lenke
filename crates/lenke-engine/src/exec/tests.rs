@@ -43306,72 +43306,28 @@ fn fold_unfold_under_an_aggregate_is_the_stream() {
     );
 }
 
-// ---- item 2711: count(p) of a path bound by a non-optional chain is count(*) ------------------------------
+// ---- item 2712: count(p) is NOT count(*) under the hop budget (item 2711 reverted) ----------------------
 
-/// `count(p)` over a path bound by plain scans, filters and hops (fixed or variable-length) counts rows: the
-/// rewrite drops the path read, so the plan stops materializing paths. Raw against optimized, and equal to the
-/// `count(*)` spelling; grouped and with a filter. NOT rewritten under OPTIONAL MATCH (an unmatched row binds a
-/// NULL path, which `count(p)` skips) nor for `count(DISTINCT p)`.
+/// Under a hop budget one source exceeds, the TS engine ANSWERS `count(*)` over a var-length pattern (its count
+/// fast path spends no budget) but RAISES on `count(p)` (it materializes the path, charging every hop). Native
+/// must agree on both. Item 2711 rewrote `count(p)` to `count(*)` and so answered where TS raises; this pins the
+/// raise. Measured against TS on the same 60-vertex, degree-3 fixture with `limits.trail = 8`: `count(*)` 7086,
+/// `count(p)` and `sum(y.k)` threw.
 #[test]
-fn count_of_a_bound_path_is_count_star() {
-    let st = distinct_fixture();
-    let reads_path = |p: &Plan| format!("{p:?}").contains("arg: Some(Path)");
-    let run = |q: &str| -> (Vec<String>, Vec<String>, bool) {
-        let raw = crate::gql::parse(q).unwrap();
-        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
-        let (mut r, mut o) = (
-            run_tracked(&raw, &st).unwrap(),
-            run_tracked(&opt, &st).unwrap(),
-        );
-        r.sort();
-        o.sort();
-        (r, o, reads_path(&opt))
-    };
-    for (q, star) in [
-        (
-            "MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p) AS c",
-            "MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c",
-        ),
-        (
-            "MATCH p = (a:P)-[:E]->(b)-[:E]->(z) WHERE z.k > 10 RETURN count(p) AS c",
-            "MATCH p = (a:P)-[:E]->(b)-[:E]->(z) WHERE z.k > 10 RETURN count(*) AS c",
-        ),
-        (
-            "MATCH p = (a:P)-[:E]->{1,2}(z) RETURN a.k AS k, count(p) AS c, sum(z.n) AS s",
-            "MATCH p = (a:P)-[:E]->{1,2}(z) RETURN a.k AS k, count(*) AS c, sum(z.n) AS s",
-        ),
+fn count_of_a_path_raises_under_the_hop_budget_as_ts_does() {
+    let mut store = dense_store(60, 3);
+    store.set_limit(crate::store::ConfigId::LimitsTrail, 8);
+    let run = |q: &str| crate::exec::try_run(&opt_plan(q, &store), &store).map(|r| r.rows.len());
+    assert_eq!(
+        run("MATCH (x)-[:R]->{1,4}(y) RETURN count(*) AS c"),
+        Ok(1),
+        "TS answers count(*)"
+    );
+    for q in [
+        "MATCH p = (x)-[:R]->{1,4}(y) RETURN count(p) AS c",
+        "MATCH p = (x)-[:R]->{1,4}(y) RETURN sum(path_length(p)) AS c",
     ] {
-        let (r, o, reads) = run(q);
-        assert_eq!(o, r, "{q}");
-        assert!(!reads, "{q}: still reads the path");
-        assert_eq!(run(star).0, r, "{q} against count(*)");
+        let err = run(q).expect_err(q);
+        assert!(err.starts_with("E_RESOURCE_EXHAUSTED"), "{q}: {err}");
     }
-    let (r, o, reads) = run("MATCH p = (a:P)-[:E]->{1,2}(z) RETURN count(DISTINCT p) AS c");
-    assert_eq!(o, r, "count(DISTINCT p)");
-    assert!(reads, "count(DISTINCT p) must keep the path read");
-    // GQL binds no path over OPTIONAL MATCH, so hand-built: an unmatched optional row's path is NULL, and
-    // `count(p)` must not become `count(*)` there.
-    let optional = Plan::Aggregate {
-        input: Box::new(Plan::OptionalExpand {
-            input: Box::new(scan("P")),
-            from: 0,
-            dir: crate::ir::Dir::Out,
-            edge_label: vec!["NOPE".into()],
-            bind_edge: false,
-            keep_source: false,
-            landing_pred: None,
-        }),
-        keys: vec![],
-        aggs: vec![crate::ir::Agg {
-            func: crate::ir::AggFn::Count,
-            arg: Some(Expr::Path),
-            distinct: false,
-            name: "c".into(),
-            frac: None,
-            null_on_empty: false,
-            numeric_only: false,
-        }],
-    };
-    let opt = crate::opt::optimize_indexed(optional.clone(), &st as &dyn crate::opt::IndexOracle);
-    assert!(reads_path(&opt), "OPTIONAL: {opt:?}");
 }

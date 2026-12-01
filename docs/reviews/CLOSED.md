@@ -134150,7 +134150,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2711: SHIPPED — `count(p)` of a path bound by a non-optional chain is `count(*)`: `MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p)` grew 420.38 MiB at fanout 6 (400.31 at 8) and then THREW the native-only trail ROW cap -> 0.00 MiB, 3.5-4.0 ms, answering 5159886 — the same answer and time as its `count(*)` spelling
+## Item 2712: REVERTED item 2711 — `count(p)` is NOT `count(*)`: under a hop budget one source exceeds, the TS engine ANSWERS `count(*)` but RAISES on `count(p)`, and 2711 made native answer both. Its "the count route keeps the hop budget" was WRONG; the rule is gone and a test pins the raise
+
+### WHAT WAS WRONG
+
+Item 2711 argued that rewriting `count(p)` to `count(*)` kept the per-source HOP budget (the one that mirrors TS),
+citing `var_length_count`. That is the QUANTIFIED-GROUP count. A plain `VarLength` `count(*)` goes through
+`try_varlen_count` (degree algebra or `varlen_count_dfs`), which spends no budget at all. Probed, native, a 60-vertex
+degree-3 fixture with `limits.trail = 8`:
+
+```text
+    MATCH   (x)-[:R]->{1,4}(y) RETURN count(*)              native answers   TS answers 7086
+    MATCH p=(x)-[:R]->{1,4}(y) RETURN count(p)              native (2711) answers   TS THREW the trail budget
+    MATCH   (x)-[:R]->{1,4}(y) RETURN sum(y.k)              native raises    TS THREW
+    MATCH p=(x)-[:R]->{1,4}(y) RETURN sum(path_length(p))   native raises
+```
+
+So TS's own count fast path is budget-free (native's `count(*)` agrees with it), while `count(p)` materializes and
+charges every hop in both engines. 2711 moved native `count(p)` from the raising side to the answering side: a new
+error-vs-answer divergence, the class item 2698 was declined for. Not caught by the fuzzers, which run at the default
+budget on small graphs; caught by re-reading the claim while pricing `sum(path_length(p))`.
+
+### THE CHANGE
+
+`path_never_null` and its `Aggregate` arm are removed; `opt.rs` is byte-identical to its pre-2711 state. The 2711 test
+is replaced by `count_of_a_path_raises_under_the_hop_budget_as_ts_does`: `count(*)` answers, `count(p)` and
+`sum(path_length(p))` raise `E_RESOURCE_EXHAUSTED`, at `limits.trail = 8` — the TS outcomes above. Re-applying 2711's
+`opt.rs` fails it (`count(p)` answered 1 row).
+
+### WHAT WOULD MAKE IT SHIPPABLE
+
+A `count(p)` route that charges the same per-source hops the materializing walk does and DECLINES to that walk when
+one source runs out (as `var_length_count` does for a group) — so it answers exactly where TS answers. That also
+prices `sum(path_length(p))` (420 MiB-class, throws the native-only ROW cap at the default budget on round 12's
+fixture where TS answers): the same walk with a per-path length accumulator.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1525 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 (logged), `bun run check` / `lint` 0. No rewrite added, so no `rewrite_fuzz` sweep.
+
+## Item 2711: ~~SHIPPED~~ REVERTED at item 2712 (TS raises on `count(p)` under the hop budget) — `count(p)` of a path bound by a non-optional chain is `count(*)`: `MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p)` grew 420.38 MiB at fanout 6 (400.31 at 8) and then THREW the native-only trail ROW cap -> 0.00 MiB, 3.5-4.0 ms, answering 5159886 — the same answer and time as its `count(*)` spelling
 
 ### THE MECHANISM
 
@@ -134166,7 +134204,7 @@ An `Aggregate` whose non-DISTINCT `Count(Path)` sits over a chain of `Scan` / `I
 NULL there. Anything else (an OPTIONAL operator binds a NULL path on its unmatched row; a union, a subquery, a
 shortest path) is left alone, as is `count(DISTINCT p)`.
 
-### WHY THIS DOES NOT REOPEN ITEM 2698
+### WHY THIS DOES NOT REOPEN ITEM 2698 — **WRONG, see item 2712: the plain var-length count route spends no hop budget**
 
 Item 2698 was declined for dropping the per-source HOP budget, which mirrors the TS matcher. This rewrite keeps the
 `VarLength`, and the count route (`var_length_count`) applies the same `StepBudget` and DECLINES to the raising walk
@@ -134293,7 +134331,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
       out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop  <- DONE item 2709: 0.00
       out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity  <- DONE item 2710: 0.00
       RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
-      MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)  <- count(p) DONE item 2711: 0.00; sum(path_length(p)) still throws the row cap
+      MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)  <- count(p) taken at 2711, REVERTED at 2712: needs a hop-budgeted route
       out()x3.sample(10).count()                   332.06 MiB, 31 ms
       WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms
     TIME:

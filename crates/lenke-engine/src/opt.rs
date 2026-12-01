@@ -2588,21 +2588,6 @@ fn project_of_page_key(input: &Plan, items: &[(String, Expr)]) -> bool {
             .all(|k| matches!(&k.expr, Expr::Prop { slot: s, key: kk } if s == slot && kk == key))
 }
 
-/// Item 2711: is the path bound on EVERY row of this input? A chain of scans, seeks, filters and plain hops
-/// (fixed or variable-length) produces a row only by walking a path, so the path is never NULL there and
-/// `count(p)` is `count(*)`. No OPTIONAL operator (its unmatched row binds a NULL path), no union, no subquery:
-/// anything else answers `false`. `count(p)` kept the WHOLE path per row: `(a)-[:E]->{1,3}(z)` grew 420 MiB
-/// and then exceeded the variable-length budget, where `count(*)` streams in 0 MiB.
-fn path_never_null(p: &Plan) -> bool {
-    match p {
-        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => true,
-        Plan::Filter { input, .. } | Plan::Expand { input, .. } | Plan::VarLength { input, .. } => {
-            path_never_null(input)
-        }
-        _ => false,
-    }
-}
-
 /// Item 2710: `Aggregate(keys, aggs reading only Slot 1) <- Unwind(list: Slot 0, var_slot: 1, no ordinal) <-
 /// Aggregate(no keys, one non-DISTINCT Gremlin `Collect(e)`) <- X` — Gremlin `values(k).fold().unfold()` under an
 /// aggregate — is the aggregate over `Project [e] <- X` with its reads moved to `Slot 0`. Exact: Gremlin's `fold`
@@ -3081,23 +3066,6 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 },
                 true,
             )
-        }
-        // `count(p)` of a path bound by a non-optional chain is `count(*)` (item 2711).
-        Plan::Aggregate {
-            input,
-            keys,
-            mut aggs,
-        } if path_never_null(&input)
-            && aggs.iter().any(|a| {
-                a.func == AggFn::Count && !a.distinct && matches!(a.arg, Some(Expr::Path))
-            }) =>
-        {
-            for a in aggs.iter_mut() {
-                if a.func == AggFn::Count && !a.distinct && matches!(a.arg, Some(Expr::Path)) {
-                    a.arg = None;
-                }
-            }
-            (Plan::Aggregate { input, keys, aggs }, true)
         }
         // `fold().unfold()` under an aggregate reading only the element is the folded stream (item 2710).
         Plan::Aggregate { input, keys, aggs }
