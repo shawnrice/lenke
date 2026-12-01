@@ -2773,7 +2773,11 @@ fn agg_through_project(
     let id_or_label = matches!(e, Expr::Call { name, args }
         if matches!(name.as_str(), "element_id" | "element_label")
             && matches!(args.as_slice(), [Expr::Slot(_)]));
-    if !id_or_label && !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
+    // Item 2724: anything `infallible` (a coalesce's CASE over existence tests), as well.
+    if !id_or_label
+        && !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_))
+        && !infallible(e)
+    {
         return None;
     }
     let inline = |x: &Expr| {
@@ -2938,6 +2942,17 @@ fn infallible(e: &Expr) -> bool {
         Expr::List { items } => items.iter().all(infallible),
         // GQL's map literal `{a: ..}` is a `Record`; same reasoning.
         Expr::Record { fields } => fields.iter().all(|(_, v)| infallible(v)),
+        // Item 2724: a CASE whose every condition is an existence or label test (always a boolean, never
+        // raised) and whose every value cannot raise — Gremlin `coalesce(values('a'), values('b'))` lowers to
+        // exactly this, `CASE WHEN has(a) THEN a ELSE b`.
+        Expr::Case {
+            branches,
+            otherwise,
+        } => {
+            branches.iter().all(|(c, v)| {
+                matches!(c, Expr::PropertyExists { .. } | Expr::IsLabeled { .. }) && infallible(v)
+            }) && otherwise.as_deref().is_none_or(infallible)
+        }
         _ => false,
     }
 }

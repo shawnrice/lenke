@@ -134150,6 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2724: SHIPPED — an aggregate reads through a Gremlin `coalesce(values(a), values(b))` projection: `infallible` admits a CASE over existence / label conditions, so item 2680 inlines it — `out()x2.coalesce(values('zz'), values('n')).sum()` 42.7-43.8 -> 33.1-33.5 ms (1.3x)
+
+### THE MECHANISM
+
+Round 13's coalesce row. Gremlin `coalesce(values('zz'), values('n'))` lowers to `Project [CASE WHEN has(zz) THEN zz ELSE
+n] <- Filter(has(zz) OR has(n))`, and item 2680's aggregate-through-projection rule admitted only a slot, property,
+literal, id or label item — so the `sum` read a projected slot and the fold could not see the chain.
+
+### THE CHANGE (opt.rs, `infallible` and `agg_through_project`)
+
+`infallible` (the whitelist `count_blind` and the literal-size fold share) admits a `CASE` whose every condition is a
+`PropertyExists` or `IsLabeled` — always a boolean, never raised — and whose every value and `ELSE` are themselves
+infallible. Item 2680 admits any infallible item too. A CASE with a condition that CAN raise (`z.k / 0 > 1`) stays
+projected, which matters exactly where the projection would otherwise be DROPPED (`count_blind` under a bare
+`count(*)`), taking the fault with it.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                            HEAD -> POST
+    out()x2.coalesce(values('zz'), values('n')).sum()   42.66-43.81 -> 33.12-33.50 ms
+```
+
+The rest is the CASE evaluated per PATH ROW in the fold (720,000 rows over 20,000 nodes): a per-node memo of a
+non-column argument, like item 2719's for predicates, is the next lever — the summation order stays the path order, so
+it is bit-identical.
+
+### TEETH
+
+`an_aggregate_reads_through_a_coalesce_case` — raw against optimized as multisets on a graph where `zz` is present on
+some vertices, STORED NULL on others and absent on the rest: `sum`, `max`, `count`, `groupCount` and a three-way
+coalesce, the projection gone from the optimized plan; and a hand-built `count(*)` over a CASE whose condition divides
+by zero, which must still RAISE after optimizing.
+
+Three mutants behind the baseline gate, all caught: `case-off`, `gate-off`, and `any-condition` — which SURVIVED the
+first version of the test (its `choose(..)` decline case never lowers to a CASE at this projection) and is why the
+raising-condition case exists.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1537 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed (logged), `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0
+(both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2723: SHIPPED — the node-grouped count applies ANY endpoint predicate to the distinct reached nodes after the tally: GQL `WHERE z.k IS NOT NULL RETURN z.k, count(*)` over three hops 55.6-56.7 -> 19.9-20.3 ms (2.8x), `WHERE z.k > 50` 40.8-41.8 -> 19.6-19.8 (2.1x) — both now at the unfiltered twin (~20)
 
 ### THE MECHANISM
@@ -134293,7 +134335,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
     GQL  RETURN a.k, avg(z.n)  (three hops, by SOURCE key)          87.82
     GQL  sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })      55.29   <- item 2721: 4.8
          groupCount().by('k')  (three hops, by ENDPOINT key)        49.13
-         coalesce(values('zz'), values('n')).sum()  (two hops)      42.74
+         coalesce(values('zz'), values('n')).sum()  (two hops)      42.74   <- item 2724: 33.3
          choose(has(k, gt(50)), values('n'), constant(0)).sum()      19.00
          values('n').mean()  (three hops)                           17.00
          RETURN a.k, count(*) ORDER BY c DESC LIMIT 5  (two hops)   11.53

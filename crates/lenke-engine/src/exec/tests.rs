@@ -44310,3 +44310,110 @@ fn a_node_grouped_count_applies_an_endpoint_predicate() {
         "a raising predicate must still raise"
     );
 }
+
+// ---- item 2724: an aggregate reads through a coalesce's CASE projection ------------------------------------
+
+/// Gremlin `coalesce(values(a), values(b))` lowers to `Project [CASE WHEN has(a) THEN a ELSE b]`, which `infallible`
+/// now admits (existence / label conditions, values that cannot raise), so item 2680 inlines it into the aggregate.
+/// Raw against optimized as multisets on a graph where `zz` is present on some vertices, STORED NULL on others and
+/// absent on the rest: sum, max, count, groupCount, and a three-way coalesce. The projection STAYS for a CASE whose
+/// condition is a comparison (`choose(has(k, gt(5)), ..)`).
+#[test]
+fn an_aggregate_reads_through_a_coalesce_case() {
+    let st = {
+        let n = 70usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> =
+                    vec![("n", n_val(i as f64)), ("k", n_val((i % 7) as f64))];
+                match i % 4 {
+                    0 => props.push(("zz", n_val(1000.0 + i as f64))),
+                    1 => props.push(("zz", Value::Null)),
+                    _ => {}
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        let mut s: u64 = 5;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let has_project = |p: &Plan| format!("{p:?}").contains("Project");
+    let check = |q: &str, inlined: bool| {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        assert_eq!(!has_project(&opt), inlined, "{q}: {opt:?}");
+    };
+    for q in [
+        "g.V().out('E').out('E').coalesce(values('zz'), values('n')).sum()",
+        "g.V().out('E').coalesce(values('zz'), values('n')).max()",
+        "g.V().out('E').out('E').coalesce(values('zz'), values('n')).count()",
+        "g.V().out('E').coalesce(values('zz'), values('k')).groupCount()",
+        "g.V().out('E').coalesce(values('nope'), values('zz'), values('n')).sum()",
+    ] {
+        check(q, true);
+    }
+    check(
+        "g.V().out('E').choose(has('k', gt(3)), values('n'), values('k')).sum()",
+        false,
+    );
+    // A CASE whose CONDITION raises (`z.k / 0 > 1`) must keep its projection: under a bare `count(*)` an
+    // inlined projection is dropped, and the fault with it. Hand-built; the optimized plan must still raise.
+    let raising = Plan::Aggregate {
+        input: Box::new(Plan::Project {
+            input: Box::new(hop(scan("P"), 0)),
+            items: vec![(
+                "c".into(),
+                Expr::Case {
+                    branches: vec![(
+                        cmp(
+                            crate::ir::CompareOp::Gt,
+                            Expr::Arith {
+                                op: crate::ir::ArithOp::Div,
+                                left: Box::new(prop(1, "k")),
+                                right: Box::new(lit(n_val(0.0))),
+                            },
+                            lit(n_val(1.0)),
+                        ),
+                        prop(1, "n"),
+                    )],
+                    otherwise: Some(Box::new(prop(1, "k"))),
+                },
+            )],
+        }),
+        keys: vec![],
+        aggs: vec![crate::ir::Agg {
+            func: crate::ir::AggFn::Count,
+            arg: None,
+            distinct: false,
+            name: "c".into(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        }],
+    };
+    assert!(
+        run_tracked(&raising, &st).is_err(),
+        "the raw plan must raise"
+    );
+    let opt = crate::opt::optimize_indexed(raising, &st as &dyn crate::opt::IndexOracle);
+    assert!(
+        run_tracked(&opt, &st).is_err(),
+        "a raising CASE condition must not be dropped: {opt:?}"
+    );
+}
