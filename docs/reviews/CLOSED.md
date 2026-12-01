@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2714: SHIPPED — an OUTER aggregate reading a `collect_list` only through `size` reads the inner `count`: `WITH a, collect(z.k) AS l RETURN sum(size(l))` over two hops 87.31 MiB -> 0.00 at fanout 6 (108.94 -> 0.00 at 8), 24.65-24.98 -> 11.35-11.49 ms (2.2x)
+
+### THE MECHANISM
+
+Round 12's `WITH a, collect(..)` row. Item 2690 rewrites `size(collect_list(x))` to `count(x)` when a `Project`
+reads the list; across a `WITH`, the reader is an outer `Aggregate`, which no rule looked through. Every group's list
+was built to be measured.
+
+### THE CHANGE (opt.rs, `outer_agg_reads`)
+
+The outer aggregate's reads — its keys, then each present argument (`count(*)` reads nothing) — are handed to item
+2690's `size_of_collect_list` as if they were a projection's items, and mapped back in the same order. The exactness
+argument is 2690's: GQL `collect_list` skips NULLs as `count` does, DISTINCT on both dedups the non-null values, an
+empty or all-null group is `[]` and a count of 0. Gremlin's null-keeping `fold` is not `CollectList`, so not taken.
+Any other read of the list keeps it. Nothing new can raise: `count(x)` evaluates `x` on exactly the rows the collect
+did.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians)
+
+```text
+                                                          HEAD -> POST
+    WITH a, collect(z.k) AS l RETURN sum(size(l))  F=6   87.31 MiB -> 0.00 MiB   24.65-24.98 -> 11.35-11.49 ms
+                                                   F=8  108.94 MiB -> 0.00 MiB
+    answer 720000 both
+```
+
+`RETURN z.k, collect(z.n)` (864.88 MiB) is NOT this item and stays: its 4.3M values ARE the answer, and admitting a
+non-distinct collect to the streamed fold was measured worse (427 -> 620 MiB; the note in `try_streamed_fold`).
+
+### TEETH
+
+`an_outer_aggregate_reading_only_the_size_reads_a_count` — raw against optimized as multisets on a graph where `k` is
+stored NULL or absent on some vertices: `sum` / `max` / `avg` of `size(l)`, a sibling `count(*)`, `collect(DISTINCT)`,
+`size(l)` as an outer KEY, and a property group key; the list STAYS for `collect(l)` beside the size and for `count(l)`.
+
+Three mutants behind the baseline gate, all caught: `rule-off`, `no-keys-read`, `arg-to-all`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1527 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both
+logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2713: SHIPPED — Gremlin `sample(n)` under a bare `count()` is a keyless `limit(n)`: `out()x3.sample(10).count()` 332.06 MiB -> 0.00 MiB at fanout 6 (723.31 -> 0.00 at 8), 32.1-32.3 -> 0.07-0.09 ms (~400x)
 
 ### THE MECHANISM
@@ -134368,10 +134409,10 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
     MEMORY (peak growth) and failures:
       out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop  <- DONE item 2709: 0.00
       out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity  <- DONE item 2710: 0.00
-      RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
+      RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)  <- the answer itself; not admitted (item 2714)
       MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)  <- count(p) taken at 2711, REVERTED at 2712: needs a hop-budgeted route
       out()x3.sample(10).count()                   332.06 MiB, 31 ms  <- DONE item 2713: 0.00 MiB, 0.07 ms
-      WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms
+      WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms  <- DONE item 2714: 0.00 MiB, 11.4 ms
     TIME:
       as('a')..select('a').groupCount().by('k')    192.91 ms
       RETURN DISTINCT a.k, z.k   (9,409 rows)        99.47 ms

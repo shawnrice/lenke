@@ -43423,3 +43423,61 @@ fn sample_under_a_bare_count_is_a_limit() {
         "count(k) skips NULLs, so it reads WHICH rows were sampled: {opt:?}"
     );
 }
+
+// ---- item 2714: an OUTER aggregate reading only size(collect_list(x)) reads count(x) ------------------------
+
+/// `WITH a, collect(z.k) AS l RETURN agg(size(l))` — and `size(l)` as an outer KEY — becomes the inner
+/// aggregate's `count(z.k)`: GQL `collect_list` skips NULLs as `count` does, DISTINCT on both dedups the non-null
+/// values, an all-null group is `[]` and a count of 0. Raw against optimized as multisets on a graph where `k`
+/// is stored NULL or absent on some vertices; the list STAYS when the outer aggregate reads it any other way.
+#[test]
+fn an_outer_aggregate_reading_only_the_size_reads_a_count() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 7) as f64))),
+                }
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let lists = |p: &Plan| format!("{p:?}").contains("CollectList");
+    let check = |q: &str, rewritten: bool| {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        assert_eq!(!lists(&opt), rewritten, "{q}: {opt:?}");
+    };
+    for q in [
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN sum(size(l)) AS s",
+        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN max(size(l)) AS m, count(*) AS c",
+        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(DISTINCT z.k) AS l RETURN sum(size(l)) AS s",
+        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN size(l) AS n, count(*) AS c",
+        "MATCH (a:P)-[:E]->(z:P) WITH a.k AS g, collect(z.n) AS l RETURN avg(size(l)) AS v",
+    ] {
+        check(q, true);
+    }
+    for q in [
+        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN sum(size(l)) AS s, collect(l) AS all",
+        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN count(l) AS c",
+    ] {
+        check(q, false);
+    }
+}

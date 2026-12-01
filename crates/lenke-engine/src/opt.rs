@@ -2732,6 +2732,19 @@ fn size_of_collect_list(input: &Plan, items: &[(String, Expr)]) -> Option<(Vec<A
     changed.then_some((aggs, items))
 }
 
+/// Item 2714: every expression an aggregate READS — its keys, then each argument that is present — in the
+/// order item 2714's rule maps them back, so an outer aggregate can be handed to [`size_of_collect_list`] as
+/// if its reads were a projection's items. An argument-less aggregate (`count(*)`) reads nothing.
+fn outer_agg_reads(keys: &[(String, Expr)], aggs: &[Agg]) -> AggKeys {
+    keys.iter()
+        .cloned()
+        .chain(
+            aggs.iter()
+                .filter_map(|a| a.arg.clone().map(|e| (a.name.clone(), e))),
+        )
+        .collect()
+}
+
 /// An aggregate's grouping keys: `(output name, expression)`.
 type AggKeys = Vec<(String, Expr)>;
 
@@ -3163,6 +3176,47 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                         aggs,
                     }),
                     items,
+                },
+                true,
+            )
+        }
+        // The same, read by an OUTER aggregate: `WITH a, collect_list(x) AS l RETURN sum(size(l))` (item 2714).
+        Plan::Aggregate { input, keys, aggs }
+            if size_of_collect_list(&input, &outer_agg_reads(&keys, &aggs)).is_some() =>
+        {
+            let (inner_aggs, reads) =
+                size_of_collect_list(&input, &outer_agg_reads(&keys, &aggs)).expect("checked");
+            let Plan::Aggregate {
+                input: inner,
+                keys: inner_keys,
+                ..
+            } = *input
+            else {
+                unreachable!("size_of_collect_list checked an Aggregate")
+            };
+            let mut reads = reads.into_iter().map(|(_, e)| e);
+            let keys: AggKeys = keys
+                .into_iter()
+                .map(|(n, _)| (n, reads.next().expect("one read per key")))
+                .collect();
+            let aggs: Vec<Agg> = aggs
+                .into_iter()
+                .map(|mut a| {
+                    if a.arg.is_some() {
+                        a.arg = Some(reads.next().expect("one read per argument"));
+                    }
+                    a
+                })
+                .collect();
+            (
+                Plan::Aggregate {
+                    input: Box::new(Plan::Aggregate {
+                        input: inner,
+                        keys: inner_keys,
+                        aggs: inner_aggs,
+                    }),
+                    keys,
+                    aggs,
                 },
                 true,
             )
