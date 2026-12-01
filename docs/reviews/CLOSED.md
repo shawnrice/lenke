@@ -134150,6 +134150,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2754: CLOSED BY READING — every TS-lagging row item 2753's census surfaced was already closed, and the one that looked like a REGRESSION (`percentile_cont` 12.3 ms against its recorded 5.9) is in-sweep inflation: isolated, it reads 5.7 / 5.9 / 6.0
+
+### THE ROWS, AGAINST THE RECORD
+
+```text
+    row (ts/wasm in 2753's sweep)            closed at        how
+    traverse 1-hop + filter      34.5x       item 2355        stable; a far-filtered COUNT; guide rule already written
+    OPTIONAL + GROUP BY, far key 28.5x       items 2124/2125  shipped, residual re-priced
+    2-hop subquery item          22.6x       item 2358        constant-factor floor (~433 ns/row); four levers refuted
+    count + filter, N exclusions 12-21x      item 2359/2363   mostly not a target (sub-10 ms, ~9 ns of the delta)
+    hop min+max over a dict      19.0x       (fixture fix)    inside the family's measured ~7% noise floor (line ~71194)
+    decode pg-text (5 edges/node) 7.5x       items 2156/2372  profiled; "no unpriced remainder"; dense ordinal disqualified
+    min property / percentiles  17-34x       item 1163's baseline        recorded 4.4-5.9 ms TS; sub-ms native
+```
+
+### THE ONE NUMBER THAT DISAGREED WITH ITS RECORD
+
+2753's full sweep read `percentile_cont` at **12.3 ms** in TS against item 1163's baseline **5.9** — a 2.1x move, well above the
+
+> 10% noise band item 2355 recorded for rows under ~150 ms, and with `percentile_disc` beside it at 5.0. Re-measured
+> the way item 1163's baseline did, ONE case per process (`BENCH_ENGINES=ts BENCH_ONLY='query: percentile_cont'`), three rounds:
+
+```text
+    percentile_disc   5.8 / 6.0 / 5.6 ms
+    percentile_cont   5.7 / 5.9 / 6.0          <- matches 1163's baseline 5.9: no regression
+    min property      4.6 / 4.0 / 4.8          <- matches 1163's baseline 4.4
+```
+
+The 12.3 was the full sweep's row interference — CLAUDE.md's "a per-row question needs a per-row instrument", which
+item 737 learned from a phantom 1.66x. **Recorded so nobody chases it: a single sweep reading of a sub-150 ms TS row is
+not evidence of a regression; re-run it under `BENCH_ONLY` first.**
+
+### WHAT ROUND 18 LEAVES
+
+Nothing on the TS side that the record has not already priced. The levers still open anywhere in this loop are now
+decisions, not ticks: a float-sum precision contract (owner), columnar edge properties (item 2745), the CSR overlay's
+untyped/typed duplication (item 2752), bulk-mode merge (item 2751), arithmetic synthesized ids (item 2747).
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2753: CENSUS, NO CODE — round 18 opens on the pure-TS engine (`bun run bench`, ts vs wasm, 200,000 nodes). The rows where TS "beats" wasm are NOT wasm targets: TS's 0.0 ms three-hop count is the first query's 352 ms amortized across reps, not a faster algorithm
 
 ### THE SWEEP (`BENCH_ENGINES=ts,wasm bun run bench`, best of 5 on ONE loaded graph per case)
