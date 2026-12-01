@@ -629,6 +629,31 @@ pub(crate) fn subst_slot0(e: &Expr, with: &Expr) -> Option<Expr> {
     let b = |x: &Expr| subst_slot0(x, with).map(Box::new);
     Some(match e {
         Expr::Slot(0) => with.clone(),
+        // Item 2715: an element read of slot 0 — a property, an existence or a label test — moves to the slot
+        // `with` names when `with` is a plain slot (a copy of the element). Any other `with` is a VALUE, which
+        // has no properties to read, so those stay `None`. `select('a').groupCount().by('k')` keyed on `a.k`
+        // through `Project [Slot 0]`, and this returning `None` kept items 2678 / 2680 from seeing through it.
+        Expr::Prop { slot: 0, key } => match with {
+            Expr::Slot(i) => Expr::Prop {
+                slot: *i,
+                key: key.clone(),
+            },
+            _ => return None,
+        },
+        Expr::PropertyExists { slot: 0, key } => match with {
+            Expr::Slot(i) => Expr::PropertyExists {
+                slot: *i,
+                key: key.clone(),
+            },
+            _ => return None,
+        },
+        Expr::IsLabeled { slot: 0, labels } => match with {
+            Expr::Slot(i) => Expr::IsLabeled {
+                slot: *i,
+                labels: labels.clone(),
+            },
+            _ => return None,
+        },
         Expr::Slot(_) | Expr::Lit(_) | Expr::Param(_) => e.clone(),
         Expr::Compare { op, left, right } => Expr::Compare {
             op: *op,

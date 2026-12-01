@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2716: SHIPPED — `subst_slot0` moves an element read of slot 0 to the slot a one-slot projection copies, so items 2678 / 2680 see through Gremlin `select('a')`: `select('a').groupCount().by('k')` over three hops 192.1-193.4 -> 129.0-129.6 ms (1.49x) in wasm; natively it now equals its GQL twin (~47 ms each)
+
+### THE MECHANISM
+
+Round 12's `g.V().as('a').out()x3.select('a').groupCount().by('k')`: `GroupToMap <- Aggregate(key a.k) <- Filter(has k)
+<- Project [a = Slot 0] <- chain`. Item 2678 moves a filter below a one-item projection and item 2680 inlines an
+aggregate through one, both via `gremlin::subst_slot0(e, with)` — which returned `None` for ANY `Prop` /
+`PropertyExists` / `IsLabeled` read, even when `with` is a plain slot. So any `select(x)` followed by a property, label
+or existence read kept the projection, and the aggregate missed every route its GQL twin takes.
+
+### THE CHANGE (gremlin.rs)
+
+`subst_slot0` rewrites `Prop` / `PropertyExists` / `IsLabeled` of slot 0 to slot `i` when `with` is `Expr::Slot(i)`
+(the projection copies the element, so its properties and labels are the same). Any other `with` is a VALUE, which has
+no properties, and still returns `None` — including `where_count_is`'s `CountSubquery` substitute.
+
+Its first 500k `rewrite_fuzz` sweep failed (seed 280448), and the cause was NOT this change: it merged two filters into
+the order `score > 5 AND score = 5`, which exposed item 2715's native WRONG ANSWER in `canonical_num_conj`. With that
+fixed, the 500k sweep is clean.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                          HEAD -> POST
+    select('a').groupCount().by('k')   over three hops  192.08-193.44 -> 128.97-129.59 ms
+    GQL twin  WHERE a.k IS NOT NULL RETURN a.k, count(*)  64.29-64.46  ->  64.58-64.69   (control, unchanged)
+    native, same plan after the change: Gremlin 47.7 ms, GQL twin 46.3 ms, unfiltered twin 46.4 ms
+```
+
+The remaining wasm gap (129 against 65) is NOT in the plan — the two optimize to the same tree and run at the same
+native time. Unexplained; OPEN.
+
+### TEETH
+
+`a_selected_element_read_sees_through_the_projection` — raw against optimized as multisets on a graph with stored-null
+and absent `k` and two labels: `select('a').groupCount().by('k')`, `has('k', gt(2))`, `hasLabel('P')` and `has('k')`
+after a `select`, with no `Project` left in the optimized plan; `subst_slot0` directly: a slot substitute moves the read,
+a VALUE substitute (`lit`, a property) declines for all three read kinds.
+
+Five mutants behind the baseline gate, all caught: `prop-off`, `exists-off`, `labeled-off`, `value-ok`, `slot-unmoved`
+(the last also fails `rewrite_fuzz`).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1529 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed (logged), `bun run fuzz` 57 / 0 and native `bun test` 1477 /
+0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2715: FIXED — WRONG ANSWER: `k > 5 AND k = 5` matched `k = 5` natively (TS: empty), because `canonical_num_conj`'s `=` arm set an EXCLUSIVE bound at the same threshold inclusive; the answer depended on the written order (`k = 5 AND k > 5` was empty)
 
 ### HOW IT WAS FOUND
@@ -134191,7 +134237,7 @@ bare-scan spellings, both orders, both bounds, a `count(*)`. The pre-fix `fastpa
 
 The `subst_slot0` change itself (Gremlin `select('a')` then a property read: 192 -> 129 ms in wasm; natively the three
 spellings then run at ~47 ms each) is saved at `target/2715/gremlin.rs.post` with its test, and is the next item: it
-must pass the 500k sweep on top of this fix first.
+must pass the 500k sweep on top of this fix first. **SHIPPED at item 2716** (the sweep is clean on top of this fix).
 
 GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1528 + 4 + 13 + 727 + 0,
 `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both
@@ -134461,7 +134507,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
       out()x3.sample(10).count()                   332.06 MiB, 31 ms  <- DONE item 2713: 0.00 MiB, 0.07 ms
       WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms  <- DONE item 2714: 0.00 MiB, 11.4 ms
     TIME:
-      as('a')..select('a').groupCount().by('k')    192.91 ms
+      as('a')..select('a').groupCount().by('k')    192.91 ms  <- item 2716: 129 (plan gap closed; a non-plan gap to GQL's 65 remains)
       RETURN DISTINCT a.k, z.k   (9,409 rows)        99.47 ms
       EXISTS { 3 hops } count                         50.59 ms
       where(out()x3).count()                          33.38 ms

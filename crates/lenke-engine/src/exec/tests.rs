@@ -43569,3 +43569,73 @@ fn an_exclusive_bound_meeting_an_equality_stays_exclusive() {
         }
     }
 }
+
+// ---- item 2716: subst_slot0 moves an element read of slot 0 to the slot a one-slot projection copies ---------
+
+/// `subst_slot0(e, Slot(i))` now rewrites `Prop` / `PropertyExists` / `IsLabeled` of slot 0 to slot `i`, so items
+/// 2678 (filter below a one-item projection) and 2680 (aggregate through one) see through Gremlin `select('a')`
+/// when the next step reads a PROPERTY or LABEL of the selected element. Raw against optimized as multisets on a
+/// graph with stored-null and absent `k`, and the optimized plan has no `Project` left; a `with` that is a VALUE
+/// (not a slot) still declines, since a value has no properties.
+#[test]
+fn a_selected_element_read_sees_through_the_projection() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 7) as f64))),
+                }
+                b.node(if i % 3 == 0 { &["P"] } else { &["Q"] }, &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    for q in [
+        "g.V().as('a').out('E').out('E').select('a').groupCount().by('k')",
+        "g.V().as('a').out('E').select('a').has('k', gt(2)).count()",
+        "g.V().as('a').out('E').out('E').select('a').hasLabel('P').count()",
+        "g.V().as('a').out('E').select('a').has('k').count()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        assert!(!format!("{opt:?}").contains("Project"), "{q}: {opt:?}");
+    }
+    let sub = |e: Expr, with: Expr| format!("{:?}", crate::gremlin::subst_slot0(&e, &with));
+    let one = || lit(n_val(1.0));
+    let read = || Expr::Prop {
+        slot: 0,
+        key: "k".into(),
+    };
+    let moved = Expr::Prop {
+        slot: 3,
+        key: "k".into(),
+    };
+    assert_eq!(sub(read(), Expr::Slot(3)), format!("{:?}", Some(moved)));
+    assert_eq!(sub(read(), one()), "None", "a value has no properties");
+    let exists = Expr::PropertyExists {
+        slot: 0,
+        key: "k".into(),
+    };
+    assert_eq!(sub(exists, one()), "None");
+    let labeled = Expr::IsLabeled {
+        slot: 0,
+        labels: vec!["P".into()],
+    };
+    assert_eq!(sub(labeled, prop(1, "k")), "None");
+}
