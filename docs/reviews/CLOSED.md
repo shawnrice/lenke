@@ -134150,7 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2765: CENSUS — round 21 checks two surfaces: the ENCODERS are already closed (items 704-707, 828-830), and ARROW egress, never priced before, is in good shape: 2.1-2.4x faster than JSON rows on both backends, with IPC framing free on wasm and ~5 ms of host-side cost on FFI
+## Item 2766: SHIPPED — Arrow IPC framing sizes its buffers up front instead of growing them from empty: `queryArrowIpc` for 200,000 rows x 3 columns 16.5-18.1 -> 11.0-11.6 ms (1.5x) on the FFI backend, both layouts, now level with the raw ARW1 blob; bytes unchanged. Item 2765's "host-side" attribution was WRONG
+
+### THE CORRECTION FIRST
+
+Item 2765 found IPC ~5 ms dearer than the raw ARW1 blob on FFI but not on wasm, and attributed it to how the FFI
+backend hands a large result to JS. Reading `backend-engine.ts`: `queryArrow` and `queryArrowIpc` both go through the
+SAME `abi.query` -> `takeResult` copy. So the 5 ms is ENGINE-side — `to_arrow_ipc` against `to_arrow` — and wasm only
+hid it because its per-byte copy into JS is slower and dominates both rows. 2765's heading is corrected in this commit.
+
+### THE MECHANISM (arrow.rs, `arrow_ipc_from_blob`)
+
+`to_arrow_ipc` builds the ARW1 blob, then re-frames it: every column buffer is appended to `body` (a `Vec` grown by
+`push` / `extend_from_slice` from EMPTY), `encapsulate` copies `body` into the record-batch message (already
+reserved), and the messages are appended to `out` (again from empty). With a ~5.3 MB payload, the two unreserved
+vectors reallocated — and recopied the whole payload — on every doubling.
+
+### THE CHANGE
+
+`body` reserves the blob's length plus the pad bound; the stream layout's `out` reserves exactly its two messages plus
+the 8-byte end marker; the FILE layout builds its footer FIRST (it embeds the schema, so a fixed allowance was not
+enough — a first version reserved 256 spare bytes and moved the stream layout but not the file one) and reserves
+exactly magic + messages + footer + length + trailer. Same bytes, same order — capacity only.
+
+### MEASURED (FFI, a throwaway probe, 200,000 rows, best of 7, three rounds; byte counts identical)
+
+```text
+                     HEAD                     POST
+    raw ARW1         10.88 / 10.98 / 10.83 -> 10.40 / 10.83 / 10.88 ms    control (not touched)
+    IPC stream       16.53 / 16.71 / 16.80 -> 11.03 / 11.28 / 11.21        5,289,416 bytes both
+    IPC file         16.32 / 17.01 / 18.11 -> 11.48 / 11.10 / 11.56        5,289,698 bytes both
+```
+
+### TEETH
+
+No new test and no mutant can produce a wrong answer — the change is capacity only. The bytes are pinned by
+`arrow.test.ts`: "native queryArrowIpc matches the JS encoder byte-for-byte and decodes", plus stream and file
+round-trips through the reference decoder, all in the native `bun test` run below.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1563 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
+## Item 2765: CENSUS — round 21 checks two surfaces: the ENCODERS are already closed (items 704-707, 828-830), and ARROW egress, never priced before, is in good shape: 2.1-2.4x faster than JSON rows on both backends, with IPC framing free on wasm and ~5 ms ~~of host-side cost~~ **of ENGINE-side copying (item 2766 corrected the attribution and fixed it, 1.5x)** on FFI
 
 ### ENCODE — CLOSED BY READING
 

@@ -984,7 +984,10 @@ pub fn arrow_ipc_from_blob(blob: &[u8], file: bool) -> Vec<u8> {
     // Body: every Arrow buffer concatenated on an 8-byte boundary in depth-first
     // order (a struct's own validity, then each child's buffers), the whole body
     // padded to 8; record each buffer's (offset, length).
-    let mut body: Vec<u8> = Vec::new();
+    // Sized up front (item 2766): the body is the blob's column buffers plus at most 7 pad bytes each, so the blob's
+    // length bounds it. Grown by `push`/`extend` from empty it reallocated — and recopied — the whole payload
+    // repeatedly on the way to ~5 MB.
+    let mut body: Vec<u8> = Vec::with_capacity(blob.len() + 8 * 8 * ncols.max(1));
     let mut buffers: Vec<(i64, i64)> = Vec::new();
     fn push_buffers(col: &IpcCol, body: &mut Vec<u8>, buffers: &mut Vec<(i64, i64)>) {
         for b in &col.buffers {
@@ -1008,8 +1011,11 @@ pub fn arrow_ipc_from_blob(blob: &[u8], file: bool) -> Vec<u8> {
     let schema_msg = schema_message(&cols);
     let rb_msg = record_batch_message(&cols, nrows, &buffers, &body);
 
-    let mut out = Vec::new();
+    // `out` is sized EXACTLY before the payload is copied in (item 2766), so the multi-megabyte record batch is copied
+    // once — grown from empty it was recopied on every doubling. The file layout's footer embeds the schema, so it is
+    // built first and its length counted.
     if !file {
+        let mut out = Vec::with_capacity(schema_msg.len() + rb_msg.len() + 8);
         out.extend_from_slice(&schema_msg);
         out.extend_from_slice(&rb_msg);
         out.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]); // end-of-stream
@@ -1020,6 +1026,8 @@ pub fn arrow_ipc_from_blob(blob: &[u8], file: bool) -> Vec<u8> {
     let rb_offset = (magic.len() + schema_msg.len()) as i64;
     let metadata_len = (rb_msg.len() - body.len()) as i32;
     let footer = footer_bytes(&cols, rb_offset, metadata_len, body.len() as i64);
+    let mut out =
+        Vec::with_capacity(magic.len() + schema_msg.len() + rb_msg.len() + footer.len() + 4 + 6);
     out.extend_from_slice(magic);
     out.extend_from_slice(&schema_msg);
     out.extend_from_slice(&rb_msg);
