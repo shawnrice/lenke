@@ -38306,22 +38306,26 @@ fn a_grouped_shape_streams_before_the_frontier_route() {
 }
 
 /// What the streamed fold DECLINES still reaches the frontier route. This used `max` until item
-/// 2667 made min/max foldable (a far-end grouped max: 64.63 MiB -> 0.00 at fanout 6, +5-10% time);
-/// `percentile_cont` keeps the property under test, since the fold still declines it.
+/// 2667 made min/max foldable, then `percentile_cont` until item 2670 did the same for percentiles;
+/// a NON-distinct `collect` keeps the property under test — the fold refuses it on purpose (its list
+/// IS the answer, so streaming cannot bound it; item 2653).
 #[test]
-fn a_grouped_percentile_still_reaches_the_frontier_route() {
+fn a_grouped_collect_still_reaches_the_frontier_route() {
     let st = fold_fixture(60, 3);
-    let plan = crate::gql::parse(
-        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, percentile_cont(c.k, 0.5) AS m",
-    )
-    .unwrap();
+    let plan =
+        crate::gql::parse("MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, collect(c.k) AS m")
+            .unwrap();
     let (fold0, front0) = (fold_served(), frontier_group_served());
     let got = with_fused_group_rows(0.0, || with_fold_block(7, || fold_render(&run(&plan, &st))));
-    assert_eq!(fold_served(), fold0, "percentile_cont must not be streamed");
+    assert_eq!(
+        fold_served(),
+        fold0,
+        "a non-distinct collect must not be streamed"
+    );
     assert_eq!(
         frontier_group_served(),
         front0 + 1,
-        "percentile_cont did not reach the frontier route"
+        "collect did not reach the frontier route"
     );
     let general = with_fused_group_rows(f64::INFINITY, || fold_render(&run(&plan, &st)));
     assert_eq!(got, general);
@@ -40316,5 +40320,69 @@ fn a_union_step_count_is_the_sum_of_the_body_counts() {
     assert!(
         COUNT_UNION_ALL.with(|c| c.get()) > before,
         "the Aggregate arm must reach the route"
+    );
+}
+
+// ---- item 2670: percentiles fold as a count per value ------------------------------------------
+
+/// `percentile_cont` / `percentile_disc` in the streamed fold against `aggregate(pull(..))` called
+/// DIRECTLY, every cell as `{:?}`, at forced blocks 1 and 7: a LOW-cardinality argument (the group
+/// stays a per-value COUNT) and a near-UNIQUE expression (it switches to the value list), keyless and
+/// grouped, `cont` and `disc`, fractions 0 / 0.5 / 0.9 / 1 and an out-of-range 2 (clamped), over a
+/// column with NULLs. Then the decline: a group holding both `-0.0` and `0.0`, whose stable-sort
+/// order is the arrival order a count cannot keep.
+#[test]
+fn streamed_percentiles_match_the_materialized_fold() {
+    let st = null_bearing_fixture();
+    let render = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let h2 = "(a:P)-[:E]->(x:P)-[:E]->(z:P)";
+    let mut qs = Vec::new();
+    for f in ["0", "0.5", "0.9", "1", "2"] {
+        qs.push(format!(
+            "MATCH {h2} RETURN percentile_cont(z.k, {f}) AS p, percentile_disc(z.k, {f}) AS d"
+        ));
+        qs.push(format!(
+            "MATCH {h2} RETURN a.s AS g, percentile_cont(a.k * 1000000 + x.k * 1000 + z.k, {f}) AS p, percentile_disc(z.k * 1000000 + x.k * 1000 + a.k, {f}) AS d"
+        ));
+        // Three slots in each argument: up to 1,331 distinct values, so groups pass the probe more
+        // than half distinct and SWITCH to the value list (11 values per slot; two slots gave only
+        // 121, under half of 256, and a mutant dropping the switched prefix survived — item 2670's
+        // first draft). Keyless too.
+        qs.push(format!(
+            "MATCH {h2} RETURN percentile_cont(a.k * 1000000 + x.k * 1000 + z.k, {f}) AS p"
+        ));
+    }
+    for q in &qs {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let want =
+            render(&aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap());
+        for block in [1usize, 7] {
+            let got = with_fold_block(block, || try_streamed_fold(&input, &keys, &aggs, &st))
+                .unwrap_or_else(|| panic!("declined at block {block}: {q}"));
+            assert_eq!(render(&got), want, "block {block}: {q}");
+        }
+    }
+    // Both zero signs in one group: decline (the general path answers).
+    let zs = signed_zero_fixture();
+    let q =
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE z.k = 0 RETURN percentile_disc(z.k, 0.5) AS d";
+    let (input, keys, aggs) = optimized_aggregate(q, &zs);
+    assert!(
+        with_fold_block(7, || try_streamed_fold(&input, &keys, &aggs, &zs)).is_none(),
+        "{q}"
+    );
+    assert!(
+        aggregate(&pull(&input, &zs, false).unwrap(), &zs, &keys, &aggs).is_ok(),
+        "{q}"
     );
 }

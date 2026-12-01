@@ -1251,7 +1251,12 @@ pub(super) fn try_streamed_fold(
         // Item 2667: min/max keep `fold_grouped`'s running best per group under `cmp_total`, fed
         // in the same order, so ties resolve to the same first-seen value.
         AggFn::Min | AggFn::Max => a.arg.is_some() && !a.distinct,
-        _ => false,
+        // Item 2670: a percentile needs each group's SORTED multiset, which a count per value
+        // reproduces exactly — except a `-0.0` / `0.0` mix, whose order is the arrival order
+        // (`percentile_of` sorts stably); a group that sees both zero signs declines.
+        AggFn::PercentileCont | AggFn::PercentileDisc => a.arg.is_some() && !a.distinct,
+        // No wildcard: every `AggFn` is classified above, so a new one fails to compile here
+        // until it is (a silent `_ => false` would quietly materialize it).
     });
     if !foldable {
         return None;
@@ -1310,6 +1315,9 @@ pub(super) fn try_streamed_fold(
         // `min` / `max`: per group the best value so far, and (Gremlin's `numeric_only`) whether
         // the group is numeric — `fold_grouped`'s `best` and `is_num_group` (item 2667).
         Best(Vec<Option<Value>>, Vec<Option<bool>>),
+        // `percentile_cont` / `percentile_disc`: per group, the count of each finite value (by
+        // its bits), and which zero signs it has seen (bit 0: `0.0`, bit 1: `-0.0`) (item 2670).
+        Pct(Vec<PctGroup>, Vec<u8>),
     }
     impl Acc {
         fn grow(&mut self, n_groups: usize) {
@@ -1322,6 +1330,10 @@ pub(super) fn try_streamed_fold(
                     b.resize(n_groups, None);
                     k.resize(n_groups, None);
                 }
+                Acc::Pct(m, z) => {
+                    m.resize_with(n_groups, || PctGroup::Counts(FnvMap::default(), 0));
+                    z.resize(n_groups, 0);
+                }
             }
         }
     }
@@ -1333,6 +1345,7 @@ pub(super) fn try_streamed_fold(
             (AggFn::Collect | AggFn::CollectList, _) => Acc::List(Vec::new()),
             (AggFn::StddevPop | AggFn::StddevSamp, _) => Acc::Moments(Vec::new()),
             (AggFn::Min | AggFn::Max, _) => Acc::Best(Vec::new(), Vec::new()),
+            (AggFn::PercentileCont | AggFn::PercentileDisc, _) => Acc::Pct(Vec::new(), Vec::new()),
             _ => Acc::Sum(Vec::new()),
         })
         .collect();
@@ -1463,7 +1476,7 @@ pub(super) fn try_streamed_fold(
                             lists[g].push(v);
                         }
                         // A DISTINCT stddev / min / max is not admitted (see `foldable`).
-                        Acc::Moments(_) | Acc::Best(..) => return None,
+                        Acc::Moments(_) | Acc::Best(..) | Acc::Pct(..) => return None,
                     }
                 }
                 continue;
@@ -1569,6 +1582,32 @@ pub(super) fn try_streamed_fold(
                         }
                     }
                 }
+                // `fold_grouped`'s Percentile loop: a NULL and a non-finite number are skipped, any
+                // other non-number is its data exception (decline so the general path raises it),
+                // and an ELEMENT column is the fault `aggregate` raises before folding.
+                Acc::Pct(counts, zeros) => {
+                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
+                        return None;
+                    }
+                    for i in 0..n {
+                        let g = group_of.get(i).map_or(0, |&g| g as usize);
+                        match col.value_at(i) {
+                            Value::Null => {}
+                            Value::Num(x) if x.is_finite() => {
+                                if x == 0.0 {
+                                    zeros[g] |= if x.is_sign_negative() { 2 } else { 1 };
+                                    if zeros[g] == 3 {
+                                        return None;
+                                    }
+                                }
+                                counts[g].push(x);
+                            }
+                            Value::Num(_) => {}
+                            _ => return None,
+                        }
+                    }
+                }
                 // `fold_grouped`'s Min/Max loop, row by row in block order. A graph ELEMENT
                 // column is the fault `aggregate` raises before folding, and a Gremlin
                 // (`numeric_only`) group mixing a number with a non-number is its cross-type
@@ -1657,6 +1696,17 @@ pub(super) fn try_streamed_fold(
             Acc::Sum(s) => s.iter().map(|a| a.finish(agg)).collect(),
             Acc::List(lists) => lists.into_iter().map(Value::List).collect(),
             Acc::Best(best, _) => best.into_iter().map(|o| o.unwrap_or(Value::Null)).collect(),
+            Acc::Pct(counts, _) => {
+                let cont = agg.func == AggFn::PercentileCont;
+                let frac = agg.frac.unwrap_or(0.0);
+                counts
+                    .into_iter()
+                    .map(|grp| match grp {
+                        PctGroup::Counts(m, _) => percentile_of_counts(m, frac, cont),
+                        PctGroup::Values(v) => percentile_of(v, frac, cont),
+                    })
+                    .collect()
+            }
             Acc::Moments(m) => {
                 let sample = agg.func == AggFn::StddevSamp;
                 m.into_iter()
@@ -1882,6 +1932,86 @@ fn fold_grouped(
 
 /// The `frac`-th percentile of `nums` — interpolated (`cont`) or discrete (`disc`) —
 /// replicated exactly from the TS engine's `percentile`. Empty input → NULL.
+/// One group's percentile input in the streamed fold (item 2670): a COUNT per value while the group
+/// DUPLICATES heavily (bounded by the distinct count, not the rows), switched to the plain value list
+/// once it is past `PCT_PROBE` values and more than HALF of them are distinct — hashing mostly
+/// distinct values measured 1.6x slower than pushing and sorting, and a fixed distinct-count cap
+/// switched too late (a group of ~1,650 near-unique values hashed ~1,000 of them first). A quarter
+/// was too eager: 97 values over the first 256 is 38% distinct, and that column switched and lost
+/// its win. The switch expands the counts, then appends in arrival order: equal
+/// non-zero values have identical bits, so their order is immaterial, and a `-0.0` / `0.0` mix (the
+/// one case it is not) is declined by the caller in either state.
+pub(super) enum PctGroup {
+    // The counts, and how many values were pushed.
+    Counts(FnvMap<u64, u64>, u64),
+    Values(Vec<f64>),
+}
+
+const PCT_PROBE: u64 = 256;
+
+impl PctGroup {
+    fn push(&mut self, x: f64) {
+        match self {
+            PctGroup::Counts(m, pushed) => {
+                *m.entry(x.to_bits()).or_insert(0) += 1;
+                *pushed += 1;
+                if *pushed >= PCT_PROBE && (m.len() as u64) * 2 > *pushed {
+                    let mut v = Vec::new();
+                    for (&bits, &c) in m.iter() {
+                        v.extend(std::iter::repeat_n(f64::from_bits(bits), c as usize));
+                    }
+                    *self = PctGroup::Values(v);
+                }
+            }
+            PctGroup::Values(v) => v.push(x),
+        }
+    }
+}
+
+/// [`percentile_of`] over a per-value COUNT instead of the values themselves (item 2670): the same
+/// clamp, the same rank arithmetic, each rank read off the cumulative counts of the values sorted
+/// the same way. Exact when no two DISTINCT bit patterns compare equal — the caller guarantees it by
+/// declining a group holding both `-0.0` and `0.0`.
+fn percentile_of_counts(counts: FnvMap<u64, u64>, frac: f64, cont: bool) -> Value {
+    let mut vals: Vec<(f64, u64)> = counts
+        .into_iter()
+        .map(|(bits, c)| (f64::from_bits(bits), c))
+        .collect();
+    let n: u64 = vals.iter().map(|&(_, c)| c).sum();
+    if n == 0 {
+        return Value::Null;
+    }
+    let frac = frac.clamp(0.0, 1.0);
+    vals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let at = |rank: usize| -> f64 {
+        let mut seen = 0u64;
+        for &(v, c) in &vals {
+            seen += c;
+            if (rank as u64) < seen {
+                return v;
+            }
+        }
+        vals[vals.len() - 1].0
+    };
+    let n = n as usize;
+    let result = if cont {
+        let rn = frac * (n - 1) as f64;
+        let lo = rn.floor() as usize;
+        let hi = rn.ceil() as usize;
+        if lo == hi {
+            at(lo)
+        } else {
+            at(lo) + (rn - lo as f64) * (at(hi) - at(lo))
+        }
+    } else {
+        let idx = ((frac * n as f64).ceil() as usize)
+            .saturating_sub(1)
+            .min(n - 1);
+        at(idx)
+    };
+    Value::Num(result)
+}
+
 fn percentile_of(mut nums: Vec<f64>, frac: f64, cont: bool) -> Value {
     if nums.is_empty() {
         return Value::Null;

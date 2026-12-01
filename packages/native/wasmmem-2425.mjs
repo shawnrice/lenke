@@ -138,6 +138,8 @@ const SHAPES = {
   q5group2:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, z.k AS h, count(*) AS c',
   q5pct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN percentile_cont(z.k, 0.5) AS p',
+  q5pctn:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, percentile_disc(z.n, 0.9) AS p',
   q5minmax:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi',
   q5maxfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, max(z.n) AS m',

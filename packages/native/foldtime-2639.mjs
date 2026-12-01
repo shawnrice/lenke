@@ -144,6 +144,10 @@ const SHAPES = {
   g5union: "g.V().union(out('E').out('E').out('E'), out('E').out('E')).count()",
   g5unionf: "g.V().union(out('E').has('k', gt(50)).out('E'), out('E')).count()",
   g5union1: "g.V().union(out('E'), in('E')).count()",
+  // Item 2670: percentiles fold as a count per value.
+  q5pct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN percentile_cont(z.k, 0.5) AS p',
+  q5pctn:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, percentile_disc(z.n, 0.9) AS p',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

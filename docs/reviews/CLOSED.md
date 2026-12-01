@@ -134150,6 +134150,78 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2670: SHIPPED — percentiles join the streamed fold as a COUNT per value: a three-hop `percentile_cont(z.k, 0.5)` 193.75 / 430.63 MiB -> 0.00 at fanout 6 / 8 and 1.40x faster; a near-unique grouped `percentile_disc` 170.31 -> 26.38 MiB at parity
+
+### THE SHAPE
+
+The last round-5 target. `percentile_cont` / `percentile_disc` fell to the materialized aggregate:
+`percentile_of` needs each group's values SORTED, and the fold did not admit it.
+
+### THE CHANGE (aggregation.rs)
+
+A `Pct` accumulator per group, in two states (`PctGroup`):
+
+- **`Counts`** — a count per value (by its bits). `percentile_of_counts` sorts the distinct values the
+  same way (`partial_cmp`), reads each rank off the cumulative counts, and applies the same clamp and
+  the same `cont` / `disc` arithmetic. Bounded by the distinct count, not the rows.
+- **`Values`** — the plain value list, finished by `percentile_of` itself. A group switches once it is
+  past 256 values and MORE THAN HALF are distinct.
+
+Exact because `percentile_of` sorts STABLY, and among finite values the only distinct bit patterns
+that compare equal are `-0.0` / `0.0` — so a count loses nothing EXCEPT a zero-sign mix, whose order is
+the arrival order. A group that sees both zero signs DECLINES (either state; the switch expands the
+counts out of arrival order, which is immaterial for any other value). NULL and non-finite numbers are
+skipped and a non-number declines, as `fold_grouped` skips / raises; an element argument declines (the
+fault `aggregate` raises first). `foldable` no longer has a wildcard arm: every `AggFn` is classified,
+so a new one fails to compile there until it is.
+
+### THE SWITCH RULE WAS TUNED BY MEASUREMENT (wasm, F=6 / F=2)
+
+```text
+                                       counts only     distinct>1024     >1/4 at 256       >1/2 at 256 (SHIPPED)
+    percentile_cont(z.k) keyless       62 ms / 0 MiB   63 / 0            90 / 112 MiB      63-64 / 0
+    a.k, percentile_disc(z.n) grouped  298 ms (1.56x)  191 (parity)      190               190 (parity)
+                          F=2          10.1 (1.62x)    9.7 (1.58x)       7.3 (1.17x)       7.3 (1.17x)
+```
+
+Hashing mostly-distinct values is 1.6x slower than pushing and sorting; a fixed distinct cap switched
+too late (a ~1,650-value group hashed ~1,000 first); a quarter-distinct ratio was too eager (97 values
+over the first 256 is 38% distinct, and that column switched and lost its whole win).
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                               peak HEAD -> POST     time HEAD -> POST (ms)
+    percentile_cont(z.k, 0.5)          F=6   193.75 -> 0.00 MiB    88.7-90.6 -> 63.1-64.5   1.40x faster
+                                       F=8   430.63 -> 0.00
+                                       F=2                          2.90-2.97 -> 2.80-3.11  flat
+    a.k AS g, percentile_disc(z.n, 0.9) F=6  170.31 -> 26.38       190.6-191.3 -> 189.3-190.2  parity
+                                       F=8                (-> 67.56)
+                                       F=2                          6.18-6.25 -> 7.26-7.33  +17% (~1.1 ms)
+    hop3sum (CONTROL)                                               flat
+```
+
+Item 2667's frontier-route test moves from `percentile_cont` to a NON-distinct `collect` — the one
+aggregate the fold refuses on purpose (its list is the answer; item 2653).
+
+### TEETH
+
+`streamed_percentiles_match_the_materialized_fold` — fractions 0 / 0.5 / 0.9 / 1 / 2 (clamped), `cont`
+and `disc`, keyless and grouped, a low-cardinality argument (stays `Counts`) and a three-slot
+expression of up to 1,331 values (SWITCHES), over NULLs, at forced blocks 1 and 7 against
+`aggregate(pull(..))` called directly, each cell as `{:?}`; a both-zero-signs group must decline.
+
+Mutants behind the baseline gate: `gate-off`, `zero-guard-off`, `rank-off-by-one`,
+`switch-drops-prefix` caught; `never-switch` SURVIVES as predicted (counts are exact; only slower).
+**`switch-drops-prefix` first SURVIVED**: the "near-unique" argument was `a.k * 1000 + z.k`, and with
+11 values per slot that is 121 — under half of 256 — so no group switched. Three slots switch, and it
+is caught. (A test edit also silently missed its anchor after `cargo fmt` reflowed the line, and a
+mutant re-run then tested the unchanged test; caught by re-reading before trusting it.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1486 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2669: SHIPPED — a count over a Gremlin `union()` is the sum of its bodies' counts: `union(out()x3, out()x2).count()` 146.31 / 316.81 MiB -> 0.00 at fanout 6 / 8, and 48-51 -> 1.2-1.3 ms (~40x)
 
 ### THE SHAPE
@@ -134247,7 +134319,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 ### THE DISCOVERY SWEEP, round 5 (`alloc:wasm`, N=20,000, F=6)
 
 ```text
-    MATCH <3 hops> RETURN percentile_cont(z.k, 0.5)                193.75 MiB (1 row)
+    MATCH <3 hops> RETURN percentile_cont(z.k, 0.5)                193.75 MiB (1 row) <- DONE, item 2670
     MATCH <3 hops> RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi 170.31 MiB (97 rows)   <- this item
     MATCH <3 hops> RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10  170.31 MiB (10 rows) <- DONE, item 2668
     g.V().union(out()x3, out()x2).count()                          146.31 MiB (1 row) <- DONE, item 2669
