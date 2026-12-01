@@ -134150,6 +134150,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2729: SHIPPED — `count(<a bound element>)` over a plain chain is `count(*)`: `MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(e)` 8.93-9.24 -> 0.45-0.46 ms at fanout 6 (~20x), the same as its `count(*)` spelling
+
+### THE MECHANISM
+
+Round 13's `count(e)` row. `count(*)` over the same pattern takes a count route at 0.45 ms; `count(e)` reads the bound
+edge's slot, which no count route admits, so the rows were materialized and the slot tested for NULL per row — two
+spellings of one answer 20x apart, the "equivalent spellings must cost the same" class.
+
+### THE CHANGE (opt.rs, `counts_a_bound_element`)
+
+A non-DISTINCT `count(Slot s)` over a chain of `Scan` / `IndexSeek` / `RangeSeek` / `Filter` / `Expand` becomes
+`count(*)`: every slot of such a chain is a node or an edge the walk produced, never NULL. Not under an OPTIONAL operator
+(an unmatched row's element is NULL), not through a projection, and NOT through a var-length hop — item 2712: its count
+route skips the per-source hop budget that its materializing walk applies, so rewriting toward the count route could turn
+a raise into an answer. Unlike item 2711's `count(p)` (reverted at 2712), a FIXED hop has no budget at all, so nothing
+that raised before answers now.
+
+### MEASURED (wasm, N=20,000, F=6; 3 alternated rounds, medians; answers identical)
+
+```text
+                                                                         HEAD -> POST
+    MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(e)          8.93-9.24 -> 0.45-0.46 ms
+    MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(*)  (twin)  0.42-0.46 -> 0.42-0.46
+```
+
+### TEETH
+
+`count_of_a_bound_element_is_count_star` — raw against optimized as multisets, with the argument gone from the optimized
+plan: `count(e)`, `count(f)` beside `count(x)`, a keyed `count(e)` through a property filter, `count(z)` of a node; the
+argument STAYS under OPTIONAL MATCH, for `count(DISTINCT e)`, and through a `{1,2}` hop.
+
+Four mutants behind the baseline gate, all caught: `rule-off`, `distinct-ok`, `varlen-ok`, `any-input`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1541 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed (logged), `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0
+(both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2728: SHIPPED — item 2710 with a GROUP KEY: a keyed `collect` unwound under an order-insensitive aggregate is the keyed stream — `WITH a, collect(z.k) AS l FOR v IN l RETURN a.k, count(v)` over two hops 175.9-176.3 -> 14.9-15.0 ms (11.8x) and 2,694.44 MiB -> 0.00 MiB grown
 
 ### THE MECHANISM
@@ -134502,7 +134539,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
          choose(has(k, gt(50)), values('n'), constant(0)).sum()      19.00
          values('n').mean()  (three hops)                           17.00
          RETURN a.k, count(*) ORDER BY c DESC LIMIT 5  (two hops)   11.53
-         count(e)  (two bound edges)                                  8.84
+         count(e)  (two bound edges)                                  8.84   <- item 2729: 0.45
          sum(CASE WHEN z.k > 50 THEN 1 ELSE 0 END)  (two hops)        8.52
          where('a', gt('b')).by('k').count()                          6.87
          NOT EXISTS { two hops }                                      5.60

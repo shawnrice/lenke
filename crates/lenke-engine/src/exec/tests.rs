@@ -44719,3 +44719,45 @@ fn a_keyed_collect_unwound_under_count_is_the_stream() {
         check(&format!("{m} {ret}"), false);
     }
 }
+
+// ---- item 2729: count(<a bound element>) over a plain chain is count(*) ----------------------------------
+
+/// A non-DISTINCT `count(e)` / `count(x)` of an edge or node bound by a chain of scans, filters and plain hops is
+/// `count(*)`: raw against optimized as multisets, keyed and keyless, through a property filter, and the
+/// argument is gone from the optimized plan. It STAYS under OPTIONAL MATCH (an unmatched row's element is NULL),
+/// for `count(DISTINCT e)`, and through a var-length hop (item 2712's budget).
+#[test]
+fn count_of_a_bound_element_is_count_star() {
+    let st = distinct_fixture();
+    let counts_slot = |p: &Plan| {
+        let d = format!("{p:?}");
+        d.contains("func: Count, arg: Some(Slot(")
+    };
+    let check = |q: &str, rewritten: bool| {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        assert_eq!(!counts_slot(&opt), rewritten, "{q}: {opt:?}");
+    };
+    for q in [
+        "MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(e) AS c",
+        "MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(f) AS c, count(x) AS d",
+        "MATCH (a:P)-[e:E]->(z:P) WHERE z.k > 10 RETURN a.k AS g, count(e) AS c",
+        "MATCH (a:P)-[:E]->(x)-[:E]->(z) RETURN count(z) AS c",
+    ] {
+        check(q, true);
+    }
+    for q in [
+        "MATCH (a:P) OPTIONAL MATCH (a)-[e:E]->(z:Q) RETURN count(e) AS c",
+        "MATCH (a:P)-[e:E]->(z:P) RETURN count(DISTINCT e) AS c",
+        "MATCH (a:P)-[:E]->{1,2}(z:P) RETURN count(z) AS c",
+    ] {
+        check(q, false);
+    }
+}

@@ -2653,6 +2653,23 @@ fn fold_unfold_input(input: &Plan, keys: &[(String, Expr)], aggs: &[Agg]) -> Opt
     })
 }
 
+/// Item 2729: is `a` a non-DISTINCT `count(Slot s)` of an element the input BINDS on every row? In a chain of
+/// scans, seeks, filters and plain `Expand`s every slot is a node or an edge the walk produced — never NULL (no
+/// OPTIONAL operator, no projection) — so counting it counts rows. NOT through a var-length hop (its count route
+/// and its materializing walk disagree on the trail budget — item 2712). `MATCH (a)-[e:E]->(x)-[f:E]->(z) RETURN
+/// count(e)` keyed through the materialized rows: 9.8 ms against `count(*)`'s 0.50 at fanout 6.
+fn counts_a_bound_element(a: &Agg, input: &Plan) -> bool {
+    fn plain_chain(p: &Plan) -> bool {
+        match p {
+            Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => true,
+            Plan::Filter { input, .. } | Plan::Expand { input, .. } => plain_chain(input),
+            _ => false,
+        }
+    }
+    matches!((a.func, &a.arg, a.distinct), (AggFn::Count, Some(Expr::Slot(s)), false) if *s < width(input))
+        && plain_chain(input)
+}
+
 /// Item 2728: does `e` read only slots `allowed` accepts? Conservative: an expression kind it does not know
 /// counts as reading a forbidden slot.
 fn reads_only(e: &Expr, allowed: &dyn Fn(usize) -> bool) -> bool {
@@ -3264,6 +3281,19 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 },
                 true,
             )
+        }
+        // `count(<a bound element>)` over a plain chain is `count(*)` (item 2729).
+        Plan::Aggregate {
+            input,
+            keys,
+            mut aggs,
+        } if aggs.iter().any(|a| counts_a_bound_element(a, &input)) => {
+            for a in aggs.iter_mut() {
+                if counts_a_bound_element(a, &input) {
+                    a.arg = None;
+                }
+            }
+            (Plan::Aggregate { input, keys, aggs }, true)
         }
         // A KEYED collect unwound under an order-insensitive aggregate is the keyed stream (item 2728).
         Plan::Aggregate { input, keys, aggs }
