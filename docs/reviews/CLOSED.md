@@ -134150,6 +134150,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2742: SHIPPED — a node delete inside a transaction scanned EVERY label bucket linearly to record the node's labels for undo (`by_label.iter().filter(|(_, b)| b.contains(&id))`); now it reads them off the forward label map: `MATCH (t:T) DELETE t` over 20,000 nodes 52.9 -> 10.3 ms (5.1x)
+
+### ROUND 15's DELETE / INSERT ROWS (first measured this item)
+
+Non-idempotent, so `foldtime-2639.mjs` gained an untimed per-rep SETUP and UNDO (a delete row re-inserts first; an
+insert row deletes after), and every rep sees the same live graph. (Tombstones still accumulate across reps.)
+
+```text
+    q15insertnode   MATCH (a:P) INSERT (:T {k: a.k})          5.8 ms
+    q15insertedge   MATCH (a:P) INSERT (a)-[:F]->(a)          2.1
+    q15deletenode   MATCH (t:T) DELETE t                     52.9     <- 2.6 us per node, 25x the insert
+    q15deleteedge   MATCH ()-[f:F]->() DELETE f               1.4
+```
+
+(`UNWIND range(..) AS i INSERT ..` does not parse here — a statement starts with MATCH, INSERT, CALL or RETURN.)
+
+### A WRONG FIRST GUESS, MEASURED AND REVERTED
+
+The first hypothesis was item 443's: a plain `DELETE` stays INTERLEAVED (only `DETACH DELETE` batches), and a single
+`delete_node`'s targeted arm shifts a sorted `Vec` bucket per victim — quadratic for 20,000 victims in a 20,000-entry
+bucket. Batching a DETACH-free statement is answer-equivalent (deleting a relationship-free node cannot change another
+node's relationships), so it was built: **53.0 -> 67.7 ms, SLOWER in both rounds.** Reverted. The batch paid the real
+cost unchanged AND a full bucket sweep on top.
+
+### THE ACTUAL MECHANISM
+
+`delete_node_inner` runs under the statement's transaction, so it always captures undo state — and it found the node's
+labels by testing `b.contains(&id)` on EVERY label bucket: a LINEAR scan of each bucket per deleted node. With `P` and
+`T` at 20,000 each, 20,000 deletes did ~800M comparisons. The same function already computes `labels_of(id)` — the
+forward map (item 724) — two lines earlier for the epoch bumps.
+
+### THE CHANGE (store.rs, `delete_node_inner`)
+
+`labels_of(id)` once, used for the epoch bumps and moved into the undo record. Same set — the forward map is pinned
+against the bucket sweep by `the_forward_label_map_agrees_with_the_bucket_sweep`. The ORDER differs (name-sorted, not
+hash-map order) and is not observable: `RestoreNode` re-adds each label with a sorted bucket insert and a forward-map
+push, and `labels_of_refs` sorts by name.
+
+`DETACH DELETE` runs the same function, so it gets the same saving.
+
+### MEASURED (wasm, N=20,000, fanout 6, two rounds)
+
+```text
+    row              HEAD (2741)         POST
+    q15deletenode    52.96 / 52.90   ->  10.27 / 10.30 ms
+    q15deleteedge     1.45 /  1.45   ->   1.46 /  1.44      (control: no node delete)
+    q15insertnode     5.73 /  5.62   ->   5.25 /  5.70      (control)
+    q15sethop         8.72 /  8.72   ->   8.76 /  8.71      (control)
+```
+
+What remains of the 10 ms is the undo record's property capture: every column's key cloned and every cell read, per
+deleted node. Not taken here.
+
+### TEETH
+
+Two mutants behind the baseline gate, both caught by EXISTING tests — `labels-empty` (three tests) and
+`labels-first-only`, which only a multi-label delete-and-rollback distinguishes
+(`batch_delete_keeps_every_label_bucket_exact_sorted_and_restores…`). No new test: the restore contract was already
+pinned, and the change is a different source for the same set.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1554 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0
+(after fixing two `curly` and two blank-line errors in my edits to the uncommitted instrument).
+
 ## Item 2741: SHIPPED — `REMOVE` takes the same-key run too (`Store::remove_props` / `remove_edge_props`): edge `REMOVE` over three hops' worth of edges 5.9 -> 3.3 ms (1.8x), whole-label node `REMOVE` 1.52 -> 0.93 (1.6x)
 
 ### PRICED FIRST (the no-write floor, items 2738's instrument)

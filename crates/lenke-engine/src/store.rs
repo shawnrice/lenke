@@ -6043,8 +6043,9 @@ impl Store {
 
     fn delete_node_inner(&mut self, id: u32) {
         self.touch();
-        for l in self.labels_of(id) {
-            self.bump_epoch(&l);
+        let node_labels = self.labels_of(id);
+        for l in &node_labels {
+            self.bump_epoch(l);
         }
         self.invalidate_csr();
         self.invalidate_edge_num(); // deletes incident edges
@@ -6056,12 +6057,11 @@ impl Store {
         self.index_drop_node(id);
         // Capture the full prior state BEFORE mutating, if a transaction is open.
         let (labels, props) = if self.undo.is_some() {
-            let labels = self
-                .by_label
-                .iter()
-                .filter(|(_, b)| b.contains(&id))
-                .map(|(k, _)| k.clone())
-                .collect();
+            // From the FORWARD map (item 2742), not `b.contains(&id)` over every bucket: that was a linear scan of
+            // every label bucket PER deleted node — 20,000 deletes from a graph with two 20,000-node buckets cost
+            // 53 ms. Same set (`the_forward_label_map_agrees_with_the_bucket_sweep`), and the order is not observed:
+            // the restore re-adds each label with a sorted bucket insert, and `labels_of_refs` sorts by name.
+            let labels = node_labels;
             let props = self
                 .props
                 .iter()
