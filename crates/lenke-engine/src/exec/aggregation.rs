@@ -1056,6 +1056,10 @@ const FOLD_MAX_BLOCK: usize = 65_536;
 pub(super) enum GroupIx {
     Unset,
     Num(FnvMap<u64, u32>),
+    /// Two NUMBER key columns (item 2695): the pair of canonical bits, as `group_key_into` keys each
+    /// number (`num_group_bits` after a tag) — the same groups the `Bytes` arm forms, without
+    /// encoding and hashing a byte key per row. `RETURN a.k, z.k, count(*)` over three hops: 218 ms.
+    Num2(FnvMap<(u64, u64), u32>),
     Id(FnvMap<u64, u32>, bool), // `true` = edge ids, `false` = node ids
     Bool(FnvMap<u64, u32>),
     Str(FnvMap<GStr, u32>),
@@ -1099,6 +1103,7 @@ impl GroupIx {
         if let GroupIx::Unset = self {
             *self = match key_cols {
                 [Col::Num(_)] => GroupIx::Num(FnvMap::default()),
+                [Col::Num(_), Col::Num(_)] => GroupIx::Num2(FnvMap::default()),
                 [Col::Nodes(_)] => GroupIx::Id(FnvMap::default(), false),
                 [Col::Edges(_)] => GroupIx::Id(FnvMap::default(), true),
                 [Col::Bool(_)] => GroupIx::Bool(FnvMap::default()),
@@ -1110,6 +1115,15 @@ impl GroupIx {
             (GroupIx::Num(m), [Col::Num(v)]) => assign_persistent(
                 m,
                 v.iter().map(|&x| value::num_group_bits(x)),
+                n_groups,
+                group_of,
+                opened,
+            ),
+            (GroupIx::Num2(m), [Col::Num(a), Col::Num(b)]) => assign_persistent(
+                m,
+                a.iter()
+                    .zip(b)
+                    .map(|(&x, &y)| (value::num_group_bits(x), value::num_group_bits(y))),
                 n_groups,
                 group_of,
                 opened,

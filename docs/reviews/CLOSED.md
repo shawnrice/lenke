@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2695: SHIPPED — the grouped fold keys TWO number columns on the pair of canonical bits: `RETURN a.k, z.k, count(*)` over three hops (9,409 groups) 216.7-221.7 -> 104.3-104.9 ms at fanout 6 (2.1x), 486.7-511.4 -> 229.6-234.3 ms at fanout 8 (2.2x)
+
+### THE MECHANISM
+
+Round 9's two-key grouped count at 218 ms. The streamed fold's `GroupIx` (item 2640) had typed one-column
+kinds (`Num`, `Id`, `Bool`, `Str`) and sent every multi-column key to `Bytes`: per row, encode each key
+value through `group_key_into` into a buffer, then hash the buffer — 4.3M times at fanout 6.
+
+### THE CHANGE (aggregation.rs, `GroupIx::Num2`)
+
+Two `Col::Num` key columns key a `FnvMap<(u64, u64), u32>` on `(num_group_bits(a), num_group_bits(b))`.
+Exactly `Bytes`' groups: `group_key_into` encodes a number as a tag byte then `num_group_bits` (NaNs one
+pattern, `-0.0` folded to `+0.0`), so two pairs are byte-equal iff their bit pairs are equal; group
+numbering stays first-seen through `assign_persistent`. Like the one-column kinds, a later block whose
+keys are not two number columns DECLINES (the general path answers) where `Bytes` would have carried on.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST (ms)
+    RETURN a.k, z.k, count(*)   (9,409 groups)  F=6  216.71-221.68 -> 104.27-104.92  2.1x
+                                                F=8  486.70-511.40 -> 229.61-234.27  2.2x
+    RETURN a.k, sum(z.k)        (one key)       F=6   87.10-87.53  ->  87.59-87.88   flat
+    RETURN z.k, count(*)        (one key)       F=6   24.58-24.85  ->  24.39-24.97   flat
+    values('k').sum()           (CONTROL)       F=6   16.74-16.98  ->  16.99-17.43   flat
+```
+
+### TEETH
+
+`two_number_group_keys_key_on_the_pair_of_bits` — the fold against the materialized aggregate (its
+byte key), rendered in first-seen order, at blocks 1 / 7 / 59, over keys holding `+0.0` and `-0.0` and
+NaN, as a count and as a sum; and the KIND directly — two number columns choose `Num2`, and `+0.0` /
+`-0.0` land in one group — since turning the arm off changes no answer.
+
+Three mutants behind the baseline gate, all caught: `raw-bits` (`to_bits`: splits the zeros),
+`first-only`, `arm-off` (by the kind assertion alone).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1511 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2694: SHIPPED — a frontier-mode percentile reads the store column and TALLIES a block's repeated frontier nodes before hashing them: `percentile_cont(z.k, 0.5)` over three hops 63.4-65.7 -> 34.4-35.4 ms at fanout 6 (1.85x), 144.9-146.8 -> 78.3-80.6 ms at fanout 8 (1.85x)
 
 ### THE MECHANISM
@@ -134563,7 +134604,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
         top 10 by n: GQL ORDER BY n DESC LIMIT 10 0.78 | Gremlin order().by('n',desc)..values('n') 98.17  <- THIS ITEM
         count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89  <- item 2689: 48 (wasm gap open)
       OTHERS:
-        RETURN a.k, z.k, count(*) (9409 groups)        218.10
+        RETURN a.k, z.k, count(*) (9409 groups)        218.10   <- item 2695: 104 (pair-of-bits key)
         percentile_cont(z.k, 0.5)                        65.80   <- item 2694: 34.6 (direct read + node tally)
         WHERE a.k < z.k RETURN count(*)                  60.01
         stddev_pop(z.k)                                  41.02   <- item 2693: 26.6 (direct column read)

@@ -42072,3 +42072,55 @@ fn a_frontier_percentile_reads_the_column_and_tallies() {
         }
     }
 }
+
+// ---- item 2695: two NUMBER group keys key on the pair of canonical bits ---------------------------
+
+/// A grouped fold keyed on TWO number columns groups on the pair of canonical bits — the same groups,
+/// in the same first-seen order, as the materialized aggregate's byte key — over keys holding `+0.0`
+/// and `-0.0` (one group) and NaN (one group), at blocks 1 / 7 / 59. And the kind itself: two number
+/// columns choose `GroupIx::Num2`, which no answer comparison can see.
+#[test]
+fn two_number_group_keys_key_on_the_pair_of_bits() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let w = match i % 7 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    2 => f64::NAN,
+                    _ => (i % 4) as f64,
+                };
+                b.node(&["P"], &[("k", n_val((i % 5) as f64)), ("w", n_val(w))])
+            })
+            .collect();
+        for i in 0..n {
+            for j in 0..3 {
+                b.edge(ids[i], ids[(i * i * 7 + j * 13 + 1) % n], "E");
+            }
+        }
+        b.build()
+    };
+    for q in [
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.w AS g, c.w AS h, count(*) AS n",
+        "MATCH (a)-[:E]->(b)-[:E]->(c)-[:E]->(d) RETURN a.k AS g, d.w AS h, sum(d.k) AS s",
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 7, 59] {
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+        }
+    }
+    let mut ix = super::aggregation::GroupIx::Unset;
+    let (mut n_groups, mut group_of, mut opened) = (0usize, Vec::new(), Vec::new());
+    let cols = [
+        Col::Num(vec![0.0, -0.0, 1.0]),
+        Col::Num(vec![2.0, 2.0, 2.0]),
+    ];
+    ix.assign(&cols, 3, &mut n_groups, &mut group_of, &mut opened)
+        .unwrap();
+    assert!(matches!(ix, super::aggregation::GroupIx::Num2(_)));
+    assert_eq!(group_of, vec![0, 0, 1], "+0.0 and -0.0 are one group");
+}
