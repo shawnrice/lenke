@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2736: SHIPPED — source-endpoint DISTINCT pairs by per-node GROUP BITSETS, one pass instead of one walk per source-key group: `RETURN DISTINCT a.k, z.k` over three hops 45.5 -> 6.1 ms at fanout 6 (7.5x), 50.9 -> 6.4 at 8 (8x); item 2732's `count(DISTINCT a.k + z.k)` 11.2 -> 3.7 (3x) through the same route
+
+### THE MECHANISM
+
+The fanout-8 re-sweep's remaining non-sum leader. Item 2717's route grouped the sources by key and walked each group's
+endpoint set separately — 97 walks, each over most of the graph (about 11.6M edge visits at fanout 8).
+
+### THE CHANGE (distinct.rs, `group_bits_walk` / `group_bits_pairs`)
+
+Up to 256 source-key groups (at most 4 words per node): seed each source with its group's bit and propagate the bitsets
+forward once — `seeded_endpoints`' arms with an OR of the predecessor's bits in place of a single seed set (straight
+`Expand`s, endpoint-only `Filter`s evaluated once on the distinct reached nodes; a raising predicate declines). Then
+each reached endpoint's end key gets a first-seen id, and every `(group, end key)` with a set bit is one pair, emitted
+group-major with end keys in first-seen order — deterministic, and DISTINCT's row order is unspecified (the ruling item
+2717 relied on). Above 256 groups the per-group walk stays.
+
+### MEASURED (wasm, N=20,000; sorted-row digests identical)
+
+```text
+                                                                      F=6 HEAD -> POST      F=8 HEAD -> POST
+    RETURN DISTINCT a.k, z.k                (three hops)             45.51 -> 6.08 ms       50.85 -> 6.39
+    RETURN count(DISTINCT a.k + z.k)        (two hops, item 2732)    11.24 -> 3.66          13.51 -> 3.90
+```
+
+### TEETH
+
+`source_endpoint_pairs_by_group_bits` — both sides of the gate against the same query WITHOUT `DISTINCT`, deduped in
+the test: 7 source keys and 150 (`a.m`, three words per node, groups past bit 64) on the bitset path, 400 distinct keys on
+the per-group walk; labels, an endpoint predicate, both item orders, three hops; a `cfg(test)` counter asserts which
+path ran. Items 2717's and 2732's tests run on the bitset path now (their fixtures have fewer than 256 groups); the
+bitset branch also counts under 2717's route counter.
+
+Four mutants behind the baseline gate, all caught: `assign-not-or`, `wrong-bit`, `gate-off`, `mask-ignored`.
+
+CI NOTE: item 2735's push went red on a random differential seed, `1126852092` — an `OPTIONAL MATCH` with a raising
+inline predicate (TS NULL rows, native `E_INVALID_VALUE`). It REPRODUCES with item 2735's file reverted: the registered
+15th divergence's class (owner decision #2). Seed added to that entry; the failed job re-run.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1548 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2735: SHIPPED — the closed-chain count (item 2730) MEETS IN THE MIDDLE: the triangle 27.9 -> 4.9 ms at fanout 6 (5.7x; 80 before item 2730), 48.1 -> 6.7 at 8 (7.1x); `WHERE a <> z` 4.8 -> 1.7 (2.8x), 7.3 -> 2.05 at 8 (3.6x); answers identical
 
 ### THE MECHANISM

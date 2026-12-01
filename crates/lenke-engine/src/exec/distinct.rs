@@ -1069,6 +1069,153 @@ pub(super) fn try_pair_expr_distinct_count(
 
 #[cfg(test)]
 thread_local! {
+    /// How many source-endpoint DISTINCTs item 2736's group bitsets answered.
+    pub(crate) static SOURCE_ENDPOINT_BITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2736: the reachable `(group, node)` relation of a chain as per-node BITSETS of source groups (`words` u64 per
+/// node), walked once — `seeded_endpoints`' arms (straight `Expand`s, endpoint-only `Filter`s) with a bitset in place
+/// of a single seed set. Returns the bits and the reached nodes in first-reached order, or `None` where
+/// `seeded_endpoints` would decline (and on a predicate that raises).
+fn group_bits_walk(
+    chain: &Plan,
+    store: &Store,
+    words: usize,
+    seed_bits: &[u64],
+    seed_nodes: &[u32],
+) -> Option<(Vec<u64>, Vec<u32>)> {
+    match chain {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => {
+            Some((seed_bits.to_vec(), seed_nodes.to_vec()))
+        }
+        Plan::Expand {
+            input,
+            from,
+            dir,
+            edge_label,
+            bind_edge: false,
+            double_loops: false,
+        } => {
+            if *from != chain_pull_width(input)?.checked_sub(1)? {
+                return None;
+            }
+            let (bits, nodes) = group_bits_walk(input, store, words, seed_bits, seed_nodes)?;
+            let want = want_etypes(store, edge_label).ok()?;
+            let mut next = vec![0u64; store.node_count() * words];
+            let mut reached = vec![false; store.node_count()];
+            let mut out = Vec::new();
+            for &v in &nodes {
+                let from_bits = &bits[v as usize * words..(v as usize + 1) * words];
+                for_each_nbr(store, v, *dir, &want, false, |nbr, _| {
+                    let i = nbr as usize;
+                    if !std::mem::replace(&mut reached[i], true) {
+                        out.push(nbr);
+                    }
+                    for (w, b) in next[i * words..(i + 1) * words].iter_mut().zip(from_bits) {
+                        *w |= *b;
+                    }
+                });
+            }
+            Some((next, out))
+        }
+        Plan::Filter { input, pred } => {
+            let endpoint = chain_pull_width(input)?.checked_sub(1)?;
+            if !refs_only_slot(pred, endpoint) {
+                return None;
+            }
+            let (bits, nodes) = group_bits_walk(input, store, words, seed_bits, seed_nodes)?;
+            let rows = nodes.len();
+            let mut cols: Vec<Col> = (0..endpoint)
+                .map(|_| Col::Nodes(vec![0u32; rows]))
+                .collect();
+            cols.push(Col::Nodes(nodes));
+            let batch = Batch::of(cols);
+            let mask = eval_mask(pred, store, &batch).ok()?;
+            let Col::Nodes(nodes) = batch.slot(endpoint) else {
+                return None;
+            };
+            let kept = nodes
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| mask.get(i) == Some(&Some(true)))
+                .map(|(_, &v)| v)
+                .collect();
+            Some((bits, kept))
+        }
+        _ => None,
+    }
+}
+
+/// Item 2736: the DISTINCT `(source key, endpoint key)` pairs from `group_bits_walk` — one pass instead of one walk per
+/// source-key group. Rows come out group-major (the groups' first-seen order), endpoint keys in their first-seen order
+/// over the reached endpoints: a deterministic order, and DISTINCT's row order is unspecified.
+fn group_bits_pairs(
+    chain: &Plan,
+    store: &Store,
+    groups: &[Vec<u32>],
+    src_r: &ColKeyer,
+    end_r: &ColKeyer,
+    source_first: bool,
+) -> Option<Batch> {
+    let n = store.node_count();
+    let words = groups.len().div_ceil(64).max(1);
+    let mut seed_bits = vec![0u64; n * words];
+    let mut seed_nodes = Vec::new();
+    for (g, members) in groups.iter().enumerate() {
+        for &s in members {
+            seed_bits[s as usize * words + g / 64] |= 1u64 << (g % 64);
+            seed_nodes.push(s);
+        }
+    }
+    let (bits, ends) = group_bits_walk(chain, store, words, &seed_bits, &seed_nodes)?;
+    // Endpoint keys by first-seen id; the pair set as one bit per (group, end key).
+    let mut key_id: FnvMap<Vec<u8>, usize> = FnvMap::default();
+    let mut end_vals: Vec<Value> = Vec::new();
+    let mut end_id_of: Vec<usize> = Vec::with_capacity(ends.len());
+    let mut buf = Vec::new();
+    for &z in &ends {
+        buf.clear();
+        end_r.key_into(z as usize, &mut buf);
+        let next = key_id.len();
+        let id = *key_id.entry(buf.clone()).or_insert_with(|| {
+            end_vals.push(end_r.value_at(z as usize));
+            next
+        });
+        end_id_of.push(id);
+    }
+    let k2 = end_vals.len();
+    let mut pair = vec![false; groups.len() * k2];
+    for (&z, &e) in ends.iter().zip(&end_id_of) {
+        let zb = &bits[z as usize * words..(z as usize + 1) * words];
+        for (wi, &w) in zb.iter().enumerate() {
+            let mut w = w;
+            while w != 0 {
+                let g = wi * 64 + w.trailing_zeros() as usize;
+                pair[g * k2 + e] = true;
+                w &= w - 1;
+            }
+        }
+    }
+    let (mut src_out, mut end_out) = (Vec::new(), Vec::new());
+    for (g, members) in groups.iter().enumerate() {
+        let sv = src_r.value_at(members[0] as usize);
+        for (e, ev) in end_vals.iter().enumerate() {
+            if pair[g * k2 + e] {
+                src_out.push(sv.clone());
+                end_out.push(ev.clone());
+            }
+        }
+    }
+    let (c0, c1) = if source_first {
+        (src_out, end_out)
+    } else {
+        (end_out, src_out)
+    };
+    Some(Batch::of(vec![Col::Gen(c0), Col::Gen(c1)]))
+}
+
+#[cfg(test)]
+thread_local! {
     /// How many DISTINCTs `try_distinct_source_endpoint` served (item 2717).
     pub(crate) static SOURCE_ENDPOINT_DISTINCT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1190,6 +1337,18 @@ pub(super) fn try_distinct_source_endpoint(input: &Plan, store: &Store) -> Optio
             groups.len() - 1
         });
         groups[g].push(s);
+    }
+    // Item 2736: up to 256 groups, propagate a BITSET of the groups reaching each node, once, instead of one walk
+    // per group (97 walks over most of the graph at fanout 8: 51 ms).
+    if groups.len() <= 256 {
+        if let Some(b) = group_bits_pairs(chain, store, &groups, &src_r, &end_r, source_first) {
+            #[cfg(test)]
+            {
+                SOURCE_ENDPOINT_BITS.with(|c| c.set(c.get() + 1));
+                SOURCE_ENDPOINT_DISTINCT.with(|c| c.set(c.get() + 1));
+            }
+            return Some(b);
+        }
     }
     let mut stamp = vec![0u32; store.node_count()];
     let mut gen = 0u32;

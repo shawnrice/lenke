@@ -45310,3 +45310,73 @@ fn a_closed_chain_count_meets_in_the_middle() {
     }
     assert!(nonzero >= 5, "the fixture must close cycles: {nonzero}");
 }
+
+// ---- item 2736: source-endpoint DISTINCT pairs by group bitsets ---------------------------------------------
+
+/// Up to 256 source-key groups, `try_distinct_source_endpoint` propagates per-node group bitsets once; above that it
+/// keeps the per-group walk. Both sides of the gate against the same query WITHOUT `DISTINCT`, deduped in the test:
+/// a graph with 7 source keys (bitsets, counter asserted) and one with 300 (more than 256: the walk), with label
+/// filters, an endpoint predicate, both item orders and three hops; groups past bit 64 are exercised by the second
+/// graph's 300-key `a.n % 150` variant (150 groups: three words).
+#[test]
+fn source_endpoint_pairs_by_group_bits() {
+    let graph = |n: usize| {
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    if i % 4 == 0 { &["Q"] } else { &["P"] },
+                    &[
+                        ("k", n_val((i % 7) as f64)),
+                        ("n", n_val(i as f64)),
+                        ("m", n_val((i % 150) as f64)),
+                    ],
+                )
+            })
+            .collect();
+        let mut s: u64 = 127;
+        for i in 0..n {
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let bits = || super::distinct::SOURCE_ENDPOINT_BITS.with(|c| c.get());
+    for (st, key, use_bits) in [
+        (graph(80), "a.k", true),
+        (graph(400), "a.n", false),
+        (graph(400), "a.m", true),
+    ] {
+        let rows = |q: &str| {
+            let opt = crate::opt::optimize_indexed(
+                crate::gql::parse(q).unwrap(),
+                &st as &dyn crate::opt::IndexOracle,
+            );
+            let mut r = run_tracked(&opt, &st).unwrap();
+            r.sort();
+            r
+        };
+        for (m, ret) in [
+            (
+                "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)",
+                format!("{key} AS g, z.k AS h"),
+            ),
+            (
+                "MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE z.n > 30",
+                format!("z.k AS h, {key} AS g"),
+            ),
+        ] {
+            let before = bits();
+            let got = rows(&format!("{m} RETURN DISTINCT {ret}"));
+            assert_eq!(bits() > before, use_bits, "bitset path? {m} / {ret}");
+            let mut want = rows(&format!("{m} RETURN {ret}"));
+            want.dedup();
+            assert_eq!(got, want, "{m} / {ret}");
+            assert!(got.len() > 5, "{m} / {ret}: several pairs");
+        }
+    }
+}
