@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2693: SHIPPED — `stddev_pop` / `stddev_samp` in the fold's frontier mode read the store column directly: `RETURN stddev_pop(z.k)` over three hops 41.0-44.5 -> 26.6-26.8 ms at fanout 6 (1.55x), 90.4-94.3 -> 58.3-60.1 ms at fanout 8 (1.55x)
+
+### THE MECHANISM
+
+Round 9's `stddev_pop(z.k)` at 41 ms against `sum(z.k)`'s 20. In frontier mode the fold's `Acc::Sum`
+arm reads the store's numeric column at the block's frontier ids directly (item 2647,
+`direct_num_column` + `feed_column`); `Acc::Moments` — `stddev_pop` / `stddev_samp` — evaluated a
+`Col::Num` per block first and walked it through `value_at`.
+
+### THE CHANGE (aggregation.rs, `try_streamed_fold`)
+
+An `Acc::Moments` arm under exactly `Acc::Sum`'s direct-read guard (keyless, multi-hop, frontier mode,
+a plain key backed by a `Column::Num`): for each frontier id, a PRESENT cell adds `x` and `x * x` and
+counts one; an absent cell is skipped, as the evaluated column's NULL was. The same left fold in the same
+frontier order, so the same bits.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                     HEAD -> POST (ms)
+    RETURN stddev_pop(z.k)                  F=6   40.98-44.50 -> 26.57-26.75   1.55x
+                                            F=8   90.37-94.30 -> 58.26-60.08   1.55x
+    RETURN sum(z.k)            (CONTROL)    F=6   20.49-20.71 -> 19.75-20.45   flat
+    RETURN avg(z.k), count(z.n) (CONTROL)   F=6   34.71-35.46 -> 34.59-35.48   flat
+    values('k').sum()          (CONTROL)    F=6   16.86-17.52 -> 16.76-17.04   flat
+    hop3sum                    (CONTROL)    F=4    6.19-6.45  ->  6.45-6.49    within head's own spread,
+                                                                               but post sat at its top
+```
+
+The `hop3sum` reading is recorded rather than called flat: post sat at the top of head's range in all
+three rounds. It does not reach this arm (its aggregate is a sum), so if real it is the code-layout
+perturbation the technique notes describe for executor edits.
+
+### TEETH
+
+`a_frontier_stddev_reads_the_column_directly` — both functions against the materialized aggregate,
+rendered bit for bit, at blocks 1 / 7 / 59, over `k` (present everywhere) and `m` (ABSENT on two
+vertices in three); each run asserts the direct read ran (`FOLD_DIRECT_READS`; the first two queries
+hold no other direct-read aggregate, so the counter pins THIS arm).
+
+Four mutants behind the baseline gate, all caught: `arm-off`, `ignore-present`, `drop-square`,
+`count-all` (counting absent cells).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1509 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2692: SHIPPED — a correlated `COUNT { .. }` over a row-local body runs per BLOCK of outer rows: `MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) })` 20.25 -> 0.00 MiB at fanout 6, 71.94 -> 0.00 MiB at fanout 8, and 1.10-1.17x faster
 
 ### THE MECHANISM
@@ -134467,7 +134514,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
         RETURN a.k, z.k, count(*) (9409 groups)        218.10
         percentile_cont(z.k, 0.5)                        65.80
         WHERE a.k < z.k RETURN count(*)                  60.01
-        stddev_pop(z.k)                                  41.02
+        stddev_pop(z.k)                                  41.02   <- item 2693: 26.6 (direct column read)
         order().by('k', desc).limit(10).values('n')     ~105   (key != projection; not this item)
       CHEAP: EXISTS {..} count 8.54, COUNT {..} 8.09 (but 20 MiB), dedup().count() 4.34,
              local(out().out().count()).sum() 0.75, where(out().out().count().is(gt(30))) 0.99

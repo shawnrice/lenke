@@ -41933,3 +41933,30 @@ fn a_correlated_count_runs_per_block_of_outer_rows() {
     assert!(whole.is_err(), "the oracle must raise: {q}");
     assert_eq!(split, whole, "{q}");
 }
+
+// ---- item 2693: stddev in frontier mode reads the store column directly ---------------------------
+
+/// `stddev_pop` / `stddev_samp` over a multi-hop chain in the fold's frontier mode take the direct
+/// column read, and render exactly — every bit — what the materialized aggregate renders, at blocks
+/// 1 / 7 / 59: over `k` (present everywhere) and `m` (ABSENT on two vertices in three, skipped).
+#[test]
+fn a_frontier_stddev_reads_the_column_directly() {
+    let st = fold_fixture(60, 3);
+    for q in [
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN stddev_pop(c.k) AS p, stddev_samp(c.k) AS s",
+        "MATCH (a)-[:E]->(b)-[:E]->(c)-[:E]->(d) RETURN stddev_pop(d.m) AS p, count(*) AS n",
+        "MATCH (a)-[:E]->(b)-[:E]->(c) RETURN stddev_samp(c.m) AS s, sum(c.k) AS t",
+    ] {
+        let plan = crate::gql::parse(q).unwrap();
+        let want = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        for block in [1usize, 7, 59] {
+            let before = FOLD_DIRECT_READS.with(|c| c.get());
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, want, "block {block}: {q}");
+            assert!(
+                FOLD_DIRECT_READS.with(|c| c.get()) > before,
+                "block {block} did not read the column directly: {q}"
+            );
+        }
+    }
+}

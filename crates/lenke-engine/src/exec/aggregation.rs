@@ -1601,6 +1601,33 @@ pub(super) fn try_streamed_fold(
                 // The same one-pass loop as `aggregate`'s StddevPop/StddevSamp arm, row by row in
                 // block order: NULL skipped, a number added to sum and sum of squares. Anything
                 // else is the data exception that arm raises — decline, so it raises it.
+                // The direct read `Acc::Sum` takes in frontier mode (item 2647), for `stddev_pop` /
+                // `stddev_samp` (item 2693): the same left fold in the same frontier order, an absent
+                // cell skipped where the evaluated column reads NULL — so the same bits, without a
+                // `Col::Num` per block. `stddev_pop(z.k)` over three hops: 41 ms against `sum`'s 20.
+                Acc::Moments(m)
+                    if keyless
+                        && multi_hop
+                        && body.is_none()
+                        && direct_num_column(agg.arg.as_ref(), store).is_some() =>
+                {
+                    let (data, present) = direct_num_column(agg.arg.as_ref(), store)?;
+                    let Col::Nodes(ids) = b.slot(0) else {
+                        return None;
+                    };
+                    let e = &mut m[0];
+                    for &id in ids {
+                        let i = id as usize;
+                        if present[i] {
+                            let x = data[i];
+                            e.0 += x;
+                            e.1 += x * x;
+                            e.2 += 1;
+                        }
+                    }
+                    #[cfg(test)]
+                    FOLD_DIRECT_READS.with(|c| c.set(c.get() + 1));
+                }
                 Acc::Moments(m) => {
                     let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
                     for i in 0..n {
