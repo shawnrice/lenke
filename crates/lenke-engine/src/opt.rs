@@ -2688,7 +2688,14 @@ fn agg_through_project(
     let [(_, e)] = items.as_slice() else {
         return None;
     };
-    if !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
+    // Item 2703: also an element's id / label (`element_id` / `element_label` of a slot — Gremlin `id()` /
+    // `label()`), which item 2673 already treats as unable to raise. `label().groupCount()` groups on
+    // it: 208 ms at fanout 6 through the projection, where the inlined key reaches the node-grouped
+    // count (item 2702).
+    let id_or_label = matches!(e, Expr::Call { name, args }
+        if matches!(name.as_str(), "element_id" | "element_label")
+            && matches!(args.as_slice(), [Expr::Slot(_)]));
+    if !id_or_label && !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
         return None;
     }
     let inline = |x: &Expr| {

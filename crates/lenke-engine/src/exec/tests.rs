@@ -42734,3 +42734,100 @@ fn a_node_grouped_count_keys_on_an_endpoint_expression() {
     let earlier = vec![("g".to_string(), arith(Rem, prop(1, "k"), lit(n(3.0))))];
     assert!(try_node_grouped_count(&input, &earlier, &count, &st).is_none());
 }
+
+// ---- item 2703: an aggregate reads through an element id / label projection ------------------------
+
+/// `Aggregate <- Project [element_label(slot) | element_id(slot)]` inlines the call (item 2680's rule,
+/// widened): Gremlin `label().groupCount()`, `id().groupCount()` and their edge spellings, raw against
+/// optimized as multisets on a graph with two vertex labels and two edge labels, with no aggregate left
+/// over a projection. A FALLIBLE call (`size` of a vertex) under a `count(*)` that reads no slot must NOT
+/// be inlined — dropping it would hide its fault — and must still raise.
+#[test]
+fn an_aggregate_reads_through_an_id_or_label_projection() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    &[if i % 3 == 0 { "Q" } else { "P" }],
+                    &[("k", n_val((i % 5) as f64))],
+                )
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(
+                ids[i],
+                ids[(i * i * 7 + 3) % n],
+                if i % 2 == 0 { "E" } else { "F" },
+            );
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let agg_over_project = |p: &Plan| {
+        fn any(p: &Plan) -> bool {
+            match p {
+                Plan::Aggregate { input, .. } => {
+                    matches!(input.as_ref(), Plan::Project { .. }) || any(input)
+                }
+                Plan::Project { input, .. }
+                | Plan::Filter { input, .. }
+                | Plan::GroupToMap { input } => any(input),
+                _ => false,
+            }
+        }
+        any(p)
+    };
+    for q in [
+        "g.V().out().out().label().groupCount()",
+        "g.V().out().id().groupCount()",
+        "g.V().outE().label().groupCount()",
+        "g.V().out().outE().id().groupCount()",
+        "g.V().out().out().label().dedup().count()",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        assert_eq!(o, r, "{q}");
+        if q.contains("groupCount") {
+            assert!(!agg_over_project(&opt), "{q}: {opt:?}");
+        }
+    }
+    let fallible = Plan::Aggregate {
+        input: Box::new(Plan::Project {
+            input: Box::new(hop(scan("P"), 0)),
+            items: vec![(
+                "v".into(),
+                Expr::Call {
+                    name: "size".into(), // a vertex is neither a string nor a list: it raises
+                    args: vec![Expr::Slot(1)],
+                },
+            )],
+        }),
+        keys: vec![],
+        aggs: vec![crate::ir::Agg {
+            func: crate::ir::AggFn::Count,
+            arg: None,
+            distinct: false,
+            name: "c".into(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        }],
+    };
+    assert!(
+        run_tracked(&fallible, &st).is_err(),
+        "the oracle must raise"
+    );
+    let opt = crate::opt::optimize_indexed(fallible.clone(), &st as &dyn crate::opt::IndexOracle);
+    assert!(
+        run_tracked(&opt, &st).is_err(),
+        "a fallible projection was dropped: {opt:?}"
+    );
+}

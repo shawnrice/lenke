@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2703: SHIPPED — an aggregate reads through an element id / label projection: Gremlin `out()x3.label().groupCount()` 207.3-207.5 -> 37.5-38.5 ms at fanout 6 (5.5x), 469.2-470.6 -> 75.0-75.2 ms at fanout 8 (6.3x)
+
+### THE MECHANISM
+
+Round 11's `label().groupCount()` at 208 ms. It planned `Aggregate(key Slot 0) <- Project
+[element_label(Slot 3)] <- chain`. Item 2680's `agg_through_project` inlines a one-item projection into the
+aggregate, but its whitelist took only a slot, property or literal, so the key stayed a projected slot
+and the grouped count ran over all 4.3M projected rows.
+
+### THE CHANGE (opt.rs, `agg_through_project`)
+
+The whitelist also takes `element_id(Slot)` / `element_label(Slot)` — Gremlin `id()` / `label()`, which
+item 2673's `peel_count_projection` already treats as unable to raise. Inlined, the key is an
+endpoint expression, and item 2702's node-grouped count evaluates it once per distinct endpoint node.
+
+Why the whitelist matters at all: inlining keeps an item EVALUATED wherever a key or argument reads it,
+but an aggregate that reads no slot (a `count(*)`) DROPS it — so a fallible item would have its fault
+hidden. The test pins exactly that.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST (ms)
+    out()x3.label().groupCount()          F=6  207.31-207.49 -> 37.46-38.48   5.5x
+                                          F=8  469.21-470.62 -> 74.99-75.18   6.3x
+    groupCount().by('k')      (2689)      F=6   48.47-49.28  -> 48.39-49.24   flat
+    values('k').is(gt(50)).sum()          F=6   28.11-28.60  -> 27.80-28.32   flat
+    values('k').sum()         (CONTROL)   F=6   16.76-16.81  -> 16.92-17.47   flat
+```
+
+### TEETH
+
+`an_aggregate_reads_through_an_id_or_label_projection` — Gremlin `label()` / `id()` group counts over
+vertices AND edges and a `label().dedup().count()`, raw against optimized as multisets on a graph with two
+vertex and two edge labels, no aggregate left over a projection; and a hand-built `count(*)` over a
+projection of a FALLIBLE call (`size` of a vertex — the first draft used `abs`, which does NOT raise on a
+vertex, and its own oracle assertion caught that) still raises after optimization.
+
+Two mutants behind the baseline gate, both caught: `widening-off`, `any-name` (a fallible call inlined
+and dropped — the hidden fault).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1518 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2702: SHIPPED — the node-grouped count keys on ANY endpoint expression: `RETURN CASE WHEN z.k > 50 THEN 'hi' ELSE 'lo' END AS g, count(*)` over three hops 178.7 -> 25.7-26.0 ms at fanout 6 (6.9x), 418-424 -> 46.6-48.7 ms at fanout 8 (8.8x); `RETURN z.k % 10 AS g, count(*)` 81.8-82.0 -> 24.7-25.5 ms (3.3x)
 
 ### THE MECHANISM
@@ -134205,7 +134250,7 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
 ```text
     peak: 0.00 MiB on every row.
     time (plain three-hop sum: 17-20 ms):
-      label().groupCount()                         207.53
+      label().groupCount()                         207.53  <- item 2703: 38
       RETURN CASE .. END AS g, count(*)            182.93  <- item 2702: 25.7
       RETURN a.k, collect(DISTINCT z.k)            166.21
       group().by('k').by(values('n').max())        135.68
