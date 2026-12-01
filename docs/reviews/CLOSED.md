@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2717: SHIPPED — `RETURN DISTINCT <source>.k1, <endpoint>.k2` walks each source-key group's endpoint SET instead of every path: `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k` 99.6-100.1 -> 44.3-45.0 ms at fanout 6 (2.2x), 220.8 -> 50.8 ms at fanout 8 (4.3x); 9,409 rows, identical answers
+
+### THE MECHANISM
+
+Round 12's `RETURN DISTINCT a.k, z.k`: no route pairs a SOURCE property with an ENDPOINT one —
+`try_distinct_frontier_multi` takes endpoint properties only — so the streamed general DISTINCT keyed all 4.3M paths
+to return 9,409 rows.
+
+### THE CHANGE (distinct.rs, `try_distinct_source_endpoint` / `seeded_endpoints`)
+
+For `Distinct <- Project [Prop(slot 0, k1), Prop(endpoint, k2)]` (either order) over a chain of two or more fixed hops:
+group the leaf's sources by their `k1` key (`ColKeyer`, the composite route's keys), walk each group's endpoint SET from
+its sources with a per-hop generation-stamp dedup (`seeded_endpoints` — `distinct_chain_endpoints` seeded rather than
+scanned: straight `Expand`s and endpoint-only `Filter`s), and emit each distinct `k2` key in it once with the group's
+`k1` value. Exact: `(v1, v2)` is in the answer iff some source with `k1 = v1` reaches, by a complete path, an endpoint
+with `k2 = v2`. A filter that RAISES makes the route decline, so the general path raises it; a var-length hop declines
+(its trail budget, item 2712's lesson); a column `ColKeyer` cannot key (stored NULLs make it generic) declines.
+
+ROW ORDER: groups in first-seen order, not the general DISTINCT's first-seen pair order. Row order without `ORDER BY`
+is unspecified (the `order-is-unspecified` ruling), and its exceptions (a sort, the grouped count's first-seen group
+order, Gremlin stream order) do not cover a GQL DISTINCT. Item 2666's union test compared its arms POSITIONALLY and
+now compares them as multisets, per the same ruling — same rows, same values. `bun run fuzz` passed twice.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers identical by the instrument's digest)
+
+```text
+                                                       HEAD -> POST
+    RETURN DISTINCT a.k, z.k   (three hops)  F=6   99.64-100.06 -> 44.30-45.02 ms
+                                             F=8  220.78        -> 50.78 ms
+    memory                                   F=6    0.00 MiB    ->  0.00 MiB     (the streamed DISTINCT was bounded)
+    RETURN z.k, max(z.n)       (CONTROL)     F=6   18.45        -> 18.33 ms
+```
+
+### TEETH
+
+`a_source_endpoint_distinct_is_the_deduped_pairs` — the oracle is the same query WITHOUT `DISTINCT`, deduped in the
+test (raw and optimized both reach the route, so neither is an oracle): three hops, both item orders, two unlabelled
+hops, a filter on the source with a labelled endpoint, an incoming chain; dead-end sources and a parallel edge; a
+`cfg(test)` counter asserts the route ran on an absent-only graph, and a stored-null graph checks answers only. Declines
+pinned: one hop, an intermediate's property, a var-length hop.
+
+Six mutants behind the baseline gate, all caught: `route-off`, `one-group`, `mask-ignored`, `any-slot`, `swapped`,
+`seen-kept`. (Dropping the per-hop dedup is answer-invisible — the per-group key set dedups again — so it is a cost,
+not a correctness, property and is not mutated.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1530 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 TWICE and native `bun test` 1477 / 0 (all logged), `bun run fmt` / `check` / `fmt:check` /
+`lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2716: SHIPPED — `subst_slot0` moves an element read of slot 0 to the slot a one-slot projection copies, so items 2678 / 2680 see through Gremlin `select('a')`: `select('a').groupCount().by('k')` over three hops 192.1-193.4 -> 129.0-129.6 ms (1.49x) in wasm; natively it now equals its GQL twin (~47 ms each)
 
 ### THE MECHANISM
@@ -134508,7 +134557,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
       WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms  <- DONE item 2714: 0.00 MiB, 11.4 ms
     TIME:
       as('a')..select('a').groupCount().by('k')    192.91 ms  <- item 2716: 129 (plan gap closed; a non-plan gap to GQL's 65 remains)
-      RETURN DISTINCT a.k, z.k   (9,409 rows)        99.47 ms
+      RETURN DISTINCT a.k, z.k   (9,409 rows)        99.47 ms  <- DONE item 2717: 44.5
       EXISTS { 3 hops } count                         50.59 ms
       where(out()x3).count()                          33.38 ms
     WRONG ANSWER:

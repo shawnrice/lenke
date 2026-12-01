@@ -913,6 +913,161 @@ pub(super) fn try_distinct_identical_cols(
     Some(Batch::of(vec![col; items.len()]))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many DISTINCTs `try_distinct_source_endpoint` served (item 2717).
+    pub(crate) static SOURCE_ENDPOINT_DISTINCT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2717: the endpoint SET of `chain` walked from `seeds` (a subset of its leaf's ids), deduped at every
+/// hop with a generation stamp — `distinct_chain_endpoints` seeded rather than scanned. Straight `Expand`s and
+/// endpoint-only `Filter`s; anything else (a var-length hop — its trail budget — a bound edge) declines.
+fn seeded_endpoints(
+    chain: &Plan,
+    store: &Store,
+    seeds: &[u32],
+    stamp: &mut [u32],
+    gen: &mut u32,
+) -> Option<Vec<u32>> {
+    match chain {
+        Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => Some(seeds.to_vec()),
+        Plan::Expand {
+            input,
+            from,
+            dir,
+            edge_label,
+            bind_edge: false,
+            double_loops: false,
+        } => {
+            if *from != chain_pull_width(input)?.checked_sub(1)? {
+                return None;
+            }
+            let src = seeded_endpoints(input, store, seeds, stamp, gen)?;
+            let want = want_etypes(store, edge_label).ok()?;
+            *gen = gen.checked_add(1)?;
+            let g = *gen;
+            let mut out = Vec::new();
+            for &s in &src {
+                for_each_nbr(store, s, *dir, &want, false, |nbr, _| {
+                    let cell = &mut stamp[nbr as usize];
+                    if *cell != g {
+                        *cell = g;
+                        out.push(nbr);
+                    }
+                });
+            }
+            Some(out)
+        }
+        Plan::Filter { input, pred } => {
+            let endpoint = chain_pull_width(input)?.checked_sub(1)?;
+            if !refs_only_slot(pred, endpoint) {
+                return None;
+            }
+            let eps = seeded_endpoints(input, store, seeds, stamp, gen)?;
+            let rows = eps.len();
+            let mut cols: Vec<Col> = (0..endpoint)
+                .map(|_| Col::Nodes(vec![0u32; rows]))
+                .collect();
+            cols.push(Col::Nodes(eps));
+            let batch = Batch::of(cols);
+            // A predicate that RAISES declines, so the general path raises it.
+            let mask = eval_mask(pred, store, &batch).ok()?;
+            let Col::Nodes(eps) = batch.slot(endpoint) else {
+                return None;
+            };
+            Some(
+                eps.iter()
+                    .enumerate()
+                    .filter(|&(i, _)| mask.get(i) == Some(&Some(true)))
+                    .map(|(_, &e)| e)
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Item 2717: `DISTINCT <source>.k1, <endpoint>.k2` over a chain of two or more fixed hops — the pairs of a
+/// SOURCE property and an ENDPOINT property — without enumerating a path. Sources are grouped by their `k1`
+/// key; each group's endpoint SET is walked once, deduped per hop (`seeded_endpoints`); each distinct `k2` key
+/// in it is one row with the group's `k1` value. Exact: a pair `(v1, v2)` is in the answer iff some source with
+/// `k1 = v1` reaches some endpoint with `k2 = v2` by a complete path, which is what each group's reachable set
+/// says; keys are `ColKeyer`'s, the composite route's (`try_distinct_frontier_multi`), so NULL and absent group
+/// as DISTINCT groups them. Row order is the groups' first-seen order — DISTINCT order is unspecified.
+/// `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k` walked 4.3M paths: 99 ms at
+/// fanout 6 for 9,409 rows.
+pub(super) fn try_distinct_source_endpoint(input: &Plan, store: &Store) -> Option<Batch> {
+    let Plan::Project {
+        input: chain,
+        items,
+    } = input
+    else {
+        return None;
+    };
+    let [(_, Expr::Prop { slot: s0, key: k0 }), (_, Expr::Prop { slot: s1, key: k1 })] =
+        items.as_slice()
+    else {
+        return None;
+    };
+    let endpoint = chain_pull_width(chain)?.checked_sub(1)?;
+    if endpoint == 0 || fixed_hops(chain) < 2 || k0.contains('.') || k1.contains('.') {
+        return None;
+    }
+    let source_first = match (*s0, *s1) {
+        (0, e) if e == endpoint => true,
+        (e, 0) if e == endpoint => false,
+        _ => return None,
+    };
+    let (ks, ke) = if source_first { (k0, k1) } else { (k1, k0) };
+    let src_r = ColKeyer::of(store.column(ks))?;
+    let end_r = ColKeyer::of(store.column(ke))?;
+    let seeds = frontier_ids(chain_leaf(chain), store)?;
+    let mut group_ix: FnvMap<Vec<u8>, usize> = FnvMap::default();
+    let mut groups: Vec<Vec<u32>> = Vec::new();
+    let mut buf: Vec<u8> = Vec::new();
+    for &s in &seeds {
+        if s == u32::MAX {
+            return None;
+        }
+        buf.clear();
+        src_r.key_into(s as usize, &mut buf);
+        let g = *group_ix.entry(buf.clone()).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[g].push(s);
+    }
+    let mut stamp = vec![0u32; store.node_count()];
+    let mut gen = 0u32;
+    let (mut src_out, mut end_out) = (Vec::new(), Vec::new());
+    let mut seen_end: FnvSet<Vec<u8>> = FnvSet::default();
+    for g in &groups {
+        let eps = seeded_endpoints(chain, store, g, &mut stamp, &mut gen)?;
+        if eps.is_empty() {
+            continue;
+        }
+        seen_end.clear();
+        let sv = src_r.value_at(g[0] as usize);
+        for &e in &eps {
+            buf.clear();
+            end_r.key_into(e as usize, &mut buf);
+            if !seen_end.contains(buf.as_slice()) {
+                seen_end.insert(buf.clone());
+                src_out.push(sv.clone());
+                end_out.push(end_r.value_at(e as usize));
+            }
+        }
+    }
+    #[cfg(test)]
+    SOURCE_ENDPOINT_DISTINCT.with(|c| c.set(c.get() + 1));
+    let (c0, c1) = if source_first {
+        (src_out, end_out)
+    } else {
+        (end_out, src_out)
+    };
+    Some(Batch::of(vec![Col::Gen(c0), Col::Gen(c1)]))
+}
+
 pub(super) fn try_distinct_frontier_multi(input: &Plan, store: &Store) -> Option<Batch> {
     let Plan::Project {
         input: chain,

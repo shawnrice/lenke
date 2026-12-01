@@ -2234,6 +2234,11 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                 if let Some(b) = try_distinct_frontier_prop(input, store) {
                     return Ok(b);
                 }
+                // A SOURCE property paired with an ENDPOINT one (item 2717), before the endpoint-only
+                // multi route, which declines it anyway.
+                if let Some(b) = distinct::try_distinct_source_endpoint(input, store) {
+                    return Ok(b);
+                }
                 if let Some(b) = try_distinct_frontier_multi(input, store) {
                     return Ok(b);
                 }

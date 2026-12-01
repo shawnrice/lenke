@@ -40151,8 +40151,7 @@ fn exists_in_blocks_answers_as_the_whole_batch() {
 
 /// A set UNION through `pull` without lineage (each arm pre-deduped by the streamed DISTINCT)
 /// against the SAME plan with lineage tracked — which leaves the pre-dedup off, so it is the old
-/// whole-arm path — every slot of every row IN ORDER (first-seen order is the contract under
-/// test). Values with NULLs on both arms, numbers against strings, element columns, two columns,
+/// whole-arm path — every slot of every row, as a multiset (item 2717: row order is unspecified). Values with NULLs on both arms, numbers against strings, element columns, two columns,
 /// an arm with heavy repeats, and an empty arm.
 #[test]
 fn a_set_union_with_deduped_arms_matches_the_whole_arm_union() {
@@ -40182,7 +40181,13 @@ fn a_set_union_with_deduped_arms_matches_the_whole_arm_union() {
         let want = pull(&plan, &st, true).unwrap();
         let got = pull(&plan, &st, false).unwrap();
         assert!(want.rows() > 0, "{q}: the fixture must give rows");
-        assert_eq!(rows(&got), rows(&want), "{q}");
+        // As MULTISETS since item 2717: a UNION's row order is unspecified (the `order-is-unspecified`
+        // ruling), and item 2717's source-endpoint DISTINCT route emits an arm's pairs grouped by source key
+        // rather than first-seen — the same rows, so a positional compare pinned implementation order.
+        let (mut g, mut w) = (rows(&got), rows(&want));
+        g.sort();
+        w.sort();
+        assert_eq!(g, w, "{q}");
     }
 }
 
@@ -43638,4 +43643,91 @@ fn a_selected_element_read_sees_through_the_projection() {
         labels: vec!["P".into()],
     };
     assert_eq!(sub(labeled, prop(1, "k")), "None");
+}
+
+// ---- item 2717: DISTINCT <source>.k1, <endpoint>.k2 without enumerating a path ----------------------------
+
+/// `RETURN DISTINCT a.k, z.k` over a chain of two or more hops takes `try_distinct_source_endpoint` and returns
+/// exactly the deduped pairs of the same query WITHOUT `DISTINCT` (that is the oracle: raw and optimized plans
+/// both reach the route). A graph with stored-null and absent `k` on both ends, dead-end sources, label filters
+/// on intermediates, a filter on the source, both item orders, and a parallel edge. Declines: one hop, an
+/// intermediate's property, a var-length hop.
+#[test]
+fn a_source_endpoint_distinct_is_the_deduped_pairs() {
+    let graph = |stored_null: bool| {
+        let n = 80usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                match i % 5 {
+                    0 if stored_null => props.push(("k", Value::Null)),
+                    0 => {}
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 6) as f64))),
+                }
+                b.node(if i % 4 == 0 { &["Q"] } else { &["P"] }, &props)
+            })
+            .collect();
+        for i in 0..n {
+            if i % 9 == 0 {
+                continue; // a dead end
+            }
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+            if i % 7 == 0 {
+                b.edge(ids[i], ids[(i * 5 + 1) % n], "E"); // a parallel edge
+            }
+        }
+        b.build()
+    };
+    // Stored NULLs make the column generic, which `ColKeyer` declines: that graph checks ANSWERS only, the
+    // absent-only graph must also take the route.
+    for (st, must_route) in [(graph(false), true), (graph(true), false)] {
+        let served = || super::distinct::SOURCE_ENDPOINT_DISTINCT.with(|c| c.get());
+        let rows = |q: &str| {
+            let opt = crate::opt::optimize_indexed(
+                crate::gql::parse(q).unwrap(),
+                &st as &dyn crate::opt::IndexOracle,
+            );
+            run_tracked(&opt, &st).unwrap()
+        };
+        for (body, ret) in [
+            (
+                "MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P)",
+                "a.k AS g, z.k AS h",
+            ),
+            (
+                "MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P)",
+                "z.k AS h, a.k AS g",
+            ),
+            ("MATCH (a)-[:E]->(x)-[:E]->(z)", "a.k AS g, z.k AS h"),
+            (
+                "MATCH (a:P)-[:E]->(x)-[:E]->(z:Q) WHERE a.n > 20",
+                "a.k AS g, z.n AS h",
+            ),
+            ("MATCH (a)<-[:E]-(x:P)<-[:E]-(z)", "a.n AS g, z.k AS h"),
+        ] {
+            let before = served();
+            let mut got = rows(&format!("{body} RETURN DISTINCT {ret}"));
+            assert!(
+                !must_route || served() > before,
+                "did not take the route: {body} {ret}"
+            );
+            let mut want = rows(&format!("{body} RETURN {ret}"));
+            want.sort();
+            want.dedup();
+            got.sort();
+            assert_eq!(got, want, "{body} RETURN DISTINCT {ret}");
+        }
+        for q in [
+            "MATCH (a:P)-[:E]->(z:P) RETURN DISTINCT a.k AS g, z.k AS h",
+            "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN DISTINCT a.k AS g, x.k AS h",
+            "MATCH (a:P)-[:E]->{1,2}(z:P) RETURN DISTINCT a.k AS g, z.k AS h",
+        ] {
+            let before = served();
+            let _ = rows(q);
+            assert_eq!(served(), before, "must decline: {q}");
+        }
+    }
 }
