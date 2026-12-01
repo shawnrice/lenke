@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2702: SHIPPED — the node-grouped count keys on ANY endpoint expression: `RETURN CASE WHEN z.k > 50 THEN 'hi' ELSE 'lo' END AS g, count(*)` over three hops 178.7 -> 25.7-26.0 ms at fanout 6 (6.9x), 418-424 -> 46.6-48.7 ms at fanout 8 (8.8x); `RETURN z.k % 10 AS g, count(*)` 81.8-82.0 -> 24.7-25.5 ms (3.3x)
+
+### THE MECHANISM
+
+Round 11's expression group keys (CASE 183 ms, modulo 82) against a plain property key's 25.
+`try_node_grouped_count` tallies paths per endpoint node fused into the final hop, then reads the key
+once per DISTINCT node — but accepted only `Prop(endpoint, key)` as the key, so any expression fell to
+the streamed fold, evaluating it for all 4.3M rows.
+
+### THE CHANGE (fastpath.rs, `try_node_grouped_count`)
+
+The key may be any expression reading only the endpoint (`refs_only_slot`): it is evaluated once over the
+distinct endpoint nodes (`remap_slot` to a one-column `Nodes` batch), the node groups then merged by
+value exactly as for a property. A key is a function of the node, so every row through a node carries
+that node's key. An evaluation error declines, so the general path raises it. A plain property keeps
+its column read.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                 HEAD -> POST (ms)
+    RETURN CASE .. END AS g, count(*)      F=6  178.74       -> 25.73-26.00   6.9x
+                                           F=8  418.06-424.38 -> 46.57-48.71  8.8x
+    RETURN z.k % 10 AS g, count(*)         F=6   81.80-81.97  -> 24.67-25.50  3.3x
+    RETURN z.k AS g, count(*)  (property)  F=6   24.68-25.07  -> 24.72-25.60  flat
+    groupCount().by('k')        (2689)     F=6   48.56-49.21  -> 48.30-49.15  flat
+    values('k').sum()          (CONTROL)   F=6   16.98-17.03  -> 16.72-17.10  flat
+```
+
+### TEETH
+
+`a_node_grouped_count_keys_on_an_endpoint_expression` — hand-built plans, the route against the general
+aggregate over the pulled chain as multisets, on a graph where `k` is STORED NULL on some vertices and
+ABSENT on others: modulo, CASE, a sum of two properties, `coalesce`, with and without an endpoint label
+filter; a FAULTING key declines and the optimized query still raises; a key on an earlier slot declines.
+
+Three mutants behind the baseline gate, all caught: `swallow-error`, `any-slot` (7 rows), `wrong-remap`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1517 + 4 + 13 + 727 + 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+`bun run fuzz`: 56 / 1 then 57 / 0, both logged. The failure is `FUZZ_SEED=1633511733` — an OPTIONAL MATCH
+with a RAISING inline predicate (TS returns the null rows, native raises `E_INVALID_VALUE`), the open
+owner-decision #2 class; it fails IDENTICALLY on a HEAD build with this item's fastpath.rs backed out.
+Registered, not fixed here. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2701: SHIPPED — `frontier_counts` applies ANY endpoint predicate per distinct node: `WHERE z.k IN [1, 2, 3] RETURN count(*)` over three hops 48.5-49.9 -> 0.87-0.90 ms at fanout 6 (~55x), 110.2-112.5 -> 1.01-1.03 ms at fanout 8 (~108x); Gremlin `has('k', within(1, 2, 3)).count()` 45.3-45.5 -> 0.86-0.89 ms (~52x)
 
 ### THE DISCOVERY SWEEP, round 11 (`alloc:wasm` + time, wasm, N=20,000, F=6)
@@ -134161,10 +134206,10 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
     peak: 0.00 MiB on every row.
     time (plain three-hop sum: 17-20 ms):
       label().groupCount()                         207.53
-      RETURN CASE .. END AS g, count(*)            182.93
+      RETURN CASE .. END AS g, count(*)            182.93  <- item 2702: 25.7
       RETURN a.k, collect(DISTINCT z.k)            166.21
       group().by('k').by(values('n').max())        135.68
-      RETURN z.k % 10 AS g, count(*)                81.81
+      RETURN z.k % 10 AS g, count(*)                81.81  <- item 2702: 24.7
       RETURN z ORDER BY z.n DESC LIMIT 5            77.79
       RETURN z.k, size(collect(z.n))                58.04
       avg / min / max / count together              50.97

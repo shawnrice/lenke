@@ -42627,3 +42627,110 @@ fn frontier_counts_applies_an_endpoint_predicate() {
         );
     }
 }
+
+// ---- item 2702: the node-grouped count keys on any endpoint expression ---------------------------
+
+/// `try_node_grouped_count` with an EXPRESSION key reading only the endpoint: the route against the
+/// general aggregate over the pulled chain, as multisets of (key, count), on a graph where `k` is STORED
+/// NULL on some vertices and ABSENT on others — modulo, CASE, a sum of two properties, `coalesce` — with
+/// and without an endpoint label filter. A FAULTING key declines (and the optimized query still raises);
+/// a key reading an earlier slot declines.
+#[test]
+fn a_node_grouped_count_keys_on_an_endpoint_expression() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val((i % 11) as f64))];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                b.node(&[if i % 3 == 0 { "Q" } else { "P" }], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let count = vec![crate::ir::Agg {
+        func: crate::ir::AggFn::Count,
+        arg: None,
+        distinct: false,
+        name: "c".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only: false,
+    }];
+    let render = |b: &Batch| {
+        let mut r: Vec<String> = (0..b.rows())
+            .map(|i| format!("{:?}|{:?}", b.slots[0].value_at(i), b.slots[1].value_at(i)))
+            .collect();
+        r.sort();
+        r
+    };
+    let arith = |op, l: Expr, r: Expr| Expr::Arith {
+        op,
+        left: Box::new(l),
+        right: Box::new(r),
+    };
+    use crate::ir::ArithOp::*;
+    let keys_to_try = [
+        arith(Rem, prop(2, "k"), lit(n(3.0))),
+        Expr::Case {
+            branches: vec![(
+                cmp(crate::ir::CompareOp::Gt, prop(2, "k"), lit(n(5.0))),
+                lit(s("hi")),
+            )],
+            otherwise: Some(Box::new(lit(s("lo")))),
+        },
+        arith(Add, prop(2, "k"), prop(2, "n")),
+        Expr::Call {
+            name: "coalesce".into(),
+            args: vec![prop(2, "k"), lit(n(-1.0))],
+        },
+    ];
+    for labeled_end in [false, true] {
+        let base = hop(hop(scan("P"), 0), 1);
+        let input = if labeled_end {
+            labeled(base, 2, &["Q"])
+        } else {
+            base
+        };
+        for key in &keys_to_try {
+            let keys = vec![("g".to_string(), key.clone())];
+            let routed = try_node_grouped_count(&input, &keys, &count, &st)
+                .unwrap_or_else(|| panic!("declined: {key:?}"));
+            let want = super::aggregation::aggregate(
+                &pull(&input, &st, false).unwrap(),
+                &st,
+                &keys,
+                &count,
+            )
+            .unwrap();
+            assert_eq!(
+                render(&routed),
+                render(&want),
+                "{key:?} labeled_end={labeled_end}"
+            );
+        }
+    }
+    let input = hop(hop(scan("P"), 0), 1);
+    let faulting = vec![("g".to_string(), arith(Div, prop(2, "n"), lit(n(0.0))))];
+    assert!(pull(&input, &st, false).is_ok());
+    assert!(
+        try_node_grouped_count(&input, &faulting, &count, &st).is_none(),
+        "a faulting key must decline"
+    );
+    let q = "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN z.n / 0 AS g, count(*) AS c";
+    assert!(
+        run_tracked(&optimized(q, &st), &st).is_err(),
+        "must still raise: {q}"
+    );
+    let earlier = vec![("g".to_string(), arith(Rem, prop(1, "k"), lit(n(3.0))))];
+    assert!(try_node_grouped_count(&input, &earlier, &count, &st).is_none());
+}

@@ -9462,12 +9462,16 @@ pub(super) fn try_node_grouped_count(
     if *from + 1 != w {
         return None; // the final Expand must expand the current frontier
     }
-    let Expr::Prop { slot, key } = key_expr else {
-        return None;
+    // The key: a plain property of the endpoint (read off the column below), or — item 2702 — ANY
+    // expression reading only the endpoint, evaluated once per DISTINCT endpoint node. A key is a function
+    // of the node, so every row through a node carries that node's key; an evaluation error declines and
+    // the general path raises it. `RETURN z.k % 10, count(*)` / a CASE key fell to the streamed fold over
+    // all 4.3M rows: 82 / 183 ms at fanout 6.
+    let prop_key = match key_expr {
+        Expr::Prop { slot, key } if *slot == w => Some(key),
+        _ if crate::exec::fastpath::refs_only_slot(key_expr, w) => None,
+        _ => return None, // key must read only the endpoint (last) slot, index == w
     };
-    if *slot != w {
-        return None; // key must read the endpoint (last) slot, index == w
-    }
     // The endpoint label filter must test the ENDPOINT, slot w — a filter on an earlier slot is
     // not this route's to apply.
     let far_member: Option<Vec<bool>> = match far_filter {
@@ -9534,7 +9538,15 @@ pub(super) fn try_node_grouped_count(
     };
 
     // Read the grouping property for the DISTINCT endpoint nodes only.
-    let key_col = read_property(store, &Col::Nodes(rep_ids), key);
+    let key_col = match prop_key {
+        Some(key) => read_property(store, &Col::Nodes(rep_ids), key),
+        None => eval(
+            &remap_slot(key_expr, w, 0),
+            store,
+            &Batch::single(Col::Nodes(rep_ids)),
+        )
+        .ok()?,
+    };
 
     // Level 2: merge node groups by property value, summing their counts.
     let (val_of, val_first) = assign_groups(std::slice::from_ref(&key_col), key_col.len());
