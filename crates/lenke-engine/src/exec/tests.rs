@@ -44919,7 +44919,6 @@ fn a_middle_grouped_count_matches_the_rows_in_order() {
         );
     }
     for q in [
-        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k AS g, count(*) AS c",
         "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN z.k AS g, count(*) AS c",
         "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k AS g, count(z.k) AS c",
     ] {
@@ -45024,4 +45023,92 @@ fn a_pair_expression_distinct_count_matches_the_rows() {
             );
         }
     }
+}
+
+// ---- item 2733: the middle-landing count takes the SOURCE landing and prefix predicates ----------------------
+
+/// `RETURN <source key>, count(*)` (and a key on a middle landing behind a general predicate) answers from
+/// `try_middle_grouped_count` with `m = 0`: each source's suffix is its path count. Oracle `sum(1)` per group,
+/// UNSORTED (first-seen group order). A source property filter (`WHERE a.k IS NOT NULL`, applied by the prefix's
+/// `frontier_ids`), labels, dead ends, an expression key; Gremlin `select('a').groupCount().by('k')` against its own
+/// UNOPTIMIZED plan (which keeps the projection and so the general path). A predicate on a landing AFTER the key's
+/// declines (the backward pass applies labels only).
+#[test]
+fn a_source_grouped_count_is_the_suffix_count() {
+    let st = {
+        let n = 60usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![("n", n_val(i as f64))];
+                if i % 6 != 0 {
+                    props.push(("k", n_val((i % 5) as f64)));
+                }
+                b.node(if i % 4 == 0 { &["Q"] } else { &["P"] }, &props)
+            })
+            .collect();
+        let mut s: u64 = 89;
+        for i in 0..n {
+            if i % 9 == 0 {
+                continue;
+            }
+            for _ in 0..3 {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b.edge(ids[i], ids[((s >> 33) % n as u64) as usize], "E");
+            }
+        }
+        b.build()
+    };
+    let served = || super::fastpath::MIDDLE_GROUP_SERVED.with(|c| c.get());
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    for (m, key) in [
+        ("MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P)", "a.k"),
+        ("MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z)", "a.k"),
+        (
+            "MATCH (a:P)-[:E]->(x)-[:E]->(z:Q) WHERE a.k IS NOT NULL",
+            "a.k",
+        ),
+        ("MATCH (a)-[:E]->(x:P)-[:E]->(z) WHERE x.n > 20", "x.k"),
+        ("MATCH (a:P)<-[:E]-(x)<-[:E]-(z:P)", "a.n % 4"),
+    ] {
+        let before = served();
+        let got = rows(&format!("{m} RETURN {key} AS g, count(*) AS c"));
+        assert!(served() > before, "did not take the route: {m} / {key}");
+        assert_eq!(
+            got,
+            rows(&format!("{m} RETURN {key} AS g, sum(1) AS c")),
+            "{m} / {key}"
+        );
+        assert!(got.len() >= 2, "{m} / {key}: several groups");
+    }
+    let q = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE z.n > 20 RETURN a.k AS g, count(*) AS c";
+    let before = served();
+    let got = rows(q);
+    assert_eq!(
+        served(),
+        before,
+        "a predicate after the keyed landing must decline: {q}"
+    );
+    assert_eq!(got, rows(&q.replace("count(*)", "sum(1)")), "{q}");
+    let g = "g.V().as('a').out('E').out('E').select('a').groupCount().by('k')";
+    let raw = crate::gremlin::parse(g).unwrap();
+    let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+    let before = served();
+    assert_eq!(
+        run_tracked(&opt, &st).unwrap(),
+        run_tracked(&raw, &st).unwrap(),
+        "{g}"
+    );
+    assert!(
+        served() > before,
+        "Gremlin select('a').groupCount() did not take the route"
+    );
 }

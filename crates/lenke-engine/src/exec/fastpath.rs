@@ -9641,7 +9641,12 @@ pub(super) fn try_middle_grouped_count(
         labels: Vec<&'a [String]>,
     }
     // Parse leaf-up; `tops[i]` is the TOPMOST plan node at landing i (its label filters included).
-    fn walk<'a>(p: &'a Plan, hops: &mut Vec<Hop<'a>>, tops: &mut Vec<&'a Plan>) -> Option<()> {
+    fn walk<'a>(
+        p: &'a Plan,
+        hops: &mut Vec<Hop<'a>>,
+        tops: &mut Vec<&'a Plan>,
+        pred_landings: &mut Vec<usize>,
+    ) -> Option<()> {
         match p {
             Plan::Scan { .. } | Plan::IndexSeek { .. } | Plan::RangeSeek { .. } => {
                 tops.push(p);
@@ -9655,7 +9660,7 @@ pub(super) fn try_middle_grouped_count(
                 bind_edge: false,
                 double_loops,
             } => {
-                walk(input, hops, tops)?;
+                walk(input, hops, tops, pred_landings)?;
                 if *from != hops.len() {
                     return None;
                 }
@@ -9672,7 +9677,7 @@ pub(super) fn try_middle_grouped_count(
                 input,
                 pred: Expr::IsLabeled { slot, labels },
             } => {
-                walk(input, hops, tops)?;
+                walk(input, hops, tops, pred_landings)?;
                 if *slot != hops.len() {
                     return None;
                 }
@@ -9682,14 +9687,27 @@ pub(super) fn try_middle_grouped_count(
                 *tops.last_mut()? = p;
                 Some(())
             }
+            // Item 2733: any other predicate — applied by `frontier_ids` on the prefix, which itself declines one
+            // reading anything but its current endpoint; so it is admissible only at a landing at or before the
+            // key's (checked below). (A separate slot check here was redundant — mutation showed it unkillable.)
+            Plan::Filter { input, .. } => {
+                walk(input, hops, tops, pred_landings)?;
+                pred_landings.push(hops.len());
+                *tops.last_mut()? = p;
+                Some(())
+            }
             _ => None,
         }
     }
-    let (mut hops, mut tops) = (Vec::new(), Vec::new());
-    walk(input, &mut hops, &mut tops)?;
+    let (mut hops, mut tops, mut pred_landings) = (Vec::new(), Vec::new(), Vec::new());
+    walk(input, &mut hops, &mut tops, &mut pred_landings)?;
     let last = hops.len();
-    // The middle landing: the one slot the key reads, strictly between the source and the endpoint.
-    let m = (1..last).find(|&m| refs_only_slot(key_expr, m))?;
+    // The keyed landing: any but the endpoint — the SOURCE too (item 2733: a source's prefix is 1 and its
+    // suffix is its whole path count), or a middle one. The endpoint is `try_node_grouped_count`'s.
+    let m = (0..last).find(|&m| refs_only_slot(key_expr, m))?;
+    if pred_landings.iter().any(|&l| l > m) {
+        return None; // the backward pass applies label tests only
+    }
     let mut wants: Vec<Vec<u32>> = Vec::with_capacity(last);
     for h in &hops {
         wants.push(want_etypes(store, h.edge_label).ok()?);

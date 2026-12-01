@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2733: SHIPPED — item 2731's middle-landing count takes the SOURCE landing (each source's suffix is its path count) and any predicate up to the keyed landing: `RETURN a.k, count(*)` over three hops 33.4 -> 0.88 ms (38x), Gremlin `select('a').groupCount().by('k')` 33.1 -> 0.85 ms (39x); digest-identical at F=6 and F=8
+
+### HOW IT WAS FOUND
+
+Every round-14 row was under 7 ms at fanout 6, so the round 12-14 rows were re-swept at fanout 8. Top (after the
+grouped `collect` whose 4.3M values are the answer itself): source-grouped `avg` 116 ms, then the source-grouped COUNT
+at 74 ms in both GQL and Gremlin — item 2726's tagged fold, still walking every path.
+
+### THE CHANGE (fastpath.rs, `try_middle_grouped_count`)
+
+- The keyed landing may be the SOURCE (`m = 0`): a source's prefix multiplicity is 1 and its suffix is the number of
+  complete paths from it, so the grouped count needs no row. Sources with a non-zero suffix, in scan order, are the rows'
+  sources in first-seen order, so groups open in the pinned order. The endpoint stays `try_node_grouped_count`'s.
+- A non-label filter is admitted at any landing AT OR BEFORE the keyed one: `frontier_ids` applies it to the prefix
+  (Gremlin's `by('k')` puts a `PropertyExists` on the source). The backward pass applies label tests only, so a
+  predicate after the keyed landing declines. A separate slot check on such a predicate was REDUNDANT — `frontier_ids`
+  itself declines one reading anything but its current endpoint — and mutation showed it unkillable, so it was removed.
+- Item 2731's test asserted a source key stays off the route; that case moved to item 2733's test, where it now
+  belongs.
+
+### MEASURED (wasm, N=20,000; answers md5-identical at F=6 AND F=8)
+
+```text
+                                                                      HEAD -> POST
+    WHERE a.k IS NOT NULL RETURN a.k, count(*)    (three hops)  F=6   33.38 -> 0.88 ms
+                                                                F=8   74.22 -> 0.97
+    g.V().as('a')..select('a').groupCount().by('k')             F=6   33.12 -> 0.85
+    RETURN x.k, count(*)            (middle key, CONTROL)       F=6    1.45 -> 1.47
+```
+
+### TEETH
+
+`a_source_grouped_count_is_the_suffix_count` — against `sum(1)` per group, UNSORTED: source keys over two and three hops,
+a source property filter, labels, dead ends, an expression key on an incoming chain, a middle key behind a general
+predicate; Gremlin `select('a').groupCount()` against its own unoptimized plan; a predicate AFTER the keyed landing
+declines with the same answer. Mutants: `source-off` and `pred-after-ok` caught; `pred-any-slot` survived and was
+REMOVED as dead code (above).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1545 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2732: SHIPPED — `count(DISTINCT f(a.k0, z.k1))` over a chain is counted from the DISTINCT (source, endpoint) value pairs: `RETURN count(DISTINCT a.k + z.k)` over two hops 20.9-22.7 -> 11.2-11.3 ms (1.9x)
 
 ### THE MECHANISM
