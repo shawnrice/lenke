@@ -134150,6 +134150,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2663: SHIPPED — `stddev_pop` / `stddev_samp` join the streamed fold: a three-hop `stddev_pop(z.k)` 97.63 / 190.38 MiB -> 0.00 at fanout 6 / 8, grouped `stddev_samp` 170.31 -> 0.00, BIT-identical, ~11% faster at fanout 6
+
+### THE DISCOVERY SWEEP, GQL round 4 (`alloc:wasm`, N=20,000, F=6)
+
+```text
+    MATCH <3 hops> RETURN z.k AS k UNION MATCH <3 hops> RETURN z.n AS k   531.81 MiB (20,000 rows)
+    CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)                  219.81 MiB (1 row)
+    MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE z.k = 3 }
+      RETURN count(*)                                                     207.63 MiB (1 row)
+    MATCH <3 hops> RETURN stddev_pop(z.k)                                  97.63 MiB  <- this item
+    count(DISTINCT [a.k, z.k])  5.31;  sum(path_length(p)) over {1,3}  12.13 then the var-length cap
+    0.00: CALL (a) { count } + sum, COUNT { } subquery sum, {1,3} DISTINCT, avg, WHERE + count,
+          LIMIT 5, ORDER BY SKIP 100 LIMIT 5, WITH a, z WHERE a.k < z.k + count
+    (a probe `OPTIONAL MATCH` spelling did not parse, and `{1,3}` + ORDER BY / path_length hit the
+     var-length expansion cap — probe issues, not targets)
+```
+
+### THE CHANGE (aggregation.rs)
+
+The streamed fold admitted `count`, `sum`, `avg` and the DISTINCT/collect generic path; `stddev` fell
+to the materialized aggregate. It now admits `stddev_pop` / `stddev_samp` (with an argument, not
+DISTINCT) through a `Moments` accumulator — per group `(sum, sum of squares, count)`, exactly the
+three running values `aggregate`'s StddevPop/StddevSamp arm keeps, fed row by row in block order
+(NULL skipped, a number added), finished by the same `stddev_of`. Same values, same order, same
+arithmetic: bit-identical by construction. Any non-null non-number declines, so the general path
+raises its data exception.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                              peak HEAD -> POST       time HEAD -> POST (ms)
+    stddev_pop(z.k)                     F=6    97.63 -> 0.00 MiB    44.4-44.9 -> 39.2-39.9   ~11% faster
+                                        F=8   190.38 -> 0.00
+                                        F=2                          1.91-1.96 -> 1.97-2.03  flat
+    a.k AS g, stddev_samp(z.n)          F=6   170.31 -> 0.00         F=4: 30.0-30.4 -> 30.1-30.6  flat
+    hop3sum (CONTROL)                                                flat
+```
+
+### TEETH
+
+`streamed_stddev_is_bit_identical_and_declines_a_non_number` — on `null_bearing_fixture` (the
+argument is NULL on every fifth vertex): pop and samp, keyless and grouped (one with a `count(*)`
+beside it), at forced blocks 1 and 7, against `aggregate(pull(..))` called directly, compared as each
+f64's `{:?}`; a string argument must decline while the general path errors.
+
+Six mutants on a GREEN baseline (1479), all caught by that test: `gate-off`, `sumsq-linear`,
+`sample-inverted`, `null-counted`, `non-number-skipped`, `one-group`. **None was caught by
+`rewrite_fuzz`'s streamed-fold differential: its generator emits no `stddev`** (`grep -c Stddev
+rewrite_fuzz.rs` = 0) — so this unit test is the only guard on the arm. Widening the generator is
+priced, not done.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1479 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2662: SHIPPED — the streamed `DistinctBy` sized its blocks in SOURCES (a fixed 2,048), so one block was 442k rows at fanout 6: Gremlin `as('a')..select('a','b').by('k').dedup().count()` 154.69 / 387.31 MiB -> 2.31 / 0.00 at fanout 6 / 8, and item 2657's `dedup().by('k')` residual 24.25 -> 0.00
 
 ### THE MECHANISM

@@ -1244,6 +1244,10 @@ pub(super) fn try_streamed_fold(
         AggFn::Count => !(a.distinct && a.arg.is_none()),
         AggFn::Sum | AggFn::Avg => a.arg.is_some(),
         AggFn::Collect | AggFn::CollectList => a.distinct && a.arg.is_some(),
+        // Item 2663: the moments `stddev` folds, in the same order `aggregate`'s one-pass loop
+        // adds them, so the result is bit-identical. Not DISTINCT (that would need the generic
+        // per-row path's sink, not worth it unmeasured).
+        AggFn::StddevPop | AggFn::StddevSamp => a.arg.is_some() && !a.distinct,
         _ => false,
     });
     if !foldable {
@@ -1297,6 +1301,9 @@ pub(super) fn try_streamed_fold(
         NonNull(Vec<f64>),
         Sum(Vec<SumAcc>),
         List(Vec<Vec<Value>>),
+        // `stddev_pop` / `stddev_samp`: per group `(sum, sum of squares, count)` — exactly the
+        // three running values `aggregate`'s StddevPop/StddevSamp arm keeps (item 2663).
+        Moments(Vec<(f64, f64, u64)>),
     }
     impl Acc {
         fn grow(&mut self, n_groups: usize) {
@@ -1304,6 +1311,7 @@ pub(super) fn try_streamed_fold(
                 Acc::Rows(v) | Acc::NonNull(v) => v.resize(n_groups, 0.0),
                 Acc::Sum(v) => v.resize(n_groups, SumAcc::default()),
                 Acc::List(v) => v.resize_with(n_groups, Vec::new),
+                Acc::Moments(v) => v.resize(n_groups, (0.0, 0.0, 0)),
             }
         }
     }
@@ -1313,6 +1321,7 @@ pub(super) fn try_streamed_fold(
             (AggFn::Count, None) => Acc::Rows(Vec::new()),
             (AggFn::Count, Some(_)) => Acc::NonNull(Vec::new()),
             (AggFn::Collect | AggFn::CollectList, _) => Acc::List(Vec::new()),
+            (AggFn::StddevPop | AggFn::StddevSamp, _) => Acc::Moments(Vec::new()),
             _ => Acc::Sum(Vec::new()),
         })
         .collect();
@@ -1442,6 +1451,8 @@ pub(super) fn try_streamed_fold(
                             }
                             lists[g].push(v);
                         }
+                        // A DISTINCT stddev is not admitted (see `foldable`).
+                        Acc::Moments(_) => return None,
                     }
                 }
                 continue;
@@ -1528,6 +1539,25 @@ pub(super) fn try_streamed_fold(
                 }
                 // Every `collect` took the generic path above.
                 Acc::List(_) => return None,
+                // The same one-pass loop as `aggregate`'s StddevPop/StddevSamp arm, row by row in
+                // block order: NULL skipped, a number added to sum and sum of squares. Anything
+                // else is the data exception that arm raises — decline, so it raises it.
+                Acc::Moments(m) => {
+                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    for i in 0..n {
+                        let g = group_of.get(i).map_or(0, |&g| g as usize);
+                        match col.value_at(i) {
+                            Value::Null => {}
+                            Value::Num(x) => {
+                                let e = &mut m[g];
+                                e.0 += x;
+                                e.1 += x * x;
+                                e.2 += 1;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
             }
         }
     }
@@ -1545,6 +1575,12 @@ pub(super) fn try_streamed_fold(
             Acc::Rows(t) | Acc::NonNull(t) => t.into_iter().map(Value::Num).collect(),
             Acc::Sum(s) => s.iter().map(|a| a.finish(agg)).collect(),
             Acc::List(lists) => lists.into_iter().map(Value::List).collect(),
+            Acc::Moments(m) => {
+                let sample = agg.func == AggFn::StddevSamp;
+                m.into_iter()
+                    .map(|(sum, sum_sq, cnt)| stddev_of(cnt, sum, sum_sq, sample))
+                    .collect()
+            }
         }));
     }
     #[cfg(test)]

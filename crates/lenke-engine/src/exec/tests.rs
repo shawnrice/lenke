@@ -39905,3 +39905,52 @@ fn streamed_distinct_by_blocks_match_the_materialized_dedup() {
         "the selective chain must give an empty block at block size 1"
     );
 }
+
+// ---- item 2663: stddev folds in the stream ---------------------------------------------------
+
+/// `stddev_pop` / `stddev_samp`, keyless and grouped, over chains whose argument is NULL on every
+/// fifth vertex, at forced blocks 1 and 7: the streamed fold against `aggregate(pull(..))` called
+/// DIRECTLY, compared to the LAST BIT (`{:?}` of each f64) — the fold adds the same values in the
+/// same order. A non-numeric argument must DECLINE, so the general path raises its data exception.
+#[test]
+fn streamed_stddev_is_bit_identical_and_declines_a_non_number() {
+    let st = null_bearing_fixture();
+    let render = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    for q in [
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN stddev_pop(z.k) AS m",
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN stddev_samp(z.k) AS m",
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.s AS g, stddev_samp(z.k) AS m, count(*) AS c",
+        "MATCH (a:P)-[:E]->(z:P) RETURN z.s AS g, stddev_pop(a.k) AS m",
+    ] {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let want =
+            render(&aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap());
+        for block in [1usize, 7] {
+            let before = FOLD_SERVED.with(|c| c.get());
+            let got = with_fold_block(block, || try_streamed_fold(&input, &keys, &aggs, &st))
+                .unwrap_or_else(|| panic!("declined at block {block}: {q}"));
+            assert_eq!(FOLD_SERVED.with(|c| c.get()), before + 1, "{q}");
+            assert_eq!(render(&got), want, "block {block}: {q}");
+        }
+    }
+    let q = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN stddev_pop(z.s) AS m";
+    let (input, keys, aggs) = optimized_aggregate(q, &st);
+    assert!(
+        with_fold_block(7, || try_streamed_fold(&input, &keys, &aggs, &st)).is_none(),
+        "{q}"
+    );
+    assert!(
+        aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).is_err(),
+        "{q}"
+    );
+}

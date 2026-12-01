@@ -103,6 +103,10 @@ const SHAPES = {
   // Item 2662: the streamed DistinctBy sizes its blocks in rows.
   g3asselect:
     "g.V().as('a').out('E').out('E').out('E').as('b').select('a', 'b').by('k').dedup().count()",
+  // Item 2663: stddev folds in the stream.
+  q4stddev: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN stddev_pop(z.k) AS m',
+  q4stddevg:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, stddev_samp(z.n) AS m',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

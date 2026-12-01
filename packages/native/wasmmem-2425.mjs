@@ -132,6 +132,32 @@ const SHAPES = {
 
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
+  // Item 2663 discovery sweep, GQL round 4.
+  q4opt: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(z) AS c',
+  q4union:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k',
+  q4unionall:
+    'CALL { MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k } RETURN count(*) AS c',
+  q4call:
+    'MATCH (a:P) CALL (a) { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(*) AS c } RETURN sum(c) AS s',
+  q4exists:
+    'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
+  q4countsub: 'MATCH (a:P) RETURN sum(COUNT { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) }) AS s',
+  q4varorder: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
+  q4vardistinct: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN DISTINCT z.k AS k',
+  q4avg: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN avg(z.k) AS m',
+  q4stddev: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN stddev_pop(z.k) AS m',
+  q4stddevg:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, stddev_samp(z.n) AS m',
+  q4where: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE z.k > 50 RETURN count(*) AS c',
+  q4limit: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k LIMIT 5',
+  q4skip:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n SKIP 100 LIMIT 5',
+  q4with:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH a, z WHERE a.k < z.k RETURN count(*) AS c',
+  q4pairdistinct:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT [a.k, z.k]) AS c',
+  q4pathlen: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN sum(path_length(p)) AS s',
   varcount: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c',
   hop3top:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY n DESC LIMIT 10',
