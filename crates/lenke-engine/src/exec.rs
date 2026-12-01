@@ -982,7 +982,8 @@ enum Applied<'a> {
     RemoveLabel(u32, &'a str),
     DeleteNode(u32, bool), // (node, detach)
     DeleteEdge(u32),       // eid
-    SetEdge(u32, &'a str, Value),
+    /// One `SET` op's edge writes, in row order: applied by `Store::set_edge_props` (item 2739).
+    SetEdgeRun(&'a str, Vec<(u32, Value)>),
     RemoveEdge(u32, &'a str),
 }
 

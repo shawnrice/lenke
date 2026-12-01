@@ -799,7 +799,8 @@ pub enum Change {
     EdgeDeleted(u32),
     EdgeProp {
         eid: u32,
-        key: String,
+        // Shared with the undo record's key, as `NodeProp`'s (item 2739).
+        key: std::sync::Arc<str>,
     },
 }
 
@@ -827,7 +828,8 @@ enum Undo {
     /// was absent).
     RestoreEdgeCell {
         eid: u32,
-        key: String,
+        // Shared, as `RestoreCell`'s (item 2739).
+        key: std::sync::Arc<str>,
         prev: Option<Value>,
     },
     /// Undo `delete_edge`: re-insert the exact adjacency entries removed, each
@@ -4743,41 +4745,8 @@ impl Store {
         if !self.edge_num_fresh {
             return;
         }
-        let is_num = matches!(
-            self.edge_props.get(key).and_then(|m| m.get(&eid)),
-            Some(Value::Num(_))
-        );
-        if !is_num {
-            self.edge_num.remove(key); // a non-numeric present value → not an overlay key
-            return;
-        }
-        if self.edge_num.contains_key(key) {
-            let Some(Value::Num(x)) = self.edge_props.get(key).and_then(|m| m.get(&eid)) else {
-                return;
-            };
-            let x = *x;
-            if let Some((data, present)) = self.edge_num.get_mut(key) {
-                data[eid as usize] = x;
-                present[eid as usize] = true;
-            }
-            return;
-        }
-        // First value for this key (or a re-promotion): build its arrays from the boxed
-        // map, which now includes this write — only when EVERY present value is Num.
         let n = self.next_eid as usize;
-        if let Some(map) = self.edge_props.get(key) {
-            if map.values().all(|v| matches!(v, Value::Num(_))) {
-                let mut data = vec![0.0f64; n];
-                let mut present = vec![false; n];
-                for (&e, v) in map {
-                    if let Value::Num(x) = v {
-                        data[e as usize] = *x;
-                        present[e as usize] = true;
-                    }
-                }
-                self.edge_num.insert(key.to_string(), (data, present));
-            }
-        }
+        edge_num_step(&mut self.edge_num, self.edge_props.get(key), key, eid, n);
     }
 
     /// Keep the overlay in step with a `remove_edge_prop` (the key reads NULL again).
@@ -4800,13 +4769,76 @@ impl Store {
             .is_some_and(|m| m.contains_key(&eid))
     }
 
+    /// The undo record restoring edge `eid`'s `key` cell, or `None` outside a transaction; its key shared (item 2739).
+    fn restore_edge_cell(&mut self, eid: u32, key: &str) -> Option<Undo> {
+        self.undo.as_ref()?;
+        let key_arc = self.shared_key(key);
+        Some(Undo::RestoreEdgeCell {
+            eid,
+            key: key_arc,
+            prev: self.edge_props.get(key).and_then(|m| m.get(&eid)).cloned(),
+        })
+    }
+
+    /// Record an edge-property change (only while a transaction is open), its key shared (item 2739).
+    fn record_edge_prop(&mut self, eid: u32, key: &str) {
+        if self.changes.is_some() {
+            let key = self.shared_key(key);
+            if let Some(ch) = &mut self.changes {
+                ch.push(Change::EdgeProp { eid, key });
+            }
+        }
+    }
+
+    /// Set `key` on each `(eid, value)` in order — exactly [`set_edge_prop`] per write (an undo record of the
+    /// prior value, the map write, the typed overlay's step, a change record), with the key's map and the shared
+    /// key looked up once (item 2739). A key that is an interval axis takes `set_edge_prop` per write, since each
+    /// write re-indexes its source node.
+    pub fn set_edge_props(&mut self, key: &str, writes: Vec<(u32, Value)>) {
+        if writes.is_empty() {
+            return;
+        }
+        if self.interval_uses_key(key) {
+            for (eid, value) in writes {
+                self.set_edge_prop(eid, key, value);
+            }
+            return;
+        }
+        let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
+        if !self.edge_props.contains_key(key) {
+            self.edge_props.insert(key.to_string(), EdgeMap::default());
+        }
+        let n = self.next_eid as usize;
+        let fresh = self.edge_num_fresh;
+        let map = self
+            .edge_props
+            .get_mut(key)
+            .expect("present or just inserted");
+        let (undo, changes, edge_num) = (&mut self.undo, &mut self.changes, &mut self.edge_num);
+        for (eid, value) in writes {
+            if let (Some(log), Some(k)) = (undo.as_mut(), &karc) {
+                log.push(Undo::RestoreEdgeCell {
+                    eid,
+                    key: k.clone(),
+                    prev: map.get(&eid).cloned(),
+                });
+            }
+            map.insert(eid, value);
+            if fresh {
+                edge_num_step(edge_num, Some(map), key, eid, n);
+            }
+            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+                ch.push(Change::EdgeProp {
+                    eid,
+                    key: k.clone(),
+                });
+            }
+        }
+    }
+
     /// Set edge `eid`'s `key` to `value`.
     pub fn set_edge_prop(&mut self, eid: u32, key: &str, value: Value) {
-        let rec = self.undo.is_some().then(|| Undo::RestoreEdgeCell {
-            eid,
-            key: key.to_string(),
-            prev: self.edge_props.get(key).and_then(|m| m.get(&eid)).cloned(),
-        });
+        let rec = self.restore_edge_cell(eid, key);
         // Same as `apply_set_prop`: look the key up before paying to own it (item 331).
         if let Some(m) = self.edge_props.get_mut(key) {
             m.insert(eid, value);
@@ -4833,10 +4865,7 @@ impl Store {
                 self.reindex_node_interval(from);
             }
         }
-        self.record_change_with(|| Change::EdgeProp {
-            eid,
-            key: key.to_string(),
-        });
+        self.record_edge_prop(eid, key);
     }
 
     // --- Property indexes ------------------------------------------------
@@ -5517,11 +5546,7 @@ impl Store {
     pub fn remove_edge_prop(&mut self, eid: u32, key: &str) {
         self.touch();
         self.bump_epoch(key);
-        let rec = self.undo.is_some().then(|| Undo::RestoreEdgeCell {
-            eid,
-            key: key.to_string(),
-            prev: self.edge_props.get(key).and_then(|m| m.get(&eid)).cloned(),
-        });
+        let rec = self.restore_edge_cell(eid, key);
         if let Some(m) = self.edge_props.get_mut(key) {
             m.remove(&eid);
         }
@@ -5541,10 +5566,7 @@ impl Store {
                 self.reindex_node_interval(from);
             }
         }
-        self.record_change_with(|| Change::EdgeProp {
-            eid,
-            key: key.to_string(),
-        });
+        self.record_edge_prop(eid, key);
     }
 
     /// Delete the edge identified by `eid` between endpoints `u` and `v`. The eid
@@ -6326,18 +6348,6 @@ impl Store {
         }
     }
 
-    /// `record_change` for a variant whose construction COSTS something — the three
-    /// property variants each carry an owned key `String`. Taking the `Change` by value
-    /// evaluated that `key.to_string()` on every write whether a CDC stream was attached
-    /// or not; a closure defers it behind the same `is_some` check (audit item 331). The
-    /// counted saving is one allocation per property write, and the decode's edge loop
-    /// made three per edge property where one was stored.
-    fn record_change_with(&mut self, f: impl FnOnce() -> Change) {
-        if let Some(ch) = &mut self.changes {
-            ch.push(f());
-        }
-    }
-
     /// A mark for per-statement atomicity: the current undo-log length. Zero
     /// outside a transaction.
     #[must_use]
@@ -6424,10 +6434,17 @@ impl Store {
             }
             Undo::RestoreEdgeCell { eid, key, prev } => match prev {
                 Some(v) => {
-                    self.edge_props.entry(key).or_default().insert(eid, v);
+                    if let Some(m) = self.edge_props.get_mut(&*key) {
+                        m.insert(eid, v);
+                    } else {
+                        self.edge_props
+                            .entry(key.to_string())
+                            .or_default()
+                            .insert(eid, v);
+                    }
                 }
                 None => {
-                    if let Some(m) = self.edge_props.get_mut(&key) {
+                    if let Some(m) = self.edge_props.get_mut(&*key) {
                         m.remove(&eid);
                     }
                 }
@@ -6937,3 +6954,39 @@ fn homogeneous_temporal_kind(pairs: &[(u32, Value)]) -> Option<crate::temporal::
 
 #[cfg(test)]
 mod tests;
+
+/// `Store::edge_num_on_set`'s step over the fields it reads, so `set_edge_props` runs the SAME code per write
+/// (item 2739): drop the key's overlay on a non-numeric value, update the cell when the overlay exists, or build
+/// it from the map (which includes this write) when every present value is numeric.
+fn edge_num_step(
+    edge_num: &mut HashMap<String, (Vec<f64>, Vec<bool>)>,
+    map: Option<&EdgeMap>,
+    key: &str,
+    eid: u32,
+    n: usize,
+) {
+    let Some(Value::Num(x)) = map.and_then(|m| m.get(&eid)) else {
+        edge_num.remove(key); // a non-numeric present value → not an overlay key
+        return;
+    };
+    if let Some((data, present)) = edge_num.get_mut(key) {
+        data[eid as usize] = *x;
+        present[eid as usize] = true;
+        return;
+    }
+    // First value for this key (or a re-promotion): build its arrays from the boxed
+    // map, which now includes this write — only when EVERY present value is Num.
+    if let Some(map) = map {
+        if map.values().all(|v| matches!(v, Value::Num(_))) {
+            let mut data = vec![0.0f64; n];
+            let mut present = vec![false; n];
+            for (&e, v) in map {
+                if let Value::Num(x) = v {
+                    data[e as usize] = *x;
+                    present[e as usize] = true;
+                }
+            }
+            edge_num.insert(key.to_string(), (data, present));
+        }
+    }
+}

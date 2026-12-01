@@ -47,12 +47,14 @@ pub(super) fn run_update(
                             applied.push(Applied::SetRun(key, run));
                         }
                         Col::Edges(eids) => {
+                            let mut run = Vec::with_capacity(eids.len());
                             for (i, &e) in eids.iter().enumerate() {
                                 if key == "id" && edge_id_is_identity(store, e) {
                                     return Err(ID_IMMUTABLE_ERR.into());
                                 }
-                                applied.push(Applied::SetEdge(e, key, vals.value_at(i)));
+                                run.push((e, vals.value_at(i)));
                             }
+                            applied.push(Applied::SetEdgeRun(key, run));
                         }
                         _ => {}
                     }
@@ -115,7 +117,7 @@ pub(super) fn run_update(
             Applied::Remove(node, key) => store.remove_prop(node, key),
             Applied::AddLabel(node, label) => store.add_label(node, label),
             Applied::RemoveLabel(node, label) => store.remove_label(node, label),
-            Applied::SetEdge(eid, key, value) => store.set_edge_prop(eid, key, value),
+            Applied::SetEdgeRun(key, writes) => store.set_edge_props(key, writes),
             Applied::RemoveEdge(eid, key) => store.remove_edge_prop(eid, key),
             Applied::DeleteEdge(eid) => {
                 if let Some((u, v)) = store.edge_endpoints(eid) {

@@ -134150,6 +134150,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2739: SHIPPED — an edge `SET` writes each op's rows as ONE same-key run (`Store::set_edge_props`), and the edge undo / change records share item 2737's key `Arc`: `MATCH (a:P)-[e:E]->(z:P) SET e.w = a.k` 14.9 -> 8.8 ms (1.7x) and its wasm memory growth 69 -> 53 MiB; Gremlin `g.E().property('w', 1)` 15.8 -> 9.4; edge `REMOVE` 7.7 -> 5.9 (shared keys only)
+
+### PRICED (round 15's edge rows, added this item; wasm, N=20,000, fanout 6 — 120,000 edges)
+
+```text
+    q15edgeset     MATCH (a:P)-[e:E]->(z:P) SET e.w = a.k     15.92 ms    68.94 MiB
+    q15edgeremove  MATCH (a:P)-[e:E]->(z:P) REMOVE e.zz        7.82       32.06
+    g15edgeprop    g.E().property('w', 1).count()             15.76       72.69
+    q15sethop      (node SET over the same rows, item 2738)    8.90       32.06
+```
+
+The edge `SET` cost 1.8x the node `SET` over the same row count. Per write, `set_edge_prop` allocated the key TWICE
+(`Undo::RestoreEdgeCell { key: key.to_string() }` and `Change::EdgeProp { key: key.to_string() }`) and hashed it about
+five times (the undo's prior-value read, `get_mut`, the typed overlay's `edge_num_on_set` — two to three more).
+
+### THE CHANGE
+
+- `Undo::RestoreEdgeCell` and `Change::EdgeProp` keys are `Arc<str>` from `shared_key` (rollback reads them by `&*key`).
+  `record_change_with` lost its last callers and is gone.
+- `Store::set_edge_props(key, Vec<(u32, Value)>)`: exactly `set_edge_prop` per write — the undo record of the prior value,
+  the map write, the overlay step, the change record — with the key's map and the shared key looked up once. The
+  overlay step is `edge_num_step`, a free function over the fields it reads, which `edge_num_on_set` now calls too, so
+  the per-row and batched paths run the SAME overlay code. A key that is an interval axis falls back to `set_edge_prop`
+  per write (each write re-indexes its source node).
+- `run_update` collects an edge `SET` op as `Applied::SetEdgeRun`.
+
+### MEASURED (two rounds)
+
+```text
+    row              HEAD (2738)         POST              memory HEAD -> POST
+    q15edgeset       14.88 / 15.01   ->  8.89 / 8.69 ms    68.94 -> 52.63 MiB
+    g15edgeprop      15.81 / 15.72   ->  9.35 / 9.45       72.69 -> 52.63
+    q15edgeremove     7.80 /  7.63   ->  5.84 / 5.89       32.06 -> 0
+    q15sethop         8.80 /  8.74   ->  9.20 / 8.82       32.06 -> 0      (control: the node path is untouched)
+```
+
+The node row's memory dropping to 0 is the ENUM shrinking: `Change`'s largest variants carried a 24-byte `String`, now a
+16-byte `Arc`, so the 120,000-entry change list fits under the page high-water it used to cross.
+
+### TEETH
+
+- `set_edge_props_matches_set_edge_prop_per_write`: Builder-built stores (overlay FRESH), batched against per write —
+  every edge cell, the overlay (present or not, and its arrays), the version and the change list agree over an
+  overlaid key, a Str write that demotes the overlay mid-run then a Num rewrite of the same edge (re-promotion), a new
+  key (overlay built on its first write), an edge written twice and a stored null; then a rollback restores every cell.
+- `set_edge_props_on_an_interval_axis_keeps_the_index`: batched writes to `vf` / `vt` move the edge into and out of an
+  as-of window.
+
+Five mutants behind the baseline gate. `overlay-skip`, `prev-none`, `no-change` caught by the first test,
+`shared-key-stale` by six existing rollback tests. **`interval-fallback-off` SURVIVED the suite** — nothing batched a
+write to an interval axis — and the second test was written for it and kills it (re-run under the cap: FAILED).
+
+### OBSERVED, NOT CHANGED: `set_edge_prop` bumps neither the version nor the key's epoch
+
+`remove_edge_prop` calls `touch()` and `bump_epoch(key)`; `set_edge_prop` does neither, and never has. The batch
+preserves that exactly (the equivalence test pins the version). Whether it is a defect — a cache keyed on a key's epoch
+missing an edge write — is a SEMANTICS question, not this item's; recorded in the cursor to check.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1552 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2738: SHIPPED — a node `SET` writes each op's rows as ONE same-key run (`Store::set_props`): the column lookup, the version bump and the epoch stamp once per run instead of per row, and the change record shares item 2737's key `Arc`. `MATCH (a:P)-[:E]->(z:P) SET z.y = a.k` 13.3 -> 8.8 ms (1.5x; 16.2 before item 2737), Gremlin `out('E').property(..)` the same, whole-label `SET` 2.1 -> 1.4, filtered `SET` 1.1 -> 0.7
 
 ### PRICED FIRST: a no-write floor

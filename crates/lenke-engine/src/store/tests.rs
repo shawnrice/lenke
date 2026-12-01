@@ -3254,3 +3254,114 @@ fn set_props_matches_set_prop_per_write() {
     a.rollback();
     assert_eq!(cells(&a), committed);
 }
+
+/// Item 2739: `set_edge_props` is `set_edge_prop` per write with the key's map and shared key looked up once. Two
+/// stores (Builder-built, so the numeric overlay is FRESH) take the same writes, one batched and one per write, and
+/// must agree on every edge cell, the overlay (present or not, and its arrays), the version and the committed change
+/// list; then a rolled-back transaction restores every cell. The runs cover an existing numeric key, a non-numeric
+/// write that demotes the overlay mid-run and a later numeric write to the same edge (re-promotion), a key that does
+/// not exist yet (the overlay built on its first write), an edge written twice, and a stored null.
+#[test]
+fn set_edge_props_matches_set_edge_prop_per_write() {
+    let build = || {
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..7).map(|_| b.node(&[], &[])).collect();
+        for i in 0..6 {
+            b.edge(ids[i], ids[i + 1], "R");
+        }
+        let mut st = b.build();
+        let eids: Vec<u32> = (0..6).map(|i| st.out(i)[0].eid).collect();
+        for &e in &eids {
+            st.set_edge_prop(e, "w", n(f64::from(e)));
+        }
+        (st, eids)
+    };
+    let ((mut a, e), (mut b, _)) = (build(), build());
+    assert!(
+        a.edge_num_column("w").is_some(),
+        "the fixture's overlay is armed"
+    );
+    let runs: Vec<(&str, Vec<(u32, Value)>)> = vec![
+        ("w", vec![(e[1], n(10.0)), (e[3], n(30.0)), (e[1], n(11.0))]),
+        (
+            "w",
+            vec![(e[2], s("two")), (e[4], n(40.0)), (e[2], n(20.0))],
+        ),
+        (
+            "fresh",
+            vec![(e[0], n(1.5)), (e[5], n(2.5)), (e[0], n(3.5))],
+        ),
+        ("other", vec![(e[2], Value::Null), (e[3], s("x"))]),
+    ];
+    let snapshot = |st: &Store| -> Vec<String> {
+        let mut out = Vec::new();
+        for key in ["w", "fresh", "other"] {
+            for &eid in &e {
+                out.push(format!("{key} {eid} {:?}", st.edge_prop(eid, key)));
+            }
+            out.push(format!("{key} overlay {:?}", st.edge_num_column(key)));
+        }
+        out
+    };
+    let before = snapshot(&a);
+    for st in [&mut a, &mut b] {
+        st.begin();
+    }
+    for (key, writes) in &runs {
+        a.set_edge_props(key, writes.clone());
+        for (eid, value) in writes.clone() {
+            b.set_edge_prop(eid, key, value);
+        }
+    }
+    for st in [&mut a, &mut b] {
+        st.commit();
+    }
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert_ne!(snapshot(&a), before);
+    assert!(
+        a.edge_num_column("w").is_some(),
+        "re-promoted after the demoting value was overwritten"
+    );
+    assert!(
+        a.edge_num_column("fresh").is_some(),
+        "built on the new key's first write"
+    );
+    assert!(
+        a.edge_num_column("other").is_none(),
+        "a Str value keeps it off the overlay"
+    );
+    assert_eq!(a.version(), b.version());
+    assert_eq!(a.last_commit_changes(), b.last_commit_changes());
+    assert_eq!(a.last_commit_changes().len(), 11);
+
+    let committed: Vec<String> = snapshot(&a)
+        .into_iter()
+        .filter(|l| !l.contains("overlay"))
+        .collect();
+    a.begin();
+    for (key, writes) in &runs {
+        a.set_edge_props(key, writes.clone());
+    }
+    a.set_edge_props("w", vec![(e[0], s("z")), (e[0], n(9.0))]);
+    a.rollback();
+    let after: Vec<String> = snapshot(&a)
+        .into_iter()
+        .filter(|l| !l.contains("overlay"))
+        .collect();
+    assert_eq!(after, committed);
+}
+
+/// Item 2739: a batched edge write to an INTERVAL AXIS keeps the interval index in step — `set_edge_props` takes
+/// `set_edge_prop` per write for those keys, because each write re-indexes the edge's source node.
+#[test]
+fn set_edge_props_on_an_interval_axis_keeps_the_index() {
+    let mut st = interval_graph(4, 2); // edges: [0,2],[1,3],[2,4],[3,5]
+    st.create_interval_index("vf", "vt");
+    assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), Vec::<u32>::new());
+    let e = st.add_edge(0, 1, "HELD");
+    st.set_edge_props("vf", vec![(e, n(8.0))]);
+    st.set_edge_props("vt", vec![(e, n(9.0)), (e, n(12.0))]);
+    assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), vec![e]);
+    st.set_edge_props("vt", vec![(e, n(9.5))]);
+    assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), Vec::<u32>::new());
+}
