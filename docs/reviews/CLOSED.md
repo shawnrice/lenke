@@ -134150,6 +134150,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2720: SHIPPED — `count(DISTINCT <endpoint node>)` is the number of distinct reached nodes, read off `frontier_counts`: `MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z)` 106.1-106.5 -> 0.68-0.72 ms at fanout 6 (~150x), 239.7-241.8 -> 0.81-0.82 at 8 (~295x). Opens ROUND 13.
+
+### ROUND 13 CENSUS (wasm, N=20,000, F=6; post item 2719; memory grew 0.00 MiB on every row)
+
+```text
+    GQL  RETURN count(DISTINCT z)  (three hops)                    105.65 ms   <- THIS ITEM: 0.70
+    GQL  RETURN a.k, avg(z.n)  (three hops, by SOURCE key)          87.82
+    GQL  sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) })      55.29
+         groupCount().by('k')  (three hops, by ENDPOINT key)        49.13
+         coalesce(values('zz'), values('n')).sum()  (two hops)      42.74
+         choose(has(k, gt(50)), values('n'), constant(0)).sum()      19.00
+         values('n').mean()  (three hops)                           17.00
+         RETURN a.k, count(*) ORDER BY c DESC LIMIT 5  (two hops)   11.53
+         count(e)  (two bound edges)                                  8.84
+         sum(CASE WHEN z.k > 50 THEN 1 ELSE 0 END)  (two hops)        8.52
+         where('a', gt('b')).by('k').count()                          6.87
+         NOT EXISTS { two hops }                                      5.60
+         dedup().count()  (three hops)                                4.39
+         toString(z.k) STARTS WITH '1'  count                         3.17
+         EXISTS { two hops } AND a.k > 10                             1.30
+         order().by('n', desc).limit(5)                               0.77
+         project('a','b').by('k').by('n').count()                     0.57
+    PROBE ERRORS, not engine findings: the OPTIONAL-with-group row and the UNWIND row did not parse (ISO GQL
+    spells it FOR), and `g13inE` was skipped by a case-sensitive shape grep — fix the probes before reading them.
+```
+
+### THE MECHANISM
+
+`count(DISTINCT z.k)` over the chain already took `try_frontier_distinct_count` (~1 ms), which reads `frontier_counts`
+— each reached node once, with its path multiplicity. `count(DISTINCT z)` of the NODE itself was refused at the
+`Expr::Prop` gate, so it keyed all 4.3M paths through the general DISTINCT.
+
+### THE CHANGE (fastpath.rs, `try_frontier_distinct_count`)
+
+A keyless `count(DISTINCT Slot(endpoint))` over a `chain_width` chain is `frontier_counts(chain).active()` — the number
+of nodes carrying a non-zero count. Every `Counts` holds each node once (a label list, a scatter keyed by node, or a
+filter of either), so `active()` is the distinct count; a reached node is never NULL (no OPTIONAL in the chain). Same
+gate as the property arm beside it: a PROPERTY filter is outside `chain_width` (labels only — item 1135), a var-length
+chain is too (probed: both `{2,3}` TRAIL and WALK stay on their own route), the source slot and a grouped count decline.
+
+A first version deduplicated with an O(nodes) bitset; mutation showed it UNKILLABLE (`no-dedup` survived), because
+`Counts` already holds each node once — so it is `active()` instead, dead code removed rather than pinned.
+
+### TEETH
+
+`count_distinct_of_the_endpoint_is_the_reached_set` — against `WITH DISTINCT z RETURN count(*)` (another path) on a
+sparse graph with dead ends, two labels and a self-loop: zero, one, two and three hops, labels at the endpoint and an
+intermediate, an incoming chain, with a `cfg(test)` counter asserting the arm ran; a property-filtered endpoint checked
+for answers; the source slot and a grouped count asserted OFF the arm.
+
+Three mutants behind the baseline gate, all caught: `arm-off`, `multiplicity` (sum the path counts), `any-slot`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1533 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2719: SHIPPED — `keep_by_pred` evaluates an endpoint predicate once per DISTINCT node and filters every row by the verdict: `has('k', between(10, 50)).values('n').sum()` over three hops 36.97-39.50 -> 27.12-27.58 ms (1.4x); `has('k', gt(10))` flat (28.8 -> 28.1); the unfiltered control flat
 
 ### PROFILED FIRST, AS ITEM 2707 ASKED

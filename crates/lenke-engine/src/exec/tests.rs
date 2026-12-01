@@ -43973,3 +43973,74 @@ fn keep_by_pred_memoizes_per_node_and_matches_per_row() {
         );
     }
 }
+
+// ---- item 2720: count(DISTINCT <endpoint node>) is the number of distinct reached nodes --------------------
+
+/// `RETURN count(DISTINCT z)` over a chain answers from `frontier_counts`; the oracle is `WITH DISTINCT z RETURN
+/// count(*)`, which takes another path. A sparse graph with dead ends, two labels and a self-loop; zero, one,
+/// two and three hops; label and property filters on the endpoint and on an intermediate; an incoming chain. A
+/// counter asserts the arm ran; `count(DISTINCT a)` (the source) and a grouped count stay off it.
+#[test]
+fn count_distinct_of_the_endpoint_is_the_reached_set() {
+    let st = {
+        let n = 70usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                b.node(
+                    if i % 3 == 0 { &["Q"] } else { &["P"] },
+                    &[("k", n_val((i % 7) as f64))],
+                )
+            })
+            .collect();
+        for i in 0..n {
+            if i % 4 == 0 {
+                continue;
+            }
+            b.edge(ids[i], ids[(i * 7 + 2) % n], "E");
+            b.edge(ids[i], ids[(i * 11 + 5) % n], "E");
+        }
+        b.edge(ids[5], ids[5], "E");
+        b.build()
+    };
+    let served = || super::fastpath::ENDPOINT_DISTINCT_COUNT.with(|c| c.get());
+    let rows = |q: &str| {
+        let opt = crate::opt::optimize_indexed(
+            crate::gql::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        run_tracked(&opt, &st).unwrap()
+    };
+    for pat in [
+        "(z:P)",
+        "(a:P)-[:E]->(z)",
+        "(a:P)-[:E]->(x:P)-[:E]->(z:P)",
+        "(a)-[:E]->(x)-[:E]->(y)-[:E]->(z:Q)",
+        "(a)<-[:E]-(x:P)<-[:E]-(z)",
+    ] {
+        let before = served();
+        let got = rows(&format!("MATCH {pat} RETURN count(DISTINCT z) AS c"));
+        assert!(served() > before, "did not take the arm: {pat}");
+        assert_eq!(
+            got,
+            rows(&format!("MATCH {pat} WITH DISTINCT z RETURN count(*) AS c")),
+            "{pat}"
+        );
+    }
+    // A PROPERTY filter is outside `chain_width` (labels only — item 1135 forbids widening it), so it stays off
+    // the arm, as the property arm beside it does; the answer still matches.
+    let pat = "(a:P)-[:E]->(x)-[:E]->(z) WHERE z.k > 3";
+    assert_eq!(
+        rows(&format!("MATCH {pat} RETURN count(DISTINCT z) AS c")),
+        rows(&format!("MATCH {pat} WITH DISTINCT z RETURN count(*) AS c")),
+        "{pat}"
+    );
+    for q in [
+        "MATCH (a:P)-[:E]->(x)-[:E]->(z) RETURN count(DISTINCT a) AS c",
+        "MATCH (a:P)-[:E]->(x)-[:E]->(z) RETURN a.k AS k, count(DISTINCT z) AS c",
+    ] {
+        let before = served();
+        let _ = rows(q);
+        assert_eq!(served(), before, "must not take the arm: {q}");
+    }
+}

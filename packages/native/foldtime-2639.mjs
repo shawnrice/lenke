@@ -282,6 +282,32 @@ const SHAPES = {
   g12hasgt: "g.V().out('E').out('E').out('E').has('k', gt(10)).values('n').sum()",
   g12groupcountsrc: "g.V().as('a').out('E').out('E').out('E').select('a').groupCount().by('k')",
   g12aggregate: "g.V().out('E').out('E').out('E').aggregate('x').count()",
+  // Round 13 census (2026-12-01): shapes no earlier round measured.
+  q13strstart:
+    "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
+  q13case:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN sum(CASE WHEN z.k > 50 THEN 1 ELSE 0 END) AS s',
+  q13optcount:
+    'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k AS k, count(z) AS c',
+  q13unwind: 'MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l UNWIND l AS v RETURN sum(v) AS s',
+  q13orderlimit:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k AS k, count(*) AS c ORDER BY c DESC LIMIT 5',
+  q13avggrp: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS k, avg(z.n) AS v',
+  q13twoexists:
+    'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(z:P) } AND a.k > 10 RETURN count(*) AS c',
+  q13countsub: 'MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) }) AS s',
+  q13edgeprop: 'MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(e) AS c',
+  q13distinctcnt2: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN count(DISTINCT z) AS c',
+  q13notexists: 'MATCH (a:P) WHERE NOT EXISTS { (a)-[:E]->(x:P)-[:E]->(z:Q) } RETURN count(*) AS c',
+  g13project: "g.V().out('E').out('E').project('a','b').by('k').by('n').count()",
+  g13groupcnt2: "g.V().out('E').out('E').out('E').groupCount().by('k')",
+  g13valuesmean: "g.V().out('E').out('E').out('E').values('n').mean()",
+  g13dedupcount: "g.V().out('E').out('E').out('E').dedup().count()",
+  g13orderlimit: "g.V().out('E').out('E').out('E').order().by('n', desc).limit(5).values('n')",
+  g13wherecmp: "g.V().as('a').out('E').out('E').as('b').where('a', gt('b')).by('k').count()",
+  g13choose: "g.V().out('E').out('E').choose(has('k', gt(50)), values('n'), constant(0)).sum()",
+  g13coalesce: "g.V().out('E').out('E').coalesce(values('zz'), values('n')).sum()",
+  g13inE: "g.V().inE('E').outV().out('E').count()",
 };
 
 const q = SHAPES[SHAPE];

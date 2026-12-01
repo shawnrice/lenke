@@ -7809,6 +7809,12 @@ pub(super) fn try_source_distinct_count(
     Some(scalar_num(count as f64))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many `count(DISTINCT <endpoint>)` answers item 2720's arm gave.
+    pub(crate) static ENDPOINT_DISTINCT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn try_frontier_distinct_count(
     input: &Plan,
     keys: &[(String, Expr)],
@@ -7818,6 +7824,22 @@ pub(super) fn try_frontier_distinct_count(
     let agg = sole_agg(keys, aggs)?;
     if agg.func != AggFn::Count || !agg.distinct {
         return None;
+    }
+    // `count(DISTINCT <the endpoint itself>)` (item 2720): the number of distinct nodes the chain reaches,
+    // which `frontier_counts` holds with multiplicities — no path enumerated. A reached node is never NULL
+    // (the chain has no OPTIONAL), so every one counts. `RETURN count(DISTINCT z)` over three hops keyed
+    // all 4.3M paths: 105.7 ms at fanout 6, where `count(DISTINCT z.k)` already took this route at ~1.
+    if let Some(Expr::Slot(slot)) = agg.arg.as_ref() {
+        let width = chain_width(input)?;
+        if *slot != width - 1 {
+            return None;
+        }
+        // `active()` is the number of nodes carrying a non-zero count: every `Counts` holds each node once
+        // (a label list, a scatter keyed by node, or a filter of either).
+        let n = frontier_counts(input, store)?.active();
+        #[cfg(test)]
+        ENDPOINT_DISTINCT_COUNT.with(|c| c.set(c.get() + 1));
+        return Some(scalar_num(n as f64));
     }
     let Some(Expr::Prop { slot, key }) = agg.arg.as_ref() else {
         return None;
