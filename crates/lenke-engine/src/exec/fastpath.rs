@@ -9408,8 +9408,19 @@ pub(super) fn try_node_grouped_count(
     aggs: &[Agg],
     store: &Store,
 ) -> Option<Batch> {
-    let [agg] = aggs else { return None };
-    if agg.func != AggFn::Count || agg.arg.is_some() {
+    // Item 2704: beside `count(*)`, a `min` / `max` of an endpoint expression — an extreme ignores
+    // multiplicity, so each distinct endpoint node contributes its value ONCE (the arguments are
+    // checked against the endpoint slot once it is known, below).
+    if aggs.is_empty()
+        || !aggs.iter().all(|a| {
+            !a.distinct
+                && match a.func {
+                    AggFn::Count => a.arg.is_none(),
+                    AggFn::Min | AggFn::Max => a.arg.is_some(),
+                    _ => false,
+                }
+        })
+    {
         return None;
     }
     let [(_, key_expr)] = keys else { return None };
@@ -9467,6 +9478,13 @@ pub(super) fn try_node_grouped_count(
     // of the node, so every row through a node carries that node's key; an evaluation error declines and
     // the general path raises it. `RETURN z.k % 10, count(*)` / a CASE key fell to the streamed fold over
     // all 4.3M rows: 82 / 183 ms at fanout 6.
+    if !aggs.iter().all(|a| {
+        a.arg
+            .as_ref()
+            .is_none_or(|e| crate::exec::fastpath::refs_only_slot(e, w))
+    }) {
+        return None;
+    }
     let prop_key = match key_expr {
         Expr::Prop { slot, key } if *slot == w => Some(key),
         _ if crate::exec::fastpath::refs_only_slot(key_expr, w) => None,
@@ -9538,6 +9556,11 @@ pub(super) fn try_node_grouped_count(
     };
 
     // Read the grouping property for the DISTINCT endpoint nodes only.
+    // The distinct endpoint nodes, kept for the `min` / `max` arguments (evaluated once per node).
+    let arg_nodes = aggs
+        .iter()
+        .any(|a| a.arg.is_some())
+        .then(|| rep_ids.clone());
     let key_col = match prop_key {
         Some(key) => read_property(store, &Col::Nodes(rep_ids), key),
         None => eval(
@@ -9555,10 +9578,36 @@ pub(super) fn try_node_grouped_count(
         counts[vg as usize] += node_count[node_group];
     }
     let key_out = key_col.gather(&val_first);
-    Some(Batch::of(vec![
-        key_out,
-        Col::Gen(counts.into_iter().map(Value::Num).collect()),
-    ]))
+    let mut out = vec![key_out];
+    for agg in aggs {
+        out.push(match &agg.arg {
+            None => Col::Gen(counts.iter().copied().map(Value::Num).collect()),
+            // One row per distinct node, grouped by its key value: `fold_grouped`'s own min / max —
+            // the general path's null, cross-type and numeric-only rules. Each group's extreme occurs
+            // among its nodes' FIRST occurrences, which come in first-seen order, so the earliest-wins
+            // tie rule picks the same row.
+            Some(arg) => {
+                let nodes = arg_nodes.as_ref()?;
+                let col = eval(
+                    &remap_slot(arg, w, 0),
+                    store,
+                    &Batch::single(Col::Nodes(nodes.clone())),
+                )
+                .ok()?;
+                Col::Gen(
+                    super::aggregation::fold_grouped(
+                        agg,
+                        Some(&col),
+                        &val_of,
+                        val_first.len(),
+                        store,
+                    )
+                    .ok()?,
+                )
+            }
+        });
+    }
+    Some(Batch::of(out))
 }
 
 /// Run a grouped/scalar aggregate over a Scan/Expand chain WITHOUT materializing

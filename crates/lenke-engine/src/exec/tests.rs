@@ -42831,3 +42831,119 @@ fn an_aggregate_reads_through_an_id_or_label_projection() {
         "a fallible projection was dropped: {opt:?}"
     );
 }
+
+// ---- item 2704: the node-grouped route folds min / max once per distinct node ----------------------
+
+/// `try_node_grouped_count` with `min` / `max` (and `count(*)` beside them) against the general aggregate
+/// over the pulled chain — rows IN ORDER, since first-seen group order must match too — on a graph with a
+/// numeric arg, a stored-null / absent arg, a STRING arg and a MIXED number/string arg (GQL's total
+/// order). A Gremlin (`numeric_only`) max over the mixed column is a FAULT both plans must raise.
+#[test]
+fn a_node_grouped_min_max_folds_once_per_node() {
+    let st = {
+        let n = 90usize;
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..n)
+            .map(|i| {
+                let mut props: Vec<(&str, Value)> = vec![
+                    ("g", n_val((i % 5) as f64)),
+                    ("n", n_val(((i * 37) % 101) as f64)),
+                    ("t", s(&format!("t{}", (i * 13) % 17))),
+                ];
+                match i % 4 {
+                    0 => props.push(("k", Value::Null)),
+                    1 => {}
+                    _ => props.push(("k", n_val((i % 13) as f64))),
+                }
+                props.push(("m", if i % 6 == 0 { s("x") } else { n_val(i as f64) }));
+                b.node(&["P"], &props)
+            })
+            .collect();
+        for i in 0..n {
+            b.edge(ids[i], ids[(i * i * 7 + 3) % n], "E");
+            b.edge(ids[i], ids[(i * 5 + 1) % n], "E");
+        }
+        b.build()
+    };
+    let input = hop(hop(scan("P"), 0), 1);
+    let agg = |func, arg: Option<Expr>, numeric_only: bool| crate::ir::Agg {
+        func,
+        arg,
+        distinct: false,
+        name: "x".into(),
+        frac: None,
+        null_on_empty: false,
+        numeric_only,
+    };
+    use crate::ir::AggFn::*;
+    let render = |b: &Batch| {
+        format!(
+            "{:?}",
+            (0..b.rows())
+                .map(|i| b.slots.iter().map(|c| c.value_at(i)).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        )
+    };
+    for aggs in [
+        vec![agg(Max, Some(prop(2, "n")), false)],
+        vec![
+            agg(Min, Some(prop(2, "n")), false),
+            agg(Count, None, false),
+            agg(Max, Some(prop(2, "k")), false),
+        ],
+        vec![
+            agg(Min, Some(prop(2, "t")), false),
+            agg(Max, Some(prop(2, "t")), false),
+        ],
+        vec![
+            agg(Max, Some(prop(2, "m")), false),
+            agg(Min, Some(prop(2, "m")), false),
+        ],
+    ] {
+        let keys = vec![("g".to_string(), prop(2, "g"))];
+        let routed = try_node_grouped_count(&input, &keys, &aggs, &st)
+            .unwrap_or_else(|| panic!("declined: {aggs:?}"));
+        let want =
+            super::aggregation::aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs)
+                .unwrap();
+        assert_eq!(render(&routed), render(&want), "{aggs:?}");
+    }
+    let keys = vec![("g".to_string(), prop(2, "g"))];
+    let fault = vec![agg(Max, Some(prop(2, "m")), true)];
+    assert!(
+        super::aggregation::aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &fault)
+            .is_err()
+    );
+    assert!(
+        try_node_grouped_count(&input, &keys, &fault, &st).is_none(),
+        "the numeric-only fault must decline"
+    );
+    // A SUM depends on multiplicity, and an argument on an earlier slot is not the endpoint's: both decline.
+    assert!(
+        try_node_grouped_count(&input, &keys, &[agg(Sum, Some(prop(2, "n")), false)], &st)
+            .is_none()
+    );
+    assert!(
+        try_node_grouped_count(&input, &keys, &[agg(Max, Some(prop(1, "n")), false)], &st)
+            .is_none()
+    );
+    let q = "g.V().out('E').out('E').group().by('g').by(values('m').max())";
+    let raw = crate::gremlin::parse(q).unwrap();
+    let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+    assert!(
+        run_tracked(&raw, &st).is_err() && run_tracked(&opt, &st).is_err(),
+        "{q}"
+    );
+    for q in [
+        "g.V().out('E').out('E').group().by('g').by(values('n').max())",
+        "g.V().out('E').out('E').group().by('g').by(values('k').min())",
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+    }
+}

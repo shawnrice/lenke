@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2704: SHIPPED — the node-grouped route folds `min` / `max` once per distinct endpoint node: GQL `RETURN z.k AS g, max(z.n)` over three hops 59.9-60.7 -> 19.2-19.4 ms (3.1x); Gremlin `group().by('k').by(values('n').max())` 132.8-136.4 -> 48.8-49.4 ms at fanout 6 (2.8x), 304.4-307.6 -> 92.3-95.4 ms at fanout 8 (3.3x)
+
+### THE MECHANISM
+
+Round 11's `group().by('k').by(values('n').max())` at 136 ms; its GQL twin (a new probe row, `q12groupmax`)
+at 60. `try_node_grouped_count` tallies paths per endpoint node fused into the final hop and merges node
+groups by key value, but took only a single `count(*)` — a grouped `max` fell to the streamed fold over all
+4.3M rows. An extreme ignores multiplicity: every row through a node carries that node's value.
+
+### THE CHANGE (fastpath.rs, `try_node_grouped_count`; aggregation.rs `fold_grouped` made `pub(super)`)
+
+The route admits any set of non-DISTINCT `count(*)` / `min(e)` / `max(e)` with `e` reading only the endpoint.
+`count(*)` keeps the multiplicity sum; each `min` / `max` evaluates `e` once over the distinct endpoint
+nodes and runs `fold_grouped` — the general path's own min / max, with its null, cross-type and Gremlin
+numeric-only rules — over one row per node, grouped by key value. Exact: each group's extreme occurs among
+its nodes' FIRST occurrences, which arrive in first-seen order, so the earliest-wins tie rule picks the
+same row. A fold error declines (the general path raises it); `sum` / `avg` (multiplicity-dependent) and an
+argument on an earlier slot decline.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                       HEAD -> POST (ms)
+    RETURN z.k AS g, max(z.n)    (q12groupmax)  F=6   59.94-60.69 -> 19.18-19.40   3.1x
+    group().by('k').by(values('n').max())       F=6  132.83-136.41 -> 48.80-49.36  2.8x
+                                                F=8  304.39-307.63 -> 92.30-95.43  3.3x
+    RETURN z.k, count(*)         (count only)   F=6   24.40-25.28 -> 24.05-24.63   flat
+    CASE key, count(*)            (item 2702)   F=6   24.87-25.26 -> 24.77-25.34   flat
+    values('k').sum()             (CONTROL)     F=6   16.76-16.97 -> 16.67-17.09   flat
+```
+
+### TEETH
+
+`a_node_grouped_min_max_folds_once_per_node` — the route against `aggregate` over the pulled chain, rows IN
+ORDER (first-seen group order must match): `max` of a number; `min` + `count(*)` + `max` of a stored-null /
+absent key; `min` / `max` of a STRING; `min` / `max` of a MIXED number/string column (GQL total order); a
+Gremlin numeric-only max over that mixed column is a FAULT both plans raise and the route declines; `sum`
+and an earlier-slot argument decline; two Gremlin spellings raw against optimized.
+
+Four mutants behind the baseline gate, all caught: `allow-sum` (3 rows), `any-arg-slot` (also by
+`rewrite_fuzz` — a real wrong answer), `swallow-fold-error`, `node-groups`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1519 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 TWICE and native `bun test` 1477 / 0 (all logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2703: SHIPPED — an aggregate reads through an element id / label projection: Gremlin `out()x3.label().groupCount()` 207.3-207.5 -> 37.5-38.5 ms at fanout 6 (5.5x), 469.2-470.6 -> 75.0-75.2 ms at fanout 8 (6.3x)
 
 ### THE MECHANISM
@@ -134253,7 +134299,7 @@ Gremlin `within` / `between`, `project`, `label()`, `properties()`, `mean`, `gro
       label().groupCount()                         207.53  <- item 2703: 38
       RETURN CASE .. END AS g, count(*)            182.93  <- item 2702: 25.7
       RETURN a.k, collect(DISTINCT z.k)            166.21
-      group().by('k').by(values('n').max())        135.68
+      group().by('k').by(values('n').max())        135.68  <- item 2704: 49
       RETURN z.k % 10 AS g, count(*)                81.81  <- item 2702: 24.7
       RETURN z ORDER BY z.n DESC LIMIT 5            77.79
       RETURN z.k, size(collect(z.n))                58.04

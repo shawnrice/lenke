@@ -255,6 +255,7 @@ const SHAPES = {
   g11props: "g.V().out('E').out('E').out('E').properties('k').count()",
   g11mean: "g.V().out('E').out('E').out('E').values('k').mean()",
   g11groupmax: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').max())",
+  q12groupmax: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, max(z.n) AS m',
 };
 
 const q = SHAPES[SHAPE];

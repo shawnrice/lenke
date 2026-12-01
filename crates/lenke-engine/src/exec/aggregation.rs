@@ -1858,7 +1858,7 @@ pub(super) fn try_streamed_fold(
     Some(Batch::of(slots))
 }
 
-fn fold_grouped(
+pub(super) fn fold_grouped(
     agg: &Agg,
     arg_col: Option<&Col>,
     group_of: &[u32],
