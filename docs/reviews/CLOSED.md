@@ -134150,6 +134150,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2755: PRICED, OPEN — the native engine's FIXED PER-QUERY COST is ~1 µs and most of it is ENGINE-side, not the wasm boundary: `RETURN 1` costs 0.98 µs through the FFI and 1.27 through wasm, so an indexed point lookup (1.37-2.49 µs) is mostly the floor. A `$param` adds ~0.45-0.6 µs on top
+
+### THE INSTRUMENT, AND ITS PRIOR SWEEPS (searched first, per item 2364's rule)
+
+`bun run bench:usage` (serving: small operations on a warm 20,000-user graph). Item 2364 swept its rows from the TS side
+and closed them ("nothing in the indexed column"); items 1973 and earlier note "FFI dominates a small op" twice, without
+a decomposition. On today's run the engine trails TS on every INDEXED read — point lookup 1.68M ops/s TS against 378k
+wasm, permission check 628k / 104k, 2-hop 590k / 188k — and leads on every UNINDEXED one (the columnar scan, 8x).
+
+### THE DECOMPOSITION (a throwaway probe, 100,000 calls, best of 3; same graph and index, both backends)
+
+```text
+                                              wasm        ffi (native .so)
+    RETURN 1                                  1.272       0.975 us/call     <- the floor
+    gremlin g.V().count()                     1.198       1.023
+    point lookup, literal (one cached text)   1.899       1.374
+    point lookup, $param                      2.492       1.828
+    point lookup, $param, 0 rows              2.244       1.685
+    JS only: encode query + stringify params  0.124       0.121
+    JS only: JSON.parse a one-row result      0.053
+```
+
+- The floor is ~1 µs on BOTH backends, so the wasm boundary (8 crossings a call: three allocs, the query, four
+  frees) costs ~0.3 µs; **~0.8 µs is engine-side** — parse-cache lookup, plan handling, execution setup and the JSON
+  render of a one-row result. TS's whole point lookup is ~0.6 µs.
+- The JS-side encode / decode is ~0.18 µs: not the cost.
+- A `$param` adds ~0.45 µs (ffi) to ~0.6 (wasm) over the identical lookup written as a literal: parameter JSON parsing
+  and binding, per call.
+
+### NEXT
+
+Profile `RETURN 1` natively (the engine-side ~0.8 µs) — the first instrument to say what a query costs before it does
+any work. A cut there reaches EVERY serving-workload call, both backends. The probe is uncommitted.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2754: CLOSED BY READING — every TS-lagging row item 2753's census surfaced was already closed, and the one that looked like a REGRESSION (`percentile_cont` 12.3 ms against its recorded 5.9) is in-sweep inflation: isolated, it reads 5.7 / 5.9 / 6.0
 
 ### THE ROWS, AGAINST THE RECORD
