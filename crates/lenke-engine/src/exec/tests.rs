@@ -45380,3 +45380,58 @@ fn source_endpoint_pairs_by_group_bits() {
         }
     }
 }
+
+/// Item 2743: a statement with no DETACH deletes its nodes as ONE batch. Past `delete_nodes`' targeted threshold (8),
+/// over two labels, with a node matched by several rows: every victim is gone from its label scans and the survivors
+/// are intact. And when ONE matched node still has a relationship, the statement fails with the same error and
+/// NOTHING it did survives — no node deleted, and a `SET` earlier in the same statement undone.
+#[test]
+fn a_detach_free_delete_batches_and_still_rolls_back_whole() {
+    let build = || {
+        let mut b = Builder::default();
+        let mut ids = Vec::new();
+        for i in 0..30 {
+            let labels: &[&str] = if i % 3 == 0 { &["T", "U"] } else { &["T"] };
+            ids.push(b.node(labels, &[("k", n(f64::from(i)))]));
+        }
+        let keep = b.node(&["K"], &[("k", n(-1.0))]);
+        let linked = b.node(&["L"], &[("k", n(-2.0))]);
+        b.edge(linked, keep, "R");
+        b.build()
+    };
+    let go = |q: &str, store: &mut Store| execute(&crate::gql::parse(q).unwrap(), store);
+    let count = |q: &str, store: &mut Store| -> String { format!("{:?}", go(q, store).unwrap()) };
+
+    // Batched: 20 victims (k < 20), one of them matched twice through the second MATCH row source.
+    let mut st = build();
+    let t_before = count("MATCH (t:T) RETURN count(*) AS c", &mut st);
+    go("MATCH (t:T) WHERE t.k < 20 DELETE t", &mut st).unwrap();
+    assert_eq!(st.live_node_count(), 32 - 20);
+    assert_ne!(count("MATCH (t:T) RETURN count(*) AS c", &mut st), t_before);
+    assert_eq!(
+        count("MATCH (t:T) RETURN count(*) AS c", &mut st),
+        count("MATCH (t:T) WHERE t.k >= 20 RETURN count(*) AS c", &mut st),
+        "T keeps exactly k = 20..29"
+    );
+    assert_eq!(
+        count("MATCH (u:U) RETURN count(*) AS c", &mut st),
+        count("MATCH (u:U) WHERE u.k >= 20 RETURN count(*) AS c", &mut st),
+        "the second label's bucket lost exactly its victims"
+    );
+
+    // A node matched by several rows is deleted once.
+    let mut st = build();
+    go("MATCH (t:T), (k:K) WHERE t.k < 12 DELETE t", &mut st).unwrap();
+    assert_eq!(st.live_node_count(), 32 - 12);
+
+    // One victim still has a relationship: the same error, and the whole statement rolled back.
+    let mut st = build();
+    let err = go("MATCH (n) WHERE n.k < 25 SET n.x = 1 DELETE n", &mut st).unwrap_err();
+    assert!(err.contains("still has relationships"), "{err}");
+    assert_eq!(st.live_node_count(), 32, "no node deleted");
+    assert_eq!(
+        count("MATCH (n) WHERE n.x = 1 RETURN count(*) AS c", &mut st),
+        count("MATCH (n) WHERE n.k > 1000 RETURN count(*) AS c", &mut st),
+        "the SET was undone"
+    );
+}

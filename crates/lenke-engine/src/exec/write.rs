@@ -137,6 +137,33 @@ pub(super) fn run_update(
     // reason. The interleaved loop stays for those.
     let mut detach_batch: Vec<u32> = Vec::new();
 
+    // A statement with NO `DETACH` delete batches too (item 2743). Deleting a node that has no relationships cannot
+    // change any OTHER node's relationships, so with no detach in the pass, checking every node up front reads exactly
+    // the state the interleaved loop reads — and on a violation both roll the whole statement back with the same
+    // error. One at a time, `delete_nodes`' targeted arm `Vec::remove`d each victim from its sorted label bucket,
+    // shifting the rest: 20,000 deletes in ascending id order shifted the whole bucket each time. The batch sweeps
+    // each bucket once.
+    if !node_deletes.iter().any(|&(_, detach)| detach) {
+        let mut batch: Vec<u32> = Vec::with_capacity(node_deletes.len());
+        for &(node, _) in &node_deletes {
+            if !store.is_alive(node) {
+                continue;
+            }
+            if !store.out(node).is_empty() || !store.inc(node).is_empty() {
+                stmt_rollback(store, scope);
+                return Err(
+                    "E_INVALID_GRAPH_OP: cannot DELETE a node that still has relationships; \
+                         use DETACH DELETE"
+                        .into(),
+                );
+            }
+            batch.push(node);
+        }
+        // A node matched by several rows appears more than once; `delete_nodes` deletes it once.
+        store.delete_nodes(&batch);
+        node_deletes.clear();
+    }
+
     for (node, detach) in node_deletes {
         if !store.is_alive(node) {
             continue;

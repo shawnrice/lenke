@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2743: SHIPPED — a DETACH-free `DELETE` statement deletes its nodes as ONE batch: `MATCH (t:T) DELETE t` over 20,000 nodes 10.3 -> 3.1 ms (3.3x; 52.9 before item 2742). AND IT CORRECTS ITEM 2742's REFUTATION OF THIS SAME CHANGE
+
+### PRICED WITH THREE FLOORS (build-only arms, each restored)
+
+```text
+    arm                                                         q15deletenode
+    item 2742 as shipped                                          10.33 ms
+    undo PROPERTY capture skipped                                  9.02        -> 1.3 ms is the capture (two columns)
+    the whole `delete_node` call skipped                           1.14        -> 9.1 ms is the delete (~455 ns a node)
+    the label-bucket `Vec::remove` skipped                         4.65        -> 5.7 ms is the BUCKET SHIFT
+```
+
+(A first attempt at the third arm patched NOTHING — its anchor appeared at two indentations, the script's assertion
+fired, and the "floor" it built was the unchanged code, reading 10.35. Caught by reading the assertion, not the number.)
+
+A plain `DELETE` stays interleaved — one `delete_node` per row — and a single delete takes `delete_nodes`' TARGETED arm,
+which `Vec::remove`s the victim from its sorted label bucket. The `T` ids are deleted in ascending order, so each removal
+is at the FRONT and shifts the whole remaining bucket: quadratic in the victim count.
+
+### THE CHANGE (exec/write.rs, `run_update` pass 2)
+
+When no node delete in the statement is a `DETACH`, check every live victim for relationships up front, then
+`delete_nodes(&batch)` once — the batch sweeps each bucket a single time. Equivalent: deleting a relationship-free node
+cannot change any OTHER node's relationships, so with no detach in the pass the up-front check reads exactly what the
+interleaved loop read; on a violation both raise the same error and `stmt_rollback` the whole statement; a node matched
+by several rows is deleted once (`delete_node_inner` returns early on a tombstone). A statement mixing `DETACH` and plain
+deletes keeps the interleaved loop, whose ordering item 443 explained.
+
+### MEASURED (wasm, N=20,000, fanout 6, two rounds)
+
+```text
+    q15deletenode    10.34 / 10.34   ->   3.18 / 2.96 ms
+```
+
+### ITEM 2742's REFUTATION WAS A CONFOUND, NOT A RESULT
+
+Item 2742 built this exact change first and measured 53.0 -> 67.7 ms, SLOWER, and reverted it as "the bucket shift was
+not the cost". That A/B ran with the per-node `contains` label scan (~43 ms) still in BOTH arms, so it priced the change
+under a dominating term the change did not touch. Re-measured once 2742 removed that term, the same batching is 3.3x
+FASTER. What the 2742 A/B does NOT explain is why the batch came out 15 ms slower there rather than merely masked — the
+numbers do not decompose, and that residue is left recorded rather than guessed at. **The lesson: re-price a refuted
+lever after the term that dominated its A/B is gone.** 2742's section heading is corrected in this commit.
+
+### TEETH
+
+`a_detach_free_delete_batches_and_still_rolls_back_whole`: 20 victims over two labels (past the targeted threshold of 8,
+so the SWEEP runs) — survivors exact in both label scans; a node matched by several rows deleted once; and a statement
+whose victims include a node WITH a relationship fails with the same error and leaves nothing behind — no node deleted
+and a `SET` from the same statement undone.
+
+Three mutants behind the baseline gate, all caught: `no-rel-check` (also by the existing DELETE test), `no-rollback`
+(ONLY by the new test — the error is still raised, but the statement's earlier `SET` survives), `batch-despite-detach`
+(two existing tests, including Gremlin `drop`).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1555 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2742: SHIPPED — a node delete inside a transaction scanned EVERY label bucket linearly to record the node's labels for undo (`by_label.iter().filter(|(_, b)| b.contains(&id))`); now it reads them off the forward label map: `MATCH (t:T) DELETE t` over 20,000 nodes 52.9 -> 10.3 ms (5.1x)
 
 ### ROUND 15's DELETE / INSERT ROWS (first measured this item)
@@ -134166,7 +134223,7 @@ insert row deletes after), and every rep sees the same live graph. (Tombstones s
 
 (`UNWIND range(..) AS i INSERT ..` does not parse here — a statement starts with MATCH, INSERT, CALL or RETURN.)
 
-### A WRONG FIRST GUESS, MEASURED AND REVERTED
+### ~~A WRONG FIRST GUESS, MEASURED AND REVERTED~~ NOT WRONG — CONFOUNDED: item 2743 re-measured it without the label scan and SHIPPED it at 3.3x
 
 The first hypothesis was item 443's: a plain `DELETE` stays INTERLEAVED (only `DETACH DELETE` batches), and a single
 `delete_node`'s targeted arm shifts a sorted `Vec` bucket per victim — quadratic for 20,000 victims in a 20,000-entry
