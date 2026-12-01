@@ -43129,3 +43129,75 @@ fn a_local_body_that_crosses_traversers_is_refused() {
         );
     }
 }
+
+// ---- item 2709: a path-reading keyless LIMIT streams, lineage seeded per block -------------------------
+
+/// A keyless page over a path-reading chain streams source blocks with lineage (`pull_capped_stream(..,
+/// true)`) instead of materializing every path, and its rows — PATHS included — are exactly the first
+/// rows of the same query without the page, in order (blocks run in source-id order, as the full pull's
+/// rows do). Gremlin `path()` / `path().by(k)` with a filter in the chain and a `range` that also SKIPS,
+/// and GQL named paths with LIMIT and SKIP.
+#[test]
+fn a_path_reading_limit_streams_with_lineage() {
+    let st = distinct_fixture();
+    for (paged, whole, skip, take) in [
+        (
+            "g.V().out('E').out('E').path().limit(7)",
+            "g.V().out('E').out('E').path()",
+            0usize,
+            7usize,
+        ),
+        (
+            "g.V().out('E').has('k', gt(10)).out('E').path().by('k').limit(25)",
+            "g.V().out('E').has('k', gt(10)).out('E').path().by('k')",
+            0,
+            25,
+        ),
+        (
+            "g.V().out('E').out('E').out('E').path().by('n').range(5, 40)",
+            "g.V().out('E').out('E').out('E').path().by('n')",
+            5,
+            35,
+        ),
+    ] {
+        let want: Vec<String> = run_tracked(&crate::gremlin::parse(whole).unwrap(), &st)
+            .unwrap()
+            .into_iter()
+            .skip(skip)
+            .take(take)
+            .collect();
+        let raw = crate::gremlin::parse(paged).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let before = super::CAPPED_STREAM_TRACKED.with(|c| c.get());
+        assert_eq!(run_tracked(&opt, &st).unwrap(), want, "{paged}");
+        assert!(
+            super::CAPPED_STREAM_TRACKED.with(|c| c.get()) > before,
+            "did not stream: {paged}"
+        );
+        assert_eq!(want.len(), take, "{paged}: the oracle must be long enough");
+    }
+    for (paged, whole, skip, take) in [
+        (
+            "MATCH p = (a)-[:E]->(b)-[:E]->(c) RETURN p AS p LIMIT 9",
+            "MATCH p = (a)-[:E]->(b)-[:E]->(c) RETURN p AS p",
+            0usize,
+            9usize,
+        ),
+        (
+            "MATCH p = (a)-[:E]->(b)-[:E]->(c) RETURN p AS p SKIP 4 LIMIT 6",
+            "MATCH p = (a)-[:E]->(b)-[:E]->(c) RETURN p AS p",
+            4,
+            6,
+        ),
+    ] {
+        let want: Vec<String> = run_tracked(&crate::gql::parse(whole).unwrap(), &st)
+            .unwrap()
+            .into_iter()
+            .skip(skip)
+            .take(take)
+            .collect();
+        let raw = crate::gql::parse(paged).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(run_tracked(&opt, &st).unwrap(), want, "{paged}");
+    }
+}

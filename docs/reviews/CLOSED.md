@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2709: SHIPPED — a path-reading keyless LIMIT streams with lineage seeded per block: Gremlin `out()x3.path().by('k').limit(10)` grew 3510.25 MiB at fanout 6 (3772.75 at 8) and then THREW `E_RESOURCE_EXHAUSTED` -> 0.00 MiB and answers; `out()x2.path().limit(50)` 327.6-332.1 -> 0.24-0.25 ms at fanout 6 (~1,370x), 550.4-566.1 -> 0.19 ms at fanout 8
+
+### THE MECHANISM
+
+Round 12's worst memory row. A keyless page (`limit` / `range` / GQL `LIMIT` / `SKIP` without `ORDER BY`) over a chain
+streams source blocks until it holds enough rows (`pull_capped_stream`) — but only UNTRACKED: the `OrderPage` arm sent
+any lineage-tracking (path-reading) page to the general path (`None if track => None`), which materialized every path of
+every source to return ten. And `streaming_chain` had no `PathRecord` arm, so a path plan could not stream at all.
+
+### THE CHANGE (exec.rs)
+
+- `pull_capped_stream(.., track)`: with `track`, each block's seed carries `Lineage::seed` of its source ids — what
+  `pull` seeds a scan's output with — and `concat_batches` concatenates the blocks' lineage row-wise like their slots.
+  Blocks run in source-id order, as the full pull's rows do, so the rows (paths included) are the full result's prefix.
+- The `OrderPage` arm takes that tracked stream where it used to give up.
+- `streaming_chain` walks through `PathRecord` (rebuilt over the streamed body). For its untracked callers a
+  `PathRecord` is inert — `pull_body`'s arm acts only on a present lineage — and those callers run only plans that
+  read no path, so nothing changes for them.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST
+    out()x3.path().by('k').limit(10)   MEMORY  F=6  3510.25 MiB, THREW E_RESOURCE_EXHAUSTED -> 0.00 MiB, 10 rows
+                                               F=8  3772.75 MiB, THREW                      -> 0.00 MiB, 10 rows
+    out()x2.path().limit(50)           TIME    F=6  327.62-332.09 ms -> 0.24-0.25 ms        ~1,370x
+                                               F=8  550.40-566.05 ms -> 0.19 ms             ~2,900x
+    out()x3.order().by('n',desc).limit(10)     F=6    0.76-0.81    -> 0.76-0.80            flat
+    values('k').sum()          (CONTROL)       F=6   16.75-17.05   -> 16.75-16.99          flat
+```
+
+### TEETH
+
+`a_path_reading_limit_streams_with_lineage` — Gremlin `path()`, `path().by(k)` through a FILTER, and a `range` that
+SKIPS, against the first rows of the same query without the page, in order, paths included; GQL named paths with `LIMIT`
+and with `SKIP` + `LIMIT`; and a `cfg(test)` counter (`CAPPED_STREAM_TRACKED`) asserting each Gremlin page STREAMED,
+since an answer comparison cannot tell the stream from the materialized path it replaces.
+
+Three mutants behind the baseline gate, all caught: `tracked-off`, `no-lineage-seed` (paths lose their steps),
+`pathrecord-arm-off`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1523 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 TWICE and native `bun test` 1477 / 0 (all logged), `bun run fmt` / `check` / `fmt:check` /
+`lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2708: FIXED (a WRONG ANSWER found by the round-12 sweep) — native Gremlin `local(<body>)` with a step that sees ACROSS traversers is now REFUSED instead of inlined: `g.V().local(out().limit(1)).count()` answered **1** where TinkerPop 3.7.3 answers one per vertex with an out-edge and the pure-TS engine agrees
 
 ### THE DISCOVERY SWEEP, round 12 (`alloc:wasm` + time, wasm, N=20,000, F=6)
@@ -134159,7 +134204,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
 
 ```text
     MEMORY (peak growth) and failures:
-      out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop
+      out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop  <- DONE item 2709: 0.00
       out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity
       RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
       MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)

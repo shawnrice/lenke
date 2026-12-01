@@ -1914,7 +1914,10 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             let capped = match cap {
                 Some(c) if keys.is_empty() => match pull_capped(input, store, track, c)? {
                     Some(b) => Some(b),
-                    None if track => None,
+                    // A PATH-reading keyless LIMIT (item 2709): stream it too, each block seeded with
+                    // the lineage a scan's `pull` seeds, so `path()` rows carry their steps. It held
+                    // EVERY path: `out()x3.path().by('k').limit(10)` grew 3.5 GB and then exhausted.
+                    None if track => pull_capped_stream(input, store, c, true)?,
                     // The row-preserving cap didn't apply (a Filter/Expand/VarLength in
                     // the chain). Stream the chain block-by-block until `c` rows land —
                     // identical rows, computed early. A `DISTINCT … LIMIT` streams with
@@ -1943,7 +1946,7 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                         Plan::Distinct { input: inner } => {
                             pull_distinct_capped_stream(inner, store, c)?
                         }
-                        _ => pull_capped_stream(input, store, c)?,
+                        _ => pull_capped_stream(input, store, c, false)?,
                     },
                 },
                 _ => None,
@@ -2989,7 +2992,7 @@ fn pull_capped(
                 match pull_capped(p, store, track, cap)? {
                     Some(b) => Ok(Some(b)),
                     None if track => Ok(None),
-                    None => pull_capped_stream(p, store, cap),
+                    None => pull_capped_stream(p, store, cap, false),
                 }
             };
 
@@ -3297,6 +3300,19 @@ fn streaming_chain(plan: &Plan, store: &Store) -> Option<(Plan, Vec<u32>)> {
         // `Project` item is — so a block of rows gets the same cells the whole batch would.
         // Gremlin `dedup().by('k')` lowers to a `DistinctBy` keyed on a `MapSlot`-appended
         // property column, and without this arm the whole multi-hop frontier materialized.
+        // A path STEP record (item 2709): inert without a lineage, so untracked callers lose nothing,
+        // and a tracked capped stream (`pull_capped_stream(.., true)`) records each block's steps.
+        Plan::PathRecord { input, value, tag } => {
+            let (body, ids) = streaming_chain(input, store)?;
+            Some((
+                Plan::PathRecord {
+                    input: Box::new(body),
+                    value: value.clone(),
+                    tag: *tag,
+                },
+                ids,
+            ))
+        }
         Plan::MapSlot {
             input,
             slot,
@@ -3340,14 +3356,27 @@ fn streaming_chain(plan: &Plan, store: &Store) -> Option<(Plan, Vec<u32>)> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many keyless pages streamed WITH lineage (item 2709): an answer comparison cannot tell the
+    /// stream from the materialized path it replaces.
+    pub(crate) static CAPPED_STREAM_TRACKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Short-circuit a keyless `LIMIT`/`SKIP` (no `ORDER BY`) over a streamable chain
 /// that `pull_capped` can't cap because it filters/expands: run the chain over
 /// successive BLOCKS of the source, stopping once `cap` rows have accumulated. The
 /// blocks are taken in source-id order and concatenated in order, and per-block
 /// operators are the same row-wise ones — so the accumulated rows are IDENTICAL
 /// (same order) to materializing the whole input and slicing, just computed early.
-/// Only for `!track` (a path-reading LIMIT keeps the full path via the slow path).
-fn pull_capped_stream(plan: &Plan, store: &Store, cap: usize) -> Result<Option<Batch>, String> {
+/// With `track` (item 2709) each block is seeded with the lineage `pull` seeds a scan with, and the
+/// blocks' lineage concatenates row-wise like their slots, so a path-reading LIMIT streams too.
+fn pull_capped_stream(
+    plan: &Plan,
+    store: &Store,
+    cap: usize,
+    track: bool,
+) -> Result<Option<Batch>, String> {
     if cap == 0 {
         return Ok(None); // LIMIT 0 handled by the general path (empty, right width)
     }
@@ -3368,7 +3397,14 @@ fn pull_capped_stream(plan: &Plan, store: &Store, cap: usize) -> Result<Option<B
     let mut block = 1usize;
     while start < ids.len() && total < cap {
         let end = (start + block).min(ids.len());
-        let seed = Batch::single(Col::Nodes(ids[start..end].to_vec()));
+        let mut seed = Batch::single(Col::Nodes(ids[start..end].to_vec()));
+        if track {
+            seed.lineage = Some(Lineage::seed(&ids[start..end]));
+        }
+        #[cfg(test)]
+        if track && start == 0 {
+            CAPPED_STREAM_TRACKED.with(|c| c.set(c.get() + 1));
+        }
         let b = pull_body(&body, store, &seed)?;
         total += b.rows();
         acc.push(b);
