@@ -134150,6 +134150,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2757: REFUTED, REVERTED — cutting the wasm backend's boundary calls per query from EIGHT to TWO (a reused scratch buffer and length slot) is invisible on `bench:usage`: the host-side ~0.5 µs item 2756 found is NOT the call count
+
+### THE CHANGE TRIED (`packages/native/src/backend-wasm-engine.ts`)
+
+A per-instance 256-byte scratch buffer (grown by powers of two) and a permanent 4-byte length slot: the query text and
+params written back to back into the scratch, so a query makes `lnk_query` + `lnk_free` instead of three `lnk_alloc`s,
+the query, the free and three `lnk_dealloc`s. Safe because the module is instantiated with NO imports — nothing inside
+`lnk_query` can call back into JS and re-enter it — and allocated eagerly so a zero-length query still passes a real
+pointer. Type-checked clean.
+
+### MEASURED (`BENCH_ENGINES=wasm bun run bench:usage`, two alternated rounds, each arm asserted by symbol count)
+
+```text
+    ops/s (indexed)                 HEAD r1 / r2          POST r1 / r2
+    read: point lookup             324.5k / 392.0k       390.8k / 347.5k     opposite directions: noise
+    read: permission check         106.7k / 103.3k       102.9k / 104.1k
+    read: 2-hop recommendation     188.7k / 181.1k       173.5k / 179.4k
+    write: property update         323.0k / 314.4k       318.4k / 333.3k
+    gremlin read: fixed count      807.3k / 795.0k       800.8k / 793.8k     the floor row: flat
+```
+
+No row moves outside its own run-to-run spread. A JS -> wasm call into a JIT-compiled export costs a few ns, so six of
+them per query is not what separates the 1.27 µs wasm floor from the engine's ~0.43 (item 2756's native figure). The
+host-side half lives elsewhere — the candidates are the `RustGraph` layer around the backend (`graph.ts`: the liveness
+check, params `JSON.stringify`, result decode and the error wrapping), which an item 2756-style per-stage probe on the
+JS side would split. Reverted; the backend is byte-identical to HEAD.
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2756: PRICED — item 2755's ~1 µs per-query floor split by stage: the ENGINE is ~0.43 µs of `RETURN 1` and ~0.95 of an indexed point lookup; the HOST side (eight FFI / wasm calls a query, plus text encoding) is the other ~0.4-0.55 µs, and re-optimizing the plan on every call is the largest engine-side slice
 
 ### THE INSTRUMENT
