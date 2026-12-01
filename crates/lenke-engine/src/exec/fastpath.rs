@@ -2569,18 +2569,20 @@ pub(super) fn canonical_num_conj(bounds: &[(CompareOp, f64)]) -> Option<NumConj>
             }
             // `=` is a range of one point. Two different equalities leave `lo > hi`, which the
             // sweep then matches nothing for — the same answer the per-row conjunction gives.
+            //
+            // An EQUAL threshold leaves the flag alone (item 2715): intersecting `[t, t]` with a bound
+            // already AT `t` keeps that bound's inclusivity, so an exclusive one stays exclusive. This
+            // arm used to set it inclusive, which WIDENED the range: `k > 5 AND k = 5` canonicalized to
+            // `[5, 5]` and matched `k = 5` — a wrong answer that depended on the written order, since
+            // `k = 5 AND k > 5` reached the `Gt` arm second and came out empty.
             CompareOp::Eq => {
                 if t > c.lo {
                     c.lo = t;
-                    c.lo_incl = true;
-                } else if t == c.lo {
                     c.lo_incl = true;
                 }
 
                 if t < c.hi {
                     c.hi = t;
-                    c.hi_incl = true;
-                } else if t == c.hi {
                     c.hi_incl = true;
                 }
             }

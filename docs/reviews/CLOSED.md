@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2715: FIXED — WRONG ANSWER: `k > 5 AND k = 5` matched `k = 5` natively (TS: empty), because `canonical_num_conj`'s `=` arm set an EXCLUSIVE bound at the same threshold inclusive; the answer depended on the written order (`k = 5 AND k > 5` was empty)
+
+### HOW IT WAS FOUND
+
+Pricing round 12's `select('a').groupCount().by('k')` (192 ms against the GQL twin's 64), the cause was
+`gremlin::subst_slot0` returning `None` for a property / existence / label read of slot 0 even when the substitute
+is a plain slot — which kept items 2678 (filter below a one-item projection) and 2680 (aggregate through one) from
+seeing through `select('a')`. Teaching it those reads closed the plan gap, and the 500k-seed `rewrite_fuzz` then
+FAILED at seed 280448: the rewrite pushed `score > 5` below a projection and merged it with the `score = 5` already
+there, IN THAT ORDER — and the merged filter admitted `score = 5`. Executing the branches showed the raw plan right
+and the optimized one wrong; a plain GQL query then reproduced it with NO optimizer at all:
+
+```text
+                                                              native raw  native opt   TS
+    MATCH (a)-[:E]->(b) WHERE b.score > 5 AND b.score = 5     [n5]        [n5]         []
+    MATCH (a)-[:E]->(b) WHERE b.score = 5 AND b.score > 5     []          []           []
+    MATCH (b)           WHERE b.score > 5 AND b.score = 5     [n5]        []           []
+```
+
+### THE BUG AND THE FIX (fastpath.rs, `canonical_num_conj`, item 1213)
+
+The `=` arm intersects the running range with `[t, t]`. On a threshold EQUAL to the current bound it set the bound
+inclusive — `else if t == c.lo { c.lo_incl = true }`, and the same for `hi` — which WIDENS an exclusive bound: `(5, inf]`
+meeting `[5, 5]` became `[5, 5]`. Intersecting with an inclusive point at the bound's own threshold must leave its
+inclusivity alone, so both `else if` branches are removed. The other order was right because `Gt`'s own arm handles
+an equal threshold correctly (`else if t == c.lo && !incl { c.lo_incl = false }`).
+
+A native-only wrong answer and a cross-engine divergence; the fuzzers never generated two bounds on one property
+with equal thresholds in that order. No perf effect: the same canonical form, one fewer branch.
+
+### TEETH
+
+`an_exclusive_bound_meeting_an_equality_stays_exclusive` — the canonical form for `>`/`<` against `=` in both orders
+admits no 5, and `>= 5 AND = 5` still does; then end to end, raw and optimized, against the per-row truth: one-hop and
+bare-scan spellings, both orders, both bounds, a `count(*)`. The pre-fix `fastpath.rs` fails it at
+`[(Gt, 5.0), (Eq, 5.0)]`.
+
+### WHAT IS PARKED
+
+The `subst_slot0` change itself (Gremlin `select('a')` then a property read: 192 -> 129 ms in wasm; natively the three
+spellings then run at ~47 ms each) is saved at `target/2715/gremlin.rs.post` with its test, and is the next item: it
+must pass the 500k sweep on top of this fix first.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1528 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both
+logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2714: SHIPPED — an OUTER aggregate reading a `collect_list` only through `size` reads the inner `count`: `WITH a, collect(z.k) AS l RETURN sum(size(l))` over two hops 87.31 MiB -> 0.00 at fanout 6 (108.94 -> 0.00 at 8), 24.65-24.98 -> 11.35-11.49 ms (2.2x)
 
 ### THE MECHANISM

@@ -256,6 +256,8 @@ const SHAPES = {
   g11mean: "g.V().out('E').out('E').out('E').values('k').mean()",
   g11groupmax: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').max())",
   q12groupmax: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, max(z.n) AS m',
+  q12srcgroup:
+    'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) WHERE a.k IS NOT NULL RETURN a.k AS k, count(*) AS c',
   q12collectall:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN size(collect(z.n)) AS c, collect(z.n)[0] AS f',
   q12collectgrp:

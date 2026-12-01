@@ -43481,3 +43481,91 @@ fn an_outer_aggregate_reading_only_the_size_reads_a_count() {
         check(q, false);
     }
 }
+
+// ---- item 2715: `k > 5 AND k = 5` is EMPTY in both written orders ------------------------------------------
+
+/// `canonical_num_conj`'s `=` arm set an EXCLUSIVE bound at the same threshold inclusive, so `k > 5 AND k = 5`
+/// canonicalized to `[5, 5]` and matched `k = 5` — while `k = 5 AND k > 5` came out empty. A wrong answer even
+/// UNOPTIMIZED, found by the 500k-seed rewrite fuzz once item 2715's planner change merged two filters into that
+/// order. Both bounds, both orders: the canonical form, and every spelling end to end, raw and optimized,
+/// against the per-row truth.
+#[test]
+fn an_exclusive_bound_meeting_an_equality_stays_exclusive() {
+    use crate::exec::fastpath::canonical_num_conj as c;
+    use crate::ir::CompareOp::*;
+    for bs in [
+        [(Gt, 5.0), (Eq, 5.0)],
+        [(Eq, 5.0), (Gt, 5.0)],
+        [(Lt, 5.0), (Eq, 5.0)],
+        [(Eq, 5.0), (Lt, 5.0)],
+    ] {
+        let k = c(&bs).unwrap();
+        let admits_5 = (k.lo < 5.0 || (k.lo == 5.0 && k.lo_incl))
+            && (k.hi > 5.0 || (k.hi == 5.0 && k.hi_incl));
+        assert!(!admits_5, "{bs:?} canonicalized to a range admitting 5");
+    }
+    // An INCLUSIVE bound at the threshold still admits it.
+    let k = c(&[(Ge, 5.0), (Eq, 5.0)]).unwrap();
+    assert!(k.lo == 5.0 && k.lo_incl && k.hi == 5.0 && k.hi_incl);
+
+    let st = {
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..12)
+            .map(|i| {
+                b.node(
+                    &["N"],
+                    &[
+                        ("score", n_val((i % 9) as f64)),
+                        ("name", Value::Str(format!("n{i}").into())),
+                    ],
+                )
+            })
+            .collect();
+        for i in 0..12 {
+            b.edge(ids[i], ids[(i * 5 + 1) % 12], "E");
+        }
+        b.build()
+    };
+    for (q, want) in [
+        (
+            "MATCH (a)-[:E]->(b) WHERE b.score > 5 AND b.score = 5 RETURN b.name AS n",
+            0usize,
+        ),
+        (
+            "MATCH (a)-[:E]->(b) WHERE b.score = 5 AND b.score > 5 RETURN b.name AS n",
+            0,
+        ),
+        (
+            "MATCH (a)-[:E]->(b) WHERE b.score < 5 AND b.score = 5 RETURN b.name AS n",
+            0,
+        ),
+        (
+            "MATCH (b) WHERE b.score > 5 AND b.score = 5 RETURN b.name AS n",
+            0,
+        ),
+        (
+            "MATCH (b) WHERE b.score >= 5 AND b.score = 5 RETURN b.name AS n",
+            1,
+        ),
+        (
+            "MATCH (b) WHERE b.score <= 5 AND b.score = 5 AND b.score >= 5 RETURN b.name AS n",
+            1,
+        ),
+        (
+            "MATCH (a)-[:E]->(b) WHERE b.score > 5 AND b.score = 5 RETURN count(*) AS c",
+            1,
+        ),
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (r, o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        assert_eq!(r.len(), want, "{q}: raw {r:?}");
+        assert_eq!(o, r, "{q}");
+        if q.contains("count(*)") {
+            assert!(r[0].contains('0'), "{q}: {r:?}");
+        }
+    }
+}
