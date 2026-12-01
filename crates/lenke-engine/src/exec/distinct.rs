@@ -509,8 +509,12 @@ pub(super) fn try_distinct_varlen_expr(input: &Plan, store: &Store) -> Option<Ba
     if !items.iter().all(|(_, e)| refs_only_slot(e, endpoint)) {
         return None;
     }
-    if !chain_has_varlen(chain) {
-        return None; // fixed chains keep the existing frontier/materialize path
+    // A fixed chain of two or more hops too (item 2691, item 2687's rule for this route): its path
+    // frontier is the fan-out to the hop count while the endpoint set is O(V). `RETURN DISTINCT z.k + 1`
+    // over three hops took 76 ms at fanout 6, `RETURN DISTINCT z.k, z.n % 5` 243. One hop keeps the
+    // existing path (no fan-out to save).
+    if !chain_has_varlen(chain) && fixed_hops(chain) < 2 {
+        return None;
     }
     let eps = distinct_chain_endpoints(chain, store)?;
     let n = eps.len();

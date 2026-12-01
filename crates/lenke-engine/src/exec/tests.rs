@@ -39132,7 +39132,10 @@ fn a_mixed_type_distinct_streams_on_the_byte_key() {
     }
     let st = b.build();
     let plan = optimized(
-        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k AS k",
+        // `x.k`, not the endpoint's `z.k`: since item 2691 an endpoint-only DISTINCT over two or
+        // more hops reads the deduped endpoint SET above this streamed route. An intermediate slot
+        // keeps the shape here, and its column is the same mixed-type `Gen`.
+        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT x.k AS k",
         &st,
     );
     let Plan::Distinct { input } = &plan else {
@@ -41841,4 +41844,51 @@ fn a_size_of_collect_list_is_a_count() {
     let w = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH collect(z.k) AS l RETURN ";
     check(format!("{w}size(l) AS c, l AS m"), 1);
     check(format!("{w}size(l) AS c"), 0);
+}
+
+// ---- item 2691: an endpoint-expression DISTINCT over 2+ fixed hops reads the endpoint set ---------
+
+/// `try_distinct_varlen_expr` serves a FIXED chain of two or more hops too: every answer against
+/// materialize-project-dedup, as multisets, on two fixtures — an expression, two columns, labeled and
+/// unlabeled, an intermediate and an endpoint filter, two and three hops — and the route's reach: it
+/// serves two and three hops and declines ONE (no fan-out to save). A faulting expression still raises.
+#[test]
+fn an_endpoint_expression_distinct_reads_the_endpoint_set_at_two_hops() {
+    let render = |b: Batch| -> Vec<String> {
+        let mut r: Vec<String> = (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect();
+        r.sort();
+        r
+    };
+    for st in [distinct_fixture(), null_bearing_fixture()] {
+        for (q, served) in [
+            ("MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k + 1 AS v", true),
+            ("MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS v, z.n % 5 AS w", true),
+            ("MATCH (a)-[:E]->(x)-[:E]->(z) WHERE x.k > 3 RETURN DISTINCT z.k * 2 AS v", true),
+            ("MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k < 40 RETURN DISTINCT z.k - 1 AS v", true),
+            ("MATCH (a)-[:E]->(z) RETURN DISTINCT z.k + 1 AS v", false),
+        ] {
+            let plan = optimized(q, &st);
+            let Plan::Distinct { input } = &plan else {
+                panic!("expected a Distinct plan: {q}");
+            };
+            assert_eq!(
+                super::distinct::try_distinct_varlen_expr(input, &st).is_some(),
+                served,
+                "{q}"
+            );
+            let want = super::distinct::distinct_batch(pull(input, &st, false).unwrap());
+            assert_eq!(render(pull(&plan, &st, false).unwrap()), render(want), "{q}");
+        }
+    }
+    let st = null_bearing_fixture();
+    let q = "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k / 0 AS v";
+    assert!(pull(&optimized(q, &st), &st, false).is_err(), "{q}");
 }

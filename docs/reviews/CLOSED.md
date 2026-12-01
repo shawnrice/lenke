@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2691: SHIPPED — an endpoint-expression DISTINCT over 2+ FIXED hops reads the deduped endpoint set: `RETURN DISTINCT z.k, z.n % 5` 242.4-243.6 -> 2.00-2.08 ms at fanout 6 (~120x), 565-580 -> 2.05-2.06 ms at fanout 8 (~280x); `RETURN DISTINCT z.k + 1` 75.6-75.7 -> 1.02-1.06 ms (~72x)
+
+### THE MECHANISM
+
+Round 9's other two DISTINCT rows, item 2687's recorded leftovers. `try_distinct_varlen_expr` already
+answered "every projected expression reads only the endpoint" by deduping the reachable endpoints
+(`distinct_chain_endpoints`), projecting over them, then deduping the projected rows — but only for a
+VAR-LENGTH chain (`chain_has_varlen`). A fixed three-hop chain fell to the general streamed DISTINCT,
+which projects every PATH (216 per source at fanout 6).
+
+### THE CHANGE (distinct.rs, `try_distinct_varlen_expr`)
+
+The gate admits a fixed chain of two or more hops too (`fixed_hops`, item 2687's rule). Exact for the
+route's own documented reason: the projection depends only on the endpoint, so deduping endpoints first
+cannot change the distinct result. An evaluation error declines (`.ok()?`), so the general path raises
+it. One hop keeps the existing path.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST (ms)
+    RETURN DISTINCT z.k, z.n % 5   (485 rows)  F=6  242.43-243.63 -> 2.00-2.08   ~120x
+                                               F=8  565.44-579.96 -> 2.05-2.06   ~280x
+    RETURN DISTINCT z.k + 1                    F=6   75.60-75.69  -> 1.02-1.06   ~72x
+    RETURN DISTINCT z.k        (item 2687's)   F=6    1.00-1.13   -> 0.98-1.05   flat
+    values('k').sum()          (CONTROL)       F=6   16.91-17.15  -> 16.77-17.22 flat
+    MEMORY F=8: 0.00 -> 0.00 MiB
+```
+
+### TEETH
+
+`an_endpoint_expression_distinct_reads_the_endpoint_set_at_two_hops` — on `distinct_fixture` and
+`null_bearing_fixture`, every answer against materialize-project-dedup as multisets: an expression, two
+columns, labeled and unlabeled, an intermediate and an endpoint filter, two and three hops; the route's
+REACH (serves 2-3 hops, declines one); a faulting expression still raises.
+
+`a_mixed_type_distinct_streams_on_the_byte_key` (item 2652) went RED — its two-hop `RETURN DISTINCT z.k`
+now takes this route ABOVE the streamed DISTINCT (rung precedence, the intended effect). Retargeted to
+`x.k`, an intermediate slot over the same mixed-type `Gen` column, which this route declines.
+
+Three mutants behind the baseline gate, all caught: `varlen-only`, `one-hop`, `swallow-error` (an
+evaluation error returning an empty projection instead of declining).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1507 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2690: SHIPPED — `size(collect_list([DISTINCT] x))` whose list is read only through `size` is `count([DISTINCT] x)`: GQL `RETURN size(collect(DISTINCT z.k))` over three hops 102.2-103.2 -> 0.79-0.81 ms at fanout 6 (~128x), 243.8-244.4 -> 0.94-0.96 ms at fanout 8 (~255x)
 
 ### THE MECHANISM
@@ -134332,7 +134379,7 @@ as a SET. One hop keeps the path frontier and the block driver.
     MEMORY: 0.00 MiB before and after (item 2651 had bounded it by streaming)
 ```
 
-**Recorded, not taken:** the two-column (243 ms) and expression (76 ms) DISTINCT routes, and the other
+**Recorded, not taken:** the ~~two-column (243 ms) and expression (76 ms) DISTINCT routes~~ (DONE item 2691: 2.0 / 1.0 ms), and the other
 round-9 spellings of the same question — `values('k').dedup().count()` 49 ms and
 `size(collect(DISTINCT z.k))` 104 ms — are unchanged; each is its own route.
 
