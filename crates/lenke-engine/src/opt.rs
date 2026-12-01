@@ -2447,6 +2447,43 @@ fn agg_is_order_free(a: &Agg) -> bool {
     )
 }
 
+/// Item 2661: Gremlin `fold().count(local)` — `Project [list_count(Slot(0))]` over a keyless
+/// `Aggregate` of ONE non-DISTINCT `Collect` — is the number of rows folded: Gremlin's `fold`
+/// (`AggFn::Collect`, unlike GQL's `collect_list`) KEEPS a null, so the list has exactly one element
+/// per row, and an empty input folds to `[]`, length 0 — what a row count gives. Rewritten to
+/// `count(*)` under the same name, the 4.3M-element list is never built (673.75 MiB at fanout 6),
+/// and the count-blind rule (item 2659) then peels the projection under it.
+///
+/// The folded argument is no longer evaluated, so it must be one that cannot RAISE: a slot, a
+/// property or a constant only.
+fn fold_count_local(input: &Plan, items: &[(String, Expr)]) -> bool {
+    let [(_, Expr::Call { name, args })] = items else {
+        return false;
+    };
+    if name != "list_count" || !matches!(args.as_slice(), [Expr::Slot(0)]) {
+        return false;
+    }
+    let Plan::Aggregate { keys, aggs, .. } = input else {
+        return false;
+    };
+    let [agg] = aggs.as_slice() else {
+        return false;
+    };
+    keys.is_empty()
+        && agg.func == AggFn::Collect
+        && !agg.distinct
+        && agg.frac.is_none()
+        && matches!(
+            agg.arg,
+            Some(Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_))
+        )
+}
+
+#[cfg(test)]
+pub(crate) fn fold_count_local_for_test(input: &Plan, items: &[(String, Expr)]) -> bool {
+    fold_count_local(input, items)
+}
+
 /// Is this aggregate a bare ROW count — `count(*)` / Gremlin `count()` — which reads no column?
 fn agg_is_row_count(a: &Agg) -> bool {
     a.func == AggFn::Count && a.arg.is_none() && !a.distinct && a.frac.is_none()
@@ -2533,6 +2570,29 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         // much as a sort — TinkerPop drops a traverser whose key is absent. The drop itself lives
         // in a separate `Filter(PropertyExists)` the lowering emits, so it would survive this
         // rewrite; the runtime element fault is the reason to decline, not the drop.
+        // Gremlin `fold().count(local)` is a ROW count (item 2661).
+        Plan::Project { input, items } if fold_count_local(&input, &items) => {
+            let (name, _) = items.into_iter().next().expect("one item, checked");
+            let Plan::Aggregate { input, keys, .. } = *input else {
+                unreachable!("fold_count_local checked an Aggregate")
+            };
+            (
+                Plan::Aggregate {
+                    input,
+                    keys,
+                    aggs: vec![Agg {
+                        func: AggFn::Count,
+                        arg: None,
+                        distinct: false,
+                        name,
+                        frac: None,
+                        null_on_empty: false,
+                        numeric_only: false,
+                    }],
+                },
+                true,
+            )
+        }
         // Armed only by `drop_inert_path_records`, over a plan that reads no path.
         Plan::PathRecord { input, .. } if PATH_RECORDS_INERT.with(|c| c.get()) => (*input, true),
         Plan::Aggregate { input, keys, aggs }

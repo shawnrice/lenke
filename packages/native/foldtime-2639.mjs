@@ -96,6 +96,10 @@ const SHAPES = {
   // Item 2660: tail(n) read from the end of the source list.
   g3tail: "g.V().out('E').out('E').out('E').values('n').tail(3)",
   g3tail50: "g.V().out('E').out('E').out('E').tail(50).values('k')",
+  // Item 2661: fold().count(local) is a row count; fold() itself still builds the list.
+  g3fold: "g.V().out('E').out('E').out('E').values('k').fold().count(local)",
+  g2foldv: "g.V().out('E').out('E').fold().count(local)",
+  g1foldlist: "g.V().out('E').values('k').fold()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

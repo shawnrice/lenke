@@ -39733,3 +39733,102 @@ fn tail_from_the_end_declines_a_fallible_body_and_tail_zero() {
         assert!(try_tail_from_the_end(input, *n, &st).is_none(), "{q}");
     }
 }
+
+// ---- item 2661: fold().count(local) is a row count ----------------------------------------------
+
+type ProjItems = Vec<(String, Expr)>;
+type FoldEdit<'a> = &'a dyn Fn(&mut ProjItems, &mut Vec<crate::ir::Agg>);
+
+/// Gremlin `fold().count(local)` answers as the RAW plan does — including an EMPTY input (`[]`,
+/// length 0) — and its optimized plan builds no list. `fold()` returning the list keeps its Collect.
+#[test]
+fn fold_count_local_is_a_row_count() {
+    for st in [cyclic_fixture(), distinct_fixture()] {
+        for (q, rewrites) in [
+            ("g.V().out().out().values('k').fold().count(local)", true),
+            ("g.V().both().fold().count(local)", true),
+            ("g.V().hasLabel('NoSuchLabel').fold().count(local)", true),
+            (
+                "g.V().hasLabel('NoSuchLabel').values('k').fold().count(local)",
+                true,
+            ),
+            ("g.V().out().values('k').fold()", false),
+        ] {
+            let raw = crate::gremlin::parse(q).unwrap();
+            let opt =
+                crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+            assert_eq!(
+                run_tracked(&opt, &st).unwrap(),
+                run_tracked(&raw, &st).unwrap(),
+                "{q}"
+            );
+            assert_eq!(!plan_has(&opt, "Collect"), rewrites, "{q}: {opt:?}");
+        }
+    }
+}
+
+/// The guard refuses every shape where `count(*)` would NOT be the list length, or where dropping
+/// the folded argument could drop a fault.
+#[test]
+fn fold_count_local_guard_refuses_the_lookalikes() {
+    let q = "g.V().out().values('k').fold().count(local)";
+    // Build the lookalikes from the raw fold shape.
+    let Plan::Project { input, items } = crate::gremlin::parse(q).unwrap() else {
+        panic!("expected a Project on top")
+    };
+    let Plan::Aggregate {
+        input: ain,
+        keys,
+        aggs,
+    } = *input
+    else {
+        panic!("expected the fold Aggregate")
+    };
+    let mk = |f: FoldEdit| {
+        let (mut its, mut ags) = (items.clone(), aggs.clone());
+        f(&mut its, &mut ags);
+        (
+            Plan::Aggregate {
+                input: ain.clone(),
+                keys: keys.clone(),
+                aggs: ags,
+            },
+            its,
+        )
+    };
+    let refused: Vec<(&str, (Plan, ProjItems))> = vec![
+        ("distinct", mk(&|_, a| a[0].distinct = true)),
+        (
+            "collect_list skips nulls",
+            mk(&|_, a| a[0].func = crate::ir::AggFn::CollectList),
+        ),
+        (
+            "a fallible argument",
+            mk(&|_, a| {
+                a[0].arg = Some(Expr::Call {
+                    name: "abs".to_string(),
+                    args: vec![Expr::Slot(0)],
+                })
+            }),
+        ),
+        (
+            "a second projected item",
+            mk(&|i, _| i.push(("x".to_string(), Expr::Slot(0)))),
+        ),
+        (
+            "two aggregates",
+            mk(&|_, a| {
+                let d = a[0].clone();
+                a.push(d)
+            }),
+        ),
+    ];
+    let (ok_in, ok_items) = mk(&|_, _| {});
+    assert!(
+        crate::opt::fold_count_local_for_test(&ok_in, &ok_items),
+        "the base shape must pass"
+    );
+    for (why, (p, its)) in refused {
+        assert!(!crate::opt::fold_count_local_for_test(&p, &its), "{why}");
+    }
+}

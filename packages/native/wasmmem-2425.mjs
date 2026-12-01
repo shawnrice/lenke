@@ -112,6 +112,7 @@ const SHAPES = {
   // Item 2659 discovery sweep, Gremlin round 3.
   g3where: "g.V().out('E').out('E').out('E').has('k', gt(50)).count()",
   g3fold: "g.V().out('E').out('E').out('E').values('k').fold().count(local)",
+  g2foldv: "g.V().out('E').out('E').fold().count(local)",
   g3mean: "g.V().out('E').out('E').out('E').values('k').mean()",
   g3max: "g.V().out('E').out('E').out('E').values('n').max()",
   g3groupsum: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').sum())",

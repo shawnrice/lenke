@@ -134150,6 +134150,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2661: SHIPPED — Gremlin `fold().count(local)` is a ROW count: `out()x3.values('k').fold().count(local)` built a 4.3M-element list to measure it, 673.75 / 1567.13 MiB at fanout 6 / 8 -> 0.00, and 31.5-32.0 -> 0.60 ms at fanout 4 (~50x)
+
+### THE REWRITE (opt.rs, `fold_count_local`)
+
+`Project [list_count(Slot(0))]` over a keyless `Aggregate` of ONE non-DISTINCT `Collect` -> `count(*)`
+under the same name. Gremlin's `fold` lowers to `AggFn::Collect`, which KEEPS a null (unlike GQL's
+`collect_list`, which skips one), so the list has exactly one element per input row, and an empty
+input folds to `[]`, length 0 — what a row count gives. The folded argument is no longer evaluated,
+so it must be one that cannot raise: a `Slot`, `Prop` or `Lit` only. The count then reaches item
+2659's count-blind peel and the existing hop-count routes.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                              peak HEAD -> POST     time HEAD -> POST (ms)
+    out()x3.values('k').fold().count(local) F=6   673.75 -> 0.00
+                                            F=8  1567.13 -> 0.00
+                                            F=4                     31.5-32.0 -> 0.60-0.61   ~50x
+                                            F=2                      3.9-4.0  -> 0.53-0.60
+    out()x2.fold().count(local)             F=6    82.50 -> 0.00    F=4: 12.4-13.9 -> 0.44-0.47
+    out().values('k').fold()  (the LIST is the answer; untouched)    1.38-1.42 -> 1.38-1.43   flat
+    hop3sum (CONTROL)                                                flat
+```
+
+### TEETH
+
+`fold_count_local_is_a_row_count` — raw against optimized on two fixtures, including an EMPTY input
+both bare and through `values`, and the plan must carry no `Collect`; a bare `fold()` must keep it.
+`fold_count_local_guard_refuses_the_lookalikes` — built from the real lowered shape: the base passes,
+and DISTINCT, `collect_list` (skips nulls), a fallible argument, a second projected item and a second
+aggregate are each refused.
+
+Mutants on a GREEN baseline (1477), every cargo suite, all five caught: `distinct-ok`,
+`collect-list-ok`, `any-arg-ok`, `rule-off`, `extra-items-ok`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0 (two `type` aliases in
+the test), cargo test 1477 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11
+passed, `bun run fuzz` 57 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0. Native `bun test`:
+the FIRST run reported 1476 / 1 and the failing test's name was not captured; two full reruns gave
+1477 / 0. Recorded as an unidentified transient, not as green.
+
 ## Item 2660: SHIPPED — Gremlin `tail(n)` reads FROM THE END of the source list: `out()x3.values('n').tail(3)` 179.31 / 395.06 MiB -> 0.00 at fanout 6 / 8, and 106.0-106.9 -> 0.53-0.54 ms (~200x)
 
 ### THE SHAPE
@@ -134212,7 +134253,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 
 ```text
     out()x3.path().count()                         OUT OF MEMORY 3286 MiB   <- this item
-    out()x3.values('k').fold().count(local)        673.75 MiB  (fold builds the 4.3M-value list)
+    out()x3.values('k').fold().count(local)        673.75 MiB  (fold builds the 4.3M-value list) <- DONE, item 2661 (0.00)
     out()x3.values('n').tail(3)                    179.31      (3 rows) <- DONE, item 2660 (0.00)
     as('a')..as('b').select('a','b').by('k').dedup().count()   154.69
     0.00: has(k, gt(50)).count(), mean(), max(), group().by(k).by(values(n).sum()),
