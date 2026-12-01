@@ -43305,3 +43305,73 @@ fn fold_unfold_under_an_aggregate_is_the_stream() {
         "a DISTINCT fold",
     );
 }
+
+// ---- item 2711: count(p) of a path bound by a non-optional chain is count(*) ------------------------------
+
+/// `count(p)` over a path bound by plain scans, filters and hops (fixed or variable-length) counts rows: the
+/// rewrite drops the path read, so the plan stops materializing paths. Raw against optimized, and equal to the
+/// `count(*)` spelling; grouped and with a filter. NOT rewritten under OPTIONAL MATCH (an unmatched row binds a
+/// NULL path, which `count(p)` skips) nor for `count(DISTINCT p)`.
+#[test]
+fn count_of_a_bound_path_is_count_star() {
+    let st = distinct_fixture();
+    let reads_path = |p: &Plan| format!("{p:?}").contains("arg: Some(Path)");
+    let run = |q: &str| -> (Vec<String>, Vec<String>, bool) {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (mut r, mut o) = (
+            run_tracked(&raw, &st).unwrap(),
+            run_tracked(&opt, &st).unwrap(),
+        );
+        r.sort();
+        o.sort();
+        (r, o, reads_path(&opt))
+    };
+    for (q, star) in [
+        (
+            "MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p) AS c",
+            "MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c",
+        ),
+        (
+            "MATCH p = (a:P)-[:E]->(b)-[:E]->(z) WHERE z.k > 10 RETURN count(p) AS c",
+            "MATCH p = (a:P)-[:E]->(b)-[:E]->(z) WHERE z.k > 10 RETURN count(*) AS c",
+        ),
+        (
+            "MATCH p = (a:P)-[:E]->{1,2}(z) RETURN a.k AS k, count(p) AS c, sum(z.n) AS s",
+            "MATCH p = (a:P)-[:E]->{1,2}(z) RETURN a.k AS k, count(*) AS c, sum(z.n) AS s",
+        ),
+    ] {
+        let (r, o, reads) = run(q);
+        assert_eq!(o, r, "{q}");
+        assert!(!reads, "{q}: still reads the path");
+        assert_eq!(run(star).0, r, "{q} against count(*)");
+    }
+    let (r, o, reads) = run("MATCH p = (a:P)-[:E]->{1,2}(z) RETURN count(DISTINCT p) AS c");
+    assert_eq!(o, r, "count(DISTINCT p)");
+    assert!(reads, "count(DISTINCT p) must keep the path read");
+    // GQL binds no path over OPTIONAL MATCH, so hand-built: an unmatched optional row's path is NULL, and
+    // `count(p)` must not become `count(*)` there.
+    let optional = Plan::Aggregate {
+        input: Box::new(Plan::OptionalExpand {
+            input: Box::new(scan("P")),
+            from: 0,
+            dir: crate::ir::Dir::Out,
+            edge_label: vec!["NOPE".into()],
+            bind_edge: false,
+            keep_source: false,
+            landing_pred: None,
+        }),
+        keys: vec![],
+        aggs: vec![crate::ir::Agg {
+            func: crate::ir::AggFn::Count,
+            arg: Some(Expr::Path),
+            distinct: false,
+            name: "c".into(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        }],
+    };
+    let opt = crate::opt::optimize_indexed(optional.clone(), &st as &dyn crate::opt::IndexOracle);
+    assert!(reads_path(&opt), "OPTIONAL: {opt:?}");
+}

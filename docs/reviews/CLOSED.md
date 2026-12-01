@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2711: SHIPPED — `count(p)` of a path bound by a non-optional chain is `count(*)`: `MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p)` grew 420.38 MiB at fanout 6 (400.31 at 8) and then THREW the native-only trail ROW cap -> 0.00 MiB, 3.5-4.0 ms, answering 5159886 — the same answer and time as its `count(*)` spelling
+
+### THE MECHANISM
+
+Round 12's var-length memory row. `count(*)` over this pattern already took the counting route (0 MiB, 3.5 ms);
+`count(p)` read `Expr::Path`, so `set_path_need` left the `VarLength` at `Full` and the plan materialized every path
+— 5.16M of them, over the 1,000,000-row cap. Two spellings of one answer, a 420 MiB / throw-vs-answer gap: the
+"equivalent spellings must cost the same" class.
+
+### THE CHANGE (opt.rs, `path_never_null`)
+
+An `Aggregate` whose non-DISTINCT `Count(Path)` sits over a chain of `Scan` / `IndexSeek` / `RangeSeek` / `Filter` /
+`Expand` / `VarLength` gets `Count(*)` instead: such a chain produces a row only by walking a path, so `p` is never
+NULL there. Anything else (an OPTIONAL operator binds a NULL path on its unmatched row; a union, a subquery, a
+shortest path) is left alone, as is `count(DISTINCT p)`.
+
+### WHY THIS DOES NOT REOPEN ITEM 2698
+
+Item 2698 was declined for dropping the per-source HOP budget, which mirrors the TS matcher. This rewrite keeps the
+`VarLength`, and the count route (`var_length_count`) applies the same `StepBudget` and DECLINES to the raising walk
+when it is exhausted — so the queries that raise are unchanged. What `count(p)` stops hitting is the emitted-ROW cap,
+which `varlen.rs` documents as "native's own memory protection and has no TS twin": TS answers `count(p)` here, so
+native now agrees with it where it used to throw.
+
+### MEASURED (wasm, N=20,000)
+
+```text
+    count(p)   MEMORY  F=6  420.38 MiB, THREW trail row cap -> 0.00 MiB, rows 1
+                       F=8  400.31 MiB, THREW               -> 0.00 MiB, rows 1
+               TIME    F=6  (head: throws) -> 3.54-3.95 ms, 3 rounds
+    count(*)   (the same pattern, post)       3.53-3.95 ms — same answer, 5159886
+```
+
+### TEETH
+
+`count_of_a_bound_path_is_count_star` — raw against optimized and against the `count(*)` spelling, over var-length,
+fixed hops with a filter, and grouped with a sibling `sum`; the optimized plan no longer reads the path. Kept:
+`count(DISTINCT p)`, and a hand-built `OptionalExpand` (GQL binds no path over OPTIONAL MATCH).
+
+Three mutants behind the baseline gate, all caught: `rule-off`, `any-input`, `distinct-ok`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1525 + 4 + 13 + 727 + 0,
+`rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both
+logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2710: SHIPPED — Gremlin `fold().unfold()` under an aggregate is the folded stream: `out()x3.values('n').fold().unfold().sum()` grew 3714.88 MiB at fanout 6 (3512.00 at 8) and then THREW `E_RESOURCE_EXHAUSTED` -> 0.00 MiB, 20.8-22.3 ms, the SAME answer as `values('n').sum()` (17.1 ms)
 
 ### THE MECHANISM
@@ -134248,7 +134293,7 @@ Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hop
       out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop  <- DONE item 2709: 0.00
       out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity  <- DONE item 2710: 0.00
       RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
-      MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)
+      MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)  <- count(p) DONE item 2711: 0.00; sum(path_length(p)) still throws the row cap
       out()x3.sample(10).count()                   332.06 MiB, 31 ms
       WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms
     TIME:

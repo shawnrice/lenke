@@ -328,6 +328,7 @@ const SHAPES = {
   q12collectgrp:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, collect(z.n) AS l',
   q12varpath: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p) AS c',
+  q12varstar: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c',
   q12pathlen: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN sum(path_length(p)) AS s',
   q12distinct2end:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k AS g, z.k AS h',
