@@ -167,6 +167,7 @@ const SHAPES = {
   q8nullif: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(nullif(z.k, 3)) AS s',
   q8abs: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(abs(z.k - 50)) AS s',
   q8size: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(size([z.k, z.n])) AS s',
+  q8two: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(2) AS s',
   q8crosseq: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*) AS c',
   q8zk: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN sum(z.k) AS s',
   g8mathby: "g.V().out('E').out('E').out('E').math('_ + 1').by('k').sum()",

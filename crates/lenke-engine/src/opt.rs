@@ -2661,29 +2661,53 @@ fn count_blind(p: &Plan) -> bool {
     // binder that divides by zero passed it and had its fault dropped
     // (`let-subquery-inline.test.ts`, "a ZERO-read binder is still EVALUATED"). Only reads that
     // cannot fail: a slot, a constant, a property, the path itself, and the vertex path render.
-    fn infallible(e: &Expr) -> bool {
-        match e {
-            Expr::Slot(_) | Expr::Lit(_) | Expr::Prop { .. } | Expr::Path => true,
-            Expr::Call { name, args } => {
-                name == "path_nodes" && matches!(args.as_slice(), [Expr::Path])
-            }
-            // Item 2674: a map / list LITERAL of infallible parts cannot raise either — its keys
-            // are literal strings — and a projection of one keeps every row (`omit_absent` drops
-            // ENTRIES, never rows). Gremlin `project('a','b').by('k').by('n').count()` lowers to
-            // exactly that and held 61.50 MiB at fanout 6 building maps nobody read.
-            Expr::MapLit { entries, .. } => entries.iter().all(|(_, v)| infallible(v)),
-            Expr::List { items } => items.iter().all(infallible),
-            // GQL's map literal `{a: ..}` is a `Record`; same reasoning.
-            Expr::Record { fields } => fields.iter().all(|(_, v)| infallible(v)),
-            _ => false,
-        }
-    }
     match p {
         Plan::PathRecord { .. } => true,
         Plan::Project { items, .. } => items.iter().all(|(_, e)| infallible(e)),
         Plan::MapSlot { value, .. } => infallible(value),
         _ => false,
     }
+}
+
+/// An expression that cannot RAISE — the whitelist `count_blind` (item 2659) and
+/// `fold_size_of_list_literal` (item 2682) share.
+fn infallible(e: &Expr) -> bool {
+    match e {
+        Expr::Slot(_) | Expr::Lit(_) | Expr::Prop { .. } | Expr::Path => true,
+        Expr::Call { name, args } => {
+            name == "path_nodes" && matches!(args.as_slice(), [Expr::Path])
+        }
+        // Item 2674: a map / list LITERAL of infallible parts cannot raise either — its keys
+        // are literal strings — and a projection of one keeps every row (`omit_absent` drops
+        // ENTRIES, never rows). Gremlin `project('a','b').by('k').by('n').count()` lowers to
+        // exactly that and held 61.50 MiB at fanout 6 building maps nobody read.
+        Expr::MapLit { entries, .. } => entries.iter().all(|(_, v)| infallible(v)),
+        Expr::List { items } => items.iter().all(infallible),
+        // GQL's map literal `{a: ..}` is a `Record`; same reasoning.
+        Expr::Record { fields } => fields.iter().all(|(_, v)| infallible(v)),
+        _ => false,
+    }
+}
+
+/// Item 2682: `size([e1, .., en])` / `cardinality(..)` over a list LITERAL of infallible items is the
+/// constant `n`. A list literal always evaluates to a `List` of exactly its item count (a NULL item is
+/// an element, not a hole), and no item can raise, so nothing is hidden. GQL
+/// `RETURN sum(size([z.k, z.n]))` built and dropped a two-element list per row: 188 ms at fanout 6
+/// against `sum(2)`'s 20. Applied to an aggregate's arguments, where it was priced.
+fn fold_size_of_list_literal(e: &Expr) -> Option<Expr> {
+    let Expr::Call { name, args } = e else {
+        return None;
+    };
+    if !matches!(name.as_str(), "size" | "cardinality") {
+        return None;
+    }
+    let [Expr::List { items }] = args.as_slice() else {
+        return None;
+    };
+    if !items.iter().all(infallible) {
+        return None;
+    }
+    Some(Expr::Lit(Value::Num(items.len() as f64)))
 }
 
 /// Does this `OrderPage` keep every row it is given, in whatever order?
@@ -2743,6 +2767,25 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
             },
             true,
         ),
+        // `size` of an infallible list literal is its item count (item 2682).
+        Plan::Aggregate { input, keys, aggs }
+            if aggs.iter().any(|a| {
+                a.arg
+                    .as_ref()
+                    .is_some_and(|x| fold_size_of_list_literal(x).is_some())
+            }) =>
+        {
+            let aggs = aggs
+                .into_iter()
+                .map(|mut a| {
+                    if let Some(f) = a.arg.as_ref().and_then(fold_size_of_list_literal) {
+                        a.arg = Some(f);
+                    }
+                    a
+                })
+                .collect();
+            (Plan::Aggregate { input, keys, aggs }, true)
+        }
         // An aggregate reads THROUGH a one-item projection (item 2680).
         Plan::Aggregate { input, keys, aggs }
             if agg_through_project(&input, &keys, &aggs).is_some() =>

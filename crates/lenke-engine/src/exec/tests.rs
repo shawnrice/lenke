@@ -41273,3 +41273,64 @@ fn an_implied_property_exists_is_dropped_from_a_filter() {
         false,
     );
 }
+
+// ---- item 2682: size() of an infallible list literal ---------------------------------------------
+
+/// `size([..])` / `cardinality([..])` over a list LITERAL of infallible items folds to its item count
+/// inside an aggregate argument. Raw against optimized on a graph where `k` is ABSENT on every fifth
+/// vertex (a NULL item is still an element); a FALLIBLE item must not fold and must still raise, and a
+/// non-literal argument (a string property) must not fold.
+#[test]
+fn size_of_an_infallible_list_literal_folds_to_its_count() {
+    let st = null_bearing_fixture();
+    let has_size = |p: &Plan| {
+        format!("{p:?}").contains("\"size\"") || format!("{p:?}").contains("\"cardinality\"")
+    };
+    for (q, folds, raises) in [
+        (
+            "MATCH (a:P)-[:E]->(z:P) RETURN sum(size([z.k, z.s])) AS s",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) RETURN sum(cardinality([z.k, 1, [z.k]])) AS s, count(*) AS c",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) RETURN a.s AS g, max(size([z.k])) AS m",
+            true,
+            false,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) RETURN sum(size([z.k / 0, 1])) AS s",
+            false,
+            true,
+        ),
+        (
+            "MATCH (a:P)-[:E]->(z:P) RETURN sum(size(z.s)) AS s",
+            false,
+            false,
+        ),
+        // Another function over a list literal is NOT its length (no `size` on either side, so the
+        // answer comparison is the check).
+        (
+            "MATCH (a:P)-[:E]->(z:P) RETURN sum(head([z.k, 1])) AS s",
+            true,
+            false,
+        ),
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (r, o) = (run_tracked(&raw, &st), run_tracked(&opt, &st));
+        assert_eq!(r.is_err(), raises, "the oracle: {q} {r:?}");
+        assert_eq!(o.is_err(), raises, "{q}");
+        if !raises {
+            let (mut rr, mut oo) = (r.unwrap(), o.unwrap());
+            rr.sort();
+            oo.sort();
+            assert_eq!(oo, rr, "{q}");
+        }
+        assert_eq!(!has_size(&opt), folds, "{q}: {opt:?}");
+    }
+}

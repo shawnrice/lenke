@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2682: SHIPPED — `size([..])` of an infallible list LITERAL folds to its item count inside an aggregate argument: GQL `RETURN sum(size([z.k, z.n]))` 187.5-190.8 -> 20.2-21.2 ms (9x), AT the `sum(2)` floor
+
+### THE MECHANISM
+
+Round-8's slowest remaining speed row. The aggregate's argument built a two-element `Value::List` per
+row — two property reads, one `Vec` allocation — only for `size` to read its length and drop it. A
+list literal always evaluates to a list of exactly its item count (a NULL item is an element, not a
+hole), so the length is known at plan time whenever no item can raise.
+
+### THE CHANGE (opt.rs, `fold_size_of_list_literal`)
+
+`size` / `cardinality` of `Expr::List { items }` with every item on the infallible whitelist becomes
+`Lit(Num(items.len()))`, applied to an aggregate's arguments (where it was priced). The whitelist that
+`count_blind` (items 2659 / 2674) kept as a nested fn is lifted to a module-level `infallible` and
+shared — the same exactness argument: a slot, constant, property, path, vertex-path render, or a
+map / list / record literal of those.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                  HEAD -> POST (ms)
+    RETURN sum(size([z.k, z.n]))           F=6  187.50-190.84 -> 20.17-21.23   ~9x
+    RETURN sum(2)  (the FLOOR, new probe row q8two)  20.25-21.20 -> 20.14-21.05  flat
+    RETURN sum(z.k)            (CONTROL)            20.53-20.66 -> 19.55-20.47  flat
+    values('k').sum()          (CONTROL)            17.05-17.11 -> 16.88-17.18  flat
+    hop3sum                    (CONTROL, F=4)        6.43-6.45  ->  6.17-6.42   flat
+```
+
+MEMORY: the shape's wasm peak is already 0.00 MiB at HEAD (round 8's 11.44 MiB was closed by a
+later streamed-fold item), so this is a speed item only.
+
+### TEETH
+
+`size_of_an_infallible_list_literal_folds_to_its_count` — raw against optimized on
+`null_bearing_fixture` (absent `k` on every fifth vertex): `size` and `cardinality`, a nested list
+item, a grouped `max`; a FALLIBLE item (`z.k / 0`) must not fold and still raises; a non-literal
+argument must not fold; and `head([z.k, 1])` — another function over a list literal — must keep its
+answer. That last case was ADDED after the `any-name` mutant (drop the function-name check) SURVIVED
+the first suite: nothing put a different function over a list literal.
+
+Four mutants behind the baseline gate, all caught: `rule-off`, `fallible-ok`, `off-by-one`,
+`any-name` (after the added case).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1498 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, native `bun test`
+1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0. `bun run fuzz`: the first sweep read 56 / 1
+on a RANDOM seed whose output was not captured; three re-runs with logs kept read 57 / 0 each. Not
+attributed — it may be the known rare residual (`gremlin-fuzz-families`) or owner decision #2's
+OPTIONAL MATCH divergence, but neither was confirmed. Next time keep the first sweep's log.
+
 ## Item 2681: SHIPPED — a `PropertyExists` implied by a null-rejecting comparison is dropped from a filter: Gremlin `values('k').is(gt(50)).sum()` 47.2-47.8 -> 27.5-27.7 ms (1.72x), now AT PARITY with `has('k', gt(50)).values('k').sum()` — the spelling gap items 2678 / 2680 / 2681 closed from 69 ms
 
 ### THE MECHANISM
@@ -134314,7 +134364,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
           (where(gt('a')).by('k') is not supported — a probe issue)
     time against a plain three-hop sum (17-22 ms):
           values('k').is(gt(50)).count()           126 ms   <- has('k', gt(50)).count() 0.95 ms: 133x
-          sum(size([z.k, z.n]))                    189
+          sum(size([z.k, z.n]))                    189   <- DONE item 2682: 20 ms (size of a literal folds)
           sum(coalesce(z.zz, z.k))                 104
           sum(nullif(z.k, 3))                       65
           sum(abs(z.k - 50)) 37, WHERE a.k = z.k 45, math('_ + 1').by('k') 39, sack(sum).by('k') 44
