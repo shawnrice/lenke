@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2745: PRICED, NOT TAKEN — round 15's fanout-8 re-census, and edge `SET`'s remaining 53 MiB is the NEW PROPERTY'S OWN STORAGE, paid once: overwriting an existing edge property grows nothing
+
+### ROUND 15 AT FANOUT 8 (wasm, N=20,000; after items 2737-2744)
+
+```text
+    q15setall      1.46 ms      q15edgeset     12.13 ms   52.63 MiB      q15insertnode    5.15
+    q15sethop     11.84         q15edgeremove   4.62                    q15insertedge    2.18
+    q15setcount    1.38         g15edgeprop    12.68      52.63 MiB      q15deletenode    2.52
+    q15removeall   0.91         g15propall      1.38                    q15deleteedge    1.62
+    q15setlabel    0.48         g15prophop     11.69                    q15deletewide    6.49
+    q15setwhere    0.71         g15propwhere    0.75
+```
+
+Every write row is now at or under ~12 ms for 160,000 rows. Only the two edge-`SET` rows still grow memory.
+
+### WHERE THE 53 MiB COMES FROM
+
+`wasmmem-2425.mjs` reports the high-water growth of ONE query on a fresh graph. A throwaway probe ran the same statement
+three times on one graph (fanout 8, 160,000 edges):
+
+```text
+    statement                                       run 0         run 1    run 2
+    MATCH (a:P)-[e:E]->(z:P) SET e.w = a.k         +33.44 MiB       0        0
+    MATCH (a:P)-[e:E]->(z:P) SET z.y = a.k         +14.06 MiB       0        0      (node control, same rows)
+    MATCH (a:P)-[e:E]->(z:P) RETURN count(e.w)          0           0        0
+```
+
+So the statement's working set (frontier, write run, undo log, change list) is ~14 MiB and is REUSED from then on, and
+the edge `SET`'s extra ~19 MiB is the first write of a NEW key: a `HashMap<u32, Value>` of 160,000 entries, plus the
+old table alive during each doubling. That memory is the property itself, and it is retained for as long as the
+property exists. An overwrite of an existing edge property costs nothing more.
+
+### LEVERS, PRICED
+
+- **Reserve the map's capacity when `set_edge_props` creates the key.** It saves only the doubling copies — a few MiB
+  of transient peak, nothing retained. Not taken: small, and it over-reserves when a run writes one edge many times.
+- **Columnar edge properties** (a dense typed column per key, as nodes have) would cut ~40+ bytes per edge-value to
+  ~8 for a numeric key. That is a storage redesign — the read path, the typed `edge_num` overlay, undo and codecs all
+  read `EdgeMap` — not one item. Recorded as the real lever.
+
+(The probe's edge generator did its LCG in f64, the defect `CLAUDE.md` warns about. Memory here depends only on the
+edge COUNT, not on where the edges point, so the reading stands. The probe was not committed.)
+
+GATES. Documentation only: `bun run fmt` / `fmt:check` 0.
+
 ## Item 2744: SHIPPED — a deleted node's undo record captures only its PRESENT cells, not every column in the store: deleting 20,000 one-property nodes from a store with ~52 property columns 37.4 -> 6.6 ms (5.7x); on the two-column fixture 2.95 -> 2.47
 
 ### PRICED (item 2743's floor named it; a wide row makes it visible)
