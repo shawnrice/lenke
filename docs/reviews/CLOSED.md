@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2692: SHIPPED — a correlated `COUNT { .. }` over a row-local body runs per BLOCK of outer rows: `MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) })` 20.25 -> 0.00 MiB at fanout 6, 71.94 -> 0.00 MiB at fanout 8, and 1.10-1.17x faster
+
+### THE MECHANISM
+
+Round 9's one memory row. A correlated `COUNT { body }` pulled the body ONCE over every outer row with a
+provenance column, then tallied the sub-rows per outer row (`evaluator.rs`, `Expr::CountSubquery`) — so
+every sub-row of every outer row existed at once: 720,000 two-hop sub-rows at fanout 6, all slots
+wide, to produce 20,000 numbers. `degree_count_subquery` (an unfiltered chain is a degree) does not
+take a LABELED or filtered body.
+
+### THE CHANGE (evaluator.rs, `blocked_count_subquery`)
+
+When the body is ROW-LOCAL (`arm_is_row_local`, item 2676's: `Row` under expands, filters, projections)
+and the outer batch exceeds one block, the body runs one block of outer rows at a time, the
+provenance column carrying each row's GLOBAL index, the tallies accumulating across blocks. Blocks are
+sized like the streamed fold's (a 1,024-row probe, then aiming at ~65,536 sub-rows). Exact: each outer
+row's sub-rows depend on that row alone. ANY error declines, and the caller re-runs the whole batch —
+so the error raised is the batched run's, where a block could meet a different fault first.
+`degree_count_subquery` still answers first. `arm_is_row_local` became `pub(super)`.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                      HEAD -> POST
+    sum(COUNT { 2 labeled hops })  MEMORY  F=6   20.25 MiB -> 0.00 MiB
+                                           F=8   71.94 MiB -> 0.00 MiB
+                                   TIME    F=6   8.18-8.86 -> 7.43-8.11 ms   1.10x
+                                           F=8  14.35-14.56 -> 12.48-12.56 ms 1.16x
+    EXISTS { .. } count            (sibling, untouched)  8.58-8.68 -> 8.53-8.59   flat
+    values('k').sum()              (CONTROL)            16.71-17.15 -> 16.84-17.03 flat
+```
+
+**Recorded, not taken:** `CollectSubquery`, `AggSubquery` and `Exists` run the same whole-batch
+provenance sub-run and could block the same way; none showed a peak in round 9's shapes.
+
+### TEETH
+
+`a_correlated_count_runs_per_block_of_outer_rows` — per-row counts at forced blocks 1 and 7 and the
+adaptive default against `with_fold_block(usize::MAX)` (one block, the batched run), each run asserting
+the blocked path RAN (a `cfg(test)` counter, `COUNT_SUB_BLOCKED`): a labeled chain, an endpoint filter,
+a filter CORRELATED to the outer row (`z.k < a.k`); and a faulting body raises the batched run's error.
+
+Three mutants behind the baseline gate, all caught: `local-prov` (block-local provenance), `never-block`,
+`drop-last-row`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1508 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2691: SHIPPED — an endpoint-expression DISTINCT over 2+ FIXED hops reads the deduped endpoint set: `RETURN DISTINCT z.k, z.n % 5` 242.4-243.6 -> 2.00-2.08 ms at fanout 6 (~120x), 565-580 -> 2.05-2.06 ms at fanout 8 (~280x); `RETURN DISTINCT z.k + 1` 75.6-75.7 -> 1.02-1.06 ms (~72x)
 
 ### THE MECHANISM
@@ -134407,7 +134456,7 @@ fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fu
 New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in both probes as `q9*` / `g9*`.
 
 ```text
-    peak: COUNT { (a)-[:E]->(x)-[:E]->(z) } summed per row  20.25 MiB; every other row 0.00
+    peak: COUNT { (a)-[:E]->(x)-[:E]->(z) } summed per row  20.25 MiB; every other row 0.00  <- DONE item 2692: 0.00
     time (plain three-hop sum: 17-20 ms):
       SPELLING GAPS — one question, several costs:
         distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 (DONE item 2687: 1.1) |

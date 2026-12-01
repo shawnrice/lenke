@@ -2870,6 +2870,13 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             if let Some(counts) = degree_count_subquery(body, *outer_width, store, batch) {
                 return Ok(Col::Num(counts));
             }
+            // A ROW-LOCAL body over many outer rows runs per BLOCK of them (item 2692): each outer
+            // row's sub-rows depend on that row alone, so the tallies are the same, and only one
+            // block's sub-rows are ever held. `MATCH (a:P) RETURN sum(COUNT { (a)-[:E]->(x:P)-[:E]->
+            // (z:P) })` held all 720,000 sub-rows at once: 20.25 MiB at fanout 6.
+            if let Some(counts) = blocked_count_subquery(body, store, batch) {
+                return Ok(Col::Num(counts));
+            }
             // Correlated count: same provenance-tagged sub-run as EXISTS, but TALLY
             // the sub-rows per outer row instead of a boolean any().
             let n = batch.rows();
@@ -3102,4 +3109,55 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             Col::Gen(out)
         }
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many correlated `COUNT { .. }` evaluations ran BLOCKED (item 2692), for the tests.
+    pub(crate) static COUNT_SUB_BLOCKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Item 2692: a correlated `COUNT { body }` over a ROW-LOCAL body, run one BLOCK of outer rows at a
+/// time with the provenance column carrying each row's GLOBAL index, so the tallies are those of the
+/// one batched run while only one block's sub-rows exist. Blocks are sized from the observed sub-rows
+/// per outer row (a first probe block, then aiming at ~65,536 sub-rows), as the streamed fold does.
+/// `None` — the caller runs the whole batch — for a non-row-local body, a batch that fits one block,
+/// or ANY error: re-running the whole batch raises exactly the error the batched run raises, where a
+/// block could meet a different fault first.
+fn blocked_count_subquery(body: &Plan, store: &Store, batch: &Batch) -> Option<Vec<f64>> {
+    const FIRST: usize = 1024;
+    const TARGET_ROWS: usize = 65_536;
+    const MAX_BLOCK: usize = 65_536;
+    let forced = super::aggregation::forced_fold_block().map(|b| b.max(1));
+    let n = batch.rows();
+    if n <= forced.unwrap_or(FIRST) || !super::arm_is_row_local(body) {
+        return None;
+    }
+    let prov = batch.slots.len();
+    let mut counts = vec![0f64; n];
+    let (mut start, mut block, mut sub_rows) = (0usize, forced.unwrap_or(FIRST), 0usize);
+    while start < n {
+        let end = start.saturating_add(block).min(n);
+        let rows: Vec<usize> = (start..end).collect();
+        let mut slots: Vec<Col> = batch.slots.iter().map(|c| c.gather(&rows)).collect();
+        slots.push(Col::Num((start..end).map(|i| i as f64).collect()));
+        let survivors = pull_body(body, store, &Batch::of(slots)).ok()?;
+        let Some(Col::Num(ids)) = survivors.slots.get(prov) else {
+            return None;
+        };
+        for &id in ids {
+            let i = id as usize;
+            if i < n {
+                counts[i] += 1.0;
+            }
+        }
+        sub_rows += ids.len();
+        start = end;
+        block = forced.unwrap_or_else(|| {
+            (TARGET_ROWS.saturating_mul(start) / sub_rows.max(1)).clamp(1, MAX_BLOCK)
+        });
+    }
+    #[cfg(test)]
+    COUNT_SUB_BLOCKED.with(|c| c.set(c.get() + 1));
+    Some(counts)
 }

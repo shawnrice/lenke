@@ -5948,7 +5948,7 @@ fn combine_call_groups(
 /// `gather`, so the sidecar SURVIVES them and its presence alone would wave them through;
 /// `Aggregate` builds a fresh `Batch` and drops the sidecar, so it is caught twice over. (`Project`
 /// was listed with it until item 2676; it is row-local, and `pull_body` now hands the sidecar on.)
-fn arm_is_row_local(p: &Plan) -> bool {
+pub(super) fn arm_is_row_local(p: &Plan) -> bool {
     match p {
         Plan::Row => true,
         // `Reconverge` is here because the instrumentation put it here: every Gremlin branch

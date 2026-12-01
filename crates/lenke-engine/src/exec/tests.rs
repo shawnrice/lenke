@@ -41892,3 +41892,44 @@ fn an_endpoint_expression_distinct_reads_the_endpoint_set_at_two_hops() {
     let q = "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k / 0 AS v";
     assert!(pull(&optimized(q, &st), &st, false).is_err(), "{q}");
 }
+
+// ---- item 2692: a correlated COUNT { .. } runs per block of outer rows ---------------------------
+
+/// A row-local `COUNT { .. }` body over more outer rows than one block runs block by block, and every
+/// outer row's count is the one the whole-batch run gives — at forced blocks of 1 and 7 and the
+/// adaptive default, against `with_fold_block(usize::MAX)` (one block: the batched run). A labeled
+/// chain, an endpoint filter, a filter CORRELATED to the outer row, and a faulting body, whose error
+/// must be the batched run's.
+#[test]
+fn a_correlated_count_runs_per_block_of_outer_rows() {
+    let st = distinct_fixture();
+    let blocked = || super::evaluator::COUNT_SUB_BLOCKED.with(|c| c.get());
+    for q in [
+        "MATCH (a:P) RETURN a.n AS n, COUNT { (a)-[:E]->(x:P)-[:E]->(z:P) } AS c",
+        "MATCH (a) RETURN a.n AS n, COUNT { (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 40 } AS c",
+        "MATCH (a) RETURN a.n AS n, COUNT { (a)-[:E]->(x)-[:E]->(z) WHERE z.k < a.k } AS c",
+    ] {
+        let plan = optimized(q, &st);
+        let mut want = with_fold_block(usize::MAX, || run_tracked(&plan, &st)).unwrap();
+        want.sort();
+        for block in [Some(1usize), Some(7), None] {
+            let before = blocked();
+            let mut got = match block {
+                Some(b) => with_fold_block(b, || run_tracked(&plan, &st)).unwrap(),
+                None => run_tracked(&plan, &st).unwrap(),
+            };
+            got.sort();
+            assert_eq!(got, want, "block {block:?}: {q}");
+            assert!(
+                blocked() > before,
+                "block {block:?} did not run blocked: {q}"
+            );
+        }
+    }
+    let q = "MATCH (a) RETURN COUNT { (a)-[:E]->(x)-[:E]->(z) WHERE z.k / 0 > 1 } AS c";
+    let plan = optimized(q, &st);
+    let whole = with_fold_block(usize::MAX, || pull(&plan, &st, false)).map(|b| b.rows());
+    let split = with_fold_block(7, || pull(&plan, &st, false)).map(|b| b.rows());
+    assert!(whole.is_err(), "the oracle must raise: {q}");
+    assert_eq!(split, whole, "{q}");
+}
