@@ -4542,6 +4542,102 @@ impl Store {
         self.record_node_prop(node, key);
     }
 
+    /// Remove `key` from each node in order — exactly [`remove_prop`] per node (an undo record of the prior cell,
+    /// the cell made absent, a change record), with the per-KEY work once: the column lookup, the version advanced
+    /// by the count, the epoch stamped at the end (item 2741). A key under a property or range index, and bulk-load
+    /// mode, take `remove_prop` per node — index upkeep reads each old value.
+    pub fn remove_props(&mut self, key: &str, nodes: Vec<u32>) {
+        if nodes.is_empty() {
+            return;
+        }
+        if self.loading || self.index_on_base(key) || self.is_range_indexed(key) {
+            for node in nodes {
+                self.remove_prop(node, key);
+            }
+            return;
+        }
+        self.version = self.version.wrapping_add(nodes.len() as u64);
+        let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
+        let mut col = self.props.get_mut(key);
+        let (undo, changes) = (&mut self.undo, &mut self.changes);
+        for node in nodes {
+            let i = node as usize;
+            if let (Some(log), Some(k)) = (undo.as_mut(), &karc) {
+                let prev_present = col.as_ref().is_some_and(|c| c.present_at(i));
+                log.push(Undo::RestoreCell {
+                    node,
+                    key: k.clone(),
+                    prev_present,
+                    prev_value: match &col {
+                        Some(c) if prev_present => c.read(i),
+                        _ => Value::Null,
+                    },
+                });
+            }
+            if let Some(c) = col.as_mut() {
+                c.set_absent(i);
+            }
+            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+                ch.push(Change::NodeProp {
+                    node,
+                    key: k.clone(),
+                });
+            }
+        }
+        self.bump_epoch(key);
+    }
+
+    /// Remove `key` from each edge in order — exactly [`remove_edge_prop`] per edge (an undo record of the prior
+    /// value, the map entry dropped, the typed overlay's cell cleared, a change record), with the key's map, its
+    /// overlay entry and the shared key looked up once, the version advanced by the count and the epoch stamped at
+    /// the end (item 2741). A key that is an interval axis takes `remove_edge_prop` per edge (each re-indexes).
+    pub fn remove_edge_props(&mut self, key: &str, eids: Vec<u32>) {
+        if eids.is_empty() {
+            return;
+        }
+        if self.interval_uses_key(key) {
+            for eid in eids {
+                self.remove_edge_prop(eid, key);
+            }
+            return;
+        }
+        if !self.loading {
+            self.version = self.version.wrapping_add(eids.len() as u64);
+        }
+        let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
+        let mut map = self.edge_props.get_mut(key);
+        let mut overlay = if self.edge_num_fresh {
+            self.edge_num.get_mut(key)
+        } else {
+            None
+        };
+        let (undo, changes) = (&mut self.undo, &mut self.changes);
+        for eid in eids {
+            if let (Some(log), Some(k)) = (undo.as_mut(), &karc) {
+                log.push(Undo::RestoreEdgeCell {
+                    eid,
+                    key: k.clone(),
+                    prev: map.as_ref().and_then(|m| m.get(&eid)).cloned(),
+                });
+            }
+            if let Some(m) = map.as_mut() {
+                m.remove(&eid);
+            }
+            if let Some((_, present)) = overlay.as_mut() {
+                if let Some(p) = present.get_mut(eid as usize) {
+                    *p = false;
+                }
+            }
+            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+                ch.push(Change::EdgeProp {
+                    eid,
+                    key: k.clone(),
+                });
+            }
+        }
+        self.bump_epoch(key);
+    }
+
     /// Add `label` to a node's label set (`SET n:Label`). Idempotent — a no-op if
     /// already present. Transaction-logged so a rollback strips it again; a caller
     /// wanting constraint enforcement runs the deferred checks after.

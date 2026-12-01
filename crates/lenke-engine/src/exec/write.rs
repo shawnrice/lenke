@@ -60,16 +60,8 @@ pub(super) fn run_update(
                     }
                 }
                 crate::ir::SetOp::Remove { slot, key } => match batch.slot(*slot) {
-                    Col::Nodes(ids) => {
-                        for &id in ids {
-                            applied.push(Applied::Remove(id, key));
-                        }
-                    }
-                    Col::Edges(eids) => {
-                        for &e in eids {
-                            applied.push(Applied::RemoveEdge(e, key));
-                        }
-                    }
+                    Col::Nodes(ids) => applied.push(Applied::RemoveRun(key, ids.clone())),
+                    Col::Edges(eids) => applied.push(Applied::RemoveEdgeRun(key, eids.clone())),
                     _ => {}
                 },
                 crate::ir::SetOp::AddLabel { slot, label } => {
@@ -114,11 +106,11 @@ pub(super) fn run_update(
     for a in applied {
         match a {
             Applied::SetRun(key, writes) => store.set_props(key, writes),
-            Applied::Remove(node, key) => store.remove_prop(node, key),
+            Applied::RemoveRun(key, nodes) => store.remove_props(key, nodes),
             Applied::AddLabel(node, label) => store.add_label(node, label),
             Applied::RemoveLabel(node, label) => store.remove_label(node, label),
             Applied::SetEdgeRun(key, writes) => store.set_edge_props(key, writes),
-            Applied::RemoveEdge(eid, key) => store.remove_edge_prop(eid, key),
+            Applied::RemoveEdgeRun(key, eids) => store.remove_edge_props(key, eids),
             Applied::DeleteEdge(eid) => {
                 if let Some((u, v)) = store.edge_endpoints(eid) {
                     store.delete_edge(u, v, eid);

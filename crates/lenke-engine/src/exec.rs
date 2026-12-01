@@ -977,14 +977,16 @@ fn rows_from_batch(tail: &Plan, batch: &Batch, store: &Store) -> Rows {
 enum Applied<'a> {
     /// One `SET` op's node writes, in row order: applied by `Store::set_props` (item 2738).
     SetRun(&'a str, Vec<(u32, Value)>),
-    Remove(u32, &'a str),
+    /// One `REMOVE` op's nodes, in row order: applied by `Store::remove_props` (item 2741).
+    RemoveRun(&'a str, Vec<u32>),
     AddLabel(u32, &'a str),
     RemoveLabel(u32, &'a str),
     DeleteNode(u32, bool), // (node, detach)
     DeleteEdge(u32),       // eid
     /// One `SET` op's edge writes, in row order: applied by `Store::set_edge_props` (item 2739).
     SetEdgeRun(&'a str, Vec<(u32, Value)>),
-    RemoveEdge(u32, &'a str),
+    /// One `REMOVE` op's edges, in row order: applied by `Store::remove_edge_props` (item 2741).
+    RemoveEdgeRun(&'a str, Vec<u32>),
 }
 
 /// Pull a batch up through a (non-terminal) plan node. `track` is the plan-global

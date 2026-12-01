@@ -134150,6 +134150,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2741: SHIPPED — `REMOVE` takes the same-key run too (`Store::remove_props` / `remove_edge_props`): edge `REMOVE` over three hops' worth of edges 5.9 -> 3.3 ms (1.8x), whole-label node `REMOVE` 1.52 -> 0.93 (1.6x)
+
+### PRICED FIRST (the no-write floor, items 2738's instrument)
+
+The per-row `remove_prop` / `remove_edge_prop` stubbed to `black_box`, build-only: `q15edgeremove` 5.86 -> **1.15 ms**,
+`q15removeall` 1.52 -> **0.12**. So ~39 ns of each edge remove and ~70 of each node remove was the store call — the same
+per-row `touch`, `bump_epoch` hash, undo record, key lookups and change record items 2738/2739 batched for `SET`. (The
+census rows remove a key no element carries, which still writes an undo record and a change record per row, exactly as
+`remove_prop` does — kept.)
+
+### THE CHANGE
+
+- `remove_props(key, nodes)`: exactly `remove_prop` per node (undo of the prior cell taken from the column directly,
+  the cell made absent, change record), with the column looked up once, the version advanced by the count and the
+  epoch stamped at the end. Indexed keys and bulk-load mode fall back per node.
+- `remove_edge_props(key, eids)`: exactly `remove_edge_prop` per edge (undo of the prior value, the map entry dropped,
+  the typed overlay's cell cleared, change record), with the key's map, its OVERLAY entry and the shared key looked up
+  once. Interval-axis keys fall back per edge (each re-indexes its source node).
+- `run_update` collects a `REMOVE` op as `Applied::RemoveRun` / `RemoveEdgeRun` — the frontier column cloned once
+  instead of an `Applied` per row.
+
+### MEASURED (wasm, N=20,000, fanout 6, two rounds)
+
+```text
+    row              HEAD (2740)        POST
+    q15edgeremove    5.88 / 6.02   ->   3.38 / 3.29 ms
+    q15removeall     1.52 / 1.53   ->   0.89 / 0.97
+    q15sethop        8.69 / 8.71   ->   8.78 / 8.73      (control: untouched path)
+```
+
+### TEETH
+
+`batched_removes_match_the_per_element_removes`: Builder-built stores (edge overlay fresh), batched against per element —
+every node and edge cell, the overlay, the version, each key's epoch and the change list agree over present values, a
+stored null, a key nothing carries (no column, no map), an element removed twice, an INDEXED node key (seeks checked)
+and an overlaid edge key; then a rollback restores every cell. 2739's interval test gains a batched axis REMOVE that
+must take the edge out of the as-of window.
+
+Seven mutants behind the baseline gate, all caught — five ONLY by the new test: `node-version-once`,
+`node-fallback-off`, `edge-version-once`, `edge-prev-none`, `edge-no-overlay-clear`; `node-no-absent` by seven
+existing tests; `edge-interval-fallback-off` by the extended interval test (written for it, run on its own: FAILED).
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1554 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2740: FIXED — a WRONG ANSWER through the public API: an edge-property `SET` moved neither the store's version nor the key's epoch, so after `MATCH ()-[e:E]->() SET e.w = 2` a `liveQuery` with `deps: null` AND one with `deps: ['w']` both kept returning `w = 1` while a direct query returned 2. `set_edge_prop` / `set_edge_props` now `touch` and `bump_epoch` as `remove_edge_prop` always did
 
 ### FOUND BY ITEM 2739

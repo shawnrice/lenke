@@ -3406,4 +3406,122 @@ fn set_edge_props_on_an_interval_axis_keeps_the_index() {
     assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), vec![e]);
     st.set_edge_props("vt", vec![(e, n(9.5))]);
     assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), Vec::<u32>::new());
+    // Item 2741: a batched REMOVE of an axis takes the edge out of the index (an edge needs both axes).
+    st.set_edge_props("vt", vec![(e, n(12.0))]);
+    assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), vec![e]);
+    st.remove_edge_props("vf", vec![e]);
+    assert_eq!(overlap_eids(&st, 0, 10.0, 10.0), Vec::<u32>::new());
+}
+
+/// Item 2741: `remove_props` / `remove_edge_props` are `remove_prop` / `remove_edge_prop` per element with the per-key
+/// work done once. Two Builder-built stores (edge overlay FRESH) take the same removes, batched and per element, and
+/// must agree on every node and edge cell, the edge overlay, the version, each key's epoch and the committed change
+/// list; then a rolled-back transaction restores every cell. Covers present values, a stored null, a key no element
+/// carries (no column / no map), an element removed twice, an INDEXED node key (the per-node fallback; seeks checked)
+/// and an overlaid edge key.
+#[test]
+fn batched_removes_match_the_per_element_removes() {
+    let build = || {
+        let mut b = Builder::default();
+        let ids: Vec<u32> = (0..6)
+            .map(|i| {
+                b.node(
+                    &["P"],
+                    &[
+                        ("x", n(f64::from(i))),
+                        ("ix", n(f64::from(i % 2))),
+                        ("z", Value::Null),
+                    ],
+                )
+            })
+            .collect();
+        for i in 0..5 {
+            b.edge(ids[i], ids[i + 1], "R");
+        }
+        let mut st = b.build();
+        st.create_index("ix");
+        let eids: Vec<u32> = (0..5).map(|i| st.out(i)[0].eid).collect();
+        for &e in &eids {
+            st.set_edge_prop(e, "w", n(f64::from(e) + 0.5));
+        }
+        (st, eids)
+    };
+    let ((mut a, e), (mut b, _)) = (build(), build());
+    assert!(
+        a.edge_num_column("w").is_some(),
+        "the fixture's overlay is armed"
+    );
+    let node_runs: Vec<(&str, Vec<u32>)> = vec![
+        ("x", vec![1, 3, 1]),
+        ("z", vec![0, 2]),
+        ("absent", vec![4, 5]),
+        ("ix", vec![0, 1]),
+    ];
+    let edge_runs: Vec<(&str, Vec<u32>)> =
+        vec![("w", vec![e[1], e[3], e[1]]), ("absent", vec![e[0]])];
+    let snapshot = |st: &Store| -> Vec<String> {
+        let mut out = Vec::new();
+        for key in ["x", "z", "absent", "ix"] {
+            for node in 0..6 {
+                out.push(format!(
+                    "{key} {node} {} {:?}",
+                    st.has_prop(node, key),
+                    st.prop(node, key)
+                ));
+            }
+        }
+        for key in ["w", "absent"] {
+            for &eid in &e {
+                out.push(format!("{key} {eid} {:?}", st.edge_prop(eid, key)));
+            }
+        }
+        out
+    };
+    let before = snapshot(&a);
+    for st in [&mut a, &mut b] {
+        st.begin();
+    }
+    for (key, nodes) in &node_runs {
+        a.remove_props(key, nodes.clone());
+        for &node in nodes {
+            b.remove_prop(node, key);
+        }
+    }
+    for (key, eids) in &edge_runs {
+        a.remove_edge_props(key, eids.clone());
+        for &eid in eids {
+            b.remove_edge_prop(eid, key);
+        }
+    }
+    for st in [&mut a, &mut b] {
+        st.commit();
+    }
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert_ne!(snapshot(&a), before);
+    assert_eq!(
+        format!("{:?}", a.edge_num_column("w")),
+        format!("{:?}", b.edge_num_column("w"))
+    );
+    assert!(
+        a.edge_num_column("w").is_some(),
+        "a remove keeps the key overlaid"
+    );
+    assert_eq!(a.version(), b.version());
+    for key in ["x", "z", "absent", "ix", "w"] {
+        assert_eq!(a.epoch(key), b.epoch(key), "epoch {key}");
+    }
+    assert_eq!(a.last_commit_changes(), b.last_commit_changes());
+    assert_eq!(a.last_commit_changes().len(), 13); // 3 + 2 + 2 + 2 node removes, 3 + 1 edge removes
+    for st in [&a, &b] {
+        let mut zero = st.index_lookup("ix", &n(0.0)).expect("indexed");
+        zero.sort_unstable();
+        assert_eq!(zero, vec![2, 4], "node 0's entry left with its value");
+    }
+
+    let committed = snapshot(&a);
+    a.begin();
+    a.remove_props("x", vec![0, 2, 4]);
+    a.remove_edge_props("w", vec![e[0], e[2]]);
+    a.rollback();
+    assert_eq!(snapshot(&a), committed);
 }
