@@ -40552,3 +40552,88 @@ fn a_multi_hop_where_count_is_keeps_the_right_rows() {
         gql("MATCH (a) WHERE COUNT { MATCH (a)<-[]-() } > 3 RETURN a.k AS k")
     );
 }
+
+// ---- item 2673: a projection at the end of a reducing local() ---------------------------------
+
+/// `local(<hops>.values(k) / id() / label() .fold() / .count())` answered [] / 0 per vertex — the
+/// trailing projection dropped the provenance column. On a graph where `k` is ABSENT on every fifth
+/// vertex, against oracles that take another route: per-vertex list LENGTHS and counts against GQL's
+/// `COUNT { .. WHERE b.k IS NOT NULL }`, the TOTAL of every folded value against a plain
+/// `values('k').sum()`, `id()` / `label()` fold lengths against the per-vertex out-count, at one and
+/// two hops.
+#[test]
+fn a_projection_ending_a_reducing_local_keeps_its_rows() {
+    let st = null_bearing_fixture();
+    let col = |q: &str| -> Vec<String> {
+        let p = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let b = pull(&p, &st, false).unwrap();
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+            .collect()
+    };
+    let gql_col = |q: &str| -> Vec<String> {
+        let b = pull(&optimized(q, &st), &st, false).unwrap();
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slot(0).value_at(i)))
+            .collect()
+    };
+    for (hops, pat) in [
+        ("out()", "(a)-[]->(b)"),
+        ("out().out()", "(a)-[]->()-[]->(b)"),
+    ] {
+        let want = gql_col(&format!(
+            "MATCH (a) RETURN COUNT {{ MATCH {pat} WHERE b.k IS NOT NULL }} AS c"
+        ));
+        assert!(want.iter().any(|v| v != "Num(0.0)"), "{hops}");
+        assert_eq!(
+            col(&format!(
+                "g.V().local({hops}.values('k').fold()).count(local)"
+            )),
+            want,
+            "{hops} fold"
+        );
+        assert_eq!(
+            col(&format!("g.V().local({hops}.values('k').count())")),
+            want,
+            "{hops} count"
+        );
+        assert_eq!(
+            col(&format!(
+                "g.V().local({hops}.values('k').fold()).unfold().sum()"
+            )),
+            col(&format!("g.V().{hops}.values('k').sum()")),
+            "{hops} total"
+        );
+        let deg = col(&format!("g.V().local({hops}.count())"));
+        assert_eq!(
+            col(&format!("g.V().local({hops}.id().fold()).count(local)")),
+            deg,
+            "{hops} id"
+        );
+        assert_eq!(
+            col(&format!("g.V().local({hops}.label().fold()).count(local)")),
+            deg,
+            "{hops} label"
+        );
+    }
+    assert_eq!(
+        col("g.V().local(out().label().fold()).unfold().dedup()"),
+        vec!["Str(\"P\")"]
+    );
+    // A projection that can RAISE is not peeled from a count: its fault must still surface.
+    let raw = |q: &str| {
+        let p = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}")),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        pull(&p, &st, false)
+    };
+    assert!(
+        raw("g.V().out().values('k').math('_ / 0')").is_err(),
+        "the oracle must raise"
+    );
+    assert!(raw("g.V().local(out().values('k').math('_ / 0').count())").is_err());
+}

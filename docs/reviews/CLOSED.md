@@ -134150,6 +134150,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2673: FIXED — a WRONG ANSWER: Gremlin `local(<hops>.values(k) / id() / label() .fold())` answered `[]` per vertex and `local(<hops>.values(k).count())` answered 0, ONE hop included — the trailing projection dropped the provenance column
+
+### THE MECHANISM
+
+The OPEN item 2672 recorded. Item 2671's reducing `local()` arms lower to a correlated
+`CollectSubquery` / `CountSubquery`, whose exec reads the provenance column back from the body's
+survivors. `values('k')`, `id()` and `label()` lower to a `Project`, and a projection REPLACES the
+batch's slots — so a body ending in one returned rows with NO provenance column, and every outer row
+got nothing: `local(out().values('k').fold())` → `[]`, `local(out().values('k').count())` → `0` (4
+expected), at any hop count. Bare `local(out().fold())` / `.count()` carry no projection and were right.
+Pre-existing (the pre-2671 build answers the same).
+
+### THE FIX (gremlin.rs, the `local` arm)
+
+- **fold**: when the folded argument is the projection's own output (`Slot(0)`) and the projection
+  has one item, fold that item's expression over the chain beneath it. The subquery evaluates it per
+  surviving row, so a fault raises exactly as before.
+- **count**: a 1:1 projection does not change a row count, so `peel_count_projection` drops a
+  single-item one — ONLY when its item cannot raise (a property, a slot, a constant, `element_id` /
+  `element_label` of a slot); a dropped fault would become a count. Otherwise the old lowering stands.
+
+The `values(k)` lowering keeps its `PropertyExists` filter BENEATH the projection, so a vertex without
+`k` is still not counted or folded.
+
+### TEETH
+
+`a_projection_ending_a_reducing_local_keeps_its_rows` — on `null_bearing_fixture` (`k` ABSENT on every
+fifth vertex), at one and two hops, every oracle another route: per-vertex fold LENGTHS
+(`count(local)`) and `values(k).count()` against GQL's `COUNT { MATCH .. WHERE b.k IS NOT NULL }`; the
+TOTAL of every folded value against a plain `values('k').sum()`; `id()` / `label()` fold lengths
+against the per-vertex out-count; the folded labels are `"P"`; and a FALLIBLE projection
+(`math('_ / 0')`) is not peeled from a count — the query still raises.
+
+Four mutants behind the baseline gate, each caught by this test ALONE: `count-peel-off`,
+`fold-peel-off`, `peel-any-item` (peel even a fallible item), `infallible-all`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1489 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2672: FIXED — a WRONG ANSWER: Gremlin `where(<two or more hops>.count().is(<pred>))` kept NO rows (`where(out().out().count().is(gt(3)))` → 0 rows where every vertex qualifies). Found auditing item 2671's siblings; one more pre-existing wrong answer recorded, not fixed
 
 ### THE AUDIT (item 2671's follow-up)
@@ -134205,7 +134245,7 @@ the cross-engine fuzzer pass on HEAD's lowering). Two SURVIVE as EQUIVALENT: `in
 correlated count places provenance at `batch.slots.len()` and reads `outer_width` only in its one-hop
 degree shortcut.
 
-### OPEN — recorded, NOT fixed (one item per tick)
+### ~~OPEN — recorded, NOT fixed (one item per tick)~~ FIXED item 2673 (the projection dropped provenance, as guessed)
 
 **`local(<hops>.values('k').fold())` / `.id().fold()` answer an EMPTY list per vertex, one hop
 included** (`k` is present on every vertex of `cyclic_fixture`). Not 2671's numbering: one hop is

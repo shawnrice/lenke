@@ -555,6 +555,25 @@ fn key_present_gate(key_exprs: &[&Expr]) -> Option<Expr> {
 /// Aggregate(count(*)) <- chain` — as `pred` with its `Slot(0)` (the count) replaced by a correlated
 /// `CountSubquery` over the chain. `None` for any other shape, or a predicate holding something
 /// [`subst_slot0`] does not walk — the caller then keeps its Exists lowering.
+/// Item 2673: a correlated count's body ending in a single-item `Project` whose item cannot RAISE
+/// (`values(k)`, `id()`, `label()`, a slot, a constant) is that chain without the projection — the
+/// projection keeps every row one for one, and it would drop the provenance column the count reads.
+/// Anything else is returned unchanged.
+fn peel_count_projection(body: Box<Plan>) -> Box<Plan> {
+    let infallible = |e: &Expr| match e {
+        Expr::Prop { .. } | Expr::Slot(_) | Expr::Lit(_) => true,
+        Expr::Call { name, args } => {
+            matches!(name.as_str(), "element_id" | "element_label")
+                && matches!(args.as_slice(), [Expr::Slot(_)])
+        }
+        _ => false,
+    };
+    match *body {
+        Plan::Project { input, items } if items.len() == 1 && infallible(&items[0].1) => input,
+        other => Box::new(other),
+    }
+}
+
 fn where_count_is(body: &Plan, width: usize) -> Option<Expr> {
     match body {
         Plan::Filter { input, pred } => match input.as_ref() {
@@ -5475,6 +5494,12 @@ impl Parser {
                             && matches!(aggs[0].func, AggFn::Count) =>
                     {
                         self.expect(&Tok::RParen)?;
+                        // ITEM 2673: a trailing `values(k)` / `id()` / `label()` is a `Project`, and a
+                        // projection REPLACES the batch's slots — dropping the provenance column the
+                        // correlated count reads back, so `local(out().values('k').count())` was 0 for
+                        // every vertex. A 1:1 projection does not change a row count, so drop it —
+                        // only when its item cannot raise (a dropped fault would become a count).
+                        let input = peel_count_projection(input);
                         let expr = Expr::CountSubquery {
                             body: input,
                             outer_width: width,
@@ -5500,6 +5525,21 @@ impl Parser {
                         // The body was parsed past the provenance column (`width + 1`, above), so
                         // its folded scalar is already in the exec's slot numbering.
                         let scalar = aggs[0].arg.clone().unwrap_or(Expr::Slot(self.current));
+                        // ITEM 2673: a trailing single-item `Project` (`values(k)`, `id()`,
+                        // `label()`) drops the provenance column the collect reads back — every
+                        // `local(out().values('k').fold())` was []. Fold the item's expression
+                        // over the chain beneath it instead; the subquery evaluates it per
+                        // surviving row, so a fault is raised exactly as before.
+                        let (input, scalar) = match (*input, scalar) {
+                            (
+                                Plan::Project {
+                                    input: chain,
+                                    mut items,
+                                },
+                                Expr::Slot(0),
+                            ) if items.len() == 1 => (chain, items.remove(0).1),
+                            (other, scalar) => (Box::new(other), scalar),
+                        };
                         let expr = Expr::CollectSubquery {
                             body: input,
                             scalar: Box::new(scalar),
