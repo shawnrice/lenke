@@ -326,7 +326,39 @@ pub fn optimize_indexed(plan: Plan, idx: &dyn IndexOracle) -> Plan {
         None => plan,
     };
     let plan = drop_unread_group_binds(plan);
+    let plan = drop_inert_path_records(plan, idx);
     set_path_need(plan)
+}
+
+thread_local! {
+    // Set only while `drop_inert_path_records` re-runs the fixpoint over a plan that reads no path.
+    static PATH_RECORDS_INERT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Item 2659: a `PathRecord` only WRITES the lineage's step-history, yet `needs_lineage` counts it
+/// as a reader (it must — a recorded step is useless untracked), so a plan whose only path READER
+/// was rewritten away still tracks lineage for records nobody reads. Gremlin `out()x3.path().count()`
+/// is that plan once the count-blind rule has peeled the `path()` projection: a `PathRecord` per
+/// hop, no reader, and wasm ran out of memory at fanout 6 (3.29 GB) carrying the lineage. A record
+/// also hides the chain from every streamed and frontier route, none of which knows the node.
+///
+/// So: re-run the fixpoint with the drop rule armed, and keep the result ONLY if it no longer needs
+/// lineage at all — then no `Expr::Path`, `tree()`, `otherV` or other reader is left, and the records
+/// were pure writes (`pull` / `pull_body` skip a record without a lineage). Otherwise the original
+/// plan stands. Runs only for a plan that tracks lineage, which every `PathRecord` forces.
+fn drop_inert_path_records(plan: Plan, idx: &dyn IndexOracle) -> Plan {
+    use crate::exec::render::needs_lineage;
+    if !needs_lineage(&plan) {
+        return plan;
+    }
+    PATH_RECORDS_INERT.with(|c| c.set(true));
+    let stripped = fixpoint(plan.clone(), idx);
+    PATH_RECORDS_INERT.with(|c| c.set(false));
+    if needs_lineage(&stripped) {
+        plan
+    } else {
+        stripped
+    }
 }
 
 /// A quantified subpath group appends one per-rep LIST column per inner variable it binds
@@ -2415,6 +2447,43 @@ fn agg_is_order_free(a: &Agg) -> bool {
     )
 }
 
+/// Is this aggregate a bare ROW count — `count(*)` / Gremlin `count()` — which reads no column?
+fn agg_is_row_count(a: &Agg) -> bool {
+    a.func == AggFn::Count && a.arg.is_none() && !a.distinct && a.frac.is_none()
+}
+
+/// Is this operator INVISIBLE to a row count above it (item 2659)? It must keep every row, one for
+/// one, and must not be able to RAISE — dropping a fault would turn an error into a count:
+///
+/// - `PathRecord` only extends the lineage sidecar;
+/// - a `Project` / `MapSlot` whose expressions are on the infallible WHITELIST below, where the
+///   Gremlin vertex path `path_nodes(Path)` counts: it renders each lineage node and has no failure
+///   arm. `path_values` (`path().by(k)`) is not on it and is kept.
+///
+/// Gremlin `out()x3.path().count()` held every path WITH its lineage — wasm ran out of memory at
+/// fanout 6 (3.29 GB) to return one number. With these peeled, no `Expr::Path` is left, lineage is
+/// off, and the count reaches the streamed routes.
+fn count_blind(p: &Plan) -> bool {
+    // A WHITELIST, not `!can_raise`: `can_raise` is deliberately permissive (its catch-all is
+    // `false`, for index seeding — see its doc), and a `COUNT { … }` / `VALUE { … }` subquery
+    // binder that divides by zero passed it and had its fault dropped
+    // (`let-subquery-inline.test.ts`, "a ZERO-read binder is still EVALUATED"). Only reads that
+    // cannot fail: a slot, a constant, a property, the path itself, and the vertex path render.
+    let infallible = |e: &Expr| match e {
+        Expr::Slot(_) | Expr::Lit(_) | Expr::Prop { .. } | Expr::Path => true,
+        Expr::Call { name, args } => {
+            name == "path_nodes" && matches!(args.as_slice(), [Expr::Path])
+        }
+        _ => false,
+    };
+    match p {
+        Plan::PathRecord { .. } => true,
+        Plan::Project { items, .. } => items.iter().all(|(_, e)| infallible(e)),
+        Plan::MapSlot { value, .. } => infallible(value),
+        _ => false,
+    }
+}
+
 /// Does this `OrderPage` keep every row it is given, in whatever order?
 ///
 /// A `limit`, or a `skip` past the first row, changes WHICH rows reach what is above it and is
@@ -2464,6 +2533,29 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         // much as a sort — TinkerPop drops a traverser whose key is absent. The drop itself lives
         // in a separate `Filter(PropertyExists)` the lowering emits, so it would survive this
         // rewrite; the runtime element fault is the reason to decline, not the drop.
+        // Armed only by `drop_inert_path_records`, over a plan that reads no path.
+        Plan::PathRecord { input, .. } if PATH_RECORDS_INERT.with(|c| c.get()) => (*input, true),
+        Plan::Aggregate { input, keys, aggs }
+            if keys.is_empty()
+                && !aggs.is_empty()
+                && aggs.iter().all(agg_is_row_count)
+                && count_blind(&input) =>
+        {
+            let inner = match *input {
+                Plan::PathRecord { input, .. }
+                | Plan::Project { input, .. }
+                | Plan::MapSlot { input, .. } => input,
+                _ => unreachable!("count_blind admits only these three"),
+            };
+            (
+                Plan::Aggregate {
+                    input: inner,
+                    keys,
+                    aggs,
+                },
+                true,
+            )
+        }
         Plan::Aggregate { input, keys, aggs } => match *input {
             Plan::OrderPage {
                 input: inner,

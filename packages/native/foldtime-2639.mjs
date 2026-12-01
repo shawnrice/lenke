@@ -89,6 +89,10 @@ const SHAPES = {
   g3range: "g.V().out('E').out('E').out('E').order().by('k').range(5, 15).values('n')",
   // Item 2657: dedup().by('k') keys a MapSlot column; streaming_chain now accepts MapSlot.
   g3dedupby: "g.V().out('E').out('E').out('E').dedup().by('k').values('n')",
+  // Item 2659: a row count over path() needs no path; path() rows still do (and pay the re-run).
+  g3path: "g.V().out('E').out('E').out('E').path().count()",
+  g2pathrows: "g.V().out('E').out('E').path().limit(50)",
+  g1pathby: "g.V().out('E').path().by('k').count()",
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

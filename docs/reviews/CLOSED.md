@@ -134150,6 +134150,88 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2659: SHIPPED — a row count is blind to `path()`: Gremlin `out()x3.path().count()` ran wasm OUT OF MEMORY at fanout 6 (3.29 GB) to return ONE number; now 0.00 MiB, and 696 -> 0.54 ms at fanout 4 (~1300x)
+
+### THE DISCOVERY SWEEP, Gremlin round 3 (`alloc:wasm`, N=20,000, F=6)
+
+```text
+    out()x3.path().count()                         OUT OF MEMORY 3286 MiB   <- this item
+    out()x3.values('k').fold().count(local)        673.75 MiB  (fold builds the 4.3M-value list)
+    out()x3.values('n').tail(3)                    179.31      (3 rows)
+    as('a')..as('b').select('a','b').by('k').dedup().count()   154.69
+    0.00: has(k, gt(50)).count(), mean(), max(), group().by(k).by(values(n).sum()),
+          repeat(out()).times(3).count(), has(k,3).limit(5), both()x2.count(),
+          order().by(k).range(5,15), groupCount().by('s'), dedup().fold().count(local)
+```
+
+### THE MECHANISM — two layers, both needed
+
+`path().count()` lowers to `Aggregate(count) { PathRecord { Project [path_nodes(Path)] { PathRecord
+{ Expand { PathRecord { Expand { Scan }}}}}}}`. The count reads no column, yet (1) the `path()`
+projection reads `Expr::Path`, and (2) `needs_lineage` counts every `PathRecord` as a reader — it
+must, a recorded step is useless untracked — so lineage stays on even with no path READ left. And no
+streamed or frontier route knows `PathRecord`, so the chain also cannot stream.
+
+### THE CHANGE (opt.rs)
+
+1. **`count_blind`** — under a keyless `Aggregate` whose aggregates are all bare row counts
+   (`count(*)`: no arg, not DISTINCT), peel a `PathRecord`, or a `Project` / `MapSlot` whose
+   expressions are all on an INFALLIBLE WHITELIST: `Slot`, `Lit`, `Prop`, `Path`, and
+   `path_nodes(Path)`. Peeling a projection that can RAISE would turn an error into a count.
+2. **`drop_inert_path_records`** — after the fixpoint, for a plan that tracks lineage, re-run the
+   fixpoint with a `PathRecord` drop rule armed (a thread-local), and keep the result ONLY if it no
+   longer needs lineage at all: then no `Expr::Path`, `tree()`, `otherV` or other reader is left and
+   the records were pure writes, which `pull` / `pull_body` skip without a lineage. Else the original
+   plan stands.
+
+Measured: rule 1 alone took fanout 4 from 2125.75 to 1266.94 MiB and fanout 6 stayed OOM — the
+records in the hop chain held the lineage. Both together: 0.00.
+
+### THE FIRST WHITELIST WAS `!can_raise`, AND IT WAS WRONG
+
+`can_raise` is deliberately permissive — its catch-all is `false`, so index seeding is not blocked
+(its own doc). A `COUNT { … }` / `VALUE { … }` subquery binder that divides by zero passed it, and
+`LET c = COUNT { … 1 / 0 … } RETURN count(*)` ANSWERED instead of raising. The native suite caught it
+(`let-subquery-inline.test.ts`, "a ZERO-read binder is still EVALUATED"), not the cargo suites. Now a
+strict whitelist, and both subquery spellings are in the Rust test too.
+
+### MEASURED (wasm, 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                           peak HEAD -> POST           time HEAD -> POST
+    out()x3.path().count()   F=4   2125.75 MiB -> 0.00     694.2-702.6 -> 0.53-0.55 ms  ~1300x
+                             F=6   OUT OF MEMORY -> 0.00   F=2: 99.1-101.0 -> 0.37-0.38
+                             F=8   OUT OF MEMORY -> 0.00
+    out()x2.path().count()   F=6    909.00 -> 0.00
+    out().path().by('k').count() F=2                       9.3-9.8 -> 5.2-5.4   1.8x (outer record peeled;
+                                                           `path_values` stays — not whitelisted)
+    out()x3.path().by('k').count() F=4  2112.94 -> 1548.44 (still lineage, by design)
+    out()x2.path().limit(50)  F=2 (paths READ: records kept; pays the re-run)  44.5-45.1 -> 44.9-46.6  flat
+    hop3sum (CONTROL)                                       flat
+```
+
+The ~1300x is the count reaching the existing hop-count arithmetic once the chain is bare.
+
+### TEETH
+
+`a_row_count_over_path_drops_the_path_and_keeps_the_answer` — on the repeat-dense `cyclic_fixture`,
+raw against optimized (each run with lineage when it reads a path): three `path().count()` shapes
+must drop every `PathRecord` and lineage; `path().by('k').count()`, `path()` and `path().limit(7)`
+must keep them, rows identical (in order for the limit). `a_row_count_keeps_a_raising_or_read_projection`
+— three raising GQL spellings (`n.k / 0`, a `COUNT {}` and a `VALUE {}` binder) must still raise
+optimized; a `count(x)` of a projected column and a `WITH` over a hop must answer as raw.
+
+Mutants on a GREEN baseline (1473), every cargo suite, all six caught: `whitelist-wildcard`,
+`whitelist-can-raise` (the first version, reinstated), `counts-with-arg` (by `rewrite_fuzz`, 3 rows),
+`no-lineage-check`, `drop-rule-off`, `blind-rule-off`. (An earlier `path-values-infallible` mutant
+was EQUIVALENT: the arm also requires the argument list to be exactly `[Path]`, which `path_values`'
+`[Path, Lit]` never is.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1473 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0 (it was 1476 / 1 before the whitelist), `bun run fmt` / `check` /
+`fmt:check` / `lint` 0.
+
 ## Item 2658: SHIPPED — the streamed drivers sized their blocks from the rows a filter KEPT, not the rows a block MATERIALIZED: a selective filter grew every block to the cap. `out()x3.cyclicPath().count()` 283.06 / 683.50 MiB -> 0.00 / 20.06 at fanout 6 / 8, and 3-10% faster
 
 ### THE MECHANISM

@@ -39571,3 +39571,86 @@ fn sized_body_counts_rows_before_the_top_filter() {
     }
     assert!(separated, "the fixture must give a filter that drops rows");
 }
+
+// ---- item 2659: a row count is blind to path() --------------------------------------------------
+
+/// The RAW plan run as the engine would (lineage tracked when it reads a path) — the oracle.
+fn run_tracked(p: &Plan, st: &Store) -> Result<Vec<String>, String> {
+    let b = pull(p, st, crate::exec::render::needs_lineage(p))?;
+    Ok((0..b.rows())
+        .map(|i| {
+            b.slots
+                .iter()
+                .map(|c| format!("{:?}", c.value_at(i)))
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect())
+}
+
+fn plan_has(p: &Plan, what: &str) -> bool {
+    format!("{p:?}").contains(what)
+}
+
+/// Gremlin `path().count()` (and its siblings) over a repeat-dense graph: the optimized plan
+/// answers as the RAW plan does, and where the count is the only consumer it carries NO
+/// `PathRecord` and tracks no lineage. A path that IS read keeps its records and its rows.
+#[test]
+fn a_row_count_over_path_drops_the_path_and_keeps_the_answer() {
+    let st = cyclic_fixture();
+    for (q, drops) in [
+        ("g.V().out().out().out().path().count()", true),
+        ("g.V().both().both().path().count()", true),
+        ("g.V().out().path().count()", true),
+        // `path().by(k)` is a Call that may raise: the projection stays, so lineage stays.
+        ("g.V().out().out().path().by('k').count()", false),
+        // The paths ARE the answer.
+        ("g.V().out().out().path()", false),
+        ("g.V().out().out().path().limit(7)", false),
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let mut want = run_tracked(&raw, &st).unwrap();
+        let mut got = run_tracked(&opt, &st).unwrap();
+        if !q.contains("limit") {
+            want.sort();
+            got.sort();
+        }
+        assert_eq!(got, want, "{q}");
+        assert_eq!(!plan_has(&opt, "PathRecord"), drops, "{q}: {opt:?}");
+        assert_eq!(!crate::exec::render::needs_lineage(&opt), drops, "{q}");
+    }
+}
+
+/// The count-blind rule must never drop a projection that can RAISE (that would turn an error into
+/// a count), nor one a `count(x)` READS. The GQL spellings, raw against optimized.
+#[test]
+fn a_row_count_keeps_a_raising_or_read_projection() {
+    let st = distinct_fixture();
+    // Raises on every row: both plans must raise. The SUBQUERY binders are the case `can_raise`
+    // does not classify (its catch-all is `false`), which the first version of the rule trusted.
+    for q in [
+        "MATCH (n) WITH n.k / 0 AS x RETURN count(*) AS c",
+        "MATCH (n:P) LET c = COUNT { MATCH (n)-[:E]->(x) WHERE 1 / 0 > 0 } RETURN count(*) AS t",
+        "MATCH (n:P) LET c = VALUE { MATCH (n)-[:E]->(x) RETURN max(x.k / 0) } RETURN count(*) AS t",
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        let (r, o) = (run_tracked(&raw, &st), run_tracked(&opt, &st));
+        assert!(r.is_err(), "the oracle must raise: {q} {r:?}");
+        assert!(o.is_err(), "{q}: {o:?}");
+    }
+    // A count of a projected column reads it: same answer, NULLs excluded.
+    for q in [
+        "MATCH (n) WITH CASE WHEN n.k > 50 THEN n.k END AS x RETURN count(x) AS c",
+        "MATCH (n)-[]->(m) WITH n.k AS x RETURN count(*) AS c",
+    ] {
+        let raw = crate::gql::parse(q).unwrap();
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            run_tracked(&raw, &st).unwrap(),
+            "{q}"
+        );
+    }
+}

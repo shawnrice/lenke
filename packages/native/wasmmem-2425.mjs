@@ -109,6 +109,25 @@ const SHAPES = {
   g3cyclic: "g.V().out('E').out('E').out('E').cyclicPath().count()",
   g2simple: "g.V().out('E').out('E').simplePath().count()",
   g3dedupby: "g.V().out('E').out('E').out('E').dedup().by('k').values('k')",
+  // Item 2659 discovery sweep, Gremlin round 3.
+  g3where: "g.V().out('E').out('E').out('E').has('k', gt(50)).count()",
+  g3fold: "g.V().out('E').out('E').out('E').values('k').fold().count(local)",
+  g3mean: "g.V().out('E').out('E').out('E').values('k').mean()",
+  g3max: "g.V().out('E').out('E').out('E').values('n').max()",
+  g3groupsum: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').sum())",
+  g3repeat: "g.V().repeat(out('E')).times(3).count()",
+  g3asselect:
+    "g.V().as('a').out('E').out('E').out('E').as('b').select('a', 'b').by('k').dedup().count()",
+  g3limit: "g.V().out('E').out('E').out('E').has('k', 3).limit(5).values('n')",
+  g3both: "g.V().both('E').both('E').count()",
+  g3path: "g.V().out('E').out('E').out('E').path().count()",
+  g2path: "g.V().out('E').out('E').path().count()",
+  g3pathby: "g.V().out('E').out('E').out('E').path().by('k').count()",
+  g3range: "g.V().out('E').out('E').out('E').order().by('k').range(5, 15).values('n')",
+  g3groupcnt2: "g.V().out('E').out('E').out('E').groupCount().by('s')",
+  g3tail: "g.V().out('E').out('E').out('E').values('n').tail(3)",
+  g3countloc: "g.V().out('E').out('E').out('E').values('k').dedup().fold().count(local)",
+
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
   varcount: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN count(*) AS c',
