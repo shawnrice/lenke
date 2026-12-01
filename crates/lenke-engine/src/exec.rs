@@ -2082,8 +2082,29 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // pad to the LEFT arm's width. UNION concatenates (deduped unless ALL);
             // EXCEPT keeps left rows absent from the right; INTERSECT keeps left rows
             // present in the right (both deduped). Column names come from the left arm.
-            let bl = pull(left, store, track)?;
-            let br = pull(right, store, track)?;
+            //
+            // ITEM 2666: a set UNION pulls each arm as `DISTINCT arm`, which streams (items
+            // 2651/2652), instead of materializing both arms whole: two three-hop projections held
+            // 531.81 MiB at fanout 6 for 20,000 rows. Exact, because the union's own dedup still
+            // runs over the result: pre-deduping an arm under a relation that never MERGES two
+            // rows the union keeps apart, and keeps each FIRST occurrence, leaves the union's
+            // first-seen rows and order unchanged. DISTINCT keys a row by the value contract's
+            // `group_key` over `value_at`, an element by its id; the union keys by `group_key`
+            // over `cell_value` — `value_at` for a value, `Node(id)`/`Edge(id)` for an element,
+            // NULL for the OPTIONAL sentinel, which DISTINCT also collapses to one. The same
+            // relation. Not with lineage (a path survives only UNION ALL's concat).
+            let pre_dedup = matches!(op, CombineOp::Union) && !*all && !track;
+            let (bl, br) = if pre_dedup {
+                let arm = |p: &Plan| Plan::Distinct {
+                    input: Box::new(p.clone()),
+                };
+                (
+                    pull(&arm(left), store, track)?,
+                    pull(&arm(right), store, track)?,
+                )
+            } else {
+                (pull(left, store, track)?, pull(right, store, track)?)
+            };
             let ncols = bl.slots.len();
             // Fast path: UNION ALL of same-width arms concatenates COLUMN-wise — but ONLY
             // when each column's arm variants agree. A mixed column (e.g. `V().inject(0)`:

@@ -119,6 +119,11 @@ const SHAPES = {
     'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(x)-[:E]->(z:P) WHERE z.n = 7 } RETURN a.k AS k',
   q4exists1:
     'MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*) AS c',
+  // Item 2666: a set UNION pre-dedups each arm through the streamed DISTINCT.
+  q4union:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k',
+  q4union1: 'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k UNION MATCH (a:P)-[:E]->(z:P) RETURN a.k AS k',
+  q4unionnodes: 'MATCH (a:P)-[:E]->(z:P) RETURN z AS v UNION MATCH (a:P)-[:E]->(z:P) RETURN a AS v',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

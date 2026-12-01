@@ -136,6 +136,7 @@ const SHAPES = {
   q4opt: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(z) AS c',
   q4union:
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k',
+  q4unionnodes: 'MATCH (a:P)-[:E]->(z:P) RETURN z AS v UNION MATCH (a:P)-[:E]->(z:P) RETURN a AS v',
   q4unionall:
     'CALL { MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION ALL MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k } RETURN count(*) AS c',
   q4unionall3:

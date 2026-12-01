@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2666: SHIPPED — a set `UNION` pre-dedups each arm through the streamed DISTINCT: two three-hop projections 531.81 / 1287.06 MiB -> 0.00 at fanout 6 / 8, and 678-690 -> 111-113 ms (~6x)
+
+### THE SHAPE
+
+The last round-4 target. `MATCH <3 hops> RETURN z.k AS k UNION MATCH <3 hops> RETURN z.n AS k`
+(20,000 rows): the `Union` arm pulled BOTH arms whole (4.3M rows each at fanout 6), rendered every row
+(`cell_value`), and deduped the concatenation by `group_key`.
+
+### THE CHANGE (exec.rs, the read-side `Plan::Union` arm)
+
+For a set UNION (`op: Union`, `!all`) without lineage, pull each arm as `DISTINCT arm` — which
+streams (items 2651 / 2652) — and keep the union's own dedup over the result. Exact: pre-deduping an
+arm under a relation that never MERGES two rows the union keeps apart, keeping each FIRST occurrence,
+leaves the union's first-seen rows and order unchanged. DISTINCT keys a row by `group_key` over
+`value_at` and an element by its id; the union keys by `group_key` over `cell_value`, which IS
+`value_at` for a value, `Node(id)` / `Edge(id)` for an element, and NULL for the OPTIONAL sentinel
+(which DISTINCT also collapses to one). The same relation. With lineage the arm runs whole as before.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                              peak HEAD -> POST      time HEAD -> POST (ms)
+    UNION of two 3-hop projections   F=6   531.81 -> 0.00 MiB    678.5-689.7 -> 110.9-113.0   ~6x
+                                     F=8  1287.06 -> 0.00
+                                     F=2                          28.5-29.1 -> 7.8-8.3        ~3.5x
+    UNION of two 1-hop projections   F=4                          10.4-11.6 -> 1.80-1.81      ~6x
+    UNION of NODE columns (1 hop)    F=8      0.00 -> 0.00        F=4: 19.9-20.0 -> 18.0-18.4  ~8%
+    hop3sum (CONTROL)                                             flat
+```
+
+### TEETH
+
+`a_set_union_with_deduped_arms_matches_the_whole_arm_union` — the plan without lineage (pre-dedup)
+against the SAME plan with lineage tracked (pre-dedup OFF — the old whole-arm path), every slot of
+every row IN ORDER: NULLs on both arms, numbers against strings, element columns, two columns, and an
+empty arm on either side.
+
+Three mutants on a GREEN baseline (1482), all caught: `also-union-all` (2 existing rows),
+`coarser-key` (a first-column-only pre-dedup; also by `rewrite_fuzz`), `arms-swapped`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1482 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2665: SHIPPED — a correlated `EXISTS` runs its body in row-sized BLOCKS of outer rows: `WHERE EXISTS { (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE z.k = 3 } RETURN count(*)` 207.63 / 540.75 MiB -> 0.00 at fanout 6 / 8, ~8% faster at 6
 
 ### THE SHAPE
@@ -134253,7 +134297,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 ### THE DISCOVERY SWEEP, GQL round 4 (`alloc:wasm`, N=20,000, F=6)
 
 ```text
-    MATCH <3 hops> RETURN z.k AS k UNION MATCH <3 hops> RETURN z.n AS k   531.81 MiB (20,000 rows)
+    MATCH <3 hops> RETURN z.k AS k UNION MATCH <3 hops> RETURN z.n AS k   531.81 MiB (20,000 rows) <- DONE, item 2666
     CALL { <3 hops> UNION ALL <3 hops> } RETURN count(*)                  219.81 MiB (1 row) <- DONE, item 2664
     MATCH (a:P) WHERE EXISTS { MATCH (a)-[:E]->()-[:E]->()-[:E]->(z:P) WHERE z.k = 3 }
       RETURN count(*)                                                     207.63 MiB (1 row) <- DONE, item 2665

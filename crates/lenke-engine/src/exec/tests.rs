@@ -40060,3 +40060,42 @@ fn exists_in_blocks_answers_as_the_whole_batch() {
         "{q}"
     );
 }
+
+// ---- item 2666: a set UNION pre-dedups each arm --------------------------------------------------
+
+/// A set UNION through `pull` without lineage (each arm pre-deduped by the streamed DISTINCT)
+/// against the SAME plan with lineage tracked — which leaves the pre-dedup off, so it is the old
+/// whole-arm path — every slot of every row IN ORDER (first-seen order is the contract under
+/// test). Values with NULLs on both arms, numbers against strings, element columns, two columns,
+/// an arm with heavy repeats, and an empty arm.
+#[test]
+fn a_set_union_with_deduped_arms_matches_the_whole_arm_union() {
+    let st = null_bearing_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let h2 = "(a:P)-[:E]->(x:P)-[:E]->(z:P)";
+    let h1 = "(a:P)-[:E]->(z:P)";
+    for q in [
+        format!("MATCH {h2} RETURN z.k AS k UNION MATCH {h1} RETURN a.k AS k"),
+        format!("MATCH {h2} RETURN z.k AS k UNION MATCH {h1} RETURN z.s AS k"),
+        format!("MATCH {h2} RETURN z AS v UNION MATCH {h1} RETURN a AS v"),
+        format!("MATCH {h2} RETURN z.k AS k, a.s AS s UNION MATCH {h1} RETURN z.k AS k, z.s AS s"),
+        format!("MATCH {h2} RETURN z.s AS k UNION MATCH (n:NoSuch) RETURN n.k AS k"),
+        format!("MATCH (n:NoSuch) RETURN n.k AS k UNION MATCH {h2} RETURN z.s AS k"),
+    ] {
+        let plan = optimized(&q, &st);
+        let want = pull(&plan, &st, true).unwrap();
+        let got = pull(&plan, &st, false).unwrap();
+        assert!(want.rows() > 0, "{q}: the fixture must give rows");
+        assert_eq!(rows(&got), rows(&want), "{q}");
+    }
+}
