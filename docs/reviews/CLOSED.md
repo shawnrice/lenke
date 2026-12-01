@@ -134150,6 +134150,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2667: SHIPPED — `min` / `max` join the streamed fold: a three-hop `a.k AS g, min(z.n), max(z.n)` 170.31 / 404.94 MiB -> 0.00 at fanout 6 / 8 at time parity, a far-end grouped `max` 64.63 -> 0.00 for +5-10% time
+
+### THE DISCOVERY SWEEP, round 5 (`alloc:wasm`, N=20,000, F=6)
+
+```text
+    MATCH <3 hops> RETURN percentile_cont(z.k, 0.5)                193.75 MiB (1 row)
+    MATCH <3 hops> RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi 170.31 MiB (97 rows)   <- this item
+    MATCH <3 hops> RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10  170.31 MiB (10 rows)
+    g.V().union(out()x3, out()x2).count()                          146.31 MiB (1 row)
+    project('k','n').by.by.dedup().count()  7.19
+    0.00: two-key GROUP BY, grouped collect(DISTINCT)/count(DISTINCT), group by ELEMENT, DISTINCT
+          pair, WITH-aggregate then max, repeat().times(3).emit().count(), groupCount().by(id()),
+          Gremlin two-key order().limit, group().by(k).by(values(n).sum()), where(neq('a')).count()
+    (`OPTIONAL { MATCH .. }` in that spelling is refused by the parser — a probe issue.)
+```
+
+### THE CHANGE (aggregation.rs)
+
+The streamed fold admits `min` / `max` (with an argument, not DISTINCT) through a `Best` accumulator —
+`fold_grouped`'s running best per group under `cmp_total` and its `is_num_group`, fed row by row in
+block order, replaced only on a STRICT improvement, so a tie (`-0.0` vs `0.0`) keeps the first-seen
+value. A `Col::Num` argument takes an unboxed path (`cmp_num_total`, which IS `cmp_total` on two
+numbers). A graph-element argument — the fault `aggregate` raises before folding — and a Gremlin
+`numeric_only` group mixing a number with a non-number — its cross-type fault — DECLINE, so the
+general path raises them.
+
+**The unboxed path is load-bearing for speed.** The first version boxed every row through
+`value_at` + `cmp_total`: grouped min/max 1.32-1.37x SLOWER (104 -> 137 ms at fanout 6). Pricing it
+against grouped `sum` on the same chain (86.8 ms either build, so the fold machinery was free) put the
+whole cost in the boxed loop; unboxed, it is at parity.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                               peak HEAD -> POST     time HEAD -> POST (ms)
+    a.k AS g, min(z.n), max(z.n)       F=6   170.31 -> 0.00 MiB    103.3-104.5 -> 102.2-104.1  parity
+                                       F=8   404.94 -> 0.00
+                                       F=2                            4.26-4.31 -> 4.52-4.58  +6% (0.25 ms)
+    z.k AS g, max(z.n)  (far end)      F=6    64.63 -> 0.00          57.7-60.0 -> 60.6-65.8  +5-10%
+    keyless max(z.k) / min(z.n)                                       flat (0.56-0.65 ms)
+    hop3sum (CONTROL)                                                 flat
+```
+
+The far-end grouped max used to reach `try_frontier_group_fold`, which pulls the frontier once (64.63
+MiB); the fold, dispatched above it, now claims it — bounded, at +5-10%. Accepted as items 2656 / 2657
+accepted theirs. The test that pinned "max is not foldable, it reaches the frontier route" is renamed
+`a_grouped_percentile_still_reaches_the_frontier_route` and uses `percentile_cont`, which the fold still
+declines, keeping the property it guarded.
+
+### TEETH
+
+`streamed_min_max_match_the_materialized_fold` — `signed_zero_fixture` (`k` holds `0.0`, `-0.0`, NaN,
+absent, negatives): keyless and grouped numbers, strings, a GQL MIXED column, and a query whose filter
+leaves ONLY zeros so every group's min AND max is a signed-zero tie — at forced blocks 1 and 7 against
+`aggregate(pull(..))` called directly, each cell as `{:?}`; an element argument and a `numeric_only`
+mixed group must decline while the general path errors.
+
+Six mutants, all caught on a GREEN baseline (1483): `gate-off`, `unboxed-tie-replaces` (only the
+zero-only query catches it — the first draft had no tie at an extreme), `unboxed-direction` (also a
+`fastpath_fuzz` row), `no-element-decline`, `no-cross-type-decline`, `nulls-count-as-best` (also
+`rewrite_fuzz`). **The FIRST mutant run went ahead on a RED baseline** — item 2648's mistake again:
+the guard was `cargo test | grep | head && mutants`, and `&&` takes `head`'s status, always 0. Two
+reds were real: the pinned frontier-route test above, and a test index (`qs[3]`) shifted by the
+inserted zero-tie query. Both fixed, then re-run.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1483 + 4 + 13 + 727 + 0, `rewrite_fuzz` at `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz`
+57 / 0, native `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` / `lint` 0.
+
 ## Item 2666: SHIPPED — a set `UNION` pre-dedups each arm through the streamed DISTINCT: two three-hop projections 531.81 / 1287.06 MiB -> 0.00 at fanout 6 / 8, and 678-690 -> 111-113 ms (~6x)
 
 ### THE SHAPE

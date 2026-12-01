@@ -132,6 +132,34 @@ const SHAPES = {
 
   // ISO GQL quantifier syntax `->{1,3}` (NOT Cypher's `*1..3`).
   varsum: 'MATCH (a:P)-[:E]->{1,3}(z:P) RETURN sum(z.k) AS s',
+  // Item 2667 discovery sweep, round 5 (GQL + Gremlin).
+  q5order2:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 10',
+  q5group2:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, z.k AS h, count(*) AS c',
+  q5pct: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN percentile_cont(z.k, 0.5) AS p',
+  q5minmax:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi',
+  q5maxfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, max(z.n) AS m',
+  q5maxfarnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, max(z.n) AS m',
+  q5optional:
+    'MATCH (a:P) OPTIONAL { MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) } RETURN count(z) AS c',
+  q5grpcollectd:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, collect(DISTINCT z.k) AS c',
+  q5countdistinctg:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, count(DISTINCT z.k) AS c',
+  q5grpelem: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a AS g, count(*) AS c',
+  q5distinctpair:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k AS a, z.k AS z',
+  q5withagg:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) WITH z.k AS k, count(*) AS c RETURN max(c) AS m',
+  g5project: "g.V().out('E').out('E').out('E').project('k', 'n').by('k').by('n').dedup().count()",
+  g5union: "g.V().union(out('E').out('E').out('E'), out('E').out('E')).count()",
+  g5emit: "g.V().repeat(out('E')).times(3).emit().count()",
+  g5grpelem: "g.V().out('E').out('E').out('E').groupCount().by(id())",
+  g5order2: "g.V().out('E').out('E').out('E').order().by('k', desc).by('n').limit(10).values('n')",
+  g5sumg: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').sum())",
+  g5where: "g.V().as('a').out('E').out('E').out('E').where(neq('a')).count()",
   // Item 2663 discovery sweep, GQL round 4.
   q4opt: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN count(z) AS c',
   q4union:

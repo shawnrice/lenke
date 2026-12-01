@@ -1248,6 +1248,9 @@ pub(super) fn try_streamed_fold(
         // adds them, so the result is bit-identical. Not DISTINCT (that would need the generic
         // per-row path's sink, not worth it unmeasured).
         AggFn::StddevPop | AggFn::StddevSamp => a.arg.is_some() && !a.distinct,
+        // Item 2667: min/max keep `fold_grouped`'s running best per group under `cmp_total`, fed
+        // in the same order, so ties resolve to the same first-seen value.
+        AggFn::Min | AggFn::Max => a.arg.is_some() && !a.distinct,
         _ => false,
     });
     if !foldable {
@@ -1304,6 +1307,9 @@ pub(super) fn try_streamed_fold(
         // `stddev_pop` / `stddev_samp`: per group `(sum, sum of squares, count)` — exactly the
         // three running values `aggregate`'s StddevPop/StddevSamp arm keeps (item 2663).
         Moments(Vec<(f64, f64, u64)>),
+        // `min` / `max`: per group the best value so far, and (Gremlin's `numeric_only`) whether
+        // the group is numeric — `fold_grouped`'s `best` and `is_num_group` (item 2667).
+        Best(Vec<Option<Value>>, Vec<Option<bool>>),
     }
     impl Acc {
         fn grow(&mut self, n_groups: usize) {
@@ -1312,6 +1318,10 @@ pub(super) fn try_streamed_fold(
                 Acc::Sum(v) => v.resize(n_groups, SumAcc::default()),
                 Acc::List(v) => v.resize_with(n_groups, Vec::new),
                 Acc::Moments(v) => v.resize(n_groups, (0.0, 0.0, 0)),
+                Acc::Best(b, k) => {
+                    b.resize(n_groups, None);
+                    k.resize(n_groups, None);
+                }
             }
         }
     }
@@ -1322,6 +1332,7 @@ pub(super) fn try_streamed_fold(
             (AggFn::Count, Some(_)) => Acc::NonNull(Vec::new()),
             (AggFn::Collect | AggFn::CollectList, _) => Acc::List(Vec::new()),
             (AggFn::StddevPop | AggFn::StddevSamp, _) => Acc::Moments(Vec::new()),
+            (AggFn::Min | AggFn::Max, _) => Acc::Best(Vec::new(), Vec::new()),
             _ => Acc::Sum(Vec::new()),
         })
         .collect();
@@ -1451,8 +1462,8 @@ pub(super) fn try_streamed_fold(
                             }
                             lists[g].push(v);
                         }
-                        // A DISTINCT stddev is not admitted (see `foldable`).
-                        Acc::Moments(_) => return None,
+                        // A DISTINCT stddev / min / max is not admitted (see `foldable`).
+                        Acc::Moments(_) | Acc::Best(..) => return None,
                     }
                 }
                 continue;
@@ -1558,6 +1569,76 @@ pub(super) fn try_streamed_fold(
                         }
                     }
                 }
+                // `fold_grouped`'s Min/Max loop, row by row in block order. A graph ELEMENT
+                // column is the fault `aggregate` raises before folding, and a Gremlin
+                // (`numeric_only`) group mixing a number with a non-number is its cross-type
+                // fault: decline both, so the general path raises them.
+                Acc::Best(best, is_num_group) => {
+                    let col = eval(agg.arg.as_ref()?, store, &b).ok()?;
+                    if matches!(&col, Col::Nodes(v) | Col::Edges(v) if !v.is_empty()) {
+                        return None;
+                    }
+                    let want_min = agg.func == AggFn::Min;
+                    // A NUMBER column, unboxed — the same order (`cmp_total` of two numbers IS
+                    // `cmp_num_total`), the same first-seen tie rule (only a strict improvement
+                    // replaces), without a `Value` per row. Measured: the boxed loop alone made a
+                    // grouped min 1.20x the materialized one.
+                    if let Col::Num(xs) = &col {
+                        for (i, &x) in xs.iter().enumerate() {
+                            let g = group_of.get(i).map_or(0, |&g| g as usize);
+                            if agg.numeric_only {
+                                match is_num_group[g] {
+                                    None => is_num_group[g] = Some(true),
+                                    Some(false) => return None,
+                                    Some(true) => {}
+                                }
+                            }
+                            match &mut best[g] {
+                                None => best[g] = Some(Value::Num(x)),
+                                Some(Value::Num(cur)) => {
+                                    let ord = value::cmp_num_total(x, *cur);
+                                    if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
+                                        *cur = x;
+                                    }
+                                }
+                                Some(cur) => {
+                                    let ord = value::cmp_total(&Value::Num(x), cur);
+                                    if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
+                                        best[g] = Some(Value::Num(x));
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    for i in 0..n {
+                        let g = group_of.get(i).map_or(0, |&g| g as usize);
+                        let v = col.value_at(i);
+                        if v.is_null() {
+                            continue;
+                        }
+                        if matches!(v, Value::Node(_) | Value::Edge(_)) {
+                            return None;
+                        }
+                        if agg.numeric_only {
+                            let is_num = matches!(v, Value::Num(_));
+                            match is_num_group[g] {
+                                None => is_num_group[g] = Some(is_num),
+                                Some(prev) if prev != is_num => return None,
+                                _ => {}
+                            }
+                        }
+                        match &best[g] {
+                            None => best[g] = Some(v),
+                            Some(cur) => {
+                                let ord = value::cmp_total(&v, cur);
+                                if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
+                                    best[g] = Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1575,6 +1656,7 @@ pub(super) fn try_streamed_fold(
             Acc::Rows(t) | Acc::NonNull(t) => t.into_iter().map(Value::Num).collect(),
             Acc::Sum(s) => s.iter().map(|a| a.finish(agg)).collect(),
             Acc::List(lists) => lists.into_iter().map(Value::List).collect(),
+            Acc::Best(best, _) => best.into_iter().map(|o| o.unwrap_or(Value::Null)).collect(),
             Acc::Moments(m) => {
                 let sample = agg.func == AggFn::StddevSamp;
                 m.into_iter()

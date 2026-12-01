@@ -124,6 +124,15 @@ const SHAPES = {
     'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k UNION MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.n AS k',
   q4union1: 'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k UNION MATCH (a:P)-[:E]->(z:P) RETURN a.k AS k',
   q4unionnodes: 'MATCH (a:P)-[:E]->(z:P) RETURN z AS v UNION MATCH (a:P)-[:E]->(z:P) RETURN a AS v',
+  // Item 2667: min/max join the streamed fold. Keyless min/max were bounded already (frontier).
+  q5minmax:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, min(z.n) AS lo, max(z.n) AS hi',
+  q5max: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN max(z.k) AS m',
+  q5minnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN min(z.n) AS m',
+  q5sumg: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, sum(z.n) AS s',
+  q5ming: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN a.k AS g, min(z.n) AS lo',
+  q5maxfar: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, max(z.n) AS m',
+  q5maxfarnl: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, max(z.n) AS m',
   // CONTROLS the change cannot reach: a row projection (no aggregate) and a bare count(*), which
   // a count fast path above the new arm answers.
   hop3: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS k',

@@ -38305,20 +38305,23 @@ fn a_grouped_shape_streams_before_the_frontier_route() {
     assert_eq!(got, general);
 }
 
-/// What the streamed fold DECLINES still reaches the frontier route: `max` is not foldable.
+/// What the streamed fold DECLINES still reaches the frontier route. This used `max` until item
+/// 2667 made min/max foldable (a far-end grouped max: 64.63 MiB -> 0.00 at fanout 6, +5-10% time);
+/// `percentile_cont` keeps the property under test, since the fold still declines it.
 #[test]
-fn a_grouped_max_still_reaches_the_frontier_route() {
+fn a_grouped_percentile_still_reaches_the_frontier_route() {
     let st = fold_fixture(60, 3);
-    let plan =
-        crate::gql::parse("MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, max(c.k) AS m")
-            .unwrap();
+    let plan = crate::gql::parse(
+        "MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN c.k AS g, percentile_cont(c.k, 0.5) AS m",
+    )
+    .unwrap();
     let (fold0, front0) = (fold_served(), frontier_group_served());
     let got = with_fused_group_rows(0.0, || with_fold_block(7, || fold_render(&run(&plan, &st))));
-    assert_eq!(fold_served(), fold0, "max must not be streamed");
+    assert_eq!(fold_served(), fold0, "percentile_cont must not be streamed");
     assert_eq!(
         frontier_group_served(),
         front0 + 1,
-        "max did not reach the frontier route"
+        "percentile_cont did not reach the frontier route"
     );
     let general = with_fused_group_rows(f64::INFINITY, || fold_render(&run(&plan, &st)));
     assert_eq!(got, general);
@@ -40098,4 +40101,104 @@ fn a_set_union_with_deduped_arms_matches_the_whole_arm_union() {
         assert!(want.rows() > 0, "{q}: the fixture must give rows");
         assert_eq!(rows(&got), rows(&want), "{q}");
     }
+}
+
+// ---- item 2667: min / max join the streamed fold -------------------------------------------------
+
+/// A graph whose `k` holds `0.0`, `-0.0`, NaN, NULL (absent), negatives and duplicates, so a min/max
+/// TIE (`-0.0` vs `0.0` — equal under `cmp_total`) must keep the FIRST-seen bits, and NaN is greatest.
+fn signed_zero_fixture() -> Store {
+    let n = 400usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| {
+            let k = match i % 9 {
+                0 => None,
+                1 => Some(0.0),
+                2 => Some(-0.0),
+                3 => Some(f64::NAN),
+                4 => Some(-3.5),
+                5 => Some(7.0),
+                6 => Some(-0.0),
+                7 => Some(0.0),
+                _ => Some((i % 13) as f64 - 6.0),
+            };
+            let mut props = vec![
+                ("s", s(&format!("s{}", i % 5))),
+                ("g", Value::Num((i % 7) as f64)),
+            ];
+            if let Some(k) = k {
+                props.push(("k", Value::Num(k)));
+            }
+            b.node(&["P"], &props)
+        })
+        .collect();
+    for i in 0..n {
+        for j in 0..3 {
+            b.edge(ids[i], ids[(i * 11 + j * 17 + 3) % n], "E");
+        }
+    }
+    b.build()
+}
+
+/// `min` / `max` in the streamed fold at forced blocks 1 and 7 against `aggregate(pull(..))` called
+/// DIRECTLY, every cell as `{:?}` (so `-0.0` and `0.0` differ): numbers with NULL / NaN / signed-zero
+/// ties (the unboxed path), strings, a MIXED column (GQL keeps the total order — the boxed path),
+/// keyless and grouped. Then the declines: an ELEMENT argument (the fault `aggregate` raises), and a
+/// Gremlin `numeric_only` aggregate over a mixed group (its cross-type fault).
+#[test]
+fn streamed_min_max_match_the_materialized_fold() {
+    let st = signed_zero_fixture();
+    let render = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mixed = "CASE WHEN z.g > 3 THEN z.k ELSE z.s END";
+    let mixed_q = format!(
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.g AS g, min({mixed}) AS lo, max({mixed}) AS hi"
+    );
+    let qs = [
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN min(z.k) AS lo, max(z.k) AS hi".to_string(),
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.g AS g, min(z.k) AS lo, max(z.k) AS hi".to_string(),
+        "MATCH (a:P)-[:E]->(z:P) RETURN a.s AS g, min(z.s) AS lo, max(z.s) AS hi".to_string(),
+        // Only the zeros survive, so every group's min AND max is a `-0.0` / `0.0` TIE: the first
+        // seen must win (the unboxed path's strict-improvement rule).
+        "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE z.k = 0 RETURN a.g AS g, min(z.k) AS lo, max(z.k) AS hi".to_string(),
+        mixed_q.clone(),
+    ];
+    for q in &qs {
+        let (input, keys, aggs) = optimized_aggregate(q, &st);
+        let want =
+            render(&aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).unwrap());
+        for block in [1usize, 7] {
+            let got = with_fold_block(block, || try_streamed_fold(&input, &keys, &aggs, &st))
+                .unwrap_or_else(|| panic!("declined at block {block}: {q}"));
+            assert_eq!(render(&got), want, "block {block}: {q}");
+        }
+    }
+    // An element argument: the fold declines, the general path faults.
+    let q = "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN min(z) AS m";
+    let (input, keys, aggs) = optimized_aggregate(q, &st);
+    assert!(
+        with_fold_block(7, || try_streamed_fold(&input, &keys, &aggs, &st)).is_none(),
+        "{q}"
+    );
+    assert!(
+        aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).is_err(),
+        "{q}"
+    );
+    // Gremlin's `numeric_only` over a mixed group: decline, and the general path faults.
+    let (input, keys, mut aggs) = optimized_aggregate(&mixed_q, &st);
+    for a in &mut aggs {
+        a.numeric_only = true;
+    }
+    assert!(with_fold_block(7, || try_streamed_fold(&input, &keys, &aggs, &st)).is_none());
+    assert!(aggregate(&pull(&input, &st, false).unwrap(), &st, &keys, &aggs).is_err());
 }
