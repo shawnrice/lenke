@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2687: SHIPPED — a fixed chain of 2+ hops hands its DISTINCT routes the deduped ENDPOINT SET: `RETURN DISTINCT z.k` over three hops 53.2-53.8 -> 1.06-1.12 ms at fanout 6 (~50x), 115.5-116.2 -> 1.14-1.20 ms at fanout 8 (~100x) — now `count(DISTINCT z.k)`'s cost
+
+### THE MECHANISM
+
+Round 9's DISTINCT spelling gap (`count(DISTINCT z.k)` 1.18 ms, `RETURN DISTINCT z.k` 52). The
+single-column route `try_distinct_frontier_prop` deduped endpoint NODES with a bitset but fed it the
+PATH frontier (`chain_frontier_blocks` -> `frontier_ids_from`): 216 ids per source at fanout 6, three
+hops, for ~20,000 distinct endpoints. `distinct_chain_endpoints` — dedup at EVERY hop, O(V + E) per hop
+— already existed, but `chain_frontier` gave it only var-length chains; its comment says routing a
+fixed fan-out through it gave "no measured gain", which holds at ONE hop, where there is no fan-out.
+
+### THE CHANGE (distinct.rs)
+
+`chain_frontier` takes the endpoint set for a var-length chain OR a fixed chain of two or more hops
+(`fixed_hops`, counting `Expand`s through filters); `chain_frontier_blocks` declines to stream such a
+chain (the set is O(V) already) and hands it over whole. Every caller is a DISTINCT reading the frontier
+as a SET. One hop keeps the path frontier and the block driver.
+
+### MEASURED (wasm, N=20,000; 3 alternated rounds, medians; answers md5-identical raw AND sorted)
+
+```text
+                                                     HEAD -> POST (ms)
+    RETURN DISTINCT z.k  (labeled, 3 hops)      F=6  53.15-53.75 -> 1.06-1.12    ~50x
+                                                F=8 115.54-116.17 -> 1.14-1.20   ~100x
+    RETURN DISTINCT z.k  (unlabeled)            F=6  49.45-49.82 -> 0.96-1.01    ~50x
+    RETURN DISTINCT z.k, z.n  (two columns)     F=6  242.7-243.5 -> 243.0-250.0  flat — another route
+    RETURN DISTINCT z.k + 1   (expression)      F=6   75.5-76.3  ->  75.8-76.4   flat — another route
+    count(DISTINCT z.k)       (the twin)        F=6    1.07-1.10 ->  1.08-1.09   flat
+    values('k').sum()         (CONTROL)         F=6   17.0-17.4  ->  17.0-17.3   flat
+    MEMORY: 0.00 MiB before and after (item 2651 had bounded it by streaming)
+```
+
+**Recorded, not taken:** the two-column (243 ms) and expression (76 ms) DISTINCT routes, and the other
+round-9 spellings of the same question — `values('k').dedup().count()` 49 ms and
+`size(collect(DISTINCT z.k))` 104 ms — are unchanged; each is its own route.
+
+### TEETH
+
+`a_multi_hop_distinct_reads_the_deduped_endpoint_set` — every routed answer against
+materialize-project-dedup, as multisets, on `distinct_fixture` and `null_bearing_fixture`: one and two
+columns, numeric and string, labeled and unlabeled, an intermediate and an endpoint filter, two and three
+hops; and the BOUND: at three hops `chain_frontier` returns each endpoint once, and the block driver
+hands that set over in ONE call. `the_frontier_block_driver_splits_and_concatenates_in_order` (item 2651) was retargeted to ONE hop — its two-hop chain now takes the set, so the driver correctly no
+longer splits it.
+
+Four mutants behind the baseline gate, all caught: `thresh-off`, `thresh-one` (one hop takes the set —
+the block-driver test), `blocks-gate-off` (streams paths again — caught only by the handover
+assertion, which was added because nothing else could see it), `hops-ignore-expand`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test
+1503 + 4 + 13 + 727 + 0, `bun run fuzz` 57 / 0 and native `bun test` 1477 / 0 (both logged), `bun run
+fmt` / `check` / `fmt:check` / `lint` 0. No optimizer rewrite, so no `rewrite_fuzz` sweep.
+
 ## Item 2686: SHIPPED — Gremlin `order().by(k[, desc]).<page>.values(k)` plans like GQL's `ORDER BY` and reaches the hop top-K: `out()x3.order().by('n', desc).limit(10).values('n')` 97.4-98.1 -> 0.80-0.83 ms at fanout 6 (~120x), 221.7-223.6 -> 0.93-0.94 ms at fanout 8 (~240x) — the GQL spelling's own cost
 
 ### THE DISCOVERY SWEEP, round 9 (`alloc:wasm` + time, wasm, N=20,000, F=6)
@@ -134160,7 +134213,7 @@ New shapes over the probe fixture's `k` (97 values) and `n` (unique); rows in bo
     peak: COUNT { (a)-[:E]->(x)-[:E]->(z) } summed per row  20.25 MiB; every other row 0.00
     time (plain three-hop sum: 17-20 ms):
       SPELLING GAPS — one question, several costs:
-        distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 |
+        distinct k:  count(DISTINCT z.k) 1.18 | RETURN DISTINCT z.k 52.36 (DONE item 2687: 1.1) |
                      values('k').dedup().count() 48.70 | size(collect(DISTINCT z.k)) 103.91
         top 10 by n: GQL ORDER BY n DESC LIMIT 10 0.78 | Gremlin order().by('n',desc)..values('n') 98.17  <- THIS ITEM
         count by k:  GQL RETURN z.k, count(*) 27.47 | Gremlin groupCount().by('k') 144.89

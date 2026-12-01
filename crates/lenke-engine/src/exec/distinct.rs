@@ -521,6 +521,15 @@ pub(super) fn try_distinct_varlen_expr(input: &Plan, store: &Store) -> Option<Ba
     Some(distinct_batch(Batch::of(projected)))
 }
 
+/// How many fixed `Expand` hops a chain has, through filters (item 2687).
+fn fixed_hops(p: &Plan) -> usize {
+    match p {
+        Plan::Expand { input, .. } => 1 + fixed_hops(input),
+        Plan::Filter { input, .. } => fixed_hops(input),
+        _ => 0,
+    }
+}
+
 /// Does the chain contain a var-length hop? Only then is the endpoint-dedup worth its
 /// per-node bitsets over the materialize path (a pure fixed chain has no path explosion).
 fn chain_has_varlen(p: &Plan) -> bool {
@@ -658,7 +667,13 @@ pub(super) fn chain_frontier(chain: &Plan, store: &Store, endpoint: usize) -> Op
     // dedup at every hop instead of materializing every path. (A fixed-hop fan-out is left
     // to frontier_ids + the caller's node-dedup bitset — routing it through the recursion
     // here only adds a redundant second bitset for no measured gain.)
-    if chain_has_varlen(chain) {
+    //
+    // Item 2687: so does a fixed chain of TWO OR MORE hops. Its path frontier is the fan-out to the
+    // hop count (216x the sources at fanout 6, three hops) while the per-hop deduped set is O(V + E),
+    // and every caller here is a DISTINCT that reads the frontier as a SET (`RETURN DISTINCT z.k`:
+    // 52 ms at fanout 6 where `count(DISTINCT z.k)` took 1.18). The comment above measured one hop,
+    // where there is no fan-out to save; that case keeps the path frontier.
+    if chain_has_varlen(chain) || fixed_hops(chain) >= 2 {
         if let Some(eps) = distinct_chain_endpoints(chain, store) {
             return Some(eps);
         }
@@ -688,7 +703,10 @@ pub(super) fn chain_frontier_blocks(
     endpoint: usize,
     f: &mut dyn FnMut(&[u32]),
 ) -> Option<()> {
+    // A chain `chain_frontier` answers with the deduped ENDPOINT SET (item 2687: two or more hops)
+    // is bounded by O(V) already — nothing to stream.
     let walkable = !chain_has_varlen(chain)
+        && fixed_hops(chain) < 2
         && frontier_walkable(chain)
         && chain_width(chain).is_some_and(|w| w == endpoint + 1);
     if !walkable {

@@ -39026,7 +39026,9 @@ fn the_streamed_frontier_distinct_matches_the_general_path_in_order() {
 fn the_frontier_block_driver_splits_and_concatenates_in_order() {
     let st = distinct_fixture();
     let Plan::Distinct { input } = optimized(
-        "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k AS v",
+        // ONE hop (item 2687): two or more now take the deduped endpoint SET, bounded by O(V)
+        // without streaming; the block driver serves the one-hop chain.
+        "MATCH (a)-[:E]->(z) RETURN DISTINCT z.k AS v",
         &st,
     ) else {
         panic!("expected a Distinct plan");
@@ -39034,9 +39036,9 @@ fn the_frontier_block_driver_splits_and_concatenates_in_order() {
     let Plan::Project { input: chain, .. } = input.as_ref() else {
         panic!("expected a projection");
     };
-    let whole = super::distinct::chain_frontier(chain, &st, 2).unwrap();
+    let whole = super::distinct::chain_frontier(chain, &st, 1).unwrap();
     let (mut joined, mut blocks) = (Vec::new(), 0usize);
-    super::distinct::chain_frontier_blocks(chain, &st, 2, &mut |f: &[u32]| {
+    super::distinct::chain_frontier_blocks(chain, &st, 1, &mut |f: &[u32]| {
         blocks += 1;
         joined.extend_from_slice(f);
     })
@@ -39048,7 +39050,7 @@ fn the_frontier_block_driver_splits_and_concatenates_in_order() {
     for forced in [1usize, 7] {
         let mut joined = Vec::new();
         with_fold_block(forced, || {
-            super::distinct::chain_frontier_blocks(chain, &st, 2, &mut |f: &[u32]| {
+            super::distinct::chain_frontier_blocks(chain, &st, 1, &mut |f: &[u32]| {
                 joined.extend_from_slice(f);
             })
         })
@@ -41565,4 +41567,75 @@ fn a_gremlin_order_by_its_own_values_takes_the_hop_top_k() {
             }
         }
     }
+}
+
+// ---- item 2687: a 2+-hop DISTINCT reads the deduped endpoint SET --------------------------------
+
+/// A fixed chain of two or more hops hands its DISTINCT callers the per-hop deduped ENDPOINT SET, not
+/// the path frontier. Every routed answer against materialize-project-dedup (`distinct_batch` over the
+/// pulled projection), as multisets: one and several columns, numeric and string keys, labeled and
+/// unlabeled, an INTERMEDIATE and an ENDPOINT filter, at two and three hops, on a graph where `k` is
+/// absent on some vertices (a NULL row). And the bound itself: at three hops `chain_frontier` returns
+/// each reachable endpoint ONCE.
+#[test]
+fn a_multi_hop_distinct_reads_the_deduped_endpoint_set() {
+    for st in [distinct_fixture(), null_bearing_fixture()] {
+        for q in [
+            "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k AS v",
+            "MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS v",
+            "MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN DISTINCT z.s AS v",
+            "MATCH (a)-[:E]->(x)-[:E]->(z) RETURN DISTINCT z.k AS v, z.s AS w",
+            "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE x.k > 3 RETURN DISTINCT z.k AS v",
+            "MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k < 40 RETURN DISTINCT z.k AS v",
+        ] {
+            let plan = optimized(q, &st);
+            let Plan::Distinct { input } = &plan else {
+                panic!("expected a Distinct plan: {q}");
+            };
+            let mut want = super::distinct::distinct_batch(pull(input, &st, false).unwrap());
+            let mut got = pull(&plan, &st, false).unwrap();
+            let rows = |b: &mut Batch| -> Vec<String> {
+                let mut r: Vec<String> = (0..b.rows())
+                    .map(|i| {
+                        b.slots
+                            .iter()
+                            .map(|c| format!("{:?}", c.value_at(i)))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .collect();
+                r.sort();
+                r
+            };
+            assert_eq!(rows(&mut got), rows(&mut want), "{q}");
+        }
+    }
+    let st = distinct_fixture();
+    let Plan::Distinct { input } = optimized(
+        "MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN DISTINCT z.k AS v",
+        &st,
+    ) else {
+        panic!("expected a Distinct plan");
+    };
+    let Plan::Project { input: chain, .. } = input.as_ref() else {
+        panic!("expected a projection");
+    };
+    let f = super::distinct::chain_frontier(chain, &st, 3).unwrap();
+    let mut uniq = f.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(
+        f.len(),
+        uniq.len(),
+        "the three-hop frontier repeats endpoints: paths, not a set"
+    );
+    // The block driver hands the same SET over once, not the streamed path frontier.
+    let mut handed = Vec::new();
+    super::distinct::chain_frontier_blocks(chain, &st, 3, &mut |b: &[u32]| handed.push(b.to_vec()))
+        .unwrap();
+    assert_eq!(
+        handed,
+        vec![f],
+        "the block driver streamed paths for a three-hop chain"
+    );
 }
