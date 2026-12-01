@@ -134150,6 +134150,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2708: FIXED (a WRONG ANSWER found by the round-12 sweep) — native Gremlin `local(<body>)` with a step that sees ACROSS traversers is now REFUSED instead of inlined: `g.V().local(out().limit(1)).count()` answered **1** where TinkerPop 3.7.3 answers one per vertex with an out-edge and the pure-TS engine agrees
+
+### THE DISCOVERY SWEEP, round 12 (`alloc:wasm` + time, wasm, N=20,000, F=6)
+
+Collects, paths, var-length path counts, two-end DISTINCT, EXISTS over three hops, Gremlin `fold` / `path().by()` /
+`where` / `local` / `sample` / `aggregate`.
+
+```text
+    MEMORY (peak growth) and failures:
+      out()x3.path().by('k').limit(10)            3510.25 MiB, then E_RESOURCE_EXHAUSTED   <- a limit(10) that does not stop
+      out()x3.values('n').fold().unfold().sum()   3714.88 MiB, then E_RESOURCE_EXHAUSTED   <- fold().unfold() is identity
+      RETURN z.k AS g, collect(z.n) AS l           864.88 MiB, 288 ms                       (4.3M values returned)
+      MATCH p = (a)-[:E]->{1,3}(z) count(p)        420.38 MiB, then E_RESOURCE_EXHAUSTED   (sum(path_length(p)) too)
+      out()x3.sample(10).count()                   332.06 MiB, 31 ms
+      WITH a, collect(z.k) AS l .. sum(size(l))     87.31 MiB, 25 ms
+    TIME:
+      as('a')..select('a').groupCount().by('k')    192.91 ms
+      RETURN DISTINCT a.k, z.k   (9,409 rows)        99.47 ms
+      EXISTS { 3 hops } count                         50.59 ms
+      where(out()x3).count()                          33.38 ms
+    WRONG ANSWER:
+      g.V().local(out()x3.limit(1)).count()           [1]       <- THIS ITEM
+    (two probe rows were my own GQL syntax errors: `collect(..)[0]`, an OPTIONAL MATCH spelling)
+```
+
+### THE BUG
+
+`local(<body>)`'s non-reducing arm (gremlin.rs) re-parsed the body ONTO the outer plan, on the stated reasoning that "a
+non-reducing hop/value chain is per element already the same as applying the chain". That holds only when every step
+maps each traverser BY ITSELF. A page (`limit` / `range` / `order`), `dedup`, `tail`, `sample` sees ACROSS traversers,
+and inlined it acted over all elements at once.
+
+**Ground truth.** TinkerPop 3.7.3 (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3`) on the modern graph:
+`local1 => 3` (`g.V().local(__.out().limit(1)).count()`), `local2 => 1`, `global1 => 1`. On a six-vertex graph where
+four vertices have out-edges, the pure-TS engine answers `local(out().limit(1))` = 4 and `local(out().out().limit(1))`
+= 2 (item 1479 fuses only per-traverser bodies); native answered 1 and 1, raw AND optimized — a lowering bug, not a
+rewrite. (A first TS probe read 6: I had passed `limit(1)` as a SECOND argument to `local`, which takes one `SubPlan`.)
+
+### THE FIX (gremlin.rs, `local_body_is_per_traverser`)
+
+The non-reducing arm inlines only a body made of per-traverser steps — hops (`Expand`, `OptionalExpand`, `EdgeVertex`,
+`VarLength`), `Filter`, `Project`, `MapSlot`, `PathRecord`, `Reconverge`, `SortLocal`, `Unwind`, `PerElementBranch` —
+down to the seeded `Row`. Anything else, including any variant not listed, is REFUSED with the existing "deferred"
+error: no per-element limit exists natively yet, and a loud error beats a silently wrong number. The reducing
+`count()` / `fold()` arms are untouched.
+
+**Remaining divergence, registered:** native now REFUSES `local(<cross-traverser body>)` where the TS engine ANSWERS
+it — an error-vs-value gap (better than the value-vs-value wrong answer it replaces). Closing it needs a per-element
+page (the correlated-subquery machinery the reducing arms use, with a limit per provenance group).
+
+### TEETH
+
+`a_local_body_that_crosses_traversers_is_refused` — `local()` with `limit` (one and two hops), `range`, `order`, `dedup`,
+`tail` is refused with the deferred error; per-traverser bodies (`out()`, `outE().inV()`, a filter, `values(k)`) and the
+reducing `count()` / `fold()` arms still answer, raw and optimized, with the right numbers.
+
+Three mutants behind the baseline gate, all caught: `check-off`, `page-safe` (a page wrongly listed per-traverser),
+`expand-unsafe`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1522 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 TWICE and native `bun test` 1477 / 0 (all logged), `bun run fmt` / `check` / `fmt:check` /
+`lint` 0.
+
 ## Item 2707: REFUTED — fusing an endpoint comparison CONJUNCTION into `keep_by_pred` (bypassing the general evaluator) does not speed the filtered frontier fold, and it SLOWED the single-comparison spelling: `has('k', gt(50)).values('k').sum()` 28.0 -> 37.1 ms. Reverted; no code change ships
 
 ### WHAT WAS TRIED

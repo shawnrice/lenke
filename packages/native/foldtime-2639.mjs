@@ -256,6 +256,27 @@ const SHAPES = {
   g11mean: "g.V().out('E').out('E').out('E').values('k').mean()",
   g11groupmax: "g.V().out('E').out('E').out('E').group().by('k').by(values('n').max())",
   q12groupmax: 'MATCH (a)-[:E]->(x)-[:E]->(y)-[:E]->(z) RETURN z.k AS g, max(z.n) AS m',
+  q12collectall:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN size(collect(z.n)) AS c, collect(z.n)[0] AS f',
+  q12collectgrp:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN z.k AS g, collect(z.n) AS l',
+  q12varpath: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN count(p) AS c',
+  q12pathlen: 'MATCH p = (a:P)-[:E]->{1,3}(z:P) RETURN sum(path_length(p)) AS s',
+  q12distinct2end:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT a.k AS g, z.k AS h',
+  q12optional: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(x:P)-[:E]->(z:P) RETURN count(z) AS c',
+  q12withcollect:
+    'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN sum(size(l)) AS s',
+  q12exists3:
+    'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) } RETURN count(*) AS c',
+  g12fold: "g.V().out('E').out('E').out('E').values('n').fold().count(local)",
+  g12foldsum: "g.V().out('E').out('E').out('E').values('n').fold().unfold().sum()",
+  g12pathby: "g.V().out('E').out('E').out('E').path().by('k').limit(10)",
+  g12where3: "g.V().where(out('E').out('E').out('E')).count()",
+  g12local1: "g.V().local(out('E').out('E').out('E').limit(1)).count()",
+  g12sample: "g.V().out('E').out('E').out('E').sample(10).count()",
+  g12groupcountsrc: "g.V().as('a').out('E').out('E').out('E').select('a').groupCount().by('k')",
+  g12aggregate: "g.V().out('E').out('E').out('E').aggregate('x').count()",
 };
 
 const q = SHAPES[SHAPE];

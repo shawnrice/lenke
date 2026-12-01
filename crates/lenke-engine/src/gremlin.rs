@@ -559,6 +559,29 @@ fn key_present_gate(key_exprs: &[&Expr]) -> Option<Expr> {
 /// (`values(k)`, `id()`, `label()`, a slot, a constant) is that chain without the projection — the
 /// projection keeps every row one for one, and it would drop the provenance column the count reads.
 /// Anything else is returned unchanged.
+/// Item 2708: does every step of a `local(...)` body map each traverser BY ITSELF, so that inlining the
+/// body onto the outer plan gives each element its own outputs? Hops, filters, projections and per-row
+/// branches do; anything else — a page (`limit` / `range` / `order`), a dedup, `tail`, `sample`, an
+/// aggregate — sees across traversers, and so does any variant not listed (refused, not guessed).
+fn local_body_is_per_traverser(p: &Plan) -> bool {
+    match p {
+        Plan::Row => true,
+        Plan::Expand { input, .. }
+        | Plan::OptionalExpand { input, .. }
+        | Plan::EdgeVertex { input, .. }
+        | Plan::VarLength { input, .. }
+        | Plan::Filter { input, .. }
+        | Plan::Project { input, .. }
+        | Plan::MapSlot { input, .. }
+        | Plan::PathRecord { input, .. }
+        | Plan::Reconverge { input, .. }
+        | Plan::SortLocal { input, .. }
+        | Plan::Unwind { input, .. }
+        | Plan::PerElementBranch { input, .. } => local_body_is_per_traverser(input),
+        _ => false,
+    }
+}
+
 fn peel_count_projection(body: Box<Plan>) -> Box<Plan> {
     let infallible = |e: &Expr| match e {
         Expr::Prop { .. } | Expr::Slot(_) | Expr::Lit(_) => true,
@@ -5559,6 +5582,22 @@ impl Parser {
                     // element already the same as applying the chain (each input keeps
                     // its own outputs), so re-parse the body onto the current plan.
                     _ if !matches!(body, Plan::Aggregate { .. }) => {
+                        // ITEM 2708: inlining is the per-element answer ONLY when every step maps
+                        // each traverser by itself. A step that sees ACROSS traversers — `limit`,
+                        // `range`, `order`, `dedup`, `tail`, `sample` — applied inline acts over ALL
+                        // elements: `g.V().local(out().limit(1)).count()` answered 1 where TinkerPop
+                        // 3.7.3 (`local1 => 3` on the modern graph) and the pure-TS engine (item 1479
+                        // fuses only per-traverser bodies) answer one per vertex with an out-edge.
+                        // There is no per-element limit here yet, so such a body is DEFERRED — a loud
+                        // error rather than a silently wrong number.
+                        if !local_body_is_per_traverser(&body) {
+                            return Err(
+                                "local(<traversal>) with a step that sees across traversers \
+                                 (limit / range / order / dedup / tail / sample, ...) is deferred: \
+                                 inlined it would act over all elements, not per element"
+                                    .into(),
+                            );
+                        }
                         self.pos = save;
                         if matches!(self.peek(), Some(Tok::Ident(s)) if s == "__") {
                             self.bump();

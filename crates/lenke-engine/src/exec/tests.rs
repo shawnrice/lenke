@@ -43074,3 +43074,58 @@ fn a_frontier_min_max_reads_the_column_directly() {
         assert_eq!(got, want, "signed zero, block {block}: {q}");
     }
 }
+
+// ---- item 2708: a local() body that sees across traversers is refused, not inlined -------------------
+
+/// `local(<body>)` with a step that sees ACROSS traversers — `limit`, `range`, `order`, `dedup`, `tail` —
+/// was inlined onto the outer plan and so acted over ALL elements: `g.V().local(out().limit(1)).count()`
+/// answered 1 where TinkerPop 3.7.3 answers one per vertex with an out-edge (`local1 => 3` on the modern
+/// graph) and so does the pure-TS engine (4 on this fixture). With no per-element limit available it is
+/// now REFUSED with the deferred error. Bodies that map each traverser by itself — hops, `outE().inV()`,
+/// a filter, `values(k)` — keep inlining and answering, and the reducing `count()` / `fold()` arms are
+/// untouched.
+#[test]
+fn a_local_body_that_crosses_traversers_is_refused() {
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..6)
+        .map(|i| b.node(&["P"], &[("k", n_val(i as f64))]))
+        .collect();
+    for (x, y) in [(0, 1), (0, 2), (3, 4), (3, 2), (5, 2), (1, 3)] {
+        b.edge(ids[x], ids[y], "E");
+    }
+    let st = b.build();
+    for q in [
+        "g.V().local(out().limit(1)).count()",
+        "g.V().local(out().out().limit(1)).count()",
+        "g.V().local(out().range(0, 1)).count()",
+        "g.V().local(out().order().by('k')).count()",
+        "g.V().local(out().dedup()).count()",
+        "g.V().local(out().tail(1)).count()",
+    ] {
+        let err = crate::gremlin::parse(q)
+            .err()
+            .unwrap_or_else(|| panic!("not refused: {q}"));
+        assert!(err.contains("deferred"), "{q}: {err}");
+    }
+    for (q, want) in [
+        ("g.V().local(out()).count()", "Num(6.0)"),
+        ("g.V().local(outE().inV()).count()", "Num(6.0)"),
+        ("g.V().local(out().has('k', gt(2))).count()", "Num(2.0)"),
+        ("g.V().local(out().values('k')).sum()", "Num(14.0)"), // targets k = 1+2+4+2+2+3
+        ("g.V().local(out().count()).sum()", "Num(6.0)"),
+        ("g.V().local(out().fold()).count()", "Num(6.0)"),
+    ] {
+        let raw = crate::gremlin::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let opt = crate::opt::optimize_indexed(raw.clone(), &st as &dyn crate::opt::IndexOracle);
+        assert_eq!(
+            run_tracked(&raw, &st).unwrap(),
+            vec![want.to_string()],
+            "{q}"
+        );
+        assert_eq!(
+            run_tracked(&opt, &st).unwrap(),
+            vec![want.to_string()],
+            "{q}"
+        );
+    }
+}
