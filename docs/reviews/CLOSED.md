@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2865: PRICED, OPEN (storage design) — the NATIVE store never reuses a deleted node's slot: under churn its memory grows with every element EVER created, not with live ones (~375 B RSS per churned node+edge). Slot reuse is BLOCKED by index buckets that keep deleted ids, so it is a design change, not a leak fix like TS item 2864
+
+### THE MEASUREMENT (native FFI; 1,000 live hubs; each round inserts 20,000 `:T` nodes, each with one edge to a hub, through a parameterised `INSERT`, then `MATCH (t:T) DETACH DELETE t`)
+
+```text
+    RSS growth   r4 +50 MB   r8 +83   r12 +104   r16 +136   r20 +155   r24 +180 MB      (about 7.5 MB per round)
+    live after 24 rounds:   nodes 1,000   edges 0
+```
+
+That is about 375 B per churned node+edge pair, roughly linear, while the live graph is constant. RSS also carries the
+JS heap and allocator slack, so the figure is an upper bound. The linear trend against a constant live set is the
+finding.
+
+### WHY (`crates/lenke-engine/src/store.rs`, `delete_node_inner`)
+
+Deletion is TOMBSTONE-based:
+
+- `deleted[i] = true`;
+- the out- and in-adjacency `Vec`s are taken (freed);
+- `index_drop_node` removes the node from the hash and range indexes;
+- `node_count` is decremented.
+
+The SLOT is never reused: `add_node` appends. So each per-slot array keeps the deleted slot's entry forever: the
+property columns, label storage, `deleted`, the two adjacency `Vec` headers, and the external-id maps.
+
+### WHY IT IS NOT A ONE-LINE FIX
+
+**Reuse is unsafe while anything retains a deleted id.** CLOSED already records that native index buckets RETAIN
+deleted ids (`index_bucket_len`: "it may count a few tombstoned ids"). That is harmless today because tombstoned slots
+are skipped. With reuse, a stale bucket entry would point at a NEW node, which is a WRONG answer. A free list would
+therefore first need every id-keyed structure audited and pruned on delete: buckets, CSR overlays, any caches keyed by
+slot, and the external-id maps.
+
+**Compaction**, remapping slots to close the gaps, is the other road. It rewrites every id-keyed structure and
+invalidates anything a host holds by internal id.
+
+**A workaround exists today.** An `encode` / `decode` round-trip rebuilds a compact store. A long-running host with
+heavy delete churn can re-snapshot. It is not automatic, and nothing documents it.
+
+### FOR THE OWNER
+
+This is a storage-design decision, not one to take inside an optimization tick. The options:
+
+- (a) a slot free list, with bucket pruning on delete, which also makes item 364's O(1) `count(DISTINCT)` sound;
+- (b) an explicit `compact()`, or a documented re-snapshot practice;
+- (c) accept append-only slots, and say so in the docs for churn-heavy hosts.
+
+The TS engine's equivalent leak was a plain missing `delete` and is fixed (item 2864).
+
 ## Item 2864: SHIPPED (MEMORY LEAK) — removing an element never freed its storage: under add/remove churn the TS graph grew without bound (+435 MB over six rounds of 100,000 elements, 601,000 dead entries in each box map). Four maps are now freed on removal
 
 ### HOW IT WAS FOUND
