@@ -227,3 +227,34 @@ describe('detectOptionalGroupedHopCount', () => {
     expect(routes(`${OPT} RETURN z.k AS k ORDER BY k`).optionalGroupedHopCount).toBeNull();
   });
 });
+
+/*
+ * Item 2787 — a CONDITION on the optional pattern's anchor (a label, inline properties, an inline WHERE) is not a
+ * bare re-reference, and neither rung applies it: before this, `MATCH (a:P) OPTIONAL MATCH (a:Q)-[:E]->(b) RETURN
+ * a.k, count(*)` answered 6 / 6 through the grouped rung where the general path answers 3 / 6. Both rungs now
+ * DECLINE it. (What the right answer is stays OPEN: native refuses the re-label, and the TS engine's own paths
+ * disagree — rows 12, `sum(1)` 6, grouped 9 — a registered divergence. This test pins only that no rung invents a
+ * fourth reading.)
+ */
+describe('a conditioned optional anchor takes neither optional rung (item 2787)', () => {
+  const conditioned = [
+    'MATCH (a:P) OPTIONAL MATCH (a:Q)-[:E]->(b)',
+    'MATCH (a:P) OPTIONAL MATCH (a {k: 1})-[:E]->(b)',
+    'MATCH (a:P) OPTIONAL MATCH (a WHERE a.k = 1)-[:E]->(b)',
+  ];
+
+  for (const m of conditioned) {
+    it(`${m} … grouped and ungrouped counts decline`, () => {
+      expect(routes(`${m} RETURN a.k AS g, count(*) AS c`).optionalGroupedHopCount).toBeNull();
+      expect(routes(`${m} RETURN a.k AS g, count(b) AS c`).optionalGroupedHopCount).toBeNull();
+      expect(routes(`${m} RETURN count(*) AS c`).optionalHopCount).toBeNull();
+    });
+  }
+
+  it('the bare re-reference still takes both', () => {
+    const m = 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b)';
+
+    expect(routes(`${m} RETURN a.k AS g, count(*) AS c`).optionalGroupedHopCount).not.toBeNull();
+    expect(routes(`${m} RETURN count(*) AS c`).optionalHopCount).not.toBeNull();
+  });
+});

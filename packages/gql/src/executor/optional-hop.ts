@@ -76,7 +76,21 @@ export const detectOptionalHopCount = (
 
   const [hop] = om.patterns;
 
-  if (hop.pathVar !== undefined || hop.segments.length !== 1 || hop.start.variable !== v) {
+  /*
+   * THE OPTIONAL PATTERN'S ANCHOR MUST BE A BARE RE-REFERENCE (item 2787). A label, inline properties or an
+   * inline WHERE on it (`OPTIONAL MATCH (a:Q)-[:E]->(b)`) is a CONDITION on the optional match, and this walk
+   * did not apply it: at 6 anchors (3 of them `Q`) the grouped rung answered 6 / 6 where the general path
+   * answers 3 / 6. Native REFUSES the re-label outright, and the TS engine's own paths disagree on it (rows
+   * 12, `sum(1)` 6, grouped 9 — registered as an open divergence), so this walk declines rather than pick a
+   * reading.
+   */
+  if (
+    hop.pathVar !== undefined ||
+    hop.segments.length !== 1 ||
+    hop.start.variable !== v ||
+    hop.start.label !== undefined ||
+    !plainNode(hop.start)
+  ) {
     return null;
   }
 
@@ -329,7 +343,21 @@ export const detectOptionalGroupedHopCount = (
 
   const [hop] = om.patterns;
 
-  if (hop.pathVar !== undefined || hop.segments.length !== 1 || hop.start.variable !== v) {
+  /*
+   * THE OPTIONAL PATTERN'S ANCHOR MUST BE A BARE RE-REFERENCE (item 2787). A label, inline properties or an
+   * inline WHERE on it (`OPTIONAL MATCH (a:Q)-[:E]->(b)`) is a CONDITION on the optional match, and this walk
+   * did not apply it: at 6 anchors (3 of them `Q`) the grouped rung answered 6 / 6 where the general path
+   * answers 3 / 6. Native REFUSES the re-label outright, and the TS engine's own paths disagree on it (rows
+   * 12, `sum(1)` 6, grouped 9 — registered as an open divergence), so this walk declines rather than pick a
+   * reading.
+   */
+  if (
+    hop.pathVar !== undefined ||
+    hop.segments.length !== 1 ||
+    hop.start.variable !== v ||
+    hop.start.label !== undefined ||
+    !plainNode(hop.start)
+  ) {
     return null;
   }
 

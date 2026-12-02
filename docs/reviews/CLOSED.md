@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2787: FIXED (pure TS) — a WRONG ANSWER in the TS optional-hop rungs: a label, inline properties or inline WHERE on the optional pattern's anchor (`OPTIONAL MATCH (a:Q)-[:E]->(b)`) was ignored, so the grouped rung answered 6 / 6 where the general path answers 3 / 6; both rungs now decline a conditioned anchor. AND a cross-engine divergence registered: native REFUSES the re-label, TS answers it three different ways
+
+### FOUND (while reading the rung for the two-hop extension)
+
+`detectOptionalGroupedHopCount` and `detectOptionalHopCount` checked only that the optional pattern starts at the
+bound variable (`hop.start.variable === v`); nothing looked at a label, inline properties or an inline WHERE on that
+node. Six `P` anchors, three of them also `Q`, two `E` edges each:
+
+```text
+    MATCH (a:P) OPTIONAL MATCH (a:Q)-[:E]->(b) RETURN a.k AS g, count(*) AS c
+        grouped rung     [{g:0,c:6},{g:1,c:6}]
+        general path     [{g:0,c:3},{g:1,c:6}]       the non-Q anchors keep one null row each
+    … RETURN a.k AS g, count(b) AS c
+        grouped rung     6 / 6                       general 0 / 6
+    … RETURN count(*) AS c     (ungrouped rung)  12
+```
+
+### AND THE GENERAL PATH IS NOT ONE ANSWER EITHER — registered, not decided
+
+The same question through three TS paths: `RETURN a.k, b.k` gives 12 rows (the `:Q` ignored), `RETURN sum(1)` gives 6
+(the non-`Q` anchors dropped), `RETURN a.k, count(*)` gives 3 + 6 = 9 (ISO's reading: a condition of the optional
+match, so a non-`Q` anchor keeps a null row). Native REFUSES the query: "bound variable `a` cannot be re-labeled in
+OPTIONAL MATCH" (`gql.rs`), and item 526 recorded native's refusal of a re-label inside a subquery body as correct.
+That is an error-vs-answer divergence plus an internal TS inconsistency, registered in `cross-engine-divergences-open`
+as an OWNER DECISION (refuse in TS too, or apply the ISO reading in both). This item does not choose.
+
+### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`)
+
+Both detectors now also require the optional anchor to be a BARE re-reference: no label (`hop.start.label ===
+undefined`) and `plainNode` (no inline properties, no inline WHERE). A conditioned anchor declines to the general path,
+so no rung adds a fourth reading.
+
+### TEETH
+
+`optional-hop-detectors.test.ts`: for the label, the inline-property and the inline-WHERE forms, the grouped rung
+declines `count(*)` and `count(b)` and the ungrouped rung declines `count(*)`; the bare re-reference still takes both.
+On HEAD's rung two of those cases fail (the property and WHERE forms were already refused upstream for some shapes).
+Two mutants, both caught: `no-label` (drop the label check) and `no-plain` (drop `plainNode`) — the second is NOT
+redundant, one conditioned form reaches it.
+
+GATES. `bun test` in `packages/gql` 5819 / 0, native `bun test` 1478 / 0, `bun run fuzz` 57 / 0 (gql dist rebuilt),
+`bun run check` / `fmt:check` / `lint` 0. No Rust change. The two-hop optional count this tick set out to price is
+deferred to the next item.
+
 ## Item 2786: SHIPPED (pure TS) — `chainGroupedLevels` takes a group key on ANY node of the chain, not only the start: two-hop grouped by the MIDDLE node 60.4 -> 1.02 ms, by the FAR node 66.0 -> 0.38 ms (20,000 x 6); the rung's comment had said a non-start key "cannot" be expressed by the recurrence
 
 ### FOUND (pricing the TS grouped two-hop count, which item 2785 flagged at ~54x native)
