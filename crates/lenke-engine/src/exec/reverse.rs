@@ -119,7 +119,7 @@ pub(super) fn try_shortest_early_stop(
 /// `t -> x` — the same cycles, so the same minimum — emitted when `min <= cyc <= max`, as forward does. Rows come out
 /// grouped by target rather than by source: the same MULTISET, which is the contract. The endpoint filter is applied
 /// afterwards exactly as the general path applies it, and the indexed equality may be any one of its conjuncts.
-/// Conservative: `Any` only (no multiplicities), `Out`/`In` only
+/// `ALL` (item 2849) repeats each row by its shortest-path count, counted during the reverse BFS. Conservative: `Out`/`In` only
 /// (an undirected cycle may reuse its edge), no edge predicate, no lineage, and only when the targets are under an
 /// eighth of the sources. `MATCH ANY SHORTEST (a)-[:T]->{1,4}(b WHERE b.uid = $k) RETURN count(*)` read 261 ms at
 /// 20,000 vertices whether or not `uid` was indexed.
@@ -139,7 +139,7 @@ pub(super) fn try_shortest_reverse(
         edge_label,
         min,
         max,
-        selector: crate::ir::ShortestSelector::Any,
+        selector,
         edge_pred: None,
         ..
     } = input
@@ -147,6 +147,14 @@ pub(super) fn try_shortest_reverse(
         return None;
     };
     // Walking BACKWARDS: an `out` hop arrives along in-edges, an `in` hop along out-edges.
+    // `ALL` (item 2849) emits one row per shortest path, so the reverse BFS also COUNTS shortest paths into the
+    // target, per edge, exactly as the forward pass's `pcount` does over its `preds` (a parallel edge is a separate
+    // path). `ShortestK` keeps its own enumerating route.
+    let all = match selector {
+        crate::ir::ShortestSelector::Any => false,
+        crate::ir::ShortestSelector::All => true,
+        crate::ir::ShortestSelector::ShortestK { .. } => return None,
+    };
     let back_via_inc = match dir {
         Dir::Out => true,
         Dir::In => false,
@@ -178,6 +186,7 @@ pub(super) fn try_shortest_reverse(
     };
     let mut seen: Vec<u32> = vec![0; n];
     let mut dist: Vec<u32> = vec![0; n];
+    let mut paths: Vec<u64> = vec![0; n];
     let mut stamp: u32 = 0;
     let mut keep: Vec<usize> = Vec::new();
     let mut ends: Vec<u32> = Vec::new();
@@ -189,9 +198,11 @@ pub(super) fn try_shortest_reverse(
         stamp += 1;
         seen[t as usize] = stamp;
         dist[t as usize] = 0;
+        paths[t as usize] = 1;
         queue.clear();
         queue.push_back(t);
         let mut cyc: Option<u32> = None;
+        let mut cyc_paths: u64 = 0;
         while let Some(v) = queue.pop_front() {
             let dv = dist[v as usize];
             if max.is_some_and(|m| dv >= m) {
@@ -206,14 +217,28 @@ pub(super) fn try_shortest_reverse(
                 if !edge_carries_wanted(store, a, &want) {
                     continue;
                 }
+                let pv = paths[v as usize];
                 if a.nbr == t {
-                    cyc = Some(cyc.map_or(dv + 1, |c| c.min(dv + 1)));
+                    match cyc {
+                        Some(c) if c < dv + 1 => {}
+                        Some(c) if c == dv + 1 => cyc_paths = cyc_paths.saturating_add(pv),
+                        _ => {
+                            cyc = Some(dv + 1);
+                            cyc_paths = pv;
+                        }
+                    }
                 }
                 let u = a.nbr as usize;
-                if u < n && seen[u] != stamp {
+                if u >= n {
+                    continue;
+                }
+                if seen[u] != stamp {
                     seen[u] = stamp;
                     dist[u] = dv + 1;
+                    paths[u] = pv;
                     queue.push_back(a.nbr);
+                } else if dist[u] == dv + 1 {
+                    paths[u] = paths[u].saturating_add(pv);
                 }
             }
         }
@@ -221,12 +246,28 @@ pub(super) fn try_shortest_reverse(
             if a as usize >= n {
                 continue; // the OPTIONAL sentinel never reaches an indexed target
             }
-            let reached = if a == t {
-                *min == 0 || cyc.is_some_and(|c| c >= *min && max.is_none_or(|m| c <= m))
+            let copies: u64 = if a == t {
+                if *min == 0 {
+                    1
+                } else if cyc.is_some_and(|c| c >= *min && max.is_none_or(|m| c <= m)) {
+                    if all {
+                        cyc_paths
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                }
+            } else if seen[a as usize] == stamp && dist[a as usize] >= *min {
+                if all {
+                    paths[a as usize]
+                } else {
+                    1
+                }
             } else {
-                seen[a as usize] == stamp && dist[a as usize] >= *min
+                0
             };
-            if reached {
+            for _ in 0..copies {
                 keep.push(row);
                 ends.push(t);
             }

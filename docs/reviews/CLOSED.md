@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2849: SHIPPED (native) — `ALL SHORTEST` with an indexed far filter takes the reverse route too: `MATCH ALL SHORTEST (a:Person)-[:KNOWS]->{1,4}(b:Person WHERE b.uid = $k) RETURN count(*)` 503 ms -> 0.18 ms at 20,000 vertices (~2,800x); before, the index made no difference
+
+### THE GAP
+
+Item 2841's `try_shortest_reverse` took `ANY` only, because `ALL` emits one row PER SHORTEST PATH. Native measured
+(`nat2841.ts`, 20,000 x 5):
+
+```text
+    ALL SHORTEST {1,4} count          503 ms indexed / 494 ms unindexed
+    ALL SHORTEST {1,3} a.k ORDER BY   117 ms / 116 ms
+    ANY SHORTEST -{1,3}- undirected   194 ms / 190 ms   — still declined (below)
+```
+
+### THE CHANGE (`crates/lenke-engine/src/exec/reverse.rs`)
+
+The reverse BFS from each target now COUNTS shortest paths into the target, per edge, mirroring the forward pass's
+`pcount` over `preds`, so a parallel edge is a separate path:
+
+- A newly reached `u` at `dv + 1` takes `paths[v]`.
+- A `u` already at `dv + 1` adds `paths[v]`.
+- BFS pops level by level, so `paths[v]` is final when `v` is expanded.
+
+`ALL` emits `paths[a]` copies of `(row, t)`. The source-as-endpoint case emits `cyc_paths`, the sum of counts over the
+minimum-length cycles through `t`. Forward sums `pcount(tail)` over its cycle edges `tail -> t` at that length; reverse
+sums over edges `t -> x` from the other end. These are the same set of cycles. Counts saturate in `u64`, as the forward
+pass's do. `ShortestK` still declines, because it keeps its enumerating route. Undirected (`Both`) still declines: an
+undirected cycle can reuse its own edge, which is a semantic question, not a performance one.
+
+### MEASURED (native FFI, 20,000 x 5, same answers)
+
+```text
+    ALL SHORTEST {1,4} count          503,976 -> 179 us
+    ALL SHORTEST {1,3} a.k ORDER BY   117,033 -> 146 us
+    ALL SHORTEST <-{2,4} count        490,289 -> 156 us
+    ANY SHORTEST {1,4} count          145 us (item 2841, unchanged)
+```
+
+### TEETH
+
+The Rust test `the_reverse_shortest_route_matches_the_forward_bfs` gains five `ALL` shapes: `{1,3}`, `{0,2}`,
+`<-{2,4}`, `+`, and a clause-`WHERE` count. Its random multigraphs include parallel edges and self-loops. That is 560
+comparisons, before against after `create_index`, and multi-path rows (more than one copy) are emitted 315 times
+(traced). Four mutants all compiled and were all caught by assertion:
+
+- the same-level path addition dropped;
+- the cycle-count sum dropped;
+- `ALL` treated as `ANY`;
+- every newly reached node's count set to 1.
+
+GATES. `cargo fmt --check` 0. It first failed because the `.post` copy restored after the mutants predated `cargo fmt`;
+that was whitespace only, re-formatted and re-checked. `cargo clippy --all-targets -- -D warnings` 0;
+`cargo test --release` 2,326 / 0 under the cgroup cap; the `.so` rebuilt with `--features capi`; `bun run fuzz` 57 / 0;
+native `bun test` 1,478 / 0; `bun run lint` 0.
+
 ## Item 2848: CENSUS — `bench:usage` after the seek campaign (2829-2847): nothing new to nominate; every large ratio is an entry already settled above
 
 ### THE RUN (`BENCH_ENGINES=ts,engine`, 20,000 users, 250 ms batches, best of 3; ops/s, higher is better)
@@ -134527,7 +134581,7 @@ $k)` arrives as the label test AND the equality, which is why the first build ne
 
 Rows come out grouped by target rather than by source: the same multiset, which is the contract. It is conservative:
 
-- `Any` only (no `ALL` multiplicities);
+- `Any` only (no `ALL` multiplicities) — ~~`ALL` declined~~: taken at item 2849;
 - `Out` / `In` only (an undirected cycle may reuse its edge);
 - no edge predicate and no lineage;
 - only when the targets are under an eighth of the graph.

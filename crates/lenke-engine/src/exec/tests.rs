@@ -45862,6 +45862,12 @@ fn the_reverse_shortest_route_matches_the_forward_bfs() {
         "MATCH ANY SHORTEST (x:N)-[:R]->{1,3}(y:N) WHERE y.uid = 1 RETURN count(*) AS c",
         "MATCH ANY SHORTEST (x:N)-[:R]->{1,4}(y:M WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
         "MATCH ANY SHORTEST (x:N WHERE x.k = 0)-[:R]->{1,3}(y:N WHERE y.uid = 1) RETURN x.name AS a",
+        // Item 2849: ALL SHORTEST — one row per shortest path, so parallel edges and self-loops multiply rows.
+        "MATCH ALL SHORTEST (x:N)-[:R]->{1,3}(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ALL SHORTEST (x:N)-[:R]->{0,2}(y WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ALL SHORTEST (x:N)<-[:R]-{2,4}(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ALL SHORTEST (x:N)-[:R]->+(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ALL SHORTEST (x:N)-[:R]->{1,4}(y:N) WHERE y.uid = 1 RETURN count(*) AS c",
     ];
     let rows = |q: &str, st: &Store| -> Vec<String> {
         let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), st);
@@ -45913,6 +45919,6 @@ fn the_reverse_shortest_route_matches_the_forward_bfs() {
             }
         }
     }
-    assert_eq!(compared, 40 * 9);
+    assert_eq!(compared, 40 * 14);
     assert!(non_empty > 150, "{non_empty}");
 }
