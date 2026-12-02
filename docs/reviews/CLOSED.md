@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2857: PRICED, OPEN — the TS VERTEX footprint: 759 B/node alone (a 256 B label `Set`, 161 B for two properties); its ADJACENCY costs ~820 B per node at degree 1+1 (a `Map<type, Set<Edge>>` per direction). Neither lever fits a tick: the label Set is read on the hottest matching paths, and adjacency is read by every traversal in both engines
+
+### THE BREAKDOWN (100,000 vertices, `heapStats` deltas per node, after GC)
+
+```text
+    vertex alone (1 label, 2 props)    759 B   Object 4.00 (Vertex, label box, prop box, bag), string 1.00 (id),
+                                               Cell Butterfly 1.00, Set 1.00 (the label Set, 256 B)
+    vertex alone, no properties        598 B   -> the 2-property bag + box cost 161 B
+    + 1 out and 1 in edge, one type   1,502 B per node INCLUDING its edge (683 B since item 2856)
+                                               -> about 820 B of ADJACENCY per node: Map 2.00 (adjFrom, adjTo),
+                                                  Set 2.00 (one type bucket per direction), Butterfly 4.00
+```
+
+### LEVER A: a lazy vertex label `Set` (256 B/node, 34% of a lone vertex) — DEFERRED
+
+This is the same mechanism items 2854-2856 used for edges, and it is just as semantically safe. But vertex labels are
+read where edge labels are not: label-matching in both engines (`matchNodeLabelled`, `hasLabel`, label elision) and the
+`verticesByLabel` insert index. Any `v.labels` read rebuilds the set. A census counted 315 `.labels` occurrences across
+`src` (Gremlin's 215 are mostly AST `step.labels`, not element labels). The hot vertex sites would all need to move to
+`labelSet`, or the first label-matching query gives the saving back. Price it with item 2856's census (lazy vertices
+remaining after typical queries) before doing that sweep.
+
+### LEVER B: single-type adjacency without the per-vertex `Map` (up to ~400 B per node per direction) — OPEN, LARGER
+
+A vertex whose edges in one direction all have ONE type pays a `Map` plus a bucket `Set` for that direction. Storing
+the bucket directly, with a `Map` only once a second type appears, would cut most of the ~820 B. But
+`adjFrom`/`adjTo: Map<string, Set<Edge>>` is the shape every typed hop, CSR build, degree count and bucket walk in GQL
+and Gremlin reads. It is a data-structure change across both engines, with `element-caches-beat-the-store` and the
+label-vacuity rungs depending on it. It is recorded as the largest remaining TS memory term, to be priced with a
+reader census first.
+
+### MEASURED STATE OF THE TS FOOTPRINT AFTER 2851-2856
+
+An edge went 1,076 -> 683 B and keeps that through queries and exports. A vertex is unchanged at 759 B, plus
+adjacency. No code change in this item.
+
 ## Item 2856: SHIPPED (MEMORY) — label-reading queries no longer rebuild every edge's label `Set`: GQL `WHERE r:KNOWS`, GQL `labels(r)` and Gremlin `outE().hasLabel('KNOWS')` each materialized ALL 100,000 lazy sets on a 100,000-edge graph and now materialize none
 
 ### THE CENSUS (20,000 x 5, a fresh graph per query, lazy edges remaining before against after)
