@@ -1087,7 +1087,7 @@ const edgeHopSeededCount = (
       let typed = false;
 
       for (const l of labels) {
-        if (edge.labels.has(l)) {
+        if (edge.labelSet.has(l)) {
           typed = true;
           break;
         }

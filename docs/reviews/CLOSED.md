@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2856: SHIPPED (MEMORY) — label-reading queries no longer rebuild every edge's label `Set`: GQL `WHERE r:KNOWS`, GQL `labels(r)` and Gremlin `outE().hasLabel('KNOWS')` each materialized ALL 100,000 lazy sets on a 100,000-edge graph and now materialize none
+
+### THE CENSUS (20,000 x 5, a fresh graph per query, lazy edges remaining before against after)
+
+Twelve typical GQL and Gremlin queries were run. Nine left every set lazy, including typed and untyped hops,
+`KNOWS|LIKES`, edge property filters, Gremlin `out(T)` and `E().label()`. Three materialized all 100,000:
+
+```text
+    gql MATCH (a)-[r]->(b) WHERE r:KNOWS          labelTestsHold -> labelsMatch(element.labels, …)
+    gql RETURN labels(r) …                        callGraphFn    -> [...a.labels]
+    grem V().outE().hasLabel('KNOWS').count()     dispatch.ts    -> v.labels.has(l)
+```
+
+The sites were found by a de-duplicating stack tracer in `labelSetOf`. The first trace reused one graph, so the first
+query materialized everything and hid the other two; a fresh graph per shape found them.
+
+### THE CHANGE
+
+- `Edge.labelSet` (core) is a READ-ONLY view. It returns the live `Set` when the edge owns one, else a shared,
+  INTERNED one-label `ReadonlySet` per label name (`soleLabelSet` in `label-sole.ts`), else `NO_LABELS`.
+  `Vertex.labelSet` returns `labels`, since a vertex's set is always built.
+- Mutation semantics are untouched. The interned set is typed `ReadonlySet`, never handed out as an edge's own set,
+  never mutated. `edge.labels` still builds and returns the edge's OWN mutable set, exactly as before.
+- The read-only label sites in the engines use it. In GQL: `predicates.ts`, `core.ts`, `scalars.ts` (`labels()` and
+  `type()`), `graph-queries.ts` and `shortcuts.ts` (three sites). In Gremlin: `dispatch.ts` (the `hasLabel` step),
+  `count-shortcut.ts` and `node-values.ts`. Two Gremlin sites typed structurally as `{ labels: ReadonlySet }` (which
+  may receive non-elements) keep `labels`.
+
+### MEASURED (same census, after)
+
+```text
+    gql WHERE r:KNOWS        materialized 0 of 100,000   answer 66,666 (= 2/3, as built)
+    gql labels(r) group      materialized 0               [LIKES 33,334, KNOWS 66,666]
+    grem outE().hasLabel     materialized 0               66,666
+```
+
+### TEETH
+
+`lazy-edge-labels.test.ts` gains a `labelSet` test, 6 / 0. It covers answering without materializing; the interned
+set shared across same-label edges; a multi-label or materialized edge returning its LIVE set, including after an
+in-place add; and a vertex's `labelSet` being `labels`. Three mutants, run on the full core suite, were all caught:
+
+- `labelSet` returning `labels`, which materializes;
+- `labelSet` ignoring a live set;
+- the interned set not being cached.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core 521 / 0; serialization 150 / 0; gremlin 2948 / 0; gql 5852 / 0;
+`bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2855: SHIPPED (MEMORY) — exporting a graph no longer rebuilds every edge's label `Set`: after an ndjson / csv / pg-json / graphson / pg-text export the graph retains ~0 B/edge, where it retained +254 B/edge (item 2854's whole saving). Not a leak: the serializers read `edge.labels`
 
 ### THE FINDING

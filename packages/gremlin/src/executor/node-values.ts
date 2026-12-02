@@ -1857,7 +1857,7 @@ export const edgeValuesWalk = function* (
   graph: Graph,
 ): Generator<unknown> {
   for (const e of graph.edges) {
-    if (labels !== undefined && !labels.some((l) => e.labels.has(l))) {
+    if (labels !== undefined && !labels.some((l) => e.labelSet.has(l))) {
       continue;
     }
 

@@ -57,7 +57,7 @@ const edgesMatching = function* (
 
       seen.add(e);
 
-      if (label === undefined || evalLabelExpr(label, e.labels)) {
+      if (label === undefined || evalLabelExpr(label, e.labelSet)) {
         yield e;
       }
     }

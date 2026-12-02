@@ -265,7 +265,7 @@ export const labelTestsHold = (
   }
 
   for (const { label, negated } of tests) {
-    if (labelsMatch(element.labels, label) === negated) {
+    if (labelsMatch(element.labelSet, label) === negated) {
       return false;
     }
   }

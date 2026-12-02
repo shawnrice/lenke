@@ -118,6 +118,11 @@ export class Vertex {
   // whole body is a private-field read, so there was no redundant work to remove. What this
   // getter actually costs is the string-keyed `Map.get` and the `Set` the caller then
   // iterates, neither of which the rewrite touched.
+  /** Read-only labels, the twin of `Edge.labelSet` (item 2856); a vertex's set is always built, so this is `labels`. */
+  get labelSet(): ReadonlySet<string> {
+    return this.labels;
+  }
+
   get labels(): Set<string> {
     // The label box, cached on first read exactly as `#box` is for properties, which is what
     // takes the string-keyed `Map.get` off this path (audit item 162).

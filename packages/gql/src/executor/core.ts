@@ -723,7 +723,7 @@ export const compileExpr = (expr: Expr): CompiledExpr => {
 
       return (env) => {
         const el = fn(env);
-        const has = isElement(el) ? labelsMatch(el.labels, label) : false;
+        const has = isElement(el) ? labelsMatch(el.labelSet, label) : false;
 
         return negated ? !has : has;
       };

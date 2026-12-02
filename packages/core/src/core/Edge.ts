@@ -3,7 +3,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import { rando, sortedByKey } from '@lenke/utils';
 
 import type { Graph, LabelBox, PropBox } from './Graph.js';
-import { labelSetOf, soleLabelOf } from './label-sole.js';
+import { labelSetOf, NO_LABELS, soleLabelOf, soleLabelSet } from './label-sole.js';
 
 /**
  * Bags wider than this memoize their key list on the {@link PropBox} (audit item 336). Below
@@ -152,6 +152,22 @@ export class Edge {
     }
 
     return box.set ?? (box.sole === undefined ? [] : [box.sole]);
+  }
+
+  /**
+   * The edge's labels for READ-ONLY membership tests and iteration (item 2856): the live `Set` when one exists, else a
+   * shared interned one-label set — so `hasLabel`, a `WHERE r:T` test or `labels(r)` does not build a lazy edge's own
+   * `Set` (each of those materialized all 100,000 on a 100,000-edge graph). Never mutate it; use `labels` to write.
+   */
+  get labelSet(): ReadonlySet<string> {
+    this.#lbox ??= this.#graph?.elementLabels.get(this.id);
+    const box = this.#lbox;
+
+    if (box === undefined) {
+      return NO_LABELS;
+    }
+
+    return box.set ?? (box.sole === undefined ? NO_LABELS : soleLabelSet(box.sole));
   }
 
   get labels(): Set<string> {

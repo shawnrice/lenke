@@ -83,4 +83,23 @@ describe('single-label edges build their label Set lazily (item 2854)', () => {
     expect([...again.labels]).toStrictEqual(['Z']);
     expect([...(g.edgesByLabel.get('Z') ?? [])].map((e) => e.id)).toStrictEqual(['e1']);
   });
+
+  // Item 2856: `labelSet` answers read-only membership without materializing; once an edge owns a set it is that set.
+  test('labelSet reads a lazy edge without building its Set, and tracks the live set afterwards', () => {
+    const { g, a, e1, e2, multi } = build();
+
+    expect([...e1.labelSet]).toStrictEqual(['T']);
+    expect(e1.labelSet.has('T')).toBe(true);
+    expect(e1.labelSet.has('U')).toBe(false);
+    expect(g.elementLabels.get('e1')?.set).toBeUndefined();
+    expect(e1.labelSet).toBe(e2.labelSet);
+    expect([...multi.labelSet].sort()).toStrictEqual(['T', 'U']);
+    expect(multi.labelSet).toBe(multi.labels);
+
+    e1.labels.add('X');
+    expect(e1.labelSet).toBe(e1.labels);
+    expect([...e1.labelSet].sort()).toStrictEqual(['T', 'X']);
+    expect([...e2.labelSet]).toStrictEqual(['T']);
+    expect(a.labelSet).toBe(a.labels);
+  });
 });

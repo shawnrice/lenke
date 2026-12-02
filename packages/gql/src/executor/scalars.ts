@@ -1877,13 +1877,13 @@ export const callGraphFn = (name: string, a: unknown): unknown => {
     // neither has multi-label edges; this engine does, so it returns the set —
     // the natural generalization, and the only accessor for it.
     case 'labels':
-      return isVertex(a) || isEdge(a) ? [...a.labels].sort() : null;
+      return isVertex(a) || isEdge(a) ? [...a.labelSet].sort() : null;
     // `type` stays SINGULAR: it is openCypher's `type(relationship) -> String`,
     // which cannot express a set. It reports an edge's first type, exactly as
     // Gremlin's `label()` reports a multi-label vertex's first label — both have
     // to return one. `labels(e)` is how you get all of them.
     case 'type':
-      return isEdge(a) ? ([...a.labels][0] ?? '') : null;
+      return isEdge(a) ? ([...a.labelSet][0] ?? '') : null;
     // `property_names` is the ISO GQL name; `keys` is the openCypher spelling.
     case 'property_names':
     case 'keys':

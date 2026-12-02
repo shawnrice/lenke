@@ -1337,13 +1337,13 @@ const undirectedStartOnlyCount = (scan: HopScan, startVar: string | undefined): 
  */
 const requestedTypeCount = (edge: Edge, types: string[] | undefined): number => {
   if (types === undefined) {
-    return edge.labels.size;
+    return edge.labelSet.size;
   }
 
   let n = 0;
 
   for (const t of types) {
-    if (edge.labels.has(t)) {
+    if (edge.labelSet.has(t)) {
       n += 1;
     }
   }
@@ -1834,7 +1834,7 @@ const edgesOfTypesIn = function* (
     }
 
     for (const t of types) {
-      if (e.labels.has(t)) {
+      if (e.labelSet.has(t)) {
         yield e;
 
         break;

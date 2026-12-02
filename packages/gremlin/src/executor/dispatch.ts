@@ -182,7 +182,7 @@ export const applyStep = (
           return false;
         }
 
-        return step.labels.some((l) => v.labels.has(l));
+        return step.labels.some((l) => v.labelSet.has(l));
       });
 
     case 'hasId':

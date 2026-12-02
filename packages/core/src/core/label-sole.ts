@@ -34,3 +34,19 @@ export const labelSetOf = (box: {
   set: Set<string> | undefined;
   readonly sole: string | undefined;
 }): Set<string> => (box.set ??= new Set(box.sole === undefined ? [] : [box.sole]));
+
+const SOLE_SETS = new Map<string, ReadonlySet<string>>();
+
+/** A shared, READ-ONLY one-label set — interned per label name, never mutated, never handed out as an element's own set. */
+export const soleLabelSet = (label: string): ReadonlySet<string> => {
+  let set = SOLE_SETS.get(label);
+
+  if (set === undefined) {
+    set = new Set([label]);
+    SOLE_SETS.set(label, set);
+  }
+
+  return set;
+};
+
+export const NO_LABELS: ReadonlySet<string> = new Set<string>();
