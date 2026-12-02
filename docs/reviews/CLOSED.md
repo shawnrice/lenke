@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2771: SHIPPED — the EDGE unique check judges a write by its TOUCHED edges, counting their key tuples in one allocation-free pass over the type: a write to one node's six `E` edges under an edge unique constraint (120,000 edges, all keyed) 17.5 ms -> 3.7-3.8 ms; `edges_of_type` resolves the type id once
+
+### THE CHANGE (store.rs), two parts, measured separately
+
+1. **`edges_of_type`** filtered `all_edges()` — a sorted `Vec` of EVERY edge id in the store — by `edge_type_name`, which
+   allocates a `String` per edge. It now resolves the name to its id once and filters the out-adjacency on
+   `Adj::etype`, then sorts: the same edges in the same order (`Adj::etype` is the primary type, pushed alongside
+   `edge_etype` at creation; neither changes). Every remaining caller benefits — the declaration-time checks, the
+   bulk fallback below, and the test oracles.
+2. **`check_edge_unique_for_touched`** replaces the per-write full scan, which built an owned key for EVERY edge of the
+   type and inserted it into a hash set. As in item 2768, the type satisfied the constraint before the changes, so a
+   new duplicate must involve a touched edge: the touched live edges' key tuples (NULL components exempt) seed a small
+   count map, and one pass over the type's out-adjacency builds each edge's tuple in ONE reused buffer and only looks
+   it up — a count of two is the violation, with the same error. No index is needed. When the touched edges are over
+   a quarter of the type (a bulk write), the full scan runs instead. Same stated difference as 2768: a duplicate that
+   arrived in a loaded snapshot is reported only by a write that touches it.
+
+### MEASURED (wasm, N=20,000, FANOUT=6; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                           HEAD r1 / r2     +1 only r1 / r2   POST r1 / r2
+    q22eonebarev  SET e.u = e.u on one node's E edges, no constr.  0.08 / 0.07      0.08 / 0.07       0.08 / 0.10
+    q22eoneuniqv  the same, edge unique(E.u), every edge keyed    17.60 / 17.51    15.15 / 15.26      3.71 / 3.82
+    q22eoneuniq   unique(E.u) but NO edge carries u (all exempt)   5.05 / 5.07      3.48 / 3.38       0.07 / 0.08
+```
+
+The last row is NOT the headline: with every touched tuple exempt the new check has nothing to count and skips the
+pass entirely. It was the first row built, and its 0.07 was caught as unrepresentative before anything was recorded;
+`q22eoneuniqv` (`PRE` gives every edge `u = element_id(e)`) is the honest one. What remains in its 3.7 ms is one
+property read and key build per edge of the type: an edge-property index would remove it, and does not exist.
+
+### TEETH
+
+`edge_unique_check_on_touched_edges_matches_the_scan`: fourteen scenarios on `R` edges with distinct `w` plus a
+two-key `(x, w)` constraint whose first key repeats, and unconstrained `S` edges reusing `R`'s values — a collision,
+a self-set, a fresh value, a first-key-only collision, NULL, a value `S` edges hold, INSERT duplicate / fresh /
+without `w`, a duplicate built across a transaction, a value freed by a DELETE and retaken, a three-step swap, and a
+bulk collide and bulk fine on the full-scan fallback. Every accepted run is checked against the ORACLE, the full scan.
+
+Four mutants, all caught: `threshold` (`> 1` -> `> 2`), `pass-no-type` (count `S` edges too), `skip-all`,
+`bulk-unchecked` (the fallback's scan removed). Two drops judged EQUIVALENT and not run: the touched-side type and
+liveness filters — an extra seed tuple from an `S` or deleted edge is counted only against live `R` edges, where it can
+reach at most one.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1567 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2770: SHIPPED — EDGE required and EDGE type constraints check only the TOUCHED edges: a write to one node's six `E` edges on a 20,000-node / 120,000-edge graph 4.41-4.78 -> 0.07 ms (~60x), the unconstrained cost
 
 ### THE CHANGE (store.rs)

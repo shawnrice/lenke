@@ -3897,3 +3897,124 @@ fn edge_required_and_type_checks_on_touched_edges_match_the_scan() {
         }
     }
 }
+
+/// Item 2771: the edge unique check judges a write by its TOUCHED edges, counting how many live edges of the type
+/// carry each touched edge's key tuple. Each scenario checks its outcome and, after every accepted run, the ORACLE:
+/// the full scan it replaced must still pass on the whole store. `R` edges carry distinct `w` (and a repeating `x`, for
+/// the two-key constraint); `S` edges reuse `R`'s values and are unconstrained.
+#[test]
+fn edge_unique_check_on_touched_edges_matches_the_scan() {
+    let go = |q: &str, st: &mut Store| -> Result<(), String> {
+        crate::exec::run_query(crate::gql::parse(q).unwrap(), st).map(|_| ())
+    };
+    let build = || {
+        let mut b = Builder::default();
+        for i in 0..12 {
+            b.node(
+                &["N"],
+                &[("name", s(&format!("a{i}"))), ("i", n(f64::from(i)))],
+            );
+        }
+        for i in 0..11 {
+            b.edge(i, i + 1, "R");
+            b.edge(i + 1, i, "S");
+        }
+        let mut st = b.build();
+        go("MATCH (a)-[e:R]->() SET e.w = a.i, e.x = a.i % 2", &mut st).unwrap();
+        go("MATCH (a)-[e:S]->() SET e.w = 1", &mut st).unwrap();
+        st.create_edge_unique_constraint("R", &["w"]).unwrap();
+        st.create_edge_unique_constraint("R", &["x", "w"]).unwrap();
+        st
+    };
+    let r = |i: u32| format!("MATCH ({{name: 'a{i}'}})-[e:R]->() ");
+    let ins = |w: &str| {
+        format!("MATCH (a {{name: 'a0'}}), (b {{name: 'a5'}}) INSERT (a)-[:R {{w: {w}}}]->(b)")
+    };
+    let tx = |stmts: Vec<String>| {
+        let mut v = vec!["START TRANSACTION".to_string()];
+        v.extend(stmts);
+        v.push("COMMIT".to_string());
+        v
+    };
+    let scenarios: Vec<(&str, Vec<String>, bool)> = vec![
+        ("collide", vec![format!("{}SET e.w = 2", r(1))], false),
+        ("self", vec![format!("{}SET e.w = 1", r(1))], true),
+        ("fresh", vec![format!("{}SET e.w = 99", r(1))], true),
+        (
+            "two-key, first key collides only",
+            vec![format!("{}SET e.x = 0", r(1))],
+            true,
+        ),
+        ("to null", vec![format!("{}SET e.w = null", r(1))], true),
+        (
+            "value an S edge holds",
+            vec![
+                format!("{}SET e.w = 100", r(3)),
+                format!("MATCH ()-[e:S]->() SET e.w = 100"),
+            ],
+            true,
+        ),
+        ("insert dup", vec![ins("4")], false),
+        ("insert fresh", vec![ins("50")], true),
+        (
+            "insert without w",
+            vec!["MATCH (a {name: 'a0'}), (b {name: 'a5'}) INSERT (a)-[:R]->(b)".to_string()],
+            true,
+        ),
+        (
+            "dup across a transaction",
+            tx(vec![
+                format!("{}SET e.w = 77", r(1)),
+                format!("{}SET e.w = 77", r(2)),
+            ]),
+            false,
+        ),
+        (
+            "free a value, then take it",
+            tx(vec![
+                format!("{}DELETE e", r(4)),
+                format!("{}SET e.w = 4", r(5)),
+            ]),
+            true,
+        ),
+        (
+            "swap two values",
+            tx(vec![
+                format!("{}SET e.w = -1", r(6)),
+                format!("{}SET e.w = 6", r(7)),
+                format!("{}SET e.w = 7", r(6)),
+            ]),
+            true,
+        ),
+        (
+            "bulk collide (full scan)",
+            vec!["MATCH ()-[e:R]->() SET e.w = 5".to_string()],
+            false,
+        ),
+        (
+            "bulk fine (full scan)",
+            vec!["MATCH ()-[e:R]->() SET e.w = e.w + 1000".to_string()],
+            true,
+        ),
+    ];
+    for (name, stmts, ok) in scenarios {
+        let mut st = build();
+        let mut result = Ok(());
+        for q in &stmts {
+            result = go(q, &mut st);
+            if result.is_err() {
+                break;
+            }
+        }
+        match (ok, &result) {
+            (true, Ok(())) => {
+                assert!(
+                    st.check_edge_unique_for_type("R").is_ok(),
+                    "{name}: a duplicate slipped through"
+                );
+            }
+            (false, Err(e)) => assert!(e.contains("E_UNIQUE"), "{name}: {e}"),
+            _ => panic!("{name}: want ok={ok}, got {result:?}"),
+        }
+    }
+}

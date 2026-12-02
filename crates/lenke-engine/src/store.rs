@@ -3510,7 +3510,7 @@ impl Store {
         }
         // Edge constraints on every touched edge type.
         for t in &etypes {
-            self.check_edge_unique_for_type(t)?;
+            self.check_edge_unique_for_touched(t, &touched_edges)?;
             self.check_edge_required_for_touched(t, &touched_edges)?;
             self.check_type_for_touched_edges(t, &touched_edges)?;
         }
@@ -3552,6 +3552,71 @@ impl Store {
         Ok(())
     }
 
+    /// The edge unique constraints on `etype`, judged by the TOUCHED edges (item 2771). The type satisfied every
+    /// edge unique constraint before these changes (validated when declared, checked by every write since), so a new
+    /// duplicate must involve a touched edge: one pass over the type COUNTS how many live edges carry each touched
+    /// edge's key tuple, and two is a violation. Unlike the full scan, which inserted an owned key for EVERY edge into
+    /// a hash set, nothing is allocated per edge — the tuple is built in one reused buffer and only looked up. When
+    /// the touched edges are a large share of the type (a bulk write) the full scan runs instead. Same error. (The
+    /// same stated difference as item 2768: a pre-existing duplicate from a loaded snapshot is reported only when a
+    /// write touches it.)
+    fn check_edge_unique_for_touched(&self, etype: &str, touched: &[u32]) -> Result<(), String> {
+        let Some(tid) = self.etype_id(etype) else {
+            return Ok(());
+        };
+        for (t, keys) in &self.e_unique {
+            if t != etype {
+                continue;
+            }
+            if touched.len().saturating_mul(4) > self.live_etype_count(tid) {
+                self.check_etype_unique(t, keys)?;
+                continue;
+            }
+            let tuple_into = |eid: u32, buf: &mut Vec<u8>| -> bool {
+                buf.clear();
+                for k in keys {
+                    let v = self.edge_prop(eid, k);
+                    if !is_indexable(&v) {
+                        return false; // a NULL (or unindexable) component is exempt, as in the scan
+                    }
+                    crate::value::group_key_into(&v, buf);
+                }
+                true
+            };
+            let mut counts: crate::exec::fnv::Map<Vec<u8>, u32> = crate::exec::fnv::Map::default();
+            let mut buf = Vec::new();
+            for &eid in touched {
+                if self.edge_is_live(eid)
+                    && self.edge_etype.get(eid as usize) == Some(&tid)
+                    && tuple_into(eid, &mut buf)
+                {
+                    counts.entry(buf.clone()).or_insert(0);
+                }
+            }
+            if counts.is_empty() {
+                continue;
+            }
+            for adj in &self.out_adj {
+                for a in adj {
+                    if a.etype != tid || !tuple_into(a.eid, &mut buf) {
+                        continue;
+                    }
+                    if let Some(c) = counts.get_mut(&buf) {
+                        *c += 1;
+                        if *c > 1 {
+                            return Err(format!(
+                                "E_UNIQUE: edge unique constraint on {etype}({}) violated",
+                                keys.join(", ")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)] // the full scan, kept as the test ORACLE for the touched-edge check (item 2771)
     fn check_edge_unique_for_type(&self, etype: &str) -> Result<(), String> {
         for (t, keys) in &self.e_unique {
             if t == etype {
@@ -3672,11 +3737,21 @@ impl Store {
     }
 
     /// The live edge ids whose PRIMARY type is `etype` (an edge's first label).
+    /// Live edges whose PRIMARY type is `etype`, ascending by id. Resolves the name to its id ONCE and filters the
+    /// out-adjacency on `Adj::etype` (item 2771) — the same edges in the same order as filtering `all_edges()` by
+    /// `edge_type_name`, which built and sorted a list of EVERY edge and allocated a `String` per edge to compare.
+    /// (`Adj::etype` is the primary type: it is pushed alongside `edge_etype` at creation, and neither changes.)
     fn edges_of_type(&self, etype: &str) -> Vec<u32> {
-        self.all_edges()
-            .into_iter()
-            .filter(|&e| self.edge_type_name(e).as_deref() == Some(etype))
-            .collect()
+        let Some(t) = self.etype_id(etype) else {
+            return Vec::new();
+        };
+        let mut eids: Vec<u32> = self
+            .out_adj
+            .iter()
+            .flat_map(|adj| adj.iter().filter(|a| a.etype == t).map(|a| a.eid))
+            .collect();
+        eids.sort_unstable();
+        eids
     }
 
     // --- Type constraints (vertex + edge) ---------------------------------
