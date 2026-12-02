@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2915: SHIPPED (280x) — on an ELEMENT stream, `where(values(k…))` / `filter(values(k…))` is rewritten to `hasKey(k…)`: 3-hop `where(values(k)).count()` 1387-1442 -> 4.6-5.2 ms, reaching every presence-count rung (items 1283, 2896, 2897). A spelling gap of the class CLAUDE.md names: same answer, ~280x apart
+
+### THE EQUIVALENCE, AND ITS ONE EXCEPTION
+
+`where(sub)` keeps a traverser when `sub` yields anything. For an element, `values(k…)` yields exactly when one of
+the keys is in the bag (`projectValues`: `key in props`). The generic `hasKey` keeps an element exactly when
+`keys.some((k) => k in bag)`. That is the same test, ANY-of on both sides for several keys.
+
+THE EXCEPTION is the `{key, value}` objects that `properties()` yields. `hasKey` matches those by key, while
+`values(k)` yields nothing for them. So the rewrite fires ONLY where `flattenFilterWrappers`' existing
+`streamStaysElements` tracking says the stream carries elements: the same guard `presenceFoldOf` (`not(hasNot)`)
+already uses. Bare `values()` ("has any property") has no `hasKey` form and declines.
+
+### THE CHANGE (`packages/gremlin/src/executor/index.ts`, `flattenFilterWrappers`)
+
+When `atElements` holds, a `where` / `filter` whose sub-plan is exactly one `values` with at least one key becomes
+`hasKey(keys)`.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 4 lacking `k`, fanout 4, median of 5, 2 alternated rounds)
+
+```text
+                                            PRE              POST
+    x3 where(values(k)).count               1442.2 / 1387.4    5.2 /   4.6
+    V().filter(values(k)).count                3.0 /    3.0    0.7 /   0.5
+    x2 where(values(k)).values(n).sum        343.1 /  366.9  302.6 / 316.1   (see OPEN)
+    x2 where(values()).count  (DECLINES)     378.4 /  361.4  395.9 / 390.0   (+6%, same route; noise-level)
+    x3 has(k).count  (ctl)                     4.5 /    4.8    3.6 /   3.7
+```
+
+### OPEN, found by this item's own table
+
+`where(values(k)).values(n).sum()` improved only to ~310 ms. The rewrite fires, so the remaining cost is the
+`has(k).values(n).sum()` spelling itself after a hop chain: a presence filter followed by a different key's projection.
+Price it next (`hasKey` -> `values(n)` should ride the chain walk's far gates).
+
+### TEETH (`where-values-presence.test.ts`, new)
+
+- **Brute force over the bag.** At 0-3 hops, `where` and `filter` of `values(k)`, `(n)`, `(k, n)` and `(nope)`, on a
+  fixture with absent keys, a stored `null` (PRESENT), and empty bags. A non-vacuity check confirms the null counts
+  and the keys are any-of.
+- **The plan.** `hasKey` appears on elements, NOT after `properties()`, NOT for bare `values()`.
+- **The answer after `properties()`.** It stays the sub-plan's: 0.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    element guard removed                  2 fail
+    bare values() admitted (hasKey([]))    1 fail
+    multi-key cut to its first key         4 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (`check` first refused the test's one-argument `effectivePlan` call,
+which takes the graph and `tracksPath`); gremlin `bun test` 3201 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0; native
+`bun test` 1478 / 0. No Rust change.
+
 ## Item 2914: SHIPPED (13.5-22x) — `values(k).order().tail(n)` over a projected walk is a bounded selection (item 2902's heap, direction flipped, LATER arrivals winning ties, output reversed) instead of a full stable sort of every value: 3-hop `order().tail(3)` 622-624 -> 45-46 ms, `order(desc).tail(5)` 988-995 -> 44, two-hop `tail(300)` 174-176 -> 9.7
 
 ### THE EQUIVALENCE
@@ -134329,7 +134384,7 @@ change.
     ~~choose(has(k,gt50), constant(1), constant(0)).sum 1768.5~~ (2912: 32)
     ~~elementMap().count                               1541.8~~ (2913: 30, with mapWalk.count)
     optional(values(zz)).count                       1490.3   (open; emits a value OR the vertex)
-    where(values(k)).count                           1438.0   (open; a presence filter)
+    ~~where(values(k)).count                           1438.0~~ (2915: 5, rewritten to hasKey)
     simplePath().count 1217.3   path().count 1067.0          (open; path-tracking)
     ~~values(k).order().tail(3)                         660.4~~ (2914: 45)
     values(k).fold().unfold().sum                     200.8   (open)

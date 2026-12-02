@@ -1067,6 +1067,28 @@ export const flattenFilterWrappers = (plan: Plan): Plan => {
       }
     }
 
+    // `where(values(k…))` / `filter(values(k…))` ON ELEMENTS IS `hasKey(k…)` (item 2915). The sub-plan yields
+    // exactly when one of the keys is in the element's bag (`projectValues`' `key in props`), and
+    // `hasKey` keeps an element exactly when `keys.some((k) => k in bag)`: the same test, ANY-of for
+    // several keys on both sides. ONLY ON ELEMENTS: on the `{key, value}` objects `properties()` yields,
+    // `hasKey` matches by key while `values(k)` yields nothing, so the two differ there. Bare `values()`
+    // ("has any property") has no `hasKey` form and declines. Measured `out()x3.where(values(k)).count()`
+    // at 1438 ms, against `has(k)`'s presence count at ~4.
+    if (
+      atElements &&
+      (step.kind === 'where' || step.kind === 'filter') &&
+      'plan' in step &&
+      step.plan.steps.length === 1
+    ) {
+      const [only] = step.plan.steps;
+
+      if (only.kind === 'values' && only.keys.length > 0) {
+        steps.push({ kind: 'hasKey', keys: only.keys });
+        changed = true;
+        continue;
+      }
+    }
+
     if (step.kind === 'filter') {
       const inner = normalizedBranch(step.plan);
 
