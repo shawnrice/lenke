@@ -270,8 +270,13 @@ const closedFormFits = (
  * the FAR end would need the edges — that is `detectGroupedHopCount`'s far-keyed walk and a different
  * shape. A key reading anything else is refused rather than guessed at.
  *
- * `count(b)` IS NOT THIS RUNG: it excludes the null row (verified — 2 and 1 where `count(*)` gives 3
- * and 2), so it is the plain grouped count's arithmetic and belongs to that rung. Only `count(*)` here.
+ * `count(b)` excludes the null row (verified — 2 and 1 where `count(*)` gives 3 and 2). This comment
+ * used to conclude it was "the plain grouped count's arithmetic and belongs to that rung" — but the
+ * plain grouped count DROPS an anchor with no qualifying edge, where the OPTIONAL form keeps its group at
+ * `count(b) = 0`. So `count(b)` had no rung at all and fell to the general path: 56 ms against 1.26 for
+ * `count(*)` at 20,000 x 6 (item 2785). It is this rung with `d` in place of `max(1, d)`, and the
+ * null-filled row still opening its group at 0. `count(b)` of the FAR variable only — `count(b.k)` would
+ * also skip a NULL property, which the degree does not see.
  */
 export const detectOptionalGroupedHopCount = (
   clauses: readonly Clause[],
@@ -359,7 +364,7 @@ export const detectOptionalGroupedHopCount = (
     return null;
   }
 
-  const { keyCol, countCol, keyProp, onFar } = picked;
+  const { keyCol, countCol, keyProp, onFar, countsFar } = picked;
   const out = rel.direction === 'out';
   const far = node.label;
   const name = label?.name;
@@ -397,8 +402,14 @@ export const detectOptionalGroupedHopCount = (
        */
       if (!onFar) {
         const d = sideOfVertex(vertex, out, types, far);
-        // THE `max(1, …)`: an unmatched anchor still contributes its null-filled row, to ITS group.
-        const add = d === 0 ? 1 : d;
+        // THE `max(1, …)`: an unmatched anchor still contributes its null-filled row, to ITS group. Under
+        // `count(b)` (item 2785) that row's `b` is NULL and is not counted, so the anchor adds its degree —
+        // possibly 0, which still OPENS its group, as the general path's null-filled row does.
+        let add = d;
+
+        if (!countsFar && d === 0) {
+          add = 1;
+        }
 
         bump(groups, vertex.properties[keyProp] ?? null, add);
 
@@ -429,8 +440,9 @@ export const detectOptionalGroupedHopCount = (
       }
 
       if (matched === 0) {
-        // THE NULL-FILLED ROW: `b` is null, so `b.k` is NULL and the row groups there.
-        bump(groups, null, 1);
+        // THE NULL-FILLED ROW: `b` is null, so `b.k` is NULL and the row groups there. `count(b)` does not
+        // count it (item 2785), but the row still opens the NULL group, at 0.
+        bump(groups, null, countsFar ? 0 : 1);
       }
     }
 
@@ -471,7 +483,13 @@ const hopKeyedCountStar = (
   proj: Projection,
   anchorVar: string,
   farVar: string | undefined,
-): { keyCol: string; countCol: string; keyProp: string; onFar: boolean } | null => {
+): {
+  keyCol: string;
+  countCol: string;
+  keyProp: string;
+  onFar: boolean;
+  countsFar: boolean;
+} | null => {
   if (
     proj.items.length !== 2 ||
     proj.distinct ||
@@ -539,10 +557,23 @@ const hopKeyedCountStar = (
 
   const c = countItem.expr;
 
-  // A BARE `count(*)`, not `count(x)` (which excludes the null row) and not an expression wrapping it.
-  if (c.kind !== 'func' || c.name !== 'count' || !c.star || c.distinct) {
+  // A BARE `count(*)`, or (item 2785) `count(b)` of exactly the FAR variable — which excludes the null row,
+  // and which the walk answers with the degree instead of `max(1, degree)`. Not DISTINCT, not an expression.
+  if (c.kind !== 'func' || c.name !== 'count' || c.distinct) {
     return null;
   }
 
-  return { keyCol: keyItem.alias, countCol: countItem.alias, keyProp: key.key, onFar };
+  const [arg] = c.args;
+  const countsFar =
+    !c.star &&
+    c.args.length === 1 &&
+    arg.kind === 'var' &&
+    farVar !== undefined &&
+    arg.name === farVar;
+
+  if (!c.star && !countsFar) {
+    return null;
+  }
+
+  return { keyCol: keyItem.alias, countCol: countItem.alias, keyProp: key.key, onFar, countsFar };
 };

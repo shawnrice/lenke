@@ -699,6 +699,12 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L) OPTIONAL MATCH (a)-[:R]->(b) RETURN a.k AS g, count(*) AS c',
       ['optionalGroupedHopCount'],
     ],
+    // `count(b)` of the far variable rides the same rung, adding the degree instead of max(1, degree) (item 2785).
+    [
+      'optional hop GROUPED count of the far variable',
+      'MATCH (a:L) OPTIONAL MATCH (a)-[:R]->(b) RETURN a.k AS g, count(b) AS c',
+      ['optionalGroupedHopCount'],
+    ],
     /*
      * `ANY SHORTEST` + `count(*)` (item 2151). The selector is what makes this DISJOINT from
      * `varLengthCount` beside it: that rung refuses any selector, this one requires `anyShortest`.

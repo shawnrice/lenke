@@ -151,17 +151,24 @@ describe('detectOptionalGroupedHopCount', () => {
     );
   });
 
-  it('DECLINES count(z) — and the two spellings ANSWER DIFFERENTLY, which is why', () => {
+  it('ADMITS count(z) with the DEGREE arithmetic — and the two spellings still ANSWER DIFFERENTLY', () => {
     /*
      * `count(*)` counts the row; `count(z)` skips it when `z` is NULL. So for the `ak` group whose
-     * optional side missed, the star form reports 2 and the expression form reports 0. Asserting
-     * both answers means a widening that admitted `count(z)` into the star detector would be caught
-     * by the rows, not merely by the field being non-null.
+     * optional side missed, the star form reports 2 and the expression form reports 0. This test
+     * pinned `count(z)` as DECLINED until item 2785 admitted it with its own arithmetic (the degree,
+     * not `max(1, degree)`); the row assertions are why that widening is safe to check — a `count(z)`
+     * served by the STAR arithmetic would report 2 for `ak === 2`, and the compiled rung is called
+     * directly below so the general path cannot mask it.
      */
     const starText = `${OPT} RETURN a.k AS ak, count(*) AS n`;
     const exprText = `${OPT} RETURN a.k AS ak, count(z) AS n`;
 
-    expect(routes(exprText).optionalGroupedHopCount).toBeNull();
+    const exprRung = routes(exprText).optionalGroupedHopCount;
+
+    expect(exprRung).not.toBeNull();
+    expect(bag(exprRung?.(g, {}) ?? [])).toStrictEqual(
+      bag(query(g, `${exprText} ORDER BY ak`, {})),
+    );
 
     const star = query(g, starText, {}) as { ak: number; n: number }[];
     const expr = query(g, exprText, {}) as { ak: number; n: number }[];

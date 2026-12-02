@@ -338,3 +338,56 @@ describe('optionalGroupedHopCount (item 2123)', () => {
     expect(fused).toBe('0:2,1:2,2:2');
   });
 });
+
+/*
+ * Item 2785 — `count(b)` of the FAR variable on the same rung. It excludes the null-filled row, so an anchor adds its
+ * DEGREE (possibly 0) instead of `max(1, degree)` — and still OPENS its group, which is where it differs from the
+ * plain grouped count (that one drops the anchor entirely). Before, `count(b)` had no rung: 56 ms against 1.3 for
+ * `count(*)` at 20,000 x 6.
+ */
+describe('optionalGroupedHopCount with count(b) (item 2785)', () => {
+  const Qb = 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS g, count(b) AS c';
+
+  test('zero-degree anchors keep their group at 0, and both twins prove the fixture separates them', () => {
+    const g = graphOf([2, 0, 1, 0, 2, 0], 4);
+    const { fused, general } = bothRoutes(g, Qb);
+    const plain = bagOf(query(g, 'MATCH (a:P)-[:E]->(b) RETURN a.k AS g, count(b) AS c'));
+    const star = bothRoutes(g).fused;
+
+    expect(fused).toBe(general);
+    // A group whose anchors all have degree 0 is in the OPTIONAL answer at 0 and absent from the plain one.
+    expect(fused).toContain(':0');
+    expect(fused).not.toBe(plain);
+    // ... and count(b) is not count(*): the null rows count only there.
+    expect(fused).not.toBe(star);
+  });
+
+  test('an ALL-ZERO graph gives every group count 0', () => {
+    const g = graphOf([0, 0, 0, 0, 0, 0]);
+    const { fused, general } = bothRoutes(g, Qb);
+
+    expect(fused).toBe(general);
+    expect(fused).toBe('0:0,1:0,2:0');
+  });
+
+  test('a FAR label, the far-keyed walk, and either item order agree with the general path', () => {
+    const g = graphOf([3, 0, 2, 1, 0, 4, 0, 2], 3);
+    // Some targets lose the label, so a source whose only edges reach them counts 0.
+    g.getVertexById('v2')!.labels.delete('P');
+    g.getVertexById('v5')!.labels.delete('P');
+
+    for (const q of [
+      'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b:P) RETURN a.k AS g, count(b) AS c',
+      'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN b.k AS g, count(b) AS c',
+      'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b:P) RETURN b.k AS g, count(b) AS c',
+      'MATCH (a:P) OPTIONAL MATCH (a)<-[:E]-(b) RETURN count(b) AS c, a.k AS g',
+      // `count(a)` of the ANCHOR counts every row, the null-filled ones too — it is `count(*)`'s value, not
+      // the degree, so the far-variable arithmetic must not take it.
+      'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS g, count(a) AS c',
+    ]) {
+      const { fused, general } = bothRoutes(g, q);
+
+      expect(fused).toBe(general);
+    }
+  });
+});

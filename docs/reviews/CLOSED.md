@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2785: SHIPPED (pure TS) — the TS `optionalGroupedHopCount` rung now answers `count(b)` of the far variable too: `MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k, count(b)` 54.9-56.1 -> 1.56 ms (35x), with a far label 55.0 -> 3.57 ms; the rung's own comment had ruled it out on a false premise
+
+### FOUND (pricing native items 2782 / 2784's shapes on the TS engine)
+
+Pure TS, 20,000 x 6, 14 reps with the first 3 dropped, median: the grouped optional `count(*)` rides item 2123's rung at
+1.26 ms, but `count(b)` took the general path at 56 ms. The rung's doc said why it declined: "`count(b)` IS NOT THIS
+RUNG: it excludes the null row …, so it is the plain grouped count's arithmetic and belongs to that rung." The second
+half is wrong — the plain grouped count DROPS an anchor with no qualifying edge, where the OPTIONAL form keeps its
+group at `count(b) = 0` — so `count(b)` belonged to NO rung. (The keyless optional counts read 0.00-0.04 ms on TS: a
+result cache served them, so they price nothing.)
+
+### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`)
+
+`hopKeyedCountStar` also accepts `count(b)` of exactly the FAR variable (non-DISTINCT, one bare-variable argument) and
+reports `countsFar`; the walk then adds an anchor's DEGREE where `count(*)` adds `max(1, degree)` — a zero still OPENS
+the anchor's group — and on the far-keyed walk a miss still opens the NULL group, at 0. The comment is corrected in
+place.
+
+### MEASURED (pure TS, N=20,000, F=6; 14 reps, first 3 dropped, median; dist rebuilt — `@lenke/gql` resolves to it)
+
+```text
+    MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(z)                 (plain twin)   0.69-0.73 ms   unchanged
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z) RETURN a.k, count(*)   (the rung)    1.26-1.30      unchanged
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z) RETURN a.k, count(z)                 54.94-56.08 -> 1.56
+    MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k, count(z)               54.97-56.46 -> 3.57
+```
+
+Not taken here: the TWO-hop grouped optional count (`… (a)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(z) RETURN x.k,
+count(z)`, 288 ms against the plain grouped two-hop's 73) — the rung is one-hop only, and the plain grouped two-hop
+itself is ~54x native there; a separate, larger target.
+
+### TEETH
+
+`optional-grouped-hop.test.ts` gains a `count(b)` block against the general path (forced by `ORDER BY`): zero-degree
+anchors keep their group at 0 and the answer differs from BOTH the plain grouped count and `count(*)` (so the fixture
+separates all three); an all-zero graph answers `0:0,1:0,2:0`; and a far label with unlabelled targets, the far-keyed
+walk (with and without a far label), an incoming hop with the items reversed, and `count(a)` of the anchor all agree
+with the general path. `routes-fired.test.ts` gains the case that the rung FIRES for `count(b)` (the only new test
+that fails with the rung reverted — the general path always answered correctly). `optional-hop-detectors.test.ts`
+pinned `count(z)` as DECLINED; it now asserts the rung ADMITS it and calls the compiled rung directly against the
+general answer, keeping its star-vs-expression row assertions (2 against 0 for the missed group).
+
+Four mutants. `max-always` (4 fail) and `null-bump-one` (1 fail) caught. `any-var` and `anchor-var` (admit `count(a)` of
+the anchor) are EQUIVALENT: probed directly, the mutated rung still answers `count(a)` correctly, because `count(a)` of
+the always-bound anchor never reaches it (it is `count(*)` by then).
+
+GATES. `bun test` in `packages/gql` 5804 / 0, native `bun test` 1478 / 0, `bun run fuzz` 57 / 0 (gql dist rebuilt
+first), `bun run check` / `fmt:check` / `lint` 0. No Rust change.
+
 ## Item 2784: SHIPPED — an executor route for the KEYED optional count: `… OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k AS g, count(z)` 13.65-13.98 -> 3.49-3.50 ms (~4x) on two hops and 1.93 -> 0.57-0.59 ms (3.3x, under the plain grouped count's 0.88) on one; item 2783's priced gap closed the way 2783 said it must be
 
 ### THE CHANGE (exec.rs, `try_optional_grouped_count`, tried first in `pull`'s `Aggregate` arm)
