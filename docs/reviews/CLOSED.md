@@ -134151,6 +134151,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2841: SHIPPED (native) — `ANY SHORTEST` with an indexed far filter walks BACKWARDS from the targets: `MATCH ANY SHORTEST (a:Person)-[:KNOWS]->{1,4}(b:Person WHERE b.uid = $k) RETURN count(*)` 261 ms -> 0.17 ms at 20,000 vertices (~1,500x); it was the same with and without the index
+
+### HOW IT WAS FOUND
+
+Item 2840's far-filter sweep, run through the FFI against the native engine (`nat2841.ts`, 20,000 x 5, with and without
+a hash index on `uid`):
+
+- Every fixed-depth far filter seeks, at 9-80 µs indexed against 0.06-120 ms unindexed.
+- Native's var-length seek (`try_reverse_varlen`) works: `->{1,3}` projection takes 138 µs indexed. UNINDEXED it
+  stops at the trail limit (`E_RESOURCE_EXHAUSTED`), where TS enumerates it in ~885 ms. That is the existing resource
+  guard, recorded here only.
+- `ANY SHORTEST` was the gap: `{1,2}` / `{1,4}` read 14.7 / 261 ms whether or not `uid` was indexed. TS answers it in
+  550 µs, through the orientation of item 2822.
+
+### THE CAUSE
+
+Native's only target-aware shortest route was `try_shortest_early_stop`. It still runs a BFS from EVERY source, only
+stopping each one once the targets settle. It also applies only at `min == 0` (`*`), so `{1,4}` did not get even that.
+
+### THE CHANGE (`crates/lenke-engine/src/exec/reverse.rs`, wired in `exec.rs` ahead of the early stop)
+
+`try_shortest_reverse` handles `Filter{pred} over ShortestPath(ANY)`:
+
+- It resolves the targets from the hash index. The indexed equality may be ANY conjunct of `pred`: `(b:P WHERE b.uid =
+$k)` arrives as the label test AND the equality, which is why the first build never fired.
+- It runs one BFS BACKWARDS from each target, with the same `want` edge types and the same `max` cap. An `out` hop
+  arrives along in-edges.
+- It emits `(row, t)` for every source `a` with `min <= dist(a, t)`.
+- `a == t` with `min >= 1` is the shortest CYCLE through `t`. Forward takes `min(dist(t, v) + 1)` over edges
+  `v -> t`; reverse takes `1 + dist(x, t)` over edges `t -> x`. They are the same cycles, and both emit when
+  `min <= cyc <= max`.
+- It then applies the full `pred`, exactly as the general path does.
+
+Rows come out grouped by target rather than by source: the same multiset, which is the contract. It is conservative:
+
+- `Any` only (no `ALL` multiplicities);
+- `Out` / `In` only (an undirected cycle may reuse its edge);
+- no edge predicate and no lineage;
+- only when the targets are under an eighth of the graph.
+
+### MEASURED (`nat2841.ts`, native FFI, 20,000 x 5, same answers)
+
+```text
+    ANY SHORTEST {1,4} count       261,000 -> 168 us     (unindexed 250 ms, unchanged)
+    ANY SHORTEST {1,2} count        15,483 -> 112 us
+    ANY SHORTEST {2,4} count       260,482 -> 137 us
+    ANY SHORTEST {0,3} count        61,788 -> 113 us
+    ANY SHORTEST <-{1,3} count      64,002 -> 130 us
+    ANY SHORTEST {1,4} a.k ORDER BY 260,566 -> 216 us
+```
+
+### TEETH
+
+New Rust test `the_reverse_shortest_route_matches_the_forward_bfs`: 40 random multigraphs of 40-80 vertices, with
+self-loops, parallel edges, a second edge type and repeated target `uid`s. Each store is queried BEFORE and AFTER
+`create_index("uid")`, and the rows are compared as sorted multisets. There are nine shapes:
+
+- `{1,3}`, `{0,2}`, `{2,4}`, `<-{1,3}`, `+`, `*`;
+- a clause `WHERE` count;
+- an `M`-labelled target;
+- a filtered source.
+
+That is 360 comparisons, and the reverse route is reached 360 times (traced with `--nocapture`, because cargo hides a
+passing test's stderr). Five mutants all compiled and were all caught by assertion:
+
+- the cycle length off by one;
+- `>= min` changed to `> min`;
+- the wrong adjacency direction;
+- the `min == 0` self-emit dropped;
+- distance off by one.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -- -D warnings` 0; `cargo test --release` 2,326 / 0 under
+the cgroup cap; the `.so` rebuilt with `--features capi`; `bun run fuzz` 57 / 0 (it rebuilds the wasm); native
+`bun test` 1,478 / 0; `bun run lint` / `fmt:check` 0. No planner rewrite changed (an executor route), so
+`rewrite_fuzz` was not required.
+
 ## Item 2840: AUDIT — item 2838's lesson applied to GQL: NO index cliff. 33 far-filter shapes (depths 1-4 by seven tails, plus var-length, ANY SHORTEST, undirected and OPTIONAL) are all faster with the index, up to ~8,000x; answers are the same multisets
 
 ### WHY

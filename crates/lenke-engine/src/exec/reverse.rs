@@ -111,6 +111,145 @@ pub(super) fn try_shortest_early_stop(
     Some(Ok(sp_batch.gather(&keep)))
 }
 
+/// The REVERSE shortest-path route (item 2841): `Filter{endpoint == t} over ShortestPath(ANY)` with an indexed
+/// `t` answers from a BFS BACKWARDS from each target instead of a BFS forward from every source. `ANY SHORTEST`
+/// emits `(row, node)` exactly when `min <= dist(source, node) <= max`, and `dist(a, t)` is what a reverse BFS from
+/// `t` computes for every `a` at once. The source-as-endpoint case (`a == t`, `min >= 1`) is the shortest CYCLE
+/// through `t`: forward takes `min(dist(t, v) + 1)` over edges `v -> t`, reverse takes `1 + dist(x, t)` over edges
+/// `t -> x` — the same cycles, so the same minimum — emitted when `min <= cyc <= max`, as forward does. Rows come out
+/// grouped by target rather than by source: the same MULTISET, which is the contract. The endpoint filter is applied
+/// afterwards exactly as the general path applies it, and the indexed equality may be any one of its conjuncts.
+/// Conservative: `Any` only (no multiplicities), `Out`/`In` only
+/// (an undirected cycle may reuse its edge), no edge predicate, no lineage, and only when the targets are under an
+/// eighth of the sources. `MATCH ANY SHORTEST (a)-[:T]->{1,4}(b WHERE b.uid = $k) RETURN count(*)` read 261 ms at
+/// 20,000 vertices whether or not `uid` was indexed.
+pub(super) fn try_shortest_reverse(
+    pred: &Expr,
+    input: &Plan,
+    store: &Store,
+    track: bool,
+) -> Option<Result<Batch, String>> {
+    if track {
+        return None;
+    }
+    let Plan::ShortestPath {
+        input: sp_in,
+        from,
+        dir,
+        edge_label,
+        min,
+        max,
+        selector: crate::ir::ShortestSelector::Any,
+        edge_pred: None,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    // Walking BACKWARDS: an `out` hop arrives along in-edges, an `in` hop along out-edges.
+    let back_via_inc = match dir {
+        Dir::Out => true,
+        Dir::In => false,
+        Dir::Both => return None,
+    };
+    // Any conjunct may carry the indexed equality — `(b:P WHERE b.uid = $k)` arrives as the label test AND the
+    // equality. The seeds then over-approximate the endpoint set, which is exact: the whole `pred` runs below.
+    let mut terms: Vec<&Expr> = Vec::new();
+    flatten_and(pred, &mut terms);
+    let (key, value) = terms
+        .iter()
+        .filter_map(|t| target_eq(t, 1))
+        .find(|(k, _)| store.has_hash_index(k))?;
+    let n = store.node_count();
+    let targets = store.index_lookup(&key, &value)?;
+    if targets.is_empty() || targets.len().saturating_mul(8) > n {
+        return None;
+    }
+    let want = want_etypes(store, edge_label).ok()?;
+    let batch = match pull(sp_in, store, track) {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e)),
+    };
+    if batch.lineage.is_some() {
+        return None;
+    }
+    let Col::Nodes(src) = batch.slot(*from) else {
+        return None;
+    };
+    let mut seen: Vec<u32> = vec![0; n];
+    let mut dist: Vec<u32> = vec![0; n];
+    let mut stamp: u32 = 0;
+    let mut keep: Vec<usize> = Vec::new();
+    let mut ends: Vec<u32> = Vec::new();
+    let mut queue: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+    for &t in &targets {
+        if t as usize >= n {
+            continue;
+        }
+        stamp += 1;
+        seen[t as usize] = stamp;
+        dist[t as usize] = 0;
+        queue.clear();
+        queue.push_back(t);
+        let mut cyc: Option<u32> = None;
+        while let Some(v) = queue.pop_front() {
+            let dv = dist[v as usize];
+            if max.is_some_and(|m| dv >= m) {
+                continue; // the same hop cap the forward BFS applies
+            }
+            let adj: &[crate::store::Adj] = if back_via_inc {
+                store.inc(v)
+            } else {
+                store.out(v)
+            };
+            for a in adj {
+                if !edge_carries_wanted(store, a, &want) {
+                    continue;
+                }
+                if a.nbr == t {
+                    cyc = Some(cyc.map_or(dv + 1, |c| c.min(dv + 1)));
+                }
+                let u = a.nbr as usize;
+                if u < n && seen[u] != stamp {
+                    seen[u] = stamp;
+                    dist[u] = dv + 1;
+                    queue.push_back(a.nbr);
+                }
+            }
+        }
+        for (row, &a) in src.iter().enumerate() {
+            if a as usize >= n {
+                continue; // the OPTIONAL sentinel never reaches an indexed target
+            }
+            let reached = if a == t {
+                *min == 0 || cyc.is_some_and(|c| c >= *min && max.is_none_or(|m| c <= m))
+            } else {
+                seen[a as usize] == stamp && dist[a as usize] >= *min
+            };
+            if reached {
+                keep.push(row);
+                ends.push(t);
+            }
+        }
+    }
+    let mut slots: Vec<Col> = batch.slots.iter().map(|c| c.gather(&keep)).collect();
+    slots.push(Col::Nodes(ends));
+    let out = Batch::of(slots);
+    let kept: Vec<usize> = match try_filter_keep(pred, store, &out) {
+        Some(k) => k,
+        None => {
+            let mask = eval(pred, store, &out).ok()?;
+            match &mask {
+                Col::Bool(bs) => (0..bs.len()).filter(|&i| bs[i]).collect(),
+                other => (0..other.len())
+                    .filter(|&i| other.value_at(i).is_true())
+                    .collect(),
+            }
+        }
+    };
+    Some(Ok(out.gather(&kept)))
+}
+
 /// The cardinality-approved decision for a reverse-seed: the hop chain (innermost-first,
 /// carrying each hop's bind-edge flag), the source scan's label, the endpoint slot the
 /// predicate seeds on, and the seeded endpoint bucket. Produced by [`reverse_seed_decide`],

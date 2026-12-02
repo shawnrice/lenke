@@ -1427,6 +1427,9 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // Target-aware shortest path: a `= t` on the endpoint bounds the BFS to the
             // target's distance (the outer filter here still runs, so this only skips
             // work the filter would discard).
+            if let Some(b) = try_shortest_reverse(pred, input, store, track) {
+                return b;
+            }
             if let Some(b) = try_shortest_early_stop(pred, input, store, track) {
                 return b;
             }

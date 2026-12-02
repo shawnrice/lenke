@@ -45836,3 +45836,83 @@ fn the_chain_count_memo_invalidates_on_writes_and_rollbacks() {
         "the rolled-back state's count must not be served"
     );
 }
+
+/// Item 2841: the REVERSE shortest-path route (`try_shortest_reverse`) against the forward BFS. The same store is
+/// queried before and after `create_index("uid")` — before, nothing can seek, so the forward path answers; after,
+/// the reverse route does — and the two answers must be the same MULTISET. Random multigraphs carry self-loops,
+/// parallel edges, a second edge type and repeated `uid`s (several targets); `min` 0-3, bounded and unbounded `max`,
+/// both directions, the endpoint label as a conjunct and not, and a source filter. Rows hold names, so they compare
+/// by content.
+#[test]
+fn the_reverse_shortest_route_matches_the_forward_bfs() {
+    let mut seed: u64 = 0x2841;
+    let mut rnd = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let shapes = [
+        "MATCH ANY SHORTEST (x:N)-[:R]->{1,3}(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N)-[:R]->{0,2}(y WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N)-[:R]->{2,4}(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N)<-[:R]-{1,3}(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N)-[:R]->+(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N)-[:R]->*(y:N WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N)-[:R]->{1,3}(y:N) WHERE y.uid = 1 RETURN count(*) AS c",
+        "MATCH ANY SHORTEST (x:N)-[:R]->{1,4}(y:M WHERE y.uid = 1) RETURN x.name AS a, y.name AS b",
+        "MATCH ANY SHORTEST (x:N WHERE x.k = 0)-[:R]->{1,3}(y:N WHERE y.uid = 1) RETURN x.name AS a",
+    ];
+    let rows = |q: &str, st: &Store| -> Vec<String> {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), st);
+        let r = crate::exec::try_run(&plan, st).expect("query runs");
+        let mut v: Vec<String> = r.rows.iter().map(|row| format!("{row:?}")).collect();
+        v.sort();
+        v
+    };
+    let mut compared = 0;
+    let mut non_empty = 0;
+    for _round in 0..40 {
+        let nv = 40 + rnd(40) as u32;
+        let mut b = Builder::default();
+        for i in 0..nv {
+            let labels: &[&str] = if rnd(3) == 0 { &["N", "M"] } else { &["N"] };
+            let uid = if rnd(25) == 0 {
+                1.0
+            } else {
+                2.0 + rnd(50) as f64
+            };
+            b.node(
+                labels,
+                &[
+                    ("name", s(&format!("v{i}"))),
+                    ("uid", n(uid)),
+                    ("k", n(rnd(3) as f64)),
+                ],
+            );
+        }
+        // Make sure at least one target exists.
+        b.node(&["N"], &[("name", s("t")), ("uid", n(1.0)), ("k", n(0.0))]);
+        for _ in 0..(2 * nv) {
+            let from = rnd(nv as u64 + 1) as u32;
+            let to = if rnd(6) == 0 {
+                from
+            } else {
+                rnd(nv as u64 + 1) as u32
+            };
+            b.edge(from, to, if rnd(5) == 0 { "S" } else { "R" });
+        }
+        let mut st = b.build();
+        let before: Vec<Vec<String>> = shapes.iter().map(|q| rows(q, &st)).collect();
+        st.create_index("uid");
+        for (q, want) in shapes.iter().zip(&before) {
+            assert_eq!(&rows(q, &st), want, "{q}");
+            compared += 1;
+            if !want.is_empty() {
+                non_empty += 1;
+            }
+        }
+    }
+    assert_eq!(compared, 40 * 9);
+    assert!(non_empty > 150, "{non_empty}");
+}
