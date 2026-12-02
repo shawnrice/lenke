@@ -19,6 +19,7 @@ import {
   id,
   in_,
   out,
+  repeat,
   toArray,
   traversal,
   values,
@@ -144,5 +145,52 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
 
     expect(compared).toBe(360);
     expect(nonEmpty).toBeGreaterThan(100);
+  });
+
+  // Item 2831: the TWO-hop counts seed their filtered run (the trailing one, or the one between the hops) from the
+  // index. A second unindexed filter and a start filter ride along; `repeat(...).times(2)` lowers to the same rung.
+  test('two-hop counts with an indexed trailing or interior filter', () => {
+    let compared = 0;
+    let nonZero = 0;
+
+    for (let round = 0; round < 60; round += 1) {
+      const nv = 2 + rnd(12);
+      const spec: Spec = {
+        labels: Array.from({ length: nv }, () => (rnd(3) === 0 ? ['P', 'Q'] : ['P'])),
+        props: Array.from({ length: nv }, () => ({ uid: rnd(4), k: rnd(3) })),
+        edges: Array.from({ length: rnd(3 * nv + 1) }, () => {
+          const from = rnd(nv);
+
+          return { from, to: rnd(5) === 0 ? from : rnd(nv), type: rnd(4) === 0 ? 'U' : 'T' };
+        }),
+      };
+      const withIndex = build(spec, true);
+      const without = build(spec, false);
+      const uid = rnd(4);
+      const k = rnd(3);
+      const shapes = [
+        traversal(V(), out('T'), out('T'), has('uid', eq(uid)), count()),
+        traversal(V(), out('T'), in_('T'), has('uid', eq(uid)), has('k', eq(k)), count()),
+        traversal(V(), has('k', eq(k)), out('T'), out('T'), has('uid', eq(uid)), count()),
+        traversal(V(), out('T'), has('uid', eq(uid)), in_('T'), count()),
+        traversal(V(), in_('T'), has('uid', eq(uid)), has('k', eq(k)), out('T'), count()),
+        traversal(V(), hasLabel('Q'), out('T'), has('uid', eq(uid)), out('T'), count()),
+        traversal(V(), repeat(out('T')).times(2), has('uid', eq(uid)), count()),
+      ];
+
+      for (const t of shapes) {
+        const want = toArray(t, without);
+
+        expect(toArray(t, withIndex)).toStrictEqual(want);
+        compared += 1;
+
+        if ((want[0] as number) > 0) {
+          nonZero += 1;
+        }
+      }
+    }
+
+    expect(compared).toBe(420);
+    expect(nonZero).toBeGreaterThan(120);
   });
 });

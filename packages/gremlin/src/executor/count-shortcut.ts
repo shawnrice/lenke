@@ -2503,6 +2503,20 @@ const asVertexFilters = (
     filters.push(vf);
   }
 
+  // SEEK A SEEDED RUN THROUGH AN INDEX (item 2831): the callers iterate `source` and re-apply `rest`, so every filter
+  // stays in `rest` and an indexed equality only narrows the iteration. `V().out(T).out(T).has('uid', k).count()`
+  // read 163-240 us at 20,000 vertices for a two-hop walk back from one vertex.
+  const seeked = opts.seed
+    ? farSeek(
+        filters.filter((f): f is Extract<Step, { kind: 'has' }> => f.kind === 'has'),
+        graph,
+      )
+    : undefined;
+
+  if (seeked !== undefined) {
+    return { source: seeked, rest: filters };
+  }
+
   const [first] = filters;
 
   if (!opts.seed || first?.kind !== 'hasLabel' || first.labels.length !== 1) {

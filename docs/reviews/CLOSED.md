@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2831: SHIPPED — Gremlin's two-hop counts seed their filtered run from an index. At 20,000 vertices: `out().out().has(uid).count()` 240 -> 17 µs, `out().has(uid).in().count()` 202 -> 7.6 µs, `repeat(out()).times(2).has(uid).count()` 154 -> 16 µs
+
+### THE CAUSE
+
+`asVertexFilters(…, { seed: true })` (`count-shortcut.ts`) chooses what the two-hop count rungs iterate. Both
+`trailingFilteredHopChainCount` (the filter after the second hop) and the interior-filter rung (the filter between the
+hops) use it. It seeded only from a single-label bucket. An indexed equality on that run therefore scanned every vertex:
+the 2830 probe showed 240 µs indexed against 410 µs unindexed, and 202 against 200.
+
+### THE CHANGE
+
+With `seed: true`, the run first asks item 2829's `farSeek`, which picks the cheapest worthwhile index seek among its
+`has` filters. A hit becomes `source`, and EVERY filter stays in `rest`. Both callers re-apply `rest` per vertex, so the
+seek only narrows the iteration. `seed: false` callers are unchanged.
+
+### MEASURED (`grem2830.ts`, 20,000 x 5, same answers)
+
+```text
+    out.out.has.count        indexed 240.1 -> 16.8 us     unindexed ~365-410 (unchanged route)
+    out.has.in.count         indexed 202.0 ->  7.6 us
+    repeat2.has.count        indexed 153.8 -> 15.7 us
+    out.has.dedupe.count     954 / 885 us   — STILL OPEN (a different rung)
+```
+
+### TEETH
+
+`far-seek-count.test.ts` gains a two-hop test: 60 random multigraphs, indexed against unindexed, seven shapes. They are:
+
+- trailing and interior indexed filters;
+- a second unindexed filter;
+- a start `has` and a start `hasLabel`;
+- `repeat(out).times(2)`.
+
+That is 420 comparisons, and the seeded path is reached 420 times. Two mutants are caught: dropping the `has` filters
+from `rest`, and returning a strict subset of the seeds.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2942 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2830: SHIPPED — Gremlin's far-filtered hop VALUES seek an indexed far filter: `g.V().out('KNOWS').has('uid', k).values('k')` 363 µs -> 26 µs at 20,000 vertices (~14x); before, the index made it slower than without it (363 vs 202 µs)
 
 ### HOW IT WAS FOUND
