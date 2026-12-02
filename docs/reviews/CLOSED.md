@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2818: REGRESSION FOUND AND FIXED — items 2805/2806 made an INDEX-SEEKED hop count 1.4-1.5x slower (`bench:usage` `interleaved: write + traversal` 388-411k -> 254-283k ops/s); the CSR degree is now taken only when no seek narrowed the sources: 383-394k, back at the pre-stretch figure
+
+### HOW IT WAS FOUND
+
+A write-path pass with `bench:usage` (the serving counterpart CLAUDE.md names), A/B'd against `packages/gql/src` checked
+out at `5310b170` — the last commit before this stretch's TS changes (items 2799-2815) — with added files removed and
+each arm asserted. Only one row moved, and both rounds agreed:
+
+```text
+    interleaved: write + traversal (ops/s)    OLD 404.3k / 411.1k    HEAD 271.1k / 282.5k
+    interleaved: write + point read           OLD 352.2k / 315.1k    HEAD 378.1k / 327.6k   (noise)
+    interleaved: append + link                OLD 249.2k / 250.2k    HEAD 226.6k / 243.9k   (noise)
+```
+
+### THE CAUSE
+
+The read is `MATCH (u:User)-[:FOLLOWS]->(x) WHERE u.name = $n RETURN count(*)`: item 2806's `startOnlyHopCount`, whose
+source is an INDEX SEEK — one vertex. `csrDegree` pays a fixed per-QUERY cost (three shape-key strings, two cache
+lookups, the ask ledger) to save one adjacency-box read per vertex: a clear win over 200,000 vertices, a ~1.1 µs loss
+over one. Items 2805 and 2806 measured only the whole-graph bench rows, which never seek — the gap a serving workload
+falls into.
+
+### THE FIX (`shortcuts.ts`)
+
+Both routes now call `hopSeek` FIRST and take `csrDegree` only when it returned `undefined` (no seek); a seeked
+handful keeps the box read. The loop iterates the same `seeded ?? candidateVertexSource(…)` as before.
+
+### MEASURED — three arms in one session, two rounds (`ab2818c.sh`)
+
+```text
+    interleaved: write + traversal (ops/s)    OLD 395.8k / 388.3k   HEAD 277.2k / 253.8k   POST 394.1k / 382.7k
+```
+
+And the bulk rows keep items 2805/2806's wins (HEAD -> POST): `traverse 1-hop + filter` 6.7/6.8 -> 7.0/6.6,
+`traverse 1-hop + start filter` 6.9/6.8 -> 7.8/6.6 ms.
+
+### TEETH, AND WHAT CANNOT HAVE ANY
+
+The gate picks between two degree reads that return the same number, so no answer test can see it misplaced; the
+`bench:usage` row is its guard, as `perf-gate-needs-its-own-test` anticipates for route choices. The answers on both
+sides stay covered by `far-hop-count-csr.test.ts` (items 2805/2806). Two A/B-guard catches on the way: the HEAD arm's
+expected count (one `const seeded = hopSeek(` already existed elsewhere) and a substring false positive
+(`csrDegreeProductApplies` matched `csrDegree`) — both scripts refused to measure until corrected.
+
+### THE LESSON, FOR THE SIBLINGS
+
+A CSR route priced on whole-graph rows must also be priced on its NARROWEST caller. Item 2815's narrow ANY SHORTEST
+allocates three `Int32Array(|V|)` per query, the same class of fixed cost — next item.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5849 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2817: REFUTED, REVERTED — native's depth-3 trail correction does NOT pay for its O(Σ deg²) reverse-edge scan at the bench's degree: a dense once-per-source count moved `count 3-hop quantified [TRAIL]` 18.5 -> 17.5 ms FFI and `count 4-hop quantified [TRAIL]` not at all
 
 ### WHY IT LOOKED LIKE A TARGET
@@ -134566,7 +134618,7 @@ witness of the open family first recorded at item 2790 (seed 2910060794). A fres
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5843 / 0; `bun run fuzz` 57 / 0; native `bun test`
 1478 / 0 (after the replay above). No Rust change.
 
-## Item 2806: SHIPPED — the start-filtered twin (`startOnlyHopCount`) gets item 2805's CSR degree: `traverse 1-hop + start filter` 30.4-31.4 -> 6.3-7.1 ms (4.5x). And `csrDegree` gains a MULTI-TYPED-EDGE guard that three existing tests forced: the CSR's degree is the right number, but not the number a downstream correction subtracts from
+## Item 2806: SHIPPED **(and, with item 2805, a 1.4-1.5x regression on an INDEX-SEEKED count — found and fixed at item 2818)** — the start-filtered twin (`startOnlyHopCount`) gets item 2805's CSR degree: `traverse 1-hop + start filter` 30.4-31.4 -> 6.3-7.1 ms (4.5x). And `csrDegree` gains a MULTI-TYPED-EDGE guard that three existing tests forced: the CSR's degree is the right number, but not the number a downstream correction subtracts from
 
 ### THE CHANGE
 

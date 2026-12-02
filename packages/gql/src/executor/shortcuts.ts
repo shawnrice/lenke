@@ -1377,8 +1377,12 @@ const startOnlyHopCount = (scan: HopScan, startVar: string | undefined): number 
   // the out-adjacency; the far-side twin below selects the opposite one.
   const boxOf = (v: Vertex): Map<string, Set<Edge>> | undefined => (out ? v.adjFrom : v.adjTo);
   // The CSR degree, as `farOnlyHopCount` reads it (item 2806, the start-side twin of item 2805).
+  // ONLY when no index seek narrowed the sources (item 2818): for a seeked handful the CSR's fixed per-query
+  // cost exceeds the box reads it saves — a one-vertex seek measured 1.48x SLOWER in `bench:usage`.
+  const seeded = hopSeek(graph, cstart, pa, env);
   const degree =
-    csrDegree(graph, !out, types) ?? ((v: Vertex): number => degreeOfTypes(boxOf(v), types));
+    (seeded === undefined ? csrDegree(graph, !out, types) : null) ??
+    ((v: Vertex): number => degreeOfTypes(boxOf(v), types));
   // Hoisted out of the loop: one polymorphic load per query rather than per candidate.
   const lifted = pred.startLifted;
   let n = 0;
@@ -1414,7 +1418,7 @@ const startOnlyHopCount = (scan: HopScan, startVar: string | undefined): number 
   // NECESSARY condition, so the seeded set is a SUPERSET of the matches, and the label check,
   // the inline constraint and the predicate below all re-validate every candidate — the same
   // three tests the bucket walk applies, in the same order.
-  for (const v of hopSeek(graph, cstart, pa, env) ?? candidateVertexSource(graph, pa)) {
+  for (const v of seeded ?? candidateVertexSource(graph, pa)) {
     if (!matchesLabel(v, pa)) {
       continue;
     }
@@ -1639,8 +1643,11 @@ const farOnlyHopCount = (scan: HopScan, farVar: string | undefined): number => {
   // Map and a Set's size was the dominant frame of this route's profile — ~40 ms over 200,000 vertices
   // against the 2.7 ms the same filter costs on a plain scan. Under items 1889/2093's ask-history gate (a
   // cold build is O(|V| + |E|)), the degree is `off[i + 1] - off[i]` instead.
+  // Seek first: a seeked handful keeps the box read (item 2818, as the start-side twin above).
+  const seeded = hopSeek(graph, cfar, pb, env);
   const degree =
-    csrDegree(graph, out, types) ?? ((v: Vertex): number => degreeOfTypes(boxOf(v), types));
+    (seeded === undefined ? csrDegree(graph, out, types) : null) ??
+    ((v: Vertex): number => degreeOfTypes(boxOf(v), types));
   // Hoisted out of the loop: one polymorphic load per query rather than per candidate.
   const lifted = pred.farLifted;
   let n = 0;
@@ -1661,7 +1668,7 @@ const farOnlyHopCount = (scan: HopScan, farVar: string | undefined): number => {
   //
   // `hopSeek` is shared with the twin rather than mirrored, so the two sides cannot drift on
   // what counts as seekable or on the width guard.
-  for (const v of hopSeek(graph, cfar, pb, env) ?? candidateVertexSource(graph, pb)) {
+  for (const v of seeded ?? candidateVertexSource(graph, pb)) {
     if (!matchesLabel(v, pb)) {
       continue;
     }
