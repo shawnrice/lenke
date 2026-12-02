@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2828: SHIPPED — the OPTIONAL hop PROJECTION seeks a filtered anchor too (item 2827's twin): one indexed anchor at 50,000 vertices 2,366-2,751 µs -> 2.9-4.2 µs (~650-800x)
+
+### THE CAUSE
+
+`detectOptionalHopProjection` (`hop-projection.ts`) — `MATCH (x:P WHERE x.uid = $k) OPTIONAL MATCH (x)-[:T]->(b)
+RETURN x.k, b.k` — iterated `candidateVertexSource(startLabel)` and ran `matchNodeLabelled` on every candidate. It already
+held the compiled anchor (`cAnchor`) for that match; it never sought through it.
+
+### THE CHANGE
+
+With a filtered anchor, `seekedSeeds(graph, cAnchor, …)` supplies the candidates; seeds are label-filtered (they come
+from the index, not the label bucket — the rung passes `undefined` as the label to `matchNodeLabelled` because the
+bucket used to do it) and still pass the anchor match. No seek (no index, or not worth it) keeps the bucket scan.
+`hop-projection.ts` sits at its 3,000-line cap, so the comment is one line.
+
+### MEASURED (`spell2827.ts`, 50,000 x 5, hash index on `uid`)
+
+```text
+    OPTIONAL project, one indexed anchor     inline 2,750.7 -> 4.2 us    clause 2,366.0 -> 2.9 us   (same answers)
+    OPTIONAL plain count     (bench, unfiltered control)   1.8 ms
+```
+
+### TEETH
+
+Item 2827's `optional-anchor-seek.test.ts` gains the row-returning shape (2,560 comparisons, indexed vs unindexed twin).
+Mutants: dropping the label filter on seeds caught; dropping the anchor match caught.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5852 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2827: SHIPPED — the grouped OPTIONAL hop count SEEKS its anchor: one indexed anchor at 50,000 vertices 634-672 µs -> 4.8-8.6 µs (~100x); the sibling OPTIONAL projection rung has the same scan and is next
 
 ### HOW IT WAS FOUND
@@ -134188,7 +134218,7 @@ guard only saves the lookup.
 
 ### NEXT
 
-`OPTIONAL project` (2,366-2,751 µs for one anchor) is `detectOptionalHopProjection` in `hop-projection.ts`, iterating
+**TAKEN at item 2828 (2.4-2.8 ms -> 3-4 µs).** ~~`OPTIONAL project` (2,366-2,751 µs for one anchor) is `detectOptionalHopProjection` in `hop-projection.ts`, iterating
 `candidateVertexSource(startLabel)` — the same missing seek.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5852 / 0; `bun run fuzz` 57 / 0; native `bun test`

@@ -39,7 +39,7 @@ import { primedEndpointExtremum, withPrimedEndpointExtremum } from './hop-endpoi
 import { plainNode, plainRel } from './hop-sides.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { farEndSeeksNarrower, reversePath, reverseRawPath } from './matching.js';
-import { indexCandidates } from './matching.js';
+import { indexCandidates, seekedSeeds } from './matching.js';
 import type { SortPlan } from './ordered-rows.js';
 import {
   outputColumnSorts,
@@ -2366,7 +2366,12 @@ export const detectOptionalHopProjection = (
     // depends on the far test in a way the others' does not.
     const fl = vacuousLabel(graph, farLabel) ? undefined : farLabel;
 
-    for (const v of candidateVertexSource(graph, startLabel)) {
+    // Item 2828: SEEK a filtered anchor (a scan was 2.4-2.8 ms for one indexed anchor); seeds skip the label bucket.
+    const seeded =
+      anchorFiltered && cAnchor ? seekedSeeds(graph, cAnchor, new Map(), params) : undefined;
+
+    for (const v of seeded?.filter((x) => matchesLabel(x, startLabel)) ??
+      candidateVertexSource(graph, startLabel)) {
       binding.set(startVar, v);
 
       /**

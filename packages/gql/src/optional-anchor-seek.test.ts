@@ -45,6 +45,8 @@ const SHAPES: ((anchor: string, where: string, arrow: string) => string)[] = [
   (a, w, r) => `MATCH ${a} ${w} OPTIONAL MATCH (x)${r}(b) RETURN x.k AS g, count(*) AS c`,
   (a, w, r) => `MATCH ${a} ${w} OPTIONAL MATCH (x)${r}(b) RETURN b.k AS g, count(*) AS c`,
   (a, w, r) => `MATCH ${a} ${w} OPTIONAL MATCH (x)${r}(b) RETURN x.k AS g, count(b) AS c`,
+  // Item 2828: the ROW-returning twin, answered by `detectOptionalHopProjection`.
+  (a, w, r) => `MATCH ${a} ${w} OPTIONAL MATCH (x)${r}(b) RETURN x.k AS a, b.k AS b`,
 ];
 
 describe('the grouped OPTIONAL count seeks its anchor (item 2827)', () => {
@@ -91,7 +93,7 @@ describe('the grouped OPTIONAL count seeks its anchor (item 2827)', () => {
       }
     }
 
-    expect(compared).toBe(1920);
+    expect(compared).toBe(2560);
     expect(nonEmpty).toBeGreaterThan(400);
   });
 });
