@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2806: SHIPPED — the start-filtered twin (`startOnlyHopCount`) gets item 2805's CSR degree: `traverse 1-hop + start filter` 30.4-31.4 -> 6.3-7.1 ms (4.5x). And `csrDegree` gains a MULTI-TYPED-EDGE guard that three existing tests forced: the CSR's degree is the right number, but not the number a downstream correction subtracts from
+
+### THE CHANGE
+
+`startOnlyHopCount` (`shortcuts.ts`) read each passing start's degree through `degreeOfTypes(adjacency box, types)`,
+the same frame as item 2805 (15% self, with the route at 11%). It now uses `csrDegree(graph, !out, types)` — the
+start's OUT-edges for a `->` hop — with the bucket sum as fallback. `csrDegree`'s second parameter is renamed `inward`,
+which is what it always meant (item 2805 passed the far side's `out`, which IS "inward" there).
+
+### THE GUARD, AND THE THREE FAILURES THAT DEMANDED IT
+
+The first cut failed `undirected-start-count.test.ts` three times (`a SELF-LOOP carrying two requested types is
+corrected by 3, not 1`, `a multi-type NON-loop edge is corrected at BOTH endpoints`, `an INLINE start property on the
+multi-type spelling`). `degreeOfTypes` sums per-TYPE bucket sizes, so an edge carrying `m` of the requested types
+counts `m` times, and the undirected start count SUBTRACTS exactly that overcount afterwards (item 1078). The CSR yields
+each edge once — the correct degree, and the wrong input to that correction. So `csrDegree` now declines (returns
+`null`, the caller falls back) when several or all types are requested on a graph whose `multiTypeEdgeCount > 0`:
+exactly where the two numbers can differ. A single requested type cannot differ.
+
+Item 2805 shipped `csrDegree` without that guard. Checked against its committed code: the directed far-filtered
+count over a two-typed edge (`-[:T|S]->`, `-[]->`, and undirected) answers 1, correctly — the far route never reached
+the mismatch; only this start-side use did. No wrong answer shipped.
+
+### MEASURED (TS, best of 7, two alternated rounds before the guard, each arm asserted and rebuilt; re-read after)
+
+```text
+    row                                   HEAD          POST          after the guard
+    traverse 1-hop + start filter         30.4 / 31.4   7.0 / 7.1     6.3   (the bench has no multi-typed edge)
+    traverse 1-hop + filter   (2805)       6.9 / 6.7    7.9 / 6.9
+    count distinct           (control)     3.0 / 3.2    3.3 / 3.0
+```
+
+### TEETH
+
+`far-hop-count-csr.test.ts` gains the start-filtered spelling (2,400 brute-force comparisons, each asked three times)
+and MULTI-TYPED edges one time in five, matched once in the oracle. Mutants: `start-wrong-orientation` (`!out` ->
+`out`) caught; item 2805's helper mutants re-run after the rename — `!inward`, `ignore-types`, `off-by-one` — all
+caught; `no-multitype-guard` caught by `undirected-start-count.test.ts` (3 failures). It SURVIVES the new oracle alone,
+correctly: on the directed routes both degree reads give the right answer, so only the undirected correction can tell.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5842 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2805: SHIPPED — the far-filtered one-hop count (`farOnlyHopCount`) reads each passing vertex's degree from the cached CSR under the ask-history gate: `traverse 1-hop + filter` 41.2-41.7 -> 6.5-6.6 ms (6.3x). Item 2355 had closed this row BY READING as a stable data-layout floor
 
 ### WHY IT WAS STILL OPEN
@@ -134179,7 +134222,7 @@ alternated rounds, each arm asserted by `export const csrDegree` and rebuilt:
 ```text
     row                                   HEAD          POST
     traverse 1-hop + filter               41.2 / 41.7   6.6 / 6.5
-    traverse 1-hop + start filter          31.9 / 29.2  30.9 / 30.9   (control — a different route; next item)
+    traverse 1-hop + start filter          31.9 / 29.2  30.9 / 30.9   (control — a different route; TAKEN at item 2806)
     count distinct           (control)      3.0 / 3.0    2.9 / 3.3
 ```
 

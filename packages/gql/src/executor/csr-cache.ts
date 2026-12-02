@@ -504,22 +504,30 @@ export const twoHopCsrProduct = (
 };
 
 /**
- * A vertex's degree over `types` in the direction a far-keyed hop arrives (`out` hop -> the far vertex's
- * IN-edges) from the cached CSR, or `null` while the tables are cold and unasked-for (item 2805). Keyed as
+ * A vertex's degree over `types` — its IN-edges when `inward`, else its OUT-edges — from the cached CSR
+ * (a far-keyed `->` hop wants the far vertex's in-edges; a start-keyed one the start's out-edges), or `null` while the tables are cold and unasked-for (item 2805). Keyed as
  * `csrHopRoute` keys these tables, so every route reading them shares one ask history.
  */
 export const csrDegree = (
   graph: Graph,
-  out: boolean,
+  inward: boolean,
   types: string[] | undefined,
 ): ((v: Vertex) => number) | null => {
-  const key = `hop:${out ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`;
+  const key = `hop:${inward ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`;
 
-  if (!csrIsBuilt(graph, out, types) && !csrAskedBefore(graph, key)) {
+  // NOT THE SAME NUMBER on a multi-typed edge, and callers depend on the old one (item 2806). The bucket sum
+  // this replaces counts an edge carrying `m` of the requested types `m` times, and the undirected start
+  // count subtracts exactly that overcount afterwards (item 1078); the CSR yields each edge once. So decline
+  // wherever the two can differ: several (or all) requested types on a graph holding any multi-typed edge.
+  if ((types === undefined || types.length > 1) && graph.multiTypeEdgeCount > 0) {
     return null;
   }
 
-  const { off, idx } = csrFor(graph, out, types);
+  if (!csrIsBuilt(graph, inward, types) && !csrAskedBefore(graph, key)) {
+    return null;
+  }
+
+  const { off, idx } = csrFor(graph, inward, types);
 
   return (v: Vertex): number => {
     const at = idx.get(v);

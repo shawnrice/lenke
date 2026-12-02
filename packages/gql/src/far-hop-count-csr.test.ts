@@ -4,6 +4,9 @@
  * ask, so every query is asked three times, against a BRUTE-FORCE oracle counted from the edge list (item
  * 2801: an engine spelling assumed to decline can take the route under test).
  *
+ * Item 2806 adds the START-filtered twin (`startOnlyHopCount`), which reads the same degrees from the other
+ * end of each edge.
+ *
  * Covered: one edge type, NO type (every type — a different CSR shape), a type UNION, both directions,
  * self-loops, parallel edges, a vertex with no edges at all, and missing values.
  */
@@ -40,16 +43,18 @@ describe('the far-filtered hop count agrees with brute force on repeated asks (i
           properties: k === undefined ? {} : { k },
         });
       });
-      const edges: { from: number; to: number; type: string }[] = [];
+      const edges: { from: number; to: number; types: string[] }[] = [];
       const ne = rnd(3 * nv + 1);
 
       for (let j = 0; j < ne; j += 1) {
         const from = rnd(nv);
         const to = rnd(5) === 0 ? from : rnd(nv);
-        const type = ['T', 'T', 'U', 'W'][rnd(4)];
+        // A MULTI-TYPED edge one time in five (item 2806): the bucket-sum degree counts it once per requested
+        // type it carries and the CSR once, so `csrDegree` must decline on such a graph — it matches ONCE.
+        const types = rnd(5) === 0 ? ['T', 'U'] : [['T', 'T', 'U', 'W'][rnd(4)]];
 
-        edges.push({ from, to, type });
-        g.addEdge({ id: `e${j}`, from: vs[from], to: vs[to], labels: [type], properties: {} });
+        edges.push({ from, to, types });
+        g.addEdge({ id: `e${j}`, from: vs[from], to: vs[to], labels: types, properties: {} });
       }
 
       const cut = rnd(10);
@@ -64,7 +69,7 @@ describe('the far-filtered hop count agrees with brute force on repeated asks (i
           const arrow = forward ? `-[${rel}]->` : `<-[${rel}]-`;
           const q = `MATCH (a:P)${arrow}(x) WHERE x.k > ${cut} RETURN count(*) AS c`;
           const want = edges.filter((e) => {
-            if (!wanted.includes(e.type)) {
+            if (!e.types.some((t) => wanted.includes(t))) {
               return false;
             }
 
@@ -78,6 +83,23 @@ describe('the far-filtered hop count agrees with brute force on repeated asks (i
             compared += 1;
           }
 
+          // The START-filtered twin (item 2806, `startOnlyHopCount`): the filter reads the edge's other end.
+          const qs = `MATCH (a:P)${arrow}(x) WHERE a.k > ${cut} RETURN count(*) AS c`;
+          const wantStart = edges.filter((e) => {
+            if (!e.types.some((t) => wanted.includes(t))) {
+              return false;
+            }
+
+            const k = ks[forward ? e.from : e.to];
+
+            return k !== undefined && k > cut;
+          }).length;
+
+          for (let ask = 0; ask < 3; ask += 1) {
+            expect(query(g, qs)).toStrictEqual([{ c: wantStart }]);
+            compared += 1;
+          }
+
           if (want > 0) {
             nonZero += 1;
           }
@@ -85,7 +107,7 @@ describe('the far-filtered hop count agrees with brute force on repeated asks (i
       }
     }
 
-    expect(compared).toBe(1200);
+    expect(compared).toBe(2400);
     expect(nonZero).toBeGreaterThan(150);
   });
 });

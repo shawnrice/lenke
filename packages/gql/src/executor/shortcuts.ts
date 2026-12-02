@@ -1411,6 +1411,9 @@ const startOnlyHopCount = (scan: HopScan, startVar: string | undefined): number 
   // caches it on first read (audit items 162, 321). This drive is the NEAR side, so `out` selects
   // the out-adjacency; the far-side twin below selects the opposite one.
   const boxOf = (v: Vertex): Map<string, Set<Edge>> | undefined => (out ? v.adjFrom : v.adjTo);
+  // The CSR degree, as `farOnlyHopCount` reads it (item 2806, the start-side twin of item 2805).
+  const degree =
+    csrDegree(graph, !out, types) ?? ((v: Vertex): number => degreeOfTypes(boxOf(v), types));
   // Hoisted out of the loop: one polymorphic load per query rather than per candidate.
   const lifted = pred.startLifted;
   let n = 0;
@@ -1483,14 +1486,14 @@ const startOnlyHopCount = (scan: HopScan, startVar: string | undefined): number 
       // of items 139, 142, 144 and 145. So on a fault, look the degree up and re-throw ONLY
       // if the general path would have evaluated this vertex. The happy path pays nothing:
       // the guarded loop measured 52.26ms against 51.81ms unguarded.
-      if (degreeOfTypes(boxOf(v), types) > 0) {
+      if (degree(v) > 0) {
         throw e;
       }
 
       continue;
     }
 
-    n += degreeOfTypes(boxOf(v), types);
+    n += degree(v);
   }
 
   return n;
