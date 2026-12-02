@@ -63,6 +63,17 @@ const SHAPES: [string, Plan][] = [
   ['S1 out.has(age).count', traversal(V(), out('KNOWS'), has('age'), count())],
   ['S2 out.values(age).count', traversal(V(), out('KNOWS'), values('age'), count())],
   ['C  out.count      [ctl]', traversal(V(), out('KNOWS'), count())],
+  // Item 2896: the THREE-hop forms. Before it, `reversedTrailChain` declined the `hasKey` that `has(k)`
+  // builds, and S3 / S4 ran ~280x slower than a value predicate over the same rows.
+  [
+    'S3 out3.has(age).count',
+    traversal(V(), out('KNOWS'), out('KNOWS'), out('KNOWS'), has('age'), count()),
+  ],
+  [
+    'S4 out3.values(age).count',
+    traversal(V(), out('KNOWS'), out('KNOWS'), out('KNOWS'), values('age'), count()),
+  ],
+  ['C3 out3.count     [ctl]', traversal(V(), out('KNOWS'), out('KNOWS'), out('KNOWS'), count())],
 ];
 
 /** Median of the reps after dropping three as warm-up — the TS path's `min` hides a plateau

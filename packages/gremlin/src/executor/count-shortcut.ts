@@ -1849,10 +1849,19 @@ export const reversedTrailChain = (mid: readonly Step[]): Step[] | undefined => 
     return undefined;
   }
 
+  // THROUGH `asHasFilter` (item 2896), like the six detectors item 1283 converted: `has(k)` builds a
+  // `hasKey`, and testing the RAW kind here declined it. `out x3 .has(k).count()` read 1120.7 ms against
+  // 4.0 for `has(k, gt(-1))`, the same rows, 280x, because this was the seventh copy item 1283 missed.
+  const filters: Step[] = [];
+
   for (const step of trail) {
-    if (step.kind !== 'has' && step.kind !== 'hasLabel') {
+    const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
+
+    if (vf === undefined) {
       return undefined;
     }
+
+    filters.push(vf);
   }
 
   const flipped: Step[] = [];
@@ -1863,7 +1872,7 @@ export const reversedTrailChain = (mid: readonly Step[]): Step[] | undefined => 
     flipped.push({ ...hop, kind: hop.kind === 'out' ? 'in' : 'out' } as Step);
   }
 
-  return [...trail, ...flipped];
+  return [...filters, ...flipped];
 };
 
 const hopChainShape = (

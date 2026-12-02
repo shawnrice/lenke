@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2896: SHIPPED (SPELLING GAP, 280-410x) — `reversedTrailChain` was the SEVENTH raw-kind `has` detector item 1283 missed: Gremlin `V().out().out().out().has(k).count()` read 1120-1181 ms against 4.0 for `has(k, gt(-1))`, the same rows. `values(k).count()` (rewritten to `hasKey`) and two presence filters likewise. All now 2.8-4.2 ms
+
+### HOW IT WAS FOUND: a residual census after a 3-hop `values(k)` (TS Gremlin, 50,000 nodes, fanout 4)
+
+```text
+    sum 32.2   is(gt 50).count 3.4   range 0.3       <- on fused rungs
+    count 1153.7                                     <- 340x the predicate count over a SUPERSET of its rows
+    groupCount 108   dedupe 112   order.limit 103   tail 96   math.sum 968   (generator pipeline; open)
+```
+
+Spellings of the count, alone in their processes:
+
+```text
+    out x3 .has(k).count()              1120.7 ms
+    out x3 .has(k, gt(-1)).count()         4.0       same answer
+    out x3 .values(k).is(gt(-1)).count()   3.9
+    out x2 .has(k).count()                32.5   against 2.9 with a predicate
+```
+
+### THE CAUSE
+
+`has('k')` builds `{kind: 'hasKey'}`. Item 1283 made `asHasFilter` the ONE reader that converts a single-key
+`hasKey` to `{kind: 'has', pred: {op: 'present'}}`, and converted six detectors. `reversedTrailChain` (item 2130)
+rewrites `[out, out, has]` into `[has, in, in]`. It was written later and tested `step.kind !== 'has'` on the RAW
+trail, so every presence filter declined and fell to 3.2M element traversers.
+
+That is item 1140's class a third time: the fix was a shared reader, and a new site still did not call it.
+
+### THE CHANGE (`packages/gremlin/src/executor/count-shortcut.ts`)
+
+`reversedTrailChain` maps its trail through `hasLabel`-or-`asHasFilter` and emits the CONVERTED filters. A multi-key
+`hasKey` still returns `undefined`, because it is ANY-of and cannot be one conjunctive filter.
+
+### MEASURED (median of 7, 2 alternated rounds; answers identical)
+
+```text
+                                   PRE              POST
+    out x3 .has(k).count()         1181.2 / 1165.1   4.2 / 4.1
+    out x3 .values(k).count()      1183.7 / 1148.3   3.3 / 2.8
+    out x3 .has(k).has(n).count()  1252.2 / 1226.4   3.6 / 3.8
+    out x2 .has(k).count()           25.0 /   33.2   3.8 / 3.1
+    controls: has(k, gt(-1)) x3 3.9-4.2 / 3.9-4.0; hasLabel x3 3.3-4.1 / 2.2-3.1; one-hop has(k) 6.6-8.4 / 7.3-7.6
+```
+
+`present-spelling-probe.ts` gains the 3-hop rows S3 / S4 / C3, which agree at TS 23.1 / 21.9 ms.
+
+### OPEN, priced by the same probe
+
+TS's ONE-hop `out().has(age).count()` reads 28.7 ms at 200,000 nodes against native's 0.1. It is SLOWER than the
+3-hop form, and was 7.3 ms in the census fixture. A one-hop presence count has its own rung and has not been looked
+at here.
+
+### TEETH (`executor/reversed-trail-presence.test.ts`, new)
+
+The fixture has absent keys, explicit-null keys and values, and the test asserts that it separates all three. At 2
+and 3 hops, `has(k)`, `values(k)`, a two-filter conjunction and a multi-key ANY-of are each checked against a
+brute-force walk. The rewrite's emitted step is pinned as `{has, present}`.
+
+Mutants against the whole gremlin suite, all caught:
+
+```text
+    emit the RAW trail                     1 fail
+    drop the filters                      24 fail
+    multi-key hasKey -> its first key      3 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2971 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2895: SHIPPED — Gremlin `values(k).dedupe().count()` over a HOP CHAIN had no fused residual and ran every value through the generator pipeline: 3 hops 104-105 -> 41.5 ms (2.5x), 2 hops 23 -> 7.5 ms (3.1x), a 50,000-distinct key 140-141 -> 69 ms (2.0x)
 
 ### HOW IT WAS FOUND
