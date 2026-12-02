@@ -11,6 +11,7 @@ import { soleLabelOf } from './label-sole.js';
  */
 const WIDE_BAG = 64;
 import {
+  freezeBag,
   normalizeProperties,
   normalizePropertyValue,
   validatePropertyKey,
@@ -292,7 +293,7 @@ export class Edge {
 
     // REPLACE the box's bag rather than the map entry, so every instance holding this box —
     // there can be more than one for an id — sees the write. The bag itself stays frozen.
-    const frozen = Object.freeze(bag);
+    const frozen = freezeBag(bag);
     const box = this.#box ?? this.#graph.elementProperties.get(this.#id);
 
     if (box === undefined) {

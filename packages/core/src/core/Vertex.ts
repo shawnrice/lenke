@@ -12,6 +12,7 @@ import { soleLabelOf } from './label-sole.js';
  */
 const WIDE_BAG = 64;
 import {
+  freezeBag,
   normalizeProperties,
   normalizePropertyValue,
   validatePropertyKey,
@@ -307,7 +308,7 @@ export class Vertex {
     // not slower to read, so deferring the freeze cannot speed up a query. That is a change to
     // how an immutability guarantee is enforced, in an area where `label-index-vs-setter` already
     // records a wrong answer reached through the public API — so it is priced here, not taken.
-    const frozen = Object.freeze(bag);
+    const frozen = freezeBag(bag);
     const box = this.#box ?? this.#graph.elementProperties.get(this.#id);
 
     if (box === undefined) {

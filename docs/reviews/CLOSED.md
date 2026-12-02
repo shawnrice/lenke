@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2851: SHIPPED (MEMORY) — elements with no properties share ONE frozen empty bag: TS edges 1,076 -> 1,012 B/edge (-64 B, -6%), and the 100,000-node / 500,000-edge graph's heap 614 -> 582 MB
+
+### WHY THIS LEVER, AND NOT ITEM 2850'S
+
+Item 2850 priced interning label `Set`s at -24%. It is blocked: a shared `Set` changes what an in-place
+`edge.labels.add()` does, and that falls under the open `label-index-vs-setter` decision. Property bags do not have
+that problem. They are already FROZEN, so an in-place `el.properties.x = …` throws, and `normalize-properties.test.ts`
+pins that. A shared frozen empty bag is therefore observably the same as a private frozen empty bag.
+
+### THE CHANGE (`packages/core/src/core/validate.ts`, used by `Edge.ts` and `Vertex.ts`)
+
+`freezeBag(bag)` freezes a normalized bag, or returns the module's single frozen empty bag when it has no keys. Both
+elements' `#commitNormalized` call it instead of `Object.freeze`. The per-element `PropBox` stays per element: writes
+replace `box.bag` wholesale, so sharing the BAG never aliases a write. These were checked first:
+
+- no `WeakMap` or cache keys on a bag's identity;
+- every `.properties ===` in the engines compares a GQL AST field, not a bag.
+
+### MEASURED (`heapUsed` after two `Bun.gc(true)`, 100,000 x 5, edges with ids and no properties)
+
+```text
+    edges   1,076 -> 1,012 B/edge     (a throwaway pricing build read 1,012 twice; the shipped change reads 1,012)
+    nodes     759 ->   759 B/node     (these vertices carry properties, so nothing to share)
+    total   613.9 -> 581.9 MB
+```
+
+### TEETH
+
+New `core/src/core/empty-bag.test.ts` pins three things:
+
+- empty-property vertices and edges hold the SAME frozen object;
+- a write (`setProperty`, or the `properties` setter) gives that element its own bag and leaves every other element
+  empty;
+- an in-place write to the shared bag throws.
+
+Mutants:
+
+- returning a fresh `Object.freeze({})` for an empty bag: caught (2 fail);
+- not sharing the empty bag at all: caught (2 fail);
+- not freezing NON-empty bags: survives this file, but the full core suite catches it (3 fail in the existing
+  frozen-bag tests).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 514 / 0; gremlin 2948 / 0; gql 5852 / 0;
+`bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2850: PRICED, BLOCKED ON AN OWNER DECISION — the TS graph costs 1,076 bytes per EDGE and 759 per node; interning single-label edge `Set`s would save 256 B/edge (24%), but sharing a label set changes what an in-place `edge.labels.add()` does, which is inside the OPEN `label-index-vs-setter` decision
 
 ### THE MEASUREMENT (`@lenke/core`, 100,000 vertices x 5 = 500,000 edges, edges WITH ids, after two `Bun.gc(true)`)
