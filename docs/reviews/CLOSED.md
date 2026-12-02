@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2846: REGRESSION PASS — the whole Gremlin seek campaign (2829-2845) priced CUMULATIVELY against the code before it (`735a5ebe`): unindexed `bench:gremlin` level, every answer the same; the one separated row did not reproduce under a per-file bisect
+
+### WHY
+
+Item 2845 found that four items, each measured as noise against its predecessor, together cost an unindexed walk
+1.14-1.19x. Item 2837 had priced 2829-2836 against the pre-campaign tree, but items 2838, 2843, 2844 and 2845 touched
+hot paths after that. So the whole run was priced once more against its START, the 2845 lesson applied to the run that
+taught it.
+
+### SWEEP (`bench:gremlin`, 200,000 x 5, no index; gremlin `src` at `735a5ebe` against HEAD; PRE, POST, PRE, POST)
+
+Each arm was asserted by its `seedFromFarIndex` count. Every row answered `same`. Rows of at least 1 ms, min of the
+rounds: 0.85-1.05, except:
+
+```text
+    E().values(w)                 1.15   (PRE read 21.0 then 25.0)
+    V().out().dedupe().count()    1.10   (PRE read 11.4 then 7.0)
+```
+
+### ISOLATED (4 alternated rounds x 9 reps, one row per process, with a control)
+
+```text
+    E().values(w)                 PRE 22.4-22.8   POST 23.9-24.2   1.06 / 1.06   separated
+    V().out().dedupe().count()    0.99 median — noise
+    V().out().values(age) ctl     0.99
+```
+
+### BISECT BY FILE (`E().values(w)`, 3 rounds: PRE, POST, and PRE with ONE changed file from HEAD)
+
+```text
+    PRE                21.6-24.7      POST              20.7-24.5
+    + count-shortcut   20.8-22.9      + index-seed      19.4-24.3
+    + far-mask-drain   19.2-25.0      + hop-chain-values 22.2-24.1
+    (+ start-filtered-hop-values alone does not build: it imports far-mask-drain's new helper)
+```
+
+POST's minimum is BELOW PRE's here, and every arm spans about 19-25 µs. The separated 1.06 of the isolated run did not
+reproduce. It was a run-level drift in machine state, not a property of the code, and no campaign change reaches
+`E().values()`. Recorded so the row is not re-chased.
+
+### VERDICT
+
+The campaign is level on unindexed paths. Its one genuine unindexed cost was found and removed at item 2845. No code
+change.
+
 ## Item 2845: REGRESSION FOUND AND FIXED — items 2836/2839/2842/2844, each inside noise alone, together slowed the UNINDEXED Gremlin slot walks 6-19% (`V().out().out().id()` 1.14-1.19x, cleanly separated). The seeded logic now lives in one separate `seededValues` walk, and the unindexed walks are byte-identical to their pre-2836 code
 
 ### THE FINDING
