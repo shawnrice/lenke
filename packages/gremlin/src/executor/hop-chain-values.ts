@@ -10,6 +10,7 @@ import {
   isVertexFilterStep,
   survives,
 } from './start-filtered-hop-values.js';
+import { drainCursor } from './walk-cursor.js';
 
 /**
  * `V().out(T).out(T).values(k)` — TWO hops answered by one nested walk instead of the traverser
@@ -443,22 +444,45 @@ const stackedWalk = (
    * The two cursors are a position per level: `cur[d]` is where level `d` has reached in its run,
    * `end[d]` where that run stops. That is the `Int32Array` equivalent of the old `its[d]` iterator.
    */
-  const walk = (sink: (value: unknown) => void): void => {
+  /**
+   * A RESUMABLE CURSOR, NOT A WALK THAT CALLS ITS CONSUMER (item 2900). `next(buf)` fills `buf` and
+   * returns how many it wrote (0 = done), keeping its place in `s`, `d`, `cur` and `end`. The walk
+   * never calls consumer code, so its optimized code sees no consumer at all — item 2899 measured a
+   * per-consumer sink costing a ~9-call re-optimization window once three distinct folds had run.
+   */
+  const cursor = (): ((buf: unknown[]) => number) => {
     const cur = new Int32Array(depth);
     const end = new Int32Array(depth);
+    let src = -1;
+    let level = -1;
 
-    for (let s = 0; s < n; s += 1) {
-      if (anyLead && !passes(s, 0)) {
-        continue;
-      }
+    return (buf: unknown[]): number => {
+      const cap = buf.length;
+      let k = 0;
+      let s = src;
+      let d = level;
 
-      const [c0] = csrs;
-      cur[0] = c0.memo.off[s];
-      end[0] = cur[0] + c0.memo.len[s];
+      for (;;) {
+        if (d < 0) {
+          s += 1;
 
-      let d = 0;
+          if (s >= n) {
+            src = s;
+            level = d;
 
-      while (d >= 0) {
+            return k;
+          }
+
+          if (anyLead && !passes(s, 0)) {
+            continue;
+          }
+
+          const [c0] = csrs;
+          cur[0] = c0.memo.off[s];
+          end[0] = cur[0] + c0.memo.len[s];
+          d = 0;
+        }
+
         if (cur[d] >= end[d]) {
           d -= 1;
           continue;
@@ -475,7 +499,15 @@ const stackedWalk = (
           const value = valueAt(far);
 
           if (!drops || value !== undefined) {
-            sink(value);
+            buf[k] = value;
+            k += 1;
+
+            if (k === cap) {
+              src = s;
+              level = d;
+
+              return k;
+            }
           }
 
           continue;
@@ -492,7 +524,7 @@ const stackedWalk = (
         cur[d] = cn.memo.off[far];
         end[d] = cur[d] + len;
       }
-    }
+    };
   };
 
   return {
@@ -548,15 +580,9 @@ const stackedWalk = (
       }
     },
     drain() {
-      const acc: unknown[] = [];
-
-      walk((value) => acc.push(value));
-
-      return acc;
+      return drainCursor(cursor());
     },
-    forEach(sink: (value: unknown) => void) {
-      walk(sink);
-    },
+    cursor,
   };
 };
 
@@ -646,22 +672,45 @@ const pairSlotWalk = (
    * The two cursors are a position per level: `cur[d]` is where level `d` has reached in its run,
    * `end[d]` where that run stops. That is the `Int32Array` equivalent of the old `its[d]` iterator.
    */
-  const walk = (sink: (value: unknown) => void): void => {
+  /**
+   * A RESUMABLE CURSOR, NOT A WALK THAT CALLS ITS CONSUMER (item 2900). `next(buf)` fills `buf` and
+   * returns how many it wrote (0 = done), keeping its place in `s`, `d`, `cur` and `end`. The walk
+   * never calls consumer code, so its optimized code sees no consumer at all — item 2899 measured a
+   * per-consumer sink costing a ~9-call re-optimization window once three distinct folds had run.
+   */
+  const cursor = (): ((buf: unknown[]) => number) => {
     const cur = new Int32Array(depth);
     const end = new Int32Array(depth);
+    let src = -1;
+    let level = -1;
 
-    for (let s = 0; s < n; s += 1) {
-      if (anyLead && !passes(s, 0)) {
-        continue;
-      }
+    return (buf: unknown[]): number => {
+      const cap = buf.length;
+      let k = 0;
+      let s = src;
+      let d = level;
 
-      const [c0] = csrs;
-      cur[0] = c0.memo.off[s];
-      end[0] = cur[0] + c0.memo.len[s];
+      for (;;) {
+        if (d < 0) {
+          s += 1;
 
-      let d = 0;
+          if (s >= n) {
+            src = s;
+            level = d;
 
-      while (d >= 0) {
+            return k;
+          }
+
+          if (anyLead && !passes(s, 0)) {
+            continue;
+          }
+
+          const [c0] = csrs;
+          cur[0] = c0.memo.off[s];
+          end[0] = cur[0] + c0.memo.len[s];
+          d = 0;
+        }
+
         if (cur[d] >= end[d]) {
           d -= 1;
           continue;
@@ -678,7 +727,15 @@ const pairSlotWalk = (
           const value = valueAt(far);
 
           if (!drops || value !== undefined) {
-            sink(value);
+            buf[k] = value;
+            k += 1;
+
+            if (k === cap) {
+              src = s;
+              level = d;
+
+              return k;
+            }
           }
 
           continue;
@@ -695,7 +752,7 @@ const pairSlotWalk = (
         cur[d] = cn.memo.off[far];
         end[d] = cur[d] + len;
       }
-    }
+    };
   };
 
   return {
@@ -751,15 +808,9 @@ const pairSlotWalk = (
       }
     },
     drain() {
-      const acc: unknown[] = [];
-
-      walk((value) => acc.push(value));
-
-      return acc;
+      return drainCursor(cursor());
     },
-    forEach(sink: (value: unknown) => void) {
-      walk(sink);
-    },
+    cursor,
   };
 };
 
@@ -928,20 +979,41 @@ const seededValues = (
   const [lead] = runs;
   const passes = (slot: number, run: number): boolean =>
     runs[run].length === 0 || survives(vtx[slot], runs[run]);
-  const walk = (sink: (value: unknown) => void): void => {
+  /** The same resumable cursor as the unseeded walks (item 2900), stepping through the live `starts`. */
+  const cursor = (): ((buf: unknown[]) => number) => {
     const cur = new Int32Array(depth);
     const end = new Int32Array(depth);
+    let at = -1;
+    let level = -1;
 
-    for (const s of starts) {
-      if (lead.length > 0 && !passes(s, 0)) {
-        continue;
-      }
+    return (buf: unknown[]): number => {
+      const cap = buf.length;
+      let k = 0;
+      let si = at;
+      let d = level;
 
-      cur[0] = csrs[0].memo.off[s];
-      end[0] = cur[0] + csrs[0].memo.len[s];
-      let d = 0;
+      for (;;) {
+        if (d < 0) {
+          si += 1;
 
-      while (d >= 0) {
+          if (si >= starts.length) {
+            at = si;
+            level = d;
+
+            return k;
+          }
+
+          const s = starts[si];
+
+          if (lead.length > 0 && !passes(s, 0)) {
+            continue;
+          }
+
+          cur[0] = csrs[0].memo.off[s];
+          end[0] = cur[0] + csrs[0].memo.len[s];
+          d = 0;
+        }
+
         if (cur[d] >= end[d]) {
           d -= 1;
           continue;
@@ -959,7 +1031,15 @@ const seededValues = (
           const value = pick(vtx[far]);
 
           if (!drops || value !== undefined) {
-            sink(value);
+            buf[k] = value;
+            k += 1;
+
+            if (k === cap) {
+              at = si;
+              level = d;
+
+              return k;
+            }
           }
 
           continue;
@@ -976,28 +1056,16 @@ const seededValues = (
         cur[d] = cn.memo.off[far];
         end[d] = cur[d] + len;
       }
-    }
+    };
   };
 
   return {
     *[Symbol.iterator]() {
-      yield* (() => {
-        const acc: unknown[] = [];
-
-        walk((value) => acc.push(value));
-
-        return acc;
-      })();
+      yield* drainCursor(cursor());
     },
     drain() {
-      const acc: unknown[] = [];
-
-      walk((value) => acc.push(value));
-
-      return acc;
+      return drainCursor(cursor());
     },
-    forEach(sink: (value: unknown) => void) {
-      walk(sink);
-    },
+    cursor,
   };
 };

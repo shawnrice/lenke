@@ -79,7 +79,7 @@ describe('hop-chain values(k).dedupe().count() fusion (item 2895)', () => {
     });
   }
 
-  test('the fold counts what the dedupe filter keeps, from `forEach` when offered', () => {
+  test('the fold counts what the dedupe filter keeps, from a `cursor` when offered', () => {
     const walk = {
       [Symbol.iterator]: (): Iterator<unknown> => {
         throw new Error('iterated');
@@ -87,10 +87,25 @@ describe('hop-chain values(k).dedupe().count() fusion (item 2895)', () => {
       drain: (): unknown[] => {
         throw new Error('drained');
       },
-      forEach: (sink: (value: unknown) => void): void => {
-        for (const v of [1, 1, null, null, [3], [3], 'a']) {
-          sink(v);
-        }
+      // A CURSOR (item 2900) that splits the values across TWO calls and leaves stale entries past `n`:
+      // a consumer must read only the count returned, and carry its state across calls.
+      cursor: (): ((buf: unknown[]) => number) => {
+        const all: unknown[] = [1, 1, null, null, [3], [3], 'a'];
+        const cut = Math.ceil(all.length / 2);
+        const parts = [all.slice(0, cut), all.slice(cut), []];
+        let call = 0;
+
+        return (buf: unknown[]): number => {
+          const part = parts[Math.min(call, 2)];
+
+          call += 1;
+          buf.fill('STALE');
+          part.forEach((v, i) => {
+            buf[i] = v;
+          });
+
+          return part.length;
+        };
       },
     };
 

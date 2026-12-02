@@ -19,6 +19,7 @@ import {
   reducedKeyComparator,
   reducedValueComparator,
 } from './sort-key-specialize.js';
+import { cursorBuffer } from './walk-cursor.js';
 
 /** Coerce a numeric-aggregate element, throwing on a non-number (TinkerPop's
  * `sum`/`mean` require `Number`s and raise on anything else, rather than
@@ -267,30 +268,43 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
   // NAMED `drained` RATHER THAN `src`, which is the twin's name for the same thing, so that a
   // mutation anchor on this loop reaches ONE of the two folds. The first A/B here lost a run to a
   // line that occurred twice ([[ambiguous-anchor-strings]]).
-  // `forEach` FIRST (item 2892): the drain's eager loop without its array — the same values in the same
-  // order, so the left fold re-associates nothing, at constant memory.
-  if (values.forEach !== undefined) {
-    values.forEach((v) => {
-      if (v == null) {
-        return;
+  // A CURSOR FIRST (item 2900): the walk fills a reused buffer and this loop folds it, so the walk never
+  // calls into this function (item 2899's warm-up window). Same values, same order.
+  if (values.cursor !== undefined) {
+    const next = values.cursor();
+    const buf = cursorBuffer();
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      for (let i = 0; i < m; i += 1) {
+        const v = buf[i];
+
+        if (v == null) {
+          continue;
+        }
+
+        sawNonNull = true;
+        total += asNumber(v);
+        count += 1;
       }
-
-      sawNonNull = true;
-      total += asNumber(v);
-      count += 1;
-    });
-  } else {
-    const drained = values.drain === undefined ? values : values.drain();
-
-    for (const v of drained) {
-      if (v == null) {
-        continue;
-      }
-
-      sawNonNull = true;
-      total += asNumber(v);
-      count += 1;
     }
+
+    if (!sawNonNull) {
+      return [null];
+    }
+
+    return [kind === 'sum' ? total : total / count];
+  }
+
+  const drained = values.drain === undefined ? values : values.drain();
+
+  for (const v of drained) {
+    if (v == null) {
+      continue;
+    }
+
+    sawNonNull = true;
+    total += asNumber(v);
+    count += 1;
   }
 
   if (!sawNonNull) {
@@ -349,34 +363,40 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
    * took the same drain for {@link foldProjectedNumeric}, where it is worth 1.58x/1.49x — the
    * drain is order-PRESERVING, so even an order-sensitive reduce can have it.
    */
-  // `forEach` FIRST (item 2893, item 2892's lever): the drain's eager loop without its array, so the
-  // walk's speed (item 1919's 2.09x on a string key came from the sink loop, not the array) at constant
-  // memory. The same values in the same order, so ties resolve to the same first-seen value. The sink is
-  // created INSIDE this branch: built unconditionally, it cost the sub-millisecond scan fallback ~25%.
-  if (values.forEach !== undefined) {
-    values.forEach((v) => {
-      if (v == null) {
-        return;
+  // A CURSOR FIRST (items 2893, 2900): the drain's eager loop without its array, at constant memory, and
+  // the walk never calls into this fold. The same values in the same order, so ties resolve to the same
+  // first-seen value. Nothing is built before the branch: item 2893 measured a closure built
+  // unconditionally costing the sub-millisecond scan fallback ~25%.
+  if (values.cursor !== undefined) {
+    const next = values.cursor();
+    const buf = cursorBuffer();
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      for (let i = 0; i < m; i += 1) {
+        const v = buf[i];
+
+        if (v == null) {
+          continue;
+        }
+
+        if (!seen) {
+          best = v;
+          seen = true;
+          continue;
+        }
+
+        const c = compareTotal(v, best);
+
+        if (kind === 'min' ? c < 0 : c > 0) {
+          best = v;
+        }
       }
-
-      if (!seen) {
-        best = v;
-        seen = true;
-
-        return;
-      }
-
-      const c = compareTotal(v, best);
-
-      if (kind === 'min' ? c < 0 : c > 0) {
-        best = v;
-      }
-    });
+    }
 
     return [seen ? best : null];
   }
 
-  // THE FALLBACK KEEPS ITS INLINE BODY rather than calling `step`: the walks without `forEach` (a scan,
+  // THE FALLBACK KEEPS ITS INLINE BODY rather than calling `step`: the walks without a `cursor` (a scan,
   // one hop) are the sub-millisecond ones, where a call per element is a visible share.
   const src = values.drain === undefined ? values : values.drain();
 
@@ -623,22 +643,28 @@ export const countProjectedBag = (
   key: string,
   ctx: { readonly sideEffects: Map<string, unknown[]> },
 ): unknown[] => {
-  // `forEach` FIRST (item 2894, item 2892's lever): the walk pushes straight into the bag, so the values
-  // are held once rather than twice (the drained array AND the bag) — 56 -> ~30 MiB for 3.2M values. Same
-  // values, same order, so the bag is identical. The sink is built only on this branch (item 2893).
-  if (values.forEach !== undefined) {
+  // A CURSOR FIRST (items 2894, 2900): values go straight into the bag, so they are held once rather than
+  // twice (the drained array AND the bag) — 56 -> ~22 MiB for 3.2M values. Same values, same order, so
+  // the bag is identical. The count is THIS run's, not the bucket's length.
+  if (values.cursor !== undefined) {
     if (!ctx.sideEffects.has(key)) {
       ctx.sideEffects.set(key, []);
     }
 
     const into = ctx.sideEffects.get(key)!;
-    const before = into.length;
+    const next = values.cursor();
+    const buf = cursorBuffer();
+    let pushed = 0;
 
-    values.forEach((value) => {
-      into.push(value);
-    });
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      for (let i = 0; i < m; i += 1) {
+        into.push(buf[i]);
+      }
 
-    return [into.length - before];
+      pushed += m;
+    }
+
+    return [pushed];
   }
 
   const drained = values.drain === undefined ? [...values] : values.drain();
@@ -750,19 +776,24 @@ export const fusableProjectedDedupeCount = (rest: readonly Step[]): boolean => {
  * THE DISTINCTNESS TEST IS `valueDedupeFilter`, the one the generic `dedupe` step uses, over THE SAME
  * VALUES the generic path would wrap in traversers (`projected.values`), so composite, temporal and
  * null/undefined keys answer exactly as unfused. Item 2169 fused the scan form; a hop chain fell to the
- * generator pipeline: 3.2M values through `startTraverser`, `filterTraverser` and `countStep`. `forEach`
- * (item 2892) when the walk offers it; the sink is built only on that branch (item 2893).
+ * generator pipeline: 3.2M values through `startTraverser`, `filterTraverser` and `countStep`. A `cursor`
+ * (item 2900) when the walk offers it, so the walk never calls into this fold.
  */
 export const dedupeCountProjectedWalk = (values: HopWalk): unknown[] => {
   const keep = valueDedupeFilter();
   let n = 0;
 
-  if (values.forEach !== undefined) {
-    values.forEach((v) => {
-      if (keep(v)) {
-        n += 1;
+  if (values.cursor !== undefined) {
+    const next = values.cursor();
+    const buf = cursorBuffer();
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      for (let i = 0; i < m; i += 1) {
+        if (keep(buf[i])) {
+          n += 1;
+        }
       }
-    });
+    }
 
     return [n];
   }

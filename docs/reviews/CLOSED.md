@@ -134151,7 +134151,83 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2899: MEASURED, OPEN (REGRESSION FROM ITEMS 2892-2898, TS GREMLIN) — the hop-chain walks' `forEach(sink)` consumers cost a ONE-TIME WARM-UP PENALTY in a mixed process: once three distinct consumers have run, the next ~3x slower for its first ~9 runs (~1.4 s at 3.2M values) while JavaScriptCore re-optimizes the walk. Steady state is a win everywhere. A chunked sink did NOT remove it. The bare `values(k).dedupe()` fusion (2.3-2.7x alone) is HELD until this is fixed
+## Item 2900: SHIPPED (FIXES ITEM 2899's REGRESSION) — the three TS Gremlin hop-chain walks are RESUMABLE CURSORS, `next(buf) -> n`, and never call consumer code. The mixed-process warm-up window is GONE, and every projected fold is faster than both base and 2898, in either order: `fold` 52 -> 46-47 ms, `groupCount` 107 -> 39, `dedupe().count()` 105 -> 37, `min` 59 -> 37-39, `sum` 55 -> 32.5
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- **`hop-chain-values.ts`.** `stackedWalk`, `pairSlotWalk` and `seededValues` each expose `cursor()`, which returns
+  `next(buf)`.
+  - `next(buf)` fills `buf` from the front and returns the count (0 = exhausted).
+  - It keeps its place in `cur` / `end` and two closure ints, loaded into locals for the loop.
+  - The walk's `walk(sink)` and `forEach` are GONE. `drain` and the seeded walk's iterator are
+    `drainCursor(cursor())`.
+- **`walk-cursor.ts` (new leaf module).** Holds `CURSOR_CHUNK = 4096`, `cursorBuffer` and `drainCursor`. It is a leaf
+  so the walks and the folds share it without a cycle.
+- **`aggregation.ts` / `projection.ts`.** `foldProjectedNumeric`, `foldProjectedMinMax`, `countProjectedBag`,
+  `dedupeCountProjectedWalk` and `tallyProjectedGroupCount` each run `for (m = next(buf); m > 0; m = next(buf))` over
+  the buffer in their OWN code, with plain locals and no closures. Fallbacks are unchanged.
+- **`hop-values.ts`.** `HopWalk.forEach` is replaced by `cursor`.
+
+### MEASURED — the item 2899 probe, three arms, whole `src` swapped per arm and asserted by symbol count
+
+Median of 11. In committed, a shape's time depends on whether it ran before or after three other folds; both
+readings are given.
+
+```text
+    3 hops, fanout 4, 50,000 nodes; REV=0 / REV=1, 2 rounds
+                 base (906ae5fa)   committed (2898)               cursor (2900)
+    sum          54.4-55.5         32.5-33.1 early / 57.7-58.2    32.4-32.9
+    min          58.0-61.5         38.5-38.9 / 137.5-138.5        36.8-39.3
+    groupCount   107.0-108.5       53.2-53.7 / 149.6-155.3        38.7-40.9
+    gc.by(k)     73.9-75.8         52.8-53.0 / 148.1-155.5        38.6-41.2
+    fold         51.0-52.2         156.3-160.0                    46.0-47.3
+    dedupe.count 104.4-105.9       45.1-45.2 / 141.8-143.1        37.0-37.9
+    agg.count    66.7-68.9         51.6-52.7 / 155.5-159.9        46.6-47.4
+    dedupe (generic, control)  103.7-106.1 in all three arms
+```
+
+The per-run series, `sum, min, groupCount, fold` then seven consumers, 30 runs each: no warm-up window anywhere. The
+first run is within a few ms of the rest; committed's `fold` series was 152 155 154 153 144 157 152 153 137 69 66 ...
+
+Memory, `MECH=cap` at N = 50,000: `sum` needs 2 MiB and `aggregate(x).count()` 24 MiB (22 before, within the 2 MiB
+step). The cursor buffer is one 4096-slot array per fold.
+
+### TEETH (`executor/walk-cursor.test.ts`, new)
+
+Every earlier fixture yields fewer than 4096 values, so NONE crossed a chunk boundary. A cursor that forgot its place
+would have passed them all. The new file asserts its fixtures span several chunks:
+
+- 19,200 values unseeded;
+- 4,480 with a start filter;
+- 20,736 SEEDED. The seeded walk (item 2836's far index seek) declines when any backward level exceeds a quarter of
+  the graph, so a random fanout-4 graph NEVER reaches it — verified by making that cursor throw. The fixture is a
+  12-vertex complete-digraph cluster holding the only `f = 0` vertices, inside a 200-vertex graph.
+
+Answers are checked against brute-force walks: fold multisets, sum, max, `dedupe().count()`, `aggregate().count()` and
+`groupCount`.
+
+Mutants against the whole gremlin suite, under the 16G cap:
+
+```text
+    unseeded cursors not saving their place (both copies)   exit 137: drain grows forever, the OOM kill IS the catch
+    seeded cursor not saving its place                      exit 137 (before the cluster fixture: SURVIVED,
+                                                            because no test reached that walk)
+    drainCursor dropping the last value of each chunk       50 fail
+    the numeric fold reading one past the chunk             2 fail
+```
+
+A consumer clearing its own buffer between chunks was tried as a mutant and is EQUIVALENT: `next` overwrites it.
+That is noted, not counted.
+
+### WHAT REMAINS OPEN
+
+The bare `values(k).dedupe()` fusion that item 2899 held (2.3-2.7x alone) can now be re-landed as one more cursor
+consumer. Re-run the mixed probe's per-run series when it is.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2992 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2899: MEASURED, ~~OPEN~~ **FIXED at item 2900** (REGRESSION FROM ITEMS 2892-2898, TS GREMLIN) — the hop-chain walks' `forEach(sink)` consumers cost a ONE-TIME WARM-UP PENALTY in a mixed process: once three distinct consumers have run, the next ~3x slower for its first ~9 runs (~1.4 s at 3.2M values) while JavaScriptCore re-optimizes the walk. Steady state is a win everywhere. A chunked sink did NOT remove it. The bare `values(k).dedupe()` fusion (2.3-2.7x alone) is HELD until this is fixed
 
 ### HOW IT WAS FOUND
 
@@ -134570,7 +134646,7 @@ text. They were re-run scoped to the min/max function body, and only those runs 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2892: SHIPPED (TS GREMLIN MEMORY + SPEED) — **steady-state win; a mixed-process WARM-UP regression across 2892-2898 is OPEN at item 2899** — `values(k).sum()` / `mean()` over a hop chain drained EVERY value into an array before folding them to one number: 36 MiB of numbers at 50,000 nodes / fanout 4. The chain walks now offer `forEach(sink)`, their eager loop without the array: the query needs 2 MiB, and it is 1.75x FASTER (56.4-58.0 -> 32.5-33.0 ms)
+## Item 2892: SHIPPED (TS GREMLIN MEMORY + SPEED) — **steady-state win; a mixed-process WARM-UP regression across 2892-2898 was found at item 2899 and FIXED at item 2900 (walk cursors)** — `values(k).sum()` / `mean()` over a hop chain drained EVERY value into an array before folding them to one number: 36 MiB of numbers at 50,000 nodes / fanout 4. The chain walks now offer `forEach(sink)`, their eager loop without the array: the query needs 2 MiB, and it is 1.75x FASTER (56.4-58.0 -> 32.5-33.0 ms)
 
 ### HOW IT WAS FOUND: the TS GREMLIN twin of item 2887's memory audit
 

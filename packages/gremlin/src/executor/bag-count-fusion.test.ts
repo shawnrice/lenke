@@ -162,7 +162,7 @@ describe('aggregate/store + count fusion (item 2069)', () => {
     expect(ctx.sideEffects.get('x')).toStrictEqual([10, 20, 30, 10, 20, 30]);
   });
 
-  test('`countProjectedBag` on a walk with `forEach` (item 2894) fills, orders, appends and counts the same', () => {
+  test('`countProjectedBag` on a walk with a `cursor` (items 2894, 2900) fills, orders, appends and counts the same', () => {
     /*
      * The hop-chain walks offer `forEach`, and the fold pushes into the bag from it instead of draining.
      * `drain` and the iterator THROW here, so this proves the `forEach` arm is the one taken. Asserted as
@@ -177,10 +177,25 @@ describe('aggregate/store + count fusion (item 2069)', () => {
       drain: (): unknown[] => {
         throw new Error('drained');
       },
-      forEach: (sink: (value: unknown) => void): void => {
-        for (const v of [10, 20, 30]) {
-          sink(v);
-        }
+      // A CURSOR (item 2900) that splits the values across TWO calls and leaves stale entries past `n`:
+      // a consumer must read only the count returned, and carry its state across calls.
+      cursor: (): ((buf: unknown[]) => number) => {
+        const all: unknown[] = [10, 20, 30];
+        const cut = Math.ceil(all.length / 2);
+        const parts = [all.slice(0, cut), all.slice(cut), []];
+        let call = 0;
+
+        return (buf: unknown[]): number => {
+          const part = parts[Math.min(call, 2)];
+
+          call += 1;
+          buf.fill('STALE');
+          part.forEach((v, i) => {
+            buf[i] = v;
+          });
+
+          return part.length;
+        };
       },
     };
 
