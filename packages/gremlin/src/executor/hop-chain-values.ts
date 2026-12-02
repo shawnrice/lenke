@@ -337,6 +337,34 @@ export const chainLabelsPresent = (
 ): boolean => hops.every(([t]) => (edgesByLabel.get(t)?.size ?? 0) > 0);
 
 /**
+ * The two per-chunk copiers for the slot-emitting walk (item 2908): IDENTICAL bodies, SEPARATE function
+ * literals, so the engine keeps separate type feedback for each. A walk whose projected values are all
+ * numbers uses `copyNumbers`; anything else uses `copyValues`. That keeps a numeric fold's copy site
+ * numeric however many string or object projections the process has run.
+ */
+const copyNumbers = (
+  buf: unknown[],
+  slots: Int32Array,
+  k: number,
+  vals: readonly unknown[],
+): void => {
+  for (let i = 0; i < k; i += 1) {
+    buf[i] = vals[slots[i]];
+  }
+};
+
+const copyValues = (
+  buf: unknown[],
+  slots: Int32Array,
+  k: number,
+  vals: readonly unknown[],
+): void => {
+  for (let i = 0; i < k; i += 1) {
+    buf[i] = vals[slots[i]];
+  }
+};
+
+/**
  * The zero-row walk returned when {@link chainLabelsPresent} refuses. `drain` and `count` are
  * supplied, not left to the `Iterable` fallback, so a caller on either fast path also pays nothing.
  */
@@ -433,6 +461,25 @@ const stackedWalk = (
 
   const valueAt = (slot: number): unknown => vals[slot];
 
+  // SLOT EMISSION (item 2908): the cursor's hot loop writes SLOT NUMBERS into an `Int32Array`, never a
+  // value, so its sites see only integers whatever this projection's values are. `emits` decides drops
+  // the same way, from a byte. The values are copied into the caller's buffer once per chunk by a
+  // module-level copier CHOSEN BY TYPE, so a string projection does not de-specialize a numeric one.
+  const emits = new Uint8Array(n);
+  let allNumbers = true;
+
+  for (let s = 0; s < n; s += 1) {
+    const v = vals[s];
+
+    emits[s] = !drops || v !== undefined ? 1 : 0;
+
+    if (typeof v !== 'number' && v !== undefined) {
+      allNumbers = false;
+    }
+  }
+
+  const copy = allNumbers ? copyNumbers : copyValues;
+
   /**
    * STILL WRITTEN TWICE, LAZY AND EAGER, and the sink closure does not avoid it — a generator
    * cannot `yield` from inside a callback, so the lazy side has to be its own loop whatever the eager
@@ -456,8 +503,15 @@ const stackedWalk = (
     let src = -1;
     let level = -1;
 
+    let slots = new Int32Array(0);
+
     return (buf: unknown[]): number => {
       const cap = buf.length;
+
+      if (slots.length < cap) {
+        slots = new Int32Array(cap);
+      }
+
       let k = 0;
       let s = src;
       let d = level;
@@ -469,6 +523,7 @@ const stackedWalk = (
           if (s >= n) {
             src = s;
             level = d;
+            copy(buf, slots, k, vals);
 
             return k;
           }
@@ -496,15 +551,14 @@ const stackedWalk = (
         }
 
         if (d === depth - 1) {
-          const value = valueAt(far);
-
-          if (!drops || value !== undefined) {
-            buf[k] = value;
+          if (emits[far] === 1) {
+            slots[k] = far;
             k += 1;
 
             if (k === cap) {
               src = s;
               level = d;
+              copy(buf, slots, k, vals);
 
               return k;
             }
@@ -661,6 +715,23 @@ const pairSlotWalk = (
 
   const valueAt = (slot: number): unknown => vals[slot];
 
+  // SLOT EMISSION, as in `stackedWalk` (item 2908): integers in the hot loop, values copied per chunk by a
+  // copier chosen by type.
+  const emits = new Uint8Array(n);
+  let allNumbers = true;
+
+  for (let s = 0; s < n; s += 1) {
+    const v = vals[s];
+
+    emits[s] = !drops || v !== undefined ? 1 : 0;
+
+    if (typeof v !== 'number' && v !== undefined) {
+      allNumbers = false;
+    }
+  }
+
+  const copy = allNumbers ? copyNumbers : copyValues;
+
   /**
    * STILL WRITTEN TWICE, LAZY AND EAGER, and the sink closure does not avoid it — a generator
    * cannot `yield` from inside a callback, so the lazy side has to be its own loop whatever the eager
@@ -684,8 +755,15 @@ const pairSlotWalk = (
     let src = -1;
     let level = -1;
 
+    let slots = new Int32Array(0);
+
     return (buf: unknown[]): number => {
       const cap = buf.length;
+
+      if (slots.length < cap) {
+        slots = new Int32Array(cap);
+      }
+
       let k = 0;
       let s = src;
       let d = level;
@@ -697,6 +775,7 @@ const pairSlotWalk = (
           if (s >= n) {
             src = s;
             level = d;
+            copy(buf, slots, k, vals);
 
             return k;
           }
@@ -724,15 +803,14 @@ const pairSlotWalk = (
         }
 
         if (d === depth - 1) {
-          const value = valueAt(far);
-
-          if (!drops || value !== undefined) {
-            buf[k] = value;
+          if (emits[far] === 1) {
+            slots[k] = far;
             k += 1;
 
             if (k === cap) {
               src = s;
               level = d;
+              copy(buf, slots, k, vals);
 
               return k;
             }

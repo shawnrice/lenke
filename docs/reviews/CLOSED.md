@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2908: SHIPPED — the unseeded hop walks EMIT SLOTS, not values: their hot loop writes integers only, and a type-chosen module-level copier moves the values per chunk. Item 2907's finding (any non-numeric projection costs every later numeric fold 7-10% in the same process) is gone for folds whose own consumer stays numeric; e.g. after a string projection, 3-hop `sum` 35.5-35.9 -> 31.9-32.6 ms, `groupCount` 41.6-41.9 -> 37.7-38.4, `fold` 47.6-51.1 -> 45.9-46.8, equal to the no-string times
+
+### THE MECHANISM, located before the change
+
+In item 2907's probe, `sum`'s consumer loop never sees a string, yet `sum` slowed after a string projection. So the
+polymorphic sites were INSIDE the shared walk, not in the consumers. The candidates were the `vals[slot]` load
+(`valueAt`) and the `buf[k] = value` store, both in the cursor's hot loop and shared by every projection of every
+type.
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`, `stackedWalk` and `pairSlotWalk`)
+
+- Per walk, `emits: Uint8Array` holds `!drops || vals[s] !== undefined`, and `allNumbers` records whether every
+  value is a number (or undefined).
+- The cursor's hot loop writes `slots[k] = far` into an `Int32Array` sized to the caller's buffer, and tests
+  `emits[far]`. No value is touched.
+- At each return (full chunk or exhaustion) `copy(buf, slots, k, vals)` runs. `copy` is `copyNumbers` or
+  `copyValues`: IDENTICAL bodies, SEPARATE module-level function literals, so each keeps its own type feedback. Only
+  that four-line loop is duplicated per type.
+- The lazy iterators and the seeded walk are unchanged. The seeded walk computes `pick` per VISIT, not per slot, so
+  it has no slot array to emit from.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4; item 2899's mixed probe plus a string `values(s)` projection)
+
+Median of 11 for 3-hop; median of 15 for the 2/3-hop run. Two alternated rounds.
+
+```text
+                     "str FIRST" = after values(s).dedupe().count()       "no str"
+                     PRE              POST                                PRE             POST
+    3-hop sum        35.5-35.9        31.9-32.6                           32.8-33.4       31.6-32.6
+    3-hop min        42.5-42.6        38.1-38.2                           38.6-39.6       37.8-38.1
+    3-hop groupCount 41.6-41.9        37.7-38.4                           38.6-39.1       37.5-38.5
+    3-hop fold       47.6-51.1        45.9-46.8                           47.2-47.6       45.5-47.4
+    2-hop sum/gc/fold 5.8/7.0-7.1/9.4  5.5-5.6/6.7/8.9-9.0                5.3-5.4/6.7/8.9-9.1   5.6/6.7/8.8-8.9
+    the string query itself, 3-hop   86.4-90.7 -> 81.9-85.7
+    dedupe.count     47.0-47.1  ->  43.3-46.5  (its OWN consumer, `valueDedupeFilter`, sees the strings too:
+                     consumer-level, which this item does not and cannot address)
+```
+
+### TEETH
+
+The existing route and answer tests carry it. `walk-cursor.test.ts` crosses chunk boundaries, and the tail /
+dedupe / multi-values fixtures have absent keys that `emits` must drop.
+
+Mutants against the whole gremlin suite, under the 16G cap, each applied to BOTH walks, all caught:
+
+```text
+    emits ignores drops (always 1)              29 fail
+    no copy before the exhaustion return       117 fail
+    copier skips the first slot (both copies)   94 fail
+    slot written off by one                     97 fail
+```
+
+The choice BETWEEN the two copiers is answer-equivalent (identical bodies), so a mutant of `allNumbers` survives by
+construction. The mixed-probe table above is its measurement.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3102 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2907: SHIPPED (12-17x) — multi-key `values(a, b, …)` and bare `values()` are hop-chain projections: each far vertex's present values are computed as an array, ONCE PER VERTEX by the unseeded walks, and `flattenWalk` expands them over the cursor. 3-hop `values(k, n).sum()` 1258-1291 -> 100-103 ms, `values().count()` 1347-1361 -> 108-113, two-hop rows 350-370 -> 20-21. Output byte-identical, including order
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
@@ -134189,7 +134247,7 @@ With `values(k, n)` run FIRST in item 2899's probe, every later fold read 7-10% 
    run first gives the same 7-10% on the same folds (`sum` 36-37, `groupCount` 41.8, `fold` 50). Confirmed: the
    effect predates this item, and string projections are commonplace.
 
-So it is recorded, not fixed: the walks lose their numeric specialization once any non-numeric value has passed
+~~So it is recorded, not fixed~~ FIXED at item 2908 (slot emission, type-chosen copier): the walks lose their numeric specialization once any non-numeric value has passed
 through them. That is a candidate for its own item (per-type walk copies would be the obvious lever, and item 1681's
 duplication argument applies).
 
