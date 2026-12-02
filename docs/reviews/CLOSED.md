@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2801: SHIPPED — TS's far-driven DISTINCT walk tests "has a qualifying in-edge" from the cached CSR's degree once the shape's ask history says a build amortizes: `query: distinct over a hop` 42.3 -> 3.3-3.4 ms warm (12.8x, now ahead of native's 8.0); a first ask is unchanged
+
+### THE COST
+
+`walkFarSide` (`hop-projection.ts`, the DISTINCT / count(DISTINCT) route for a far-keyed one-hop) already visits each far
+vertex ONCE, but its reach test was `far.adjTo.get(type)` per candidate — ~200 ns a vertex, 42 ms over 200,000 on the
+bench row, where a node-scan DISTINCT over the same column reads 3.1. The profile was one frame: `walkFarSide` self.
+
+### THE CHANGE
+
+With no far label, the test is `off[v + 1] !== off[v]` over `csrFor(graph, direct.forward, [type])` — the in-adjacency
+for `->`, the out-adjacency for `<-` — iterating `order`. A COLD build is O(|V| + |E|) against the O(|V|) walk it
+replaces, and measured 84 -> 190 ms on a first ask at degree 5 (71 -> 109 at degree 1), so the tables are used only
+when already built or when `csrAskedBefore` (items 1889/2093's ask-history policy) says a build amortizes, keyed exactly
+as `csrHopRoute` keys these same tables so the two routes share one count. Result on a fresh graph: first ask 87.1 ms
+(HEAD 83-84, no build), second 162.5 (the build), every later ask 3.3.
+
+A far label keeps the old walk (its candidate source is the label bucket, which may be narrow).
+
+### MEASURED (TS, best of 7, two alternated rounds, each arm asserted to be its code and rebuilt)
+
+```text
+    row                                         HEAD          POST
+    distinct over a hop                         42.3 / 42.3    3.3 / 3.4
+    distinct over a reversed hop   (control)    54.3 / 55.3   54.7 / 58.0   (walkStartSide, untouched)
+    count distinct                 (control)     3.2 / 3.0     3.1 / 2.8
+```
+
+The REVERSED spelling (`(f)<-[:KNOWS]-(a:Person)`, keyed on the pattern's START) takes `walkStartSide` and is not
+reached; it is now the slower of the two spellings by 16x, a spelling gap worth its own item.
+
+### TEETH, AND A FIRST ORACLE THAT HAD NONE
+
+New `distinct-far-csr.test.ts`: 40 random graphs (vertices with no in-edge, a second edge type, self-loops, parallel
+edges, missing values), both directions, DISTINCT projection and `count(DISTINCT)`, each asked THREE times because the
+route is only taken on a repeated ask. **The first draft compared against the same query with the edge bound
+(`[e:T]`), assuming the rung refuses it. It does not: an instrumented run counted 320 route hits, four per shape — the
+"oracle" took the same code, and a wrong-orientation mutant survived because both sides were wrong together.** A
+second contributing weakness: values drawn from five shared numbers made in-reached and out-reached sets give the same
+DISTINCT values. The oracle is now brute force from the edge list, and values are unique per vertex. Three mutants, all
+caught after that: `take-all`, `wrong-orientation`, `ignore-type`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5839 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2800: SHIPPED — TS's `ANY SHORTEST … RETURN count(*)` rung runs its per-seed BFS over the cached CSR with one shared stamp array instead of a `Set<Vertex>` per seed: `query: ANY SHORTEST count, no WHERE` 164.6-167.3 -> 8.9-10.1 ms (17x), now ahead of native's 18.5
 
 ### THE COST

@@ -28,7 +28,7 @@ import {
   percentileFraction,
   sortsOnOutputOnly,
 } from './core.js';
-import { csrHopRoute } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrHopRoute, csrIsBuilt } from './csr-cache.js';
 import {
   flattenConjuncts,
   freePredicateVars,
@@ -5634,6 +5634,31 @@ type WalkPlan = {
 const walkFarSide = (graph: Graph, plan: WalkPlan, take: (el: Vertex) => void): void => {
   const { farLabel } = plan;
   const direct = plan.direct as DirectHop;
+
+  // THE REACH TEST FROM THE CSR'S DEGREE (item 2801). `far.adjTo.get(type)` per candidate cost ~200 ns
+  // a vertex — 42 ms over 200,000 on the bench row — where `off[v + 1] !== off[v]` reads two ints:
+  // 2.9 ms warm. But a COLD build is O(|V| + |E|) and the walk it replaces is O(|V|), so a first ask
+  // measured 84 -> 190 ms at degree 5. So the tables are used only when already built or when the
+  // shape's ask history says a build amortizes — item 1889/2093's policy, under `csrHopRoute`'s own
+  // key for these exact tables, so the two routes share one ask count.
+  const inward = direct.forward;
+  const types = [direct.type];
+
+  if (
+    farLabel === undefined &&
+    (csrIsBuilt(graph, inward, types) ||
+      csrAskedBefore(graph, `hop:${inward ? '<' : '>'}${direct.type}`))
+  ) {
+    const { off, order } = csrFor(graph, inward, types);
+
+    for (let v = 0; v < order.length; v += 1) {
+      if (off[v + 1] !== off[v]) {
+        take(order[v]);
+      }
+    }
+
+    return;
+  }
   // The MIRROR index of the start-driven walk's: an out-hop's edges arrive at the far vertex,
   // so they are in its IN-adjacency.
 
