@@ -24,6 +24,7 @@ import {
   sum,
   toArray,
   traversal,
+  unfold,
   values,
 } from '../index.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
@@ -203,6 +204,14 @@ describe('hop-chain walk cursors across chunk boundaries (item 2900)', () => {
     expect(run(V(), has('n', lt(70)), ...hops, values('n'), sum())).toStrictEqual([
       seeded.reduce((a, b) => a + b, 0),
     ]);
+  });
+
+  test('bare dedupe (item 2901): first-seen order, positionally equal to the generic step, across chunks', () => {
+    const fused = run(V(), ...hops, values('n'), dedupe());
+    const generic = run(V(), ...hops, values('n'), fold(), unfold(), dedupe());
+
+    expect(fused.length).toBe(new Set(all).size);
+    expect(fused).toStrictEqual(generic);
   });
 
   test('groupCount tallies every value once', () => {

@@ -807,6 +807,57 @@ export const dedupeCountProjectedWalk = (values: HopWalk): unknown[] => {
   return [n];
 };
 
+/** A lone plain `dedupe()` — no `labels`, no `by` — as the projected walk's whole residual. */
+export const fusableProjectedDedupe = (rest: readonly Step[]): boolean => {
+  if (rest.length !== 1) {
+    return false;
+  }
+
+  const [dedupe] = rest;
+
+  return (
+    dedupe.kind === 'dedupe' &&
+    (dedupe.labels?.length ?? 0) === 0 &&
+    (dedupe.bys?.length ?? 0) === 0
+  );
+};
+
+/**
+ * `… values(k).dedupe()` over a projected walk: the distinct values in FIRST-SEEN order, which is the
+ * order the generic `dedupe` step emits them in, keyed by the same `valueDedupeFilter` (item 2901; item
+ * 2895 is its `count()` twin). Built in item 2899 and HELD there until item 2900's cursors, because as a
+ * fifth per-value sink it lengthened the mixed-process warm-up that item found.
+ */
+export const dedupeProjectedWalk = (values: HopWalk): unknown[] => {
+  const keep = valueDedupeFilter();
+  const out: unknown[] = [];
+
+  if (values.cursor !== undefined) {
+    const next = values.cursor();
+    const buf = cursorBuffer();
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      for (let i = 0; i < m; i += 1) {
+        const v = buf[i];
+
+        if (keep(v)) {
+          out.push(v);
+        }
+      }
+    }
+
+    return out;
+  }
+
+  for (const v of values) {
+    if (keep(v)) {
+      out.push(v);
+    }
+  }
+
+  return out;
+};
+
 /** Count without a traverser: the drained array's length, or one counting pass. */
 const countIterable = (it: Iterable<unknown>): number => {
   let n = 0;

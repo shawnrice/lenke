@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2901: SHIPPED — the bare `values(k).dedupe()` over a hop chain, held at item 2899, re-landed as a cursor consumer: 103.6-104.4 -> 37.1-37.6 ms (2.8x) at three hops in the MIXED process, either order, with no warm-up window
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `fusableProjectedDedupe` claims a lone plain `dedupe()` (no `labels`, no `by`) as the projected walk's whole
+  residual.
+- `dedupeProjectedWalk` keeps what `valueDedupeFilter` keeps, in FIRST-SEEN order, which is the order the generic
+  step emits. It reads the walk's `cursor` (item 2900) and iterates otherwise.
+- The rule from item 2899 is satisfied by construction: the walk never calls this consumer.
+
+### MEASURED — item 2899's mixed probe, `R=15`, both orders, 2 rounds (ms; controls in the same process)
+
+```text
+                        PRE (2900)                  POST
+    dedupe (bare)       103.6 / 104.2 / 104.4 / 104.2    37.5 / 37.1 / 37.5 / 37.6
+    dedupe.count        36.7-36.9                   36.6-37.3
+    fold                45.9-47.2                   45.9-46.7
+    groupCount          38.3-39.4                   38.3-39.0
+    sum                 32.3-32.6                   32.2-32.7
+    min                 37.6-49.5                   36.4-48.9    (a 49 in REV=0 shows in BOTH arms)
+```
+
+The per-run series has `dedupe` running seventh of seven consumers: 40 42 38 38 37 38 37 ... There is no warm-up
+window, and the first run is within 3 ms of the steady state.
+
+### TEETH
+
+The tests cover:
+
+- `hop-dedupe-count-fusion.test.ts`: at 1-3 hops, fused == generic `fold().unfold().dedupe()` POSITIONALLY through
+  JSON, on the number / string twin / null / list / Date / boolean fixture (9 values); plus the bare gate's refusals;
+- `walk-cursor.test.ts`: the same positional equality across chunk boundaries (19,200 walked values).
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    keep non-nulls instead of distinct    5 fail
+    unshift (order reversed)              4 fail
+    the gate ignoring `by`                2 fail
+    the route returning []               15 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2997 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2900: SHIPPED (FIXES ITEM 2899's REGRESSION) — the three TS Gremlin hop-chain walks are RESUMABLE CURSORS, `next(buf) -> n`, and never call consumer code. The mixed-process warm-up window is GONE, and every projected fold is faster than both base and 2898, in either order: `fold` 52 -> 46-47 ms, `groupCount` 107 -> 39, `dedupe().count()` 105 -> 37, `min` 59 -> 37-39, `sum` 55 -> 32.5
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
@@ -134221,7 +134266,7 @@ That is noted, not counted.
 
 ### WHAT REMAINS OPEN
 
-The bare `values(k).dedupe()` fusion that item 2899 held (2.3-2.7x alone) can now be re-landed as one more cursor
+~~The bare `values(k).dedupe()` fusion that item 2899 held (2.3-2.7x alone) can now be re-landed~~ DONE item 2901 (2.8x mixed). It could be re-landed as one more cursor
 consumer. Re-run the mixed probe's per-run series when it is.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2992 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;

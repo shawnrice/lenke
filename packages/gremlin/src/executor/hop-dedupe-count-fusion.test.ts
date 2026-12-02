@@ -11,8 +11,12 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { count, dedupe, fold, out, toArray, traversal, V, values } from '../index.js';
-import { dedupeCountProjectedWalk, fusableProjectedDedupeCount } from './aggregation.js';
+import { count, dedupe, fold, out, toArray, traversal, unfold, V, values } from '../index.js';
+import {
+  dedupeCountProjectedWalk,
+  fusableProjectedDedupe,
+  fusableProjectedDedupeCount,
+} from './aggregation.js';
 
 const KS: readonly unknown[] = [
   1,
@@ -111,6 +115,31 @@ describe('hop-chain values(k).dedupe().count() fusion (item 2895)', () => {
 
     expect(dedupeCountProjectedWalk(walk)).toStrictEqual([4]);
     expect(dedupeCountProjectedWalk([2, 2, 3, undefined, null])).toStrictEqual([4]);
+  });
+
+  for (const depth of [1, 2, 3]) {
+    test(`${depth} hop(s), bare dedupe (item 2901): the same values in the same first-seen order`, () => {
+      const g = fixture();
+      const fused = toArray(traversal(V(), ...hops(depth), values('k'), dedupe()), g);
+      const generic = toArray(
+        traversal(V(), ...hops(depth), values('k'), fold(), unfold(), dedupe()),
+        g,
+      );
+
+      // JSON, so equal-content lists and the Dates compare by content and position.
+      expect(JSON.stringify(fused)).toBe(JSON.stringify(generic));
+      expect(fused).toHaveLength(9);
+    });
+  }
+
+  test('THE BARE GATE: a lone plain dedupe only', () => {
+    expect(fusableProjectedDedupe([{ kind: 'dedupe' }] as never)).toBe(true);
+    expect(fusableProjectedDedupe([{ kind: 'dedupe', labels: ['a'] }] as never)).toBe(false);
+    expect(fusableProjectedDedupe([{ kind: 'dedupe', bys: [{ kind: 'identity' }] }] as never)).toBe(
+      false,
+    );
+    expect(fusableProjectedDedupe([{ kind: 'dedupe' }, { kind: 'count' }] as never)).toBe(false);
+    expect(fusableProjectedDedupe([{ kind: 'count' }] as never)).toBe(false);
   });
 
   test('THE GATE: a plain dedupe then a global count only', () => {
