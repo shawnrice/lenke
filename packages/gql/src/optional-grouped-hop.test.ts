@@ -467,3 +467,77 @@ describe('optionalGroupedHopCount behind a chain (item 2788)', () => {
     expect(many[0]?.c ?? 0).toBeGreaterThan(1);
   });
 });
+
+/*
+ * Item 2789 — the rung's groups look a PRIMITIVE key up by value (SameValueZero) instead of building its `valueKey`
+ * string per anchor. That is only exact if the two agree on every primitive equality, so the keys here are exactly the
+ * edge cases: -0 and 0 (one group), NaN and NaN (one group), 5 and '5' (two), true and 'true' (two), NULL stored and
+ * absent (one group), and two equal LISTS (an object key, still through `valueKey`: one group). The general path is
+ * the reference, and both the anchor-keyed and the far-keyed walks are checked.
+ */
+describe('optionalGroupedHopCount group keys by value (item 2789)', () => {
+  const keys: unknown[] = [
+    -0,
+    0,
+    Number.NaN,
+    Number.NaN,
+    5,
+    '5',
+    true,
+    'true',
+    null,
+    undefined,
+    [1, 2],
+    [1, 2],
+  ];
+  const g = new Graph();
+
+  for (const [i, k] of keys.entries()) {
+    const props: Record<string, unknown> = { n: i };
+
+    if (k !== undefined) {
+      props.k = k;
+    }
+
+    g.addVertex({ id: `v${i}`, labels: ['P'], properties: props });
+  }
+
+  let e = 0;
+
+  for (let i = 0; i < keys.length; i += 1) {
+    for (let j = 1; j <= i % 3; j += 1) {
+      g.addEdge({
+        id: `e${e}`,
+        from: g.getVertexById(`v${i}`)!,
+        to: g.getVertexById(`v${(i + j * 5) % keys.length}`)!,
+        labels: ['E'],
+        properties: {},
+      });
+      e += 1;
+    }
+  }
+
+  const rowsOf = (q: string): string[] =>
+    (query(g, q) as Record<string, unknown>[])
+      .map((r) => `${JSON.stringify(r.g)}:${String(r.c)}`)
+      .sort();
+
+  for (const q of [
+    'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS g, count(*) AS c',
+    'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS g, count(b) AS c',
+    'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN b.k AS g, count(*) AS c',
+  ]) {
+    test(q, () => {
+      expect(rowsOf(q)).toEqual(rowsOf(`${q} ORDER BY g`));
+    });
+  }
+
+  test('the keys really do collapse: -0/0, the NaNs, NULL/absent and the equal lists are one group each', () => {
+    const groups = rowsOf(
+      'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS g, count(*) AS c',
+    );
+
+    // 12 vertices -> -0|0, NaN, 5, '5', true, 'true', null|absent, [1,2] = 8 groups.
+    expect(groups).toHaveLength(8);
+  });
+});

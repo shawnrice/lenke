@@ -434,7 +434,7 @@ export const detectOptionalGroupedHopCount = (
      * INSERTION-ORDERED, and the bucket holds the KEY VALUE as well as the tally: `valueKey` is not
      * reversible, so the representative has to be kept. That is `detectGroupedHopCount`'s own rule.
      */
-    const groups = new Map<string, { key: unknown; n: number }>();
+    const groups = new Groups();
 
     for (const vertex of vertices) {
       at += 1;
@@ -475,7 +475,7 @@ export const detectOptionalGroupedHopCount = (
           add = 1;
         }
 
-        bump(groups, vertex.properties[keyProp] ?? null, add * w);
+        groups.add(vertex.properties[keyProp] ?? null, add * w);
 
         continue;
       }
@@ -500,19 +500,19 @@ export const detectOptionalGroupedHopCount = (
         }
 
         matched += 1;
-        bump(groups, other.properties[keyProp] ?? null, w);
+        groups.add(other.properties[keyProp] ?? null, w);
       }
 
       if (matched === 0) {
         // THE NULL-FILLED ROW: `b` is null, so `b.k` is NULL and the row groups there. `count(b)` does not
         // count it (item 2785), but the row still opens the NULL group, at 0.
-        bump(groups, null, countsFar ? 0 : w);
+        groups.add(null, countsFar ? 0 : w);
       }
     }
 
     const rows: Row[] = [];
 
-    for (const { key, n } of groups.values()) {
+    for (const { key, n } of groups.order) {
       rows.push({ [keyCol]: key, [countCol]: n });
     }
 
@@ -520,21 +520,43 @@ export const detectOptionalGroupedHopCount = (
   };
 };
 
-/** Add `n` to the group `key` names, keeping the key value as the group's representative. */
-const bump = (groups: Map<string, { key: unknown; n: number }>, key: unknown, n: number): void => {
-  const k = valueKey(key);
-  const seen = groups.get(k);
+/**
+ * The rung's groups: INSERTION-ORDERED buckets, each holding the KEY VALUE as well as the tally (`valueKey` is not
+ * reversible, so the representative has to be kept — `detectGroupedHopCount`'s own rule).
+ *
+ * A PRIMITIVE key (number, string, boolean, NULL) is looked up by the value itself (item 2789), not by building
+ * its `valueKey` string per anchor: a `Map` compares by SameValueZero, which groups exactly as `valueKey` does for
+ * primitives — `-0` with `0` (`valueKey` renders both `n0`), every NaN together (`#NaN`), and the types apart (`5`
+ * and `'5'` are `n5` and `s5`). An object key (an element, a list, a temporal) still goes through `valueKey`, in a
+ * separate map so a string key can never collide with an object's rendering, and one array keeps a single first-seen
+ * order across both.
+ */
+class Groups {
+  readonly order: { key: unknown; n: number }[] = [];
+  private readonly byValue = new Map<unknown, { key: unknown; n: number }>();
+  private readonly byKey = new Map<string, { key: unknown; n: number }>();
 
-  if (seen === undefined) {
-    /*
-     * INSERTION-ORDERED, and the bucket holds the KEY VALUE as well as the tally: `valueKey` is not
-     * reversible, so the representative has to be kept. That is `detectGroupedHopCount`'s own rule.
-     */
-    groups.set(k, { key, n });
-  } else {
-    seen.n += n;
+  add(key: unknown, n: number): void {
+    const primitive = key === null || typeof key !== 'object';
+    const seen = primitive ? this.byValue.get(key) : this.byKey.get(valueKey(key));
+
+    if (seen !== undefined) {
+      seen.n += n;
+
+      return;
+    }
+
+    const bucket = { key, n };
+
+    this.order.push(bucket);
+
+    if (primitive) {
+      this.byValue.set(key, bucket);
+    } else {
+      this.byKey.set(valueKey(key), bucket);
+    }
   }
-};
+}
 
 /**
  * `RETURN <a-or-b>.<k> AS g, count(*) AS c` — the two-item projection this rung answers, or `null`.

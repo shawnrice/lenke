@@ -134150,6 +134150,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2789: SHIPPED (pure TS) — a TS-vs-wasm census of `bun run bench`, and its one fresh lever: the optional grouped rung keys a PRIMITIVE group by value instead of building a `valueKey` string per anchor — `query: OPTIONAL + GROUP BY [item 2123]` 18.2-22.8 -> 9.8-10.0 ms and its far-key twin 96.1-100.6 -> 47.8-56.3 ms (~1.9x each)
+
+### THE CENSUS (`BENCH_ENGINES=ts,wasm bun run bench`, 200,000 nodes, 73 rows, best of 5)
+
+The TS engine's widest gaps, and what is already known about each:
+
+```text
+    ts/wasm   ts ms   row
+    2042x       8.7   min boolean [short-circuits]       sub-10 ms on both; wasm short-circuits to ~0
+     668x       5.7   top-k by boolean [short-circuits]  the same
+    34.7x      42.4   traverse 1-hop + filter            item 311: a ~13x DATA-LAYOUT floor (Map adjacency)
+    24.1x     157.0   2-hop subquery item                item 594: unreachable — `Edge` stores endpoint ids
+    22.2x      32.9   traverse 1-hop + start filter      item 311's family
+    14-18x    2-7     count + prop filter / exclusions   sub-8 ms rows
+    13.8x      11.2   ANY SHORTEST 1-6 hops              item 2149's own row
+     8.6x      27.8   ORDER BY + deep SKIP               item 2148's own row
+     6.9x      29.2   OPTIONAL + GROUP BY [item 2123]    <- this item: the RUNG ITSELF is the cost
+```
+
+At the other end wasm is the slow side on `count 2-hop` / `count 3-hop` (a TS result cache serves them) and on the
+projection rows (`project 3 columns`, `traverse 1-hop project`, `project the element`): the wasm boundary renders every
+row, item 289's "carrier" finding — not engine work. Census log: scratchpad `bench2789.log`.
+
+### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`)
+
+The rung's `bump` built `valueKey(key)` — a fresh string — for every anchor (200,000) and, on the far-keyed walk, for
+every EDGE (1,000,000), then hashed it. A `Groups` bucket set now looks a PRIMITIVE key (number, string, boolean,
+NULL) up by the value itself: a `Map` compares by SameValueZero, which groups exactly as `valueKey` does for primitives
+(`-0` with `0` — `valueKey` renders both `n0` — every NaN together, and `5` / `'5'` and `true` / `'true'` apart). An
+OBJECT key (a list, a temporal, an element) still goes through `valueKey`, in a separate map so a string can never
+collide with an object's rendering; one array keeps a single first-seen order across both.
+
+### MEASURED (`BENCH_ONLY='OPTIONAL + GROUP BY' BENCH_ENGINES=ts BENCH_REPS=9`, 200,000 nodes; three alternated rounds)
+
+```text
+                                                      HEAD r1 / r2 / r3        POST r1 / r2 / r3
+    query: OPTIONAL + GROUP BY [item 2123]            18.2 / 18.4 / 22.8   ->  9.9 / 9.8 / 10.0
+    query: OPTIONAL + GROUP BY, far key [2124]        100.6 / 96.1 / 99.6  -> 49.0 / 56.3 / 47.8
+```
+
+### TEETH
+
+`optional-grouped-hop.test.ts` gains a key-equality block against the general path (forced by `ORDER BY`) whose keys are
+exactly the edge cases: `-0` and `0`, two NaNs, `5` and `'5'`, `true` and `'true'`, NULL stored and absent, and two equal
+LISTS — anchor-keyed `count(*)` and `count(b)` and far-keyed `count(*)`, plus the count of groups (8 of 12 vertices).
+Mutant `objects-by-value` (every key looked up by value, so two equal lists are two `Map` keys) caught, 3 fail.
+
+GATES. `bun test` in `packages/gql` 5833 / 0, native `bun test` 1478 / 0, `bun run fuzz` 57 / 0 (gql dist rebuilt),
+`bun run check` / `fmt:check` / `lint` 0. No Rust change.
+
 ## Item 2788: SHIPPED (pure TS) — the optional grouped hop rung takes an anchor that ENDS A CHAIN, weighted by its walk multiplicity: `MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k, count(z)` 299.3 -> 0.92 ms (~325x), `count(*)` 292.2 -> 0.49, far-keyed 310.9 -> 1.08 (20,000 x 6)
 
 ### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`; `chain-fold-levels.ts` exports `levelWalk` / `chainShapeOf`)
