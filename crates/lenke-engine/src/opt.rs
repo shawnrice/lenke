@@ -3890,6 +3890,45 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     )
                 }
             }
+            // Below an OPTIONAL hop (item 2776): a conjunct reading only the hop's INPUT slots moves under it. The
+            // hop keeps every input row — at least one output row each, the input slots unchanged, a miss null-padded
+            // in the APPENDED slots only — so filtering the input first drops exactly the output rows the filter
+            // above would have dropped, and a non-raising conjunct (`pushable`) sees the same values. `MATCH (a:P)
+            // OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7` scanned the label; below the hop it seeds.
+            Plan::OptionalExpand {
+                input: oin,
+                from,
+                dir,
+                edge_label,
+                keep_source,
+                bind_edge,
+                landing_pred,
+            } if any_pushable(&pred, width(&oin)) => {
+                let (below, above) = split_pushable(pred, width(&oin));
+                let below = below.expect("the guard found a pushable conjunct");
+                let hop = Plan::OptionalExpand {
+                    input: Box::new(Plan::Filter {
+                        input: oin,
+                        pred: below,
+                    }),
+                    from,
+                    dir,
+                    edge_label,
+                    keep_source,
+                    bind_edge,
+                    landing_pred,
+                };
+                match above {
+                    None => (hop, true),
+                    Some(pred) => (
+                        Plan::Filter {
+                            input: Box::new(hop),
+                            pred,
+                        },
+                        true,
+                    ),
+                }
+            }
             // predicate pushdown into a Join's LEFT side: legal when the predicate
             // reads only left slots (indices < left width; the join keeps the left
             // slots' indices, so no remap is needed).

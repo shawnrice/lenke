@@ -6043,3 +6043,62 @@ fn a_dedup_blind_filter_moves_below_a_distinct() {
         "the CASE conjunct must stay above the dedup, got {opt:?}"
     );
 }
+
+/// Item 2776: a conjunct reading only an OPTIONAL hop's INPUT slots moves below the hop; one reading the optional
+/// variable (`b.k > 3`, `b IS NULL`) stays above, since a miss null-pads exactly that slot. Raw against optimized
+/// (same rows) over a store where every third node has NO outgoing edge, so null-padded rows exist; `seeks` says
+/// whether the optimized plan must reach an `IndexSeek`.
+#[test]
+fn an_input_only_filter_moves_below_an_optional_hop() {
+    let mut b = Builder::default();
+    for i in 0..30 {
+        b.node(
+            &["P"],
+            &[("n", n(f64::from(i))), ("k", n(f64::from(i % 5)))],
+        );
+    }
+    for i in 0..29 {
+        if i % 3 != 0 {
+            b.edge(i, i + 1, "E");
+        }
+    }
+    let mut store = b.build();
+    store.create_index("n");
+    let cases: &[(&str, bool)] = &[
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7 RETURN a.k AS k, b.k AS bk", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 6 RETURN a.k AS k, b.k AS bk", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7 AND b.k > 3 RETURN a.k AS k", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n < 10 AND b IS NULL RETURN a.n AS n", false),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE b.k > 3 RETURN a.n AS n", false),
+    ];
+    for (q, seeks) in cases {
+        let plan = crate::gql::parse(q).unwrap();
+        let opt = assert_rows_preserved_indexed(&plan, &store);
+        assert_eq!(
+            format!("{opt:?}").contains("IndexSeek"),
+            *seeks,
+            "{q}: got {opt:?}"
+        );
+    }
+    // The optional-variable conjuncts are kept ABOVE the hop; the input-only ones are not.
+    fn filter_over_optional(p: &Plan) -> bool {
+        match p {
+            Plan::Filter { input, .. } => {
+                matches!(input.as_ref(), Plan::OptionalExpand { .. }) || filter_over_optional(input)
+            }
+            Plan::Project { input, .. } => filter_over_optional(input),
+            _ => false,
+        }
+    }
+    let opt = |q: &str| crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+    assert!(
+        !filter_over_optional(&opt(cases[0].0)),
+        "nothing should stay above the hop"
+    );
+    for (q, _) in &cases[2..] {
+        assert!(
+            filter_over_optional(&opt(q)),
+            "{q}: the optional-variable conjunct must stay above"
+        );
+    }
+}

@@ -134150,6 +134150,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2776: SHIPPED — a conjunct reading only an OPTIONAL hop's input slots moves below the hop: `MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7` 0.61-0.62 -> 0.04 ms, the cost of writing the WHERE before the OPTIONAL MATCH; closes the stranded-filter shapes item 2774's probe found
+
+### THE CHANGE (opt.rs)
+
+The last shape of item 2774's probe still scanning. With items 2774-2775 carrying the filter below the `WITH`, it
+then stopped above `OptionalExpand`, which had no pushdown arm (`Expand`, `VarLength`, `ShortestPath` and `Join`
+had). The new arm moves each conjunct that is `pushable` against the hop's input width — reads only input slots,
+cannot raise — below the hop, with `split_pushable`, and keeps the rest above. Exact: an optional hop keeps every
+input row (at least one output row each, input slots unchanged, a miss null-padded in the APPENDED slots only), so
+filtering its input drops exactly the output rows the filter above would have. A conjunct reading the optional
+variable (`b.k > 3`, `b IS NULL`) reads an appended slot and stays above — the null-padding is exactly what it sees.
+
+### MEASURED (wasm, N=20,000, FANOUT=6, hash index on `n`; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                                              HEAD r1 / r2   POST r1 / r2
+    q26optw  MATCH (a:P) WHERE a.n = 7 OPTIONAL MATCH (a)-[:E]->(b) RETURN … (twin)  0.05 / 0.05 -> 0.05 / 0.04
+    q26opt   MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7 RETURN … 0.62 / 0.61 -> 0.04 / 0.04
+```
+
+Item 2774's eight-shape plan probe now seeks on every shape that parses (the `UNWIND … MATCH` one does not parse in
+this grammar). Round 23 — filters stranded above an operator — is closed: `Join` (2773), `Project` (2774),
+`Distinct` (2775), `OptionalExpand` (this item).
+
+### TEETH
+
+`an_input_only_filter_moves_below_an_optional_hop`, over a store where every third node has no outgoing edge (so
+null-padded rows exist): five queries raw against optimized — input-only conjuncts on a node WITH and WITHOUT a
+neighbour, a mixed `a.n = 7 AND b.k > 3`, `a.n < 10 AND b IS NULL`, and `b.k > 3` alone — and structurally, nothing
+stays above the hop for the input-only case while every optional-variable conjunct does. Fails on HEAD's opt.rs.
+
+Three mutants, all caught: `bound-plus-one` (the boundary one slot too wide, letting an optional-variable conjunct
+under the hop — 10 tests, `rewrite_fuzz` among them), `drop-above`, `rule-off`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1576 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 100.8 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2775: SHIPPED — a DEDUP-BLIND filter moves below a whole-row `Distinct`, so `WITH DISTINCT … WHERE` seeks an index: 0.58 -> 0.04 ms (`WITH DISTINCT a`) and 2.43-2.52 -> 0.04-0.05 ms (`WITH DISTINCT a.n AS v, a.k AS k WHERE v = 7`)
 
 ### THE CHANGE (opt.rs)
