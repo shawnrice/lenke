@@ -582,12 +582,16 @@ describe('`run` actually takes the walk — the ROUTE, not just the answer', () 
   });
 
   test('and a declined tail does NOT — otherwise the check above proves nothing', () => {
-    // The three-hop row moved to the POSITIVE list at item 1617; `both` and a multi-key
-    // `values` are the declines that remain, and the list must keep at least one or the positive
-    // assertions above prove nothing.
+    // The three-hop row moved to the POSITIVE list at item 1617, and the multi-key `values` at item
+    // 2907 (below); `both` and an untyped hop are the declines that remain, and the list must keep at
+    // least one or the positive assertions above prove nothing.
     expect(tookTheWalk([out('E'), both('E'), values('k')])).toBe(false);
-    expect(tookTheWalk([out('E'), out('E'), values('k', 'n')])).toBe(false);
     expect(tookTheWalk([out(), out('E'), values('k')])).toBe(false);
+  });
+
+  test('a multi-key `values` takes the walk since item 2907 (flattened per far vertex)', () => {
+    expect(tookTheWalk([out('E'), out('E'), values('k', 'n')])).toBe(true);
+    expect(tookTheWalk([out('E'), out('E'), values()])).toBe(true);
   });
 
   test('THREE and FOUR hops take the generic stacked walk (item 1617)', () => {
@@ -641,9 +645,16 @@ describe('the rung declines what it must', () => {
     ).toBeUndefined();
   });
 
-  test('`values()` with no key, and `values(a, b)`, are different shapes', () => {
-    declines([out('E'), out('E'), values()]);
-    declines([out('E'), out('E'), values('k', 'n')]);
+  test('`values()` with no key, and `values(a, b)`, are ANSWERED since item 2907', () => {
+    /**
+     * THIS TEST ASSERTED THE DECLINE until item 2907, which made both a flattened projection
+     * (`flattenWalk`): 1.27 s -> 101 ms for `out()x3.values(k, n).sum()`. Their answers are pinned
+     * against the generic path in `hop-chain-multi-values.test.ts`.
+     */
+    expect(hopChainValuesShortcut(traversal(V(), out('E'), out('E'), values()), g)).toBeDefined();
+    expect(
+      hopChainValuesShortcut(traversal(V(), out('E'), out('E'), values('k', 'n')), g),
+    ).toBeDefined();
   });
 
   test('an unrecognised projection declines the whole shortcut', () => {

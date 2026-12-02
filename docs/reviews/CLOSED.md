@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2907: SHIPPED (12-17x) — multi-key `values(a, b, …)` and bare `values()` are hop-chain projections: each far vertex's present values are computed as an array, ONCE PER VERTEX by the unseeded walks, and `flattenWalk` expands them over the cursor. 3-hop `values(k, n).sum()` 1258-1291 -> 100-103 ms, `values().count()` 1347-1361 -> 108-113, two-hop rows 350-370 -> 20-21. Output byte-identical, including order
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- **`projectionOf` (`hop-chain-values.ts`)** gains `values` with `keys.length !== 1`. Its `pick` follows
+  `projectValues`' rules: each listed key that is PRESENT (`key in props`, so a stored `undefined` emits) in KEY
+  order, or every value in `Object.values` order for no keys. A `fan` flag routes the assembled walk through
+  `flattenWalk`.
+- **`flattenWalk` (`walk-cursor.ts`)** expands those arrays.
+  - Its cursor keeps its place INSIDE an array across calls, so a vertex straddling the caller's buffer is split,
+    not dropped.
+  - It exposes NO `count`: the inner walk's would count vertices.
+- **Two route tests in `hop-chain-values.test.ts` asserted the old DECLINE** of these shapes, and were updated to
+  assert the route. The decline list keeps `both` and an untyped hop, so the positive assertions still have a
+  negative.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 5 lacking `n`, fanout 4, median of 7, 2 alternated rounds)
+
+```text
+                                      PRE               POST
+    x3 values(k, n).sum               1281.0 / 1267.6   101.7 / 100.2
+    x3 values().count                 1356.0 / 1359.3   107.7 / 111.8
+    x3 values(n, k).dedupe.count      1409.3 / 1467.3    96.3 /  97.4
+    x2 values(k, n) rows               356.0 /  370.4    19.9 /  20.5     same hash, same order
+```
+
+### THE MIXED-PROCESS CHECK, and what it found
+
+With `values(k, n)` run FIRST in item 2899's probe, every later fold read 7-10% slower: `fold` 46 -> 50, `groupCount`
+38.7 -> 41.5, `sum` 32.6 -> 36. Run last, everything was flat. Two hypotheses were tested before concluding:
+
+1. **"Arrays are a new value type for the walks."** A version carrying the far VERTEX instead, expanding in the
+   wrapper, showed the SAME 7-10%. It was also slower on its own rows (`values().count()` 273 vs 109, rows 36 vs 21).
+   Refuted; dropped.
+2. **"Any non-numeric value through the walks does this."** In the PRE build, a STRING `values(s).dedupe().count()`
+   run first gives the same 7-10% on the same folds (`sum` 36-37, `groupCount` 41.8, `fold` 50). Confirmed: the
+   effect predates this item, and string projections are commonplace.
+
+So it is recorded, not fixed: the walks lose their numeric specialization once any non-numeric value has passed
+through them. That is a candidate for its own item (per-type walk copies would be the obvious lever, and item 1681's
+duplication argument applies).
+
+### TEETH (`executor/hop-chain-multi-values.test.ts`, new)
+
+The oracle is `identity()` before `values(...)`, which declines the whole chain, so the generic step answers. It
+covers:
+
+- at 2-3 hops, `values(k, n)`, `(n, k)`, `(k, nope, n)` and `()`: rows equal as a multiset;
+- per-vertex KEY order and contiguity (values encode their vertex, so every `n<i>` must directly follow its own
+  `k<i>`);
+- a stored-`undefined` key emitted;
+- `count`, `dedupe`, `fold`;
+- across chunks (more than 32,768 values over three keys).
+
+Mutants against the whole gremlin suite, under the 16G cap. Counts are net of the two route tests above, which
+failed in every mutant run until they were updated:
+
+```text
+    keys iterated in reverse                  2 fail
+    present-but-undefined key dropped        10 fail
+    straddling vertex's remainder dropped     1 fail (the cross-chunk test)
+    Object.keys instead of Object.values      2 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3102 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+OPEN: `valueMap` and `project` (a map per far vertex) are still ~1.2 s on the element pipeline.
+
 ## Item 2906: SHIPPED (30x) — `label()` is a hop-chain projection: Gremlin `V().out()x3.label().groupCount()` 1325-1343 -> 43-44 ms, `.label().dedupe()` 1293-1358 -> 43-49, two hops 317-321 -> 8. Before it, `projectionOf` declined the WHOLE chain on any step but `values(k)` / `id()` / none
 
 ### FOUND BY item 2905's census: element projections at ~1.2 s each
@@ -134221,7 +134290,7 @@ pipeline at ~1.2 s. Each needs a multi-emit or map-building projection, not a sc
 ```text
     sum (floor) 33.2     is(gt50).count 4.7 (already rewritten)
     is(gt50) then: sum 124.2  dedupe.count 130.0  max 135.6  groupCount 129.3   <- this item
-    element projections: ~~label().groupCount 1137~~ (2906: 44)  values(k,n).sum 1224  valueMap(k).count 1195
+    element projections: ~~label().groupCount 1137~~ (2906: 44)  ~~values(k,n).sum 1224~~ (2907: 101)  valueMap(k).count 1195
                          project('a').by('k').count 1285                           <- OPEN, next
     smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  id().dedupe.count 87.6   (open)
 ```

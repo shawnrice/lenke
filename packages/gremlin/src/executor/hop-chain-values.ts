@@ -11,7 +11,7 @@ import {
   isVertexFilterStep,
   survives,
 } from './start-filtered-hop-values.js';
-import { drainCursor } from './walk-cursor.js';
+import { drainCursor, flattenWalk } from './walk-cursor.js';
 
 /**
  * `V().out(T).out(T).values(k)` — TWO hops answered by one nested walk instead of the traverser
@@ -191,14 +191,13 @@ export const hopChainValuesShortcut = (plan: Plan, graph: Graph): HopValues | un
   const { pick, drops, consumed } = tail;
   const rest = steps.slice(farEnd + consumed);
 
-  return {
-    rest,
-    values:
-      seededValues(steps.slice(last + 1, farEnd), graph, hops, runs, pick, drops) ??
-      (walkKindFor(at.length) === 'pair'
-        ? pairSlotWalk(graph, hops, runs, pick, drops)
-        : stackedWalk(graph, hops, runs, pick, drops)),
-  };
+  const walk =
+    seededValues(steps.slice(last + 1, farEnd), graph, hops, runs, pick, drops) ??
+    (walkKindFor(at.length) === 'pair'
+      ? pairSlotWalk(graph, hops, runs, pick, drops)
+      : stackedWalk(graph, hops, runs, pick, drops));
+
+  return { rest, values: tail.fan === true ? flattenWalk(walk) : walk };
 };
 
 /**
@@ -830,7 +829,7 @@ const singleTypeHop = (step: Step | undefined): readonly [string, boolean] | und
 /** What comes off the LAST far vertex, and how many steps that consumes — `hopValuesShortcut`'s set. */
 const projectionOf = (
   proj: Step | undefined,
-): { pick: (far: Vertex) => unknown; drops: boolean; consumed: number } | undefined => {
+): { pick: (far: Vertex) => unknown; drops: boolean; consumed: number; fan?: true } | undefined => {
   // ONE key. `values()` with no key emits every property value and `values(a, b)` fans out per key;
   // both are different shapes. A monomorphic closure chosen ONCE per plan, not a per-edge branch.
   if (proj?.kind === 'values' && proj.keys.length === 1) {
@@ -856,6 +855,35 @@ const projectionOf = (
 
   if (proj.kind === 'id') {
     return { pick: (far) => far.id, drops: false, consumed: 1 };
+  }
+
+  // MULTI-KEY `values(a, b, …)` and bare `values()` (item 2907): `projectValues` emits, per element,
+  // each listed key that is PRESENT (`key in props`, so a stored `undefined` still emits) in KEY order,
+  // or every value in `Object.values` order. `pick` returns that array and `fan` tells the assembly to
+  // flatten it (`flattenWalk`); an empty array contributes nothing.
+  if (proj.kind === 'values') {
+    const { keys } = proj;
+
+    return {
+      pick:
+        keys.length === 0
+          ? (far) => Object.values(far.properties)
+          : (far) => {
+              const props = far.properties;
+              const out: unknown[] = [];
+
+              for (const key of keys) {
+                if (key in props) {
+                  out.push(props[key]);
+                }
+              }
+
+              return out;
+            },
+      drops: false,
+      consumed: 1,
+      fan: true,
+    };
   }
 
   // `label()` (item 2906): the generic step's `labelOf(v) ?? null` for a vertex, which a far end always
