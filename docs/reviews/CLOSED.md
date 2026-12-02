@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2864: SHIPPED (MEMORY LEAK) — removing an element never freed its storage: under add/remove churn the TS graph grew without bound (+435 MB over six rounds of 100,000 elements, 601,000 dead entries in each box map). Four maps are now freed on removal
+
+### HOW IT WAS FOUND
+
+My item 2852 audit of `elementProperties` had noted reads, writes and a whole-map reset, but no per-id `delete`. A churn
+probe added and removed 50,000 vertices and their 50,000 edges per round, against 1,000 live hubs:
+
+```text
+    round 1: heap +81 MB    elementProperties = 101,000   elementLabels = 101,000   (live elements: 1,000)
+    round 6: heap +435 MB   elementProperties = 601,000   elementLabels = 601,000
+```
+
+With those two fixed, the heap still grew (+168 MB over six rounds). A sweep of every Map/Set the graph owns found the
+third and fourth: `edgesFromByLabel` kept each removed vertex's adjacency `Map`, 50,000 more per round. `edgesToByLabel`
+did the same and only stayed flat in that probe because its in-edges all landed on live hubs.
+
+### THE FIX (`packages/core/src/core/Graph.ts`)
+
+- `removeEdge`, after `edge.evict()`, deletes the edge's `elementProperties` and `elementLabels` entries.
+- `removeVertex`, after `vertex.evict()`, deletes the same two, plus `edgesFromByLabel` and `edgesToByLabel`. Every
+  incident edge is gone by then.
+
+**Why it is unobservable:**
+
+- An evicted element reads EMPTY through its own getters (`#graph` is null; `evict` already dropped its cached label
+  and adjacency boxes), so nothing could reach those entries.
+- Removal events fire BEFORE the de-indexing, so their token emitter still reads the boxes.
+- Transaction rollback re-adds the element from a BY-VALUE snapshot (`removeVertex` / `removeEdge` record labels and
+  properties in the undo closure), not from the freed boxes.
+- Only `removeVertex` and `removeEdge` call `evict()`.
+
+### AFTER
+
+```text
+    40 rounds x 100,000 elements churned: every graph-owned Map/Set at its live size every round
+    retained object count plateaus at one batch (150,000-300,000 = the LAST round's 50,000 elements x 3, held by the
+    conservative stack scan) and does not grow with rounds or with FRESH property values each round
+    residual heap growth: a few MB per round of 100,000 elements = allocator capacity not returned to the OS;
+    a plain Map churned the same way retains nothing (1 MB, +1 object over 40 rounds), so it is not a Map tombstone
+```
+
+### TEETH
+
+New `removal-frees-memory.test.ts` (3 tests) covers:
+
+- after three churn rounds, every per-element map is back at its live size, and only the live hub keeps adjacency;
+- a removed element reads empty, as it always did;
+- a transaction that removes a vertex and rolls back restores the vertex, its incident edge, their properties and
+  labels, and the label index.
+
+SIX mutants, each DROPPING one of the six `delete` lines, are all caught.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core 525 / 0; serialization 150 / 0; gremlin 2948 / 0; gql 5852 / 0;
+sync 179 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change. The native store's removal path is a
+separate question, not audited here.
+
 ## Item 2863: AUDIT (MEMORY) — every long-lived cache in the query engines is BOUNDED: nothing grows with the number of distinct query texts or patterns a long-running host sends
 
 ### WHY

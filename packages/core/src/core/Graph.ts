@@ -1932,6 +1932,15 @@ export class Graph {
     this.vertexVersion += 1;
 
     vertex.evict();
+    // FREE the element's boxes (item 2864). An evicted element reads empty through its own getters, so nothing can
+    // reach these entries again — and they were never deleted: 100,000 add/remove cycles left 100,000 property and
+    // label boxes behind (~72 MB), growing without bound under churn. Undo re-adds from a by-value snapshot.
+    this.elementProperties.delete(vertex.id);
+    this.elementLabels.delete(vertex.id);
+    // …and its adjacency boxes: every incident edge is gone by now, so these are empty `Map`s that nothing reads
+    // (`evict` dropped the vertex's cached references), yet they stayed — 50,000 per churn round in item 2864's probe.
+    this.edgesFromByLabel.delete(vertex.id);
+    this.edgesToByLabel.delete(vertex.id);
 
     if (undo) {
       this.recordUndo(() => this.addVertex(undo));
@@ -2386,6 +2395,9 @@ export class Graph {
     this.topologyVersion += 1;
 
     edge.evict();
+    // FREE the element's boxes (item 2864) — see `removeVertex`.
+    this.elementProperties.delete(edge.id);
+    this.elementLabels.delete(edge.id);
 
     if (undo) {
       this.recordUndo(() =>
