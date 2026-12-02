@@ -46563,3 +46563,65 @@ fn the_numeric_frontier_distinct_skips_repeated_nodes_without_losing_values() {
         want.rows()
     );
 }
+
+// ---- item 2884: the walk-level count's typed-CSR path stays exact with a MULTI-LABEL edge -----------
+
+/// `walk_levels_total` sums each vertex's per-type CSR slice when ONE type is wanted and no edge is
+/// multi-label (wasm WALK 1-3 count 23.0 -> 5.3 ms). The typed CSR is keyed by an edge's PRIMARY type,
+/// so an edge whose SECONDARY label is the wanted type is invisible to it: without the
+/// `has_multi_label_edges` guard the count UNDERCOUNTS. The oracle is the same plan with the CSR
+/// DISABLED, where the typed lookup returns `None` and every edge goes through the general type test.
+#[test]
+fn walk_level_count_typed_csr_respects_multi_label_edges() {
+    let n = 40usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| b.node(&["P"], &[("k", n_val(i as f64))]))
+        .collect();
+    for i in 0..n {
+        b.edge(ids[i], ids[(i + 1) % n], "E");
+        b.edge(
+            ids[i],
+            ids[(i * 7 + 3) % n],
+            if i % 5 == 0 { "F" } else { "E" },
+        );
+        // DEGREE 4, which the route needs: `try_degree_algebra` takes a count only when the
+        // estimated paths (sources x degree^max) exceed max(max, 2) x (nodes + edges). At degree 2
+        // this fixture estimated 320 against 360, enumerated instead, and the guard went untested.
+        b.edge(ids[i], ids[(i * 11 + 5) % n], "E");
+        b.edge(ids[i], ids[(i * 13 + 2) % n], "E");
+    }
+    let (nc, ec) = (n as f64, (n * 4) as f64);
+    assert!(
+        nc * (ec / nc).powi(3) > 3.0 * (nc + ec),
+        "the degree-algebra gate must admit this count"
+    );
+    let mut st = b.build();
+    // Every F edge also carries E as a SECONDARY label.
+    let f_eids: Vec<u32> = (0..n as u32)
+        .flat_map(|v| st.out(v).to_vec())
+        .filter(|a| st.edge_type_name(a.eid).as_deref() == Some("F"))
+        .map(|a| a.eid)
+        .collect();
+    assert!(!f_eids.is_empty());
+    for e in &f_eids {
+        st.set_edge_extra_labels(*e, &["E"]);
+    }
+    st.rebuild_csr();
+    assert!(st.has_multi_label_edges());
+    for q in [
+        "MATCH WALK (a)-[:E]->{1,3}(b) RETURN count(*) AS c",
+        "MATCH WALK (a)<-[:E]-{1,3}(b) RETURN count(*) AS c",
+    ] {
+        let plan = crate::opt::optimize(crate::gql::parse(q).unwrap());
+        st.set_csr_enabled(true);
+        let fast = run(&plan, &st);
+        st.set_csr_enabled(false);
+        let walk = run(&plan, &st);
+        assert_eq!(
+            format!("{:?}", fast.rows),
+            format!("{:?}", walk.rows),
+            "{q}"
+        );
+    }
+}

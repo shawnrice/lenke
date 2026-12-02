@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2884: SHIPPED — the walk-level count sums each vertex's per-type CSR slice when ONE type is wanted and no edge is multi-label: `count var-length 1-3 hops [WALK]` wasm 22.7 -> 5.5 ms (4.1x), ffi 6.3 -> 4.0. The quantified TRAIL counts ride the same loop: wasm 3-hop 46.9 -> 33.5, MIRROR 41.0 -> 32.5, 4-hop 110.0 -> 88.3
+
+### HOW IT WAS FOUND
+
+The item 2879 census's widest wasm-to-ffi gaps were on the var-length COUNT rows: WALK 1-3 22.7 against 6.3 (3.6x),
+the 3-hop TRAIL 46.9 against 18.5. The usual wasm penalty is 1.3-1.5x. The ffi build has no threads on this path
+(`on_big_stack` spawns one thread only for stack depth), so the gap is codegen on one loop: `walk_levels_total`'s
+level recurrence, which visits every edge once per level and tests its type with `edge_carries_wanted`.
+
+### THE CHANGE (`exec/fastpath.rs`, `walk_levels_total`)
+
+When `want` is one type and `!store.has_multi_label_edges()`, each vertex's edges come from `out_typed_csr` /
+`in_typed_csr`, the per-type CSR partition, and skip the per-edge type test. The typed CSR is keyed by an edge's
+PRIMARY type, so an edge carrying the wanted type only as a SECONDARY label would be invisible to it; the guard
+exists for exactly that. A stale CSR returns `None` per vertex and the general loop runs. The sums are integers, so
+order cannot change the answer.
+
+### THE MECHANISM IS NOT PINNED, AND ONE HYPOTHESIS IS REFUTED
+
+`edge_carries_wanted` lives in another module, so a cross-codegen-unit non-inlined call was the obvious suspect. A
+three-arm A/B refuted it: adding `#[inline]` to it alone moved nothing.
+
+```text
+                                        ffi    wasm
+    PRE                                 6.4    23.0
+    PRE + #[inline] edge_carries_wanted 6.3    23.0     <- refuted
+    typed CSR (this item)               4.0     5.3
+```
+
+The type test is one `u32` compare that succeeds at once on this single-type graph. So the typed slice's benefit on
+wasm is something the measurements do not explain, perhaps bounds-check or loop shape in the JIT's tiering. It is
+recorded as measured and unexplained, not banked with a reason it has not earned.
+
+### MEASURED (bench.ts rows, best of 5; two alternated rounds on ffi + wasm, then a final all-engine run)
+
+```text
+                                          PRE r1 / r2 (ffi, wasm)        POST r1 / r2 (ffi, wasm)
+    count var-length 1-3 hops [WALK]      6.5, 22.7 / 6.4, 22.5         3.9, 5.2 / 4.0, 5.2
+    count var-length 1-2 hops (control)   4.7,  9.3 / 4.6,  9.4         4.9, 9.4 / 4.9, 9.4      other route
+    count 4-hop quantified [TRAIL]       45.1,114.2 /46.3,104.8        48.8,88.8 /44.6,90.6
+    final (ts / ffi / wasm): WALK 3.6/4.0/5.5   3-hop TRAIL 14.1/19.8/33.5   MIRROR 14.1/16.7/32.5   4-hop 60.9/47.3/88.3
+```
+
+### TEETH, AND THE FIXTURE THAT FIRST TESTED NOTHING
+
+The suite caught two mutants at once: direction swapped (3 fail) and the body filter ignored in the typed loop
+(1 fail). It did NOT catch the multi-label GUARD removed, so `walk_level_count_typed_csr_respects_multi_label_edges`
+was written. It has every `F` edge also labelled `E`, and compares the CSR enabled against disabled (the oracle) for
+OUT and IN. Its first version still let the mutant SURVIVE, for two reasons:
+
+- At degree 2, `try_degree_algebra`'s gate estimated 320 paths against a threshold of 360, so the count ENUMERATED
+  and never reached the loop under test (item 2846's lesson). A "corrupt the typed sum" diagnostic could not show
+  this, because the guard kept the typed loop off in both arms. The fixture is now degree 4, and the test ASSERTS
+  the gate admits it.
+- One edit to add the degree failed its anchor after `cargo fmt` had re-wrapped the line. That mutant run exercised
+  the old test, so its verdict was discarded.
+
+The guard mutant is now caught.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2337 / 0 (capped);
+`rewrite_fuzz` at 200k clean; `.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz`
+57 / 0; native `bun test` 1478 / 0. No TS change.
+
 ## Item 2883: SHIPPED — native `shortest_path` stops recording the predecessor DAG when nothing reads it (`ANY` without a tracked path), and reuses its per-source BFS buffers: `query: ANY SHORTEST count, no WHERE` ffi 18.9 -> 9.6 ms (TS 8.8; wasm 20.4 -> 11.9). `ALL SHORTEST`, path-reading and cycle-back shapes gain 1.2-1.6x from the buffers alone
 
 ### HOW IT WAS FOUND

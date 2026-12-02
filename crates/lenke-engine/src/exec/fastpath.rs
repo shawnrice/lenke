@@ -3154,9 +3154,32 @@ fn walk_levels_total<const INWARD: bool>(
     let mut walk2: Vec<u64> = Vec::new();
     let mut t3: Vec<u64> = Vec::new();
 
+    // Item 2884: ONE wanted type and no multi-label edge means the per-type CSR slice holds exactly
+    // the edges `edge_carries_wanted` would keep, so the level loop can skip the type test per edge.
+    // A multi-label edge can carry the wanted type under another primary type, which the typed CSR
+    // (keyed by the primary) would miss — hence that guard. A stale CSR returns `None` per vertex
+    // and the general test runs.
+    let typed = (want.len() == 1 && !store.has_multi_label_edges()).then(|| want[0]);
     for len in 1..=max {
         for (v, slot) in next.iter_mut().enumerate() {
             let mut acc: u64 = 0;
+
+            let typed_slice = typed.and_then(|t| {
+                if INWARD {
+                    store.in_typed_csr(v as u32, t)
+                } else {
+                    store.out_typed_csr(v as u32, t)
+                }
+            });
+            if let Some(slice) = typed_slice {
+                for a in slice {
+                    if body_fn(a.nbr) && trav_fn(a.eid) {
+                        acc = acc.checked_add(u[a.nbr as usize])?;
+                    }
+                }
+                *slot = acc;
+                continue;
+            }
 
             for a in adj(v as u32) {
                 if edge_carries_wanted(store, a, want) && body_fn(a.nbr) && trav_fn(a.eid) {
