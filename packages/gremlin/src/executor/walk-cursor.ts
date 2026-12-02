@@ -120,8 +120,11 @@ export const flattenWalk = (inner: {
 /**
  * A walk whose every value is REPLACED by `row(value)` (item 2909) — how a per-row projection (a
  * `valueMap` map, built FRESH per row) rides the hop walks: the walk carries the far vertex and this maps
- * each chunk in place. Same length, same order; no `count` is exposed (the inner one would still be right,
- * but nothing needs it here).
+ * each chunk in place. Same length, same order.
+ *
+ * `count` NEVER CALLS `row` (item 2913): a mapping cannot change the row count, so `….elementMap().count()`
+ * counts the inner walk's rows instead of building millions of maps it would throw away (378-391 -> ~35 ms
+ * at three hops).
  */
 export const mapWalk = (
   inner: {
@@ -133,6 +136,7 @@ export const mapWalk = (
   [Symbol.iterator](): Iterator<unknown>;
   drain: () => unknown[];
   cursor?: () => (buf: unknown[]) => number;
+  count: () => number;
 } => {
   const source = inner.cursor;
   const cursor =
@@ -172,5 +176,25 @@ export const mapWalk = (
       return out;
     },
     cursor,
+    count: (): number => {
+      let n = 0;
+
+      if (source === undefined) {
+        for (const _ of inner) {
+          n += 1;
+        }
+
+        return n;
+      }
+
+      const next = source();
+      const buf = cursorBuffer();
+
+      for (let m = next(buf); m > 0; m = next(buf)) {
+        n += m;
+      }
+
+      return n;
+    },
   };
 };

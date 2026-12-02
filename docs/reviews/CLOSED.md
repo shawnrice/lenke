@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2913: SHIPPED — `elementMap(keys…)` is a hop-chain projection (a vertex's element map IS `valueMap(true, keys…)`'s row): 3-hop `elementMap().count()` 1620-1647 ms, two-hop rows 458-481 -> 63-78. And `mapWalk` gains a `count` that never builds a row, so `elementMap().count()` / `valueMap(k).count()` / `project('a').by('k').count()` at three hops all read ~30 ms (from 364 / 146 / 178 after the projection alone)
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- **`projectionOf` gains `elementMap`.** For a VERTEX, `projectElementMap` builds `{id, label: firstLabel ?? null}`
+  then `copyProps`, the exact construction of `valueMapRow(far, keys, true)`. The `IN` / `OUT` submaps exist for an
+  EDGE only, and a far end is always a vertex. It rides item 2909's `mapWalk` with a fresh row per visit.
+- **`mapWalk.count()`** sums the inner cursor's chunk sizes and never calls `row`. A mapping cannot change the row
+  count, and `countProjectedWalk` already prefers a walk's `count`. So any mapped projection followed by `count()`
+  stops building maps it throws away. That covers this item's `elementMap`, item 2909's `valueMap` and item 2910's
+  `project`.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 3 two-labelled, fanout 4, median of 3)
+
+```text
+    projection, 2 alternated rounds (count passthrough not yet in either arm)
+                               PRE               POST
+    x3 elementMap().count      1620.0 / 1647.4   378.0 / 391.2
+    x2 elementMap() rows        466.1 /  458.1    76.5 /  63.5   800,000 distinct, same hash
+    x2 elementMap(n) rows       469.3 /  481.3    70.5 /  77.9   same hash (equal to item 2909's valueMap(true, 'n'))
+    x3 values(k).sum  (ctl)      32.0 /   31.7    32.2 /  32.5
+
+    then the count passthrough, A/B on walk-cursor.ts alone:
+    x3 elementMap().count          364.1 -> 29.8
+    x3 valueMap(k).count           145.8 -> 29.5
+    x3 project('a').by('k').count  178.1 -> 30.0
+```
+
+### TEETH (`executor/hop-chain-element-map.test.ts`, new)
+
+The oracle is `identity()` before the projection:
+
+- `elementMap()` and `elementMap(n, nope)` rows as a multiset at 2-3 hops, every row a fresh object;
+- `count()` over `elementMap` / `valueMap` / `project` equal to the generic count at 2-3 hops, on a small and a
+  multi-chunk graph;
+- rows and count across cursor chunks.
+
+Mutants against the whole gremlin suite, under the 16G cap:
+
+```text
+    elementMap without the id/label tokens     5 fail
+    count drops one row per chunk              5 fail
+```
+
+A third mutant ("count builds the rows anyway") was written with a `+ 1` that made it fail for the WRONG reason. Building
+the rows inside `count` is ANSWER-EQUIVALENT, so no answer test can catch it. Its evidence is the passthrough timing
+above (364 -> 30), and it is recorded as such rather than counted.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (after removing two unnecessary casts the lint flagged in the test);
+gremlin `bun test` 3155 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
+ALSO THIS TICK, a separate commit (`45670d31`): 26 stray files in `packages/core/` (`0`, `236`, `pass`, `Ran`,
+`v1.4.4`, `[1258.00ms]1`, …) were removed. Each is a word of a `bun test` summary that a mis-redirected command wrote
+as a filename. They were committed by item 2085's commit `26b02ce9` (2026-11-17) and referenced by nothing.
+
 ## Item 2912: SHIPPED (55x) — `choose(has(k, pred), constant(a), constant(b))` is a hop-chain projection: 3-hop `choose(has(k, gt(50)), constant(1), constant(0)).sum()` 1778-1876 -> 32-33 ms, `.groupCount()` with string constants 1739-1836 -> 40, two-hop rows 465-469 -> 10-11. A missing `else` declines
 
 ### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
@@ -134213,7 +134268,7 @@ change.
 ```text
     coalesce(values(zz), values(k)).sum              1964.5   <- this item
     ~~choose(has(k,gt50), constant(1), constant(0)).sum 1768.5~~ (2912: 32)
-    elementMap().count                               1541.8   (open; rides item 2909's mapWalk)
+    ~~elementMap().count                               1541.8~~ (2913: 30, with mapWalk.count)
     optional(values(zz)).count                       1490.3   (open; emits a value OR the vertex)
     where(values(k)).count                           1438.0   (open; a presence filter)
     simplePath().count 1217.3   path().count 1067.0          (open; path-tracking)

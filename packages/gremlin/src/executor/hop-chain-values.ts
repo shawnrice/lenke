@@ -1027,6 +1027,20 @@ const projectionOf = (
     };
   }
 
+  // `elementMap(keys…)` (item 2913): for a VERTEX — which a far end always is — `projectElementMap` builds
+  // `{id, label: firstLabel ?? null}` and then `copyProps`, which is exactly `valueMap(true, keys…)`'s row;
+  // the `IN` / `OUT` submaps are an edge's only. Same fresh-row-per-visit construction.
+  if (proj.kind === 'elementMap') {
+    const { keys } = proj;
+
+    return {
+      pick: (far) => far,
+      drops: false,
+      consumed: 1,
+      row: (far) => valueMapRow(far as Vertex, keys, true),
+    };
+  }
+
   // `project(keys…).by(…)` (item 2910), for bys needing no graph or context — identity or a property key;
   // the same fresh-row-per-visit construction as `valueMap`.
   if (proj.kind === 'project' && projectBysFusable(proj.keys, proj.bys)) {
