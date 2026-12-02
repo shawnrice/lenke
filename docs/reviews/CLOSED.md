@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2845: REGRESSION FOUND AND FIXED — items 2836/2839/2842/2844, each inside noise alone, together slowed the UNINDEXED Gremlin slot walks 6-19% (`V().out().out().id()` 1.14-1.19x, cleanly separated). The seeded logic now lives in one separate `seededValues` walk, and the unindexed walks are byte-identical to their pre-2836 code
+
+### THE FINDING
+
+Items 2842 and 2844 each priced their unseeded cost at 1.03-1.06 on isolated, overlapping rounds. Item 2844 flagged that
+the cumulative cost might reach ~10%. Measured, with `hop-chain-values.ts` at `af361c4b^` (before 2836) against
+`40f2d88c`, on `bench:gremlin` (200,000 x 5, no index), isolated per row, 4 alternated rounds x 9 reps:
+
+```text
+    V().out().out().id()               PRE 73.1-83.0    POST 87.1-91.8    min 1.19  median 1.14   SEPARATED
+    V().out()x3.values(age)            PRE 479.7-491.4  POST 509.8-522.1  min 1.06  median 1.07   SEPARATED
+    V().out().has().out().values(age)  min 1.08  median 1.05
+    V().out().out().values(age)        min 0.94  median 1.00
+    V().out().values(age)   control    1.01 / 1.00
+```
+
+Every one of the four items added a check inside the HOT loops of the unseeded walk, a feature the unseeded walk never
+uses:
+
+- `live?.[0][s]`, then the start list `startOf === undefined ? i : startOf[i]`;
+- `live !== undefined && …` per EDGE;
+- `valueAt` chosen at runtime;
+- a `passes` fallback.
+
+Each tick measured one more such check against the tick before, and each read as noise.
+
+THE LESSON: price a run of changes to ONE hot loop against the code BEFORE THE RUN, not each against its predecessor.
+A sequence of noise-sized steps compounds. It is recorded in the bench-methodology hub.
+
+### THE FIX (`hop-chain-values.ts`)
+
+- `pairSlotWalk` and `stackedWalk` are restored to their exact `af361c4b^` text. A script asserted both are
+  byte-identical to it.
+- New `seededValues(farRun, graph, hops, runs, pick, drops)` holds all the seeded logic for any depth:
+  - `chainFarSeeds`, then `seedMasks` for live sets and ascending starts;
+  - a walk over the starts that skips dead branches;
+  - `pick` at emission, and gates tested directly.
+
+  It returns `undefined` when there is no worthwhile seek or the masks decline.
+
+- The dispatch is `seededValues(…) ?? (pair ? pairSlotWalk : stackedWalk)(…)`.
+- The seeded iterator materializes its small answer rather than duplicating a lazy loop. That is one loop to keep
+  honest (item 1616), and its early exit cost on a seeded answer is negligible.
+
+### MEASURED
+
+```text
+    unindexed, same instrument, PRE af361c4b^ vs the fix:
+      V().out().out().id()               PRE 75.0-84.6   POST 79.9-83.0    median 1.02   (was 1.14)  overlapping
+      V().out()x3.values(age)            median 1.00                                    (was 1.07)
+      V().out().has().out().values(age)  median 1.00
+      V().out().out().values(age)        median 1.05   (POST 82.6-101.7, one outlier; overlapping)
+      control                            1.01
+    seeded (indexed), 5k / 80k: out2.has.values 17.0 / 24.0 us, out3.has.values 51.5 / 78.6 us — the 2844 levels held
+```
+
+### TEETH
+
+`far-seek-count.test.ts` passes 9 / 0, and the seeded walk is reached 324 times. Mutants:
+
+- Gates skipped: caught.
+- The emission picking the start's value: caught.
+- The start offset off by one: caught.
+- The live-set check dropped: SURVIVES, and is EQUIVALENT. A dead branch yields nothing, because the far gate still
+  rejects non-seeds, so dropping the check only costs speed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2948 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change. CI green on item 2844.
+
 ## Item 2844: SHIPPED (MEMORY) — the seeded slot walks allocate per live slot, not per vertex: `out().out().has(uid).values()` 120 -> 26 µs and `out()x3` 180 -> 83 µs at 80,000 vertices; growth from 5k to 80k is now x1.5 (was x5.5 / x3.4)
 
 ### THE CAUSE
@@ -134185,7 +134254,7 @@ After item 2842 the seeded two-hop and 3+ hop walks still allocated O(|V|) per q
 ```
 
 All within noise. With item 2842's 1.06 on the same two-hop row, the CUMULATIVE unseeded cost of 2842 + 2844 could
-approach ~10%. It is recorded and not resolved, and the next regression census should price that row against
+approach ~10% — MEASURED at item 2845 (1.14-1.19x with 2836/2839) and FIXED there. It was recorded and not resolved, and the next regression census should price that row against
 `735a5ebe`. Still scaling with |V|: `out4.has.count` (x3.1, item 2838's reversed chain) and `both.has.values` (x1.6).
 
 ### TEETH
