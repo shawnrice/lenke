@@ -134150,6 +134150,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2792: PRICED — (a) the keyed optional `max` / `count(z.k)` on native is ~10% over its plain floor, not taken; (b) native `count 2-hop` / `count 3-hop` lose to TS (2.7 / 4.9 ms FFI against 0.3 / 0.0) only because TS MEMOIZES the topology-only count per compiled query (item 2135) — a native memo is the lever, gated on auditing that every mutation AND rollback path bumps `Store::version`
+
+### (a) KEYED OPTIONAL `max` AND `count(z.k)` (native, after item 2784's route took `count(z)`)
+
+Wasm, N=20,000, F=6, two rounds: `… OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k, max(z.n)` 2.01-2.21 ms and `count(z.k)`
+2.04-2.12 against the PLAIN grouped `max` 1.85-1.86 (the routed `count(z)` reads 0.51-0.61). The optional form is ~10%
+over its own non-optional floor — not worth extending item 2784's route. Not taken.
+
+### (b) THE NATIVE SIDE OF THE CENSUS (item 2789)
+
+`BENCH_ONLY` isolated, 200,000 x 5, best of 7:
+
+```text
+    row            ts     ffi    wasm
+    count 2-hop    0.3    2.7    5.1
+    count 3-hop    0.0    4.9    7.9
+```
+
+TS reaches 0.0 because item 2135 memoizes the three-segment UNFILTERED count per compiled query on `topologyVersion`
+(the CSR-degree-product route admits only absent-or-vacuous labels and no gates, so the number is a function of the
+edges alone). Native recomputes every call. Native HAS a synchronous counter — `Store::version`, bumped by `touch()` from
+"every data-mutation primitive" — unlike TS's async `version`/`epoch` (`graph-counters-are-async`). So the memo is
+available, BUT a memo keyed on it is a SILENT stale answer the day any path changes data without bumping it, and two
+candidates need checking first: bulk load (`touch()` returns early while `loading`; `end_bulk` "bumps once") and
+TRANSACTION ROLLBACK (the undo log restores cells and edges — does it bump?). Next item: audit those, then a narrow memo
+on the unfiltered chain-count route (mirroring item 2135's placement: inside the function whose result it caches),
+with the invalidation tests item 2135 used (an added and a removed edge, two writes in a row, a rollback).
+
 ## Item 2791: PRICED, NOT TAKEN — the remaining per-row `valueKey` sites in the TS DISTINCT / fold rungs are worth ~5% at most and within the noise: a shared `valueKeyer` (items 2789/2790's by-value keying) applied to them moved `count(DISTINCT c.k)` over a two-hop chain 6.84-7.04 -> 6.46-6.66 ms and the reachability rows not at all; reverted
 
 ### THE SITES (after items 2789 / 2790)
