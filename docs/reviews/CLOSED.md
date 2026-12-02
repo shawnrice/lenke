@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2889: REFUTED — item 2887's buffer compaction in the TWO-hop ordered rung (`hop2-projection`) halves its memory (57.4 -> 28.9 MiB at 50,000 nodes) but costs an UNORDERED 2-hop projection run in the SAME PROCESS +20-25%. Three mitigations failed; reverted. A bisection pins the cost to the per-source compaction check inside the walk's source loop
+
+### WHAT WAS TRIED
+
+Item 2887's TS audit left `MATCH (a)-[:E]->(x)-[:E]->(z) RETURN z.k ORDER BY k LIMIT 10` growing 24 -> 57 MiB. It runs
+`detectHop2OrderedProjection`, whose two walks (plain and type-alternation) push every row before sorting, item
+2887's defect on the 2-hop rung. The compaction was moved into `ordered-rows.ts` as a shared `boundedSortedRows` /
+`takeOrderedPageCompact`, and both hop2 walks took it and checked it once per source. The tests were sound: 7 / 7
+pass, removing either walk's compaction is caught, and the moved `cap - 1` / tie-reversal mutants are still caught.
+
+### THE COST, AND HOW IT HID
+
+```text
+    3 shapes in ONE process (top-K, top-K + a.n, then the UNORDERED rows), median of 15, 3 rounds:
+      2-hop rows, no order   PRE 159.6 / 169.6 / 161.4      POST 201.3 / 202.8 / 212.0   +25%
+    the unordered rows ALONE, one shape per process:
+                             PRE 169.4 / 167.0 / 170.4      POST 170.6 / 174.6 / 168.3   flat
+```
+
+ONE-SHAPE-PER-PROCESS SAID FLAT AND WAS NOT THE WHOLE TRUTH. CLAUDE.md's rule exists to stop a redistributed call site
+flattering a change. Here it would have HIDDEN a regression that only appears in a MIXED workload, which a serving
+process is: the unordered query slows down only after ordered queries have run the same walk.
+
+### THE BISECTION (mixed process, the unordered control)
+
+```text
+    POST, compaction floor = Infinity (registered and called, never truncates)     199.7 / 203.5   -> not the truncation
+    POST, plain-data registration + ONE module-level callee                        197-204         -> not closure identity
+    variant A: walks TAKE the registration, NO per-source check                    162.4 / 165.7   -> clean
+    variant B: hop2 walks untouched, only the shared wrapper changed               165.8 / 166.5   -> clean
+    POST, threshold hoisted INLINE so the call is cold (`out.length >= gate`)      215.9 / 175.5 / 215.8  -> still +25%,
+                                                                                    and top-K + a.n 254-259 against 229-240
+```
+
+So the cost is the per-source check in the walk's SOURCE LOOP itself, whatever it calls and however cold the call is.
+That is the walk code-shape sensitivity this engine has recorded before (`ts-closure-size-is-load-bearing`, item
+1570). Item 2887's 3-hop rung carries the same check. Its control was measured in the same mixed setting at "flat to
++5%, noisy", so it stands; a re-check there in this mixed form would settle it.
+
+### WHAT IS LEFT OPEN
+
+The 2-hop ordered rung still materializes: 57 MiB at 50,000 nodes / fanout 4, about 1 KiB per row returned. A fix
+would have to keep the walk's source loop byte-identical: for example a separate walk function for the ordered page,
+since JSC shares compiled code across closures of the SAME function. That duplication was not attempted for a 28 MiB
+prize.
+
+GATES. None needed: every code change was reverted before commit (`git checkout` of the three executor files and the
+test), and HEAD's gates were re-confirmed: `lint` 0, `check` 0, item 2887's test 5 / 5.
+
 ## Item 2888: SHIPPED (TS MEMORY) — a grouped `sum` / `avg` on the general TS projection kept EVERY member `Binding` until the group finished: `RETURN a.k AS g, sum(z.k)` over three hops peaked 396 MiB at 50,000 nodes / fanout 4. Groups now buffer only the argument VALUES and finish through the array path's own `aggregateOverValues`: 101 MiB, answers bit-identical, the same or faster. A first version put the buffered fold in `foldedAggs` and would have been a WRONG ANSWER on the chain level fold
 
 ### HOW IT WAS FOUND
