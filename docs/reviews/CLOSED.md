@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2905: SHIPPED — a LEADING `is(pred)` in a projected walk's residual filters the walk's cursor and re-dispatches the rest, so every fused fold now works behind a value filter: 3-hop `values(k).is(gt(50)).sum()` 121.6-124.5 -> 36.9 ms, `.max()` / `.groupCount()` / `.dedupe().count()` 128-138 -> 40-43, bare `is(...)` rows 151-155 -> 45 (3-3.5x)
+
+### FOUND BY the second residual census (TS Gremlin, 3 hops, 50,000 nodes, fanout 4)
+
+```text
+    sum (floor) 33.2     is(gt50).count 4.7 (already rewritten)
+    is(gt50) then: sum 124.2  dedupe.count 130.0  max 135.6  groupCount 129.3   <- this item
+    element projections: label().groupCount 1137  values(k,n).sum 1224  valueMap(k).count 1195
+                         project('a').by('k').count 1285                           <- OPEN, next
+    smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  id().dedupe.count 87.6   (open)
+```
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `fusedProjectedResidual` peels a leading `is(pred)`. It wraps the walk in `filteredProjectedWalk` and calls itself
+  on the rest. With nothing left, it returns the filtered walk as rows. A shape no arm claims after the filter still
+  returns `undefined`, so the generic pipeline runs from the UNFILTERED walk exactly as before (control flat: 131-133
+  -> 134).
+- `filteredProjectedWalk` has three paths:
+  - its cursor pulls the inner cursor's chunks into its own buffer and compacts survivors into the caller's. The inner
+    walk still never calls consumer code (item 2900);
+  - its iterator filters lazily;
+  - `drain` is an ARROW, not a method. Callers destructure `drain` off the walk, and the first version's `this`-based
+    method threw on the bare `is(...)` rows. The A/B probe's rows case caught that before any test.
+- The test is `specializePredicate` when it applies, else `matches`, which is the generic `is`'s predicate. `matches`
+  cannot throw (item 930), so filtering ahead of a fold changes no answer and no fault.
+
+### MEASURED (median of 5, 2 alternated rounds; then the mixed probe)
+
+```text
+                                       PRE              POST
+    is(gt50).sum                       121.6 / 124.5    36.9 / 36.9
+    is(gt50).dedupe.count              128.3 / 130.2    40.5 / 40.2
+    is(gt50).max                       138.1 / 136.7    42.8 / 42.4
+    is(gt50).groupCount                133.9 / 130.6    42.1 / 40.9
+    is(gt50) rows                      154.4 / 150.8    45.4 / 45.3
+    is(within(1,5,9)).sum              117.1 / 118.6    69.0 / 69.3    (within is not specialized)
+    is(gt10).is(lt60).sum              152.6 / 153.9    44.5 / 44.0
+    x1 is(gt50).sum                      8.9 / 9.7       6.9 / 6.7
+    controls: sum 32.4-34.3 / 32.6-33.2; is.count 4.4-4.5 / 4.7; is.skip(3).count (declines) 131-133 / 134
+    mixed probe, both orders: is.sum 36.1-36.7, is.groupCount 40.1-40.3, all others unchanged; per-run series
+    with the is-shapes LAST of eight: 38 37 36 36 ... and 40 40 40 ...  -- no warm-up window
+```
+
+### TEETH (`executor/projected-is-filter.test.ts`, new)
+
+Outcomes — the rows' JSON, or the thrown message — are compared against the generic `fold().unfold()`-forced path:
+
+- at 1-3 hops, with eleven tails (rows, count, sum, max, min, groupCount, dedupe, dedupe.count, order.limit, tail,
+  fold);
+- with five predicates (`gt`, `lt`, `within` with a string and null, `neq` with a string, `between`);
+- over a mixed number / string / null fixture, so `sum` over strings FAULTS identically;
+- for chained `is`;
+- across chunks.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    cursor keeps the REJECTED values          20 fail
+    cursor resets its inner index per call     1 fail (the cross-chunk test)
+    the filtered walk not passed on           26 fail
+    iterator path ignores the predicate        5 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3085 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2904: SHIPPED (5-12.7x) — TS Gremlin `math()` re-parsed its expression for EVERY traverser. Expressions whose only name is `_` are now parsed once into a cached closure tree: 3-hop `values(k).math('_ + 1').sum()` 947-978 -> 191-193 ms, a longer expression 3274-3292 -> 257-260, one hop 70-75 -> 13.7-15.5. Answers bit-identical
 
 ### FOUND BY item 2896's census row (`math.sum 968` against `sum 32`)

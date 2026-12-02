@@ -29,6 +29,7 @@ import {
   countProjectedWalk,
   dedupeCountProjectedWalk,
   dedupeProjectedWalk,
+  filteredProjectedWalk,
   foldProjectedList,
   foldProjectedMinMax,
   foldProjectedNumeric,
@@ -2805,6 +2806,18 @@ const fusedProjectedResidual = (
    * `sum`/`mean` add through `asNumber`, so a single accumulator would have to branch per element on
    * a decision the gate already made per plan.
    */
+  // A LEADING `is(pred)` filters the walk and hands the rest back to this same dispatch (item 2905), so
+  // every residual below can sit behind one. A shape no arm claims after it still returns `undefined`
+  // and runs the generic pipeline from the unfiltered walk, exactly as before.
+  const [lead] = projected.rest;
+
+  if (lead?.kind === 'is') {
+    const values = filteredProjectedWalk(projected.values, lead.pred);
+    const rest = projected.rest.slice(1);
+
+    return rest.length === 0 ? values : fusedProjectedResidual({ values, rest }, effective, ctx);
+  }
+
   const folded = fusableProjectedAggregate(projected.rest);
 
   if (folded !== undefined) {

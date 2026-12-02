@@ -1,8 +1,8 @@
 import { HAS_SURROGATE, isElement, type Graph } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
-import type { By, Step } from '../ast.js';
-import { compareTotal } from '../predicates.js';
+import type { By, Predicate, Step } from '../ast.js';
+import { compareTotal, matches, specializePredicate } from '../predicates.js';
 import type { HopWalk } from './hop-values.js';
 import {
   evalBy,
@@ -19,7 +19,7 @@ import {
   reducedKeyComparator,
   reducedValueComparator,
 } from './sort-key-specialize.js';
-import { cursorBuffer } from './walk-cursor.js';
+import { cursorBuffer, drainCursor } from './walk-cursor.js';
 
 /** Coerce a numeric-aggregate element, throwing on a non-number (TinkerPop's
  * `sum`/`mean` require `Number`s and raise on anything else, rather than
@@ -914,6 +914,88 @@ export const tailProjectedWalk = (values: HopWalk, n: number): unknown[] => {
   }
 
   return out;
+};
+
+/**
+ * A projected walk FILTERED by `is(pred)` (item 2905): the same values in the same order, minus those the
+ * predicate rejects, so every fused residual can sit behind an `is`. The generic step is
+ * `filterTraverser(stream, (t) => matches(step.pred, t.value))`, and `matches` cannot throw (item 930),
+ * so filtering ahead of the fold changes no answer and no fault.
+ *
+ * The cursor pulls the inner walk's chunks into its own buffer and compacts survivors into the caller's,
+ * so the inner walk still never calls consumer code (item 2900).
+ */
+export const filteredProjectedWalk = (values: HopWalk, pred: Predicate): HopWalk => {
+  const keep = specializePredicate(pred) ?? ((v: unknown): boolean => matches(pred, v));
+  const inner = values.cursor;
+  const cursor =
+    inner === undefined
+      ? undefined
+      : (): ((buf: unknown[]) => number) => {
+          const next = inner();
+          const tmp = cursorBuffer();
+          let m = 0;
+          let i = 0;
+
+          return (buf: unknown[]): number => {
+            const cap = buf.length;
+            let k = 0;
+
+            for (;;) {
+              if (i >= m) {
+                m = next(tmp);
+                i = 0;
+
+                if (m === 0) {
+                  return k;
+                }
+              }
+
+              while (i < m && k < cap) {
+                const v = tmp[i];
+
+                i += 1;
+
+                if (keep(v)) {
+                  buf[k] = v;
+                  k += 1;
+                }
+              }
+
+              if (k === cap) {
+                return k;
+              }
+            }
+          };
+        };
+
+  return {
+    *[Symbol.iterator]() {
+      for (const v of values) {
+        if (keep(v)) {
+          yield v;
+        }
+      }
+    },
+    // NOT a method using `this`: callers destructure `drain` off the walk (`const { drain } = values`),
+    // which leaves `this` undefined. The first version did, and threw on the bare `is(pred)` rows.
+    drain: (): unknown[] => {
+      if (cursor !== undefined) {
+        return drainCursor(cursor());
+      }
+
+      const out: unknown[] = [];
+
+      for (const v of values) {
+        if (keep(v)) {
+          out.push(v);
+        }
+      }
+
+      return out;
+    },
+    cursor,
+  };
 };
 
 /** Count without a traverser: the drained array's length, or one counting pass. */
