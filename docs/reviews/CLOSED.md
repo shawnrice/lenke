@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2803: SHIPPED — a `varLengthProjection` rung: a row-returning ONE-segment quantified hop reading only its far end is enumerated over the cached CSR — `project var-length 1-3 hops + start filter [ENUMERATES]` 224.8-229.2 -> 61.2-63.4 ms (3.6x)
+
+### WHY A RUNG
+
+The row (~344,000 rows from ~N/90 seeds, `{1,3}` over degree 5) read 231 ms TS against native's 26.8, ~670 ns a row.
+Items 733/735/736 profiled the general matcher on it as "three comparable thirds, no hot spot" — walk, binding, yield —
+and nothing else answered the shape: `hop2Projection` and `chainProjection` both refuse a quantifier (`plainRel`). So the
+lever is not a tweak to the matcher but a route that replaces all three thirds.
+
+### THE RUNG (`packages/gql/src/executor/var-length-projection.ts`)
+
+Admits: one segment; a single edge type, `->` or `<-`; a finite quantifier with `min >= 1`; nothing on the relationship;
+a plain far node (label allowed); TRAIL (the default) or WALK; any start label plus an inline start filter through
+`gateWith`; no clause `WHERE`; a plain row projection (no DISTINCT / ORDER / paging / aggregate) whose items read only
+the far variable. It walks depth-first over `csrFor(graph, direction === 'in', [type])` with ONE reused binding and
+`projectRow` per emitted path. One row per PATH. TRAIL forbids a repeated edge, and over one type in one direction an
+edge IS its CSR position, so the test is "is `k` already on the stack" — parallel edges are distinct slots, a self-loop
+is one slot usable once. Only the endpoint is label-tested.
+
+It DECLINES AT RUN TIME (returns `null`, the general matcher answers) while the CSR is cold and the shape's ask history
+does not say a build amortizes — items 1889/2093's policy under `csrHopRoute`'s key. So a first ask is unchanged.
+
+Registered in `rewrites.ts` / `core.ts`; dispatched FIRST in `deepWidthReductions` (`clauses.ts`), which is exactly
+its position after `chainProjection` in `fastPath`'s order — hoisted there because `fastPath` hit its complexity cap
+(36 against 35), the ninth such hoist. Disjoint from every rung in that function, which all answer aggregating
+projections.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by its registration line and rebuilt)
+
+```text
+    row                                                   HEAD           POST
+    project var-length 1-3 hops + start filter [ENUM.]    229.2 / 224.8  61.2 / 63.4
+    traverse 1-hop project               (control)         14.9 / 23.6   18.1 / 19.2   (under 25 ms: >10% noise)
+    count var-length 1-3 hops [WALK]     (control)               -        6.7 / 6.7   (a count; this rung refuses it)
+```
+
+### TEETH
+
+New `var-length-projection.test.ts`, oracle by BRUTE FORCE from the edge list (item 2801's lesson: an engine spelling
+"the rung refuses" can take the same route): 60 random multigraphs with self-loops, parallel edges and a second edge
+type; TRAIL and WALK; both directions; random `{min,max}` with min 1-2; four start/far label and inline-filter
+combinations; each asked THREE times — 2,880 comparisons as multisets, more than 400 non-empty. The rung was confirmed
+REACHED (2,300 executions under a temporary trace) before mutating. Six mutants, all caught: `no-trail`,
+`ignore-far-label`, `ignore-start-pred`, `ignore-min`, `wrong-orientation`, `stack-off-by-one`.
+
+`routes-fired.test.ts`'s detector census failed as designed (38 -> 39) and gains a `quantified hop projection` case.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5841 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2802: SHIPPED — the start-keyed DISTINCT walk gets item 2801's CSR reach test: `query: distinct over a reversed hop` 54.9-55.5 -> 3.3-3.4 ms, closing the 16x spelling gap item 2801 opened (both spellings now 3.3)
 
 ### THE GAP

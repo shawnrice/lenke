@@ -119,6 +119,7 @@ import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { detectVarLengthCount } from './var-length-count.js';
+import { detectVarLengthProjection } from './var-length-projection.js';
 
 /**
  * Attribute a MULTI-PATTERN clause's `WHERE` conjuncts to the patterns they constrain, so the
@@ -3058,6 +3059,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     hopProjection: detectHopProjection(fast, clauses),
     hop2Projection: detectHop2Projection(fast, clauses),
     chainProjection: detectChainProjection(fast, clauses),
+    varLengthProjection: detectVarLengthProjection(fast, clauses),
     /*
      * `RETURN DISTINCT <far>.<k>` off the SAME recurrence (item 2119) — the row twin of the fold
      * below, which the row spelling was paying 27x to do without.

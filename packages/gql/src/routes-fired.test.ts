@@ -133,6 +133,13 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L)-[:R]->(b)-[:R]->(c)-[:R]->(d)-[:R]->(e) RETURN e.k AS k',
       ['chainProjection'],
     ],
+    // Item 2803: ONE quantified segment returning rows. Disjoint from the two rows above — both of
+    // those rungs refuse a quantifier — so a quantified hop reaches only this one.
+    [
+      'quantified hop projection',
+      'MATCH (a:L)-[:R]->{1,3}(b) RETURN b.k AS k',
+      ['varLengthProjection'],
+    ],
     /**
      * `count(DISTINCT …)` OVER A CHAIN — item 1824. These two rungs are the reason this file's
      * count went 21 -> 23, and they are the ONLY compile-time guard on the route: removing the
@@ -779,7 +786,7 @@ describe('every fast-path detector fires for its own shape', () => {
 
   // Every one is covered by the table above. Asserted rather than claimed, so a
   // detector added later without a route case fails HERE instead of going unguarded.
-  it('covers all thirty-eight detectors', () => {
+  it('covers all thirty-nine detectors', () => {
     const covered = new Set(CASES.flatMap(([, , want]) => want));
     const all = new Set(
       Object.keys(
@@ -796,7 +803,8 @@ describe('every fast-path detector fires for its own shape', () => {
     // 35 -> 36 at item 2119 (`chainDistinctLevels`).
     // 36 -> 37 at item 2123 (`optionalGroupedHopCount`).
     // 37 -> 38 at item 2151 (`shortestEndpointCount`).
-    expect(all.size).toBe(38);
+    // 38 -> 39 at item 2803 (`varLengthProjection`).
+    expect(all.size).toBe(39);
   });
 });
 

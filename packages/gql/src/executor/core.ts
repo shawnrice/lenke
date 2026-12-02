@@ -5788,6 +5788,11 @@ export type CLinear = {
    */
   chainProjection: RowsFn | null;
   /**
+   * A row-returning ONE-segment quantified hop reading only its far end (item 2803), enumerated over
+   * the cached CSR. `RowsFn`: it declines at execution time while the CSR is cold and unasked-for.
+   */
+  varLengthProjection: RowsFn | null;
+  /**
    * The same chain under `count(DISTINCT <expr over the far end>)` — item 1824. Disjoint from
    * `chainProjection` by construction: that rung refuses an aggregating projection and this one
    * requires one.

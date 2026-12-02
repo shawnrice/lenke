@@ -2154,6 +2154,16 @@ const optionalHopCounts = (linear: CLinear, graph: Graph, params: Params): Row[]
 };
 
 const deepWidthReductions = (linear: CLinear, graph: Graph, params: Params): Row[] | undefined => {
+  // Item 2803's row-returning quantified hop. FIRST HERE because it sits right after `chainProjection`
+  // in `fastPath`'s order and `fastPath` is at its complexity cap — the ninth hoist of that kind. It is
+  // disjoint from every rung in this function (each answers an AGGREGATING projection; this one refuses
+  // one) and from the two projection rungs above it (each refuses a quantified hop through `plainRel`).
+  const varLengthRows = declinableRung(linear.varLengthProjection, graph, params);
+
+  if (varLengthRows !== undefined) {
+    return varLengthRows;
+  }
+
   /*
    * ABOVE `chainFoldedAggregate`, WHICH ANSWERS THE SAME SHAPES BY WALKING EVERY PATH. This arm
    * is a level recurrence — O(k·(|V| + |E|)) against O(paths) — and measured 234-1515x on its hand
