@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2894: SHIPPED — item 2892's `forEach` lever in `countProjectedBag`: Gremlin `values(k).aggregate(x).count()` over three hops held every value TWICE (the drained array, then the bag). It now pushes straight into the bag: 56 -> 22 MiB and 65-68 -> 52 ms at 50,000 nodes / fanout 4
+
+### WHAT WAS SURVEYED (the remaining drain consumers in `aggregation.ts`, after items 2892-2893)
+
+```text
+    MECH=cap CAP_STEP=2, 3 hops, fanout 4, N=50,000          the query needs
+    count()                                                  4 MiB    (control)
+    values(k).count()                                        2 MiB    (rewritten to hasKey; no drain)
+    values(k).aggregate(x).count()   countProjectedBag      56 MiB    <- the bag (needed) + a drained copy (not)
+    values(k).dedup().count()                                no reading: the cap child printed none, like
+                                                             item 2892's `mean`; not investigated here
+```
+
+- `countProjectedWalk` already prefers the walk's `count()`.
+- `barrierProjectedBag` RETURNS its drained array, so the copy is its answer.
+- `foldProjectedList`'s array IS `fold()`'s answer.
+
+None of those three is a lever.
+
+### THE CHANGE
+
+When the walk offers `forEach`, `countProjectedBag` pushes each value into the bucket and returns the number pushed in
+THIS run. It returns `into.length - before`, not the bucket's length, so a bucket that already holds values still
+counts right. The values and their order are the same, so the bag is identical. The sink is built only inside that
+branch, item 2893's lesson for a sub-millisecond fallback.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4; answers identical)
+
+```text
+                                  PRE                       POST
+    3-hop aggregate(x).count()    68.5 / 65.2 / 66.1 ms     52.2 / 51.9 / 52.1     1.27x (median of 15)
+      MECH=cap, the query needs   56 MiB                    22 MiB                 the bag itself remains
+    1-hop aggregate(x).count()    3.6 / 3.7 / 3.7 / 3.6     3.6 / 3.6 / 3.4 / 3.5  fallback, flat (median of 61)
+    3-hop sum (control)           35.3-35.9                 35.5-36.2
+```
+
+The first 15-rep reading put the one-hop fallback at 3.5 -> 3.7-4.3. That was re-measured at 61 reps, alternated,
+before any conclusion, and it is flat.
+
+### TEETH: THE FIRST MUTANT RUN CAUGHT NOTHING, AND THAT WAS THE TEST'S GAP
+
+The fused shape never reads its bag, and every existing direct test used a hand-built walk with no `forEach`. So all
+three mutants passed 2956 / 2956:
+
+- the bag left empty;
+- returning the bucket's length;
+- the bag reversed.
+
+`bag-count-fusion.test.ts` gains a direct test on a walk whose `drain` and iterator THROW. It pins the contents,
+order, append, and this-run count. Each mutant now fails it (1 fail each).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2957 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2893: SHIPPED — item 2892's `forEach` lever in `foldProjectedMinMax`: Gremlin `values(k).min()` / `max()` over three hops 58.7-60.5 -> 34.0-34.6 ms (1.73x) and 36 -> 2 MiB at 50,000 nodes / fanout 4. A string key is flat; the scan / one-hop fallbacks stay within noise ONLY because the sink closure is created inside the `forEach` branch
 
 ### THE CHANGE (`packages/gremlin/src/executor/aggregation.ts`)

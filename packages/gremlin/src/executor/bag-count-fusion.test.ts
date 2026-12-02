@@ -162,6 +162,34 @@ describe('aggregate/store + count fusion (item 2069)', () => {
     expect(ctx.sideEffects.get('x')).toStrictEqual([10, 20, 30, 10, 20, 30]);
   });
 
+  test('`countProjectedBag` on a walk with `forEach` (item 2894) fills, orders, appends and counts the same', () => {
+    /*
+     * The hop-chain walks offer `forEach`, and the fold pushes into the bag from it instead of draining.
+     * `drain` and the iterator THROW here, so this proves the `forEach` arm is the one taken. Asserted as
+     * for the drained arm above: contents, ORDER, APPEND to an existing bucket, and a count of THIS run's
+     * values only, not the bucket's length.
+     */
+    const ctx = { sideEffects: new Map<string, unknown[]>() };
+    const walk = {
+      [Symbol.iterator]: (): Iterator<unknown> => {
+        throw new Error('iterated');
+      },
+      drain: (): unknown[] => {
+        throw new Error('drained');
+      },
+      forEach: (sink: (value: unknown) => void): void => {
+        for (const v of [10, 20, 30]) {
+          sink(v);
+        }
+      },
+    };
+
+    expect(countProjectedBag(walk, 'x', ctx)).toStrictEqual([3]);
+    expect(ctx.sideEffects.get('x')).toStrictEqual([10, 20, 30]);
+    expect(countProjectedBag(walk, 'x', ctx)).toStrictEqual([3]);
+    expect(ctx.sideEffects.get('x')).toStrictEqual([10, 20, 30, 10, 20, 30]);
+  });
+
   test('`countProjectedBag` works on a walk with NO drain, and agrees with the drained one', () => {
     /*
      * THE GENERAL ARM IS NOT DEAD CODE: `values.drain === undefined` falls back to spreading the

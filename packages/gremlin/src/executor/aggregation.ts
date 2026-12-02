@@ -622,6 +622,24 @@ export const countProjectedBag = (
   key: string,
   ctx: { readonly sideEffects: Map<string, unknown[]> },
 ): unknown[] => {
+  // `forEach` FIRST (item 2894, item 2892's lever): the walk pushes straight into the bag, so the values
+  // are held once rather than twice (the drained array AND the bag) — 56 -> ~30 MiB for 3.2M values. Same
+  // values, same order, so the bag is identical. The sink is built only on this branch (item 2893).
+  if (values.forEach !== undefined) {
+    if (!ctx.sideEffects.has(key)) {
+      ctx.sideEffects.set(key, []);
+    }
+
+    const into = ctx.sideEffects.get(key)!;
+    const before = into.length;
+
+    values.forEach((value) => {
+      into.push(value);
+    });
+
+    return [into.length - before];
+  }
+
   const drained = values.drain === undefined ? [...values] : values.drain();
 
   if (!ctx.sideEffects.has(key)) {
