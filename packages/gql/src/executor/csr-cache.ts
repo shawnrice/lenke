@@ -502,3 +502,28 @@ export const twoHopCsrProduct = (
 
   return csrAskedBefore(graph, key) ? twoHopUnfilteredCsrCount(graph, spec) : null;
 };
+
+/**
+ * A vertex's degree over `types` in the direction a far-keyed hop arrives (`out` hop -> the far vertex's
+ * IN-edges) from the cached CSR, or `null` while the tables are cold and unasked-for (item 2805). Keyed as
+ * `csrHopRoute` keys these tables, so every route reading them shares one ask history.
+ */
+export const csrDegree = (
+  graph: Graph,
+  out: boolean,
+  types: string[] | undefined,
+): ((v: Vertex) => number) | null => {
+  const key = `hop:${out ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`;
+
+  if (!csrIsBuilt(graph, out, types) && !csrAskedBefore(graph, key)) {
+    return null;
+  }
+
+  const { off, idx } = csrFor(graph, out, types);
+
+  return (v: Vertex): number => {
+    const at = idx.get(v);
+
+    return at === undefined ? 0 : off[at + 1] - off[at];
+  };
+};

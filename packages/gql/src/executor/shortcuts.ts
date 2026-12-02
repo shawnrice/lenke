@@ -68,7 +68,7 @@ import type {
   Row,
 } from './core.js';
 import { compileExpr, compilePredicate, specializeNarrowPred, percentileFraction } from './core.js';
-import { twoHopCsrProduct } from './csr-cache.js';
+import { csrDegree, twoHopCsrProduct } from './csr-cache.js';
 import { bareNodeCount } from './exists-hop-count.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { filteredChainCsrApplies, filteredChainCsrCount } from './filtered-chain-csr.js';
@@ -1667,6 +1667,12 @@ const farOnlyHopCount = (scan: HopScan, farVar: string | undefined): number => {
   // The FAR-side drive, so the box is the opposite of the near one above — reading it off the
   // wrong side is a wrong answer, not a slow one.
   const boxOf = (v: Vertex): Map<string, Set<Edge>> | undefined => (out ? v.adjTo : v.adjFrom);
+  // THE DEGREE FROM THE CACHED CSR (item 2805). Reading it through the vertex's adjacency getter, a type
+  // Map and a Set's size was the dominant frame of this route's profile — ~40 ms over 200,000 vertices
+  // against the 2.7 ms the same filter costs on a plain scan. Under items 1889/2093's ask-history gate (a
+  // cold build is O(|V| + |E|)), the degree is `off[i + 1] - off[i]` instead.
+  const degree =
+    csrDegree(graph, out, types) ?? ((v: Vertex): number => degreeOfTypes(boxOf(v), types));
   // Hoisted out of the loop: one polymorphic load per query rather than per candidate.
   const lifted = pred.farLifted;
   let n = 0;
@@ -1720,14 +1726,14 @@ const farOnlyHopCount = (scan: HopScan, farVar: string | undefined): number => {
       }
     } catch (e) {
       // See the twin: re-throw only where the old walk would have evaluated this vertex.
-      if (degreeOfTypes(boxOf(v), types) > 0) {
+      if (degree(v) > 0) {
         throw e;
       }
 
       continue;
     }
 
-    n += degreeOfTypes(boxOf(v), types);
+    n += degree(v);
   }
 
   return n;

@@ -117931,7 +117931,7 @@ both. **None of that is aggregate-specific.**
 
 GATES. `bun run fmt` 0, `bun run check` 0. One probe (five arms, one fixture); no production change.
 
-## Item 2355 — **THE BENCH's LARGEST RATIO IS CLOSED BY READING: `traverse 1-hop + filter` at 40.5x is STABLE (41.0 and 46.2 recorded previously), its user-facing half is already a guide rule I wrote this stretch, and its native half is off-mandate. Plus a caveat on my own item 2353: that bench's noise floor is >10% for rows under ~150 ms, and four of its five highest-ratio rows are smaller than that **(and item 2371 refines the other half: the <1.5% figure is WITHIN one invocation; ACROSS invocations with a rebuild, large rows move up to 7%)****
+## Item 2355 — ~~**THE BENCH's LARGEST RATIO IS CLOSED BY READING:~~ **TAKEN at item 2805 (41 -> 6.6 ms via the CSR degree; the "floor" predated the shared CSR)** — **THE BENCH's LARGEST RATIO IS CLOSED BY READING: `traverse 1-hop + filter` at 40.5x is STABLE (41.0 and 46.2 recorded previously), its user-facing half is already a guide rule I wrote this stretch, and its native half is off-mandate. Plus a caveat on my own item 2353: that bench's noise floor is >10% for rows under ~150 ms, and four of its five highest-ratio rows are smaller than that **(and item 2371 refines the other half: the <1.5% figure is WITHIN one invocation; ACROSS invocations with a rebuild, large rows move up to 7%)****
 
 Item 2353 nominated this row — the sweep's largest TS/ffi ratio at 41.4 ms against 1.0. A neighbouring
 row made it look sharper still: `traverse 1-hop project` runs at **0.10x** (TS _ten times faster_ than
@@ -134150,6 +134150,50 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2805: SHIPPED — the far-filtered one-hop count (`farOnlyHopCount`) reads each passing vertex's degree from the cached CSR under the ask-history gate: `traverse 1-hop + filter` 41.2-41.7 -> 6.5-6.6 ms (6.3x). Item 2355 had closed this row BY READING as a stable data-layout floor
+
+### WHY IT WAS STILL OPEN
+
+Items 311 and 2355 called `MATCH (a:Person)-[:KNOWS]->(x) WHERE x.age > 45 RETURN count(*)` a ~13x data-layout floor:
+Map adjacency, no closed form under a predicate. Both were right about the matcher and neither priced the CSR, which
+items 1889/2093 made a shared, cached, ask-gated structure long after 311. The route is already O(vertices) — it
+filters each far vertex once and adds its degree — and its profile was one frame: `degreeOfTypes` at 18% self with
+`farOnlyHopCount` at 14%, reading the degree through the vertex's adjacency getter, a type Map and a Set's size. The
+same filter on a plain scan (`MATCH (x:Person) WHERE x.age > 45 RETURN count(*)`) costs 2.7 ms.
+
+### THE CHANGE
+
+`csrDegree(graph, out, types)` (new, `csr-cache.ts`): the degree over `types` in the direction the hop ARRIVES at the
+far vertex, as `off[i + 1] - off[i]` through the CSR's `idx`, or `null` while the tables are cold and unasked-for —
+keyed as `csrHopRoute` keys them, so every route reading these tables shares one ask history. `farOnlyHopCount` uses
+it for both of its degree reads (the count and the throw-parity check) and falls back to `degreeOfTypes` on `null`.
+Untyped hops (`-[]->`, every type) and unions (`[:T|U]`) are their own CSR shapes. It lives in `csr-cache.ts` because
+`shortcuts.ts` hit its 3,000-line cap.
+
+### MEASURED
+
+Probe (200,000 x 5, median of 11): far filter 40.58 -> 6.79 ms, same answer (488,840). Bench, TS, best of 7, two
+alternated rounds, each arm asserted by `export const csrDegree` and rebuilt:
+
+```text
+    row                                   HEAD          POST
+    traverse 1-hop + filter               41.2 / 41.7   6.6 / 6.5
+    traverse 1-hop + start filter          31.9 / 29.2  30.9 / 30.9   (control — a different route; next item)
+    count distinct           (control)      3.0 / 3.0    2.9 / 3.3
+```
+
+### TEETH
+
+New `far-hop-count-csr.test.ts`: 50 random multigraphs (self-loops, parallel edges, isolated vertices, missing values),
+four type spellings (`:T`, none, `:T|U`, `:W`), both directions, each asked THREE times against a brute-force count
+from the edge list — 1,200 comparisons; the CSR degree confirmed REACHED 800 times under a temporary trace. Mutants:
+`wrong-orientation`, `ignore-types`, `off-by-one` caught; `missing-is-one` (a vertex absent from `idx` counts 1)
+SURVIVES and is EQUIVALENT — the CSR's index covers every live vertex and is rebuilt per topology version, so a
+candidate is never absent.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5842 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
 
 ## Item 2804: CENSUS + REGRESSION PASS after items 2795-2803 — every shipped win holds in the full sweep, and four apparent TS regressions (up to 2.3x in-sweep) all isolate to baseline: in-sweep inflation, not a change
 
