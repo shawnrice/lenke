@@ -1404,12 +1404,22 @@ export const matchPattern = function* (
   const seedDriver = pickSeedDriver(pattern, selector);
 
   if (seedDriver) {
+    // THE SHORTEST SELECTORS MAY SEED FROM THE FAR END (item 2822). They keep one path (or every shortest one)
+    // per endpoint PAIR, and a shortest path read backwards is a shortest path between the same pair, so
+    // `orient` — which only reverses what `reversibleQuantified` admits (no path or relationship variable to
+    // expose WHICH path) — is answer-preserving here. Bare `ANY` (per ONE endpoint) and `SHORTEST k` are not
+    // per-pair-symmetric and keep the written start. A far anchor read 210 ms at 20,000 vertices, seeded from
+    // every start.
+    const path =
+      pattern.pathVar === undefined && (selector === 'anyShortest' || selector === 'allShortest')
+        ? orient(graph, pattern, binding, params)
+        : pattern;
     const seeds: Iterable<Vertex> =
-      pattern.start.variable && binding.has(pattern.start.variable)
-        ? [binding.get(pattern.start.variable) as Vertex]
-        : seedVertices(graph, pattern.start, binding, params);
+      path.start.variable && binding.has(path.start.variable)
+        ? [binding.get(path.start.variable) as Vertex]
+        : seedVertices(graph, path.start, binding, params);
 
-    const gate = seedGate(pattern, pattern, params, graph);
+    const gate = seedGate(pattern, path, params, graph);
 
     // REJECT BEFORE `matchNode` ALLOCATES (item 631). `matchNode` builds the new binding with
     // `withBinding` — a fresh `Map` — BEFORE testing the predicate, so a selective predicate
@@ -1419,7 +1429,7 @@ export const matchPattern = function* (
     // The check sits HERE rather than inside `matchNode` because `matchNode` has ten call
     // sites and is itself hot: putting it there cost a predicate that cannot use it 0.86x,
     // reproducibly, by growing the function. Here it is paid only by the loop that scans.
-    const pre = pattern.start.pred;
+    const pre = path.start.pred;
     const preFilter = pre.eqProps !== undefined || pre.cmpProps !== undefined;
 
     for (const seed of seeds) {
@@ -1427,10 +1437,10 @@ export const matchPattern = function* (
         continue;
       }
 
-      const seeded = matchNode(binding, pattern.start, seed, params, graph);
+      const seeded = matchNode(binding, path.start, seed, params, graph);
 
       if (seeded && (gate === undefined || gate(seeded))) {
-        yield* seedDriver(graph, pattern, seed, seeded, params);
+        yield* seedDriver(graph, path, seed, seeded, params);
       }
     }
 

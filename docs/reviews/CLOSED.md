@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2822: SHIPPED — the shortest selectors' seed-driver branch now ORIENTS too: a far-anchored `MATCH ANY SHORTEST (a)-[:KNOWS]->{1,2}(b) WHERE b.uid = $k RETURN count(*)` 210.7 -> 0.15 ms at 20,000 vertices (~1,400x)
+
+### WHY ITEM 2821 DID NOT REACH IT
+
+`matchPattern` sends a selector with a dedicated driver (`pickSeedDriver`: ANY SHORTEST, ALL SHORTEST, bare ANY,
+SHORTEST k) down a separate branch that seeds from the WRITTEN start and never called `orient`. So item 2821's
+reversal could not apply, and a far anchor BFSed from every start: 214.6 ms before 2821, 210.7 after.
+
+### THE CHANGE (`matching.ts`)
+
+In that branch, `ANY SHORTEST` and `ALL SHORTEST` (and nothing else) take `orient(graph, pattern, …)` — which still
+only reverses what item 2821's `reversibleQuantified` admits — and the seeds, the `seedGate`, the pre-filter and the
+driver all read the ORIENTED path, exactly as the general branch does. Both selectors are per endpoint PAIR, and a
+shortest path read backwards is a shortest path between the same pair; with no path or relationship variable admitted,
+WHICH shortest path was chosen is unobservable. Bare `ANY` (per ONE endpoint) and `SHORTEST k` keep the written start.
+
+### MEASURED (`far2821.ts`, 20,000 x 5, hash index on `uid`, identical checksums)
+
+```text
+    far-anchored ANY SHORTEST {1,2} count     214,569 us (pre-2821)   210,676 (2821)   152.3 us (2822)
+    far-anchored project rows (2821)          unchanged: 551.8 / 132.3 / 278.3 us
+    ANY SHORTEST 1-6 hops            (bench)  5.9 ms       ANY SHORTEST count, no WHERE (bench)  8.8 ms   (controls)
+```
+
+### TEETH
+
+`orient-quantified.test.ts` (item 2821) already compares ANY SHORTEST, ALL SHORTEST and bare ANY against the unindexed
+twin; the new branch reversed 279 times under a trace. Mutants: admitting bare `ANY` into this branch fails 2 (it
+dedups per one endpoint, so reading from the far end changes the answer); gating with the WRITTEN pattern instead of the
+oriented one (`seedGate(pattern, pattern, …)`) SURVIVES and is EQUIVALENT by `seedGate`'s own design — the prefilter
+then names an unbound variable, faults, and a fault KEEPS the seed; the clause `WHERE` decides every row.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5851 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2821: SHIPPED — `orient` now walks a single QUANTIFIED segment from a far end that seeks narrower: a quantified projection anchored on an indexed far key 173-257 ms -> 0.12-0.56 ms (310-2,100x), and an `ACYCLIC {1,3}` one 1,348 -> 0.18 ms (7,400x), at 20,000 vertices
 
 ### HOW IT WAS FOUND
