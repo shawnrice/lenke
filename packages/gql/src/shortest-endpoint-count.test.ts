@@ -692,3 +692,73 @@ describe('the ANY SHORTEST endpoint count (item 2151)', () => {
     expect(Number(after[0].c)).toBeGreaterThan(before);
   });
 });
+
+describe('the CSR breadth-first search agrees with the general matcher on random graphs (item 2800)', () => {
+  // Item 2800 runs the BFS over the cached CSR with a shared stamp array when every vertex is a seed,
+  // or when the tables are already cached — so a NARROW seed takes the CSR route only after a broad
+  // ask has built them. Each graph is asked narrow-cold, broad, then narrow-warm, against `ORDER BY`
+  // (which the rung refuses, so the general matcher answers).
+  let seed = 0x2800;
+  const rnd = (n: number): number => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+
+    return Math.floor((seed / 2147483648) * n);
+  };
+
+  test('40 random multigraphs with loops and parallel edges, both directions, depths 1-3', () => {
+    let nonZero = 0;
+
+    for (let round = 0; round < 40; round += 1) {
+      const g = new Graph();
+      const nv = 2 + rnd(10);
+      const vs = Array.from({ length: nv }, (_, i) => {
+        const labels = ['N'];
+
+        if (rnd(2) === 0) {
+          labels.push('S');
+        }
+
+        if (rnd(2) === 0) {
+          labels.push('F');
+        }
+
+        return g.addVertex({ id: `v${i}`, labels, properties: { k: rnd(4) } });
+      });
+      const ne = rnd(3 * nv);
+
+      for (let k = 0; k < ne; k += 1) {
+        const from = vs[rnd(nv)];
+        const to = rnd(5) === 0 ? from : vs[rnd(nv)];
+
+        g.addEdge({ id: `e${k}`, from, to, labels: [rnd(4) === 0 ? 'U' : 'T'], properties: {} });
+      }
+
+      const hi = 1 + rnd(3);
+
+      for (const [l, r] of [
+        ['-', '->'],
+        ['<-', '-'],
+      ]) {
+        const rel = `${l}[:T]${r}{1,${hi}}`;
+        const asks = [
+          `MATCH ANY SHORTEST (a:S)${rel}(b) RETURN count(*) AS c`,
+          `MATCH ANY SHORTEST (a)${rel}(b:F) RETURN count(*) AS c`,
+          `MATCH ANY SHORTEST (a:S)${rel}(b:F) RETURN count(*) AS c`,
+          `MATCH ANY SHORTEST (a {k: 1})${rel}(b) RETURN count(*) AS c`,
+        ];
+
+        for (const q of asks) {
+          const want = query(g, `${q} ORDER BY c`);
+
+          expect(query(g, q)).toStrictEqual(want);
+
+          if ((want[0] as { c: number }).c > 0) {
+            nonZero += 1;
+          }
+        }
+      }
+    }
+
+    expect(nonZero).toBeGreaterThan(150);
+  });
+});

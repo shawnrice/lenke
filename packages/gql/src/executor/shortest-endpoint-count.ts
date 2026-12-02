@@ -33,8 +33,11 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Clause, Expr, LabelExpr, PathPattern } from '../ast.js';
 import { candidateVertices, matchesLabel } from '../graph-queries.js';
 import type { Params, Row } from './core.js';
+import type { CsrTables } from './csr-cache.js';
+import { csrFor, csrIsBuilt } from './csr-cache.js';
 import type { InlinePred } from './inline-gate.js';
 import { inlineHolds } from './inline-gate.js';
+import { vacuousLabel } from './labels.js';
 import { chainGatesOf, countStarColumn, gateWith } from './shortcuts.js';
 
 /** The pattern shapes this rung answers, with everything it needs pulled out. */
@@ -316,6 +319,86 @@ const reachableCount = (
  * `graph` is read at RUN time, never at compile time: the detector sees only the AST, so the same
  * compiled closure serves a graph that has since been written to.
  */
+/**
+ * `reachableCount` over the cached CSR (item 2800): the same BFS, the same seed rule, but `seen` is a
+ * STAMP array shared by every seed (`stamp[v] === sid` means seen from this seed) and the frontiers are
+ * two reused `Int32Array`s. The `Set<Vertex>` and two arrays per SEED were the cost: 200,000 seeds on
+ * the bench row, each allocating and hashing ~30 vertices.
+ */
+type CsrBfs = {
+  readonly csr: CsrTables;
+  readonly stamp: Int32Array;
+  readonly bufA: Int32Array;
+  readonly bufB: Int32Array;
+};
+
+const reachableCountCsr = (
+  bfs: CsrBfs,
+  seed: number,
+  sid: number,
+  shape: Shape,
+  farLabel: LabelExpr | undefined,
+): number => {
+  const { csr, stamp } = bfs;
+  const { off, nbr, order } = csr;
+  const { min, max } = shape;
+  let frontier = bfs.bufA;
+  let next = bfs.bufB;
+  let fLen = 1;
+  let depth = 0;
+  let count = 0;
+  let seedCounted = false;
+
+  frontier[0] = seed;
+  stamp[seed] = sid;
+
+  while (fLen > 0 && depth < max) {
+    let nLen = 0;
+
+    depth += 1;
+
+    for (let i = 0; i < fLen; i += 1) {
+      const v = frontier[i];
+      const end = off[v + 1];
+
+      for (let k = off[v]; k < end; k += 1) {
+        const n = nbr[k];
+
+        // The seed is pre-stamped so it is never re-expanded, but reaching it again is a real
+        // endpoint (a cycle back), counted once — `reachableCount`'s `seedCounted` rule.
+        if (n === seed) {
+          if (!seedCounted && depth >= min && matchesLabel(order[n], farLabel)) {
+            count += 1;
+            seedCounted = true;
+          }
+
+          continue;
+        }
+
+        if (stamp[n] === sid) {
+          continue;
+        }
+
+        stamp[n] = sid;
+        next[nLen] = n;
+        nLen += 1;
+
+        if (depth >= min && (farLabel === undefined || matchesLabel(order[n], farLabel))) {
+          count += 1;
+        }
+      }
+    }
+
+    const swap = frontier;
+
+    frontier = next;
+    next = swap;
+    fLen = nLen;
+  }
+
+  return count;
+};
+
 export const detectShortestEndpointCount = (
   clauses: readonly Clause[],
 ): ((graph: Graph, params: Params) => Row[] | undefined) | null => {
@@ -359,6 +442,40 @@ export const detectShortestEndpointCount = (
      */
     const farLabel = farLabelIsVacuous(graph, shape.farLabel) ? undefined : shape.farLabel;
     let total = 0;
+    // The CSR route (item 2800) when every vertex is a seed — no start predicate, and a start label
+    // that is absent or vacuous — or when the tables are already cached. A NARROW cold seed keeps
+    // the per-vertex walk: building O(|V| + |E|) tables for a few seeds is item 1889's regression.
+    const inward = !shape.out;
+    const types = [shape.type];
+    const broad =
+      shape.startPred === undefined &&
+      (shape.startLabel === undefined ||
+        (shape.startLabel.kind === 'label' && vacuousLabel(graph, shape.startLabel)));
+
+    if (broad || csrIsBuilt(graph, inward, types)) {
+      const csr = csrFor(graph, inward, types);
+      const n = csr.order.length;
+      const bfs: CsrBfs = {
+        csr,
+        stamp: new Int32Array(n).fill(-1),
+        bufA: new Int32Array(n),
+        bufB: new Int32Array(n),
+      };
+
+      for (const seed of candidateVertices(graph, shape.startLabel)) {
+        if (!inlineHolds(shape.startPred, seed, binding, params, graph)) {
+          continue;
+        }
+
+        const at = csr.idx.get(seed);
+
+        if (at !== undefined) {
+          total += reachableCountCsr(bfs, at, at, shape, farLabel);
+        }
+      }
+
+      return [{ [column]: total }];
+    }
 
     for (const seed of candidateVertices(graph, shape.startLabel)) {
       if (!inlineHolds(shape.startPred, seed, binding, params, graph)) {

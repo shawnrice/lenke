@@ -107399,7 +107399,7 @@ coincide, which is exactly how that mutant first survived.
 the single-seed diamond probe into a test that seeds from all four vertices, where it is 5-and-6. Derived
 in a comment now, as the other three taught.
 
-A bench row was added for the no-`WHERE` form (254.9 TS against ffi's 49.3, **5.18x — OPEN**), beside
+A bench row was added for the no-`WHERE` form (254.9 TS against ffi's 49.3, ~~**5.18x — OPEN**~~ **CLOSED by item 2800: 165 -> 9 ms, TS now ahead of native**), beside
 2149's `WHERE` row which this rung declines, so both arms are guarded.
 
 GATES. `bun run fmt` 0; `bun run check` 0 read unpiped; `bun run test -- --skip-nx-cache` 21/21; 5,247 GQL
@@ -134150,6 +134150,49 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2800: SHIPPED — TS's `ANY SHORTEST … RETURN count(*)` rung runs its per-seed BFS over the cached CSR with one shared stamp array instead of a `Set<Vertex>` per seed: `query: ANY SHORTEST count, no WHERE` 164.6-167.3 -> 8.9-10.1 ms (17x), now ahead of native's 18.5
+
+### THE COST
+
+`shortest-endpoint-count.ts`'s `reachableCount` (item 2151) allocated a `Set<Vertex>`, a frontier array and a next array
+for EVERY seed and walked the `adjFrom`/`adjTo` Maps: 200,000 seeds on the bench row, each hashing ~30 vertices into a
+fresh Set.
+
+### THE CHANGE
+
+`reachableCountCsr`: the same BFS and the same seed rule (the seed is never re-expanded, but reaching it again is ONE
+endpoint), over `csrFor(graph, !out, [type])`, with `seen` as an `Int32Array` stamp shared by every seed (`stamp[v] ===
+sid`, sid = the seed's CSR index, so nothing is ever cleared) and two reused `Int32Array` frontiers. Taken when every
+vertex is a seed — no start predicate, a start label absent or vacuous — or when the CSR is already cached. A NARROW
+COLD seed keeps the old per-vertex walk, because building O(|V| + |E|) tables for a few seeds is item 1889's measured
+regression.
+
+That admission is answer-equivalent (both routes answer identically), so no answer test sees it being wrong; it is a
+two-line boolean beside a comment, not arithmetic worth extracting under `perf-gate-needs-its-own-test`, and the bench
+row and its narrow-seed control below are what watch it.
+
+### MEASURED (TS, best of 7, two alternated rounds, each arm asserted to be its code and rebuilt)
+
+```text
+    row                                        HEAD            POST
+    ANY SHORTEST count, no WHERE [2151]        167.3 / 164.6   10.1 / 8.9
+    ANY SHORTEST 1-6 hops [2149]   (narrow)      8.6 / 8.4      8.7 / 9.4   (WHERE a.k = 1: the cold walk)
+    distinct over a hop            (control)    41.9 / 42.2    42.0 / 42.5
+```
+
+Answers checked on a 20,000-vertex, 100,000-edge graph against the general matcher (edge variable bound, which the
+rung refuses): `->{1,2}` 599,850 both, `<-{1,3}` 3,095,450 both.
+
+### TEETH
+
+`shortest-endpoint-count.test.ts` gains a randomized oracle: 40 multigraphs with self-loops, parallel edges, a second
+edge type and labels on subsets, both directions, depth 1-3, each asked narrow-cold, broad (which builds the CSR) and
+narrow-warm, against the same query with `ORDER BY` (refused by the rung, so the general matcher answers); more than 150
+of 320 answers non-zero. Three mutants, all caught: `no-seed-rule` 11 failures, `never-stamp` 11, `ignore-far-label` 2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5838 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
 
 ## Item 2799: SHIPPED — TS's per-endpoint `min`/`max` fold takes its reach test from `levelWalk`'s dense CSR pass for a one-direction typed hop: `hop min+max over a string` 79.2-79.6 -> 20.2-20.4 ms (3.9x), `over a dict` 68.3-69.1 -> 18.3-18.8 (3.7x), `over a number` 32.9-37.0 -> 12.5-12.6 (2.6-2.9x); flat in degree, so it no longer needs item 2402's degree gate
 
