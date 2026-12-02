@@ -1575,10 +1575,13 @@ const CASES: Case[] = [
     ),
   },
   {
+    // `b.age`, NOT `b.k` (item 2882): `graphDoc` has no `k`, so this control measured the ABSENT-key
+    // path (ffi 9.24 ms) instead of "path bound but unread" (1.88, identical to the pathless spelling)
+    // — item 2402's mistake on its siblings, missed here. The absent-key path has its own row.
     name: 'query: path bound, project a prop [2160 ctl]',
     ...onGraph(
       () => graphDoc,
-      (e, g) => void e.query(g, 'MATCH p = (a:Person)-[:KNOWS]->(b) RETURN count(b.k) AS c'),
+      (e, g) => void e.query(g, 'MATCH p = (a:Person)-[:KNOWS]->(b) RETURN count(b.age) AS c'),
     ),
   },
   {

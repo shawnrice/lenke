@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2882: BENCH CORRECTION — `query: path bound, project a prop [2160 ctl]` aggregated `b.k`, which `graphDoc` does not have, so it measured the ABSENT-KEY path. Item 2402 fixed exactly this on four sibling rows and missed this one. On the real key native is AHEAD (ffi 1.8 against ts 4.0); the census "native 1.8x behind" (4.6 vs 8.4) was the absent key
+
+### HOW IT WAS FOUND
+
+It was the next native-behind-TS row of the item 2879 census. The probe split it (FFI, `graphDoc`, median of 21):
+
+```text
+    MATCH p = (a:Person)-[:KNOWS]->(b) RETURN count(b.k)     9.24 ms   -> 0         (no node has k)
+    MATCH p = (a:Person)-[:KNOWS]->(b) RETURN count(b.age)   1.88      -> 1,000,000
+    MATCH (a:Person)-[:KNOWS]->(b) RETURN count(b.age)       1.88      (no path bound: identical)
+```
+
+The row is item 2160's CONTROL for `nodes(p) on a 1-hop path`: the same pattern with the path BOUND but unread,
+showing that binding costs nothing until `nodes(p)` reads it. With an absent key it answered a different question.
+
+### THE CHANGE (`packages/native/bench.ts`)
+
+The control now aggregates `b.age`, with a comment naming why. The absent-key path keeps its own row,
+`sum over a hop, ABSENT key [item 2402]`.
+
+### MEASURED (`BENCH_ONLY`, all three engines)
+
+```text
+    query: path bound, project a prop [2160 ctl]    ts 4.0   ffi 1.8   wasm 2.5    2.16x / 1.58x
+    query: nodes(p) on a 1-hop path [2160]          ts 623.5 ffi 376.0 wasm 348.5  (unchanged question)
+```
+
+### NOT TAKEN: the absent-key path itself
+
+Native pays 9.24 ms against 1.88 for an aggregate over a key NO node has, about 5x. Columns are store-wide, so a key
+present on even ONE node takes the fast path. The slow case is only reachable through a never-written or misspelled
+key. Item 2881 declined to fold it for the semantic-commitment reason, and that still holds. Two census rows were
+reading it; now one does, by design.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0. Bench-only, so no engine or test change.
+
 ## Item 2881: SHIPPED — the native frontier DISTINCT's NUMERIC arm skips a repeated endpoint node before hashing its value, as the string arm always did: `query: distinct over a hop` 8.1 -> 3.5 ms (2.3x), with TS at 3.3. And item 2402's absent-key row is recorded as deliberately NOT taken
 
 ### THE CENSUS ROWS (bench2879.log), taken in order
