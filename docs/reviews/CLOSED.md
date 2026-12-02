@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2870: SHIPPED — `analyzeStep` answers a LEAF step kind from a compiler-checked table instead of three `Set.has` calls and five megamorphic field reads: Gremlin plan construction ~1.14x (6 steps, 227-235 -> 202-205 ns). The served lookups moved within their noise
+
+### HOW IT WAS FOUND
+
+Re-profiling the built `V().has(name, v).values(k)` lookup after item 2869:
+
+```text
+    14.6%  countEquals     <- seedForPred     the bucket lookup itself: two Map gets, cold across 20,000 buckets.
+                                              It is the real work, the same lookup GQL's 331 ns pays. Not a lever.
+    12.6%  analyzeStep     <- appendStep      once per builder call: V(), has(...), values(...)
+     7.3%  nextHasEdge     <- checkSteps      per-call static check (item 2868: not a construction lever)
+```
+
+For a leaf step, `analyzeStep` did three `Set.has` calls and then read `body` / `plan` / `plans` / `test` / `bys` to
+prove the step had no sub-plan. It reads them off ~100 step shapes, so every read is a megamorphic inline-cache miss.
+A leaf kind's answer depends only on its kind.
+
+### THE CHANGE (`packages/gremlin/src/ast.ts`)
+
+- `CARRIES_SUBPLAN` is a table over every `Step['kind']`. Its TYPE is
+  `{ [K in Step['kind']]: CarriesSubPlan<K> }`, where `CarriesSubPlan<K>` is literally `true` exactly when some
+  variant of kind K declares one of the nine sub-plan fields (distributing over variants, since `where` has two).
+- The compiler therefore rejects:
+  - a wrong entry, in either direction;
+  - a missing kind;
+  - a NEW variant that gives an existing kind a sub-plan field, until its entry flips.
+- 72 leaf kinds map to one of eight shared, frozen analyses, so the leaf path allocates nothing. The 25 carrier kinds
+  take the unchanged field walk.
+
+### MEASURED (3 order-alternated rounds, one shape per process, 200,000 calls, median ns; marker `LEAF_ANALYSIS` 0 vs 2)
+
+```text
+    build only, 6 steps                  PRE 235 / 233 / 227     POST 205 / 202 / 202     ~1.14x, separated
+    has+values, varying (served)         PRE 721 / 618 / 671     POST 627 / 642 / 608     overlapping
+    has+out+count, varying (served)      PRE 2674 / 2672 / 2636  POST 2615 / 2788 / 2649  overlapping
+    has+order().by+values (carrier)      PRE 2490 / 2489 / 2544  POST 2502 / 2594 / 2511  control, flat
+```
+
+Banked as a CONSTRUCTION win: ~30 ns per 6-step build. On a served call that is under this probe's ~5% noise
+(item 2869's null run), so no served speedup is claimed.
+
+### TEETH
+
+Three mutants on the TABLE, each a compile error in the repo's own `bun run typecheck` (exit 2):
+
+- a carrier flipped to `false`;
+- a leaf flipped to `true`;
+- an entry deleted.
+
+Two RUNTIME mutants, each failing the gremlin suite:
+
+- every kind treated as a leaf: 29 fails;
+- the faults bit landing in the mutates slot: 30 fails.
+
+Bare `tsc --noEmit -p packages/gremlin` shows 7 PRE-EXISTING errors, TS5097 `.ts`-extension imports in three test
+files, which the repo's typecheck does not see. Each table mutant added exactly one error to them.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5852 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2869: SHIPPED — Gremlin plans are copied as an EXPLICIT literal (`withSteps`), not `{ ...plan, steps }`: the spread's generic object clone was 12.8% of a built point lookup. Built lookups are 1.14-1.17x faster and a built 1-hop ~6%, all separated
 
 ### HOW IT WAS FOUND

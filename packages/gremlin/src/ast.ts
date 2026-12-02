@@ -1070,7 +1070,165 @@ export type StepFn = ((plan: Plan) => Plan) & { readonly [STEP_FN]: true };
  * `readsPath` over a step SLICE, and the tests assert each independently); this is the hot path's
  * version.
  */
-const analyzeStep = (step: Step): { reads: boolean; faults: boolean; mutates: boolean } => {
+/**
+ * Item 2869's re-profile put `analyzeStep` at 12.6% of a built point lookup. It runs once per builder call
+ * (`V()`, `has(…)`, `values(…)`), and for a leaf step it paid three `Set.has` calls and five reads of fields the step
+ * does not have, across ~100 step shapes, so every read was a megamorphic miss. A leaf KIND's answer depends only on
+ * its kind, so it is computed once here (item 2870).
+ *
+ * THE TABLE IS CHECKED BY THE COMPILER, NOT BY HAND. Its type forces each kind's entry to equal "does any variant of
+ * this kind declare a sub-plan field", and every kind must be present. A new step variant that adds a `bys` to an
+ * existing kind makes this file fail to compile until the entry flips to `true`.
+ */
+type SubPlanField =
+  | 'body'
+  | 'until'
+  | 'emit'
+  | 'plan'
+  | 'plans'
+  | 'test'
+  | 'thenPlan'
+  | 'elsePlan'
+  | 'bys';
+type SubPlanKeysOf<S> = S extends unknown ? keyof S & SubPlanField : never;
+type CarriesSubPlan<K extends Step['kind']> = [SubPlanKeysOf<Extract<Step, { kind: K }>>] extends [
+  never,
+]
+  ? false
+  : true;
+
+const CARRIES_SUBPLAN: { readonly [K in Step['kind']]: CarriesSubPlan<K> } = {
+  V: false,
+  E: false,
+  out: false,
+  in: false,
+  both: false,
+  outE: false,
+  inE: false,
+  bothE: false,
+  outV: false,
+  inV: false,
+  bothV: false,
+  otherV: false,
+  has: false,
+  hasLabel: false,
+  hasId: false,
+  hasKey: false,
+  simplePath: false,
+  cyclicPath: false,
+  dedupe: true,
+  take: false,
+  skip: false,
+  range: false,
+  tail: false,
+  repeat: true,
+  is: false,
+  identity: false,
+  none: false,
+  inject: false,
+  unfold: false,
+  values: false,
+  valueMap: false,
+  properties: false,
+  id: false,
+  label: false,
+  path: true,
+  count: false,
+  fold: false,
+  toList: false,
+  sum: false,
+  min: false,
+  max: false,
+  mean: false,
+  order: true,
+  fail: false,
+  where: true,
+  and: true,
+  or: true,
+  not: true,
+  union: true,
+  coalesce: true,
+  optional: true,
+  choose: true,
+  filter: true,
+  hasNot: false,
+  hasLabelAnd: false,
+  elementMap: false,
+  propertyMap: false,
+  constant: false,
+  loops: false,
+  as: false,
+  select: true,
+  selectColumn: false,
+  group: true,
+  groupCount: true,
+  project: true,
+  mapFn: false,
+  flatMapFn: false,
+  filterFn: false,
+  sideEffectFn: false,
+  foldFn: false,
+  sideEffect: true,
+  local: true,
+  aggregate: false,
+  store: false,
+  cap: false,
+  barrier: false,
+  tree: true,
+  branch: true,
+  flatMap: true,
+  map: true,
+  sample: false,
+  value: false,
+  index: false,
+  math: true,
+  hasValue: false,
+  match: false,
+  subgraph: false,
+  shortestPath: false,
+  pageRank: false,
+  connectedComponent: false,
+  peerPressure: false,
+  addV: false,
+  addE: false,
+  property: false,
+  drop: false,
+  withSack: false,
+  sack: true,
+};
+
+type StepAnalysis = {
+  readonly reads: boolean;
+  readonly faults: boolean;
+  readonly mutates: boolean;
+};
+
+/** The eight possible analyses, shared, so the leaf path allocates nothing. Indexed by reads | faults << 1 | mutates << 2. */
+const ANALYSES: readonly StepAnalysis[] = Array.from({ length: 8 }, (_, b) =>
+  Object.freeze({ reads: (b & 1) !== 0, faults: (b & 2) !== 0, mutates: (b & 4) !== 0 }),
+);
+
+/** Leaf kind -> its shared analysis. A kind that CAN carry a sub-plan is absent and takes the field walk. */
+const LEAF_ANALYSIS: ReadonlyMap<string, StepAnalysis> = new Map(
+  (Object.keys(CARRIES_SUBPLAN) as Step['kind'][])
+    .filter((kind) => !CARRIES_SUBPLAN[kind])
+    .map((kind) => [
+      kind,
+      ANALYSES[
+        (PATH_DEPENDENT_KINDS.has(kind) ? 1 : 0) |
+          (MAY_FAULT_KINDS.has(kind) ? 2 : 0) |
+          (MUTATION_KINDS.has(kind) ? 4 : 0)
+      ],
+    ]),
+);
+
+const analyzeStep = (step: Step): StepAnalysis => {
+  const leaf = LEAF_ANALYSIS.get(step.kind);
+
+  if (leaf !== undefined) {
+    return leaf;
+  }
+
   let reads = PATH_DEPENDENT_KINDS.has(step.kind);
   let faults = MAY_FAULT_KINDS.has(step.kind);
   // Item 2867: whether the step tree MUTATES, carried by construction like `reads` and `faults`.
