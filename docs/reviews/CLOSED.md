@@ -134151,6 +134151,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2866: AUDIT (MEMORY) — TS DECLARED property indexes are clean under churn: hash and range indexes on vertex and edge properties prune each value's bucket when its last holder is removed, even when every round brings never-seen values
+
+### WHY
+
+Item 2864 fixed the graph's own per-element maps. A declared index keyed by VALUE is a second place a churning graph
+could leak. It would leak one bucket per distinct value EVER seen, which is realistic for timestamps and unique ids.
+
+### THE PROBE (20 rounds; each adds 20,000 vertices with a never-seen `uid` and 20,000 edges with a never-seen `w`, then removes them all)
+
+```text
+    hash index:   heap r5 +9 MB   r10 +31   r15 +44   r20 +40 MB    buckets left: vertex 0, edge 0
+    range index:  heap r5 +12 MB  r10 +27   r15 +31   r20 +36 MB    buckets left: vertex 0, edge 0
+```
+
+No index structure grows. The heap's slow creep is the same allocator capacity effect item 2864 isolated (a plain `Map`
+churned the same way retains nothing). It is not a retained structure.
+
+### VERDICT
+
+Nothing to fix in TS. The NATIVE indexes do retain deleted ids in their buckets (item 2865's blocker). That is part of
+the native slot-reuse decision now with the owner.
+
 ## Item 2865: PRICED, OPEN (storage design) — the NATIVE store never reuses a deleted node's slot: under churn its memory grows with every element EVER created, not with live ones (~375 B RSS per churned node+edge). Slot reuse is BLOCKED by index buckets that keep deleted ids, so it is a design change, not a leak fix like TS item 2864
 
 ### THE MEASUREMENT (native FFI; 1,000 live hubs; each round inserts 20,000 `:T` nodes, each with one edge to a hub, through a parameterised `INSERT`, then `MATCH (t:T) DETACH DELETE t`)
