@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2858: PRICED — item 2857's lever A (a lazy single-label VERTEX label Set, 256 B of 759 per node) is VIABLE: with the four `addVertex` reads patched, every vertex stays lazy after build, and 7 of 10 typical queries leave them lazy. The other 3 materialize through just three sites
+
+### THE CENSUS (a throwaway build, never committed; 20,000 vertices x 5 edges, a fresh graph per query)
+
+The throwaway made single-label vertices store `{set: undefined, sole}` (via `commitSoleEdgeLabel`, which works for any
+id) and moved `addVertex`'s four label reads to `labelIterOf`: `missingRequired`, `typeViolation`, `uniqueConflict` and
+the `verticesByLabel` index loop. Without that patch, `addVertex` itself materialized all 20,000. Core was restored
+byte-identically and rebuilt.
+
+```text
+    after build                    20,000 of 20,000 lazy
+    gql (a:Person) count           0 materialized     answer 15,000
+    gql (a:Person)->(b:Company)    0                  15,000
+    gql (a)->(b) count             0                  100,000
+    gql (a:Person {k:3})           0
+    gql (a)->(b:Company) a.k       0
+    grem hasLabel count            0                  15,000
+    grem V().label()               0
+    gql labels(a)                  20,000   <- Vertex.labelSet returns `labels` (materializes); needs Edge.labelSet's logic
+    grem out.hasLabel              20,000   <- gremlin passesLabels (filteredHopCount) reads v.labels
+    grem hasLabel.out.values       20,000   <- gremlin survives (gate test) reads v.labels
+```
+
+### SO THE CHANGE IS
+
+1. `addVertex`'s four reads move to `labelIterOf`.
+2. `Vertex`'s setter takes the lazy single-label commit.
+3. `Vertex.labelSet` returns the live set, else the interned one, as `Edge.labelSet` does.
+4. Gremlin's `passesLabels` and `survives` move to `labelSet`.
+
+Expected: up to -256 B/node (-34% of a lone vertex), kept through the measured queries. It is semantically safe for the
+same reason as items 2854-2856: each vertex still gets its own set on its first `labels` read, so mutation is unchanged.
+The vertex mutation bypass (`label-index-vs-setter`) is exactly as it was.
+
 ## Item 2857: PRICED, OPEN — the TS VERTEX footprint: 759 B/node alone (a 256 B label `Set`, 161 B for two properties); its ADJACENCY costs ~820 B per node at degree 1+1 (a `Map<type, Set<Edge>>` per direction). Neither lever fits a tick: the label Set is read on the hottest matching paths, and adjacency is read by every traversal in both engines
 
 ### THE BREAKDOWN (100,000 vertices, `heapStats` deltas per node, after GC)
