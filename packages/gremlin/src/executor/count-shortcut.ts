@@ -1163,6 +1163,57 @@ const farSeek = (
   return best?.build();
 };
 
+/**
+ * `filteredHopCount`'s dense arm (item 2897): sum the reverse-walk degree of every slot whose vertex
+ * passes the far filters. The filter test is the same `matches` chain (or its specialized row test),
+ * reached only for a slot with a nonzero degree.
+ */
+const denseFilteredHopCount = (
+  csr: ChainCsr,
+  labelSets: readonly (readonly string[])[],
+  keys: readonly string[],
+  preds: readonly Predicate[],
+): number => {
+  const { vtx, memo } = csr;
+  const { len } = memo;
+  const anyLabels = labelSets.length !== 0;
+  const fastRow = specializedRowTest(keys, preds);
+  const width = keys.length;
+  let n = 0;
+
+  for (let slot = 0; slot < vtx.length; slot += 1) {
+    const deg = len[slot];
+
+    if (deg === 0) {
+      continue;
+    }
+
+    const v = vtx[slot];
+
+    if (anyLabels && !passesLabels(v, labelSets)) {
+      continue;
+    }
+
+    let hit: boolean;
+
+    if (fastRow !== undefined) {
+      hit = fastRow(v.properties);
+    } else {
+      hit = true;
+
+      for (let i = 0; i < width && hit; i += 1) {
+        hit = matches(preds[i], v.properties[keys[i]]);
+      }
+    }
+
+    if (hit) {
+      n += deg;
+    }
+  }
+
+  return n;
+};
+
 const filteredHopCount = (hop: Step, rest: readonly Step[], graph: Graph): number | undefined => {
   // `both` IS `out` PLUS `in`, EXACTLY, AND THE SELF-LOOP NEEDS NO CORRECTION (item 1087).
   //
@@ -1311,6 +1362,23 @@ const filteredHopCount = (hop: Step, rest: readonly Step[], graph: Graph): numbe
   // Hoisted out of the per-vertex loop below for the reason `tallyFarEnds` records.
   const anyLabels = labelSets.length !== 0;
 
+  const seeded = farSeek(filters, graph);
+
+  // THE DENSE ARM (item 2897): with no index to seek and ONE edge type, read each far vertex's degree
+  // from the remembered slot CSR — `len[slot]` of the REVERSE walk is exactly
+  // `degreeOfTypes(adjTo|adjFrom, [T])` — instead of a `Map.get` + `.size` per vertex, which was 74% of
+  // `V().out(T).has(k).count()` (29.3 ms at 200,000 vertices, while the 2-hop reversal on this CSR read
+  // 20.3). A zero-degree slot is skipped BEFORE its filter, so only far vertices the walk reaches are
+  // tested, the generic path's set exactly. SECOND ASK ONLY (`seenBefore`): a one-shot count never
+  // builds, the policy every CSR rung shares (items 1983, 1889).
+  if (
+    seeded === undefined &&
+    hop.labels.length === 1 &&
+    seenBefore(graph, !forward, hop.labels[0])
+  ) {
+    return denseFilteredHopCount(chainCsrFor(graph, !forward, hop.labels), labelSets, keys, preds);
+  }
+
   if (hop.labels.length === 1 || graph.multiTypeEdgeCount === 0) {
     let n = 0;
 
@@ -1318,7 +1386,7 @@ const filteredHopCount = (hop: Step, rest: readonly Step[], graph: Graph): numbe
     // over far vertices passing every filter, and an indexed equality picks those out directly — every filter
     // still runs per candidate below, exactly as on the scan. `g.V().out('T').has('uid', k).count()` read
     // 257-563 us over 50,000 vertices for an answer that is one vertex's in-degree.
-    for (const v of farSeek(filters, graph) ?? graph.vertices) {
+    for (const v of seeded ?? graph.vertices) {
       // THE VERTEX'S OWN BOX, not a hash of its id into the graph's map (item 591). This rung read
       // `edgesToByLabel.get(v.id)` while `startFilteredHopCount` three functions below has read
       // the box since it was written — one rung in this file learned the lesson and its neighbour

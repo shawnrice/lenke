@@ -96,7 +96,7 @@ produces the same answer.
 | **The TS insert path** (`addVertex`/`addEdge`)                                                   | **CLOSED as a constant factor** — 3.7x, and it is `JSON.parse` + alloc + freeze, not a missing path. The recorded "71% is `indexEdgeLabel`" was **withdrawn → 34.1%**. ~~Single remaining target is `addVertex` itself.~~ **Withdrawn at 312**: `addVertex` is 7.4% of the ingest row and `addEdge` ~85%. Inside `addEdge`, the label index is 28% and `edgesById.set` 10%; the 20% emission 312 also listed is **not in the decode row at all** (313 — decode disables events), though it is 1.46x cheaper now for every API write.                                                                                                                                                                                                                                                                                                                                                                                                                                | 140, 201, **203**                          |
 | **The end-filtered multi-hop reversal**                                                          | **WON'T-FIX despite 48.7x.** Native prices it and declines on purpose; the remedy is an **index** (53.6x). Recorded with numbers precisely because a 48.7x in a probe invites a later sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | **223**                                    |
 | **Inline `{k: v}` props in a PRODUCT, pre-filtered like a clause `WHERE`**                       | **BUILT AND REVERTED.** Only `eqProps`/`cmpProps` reach `rejectedByElementDirect`, so inline props evaluate per VERTEX and the clause / inline-`WHERE` spellings per SURVIVOR — 20,004 evaluations against 404 at 20,000 vertices, **1.89x at a million**. The lift runs BEFORE the binding, so it skips a binding that would RAISE: `MATCH p = (a:P {k: 1}), (p:P {k: 2})` raises on the general path and answered 0. Pinned by `product-count.test.ts`; WHICH queries raise is part of the cross-engine invariant. **Open with a reason, not a target.**                                                                                                                                                                                                                                                                                                                                                                                                          | **644**, re-derived at 712/**713**         |
-| **Gremlin `V().out().has().count()` and `V().has().count()`**                                    | **SHARED FLOOR, not a Gremlin gap.** `filteredHopCount` already exists and fires. The GQL spelling of the same question costs the same (50.8ms vs 51.9ms), so it is item 200's adjacency-lookup floor — a per-vertex `Map.get` on the id, ~180ns.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 161, 226, **235**                          |
+| **Gremlin `V().out().has().count()` and `V().has().count()`**                                    | ~~**SHARED FLOOR, not a Gremlin gap.**~~ **TAKEN at item 2897 (8-14x via the slot CSR on the second ask); the floor below is the `Map.get` route's.** `filteredHopCount` already exists and fires. The GQL spelling of the same question costs the same (50.8ms vs 51.9ms), so it is item 200's adjacency-lookup floor — a per-vertex `Map.get` on the id, ~180ns.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 161, 226, **235**                          |
 | **Gremlin `V().out().values(k)`**                                                                | **TinkerPop ORDERING GUARANTEE, not overhead.** `hopValuesShortcut` fires at its documented rate; Gremlin groups by the START vertex where GQL groups by the FAR one, so the cheaper shape is not available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 170, **235**                               |
 | **`bun run bench`'s `query: project 3 columns` row (ts/ffi 0.14x) as an ENGINE gap**             | **IT IS THE JSON CARRIER, NOT EXECUTION.** The largest adverse ratio in that table, on the most ordinary shape there is — and the same fixture with the same work and ONE row out is **30.8x the other way** (`3 x count(prop)`: ts 73.95ms, native 2.40ms). Decomposed against the bytes the FFI returns: **`JSON.parse` 48%** (17.63ms for a 4.47MB carrier), the crate's render + FFI call 33%, `TextDecoder` 0.5%, row shaping 12%. ~80% is the carrier and no engine change touches it; `queryArrowIpc` is the existing answer. Every row native loses in that table has a huge result set and every row it wins big has a tiny one — read the table's SHAPE before reading its ratios.                                                                                                                                                                                                                                                                        | **289**                                    |
 | **`scale/sweep`'s `filter_us` as a regression screen**                                           | **NOT A SCREEN.** Moves **8-10% for ANY native edit** — proven by a null control that only lengthened an error string. `1hop_us`/`labelcnt_us` in the same table are unaffected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | **250**                                    |
@@ -134151,6 +134151,84 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2897: SHIPPED (8-14x) — `filteredHopCount` reads far degrees from the remembered slot CSR on the second ask: Gremlin `V().out(T).has(k).count()` 30.0-32.2 -> 2.7-2.8 ms, `out(T).hasLabel(L).count()` 61-66 -> 4.2-5.0, at 200,000 vertices. The "SHARED FLOOR" ruling priced the `Map.get`, not this route
+
+### WHY THIS WAS NOT ALREADY CLOSED
+
+The index row "Gremlin `V().out().has().count()` … SHARED FLOOR, not a Gremlin gap" priced the per-vertex adjacency
+`Map.get` (~180 ns), and that is still the cost of the `Map.get`. What it did not have was a measured alternative.
+
+Item 2896's census supplied one. The 2-HOP reversed form `out.out.has(age).count()` read 20.3 ms on the same fixture
+where the ONE-hop form read 29.3: more hops, less time. The 2-hop route reads degrees from the slot CSR
+(`chainCsrFor`, `len[slot]`), not from each vertex's map. A profile put `degreeOfTypes` (the `Map.get` + `.size`) at
+73.9% of the one-hop row, and `passesLabels` + `degreeOfTypes` at 84% of the `hasLabel` row.
+
+### THE CHANGE (`packages/gremlin/src/executor/count-shortcut.ts`)
+
+`denseFilteredHopCount` walks the slots of `chainCsrFor(graph, !forward, [T])`. The REVERSE walk's `len[slot]` is
+exactly `degreeOfTypes(adjTo|adjFrom, [T])`. For each slot it:
+
+- skips a zero degree BEFORE testing the filter, so only far vertices the walk reaches are tested — the generic path's
+  set exactly, and `matches` cannot throw anyway (item 930);
+- tests the same label sets and the same `specializedRowTest` / `matches` chain;
+- adds the degree.
+
+It is taken only when ALL of these hold:
+
+- no index seek applies (`farSeek` undefined; item 2829's seek keeps priority);
+- the hop names ONE type;
+- `seenBefore` holds, the second-ask policy every CSR rung shares (items 1889 / 1983).
+
+`farSeek` is now computed once and shared by both arms.
+
+### MEASURED (TS Gremlin, 200,000 vertices / 200,000 KNOWS edges, median of 11, 2 alternated rounds)
+
+```text
+                                           PRE              POST
+    out(T).has(age).count()                30.00 / 32.21    2.78 / 2.71     11x
+    in(T).has(age, gt(44)).count()         23.92 / 24.23    3.35 / 2.85      8x
+    out(T).hasLabel(Person).count()        61.20 / 65.79    4.23 / 4.99     14x
+    out(T).has(age).has(nope).count()       8.24 /  8.65    3.38 / 3.78
+    V().has(age).count()      (control)     2.81 /  2.70    2.65 / 2.54
+    out.out.has(age).count()  (control, ALONE, 3 rounds)  17.93-18.17 / 17.61-18.18   flat
+```
+
+In the mixed process the 2-hop control read +12%. It does not reach the changed function, and alone it is flat.
+
+COLD (asks 1-4 of `out(T).has(age).count()`, a fresh process each, 3 rounds):
+
+```text
+    PRE    71.4-79.6   61.6-63.4    29.9-32.6   29.9-31.8
+    POST   72.9-74.8  112.2-113.7    3.6-3.7     3.3
+```
+
+The first ask is unchanged, because the policy does not build on it. The second pays the ~50 ms build, and two more
+asks recover it — the trade item 1983 accepted for every CSR rung.
+
+`present-spelling-probe.ts`: S1 / S2 now 2.7 / 2.8 ms (were 28.7 / 31.1). TS still trails native's 0.1, but the
+spellings agree.
+
+### TEETH (`executor/filtered-hop-dense.test.ts`, new)
+
+The fixture has two edge types, so in-degree-of-T is not total degree, plus F-only vertices (degree 0 in E), one
+two-type edge, and absent / null / numeric keys. Every query is asked four times against a brute-force count. A
+property write between asks is seen, and a topology write rebuilds the CSR.
+
+Mutants against the whole gremlin suite, all caught:
+
+```text
+    add 1 per passing vertex instead of its degree   22 fail
+    labels ignored                                    10 fail
+    the CSR's direction NOT reversed                  17 fail
+    the filter ignored                                28 fail
+```
+
+The `seenBefore` conjunct is a route choice, answer-equivalent, so a mutant of it survives by construction — the same
+standing as item 1983's (the cold-ask table above is its measurement).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2979 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2896: SHIPPED (SPELLING GAP, 280-410x) — `reversedTrailChain` was the SEVENTH raw-kind `has` detector item 1283 missed: Gremlin `V().out().out().out().has(k).count()` read 1120-1181 ms against 4.0 for `has(k, gt(-1))`, the same rows. `values(k).count()` (rewritten to `hasKey`) and two presence filters likewise. All now 2.8-4.2 ms
 
 ### HOW IT WAS FOUND: a residual census after a 3-hop `values(k)` (TS Gremlin, 50,000 nodes, fanout 4)
@@ -134197,7 +134275,7 @@ That is item 1140's class a third time: the fix was a shared reader, and a new s
 
 `present-spelling-probe.ts` gains the 3-hop rows S3 / S4 / C3, which agree at TS 23.1 / 21.9 ms.
 
-### OPEN, priced by the same probe
+### ~~OPEN, priced by the same probe~~ DONE item 2897
 
 TS's ONE-hop `out().has(age).count()` reads 28.7 ms at 200,000 nodes against native's 0.1. It is SLOWER than the
 3-hop form, and was 7.3 ms in the census fixture. A one-hop presence count has its own rung and has not been looked
