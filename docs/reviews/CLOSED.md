@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2825: REGRESSION PASS, NO CHANGE — every `bench:usage` row, TS before this stretch (`5310b170`) against HEAD after items 2799-2824: 18 of 20 rows level, and the two that read ~10% slower in the sweep do not separate from their own noise in isolation; a plausible fix was built, measured flat, and reverted
+
+### THE PASS (`usage2825.sh`, gql/src checked out at `5310b170` with later-added files removed, each arm asserted, two rounds)
+
+Indexed column, best of the two rounds per arm:
+
+```text
+    0.89x  analytic: fan-out spread 1-3 hops       old 242.9k / 256.8k   head 228.8k / 225.3k
+    0.90x  analytic: cycle detection 2-4 hops      old 252.7k / 265.9k   head 235.0k / 238.6k
+    0.94-1.04x  sixteen rows, incl. every write and interleaved row (item 2818's fix holds: write + traversal 1.04x)
+    1.08x  read: 2-hop recommendation    1.22x  read: point lookup
+```
+
+### THE TWO ANALYTIC ROWS: A HYPOTHESIS, A BUILD, AND NO SIGNAL
+
+Both are correlated subqueries whose inner quantified pattern starts at a BOUND `u` (`COUNT { MATCH (u)-[:FOLLOWS]->{1,3}(x) }`,
+`EXISTS { MATCH (u)-[:FOLLOWS]->{2,4}(u) }`). Item 2821 admitted quantified paths to `orient`, which then runs two seed
+estimates per outer row where a bound start can never be beaten. An early exit for a bound quantified start was built
+and A/B'd three ways (old / HEAD / exit), three rounds:
+
+```text
+    fan-out spread 1-3 hops      old 242.6 / 237.1 / 199.0k   HEAD 223.9 / 189.8 / 202.6k   exit 237.1 / 208.7 / 204.4k
+    cycle detection 2-4 hops     old 257.8 / 237.3 / 242.4k   HEAD 251.9 / 233.6 / 245.5k   exit 264.4 / 256.6 / 237.1k
+```
+
+Every arm's range overlaps the others; `old` alone spans 199-243k on the first row. Nothing here can attribute a 10%
+difference, so the exit — sound, cheap, and unproven — was REVERTED rather than shipped on being obviously correct
+(the rule this file keeps relearning). These two rows need a per-row instrument with more rounds before anyone prices
+them; recorded so the sweep's 0.89x is not re-read as a finding.
+
+No code change (`git diff` on `packages/gql` empty, dist rebuilt). GATES: `bun run fmt:check` 0.
+
 ## Item 2824: SHIPPED — item 2823's "slow" TRAIL `{1,2}` was a measurement artefact, and chasing it found a real one-off cost: the far-seeded count is now ask-gated — a ONE-OFF far-anchored count on a forward-warm graph 177-184 ms -> 27.5-27.7 ms
 
 ### THE `{1,2}` ROW WAS THE PROBE'S ORDER, NOT THE ROUTE
