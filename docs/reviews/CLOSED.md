@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2850: PRICED, BLOCKED ON AN OWNER DECISION — the TS graph costs 1,076 bytes per EDGE and 759 per node; interning single-label edge `Set`s would save 256 B/edge (24%), but sharing a label set changes what an in-place `edge.labels.add()` does, which is inside the OPEN `label-index-vs-setter` decision
+
+### THE MEASUREMENT (`@lenke/core`, 100,000 vertices x 5 = 500,000 edges, edges WITH ids, after two `Bun.gc(true)`)
+
+```text
+    nodes   759 B/node     (2 properties each, one label)
+    edges 1,076 B/edge     (no properties, one label)
+    total 613.9 MB heap
+
+    heapStats().objectTypeCounts delta, per edge:
+      Object 4.80   Cell Butterfly 2.00   Set 1.60   string 1.20   Map 0.40 (2 per vertex: adjFrom/adjTo)
+```
+
+Native stores an edge in single-digit bytes plus ids. Item 728 measured a second label at 2.5 -> 9.3 bytes/edge. The
+TS engine's per-edge cost is that of its OBJECT model, which `element-caches-beat-the-store` keeps on purpose for read
+speed: an `Edge` instance, a label box `{set, sole}`, its own label `Set`, a properties object, and an entry in each of
+the id map, the global label bucket and both endpoints' type buckets.
+
+### THE LEVER, PRICED (a throwaway build, never committed)
+
+`Edge`'s `set labels` interned the `Set` for a single-label value, so every `KNOWS` edge shared one `Set(['KNOWS'])`:
+
+```text
+    1,076 -> 820 B/edge   (-256 B, -24%; ~128 MB of the 614 MB graph)
+```
+
+Core was restored byte-identically (`git diff --quiet`) and rebuilt.
+
+### WHY IT IS NOT SHIPPED
+
+`edge.labels` returns the `Set` itself. Today an in-place `edge.labels.add('X')` changes that one edge, and it already
+BYPASSES the label index. That bypass is exactly `label-index-vs-setter`, an open owner decision since item 1553, with
+wrong answers in both directions. With interning, the same call would relabel EVERY edge sharing the set. Making the
+getter return a frozen or read-only view would close both holes at once, but that is an API change. It is the owner's
+call, so it is surfaced rather than taken.
+
+### WHAT WOULD UNBLOCK IT
+
+A ruling on `label-index-vs-setter`. Either:
+
+- "labels are written only through the setter and `addLabelToEdge` / `removeLabelFromEdge`, and the getter returns a
+  read-only view", which makes interning safe and also closes the index bypass; or
+- keep the mutable getter, and this lever stays closed.
+
+The same question applies to the per-edge properties object, which an in-place `edge.properties.x = …` also mutates.
+
 ## Item 2849: SHIPPED (native) — `ALL SHORTEST` with an indexed far filter takes the reverse route too: `MATCH ALL SHORTEST (a:Person)-[:KNOWS]->{1,4}(b:Person WHERE b.uid = $k) RETURN count(*)` 503 ms -> 0.18 ms at 20,000 vertices (~2,800x); before, the index made no difference
 
 ### THE GAP
