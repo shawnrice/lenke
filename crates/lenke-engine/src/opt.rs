@@ -2946,7 +2946,37 @@ fn filter_split_through_project(input: &Plan, pred: &Expr) -> Option<(Expr, Opti
     let Plan::Project { items, .. } = input else {
         return None;
     };
-    let rename = |c: &Expr| -> Option<Expr> {
+    split_through_items(pred, items, |_| true)
+}
+
+/// Split `pred` into the conjuncts that `conjunct_through_items` can carry below an operator whose output slots
+/// are `items` (and that `extra` admits) and the rest; `None` when nothing moves. Shared by the projection rule
+/// (items 2678 / 2774) and the group-key rule (item 2777).
+fn split_through_items(
+    pred: &Expr,
+    items: &[(String, Expr)],
+    extra: impl Fn(&Expr) -> bool,
+) -> Option<(Expr, Option<Expr>)> {
+    let mut conj = Vec::new();
+    flatten_and(pred.clone(), &mut conj);
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    for c in conj {
+        match extra(&c)
+            .then(|| conjunct_through_items(&c, items))
+            .flatten()
+        {
+            Some(m) => moved.push(m),
+            None => kept.push(c),
+        }
+    }
+    Some((and_all(moved)?, and_all(kept)))
+}
+
+/// One conjunct, rewritten to read an operator's INPUT where its output slot `j` is `items[j]`: renamed when
+/// every slot it reads is a plain-`Slot` item, or substituted when it reads one slot / property / constant item.
+/// A slot past `items` (an aggregate's value column) maps to nothing, so a conjunct reading one refuses.
+fn conjunct_through_items(c: &Expr, items: &[(String, Expr)]) -> Option<Expr> {
+    let rename = || -> Option<Expr> {
         let renamed = map_slots(c, &|j| match items.get(j) {
             Some((_, Expr::Slot(s))) => *s,
             _ => usize::MAX,
@@ -2956,7 +2986,7 @@ fn filter_split_through_project(input: &Plan, pred: &Expr) -> Option<(Expr, Opti
     // A conjunct reading ONE item `j` that is a property or a constant — `WITH a.n AS v, a.k AS k WHERE v = 7` —
     // is item 2678's one-item case once `j` is renumbered to slot 0: `subst_slot0` then puts the item in (and
     // refuses an element read of a value, which has no properties).
-    let through_one_item = |c: &Expr| -> Option<Expr> {
+    let through_one_item = || -> Option<Expr> {
         items.iter().enumerate().find_map(|(j, (_, item))| {
             if !matches!(item, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
                 return None;
@@ -2968,16 +2998,7 @@ fn filter_split_through_project(input: &Plan, pred: &Expr) -> Option<(Expr, Opti
             crate::gremlin::subst_slot0(&only_j, item)
         })
     };
-    let mut conj = Vec::new();
-    flatten_and(pred.clone(), &mut conj);
-    let (mut moved, mut kept) = (Vec::new(), Vec::new());
-    for c in conj {
-        match rename(&c).or_else(|| through_one_item(&c)) {
-            Some(m) => moved.push(m),
-            None => kept.push(c),
-        }
-    }
-    Some((and_all(moved)?, and_all(kept)))
+    rename().or_else(through_one_item)
 }
 
 /// Does `e` read any slot but 0 (directly, or as a property / label test of one)? Conservative: an
@@ -3477,6 +3498,43 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     None => project,
                     Some(pred) => Plan::Filter {
                         input: Box::new(project),
+                        pred,
+                    },
+                },
+                true,
+            )
+        }
+        // A filter on GROUP KEYS moves below a keyed `Aggregate` (item 2777): `WITH a, count(b) AS c WHERE a.n = 7`
+        // grouped the whole label and then kept one group; filtering first keeps exactly that group's rows, which
+        // then reach the scan and seek. Exact for the reasons of a projection (the key items are what the conjunct
+        // reads — `conjunct_through_items`, refusing any conjunct that reads an aggregate column) plus the dedup's:
+        // a group is rows with `group_key`-EQUAL keys, so the conjunct must answer them alike (`dedup_blind`) and
+        // not raise; it then keeps or drops whole groups, and each surviving group folds the same rows. KEYED only —
+        // a keyless aggregate answers one row even over an empty input (`count(*) = 0`), which filtering first
+        // would turn from "drop that row" into "keep a zero".
+        Plan::Filter { input, pred } if group_key_filter(&input, &pred).is_some() => {
+            let (moved, kept) = group_key_filter(&input, &pred).expect("checked");
+            let Plan::Aggregate {
+                input: inner,
+                keys,
+                aggs,
+            } = *input
+            else {
+                unreachable!("group_key_filter matched an Aggregate")
+            };
+            let agg = Plan::Aggregate {
+                input: Box::new(Plan::Filter {
+                    input: inner,
+                    pred: moved,
+                }),
+                keys,
+                aggs,
+            };
+            (
+                match kept {
+                    None => agg,
+                    Some(pred) => Plan::Filter {
+                        input: Box::new(agg),
                         pred,
                     },
                 },
@@ -4407,6 +4465,17 @@ fn dedup_blind(e: &Expr) -> bool {
         Expr::In { needle, haystack } => dedup_blind(needle) && dedup_blind(haystack),
         _ => false,
     }
+}
+
+/// Item 2777: the group-key conjuncts of `pred` that move below a KEYED `Aggregate`, and the rest.
+fn group_key_filter(input: &Plan, pred: &Expr) -> Option<(Expr, Option<Expr>)> {
+    let Plan::Aggregate { keys, .. } = input else {
+        return None;
+    };
+    if keys.is_empty() {
+        return None;
+    }
+    split_through_items(pred, keys, |c| !can_raise(c) && dedup_blind(c))
 }
 
 /// The guard of item 2775's arm: does any conjunct of `pred` move below a `Distinct`?

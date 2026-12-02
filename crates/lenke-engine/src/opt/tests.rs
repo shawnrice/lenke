@@ -6102,3 +6102,74 @@ fn an_input_only_filter_moves_below_an_optional_hop() {
         );
     }
 }
+
+/// Item 2777: a conjunct on GROUP KEYS moves below a keyed `Aggregate`. Raw against optimized (same rows), with
+/// `seeks` saying whether the optimized plan must reach an `IndexSeek`; then structurally, what must stay above.
+/// The keyless TRAP: `WITH count(*) AS c WHERE 1 = 2` answers NO rows; moved below the keyless aggregate, the
+/// constant would empty its input and the aggregate would answer `c = 0` — one row.
+#[test]
+fn a_group_key_filter_moves_below_a_keyed_aggregate() {
+    let mut b = Builder::default();
+    for i in 0..30 {
+        b.node(
+            &["P"],
+            &[("n", n(f64::from(i))), ("k", n(f64::from(i % 4)))],
+        );
+    }
+    for i in 0..29 {
+        b.edge(i, i + 1, "E");
+        b.edge(i, (i + 7) % 30, "E");
+    }
+    let mut store = b.build();
+    store.create_index("n");
+    let cases: &[(&str, bool)] = &[
+        ("MATCH (a:P)-[:E]->(b) WITH a, count(b) AS c WHERE a.n = 7 RETURN c", true),
+        ("MATCH (a:P)-[:E]->(b) WITH a.n AS v, count(*) AS c WHERE v = 7 RETURN c", true),
+        ("MATCH (a:P)-[:E]->(b) WITH a.k AS g, sum(b.n) AS s WHERE g = 2 RETURN s", true),
+        ("MATCH (a:P)-[:E]->(b) WITH a, count(b) AS c WHERE a.n = 7 AND c > 1 RETURN c", true),
+        ("MATCH (a:P)-[:E]->(b) WITH a, count(b) AS c WHERE c > 1 RETURN c", false),
+        ("MATCH (a:P) WITH count(*) AS c WHERE 1 = 2 RETURN c", false),
+        ("MATCH (a:P) WITH a.k AS g, count(*) AS c WHERE CASE WHEN g = 1 THEN true ELSE false END RETURN c", false),
+    ];
+    for (q, seeks) in cases {
+        let plan = crate::gql::parse(q).unwrap();
+        let opt = assert_rows_preserved_indexed(&plan, &store);
+        assert_eq!(
+            format!("{opt:?}").contains("IndexSeek"),
+            *seeks,
+            "{q}: got {opt:?}"
+        );
+    }
+    fn filter_over_aggregate(p: &Plan) -> bool {
+        match p {
+            Plan::Filter { input, .. } => {
+                matches!(input.as_ref(), Plan::Aggregate { .. }) || filter_over_aggregate(input)
+            }
+            Plan::Project { input, .. } => filter_over_aggregate(input),
+            _ => false,
+        }
+    }
+    let opt = |q: &str| crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+    assert!(
+        !filter_over_aggregate(&opt(cases[0].0)),
+        "the key conjunct moves: nothing stays above"
+    );
+    // An aggregate-column conjunct, the keyless constant, and a CASE (not dedup-blind) all stay above.
+    for q in [cases[3].0, cases[4].0, cases[5].0, cases[6].0] {
+        assert!(
+            filter_over_aggregate(&opt(q)),
+            "{q}: must keep a filter above the aggregate"
+        );
+    }
+    // Not dedup-blind but carryable: arithmetic and a function call on the key. Each stays above.
+    for q in [
+        "MATCH (a:P) WITH a.k AS g, count(*) AS c WHERE g + 0 = 2 RETURN c",
+        "MATCH (a:P) WITH a.k AS g, count(*) AS c WHERE abs(g) = 2 RETURN c",
+    ] {
+        assert_rows_preserved_indexed(&crate::gql::parse(q).unwrap(), &store);
+        assert!(
+            filter_over_aggregate(&opt(q)),
+            "{q}: a non-blind conjunct must stay above"
+        );
+    }
+}

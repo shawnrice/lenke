@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2777: SHIPPED — a filter on GROUP KEYS moves below a keyed aggregate: `WITH a, count(b) AS c WHERE a.n = 7` 0.82-0.85 -> 0.09-0.11 ms and `WITH a.n AS v, count(*) AS c WHERE v = 7` 1.10-1.11 -> 0.09 ms, the cost of filtering before the WITH
+
+### FOUND (round 24's opening probe)
+
+A wider plan probe — 24 shapes over aggregates, ORDER BY / LIMIT, UNION, IN lists, OR, mirrored and negated
+comparisons, EXISTS, chained WITHs — found the group-key filter the most common shape still scanning: the WHERE of
+a grouping `WITH` sat above `Aggregate`, which no arm crossed, so the whole label was grouped and one group kept.
+Also seen, not taken here: `a.n = 3 + 4` does not seek (literal arithmetic is not folded), and two rarer spellings
+(`(a.n = 7) = true`, `coalesce(a.n, -1) = 7`). Everything else in the probe seeks, or does not parse in this grammar.
+
+### THE CHANGE (opt.rs)
+
+Item 2774's per-conjunct move is factored into `conjunct_through_items` / `split_through_items` (one conjunct
+rewritten to read an operator's input where its output slot `j` is `items[j]`; a slot past `items` maps to nothing
+and refuses). The projection rule now calls it unchanged, and a new arm, `group_key_filter`, applies it with the
+aggregate's KEYS as the items: a conjunct reading only key columns, non-raising and `dedup_blind` (item 2775's
+list), moves below; one reading an aggregate column stays above. Exact for a projection's reasons plus the dedup's:
+a group is rows with `group_key`-equal keys, a blind conjunct answers them alike, so filtering first keeps or drops
+whole groups and each surviving group folds the same rows. KEYED aggregates only — a keyless one answers a row even
+over an empty input, so a constant `WHERE 1 = 2` moved below it would turn no rows into `c = 0`.
+
+### MEASURED (wasm, N=20,000, FANOUT=6, hash index on `n`; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                                         HEAD r1 / r2   POST r1 / r2
+    q27aggw  MATCH (a:P)-[:E]->(b) WHERE a.n = 7 WITH a, count(b) AS c (twin)  0.08 / 0.09 -> 0.13 / 0.07
+    q27agg   MATCH (a:P)-[:E]->(b) WITH a, count(b) AS c WHERE a.n = 7         0.85 / 0.82 -> 0.11 / 0.09
+    q27aggv  MATCH (a:P)-[:E]->(b) WITH a.n AS v, count(*) AS c WHERE v = 7     1.10 / 1.11 -> 0.09 / 0.09
+```
+
+(The twin's 0.13 is one round's noise on an unchanged plan; its other round reads 0.07.)
+
+### TEETH
+
+`a_group_key_filter_moves_below_a_keyed_aggregate`: seven queries raw against optimized (same rows), five reaching
+an `IndexSeek`; structurally, a key-only conjunct leaves nothing above the aggregate while an aggregate-column
+conjunct (`c > 1`), the keyless constant trap (`WITH count(*) AS c WHERE 1 = 2`), a CASE, arithmetic (`g + 0`) and a
+call (`abs(g)`) all keep a filter above. Fails on HEAD's opt.rs.
+
+Three mutants. `keyless-allowed` (the trap catches it) and `rule-off` caught. `not-blind` (drop `dedup_blind` from
+the guard) is EQUIVALENT today: every non-blind conjunct tried is refused first by `can_raise` (arithmetic, calls)
+or by the carry itself (`subst_slot0` does not carry a CASE). Defence in depth, as items 2678 and 2775 recorded.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1577 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 103.2 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2776: SHIPPED — a conjunct reading only an OPTIONAL hop's input slots moves below the hop: `MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7` 0.61-0.62 -> 0.04 ms, the cost of writing the WHERE before the OPTIONAL MATCH; closes the stranded-filter shapes item 2774's probe found
 
 ### THE CHANGE (opt.rs)
