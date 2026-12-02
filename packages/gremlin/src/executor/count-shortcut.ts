@@ -1820,7 +1820,7 @@ type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
 const reversedTrailCount = (mid: readonly Step[], graph: Graph): number | undefined => {
   const reversed = reversedTrailChain(mid);
 
-  return reversed === undefined ? undefined : hopChainCount(reversed, graph);
+  return reversed === undefined ? undefined : hopChainCount(reversed, graph, true);
 };
 
 /**
@@ -1868,6 +1868,7 @@ export const reversedTrailChain = (mid: readonly Step[]): Step[] | undefined => 
 const hopChainShape = (
   mid: readonly Step[],
   graph: Graph,
+  seekStart = false,
 ):
   | { hops: HopStep[]; source: Iterable<Vertex>; rest: VertexFilter[]; unfiltered: boolean }
   | undefined => {
@@ -1922,6 +1923,7 @@ const hopChainShape = (
     // A seekable `has` is the index's job, not this rung's — the same refusal the one-hop
     // rung makes, so the two cannot disagree about which shapes they take.
     if (
+      !seekStart &&
       vf.kind === 'has' &&
       seekWorthTaking(vf, graph.vertexPropertyIndex, graph.verticesById.size)
     ) {
@@ -1929,6 +1931,20 @@ const hopChainShape = (
     }
 
     vfilters.push(vf);
+  }
+
+  // A REVERSED trailing chain (item 2838) is never seeded by the executor — the plan it came from still has its
+  // filter at the far end — so declining a seekable start here sent `V().out()x4.has('uid', k).count()` to path
+  // enumeration: 2.3 s indexed against 0.43 ms unindexed. Seed it from the index; every filter stays in `rest`.
+  const seeked = seekStart
+    ? farSeek(
+        vfilters.filter((f): f is Extract<Step, { kind: 'has' }> => f.kind === 'has'),
+        graph,
+      )
+    : undefined;
+
+  if (seeked !== undefined) {
+    return { hops, source: seeked, rest: vfilters, unfiltered: false };
   }
 
   const [first] = vfilters;
@@ -2536,8 +2552,12 @@ const asVertexFilters = (
   };
 };
 
-const hopChainCount = (mid: readonly Step[], graph: Graph): number | undefined => {
-  const shape = hopChainShape(mid, graph);
+const hopChainCount = (
+  mid: readonly Step[],
+  graph: Graph,
+  seekStart = false,
+): number | undefined => {
+  const shape = hopChainShape(mid, graph, seekStart);
 
   if (shape === undefined) {
     return undefined;

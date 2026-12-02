@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2838: SHIPPED — an INDEX made deep Gremlin counts ~5,000x SLOWER, and no longer does: `g.V().out(T)x4.has('uid', k).count()` 2.3 s -> 116 µs indexed (unindexed 0.4 ms), `out(T)x3` 2.6 ms -> 81 µs. The cliff predates the 2829 campaign (2.26 s at `735a5ebe`)
+
+### HOW IT WAS FOUND
+
+The plan was to price item 2836's level masks for the three-hop `stackedWalk`. The probe (`grem2838.ts`, 20,000 x 5)
+showed `out()x4.has(uid).count()` at **2,325 ms indexed** against **0.43 ms unindexed**. A first suspicion was item
+2833's start prune.
+
+An indexed A/B (`grem2838b.ts`, gremlin `src` at `735a5ebe` against HEAD) put it before the campaign instead: 2.26 s
+PRE. Over 24 shapes — depths 1-4 by six tails — the campaign was faster or level everywhere, for example `out3.has.count`
+502 ms -> 2.4 ms and `out2.has.dedupe.count` 138 -> 0.3 ms. The probe's `DIFF` marks were an artifact: its
+time-capped loop ended on a different `k` per arm. A fixed-`k` comparison, indexed against unindexed at HEAD over depths
+1-4 and five tails, gave 240 positional comparisons and 0 mismatches.
+
+ITEM 2837'S REGRESSION PASS COULD NOT HAVE SEEN THIS: `bench:gremlin` has no index. A seek campaign's regression pass
+needs an INDEXED fixture as well.
+
+### THE CAUSE
+
+The unindexed answer comes from `reversedTrailCount` (item 2130). It rewrites `V().out^n.has(f).count()` as
+`V().has(f).in^n.count()` and asks `hopChainCount`. Then `hopChainShape` DECLINES a seekable start filter, which is right
+for a real start filter, because the executor's `seedFromIndex` then seeds it. But a REVERSED chain is never seeded: the
+plan it came from still has its filter at the far end. So with an index, the count fell through to path enumeration,
+5^4 paths from every vertex.
+
+### THE CHANGE
+
+`hopChainShape(…, seekStart)`, which `hopChainCount` threads through, is true ONLY from `reversedTrailCount`. On that
+call it keeps the seekable filter and uses item 2829's `farSeek` as the source, with EVERY filter left in `rest`. The
+direct (unreversed) call is unchanged.
+
+### MEASURED (`grem2838.ts`, 20,000 x 5, same answers)
+
+```text
+    out4.has.count        indexed 2,324,680 -> 116 us    unindexed ~395-433 us
+    out3.has.count        indexed     2,624 ->  81 us    unindexed ~418-445 us
+    out3.has.path         indexed     2,772 -> 3,023 us (2833's prune; noise)   unindexed ~645 ms
+    out3.has.values / in.out.in.has.id   ~23 ms both — the 3-hop stackedWalk: STILL OPEN
+```
+
+### TEETH
+
+`far-seek-count.test.ts` gains a deep-count test. It runs 60 random multigraphs, indexed against unindexed, with five
+shapes at 3-4 hops: mixed directions, two edge types, a second far filter, a far `hasLabel`, and a start filter. That is
+300 comparisons, and the seeded reversal is reached 420 times across the file. Three mutants are caught:
+
+- the `has` filters dropped from `rest`;
+- a strict subset of the seeds;
+- the shape marked `unfiltered`, which licenses the degree identity.
+
+Mutant verdicts were read from a log file this time, so each count is the test's own.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2947 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2837: REGRESSION PASS over items 2829-2836 (the Gremlin far-seek campaign): `bench:gremlin` level within noise, every answer the same; the one 1.60x in-sweep row isolates to 1.01x
 
 ### WHY THIS INSTRUMENT
@@ -134185,7 +134240,7 @@ restored by a trap. Every row answered `same` in all four runs. Rows at or above
 
 ### VERDICT
 
-There is no regression. The per-edge `live` check on the two-hop walk prices inside noise: the two rows it reaches move
+There is no regression on UNINDEXED paths (an indexed cliff it could not see, which predates the campaign, is item 2838's). The per-edge `live` check on the two-hop walk prices inside noise: the two rows it reaches move
 in opposite directions, 1.03 and 0.94. No code change.
 
 ## Item 2836: SHIPPED — Gremlin's two-hop VALUES walk masks each level to slots that can reach an index seed: `g.V().out('KNOWS').out('KNOWS').has('uid', k).values('k')` 4.8 ms -> 0.25 ms at 20,000 vertices (~20x), rows and order unchanged
