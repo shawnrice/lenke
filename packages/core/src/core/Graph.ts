@@ -4,7 +4,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import type { Clock } from '../temporal.js';
 import { Edge } from './Edge.js';
 import type { GraphEvent, GraphEvents, GraphEventType } from './GraphEvents.js';
-import { soleLabelOf } from './label-sole.js';
+import { labelSetOf, soleLabelOf } from './label-sole.js';
 import { isRecord } from './LenkeRecord.js';
 import { PropertyIndex, type RangeBound } from './PropertyIndex.js';
 import { validateElementNames, validateLabel } from './validate.js';
@@ -60,7 +60,13 @@ export type PropBox = {
  * state; see {@link Graph.elementLabels}.
  */
 export type LabelBox = {
-  set: Set<string>;
+  /**
+   * The element's labels. `undefined` ONLY for a single-label EDGE whose labels nobody has read as a `Set` yet (item
+   * 2854): a one-element `Set` is 256 B of a 939 B edge, so such an edge stores just `sole` and builds its OWN set on
+   * first read ({@link labelSetOf}), caching it here. Nothing shares a set, so in-place mutation behaves exactly as it
+   * always has. Read it ONLY through `labelSetOf`.
+   */
+  set: Set<string> | undefined;
   /**
    * The element's ONE label when it has exactly one, `undefined` for zero or many (item 2085).
    *
@@ -1366,6 +1372,24 @@ export class Graph {
    * needed an array of its own. `tokensOf` keeps its signature for the one caller that does
    * (`Graph.emit` stores the array on a buffered transaction event).
    */
+  /**
+   * An event value's labels, read through the element's BOX while it has one, so a lazy single-label edge's `Set` is
+   * not built just to emit its tokens (item 2854: this read materialized every edge's `Set` on insert). Without a box
+   * (a removal that ran after the box went, or a non-element value) the getter answers exactly as before.
+   */
+  private eventLabelsOf(value: Record<string, unknown> | undefined): Iterable<string> {
+    const box =
+      value instanceof Edge || value instanceof Vertex
+        ? this.elementLabels.get(value.id)
+        : undefined;
+
+    if (box !== undefined) {
+      return box.set ?? (box.sole === undefined ? [] : [box.sole]);
+    }
+
+    return (value?.labels as Iterable<string> | undefined) ?? [];
+  }
+
   private pushTokens(event: GraphEvent, out: string[]): void {
     const value = event.value as Record<string, any>;
 
@@ -1374,10 +1398,8 @@ export class Graph {
       case '@graph/VertexRemoved':
       case '@graph/EdgeAdded':
       case '@graph/EdgeRemoved': {
-        if (value?.labels) {
-          for (const label of value.labels as Iterable<string>) {
-            out.push(label);
-          }
+        for (const label of this.eventLabelsOf(value)) {
+          out.push(label);
         }
 
         // Through the element's memoized key list, not `Object.keys` (item 336): an add and the
@@ -1926,6 +1948,42 @@ export class Graph {
    * instances can share one id, so replacing the map entry instead would leave whichever of
    * them read first reading a detached set — silently.
    */
+  /**
+   * An element's labels WITHOUT materializing a lazy edge's `Set` (item 2854) — for internal readers that only iterate
+   * or count. The insert path reads labels for indexing and constraints; reading the getter there built every edge's
+   * `Set` on insert and erased the saving.
+   */
+  labelIterOf = (id: string): ReadonlySet<string> | readonly string[] => {
+    const box = this.elementLabels.get(id);
+
+    if (box === undefined) {
+      return [];
+    }
+
+    return box.set ?? (box.sole === undefined ? [] : [box.sole]);
+  };
+
+  /** An element's label `Set` (materializing a lazy edge's), or `undefined` for an unknown id. */
+  labelSetIn = (id: string): Set<string> | undefined => {
+    const box = this.elementLabels.get(id);
+
+    return box === undefined ? undefined : labelSetOf(box);
+  };
+
+  /**
+   * `commitElementLabels` for a NEW single-label edge (item 2854): store only `sole`, no `Set`. Only when the id has no
+   * box yet — an existing box (an id re-added) keeps the eager path, so no element holding that box sees it change shape.
+   */
+  commitSoleEdgeLabel = (id: string, sole: string): boolean => {
+    if (this.elementLabels.has(id)) {
+      return false;
+    }
+
+    this.elementLabels.set(id, { set: undefined, sole });
+
+    return true;
+  };
+
   commitElementLabels = (id: string, next: Set<string>): void => {
     const box = this.elementLabels.get(id);
     // DERIVED HERE AND ONLY HERE — see `LabelBox.sole`. Computed once per WRITE, so the
@@ -1943,7 +2001,7 @@ export class Graph {
   public addLabelToVertex = (label: string, vertex: Vertex): Vertex => {
     validateLabel(label);
 
-    const hadLabel = (this.elementLabels.get(vertex.id)?.set ?? new Set()).has(label);
+    const hadLabel = (this.labelSetIn(vertex.id) ?? new Set<string>()).has(label);
 
     // Adding a label brings its required keys into force for this vertex. Inside
     // a transaction the check defers to commit (via the touched set).
@@ -1958,7 +2016,7 @@ export class Graph {
       // addLabelToVertex and one wrapped in a transaction agree. Checked BEFORE the
       // mutation, so a violation leaves the graph untouched (properties don't change,
       // so the existing labels' validators still hold — only the new label's apply).
-      const augmented = [...new Set([...(this.elementLabels.get(vertex.id)?.set ?? []), label])];
+      const augmented = [...new Set([...(this.labelSetIn(vertex.id) ?? []), label])];
 
       const missing = this.missingRequired(augmented, vertex.properties);
 
@@ -1999,7 +2057,7 @@ export class Graph {
     this.emit(new EmitterEvent('@graph/LabelAddedToVertex', { label, vertex }));
 
     this.indexVertexLabel(label, vertex);
-    const next = new Set(this.elementLabels.get(vertex.id)?.set ?? []);
+    const next = new Set(this.labelSetIn(vertex.id) ?? []);
     next.add(label);
     this.commitElementLabels(vertex.id, next);
 
@@ -2025,12 +2083,12 @@ export class Graph {
   };
 
   public removeLabelFromVertex = (label: string, vertex: Vertex): Vertex => {
-    const hadLabel = (this.elementLabels.get(vertex.id)?.set ?? new Set()).has(label);
+    const hadLabel = (this.labelSetIn(vertex.id) ?? new Set<string>()).has(label);
 
     this.emit(new EmitterEvent('@graph/LabelRemovedFromVertex', { label, vertex }));
 
     this.deIndexVertexLabel(label, vertex);
-    const next = new Set(this.elementLabels.get(vertex.id)?.set ?? []);
+    const next = new Set(this.labelSetIn(vertex.id) ?? []);
     next.delete(label);
     this.commitElementLabels(vertex.id, next);
 
@@ -2148,7 +2206,8 @@ export class Graph {
       // per edge to feed three functions that each return on their first line when no
       // constraint of their kind is registered. An argument is evaluated whether or not the
       // body does anything with it. See audit item 140.
-      const { labels, properties } = edge;
+      const labels = this.labelIterOf(edge.id);
+      const { properties } = edge;
 
       const missing = this.edgeMissingRequired(labels, properties);
 
@@ -2198,13 +2257,15 @@ export class Graph {
     this.topologyVersion += 1;
 
     // One read for the loop AND the multi-type tally, which asked the getter twice more.
-    const { labels: edgeLabels } = edge;
+    const edgeLabels = this.labelIterOf(edge.id);
 
     for (const label of edgeLabels) {
       this.indexEdgeLabel(label, edge);
     }
 
-    if (edgeLabels.size > 1) {
+    if (
+      (Array.isArray(edgeLabels) ? edgeLabels.length : (edgeLabels as ReadonlySet<string>).size) > 1
+    ) {
       this.multiTypeEdgeCount += 1;
     }
 
@@ -2398,7 +2459,7 @@ export class Graph {
 
     this.emit(new EmitterEvent('@graph/LabelAddedToEdge', { label, edge }));
 
-    const next = new Set(this.elementLabels.get(edge.id)?.set ?? []);
+    const next = new Set(this.labelSetIn(edge.id) ?? []);
     next.add(label);
     this.commitElementLabels(edge.id, next);
 
@@ -2436,7 +2497,7 @@ export class Graph {
 
     this.emit(new EmitterEvent('@graph/LabelRemovedFromEdge', { label, edge }));
 
-    const next = new Set(this.elementLabels.get(edge.id)?.set ?? []);
+    const next = new Set(this.labelSetIn(edge.id) ?? []);
     next.delete(label);
     this.commitElementLabels(edge.id, next);
 

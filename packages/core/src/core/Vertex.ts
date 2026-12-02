@@ -4,7 +4,7 @@ import { rando, sortedByKey } from '@lenke/utils';
 
 import type { Edge } from './Edge.js';
 import type { Graph, LabelBox, PropBox } from './Graph.js';
-import { soleLabelOf } from './label-sole.js';
+import { labelSetOf, soleLabelOf } from './label-sole.js';
 
 /**
  * Bags wider than this memoize their key list on the {@link PropBox} (audit item 336). Below
@@ -127,7 +127,7 @@ export class Vertex {
     // twin returns an empty set instead; the two have never agreed, and this keeps both.
     this.#lbox ??= this.#graph!.elementLabels.get(this.id);
 
-    return this.#lbox?.set ?? new Set();
+    return this.#lbox === undefined ? new Set() : labelSetOf(this.#lbox);
   }
 
   set labels(labels: string[] | Set<string>) {

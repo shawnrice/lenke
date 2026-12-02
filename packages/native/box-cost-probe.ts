@@ -75,7 +75,7 @@ for (const v of g.verticesById.values()) {
 
   let mask = 0;
 
-  for (const l of lbox.set) {
+  for (const l of lbox.set ?? (lbox.sole === undefined ? [] : [lbox.sole])) {
     if (l === 'Person') {
       mask |= PERSON;
     } else if (l === 'Employee') {
@@ -83,7 +83,7 @@ for (const v of g.verticesById.values()) {
     }
   }
 
-  lboxes.push({ set: lbox.set, mask });
+  lboxes.push({ set: lbox.set ?? new Set(lbox.sole === undefined ? [] : [lbox.sole]), mask });
 }
 
 const pred = gt(44);

@@ -134151,7 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2853: PRICED — a one-element label `Set` costs 256 B of a TS edge's 939; creating it LAZILY on first `edge.labels` read is semantically safe (each edge still gets its own private Set), but it only pays once the INSERT path stops reading the getter. One pricing build read 247 B/edge, and that was an ARTIFACT: the edges were missing from the indexes
+## Item 2854: SHIPPED (MEMORY) — a single-label edge builds its label `Set` lazily: TS edges 939 -> 683 B/edge (-27%) after build and after typical traversals; the 500,000-edge graph's edges 470 -> 342 MB. A later full LABEL READ (a serializer) brings back exactly today's cost, never more
+
+### THE CHANGE (`packages/core/src/core`: `Graph.ts`, `Edge.ts`, `Vertex.ts`, `label-sole.ts`)
+
+- **Lazy storage.** `LabelBox.set` may be `undefined`, but ONLY for a NEW single-label edge. `Edge`'s setter calls
+  `commitSoleEdgeLabel(id, sole)`, which stores `{set: undefined, sole}` when the id has no box yet. An id that is
+  re-added keeps the eager path, so no holder of an existing box sees it change shape.
+- **One materialization point.** `labelSetOf(box)` (in the leaf module `label-sole.ts`, which avoids an import cycle)
+  builds the edge's OWN `new Set([sole])` once and caches it in the box. Every getter and all 12 direct `box.set`
+  readers that the 2853 audit found now go through it, the latter via `Graph.labelSetIn(id)`. Identity is stable per
+  edge and nothing is shared. So an in-place `edge.labels.add()` still changes only that edge: the open
+  `label-index-vs-setter` behaviour is unchanged, neither fixed nor widened.
+- **Internal readers that only iterate or count do not materialize.** `labelIterOf(id)` returns
+  `box.set ?? [sole]`. It is used by `insertEdge`'s constraint block, its indexing loop and its multi-type count, and
+  by the reactive-token emitter (`eventLabelsOf`, which falls back to the getter when there is no box). Two tracers
+  (`console.error` stacks) found these readers. Without them, every edge's set was built on insert, and the first
+  implementation measured no saving at all.
+
+### MEASURED (100,000 x 5, edges with ids; the same script on this change and on the unchanged core)
+
+```text
+                              this change       unchanged
+    after build               683 B/edge        939 B/edge     +Sets 200,001 vs 700,001 (the 200k are vertices')
+    after traversals          684               940            (Gremlin out.out.count, GQL 2-hop MATCH)
+    after ndjson serialize  1,052             1,052            the serializer reads edge.labels: equal, not worse
+    index check               edgesByLabel(KNOWS) = 500,000, sum adjFrom = 500,000
+    addEdge ns/edge           1,621-1,628 med   1,585-1,597 med  min 1,475-1,478 vs 1,430-1,495 — within noise
+```
+
+Note: serialization leaves about 113 B/edge resident in BOTH versions. That is a separate memory target. Making the
+serializers read `labelIterOf` would also keep this item's saving through an export.
+
+### TEETH
+
+New `lazy-edge-labels.test.ts` (5 tests) covers:
+
+- the lazy state after insert, and the eager multi-label box;
+- complete `edgesByLabel` and adjacency, and `multiTypeEdgeCount`;
+- first-read materialization with stable identity;
+- in-place mutation confined to one edge;
+- `addLabelToEdge`, `removeLabelFromEdge` and the setter on a lazy edge;
+- an id re-added after removal.
+
+Five mutants, run against the FULL core suite, were all caught with clean loads:
+
+- `labelSetOf` not caching: 2 fail;
+- `labelIterOf` dropping `sole`: 70 fail;
+- the lazy commit storing a Set: 2 fail;
+- the lazy commit ignoring an existing box: 4 fail;
+- the token emitter dropping `sole`: 1 fail.
+
+ALSO: `packages/native/box-cost-probe.ts`, an existing probe, read `LabelBox.set` directly and now handles `undefined`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 520 / 0; gremlin 2948 / 0; gql 5852 / 0;
+serialization 145 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
+## Item 2853: PRICED (~~open~~: SHIPPED at item 2854, 939 -> 683 B/edge) — a one-element label `Set` costs 256 B of a TS edge's 939; creating it LAZILY on first `edge.labels` read is semantically safe (each edge still gets its own private Set), but it only pays once the INSERT path stops reading the getter. One pricing build read 247 B/edge, and that was an ARTIFACT: the edges were missing from the indexes
 
 ### WHY THIS ROUTE IS NOT BLOCKED, WHEN ITEM 2850'S WAS
 

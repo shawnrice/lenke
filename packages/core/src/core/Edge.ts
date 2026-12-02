@@ -3,7 +3,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import { rando, sortedByKey } from '@lenke/utils';
 
 import type { Graph, LabelBox, PropBox } from './Graph.js';
-import { soleLabelOf } from './label-sole.js';
+import { labelSetOf, soleLabelOf } from './label-sole.js';
 
 /**
  * Bags wider than this memoize their key list on the {@link PropBox} (audit item 336). Below
@@ -144,7 +144,7 @@ export class Edge {
     // has always done — the `?.` here is the whole difference between the two.
     this.#lbox ??= this.#graph?.elementLabels.get(this.id);
 
-    return this.#lbox?.set ?? new Set();
+    return this.#lbox === undefined ? new Set() : labelSetOf(this.#lbox);
   }
 
   set labels(labels: string[] | Set<string>) {
@@ -168,6 +168,13 @@ export class Edge {
 
     // Otherwise through the graph's funnel, which mutates the box rather than replacing the map
     // entry, so another instance for this id that has already cached the box sees the write.
+    // A NEW single-label edge stores only `sole` (item 2854); its own `Set` is built on first read.
+    const sole = next.size === 1 ? soleLabelOf(next) : undefined;
+
+    if (sole !== undefined && this.#graph!.commitSoleEdgeLabel(this.id, sole)) {
+      return;
+    }
+
     this.#graph!.commitElementLabels(this.id, next);
   }
   /**

@@ -25,3 +25,12 @@ export const soleLabelOf = (labels: Set<string>): string | undefined => {
 
   return one;
 };
+
+/**
+ * A label box's `Set`, built ONCE from `sole` for a lazy single-label edge and cached in the box (item 2854). Lives
+ * here, in the leaf module, so `Edge`/`Vertex` can call it without importing a value from `Graph` (a cycle).
+ */
+export const labelSetOf = (box: {
+  set: Set<string> | undefined;
+  readonly sole: string | undefined;
+}): Set<string> => (box.set ??= new Set(box.sole === undefined ? [] : [box.sole]));
