@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2917: SHIPPED (33-43x) — `optional(values(key))` is a hop-chain projection: the far vertex's value at `key` when it is in the bag, else the vertex itself. 3-hop `optional(values(zz)).count()` 1583-1700 -> 48 ms, two-hop rows 418-433 -> 10-14. Exact for a stored `undefined` too: this fusion tests `key in props`, not item 2916's `present`
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+
+`projectionOf` gains `optional` when its plan is exactly one single-key `values`. `optionalStep` yields the sub-plan's
+results, or the traverser when there are none. `values(key)` on a vertex yields exactly when `key in props`. So
+`pick` is `key in props ? props[key] : far`.
+
+`drops: false`. A stored `null` or `undefined` IS in the bag, so the generic step emits it as a value, and so does
+this. That deliberately keeps the fusion outside item 2916's open stored-`undefined` question.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 4 with `zz`, fanout 4, median of 3, 2 alternated rounds; output identical by hash)
+
+```text
+                                        PRE               POST
+    x3 optional(values(zz)).count       1699.5 / 1583.3   47.6 / 48.5
+    x2 optional(values(zz)) rows         417.5 /  433.0   14.3 /  9.8
+    x3 values(k).sum  (ctl)               32.8 /   32.8   32.7 / 32.5
+    x2 optional(out(E)).count (DECLINES)  mixed: 693.7 / 700.2 -> 688.5 / 783.3; ALONE, 3 rounds of 7:
+                                          702.1 / 723.0 / 722.8 -> 710.1 / 690.1 / 701.1   flat
+```
+
+### TEETH (`executor/hop-chain-optional.test.ts`, new)
+
+The oracle is `identity()` before the `optional`. It covers:
+
+- rows (multiset) and `count` at 2-3 hops, over vertices with a value, a stored `null`, a stored `undefined`, and no
+  key;
+- checked directly: the fallback row IS the vertex object, and `null` and `undefined` are emitted;
+- the route declines a multi-key `values`, `out(E)`, and a two-step plan.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    `!== undefined` instead of `in` (stored undefined -> vertex)   3 fail
+    fallback emits the id                                          3 fail
+    drops: true                                                    3 fail
+    one-step check removed                                         1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3205 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2916: HELD, AND A SEMANTICS QUESTION FOR THE OWNER — `has(k)` then another key's projection after a hop chain is ~20x off its own value-predicate spelling, and the one-line fix (admit a single-key `hasKey` in `isVertexFilterStep`) is NOT shipped, because every fused presence route treats a STORED `undefined` as ABSENT while the generic `has(k)` treats it as PRESENT. Item 2896, shipped earlier the same day, extended that divergence to 3-hop counts
 
 ### THE SPELLING GAP (TS Gremlin, 50,000 nodes, 1 in 4 lacking `k`, fanout 4, median of 5)
@@ -134446,7 +134489,7 @@ change.
     coalesce(values(zz), values(k)).sum              1964.5   <- this item
     ~~choose(has(k,gt50), constant(1), constant(0)).sum 1768.5~~ (2912: 32)
     ~~elementMap().count                               1541.8~~ (2913: 30, with mapWalk.count)
-    optional(values(zz)).count                       1490.3   (open; emits a value OR the vertex)
+    ~~optional(values(zz)).count                       1490.3~~ (2917: 48)
     ~~where(values(k)).count                           1438.0~~ (2915: 5, rewritten to hasKey)
     simplePath().count 1217.3   path().count 1067.0          (open; path-tracking)
     ~~values(k).order().tail(3)                         660.4~~ (2914: 45)

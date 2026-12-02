@@ -964,6 +964,30 @@ const projectionOf = (
     };
   }
 
+  // `optional(values(key))` (item 2917): `optionalStep` yields the sub-plan's results, or the traverser
+  // itself when there are none, and `values(key)` on a vertex yields exactly when `key in props`. So the
+  // row is `props[key]` or the far VERTEX. `drops: false`: a STORED `undefined` is `in` the bag, so the
+  // generic step emits it, and so must this (item 2916's open question is about `present`, not this).
+  if (proj.kind === 'optional') {
+    const [only] = proj.plan.steps;
+
+    if (proj.plan.steps.length !== 1 || only.kind !== 'values' || only.keys.length !== 1) {
+      return undefined;
+    }
+
+    const [key] = only.keys;
+
+    return {
+      pick: (far) => {
+        const props = far.properties;
+
+        return key in props ? props[key] : far;
+      },
+      drops: false,
+      consumed: 1,
+    };
+  }
+
   // `choose(has(k, pred), constant(a), constant(b))` (item 2912): `chooseStep` runs `thenPlan` when the
   // test yields anything, and a one-`has` test yields exactly when `matches(pred, props[k])` (the generic
   // `has` step's own test, specialized the same way). Both branches must be a lone `constant` and the
