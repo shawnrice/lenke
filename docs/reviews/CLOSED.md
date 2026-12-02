@@ -134150,7 +134150,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2783: BUILT, MEASURED, REVERTED — the KEYED optional count as a plan rewrite ("plain hop per group" UNION ALL "every input group at zero", merged) is a regression on one hop (1.93-1.97 -> 2.52-3.02 ms) and only 13.7 -> 11.7 ms on two hops against a 1.36 ms floor; the group set costs what the miss rows did
+## Item 2784: SHIPPED — an executor route for the KEYED optional count: `… OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k AS g, count(z)` 13.65-13.98 -> 3.49-3.50 ms (~4x) on two hops and 1.93 -> 0.57-0.59 ms (3.3x, under the plain grouped count's 0.88) on one; item 2783's priced gap closed the way 2783 said it must be
+
+### THE CHANGE (exec.rs, `try_optional_grouped_count`, tried first in `pull`'s `Aggregate` arm)
+
+`count(z)` of a group over a GQL optional hop is the number of non-NULL `z` among its rows: each input row contributes
+its landed neighbours, and a miss row's NULL is not counted. So it is the SUM, per group, of each input row's typed
+degree — 0 for a row with no neighbour, which keeps that row's group alive at `count = 0` exactly as its miss row did.
+The route pulls the hop's INPUT, walks each row's neighbours with the very calls `optional_expand` makes
+(`want_etypes` + `for_each_nbr(.., false)`), appends the degree column, and runs the ordinary keyed `aggregate` with
+`sum(degree)` for each `count(z)`. A landing LABEL test (`(z:P)` lowers to `IsLabeled { slot: w }`) counts only
+neighbours carrying ANY of its labels, resolved ONCE into a dense per-node mask; an unknown edge type is degree 0 for
+every row, as `optional_expand` misses every row. Groups come out in the input's first-seen order — the optional rows'
+order. Declines unless lineage-free, keyed, every aggregate a non-DISTINCT `count` of the landed node, a GQL hop with
+no bound edge and no landing predicate but a label test, keys reading input slots only, and a node frontier.
+
+### TWO MISTAKES ON THE WAY, BOTH RECORDED
+
+- The route was first inserted BETWEEN `optional_expand`'s doc comment and its `fn` — the sixth time this slip has
+  happened (clippy's `unused doc comment` caught it). Moved: the route now sits above the whole doc.
+- The first build fired on no probe row: `(z:P)` lands a label `landing_pred`, which the first guard declined. And its
+  first label check (`store.is_labeled` per neighbour, a lookup by NAME) made the routed rows SLOWER — 1.93 -> 2.71 and
+  13.8 -> 17.4 ms — until the mask replaced it.
+- The test's route counter was first a `thread_local`, and read 0 although the route ran: the read path can run the
+  aggregate off the calling thread. Now a process-wide atomic (`#[cfg(test)]`).
+
+### MEASURED (wasm, N=20,000, FANOUT=6; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                                        HEAD r1 / r2     POST r1 / r2
+    q30plaing   MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(z)  (plain, 1 hop)   0.88 / 0.89  -> (unchanged route)
+    q30optg     … OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k, count(z)         1.93 / 1.93  ->  0.59 / 0.57
+    q30plaing2  two-hop plain, grouped on x.k                                1.34 / 1.35  -> (unchanged route)
+    q30optg2    MATCH (a)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k, count(z)  13.98 / 13.76 -> 3.50 / 3.49
+```
+
+What remains on two hops is pulling the 120,000-row first hop and grouping it.
+
+### TEETH
+
+`the_grouped_optional_count_route_matches_the_optional_rows`: each `count(z)` query is compared as a MULTISET against
+`sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END)` — the same count, which the route declines (not a `count`), so it runs the
+general optional rows — and a counter asserts the route ran for the one and not the other. Graph: misses (every fourth
+node has no outgoing `E`), landed nodes WITHOUT label `P` (a source whose neighbours are all `Q` counts 0), a
+self-loop, and a key NULL or absent on some nodes; shapes: out / in / undirected hops, an unlabelled landing, two hops
+with a two-column key, an unknown edge type, two counts in one aggregate, and a label DISJUNCTION (`P|Q`), which
+declines and is still answer-checked.
+
+Four mutants, all caught: `double-loops`, `mask-ignored`, `unknown-type-ones`, `degree-from-one`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1580 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 101.3 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
+## Item 2783: BUILT, MEASURED, REVERTED (the target ~~open~~ **TAKEN at item 2784 as an executor route**) — the KEYED optional count as a plan rewrite ("plain hop per group" UNION ALL "every input group at zero", merged) is a regression on one hop (1.93-1.97 -> 2.52-3.02 ms) and only 13.7 -> 11.7 ms on two hops against a 1.36 ms floor; the group set costs what the miss rows did
 
 ### THE TARGET
 

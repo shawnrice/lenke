@@ -1756,6 +1756,9 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             if let Some(b) = try_count_union_all(input, keys, aggs, store, track)? {
                 return Ok(b);
             }
+            if let Some(b) = try_optional_grouped_count(input, keys, aggs, store, track)? {
+                return Ok(b);
+            }
             let shortcuts_ok = !plan_has_raw_element_order(input);
             let mut out = if let Some(b) = shortcuts_ok
                 .then(|| {
@@ -3797,6 +3800,125 @@ fn expand(
         .as_ref()
         .map(|p| keep.iter().map(|&i| p[i]).collect());
     Ok(out)
+}
+
+/// How many grouped optional counts `try_optional_grouped_count` served (item 2784). Process-wide, not
+/// thread-local: the read path may run the aggregate off the calling thread.
+#[cfg(test)]
+pub(crate) static OPTIONAL_GROUPED_COUNTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Item 2784: a KEYED `count(z)` over a GQL optional hop, `… OPTIONAL MATCH (x)-[:E]->(z) RETURN x.k AS g, count(z)`,
+/// without building the optional rows. `count(z)` of a group is the number of NON-NULL `z` among its rows: each input
+/// row contributes its landed neighbours (the miss row's NULL is not counted), so it is the SUM, per group, of each
+/// input row's typed degree — 0 for a row with no neighbour, which keeps that row's group alive at `count = 0`
+/// exactly as its miss row did. So: pull the hop's INPUT, walk each row's neighbours with the very call
+/// `optional_expand` makes (`want_etypes` + `for_each_nbr(.., false)`), append the degree column, and run the ordinary
+/// keyed `aggregate` with `sum(degree)` in place of each `count(z)`. Groups come out in the input's first-seen order,
+/// which is the optional rows' first-seen order (each input row's rows are contiguous and keep its key). The keys read
+/// only input slots, so they evaluate to what they did on the optional rows. Item 2783 priced the gap (13.7 ms against
+/// a 1.36 ms floor on two hops) and showed a PLAN rewrite cannot close it — the group set has to come from rows.
+///
+/// Declines (`Ok(None)`, the general path runs) unless: lineage-free; keyed; every aggregate a non-DISTINCT
+/// `count` of exactly the landed-node slot; a GQL hop (`keep_source: false`) with no bound edge and no landing
+/// predicate other than a label test on the landed node; every key reading input slots only; the `from` slot a node
+/// frontier.
+fn try_optional_grouped_count(
+    input: &Plan,
+    keys: &[(String, Expr)],
+    aggs: &[Agg],
+    store: &Store,
+    track: bool,
+) -> Result<Option<Batch>, String> {
+    if track || keys.is_empty() || aggs.is_empty() {
+        return Ok(None);
+    }
+    let Plan::OptionalExpand {
+        input: oin,
+        from,
+        dir,
+        edge_label,
+        keep_source: false,
+        bind_edge: false,
+        landing_pred,
+    } = input
+    else {
+        return Ok(None);
+    };
+    let w = crate::opt::width(oin);
+    // A landing LABEL test (`OPTIONAL MATCH (x)-[:E]->(z:P)` lands `IsLabeled { slot: w }`) counts only the
+    // neighbours carrying ANY of its labels — the predicate's own meaning — and a source none of whose neighbours
+    // pass misses, as in `optional_expand`. Any other landing predicate declines.
+    let labels: Option<&[String]> = match landing_pred.as_deref() {
+        None => None,
+        Some(Expr::IsLabeled { slot, labels }) if *slot == w => Some(labels),
+        Some(_) => return Ok(None),
+    };
+    let counts_landed = |a: &Agg| {
+        a.func == AggFn::Count && !a.distinct && matches!(a.arg, Some(Expr::Slot(s)) if s == w)
+    };
+    if !aggs.iter().all(counts_landed)
+        || !keys
+            .iter()
+            .all(|(_, k)| crate::opt::max_slot(k).is_none_or(|m| m < w))
+    {
+        return Ok(None);
+    }
+    let batch = pull(oin, store, false)?;
+    if batch.slots.len() != w {
+        return Ok(None);
+    }
+    let Col::Nodes(src) = batch.slot(*from) else {
+        return Ok(None);
+    };
+    // The label test resolved ONCE into a dense per-node mask (a label's members are a sorted id bucket), so each
+    // neighbour costs one load instead of a label lookup by name.
+    let mask: Option<Vec<bool>> = labels.map(|ls| {
+        let mut m = vec![false; store.node_count()];
+        for l in ls {
+            for &id in store.nodes_with_label(l) {
+                if let Some(cell) = m.get_mut(id as usize) {
+                    *cell = true;
+                }
+            }
+        }
+        m
+    });
+    let degrees: Vec<f64> = match want_etypes(store, edge_label) {
+        Err(()) => vec![0.0; src.len()], // an unknown edge type: every row misses
+        Ok(want) => src
+            .iter()
+            .map(|&v| {
+                let mut d = 0u32;
+                for_each_nbr(store, v, *dir, &want, false, |nbr, _| {
+                    if mask
+                        .as_ref()
+                        .is_none_or(|m| m.get(nbr as usize).copied().unwrap_or(false))
+                    {
+                        d += 1;
+                    }
+                });
+                f64::from(d)
+            })
+            .collect(),
+    };
+    let mut slots = batch.slots;
+    slots.push(Col::Num(degrees));
+    let sums: Vec<Agg> = aggs
+        .iter()
+        .map(|a| Agg {
+            func: AggFn::Sum,
+            arg: Some(Expr::Slot(w)),
+            distinct: false,
+            name: a.name.clone(),
+            frac: None,
+            null_on_empty: false,
+            numeric_only: false,
+        })
+        .collect();
+    #[cfg(test)]
+    OPTIONAL_GROUPED_COUNTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    aggregation::aggregate(&Batch::of(slots), store, keys, &sums).map(Some)
 }
 
 /// LEFT-OUTER single hop (`Plan::OptionalExpand`, GQL `OPTIONAL MATCH`): like

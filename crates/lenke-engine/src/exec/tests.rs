@@ -45678,3 +45678,78 @@ fn unique_check_on_touched_nodes_matches_the_label_scan() {
         );
     }
 }
+
+/// Item 2784: the grouped optional count route. Each `count(z)` query must take the route (a counter) and answer the
+/// same MULTISET of rows as its oracle `sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END)`, which means the same count but
+/// which the route declines (not a `count`), so it runs the general optional rows. The graph has misses (every
+/// fourth node has no outgoing `E`), landed nodes WITHOUT the label `P` (so a source whose only neighbours are `Q`
+/// must still count 0), a self-loop, and a key that is NULL or absent on some nodes.
+#[test]
+fn the_grouped_optional_count_route_matches_the_optional_rows() {
+    let mut b = Builder::default();
+    for i in 0..30u32 {
+        let label = if i % 6 == 5 { "Q" } else { "P" };
+        match i % 5 {
+            0 => b.node(&[label], &[("n", n_val(f64::from(i)))]),
+            1 => b.node(&[label], &[("n", n_val(f64::from(i))), ("k", Value::Null)]),
+            _ => b.node(
+                &[label],
+                &[("n", n_val(f64::from(i))), ("k", n_val(f64::from(i % 3)))],
+            ),
+        };
+    }
+    for i in 0..30u32 {
+        if i % 4 != 0 {
+            b.edge(i, (i * 7 + 1) % 30, "E");
+            b.edge(i, (i * 11 + 5) % 30, "E");
+        }
+    }
+    b.edge(7, 7, "E");
+    let mut st = b.build();
+    let rows_of = |q: &str, st: &mut Store| -> Vec<String> {
+        let mut v: Vec<String> = stmt(st, q)
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| format!("{r:?}"))
+            .collect();
+        v.sort();
+        v
+    };
+    let shapes = [
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, ", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z) RETURN a.k AS g, ", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)<-[:E]-(z:P) RETURN a.k AS g, ", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]-(z:P) RETURN a.k AS g, ", true),
+        ("MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k AS g, a.n % 2 AS h, ", true),
+        // A label DISJUNCTION is not one `IsLabeled` landing test: the route declines; the answer is still checked.
+        ("MATCH (a) OPTIONAL MATCH (a)-[:E]->(z:P|Q) RETURN a.n % 3 AS g, ", false),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:NOPE]->(z) RETURN a.k AS g, ", true),
+    ];
+    for (head, routed) in shapes {
+        let q = format!("{head}count(z) AS c");
+        let oracle = format!("{head}sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END) AS c");
+        let before =
+            crate::exec::OPTIONAL_GROUPED_COUNTS.load(std::sync::atomic::Ordering::Relaxed);
+        let got = rows_of(&q, &mut st);
+        assert_eq!(
+            crate::exec::OPTIONAL_GROUPED_COUNTS.load(std::sync::atomic::Ordering::Relaxed)
+                > before,
+            routed,
+            "{q}: route expected = {routed}"
+        );
+        let mid = crate::exec::OPTIONAL_GROUPED_COUNTS.load(std::sync::atomic::Ordering::Relaxed);
+        let want = rows_of(&oracle, &mut st);
+        assert_eq!(
+            crate::exec::OPTIONAL_GROUPED_COUNTS.load(std::sync::atomic::Ordering::Relaxed),
+            mid,
+            "{oracle}: the oracle must not take the route"
+        );
+        assert_eq!(got, want, "{q}");
+    }
+    // Two counts of the landed node in one aggregate.
+    let q =
+        "MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, count(z) AS c, count(z) AS d";
+    let o = "MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END) AS c, sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END) AS d";
+    assert_eq!(rows_of(q, &mut st), rows_of(o, &mut st));
+}
