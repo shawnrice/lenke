@@ -3,7 +3,7 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { type VertexFilter, collectVertexFilters } from './count-shortcut.js';
-import { farMaskDrain } from './far-mask-drain.js';
+import { bothSeedNeighbours, farMaskDrain } from './far-mask-drain.js';
 import type { HopValues } from './hop-values.js';
 
 /**
@@ -272,12 +272,17 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
   const tests = compileGates(filters);
 
   if (hop.kind === 'both') {
+    // SEEK THE FAR FILTER (item 2835): only a neighbour of a passing seed can emit, so both loops skip every other
+    // start — the same buckets and the same `graph.vertices` order, so the same rows in the same order.
+    // `V().both(T).has('uid', k).values('k')` read 13-18 ms at 20,000 vertices, the same with the index as without.
+    const starts = bothSeedNeighbours(graph, maskArm, type);
+
     return {
       rest,
       values: {
         *[Symbol.iterator]() {
           for (const v of graph.vertices) {
-            if (!survives(v, tests)) {
+            if ((starts !== undefined && !starts.has(v)) || !survives(v, tests)) {
               continue;
             }
 
@@ -310,7 +315,7 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
           const acc: unknown[] = [];
 
           for (const v of graph.vertices) {
-            if (!survives(v, tests)) {
+            if ((starts !== undefined && !starts.has(v)) || !survives(v, tests)) {
               continue;
             }
 

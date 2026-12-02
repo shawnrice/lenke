@@ -113,7 +113,7 @@ const allPass = (v: Vertex, tests: readonly Gate[]): boolean => {
  * instead, so the per-edge work is one `Int32Array` read and one `Uint8Array` read.
  */
 /** The index candidates for the far `has`, when a seek is worth taking (item 2830), else `undefined`. */
-const seekFar = (
+export const seekFar = (
   graph: Graph,
   step: Extract<Step, { kind: 'has' }>,
 ): ReadonlySet<Vertex> | undefined => {
@@ -268,4 +268,44 @@ export const farMaskSlotOrder = (graph: Graph, forward: boolean, type: string): 
   const { vtx } = chainCsrFor(graph, forward, [type]);
 
   return [...vtx];
+};
+
+/**
+ * The start vertices of a `both(type)` hop that can reach a far vertex passing `arm` — the seeded neighbours, through
+ * the SAME `type` buckets the hop loop reads (item 2835) — or `undefined` when no index seek is worth taking.
+ */
+export const bothSeedNeighbours = (
+  graph: Graph,
+  arm:
+    | {
+        readonly key: string;
+        readonly fast: (value: unknown) => boolean;
+        readonly step: Extract<Step, { kind: 'has' }>;
+      }
+    | undefined,
+  type: string,
+): ReadonlySet<Vertex> | undefined => {
+  const seeds = arm === undefined ? undefined : seekFar(graph, arm.step);
+
+  if (arm === undefined || seeds === undefined) {
+    return undefined;
+  }
+
+  const starts = new Set<Vertex>();
+
+  for (const f of seeds) {
+    if (!arm.fast(f.properties[arm.key])) {
+      continue;
+    }
+
+    for (const e of f.adjTo?.get(type) ?? []) {
+      starts.add(e.from);
+    }
+
+    for (const e of f.adjFrom?.get(type) ?? []) {
+      starts.add(e.to);
+    }
+  }
+
+  return starts;
 };

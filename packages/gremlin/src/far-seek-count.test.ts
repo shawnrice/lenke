@@ -171,6 +171,49 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
     expect(nonEmpty).toBeGreaterThan(100);
   });
 
+  // Item 2835: the `both` twin — its loop skips starts that neighbour no seed. Positional, through JSON.
+  test('both-hop far-filtered values and ids keep their rows and order', () => {
+    let compared = 0;
+    let nonEmpty = 0;
+
+    for (let round = 0; round < 60; round += 1) {
+      const nv = 2 + rnd(12);
+      const spec: Spec = {
+        labels: Array.from({ length: nv }, () => (rnd(3) === 0 ? ['P', 'Q'] : ['P'])),
+        props: Array.from({ length: nv }, () => ({ uid: rnd(4), k: rnd(3) })),
+        edges: Array.from({ length: rnd(3 * nv + 1) }, () => {
+          const from = rnd(nv);
+
+          return { from, to: rnd(5) === 0 ? from : rnd(nv), type: rnd(4) === 0 ? 'U' : 'T' };
+        }),
+      };
+      const withIndex = build(spec, true);
+      const without = build(spec, false);
+      const uid = rnd(4);
+      const k = rnd(3);
+      const shapes = [
+        traversal(V(), both('T'), has('uid', eq(uid)), values('k')),
+        traversal(V(), has('k', eq(k)), both('T'), has('uid', eq(uid)), id()),
+        traversal(V(), hasLabel('Q'), both('U'), has('uid', eq(uid)), values('uid')),
+        traversal(V(), both('T'), has('uid', eq(uid))),
+      ];
+
+      for (const t of shapes) {
+        const want = toArray(t, without);
+
+        expect(canon(toArray(t, withIndex))).toBe(canon(want));
+        compared += 1;
+
+        if (want.length > 0) {
+          nonEmpty += 1;
+        }
+      }
+    }
+
+    expect(compared).toBe(240);
+    expect(nonEmpty).toBeGreaterThan(80);
+  });
+
   // Item 2831: the TWO-hop counts seed their filtered run (the trailing one, or the one between the hops) from the
   // index. A second unindexed filter and a start filter ride along; `repeat(...).times(2)` lowers to the same rung.
   test('two-hop counts with an indexed trailing or interior filter', () => {

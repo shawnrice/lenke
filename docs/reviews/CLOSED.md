@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2835: SHIPPED — Gremlin's `both` far-filtered hop values skip starts that neighbour no index seed: `g.V().both('KNOWS').has('uid', k).values('k')` 14.3 ms -> 0.37 ms at 20,000 vertices (~39x), rows and order unchanged
+
+### THE CAUSE
+
+`startFilteredHopValues`'s `both` branch (`start-filtered-hop-values.ts`) has two loops, an iterator and a `drain` (61%
+plus `pick` 14% of the profile). Both visited every vertex and every `type` edge, and tested the far filter on each
+endpoint. Items 2830 and 2833 had given the `out` / `in` mask and the general executor a seek; `both` had none, so it
+read the same with and without the index (18.6 / 14.9 ms).
+
+### THE CHANGE
+
+`bothSeedNeighbours(graph, maskArm, type)` (`far-mask-drain.ts`, beside the now-exported `seekFar`) works only when
+`maskArm` holds an index-seekable far `has`. It takes the seeds that pass the fast test and collects their neighbours
+through the SAME `type` buckets the loops read: `adjTo` gives `e.from` and `adjFrom` gives `e.to`. Both loops skip any
+vertex outside that set before anything else. The loops, `graph.vertices` order and `pick` are otherwise untouched, so
+the rows and their order are identical. The helper takes `maskArm` possibly `undefined`, because a ternary at the call
+site put the rung one over the complexity cap.
+
+### MEASURED (`grem2833.ts`, 20,000 x 5, answers compared as JSON)
+
+```text
+    both.has.values          indexed 14,337 -> 370 us     unindexed ~14.3 ms (unchanged route)
+    other rows               unchanged
+    out.out.has.values        4.8 ms both — STILL OPEN (the hop-chain rung)
+```
+
+### TEETH
+
+`far-seek-count.test.ts` gains a positional `both` test, compared through JSON (see item 2833's finding). It runs 60
+random multigraphs, indexed against unindexed, with four shapes:
+
+- `values`;
+- `id` behind a start `has`;
+- a `both('U')` behind a start `hasLabel`;
+- bare vertex rows.
+
+That is 240 comparisons, and the seek path is reached 240 times. Mutants:
+
+- Dropping the `e.to` side is CAUGHT.
+- Skipping the seeds' fast test SURVIVES and is EQUIVALENT: an indexed equality only returns vertices that pass it, and
+  `pick` re-tests anyway.
+- Declining every seek passes 6 / 0 when run directly, as it must, since it only removes the speedup. One in-loop run of
+  this mutant printed `0 pass 1 fail`; that was not reproduced and not explained.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2945 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change. CI green on item 2833.
+
 ## Item 2834: AUDIT — item 2833's vacuous-vertex-equality finding hid NO wrong answer: every suite passes with element equality made observable (core 511, gremlin 2944, gql 5852, native 1478; 0 fail)
 
 ### THE QUESTION
@@ -134218,7 +134265,7 @@ commuting filters holding a worthwhile index seek (`seekWorthTaking`, the cheape
     out.has.valueMap         indexed 16,179 -> 131 us
     out.has.dedupe.values    indexed 17,292 -> 122 us
     out.has.limit1           indexed  3,219 ->  47 us
-    both.has.values          13.3 ms both — NOT reached (a hop-values rung runs first): OPEN
+    both.has.values          13.3 ms both — NOT reached (a hop-values rung runs first): closed by item 2835 (0.37 ms)
     out.out.has.values        4.8 ms both — NOT reached (hop-chain rung runs first): OPEN
 ```
 
