@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2804: CENSUS + REGRESSION PASS after items 2795-2803 — every shipped win holds in the full sweep, and four apparent TS regressions (up to 2.3x in-sweep) all isolate to baseline: in-sweep inflation, not a change
+
+### THE SWEEP (`BENCH_ENGINES=ts,ffi,wasm bun run bench`, 200,000 x 5, 90 rows; scratchpad `bench2804.log`), against item 2795's
+
+The wins, as they read in the sweep:
+
+```text
+    ts before -> after   row
+     72.8 ->   3.0       distinct over a reversed hop               (2802)
+    148.8 ->   9.0       ANY SHORTEST count, no WHERE               (2800)
+     45.4 ->   3.2       distinct over a hop                        (2801)
+     79.4 ->  22.1       hop min+max over a string                  (2799)
+     65.9 ->  19.2       hop min+max over a dict                    (2799)
+    231.9 ->  69.1       project var-length 1-3 + start filter      (2803)
+     42.1 ->  18.5       hop min+max over a number                  (2799)
+```
+
+Native: `count 4-hop quantified [TRAIL]` ffi 164.6 -> 45.5 (2795/2796), `count 3-hop + interior filter` 13.1 -> 6.1 (2798).
+
+### FOUR TS ROWS READ SLOWER IN-SWEEP — AND NONE IS
+
+```text
+    row                          2795 sweep   2804 sweep   ISOLATED, two runs, best of 9
+    UNION of two hops [2147]        17.7         34.1        18.1 / 20.3
+    project 3 columns                5.4         12.6         5.3 /  5.2
+    traverse 1-hop project          17.1         25.2        18.7 / 17.8
+    count 2-hop + end filter         6.2         10.0         7.0 /  6.8
+```
+
+All under 35 ms, where `bench.ts`'s recorded noise floor is >10%, and all back at their earlier figures in isolation —
+item 1130's shape (a globally inflated sweep), not a cost of this session's changes. None of those four rows reaches
+the code items 2799-2803 touched except through module layout, and isolation shows no layout tax either.
+
+### WHAT THE SWEEP NOMINATES NEXT
+
+Excluding the decoders, the boundary-carrier rows (item 289) and closed rows (`traverse 1-hop project + order by`:
+item 2308's fixture; `nodes(p)`: dear in both engines; `2-hop subquery item`: item 2358's floor), the largest TS-over-
+native gaps are `OPTIONAL + GROUP BY, far key [2124]` (ts 54.0 / ffi 2.9), `traverse 1-hop + filter` (42.1 / 1.0) and
+`traverse 1-hop + start filter` (33.0 / 0.8). Each to be checked against CLOSED before pricing.
+
+No code change. GATES: `bun run fmt:check` 0.
+
 ## Item 2803: SHIPPED — a `varLengthProjection` rung: a row-returning ONE-segment quantified hop reading only its far end is enumerated over the cached CSR — `project var-length 1-3 hops + start filter [ENUMERATES]` 224.8-229.2 -> 61.2-63.4 ms (3.6x)
 
 ### WHY A RUNG
