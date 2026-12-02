@@ -134150,6 +134150,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2791: PRICED, NOT TAKEN — the remaining per-row `valueKey` sites in the TS DISTINCT / fold rungs are worth ~5% at most and within the noise: a shared `valueKeyer` (items 2789/2790's by-value keying) applied to them moved `count(DISTINCT c.k)` over a two-hop chain 6.84-7.04 -> 6.46-6.66 ms and the reachability rows not at all; reverted
+
+### THE SITES (after items 2789 / 2790)
+
+`valueKey(` per row or per reached vertex, left in `packages/gql/src/executor`:
+
+- `chain-fold-levels.ts` `foldLevel` — `count(DISTINCT x)` over a chain, one key per reached vertex.
+- `reachability.ts` — `count(DISTINCT b.k)` and single-column `RETURN DISTINCT b.k` over a var-length reach.
+- `chain-projection.ts` / `hop2-projection.ts` grouped counts — SHADOWED since item 2786: `chainGroupedLevels` sits above
+  both in the ladder and now takes every key position, so these run only when it declines.
+- `chain-fold-levels.ts` `distinctLevelOne` — already has a by-value twin, `distinctLevelOneRaw`, that bails to the
+  `valueKey` version only on an object cell.
+
+### MEASURED (pure TS, 200,000 x 5, `k = n % 9973`; 12 reps, first 3 dropped, median; two alternated rounds)
+
+A `valueKeyer()` helper in `rows.ts` (primitive by value, object by interned symbol — the exact rule of item 2790)
+applied to `foldLevel` and both reachability sites, and `buildGroups` refit to use it:
+
+```text
+                                                                         HEAD r1 / r2     POST r1 / r2
+    MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P) RETURN count(DISTINCT c.k)       7.04 / 6.84   -> 6.66 / 6.46
+    MATCH (a:P {n: 7})-[:E]->{1,4}(b) RETURN count(DISTINCT b.k)         18.79 / 18.53 -> 18.61 / 18.44
+    MATCH (a:P {n: 7})-[:E]->{1,4}(b) RETURN DISTINCT b.k                14.86 / 18.56 -> 18.14 / 14.49  (bimodal both arms)
+```
+
+~5% on the one row that moved, under CLAUDE.md's ~10% noise floor for a claim without its own harness; the others
+flat. The per-vertex key is a small term beside the walk on these shapes, unlike item 2790's 500,000-row grouping where
+it was 13-16%. All four files reverted to HEAD; nothing shipped. If one of these rows is ever the target, the helper is
+eight lines and the equality argument is item 2790's.
+
 ## Item 2790: SHIPPED (pure TS) — the GENERAL grouped path keys one grouping key by the value itself (or an interned symbol for an object) instead of building `valueKey`'s string per row: a grouped 500,000-row hop 682-700 -> 598-629 ms (number key) and 746-776 -> 624-668 ms (string key)
 
 ### FOUND (item 2789's lever, looked for elsewhere)
