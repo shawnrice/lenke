@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2860: PRICED — item 2857's lever B (adjacency): a one-entry `Map<type, Set<Edge>>` costs 264 B against 40 B for a `{type, set}` holder, so a single-type direction could save ~224 B (~448 B per node at degree 1+1). It has 290 readers in core / GQL / Gremlin / native and sits on every traversal's hot path, so it is a planned multi-step change, not a tick's edit
+
+### THE UNIT COSTS (200,000 each, retained after GC)
+
+```text
+    one-entry Map            264 B
+    {type, set} object        40 B
+    empty Set                 40 B    (a one-element Set is 256 B, item 2853: the table is allocated on first insert)
+```
+
+At degree 1+1 a vertex holds `adjFrom` and `adjTo`, each a one-entry `Map` around a one-element `Set`: about 520 B per
+direction. That matches item 2857's ~820 B of adjacency per node, net of what other structures share.
+
+### THE READER CENSUS (`src`, tests excluded)
+
+```text
+    290 reads: core 52, gql 142, gremlin 94, native 2
+    adjFrom / adjTo passed on as a value      172   (to degreeOfTypes, bucketsOf, `.values()` / `for…of` loops)
+    graph.edgesFromByLabel / edgesToByLabel     52   (+35 `.get(id)`)
+    adjFrom / adjTo `.get(type)` direct          29
+    writes                                        2   (`edgesFromByLabel.set` / `edgesToByLabel.set`, in Graph)
+```
+
+### WHAT A SAFE VERSION NEEDS
+
+1. **One class implementing `ReadonlyMap<string, Set<Edge>>`** (`get`, `has`, `size`, `keys`, `values`, `entries`,
+   `forEach`, iterator). It is in SOLE mode `{type, set}` until a second type arrives, then MAP mode, switching in
+   place. `Vertex` caches `#adjFrom` / `#adjTo`, so the object's identity must never change. Graph's two writes and
+   its bucket add/delete become its methods.
+2. **A hot-path A/B, indexed AND unindexed** (the item 2838 lesson), on `bench:gremlin`, the GQL `bench` rows and
+   `bench:usage`. `byType.get(t)` is a native `Map.get` today and becomes a JS method call. Several CLOSED entries
+   record that keyed loads on these paths are where TS time goes, so a per-hop regression is the expected risk, not an
+   unlikely one.
+3. **The fuzzers**, because adjacency is the substrate of every cross-engine comparison.
+
+A second, smaller step would store a LONE edge without its one-element `Set` (about 216 B more per direction at
+degree 1). It has the same hot-path exposure.
+
+No code change in this item. The next work on TS memory is this plan, staged so each step is A/B'd against the code
+before the run (item 2845's lesson).
+
 ## Item 2859: SHIPPED (MEMORY) — single-label VERTICES build their label `Set` lazily too: a TS vertex 759 -> 503 B (-34%), and all 10 census queries (GQL and Gremlin, label-matching included) leave every vertex lazy
 
 ### THE CHANGE (item 2858's plan; `packages/core/src/core` and two Gremlin sites)
