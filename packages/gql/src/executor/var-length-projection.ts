@@ -33,6 +33,7 @@ import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { inlineHolds } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
+import { seekedSeeds } from './matching.js';
 import { plainRowProjection, projectRow } from './rows.js';
 import { gateWith } from './shortcuts.js';
 
@@ -123,7 +124,7 @@ export const detectVarLengthProjection = (
     return null;
   }
 
-  const { m, ret, cret } = matchRet;
+  const { m, ret, cm, cret } = matchRet;
 
   if (m.where !== undefined) {
     return null;
@@ -192,7 +193,20 @@ export const detectVarLengthProjection = (
   const key = `hop:${inward ? '<' : '>'}${type}`;
   const trail = mode === 'trail';
 
+  // The compiled start node, whose predicate an index may serve (item 2820).
+  const startNode =
+    startPred !== undefined && cm.kind === 'match' && cm.patterns.length === 1
+      ? cm.patterns[0].start
+      : undefined;
+
   return (graph: Graph, params: Params): Row[] | null => {
+    // AN INDEX-SEEKABLE START DECLINES (item 2820): this rung scans every start candidate and tests the predicate,
+    // where the general matcher seeks — `(a:Person WHERE element_id(a) = $k)-[:KNOWS]->{1,2}(b) RETURN b.k` read
+    // 7,095 us here against 43 us for the clause spelling the general matcher answers, a 164x spelling gap.
+    if (startNode !== undefined && seekedSeeds(graph, startNode, new Map(), params) !== undefined) {
+      return null;
+    }
+
     if (!csrIsBuilt(graph, inward, types) && !csrAskedBefore(graph, key)) {
       return null;
     }

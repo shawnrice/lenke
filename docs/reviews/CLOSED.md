@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2820: SHIPPED — a 164x equivalent-spelling gap I introduced at item 2803: `MATCH (a:Person WHERE element_id(a) = $k)-[:KNOWS]->{1,2}(b) RETURN b.k` took the new `varLengthProjection` rung, which scanned every start (7,095 µs), while the clause spelling went to the seeking general matcher (43 µs). The rung now declines an index-seekable start: 36.6 µs
+
+### HOW IT WAS FOUND — an audit of item 2819's shape across the routes
+
+`spell2820.ts` (scratchpad): 13 pairs of equivalent spellings, a start pinned by `element_id` inline against the same as a
+clause `WHERE`, single seed, 200,000 x 5, flag at > 5x:
+
+```text
+    1-hop / 2-hop / 3-hop count      2.3x / 2.7x / 3.2x       var-length count     2.2x
+    1-hop / 2-hop project            2.5x / 1.2x              1-hop distinct       1.2x
+    1-hop min/max / grouped          3.0x / 1.2x              2-hop sum            1.1x
+    shortest count (item 2819)       2.6x                     COUNT subquery       1.7x
+    FLAG var-length project          inline 7,095.4 us   clause 43.1 us   164.5x   (same answer)
+```
+
+Every other pair is within a few microseconds (sub-10x at tens of µs, all seeking). The flag is item 2803's rung:
+`gateWith` admits an inline start `WHERE`, and the rung then iterated `candidateVertices(startLabel)` testing it — no seek.
+The clause spelling is refused by the rung (it declines a clause `WHERE`), so the general matcher answered it and seeked.
+Item 2803 measured only the bench row, whose start filter (`a.age = 7`) is unindexed.
+
+### THE CHANGE (`var-length-projection.ts`)
+
+With a start predicate, the closure first asks `seekedSeeds(graph, compiledStart, …)`; if an index serves it, the rung
+returns `null` and the general matcher (which seeks) answers. A narrow seeded start is that matcher's strength, and the
+rung's CSR enumeration exists for wide starts.
+
+### MEASURED
+
+```text
+    var-length project, element_id start    inline 7,095.4 -> 36.6 us    clause 43.1 -> 27.9 us    (same answers)
+    project var-length 1-3 hops + start filter [ENUMERATES]    62.2 / 62.6 ms   (unindexed: the rung still takes it)
+```
+
+### TEETH, AND THE PROBE THAT WATCHES IT
+
+The decline picks between two routes with identical answers — a cost gate, which no answer test can see (item 2803's
+brute-force oracle still covers both routes' answers). So `spelling-probe.ts` (`bun run spelling`) gains two groups —
+this one and item 2819's ANY SHORTEST pair. At the probe's default `SPELL_N=20000` both arms sit under its 1 ms floor
+and are reported as not compared; the gap shows at `SPELL_N=200000`, where the pre-fix arm costs ~7 ms.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5850 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2819: SHIPPED — a ~1,500x EQUIVALENT-SPELLING GAP closed: `MATCH ANY SHORTEST (a)…(b) WHERE element_id(a) = $k RETURN count(*)` scanned every vertex (6.55-6.61 ms) while the inline spelling took 20 µs; the rung now SEEKS the compiled start node — 4.0-4.4 µs
 
 ### HOW IT WAS FOUND
@@ -134794,7 +134837,7 @@ native gaps are `OPTIONAL + GROUP BY, far key [2124]` (ts 54.0 / ffi 2.9), `trav
 
 No code change. GATES: `bun run fmt:check` 0.
 
-## Item 2803: SHIPPED — a `varLengthProjection` rung: a row-returning ONE-segment quantified hop reading only its far end is enumerated over the cached CSR — `project var-length 1-3 hops + start filter [ENUMERATES]` 224.8-229.2 -> 61.2-63.4 ms (3.6x)
+## Item 2803: SHIPPED **(it introduced a 164x spelling gap on an index-seekable inline start — fixed at item 2820)** — a `varLengthProjection` rung: a row-returning ONE-segment quantified hop reading only its far end is enumerated over the cached CSR — `project var-length 1-3 hops + start filter [ENUMERATES]` 224.8-229.2 -> 61.2-63.4 ms (3.6x)
 
 ### WHY A RUNG
 

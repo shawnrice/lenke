@@ -1164,6 +1164,24 @@ const GROUPS: [string, readonly string[]][] = [
     ],
   ],
   [
+    // Items 2819/2820: a START pinned by `element_id`, inline against clause. Both rungs scanned every start
+    // candidate and tested the predicate while the other spelling SEEKED — 164x on the quantified projection
+    // (inline slow) and ~1,500x on the ANY SHORTEST count (clause slow) at 200,000 vertices. Same answers, so no
+    // correctness test could see either.
+    'a quantified hop from a START pinned by element_id: inline vs clause (items 2819, 2820)',
+    [
+      "MATCH (a:P WHERE element_id(a) = 'v123')-[:E]->{1,2}(y) RETURN y.k AS k",
+      "MATCH (a:P)-[:E]->{1,2}(y) WHERE element_id(a) = 'v123' RETURN y.k AS k",
+    ],
+  ],
+  [
+    'ANY SHORTEST count from a START pinned by element_id: inline vs clause (item 2819)',
+    [
+      "MATCH ANY SHORTEST (a:P WHERE element_id(a) = 'v123')-[:E]->{1,2}(y) RETURN count(*) AS c",
+      "MATCH ANY SHORTEST (a:P)-[:E]->{1,2}(y) WHERE element_id(a) = 'v123' RETURN count(*) AS c",
+    ],
+  ],
+  [
     'a quantified hop with an ENDPOINT EQUALITY: three spellings (item 583)',
     [
       'MATCH (a:P)-[:E]->{1,2}(y {k: 7}) RETURN count(*) AS c',
