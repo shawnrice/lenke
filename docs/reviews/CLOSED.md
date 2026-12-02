@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2902: SHIPPED — Gremlin `values(k).order().limit(n)` over a projected walk is a bounded top-K over the walk's cursor: 3 hops 102.4-105.0 -> 43.2-44.7 ms (2.35x) in the mixed process, either order; `limit(200)` likewise; one hop 12.5-14.1 -> 7.5-8.0 when it runs late
+
+### WHY IT WAS UNSERVED
+
+`fusableProjectedOrder` (item 1630) refuses an `order` with a `cap`, and `order().limit(n)` is exactly that. The planner
+folds the limit into `order{cap: n}` and KEEPS a global `take{n}` after it. So `projected.rest` is
+`[order{cap}, take{n}]`, found by printing it after a first version that accepted only `[order{cap}]` measured flat.
+The step-level `fusedValuesTopK` (item 1622) needs a traverser stream, so a hop chain's top-K ran 3.2M traversers
+through the generic capped `order` for five rows.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `fusableProjectedTopK` claims `[order{cap}]` or `[order{cap}, take{n}]` (a global take only) after a single-key
+  `values`, with an identity direction. The effective cap is `min(cap, n)`.
+- `topKProjectedWalk` is `streamTopByKey`'s heap specialized to a key that IS the value. Entries order by
+  `compareTotal` (negated for `desc`) and then by arrival, so ties keep walk order. An element value raises the same
+  error. It reads the cursor (item 2900), or iterates; an identity key reads no graph, so it needs neither `graph`
+  nor `ctx`.
+- It runs ahead of the uncapped `fusableProjectedOrder` in `fusedProjectedResidual`.
+
+### MEASURED — item 2899's mixed probe plus four top-K rows, `R=11`, both orders, 2 rounds (ms)
+
+```text
+                              PRE                       POST
+    top5 values(k)            102.4-104.9               43.2-44.7
+    top5 values(n) desc       102.8-105.0               43.7-44.2
+    top200 values(n)          102.9-104.4               44.0-49.0
+    x1 top5 values(n)         8.2-8.5 / 12.5-14.1 late  8.0-8.3 / 7.5-8.0
+    controls (sum, min, groupCount, fold, dedupe, ...)  unchanged within 1-2 ms in both orders
+```
+
+### TEETH (`executor/projected-topk.test.ts`, new)
+
+Fused equals the generic `fold().unfold()`-forced order POSITIONALLY:
+
+- at 1-3 hops, limits 0 / 1 / 5 / 40 / 10,000, asc and desc;
+- over values across `compareTotal`'s type ranks (numbers, strings, booleans, null, lists);
+- across cursor chunks (19,200 values, limits 5 and 300).
+
+It also covers the gate's admissions and refusals.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    desc ignored (sign fixed at 1)        33 fail
+    heap replacement test inverted        36 fail
+    result reversed instead of sorted     25 fail
+    the route returning []                58 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3029 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2901: SHIPPED — the bare `values(k).dedupe()` over a hop chain, held at item 2899, re-landed as a cursor consumer: 103.6-104.4 -> 37.1-37.6 ms (2.8x) at three hops in the MIXED process, either order, with no warm-up window
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
@@ -134462,7 +134515,7 @@ native `bun test` 1478 / 0. No Rust change.
 ```text
     sum 32.2   is(gt 50).count 3.4   range 0.3       <- on fused rungs
     count 1153.7                                     <- 340x the predicate count over a SUPERSET of its rows
-    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form)   order.limit 103   tail 96   math.sum 968   (open)
+    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form; bare 2901)   ~~order.limit 103~~ (2902)   tail 96   math.sum 968   (open)
 ```
 
 Spellings of the count, alone in their processes:

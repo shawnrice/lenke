@@ -1219,6 +1219,171 @@ export const fusableProjectedOrder = (
  *
  * A CAPPED order never reaches here — see the gate, where that declines on a measured flat result.
  */
+/**
+ * `… values(k).order().limit(n)` — the planner folds the `limit` into `order{cap}` — over a projected walk
+ * (item 2902). `fusableProjectedOrder` refuses a capped order, so this shape fell to the generic step:
+ * 3.2M traversers at three hops for five rows (102.5 ms).
+ */
+export const fusableProjectedTopK = (
+  rest: readonly Step[],
+  consumedLast: Step | undefined,
+): { readonly desc: boolean; readonly cap: number } | undefined => {
+  // `[order{cap}]` or, as the planner actually emits it, `[order{cap}, take{n}]`: the `limit` is kept as
+  // a global `take` after the cap is folded in. A local take, or anything else, declines.
+  const [next, after] = rest;
+
+  if (
+    rest.length > 2 ||
+    (rest.length === 2 && (after.kind !== 'take' || after.scope === 'local'))
+  ) {
+    return undefined;
+  }
+
+  if (
+    next?.kind !== 'order' ||
+    next.scope === 'local' ||
+    next.key !== undefined ||
+    next.cap === undefined
+  ) {
+    return undefined;
+  }
+
+  if (consumedLast?.kind !== 'values' || consumedLast.keys.length !== 1) {
+    return undefined;
+  }
+
+  const desc = identityOrderDesc(next);
+
+  if (desc === undefined) {
+    return undefined;
+  }
+
+  // The trailing `take` can only shorten the capped order's output, never lengthen it.
+  const cap = after?.kind === 'take' ? Math.min(next.cap, after.n) : next.cap;
+
+  return { desc, cap };
+};
+
+/**
+ * The top `cap` values of a projected walk under an IDENTITY order, read from its `cursor` (item 2900).
+ *
+ * THE SAME HEAP AS `streamTopByKey`, specialized to a key that IS the value: entries order by
+ * `compareTotal` (negated for `desc`) and then by ARRIVAL, so ties keep walk order exactly as the
+ * generic capped `order` does, and an element value raises the same error. An identity key reads no
+ * graph, which is why this needs neither `graph` nor `ctx` and every residual call site can reach it.
+ */
+export const topKProjectedWalk = (
+  values: HopWalk,
+  opts: { readonly desc: boolean; readonly cap: number },
+): unknown[] => {
+  const { desc, cap } = opts;
+  const sign = desc ? -1 : 1;
+
+  type Entry = { key: unknown; at: number };
+
+  const heap: Entry[] = [];
+  const cmp = (a: Entry, b: Entry): number => {
+    const c = compareTotal(a.key, b.key) * sign;
+
+    return c !== 0 ? c : a.at - b.at;
+  };
+  const up = (from: number): void => {
+    let i = from;
+
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+
+      if (cmp(heap[i], heap[parent]) <= 0) {
+        break;
+      }
+
+      const t = heap[i];
+
+      heap[i] = heap[parent];
+      heap[parent] = t;
+      i = parent;
+    }
+  };
+  const down = (): void => {
+    let i = 0;
+
+    for (;;) {
+      const l = i * 2 + 1;
+      const r = l + 1;
+      let big = i;
+
+      if (l < heap.length && cmp(heap[l], heap[big]) > 0) {
+        big = l;
+      }
+
+      if (r < heap.length && cmp(heap[r], heap[big]) > 0) {
+        big = r;
+      }
+
+      if (big === i) {
+        break;
+      }
+
+      const t = heap[i];
+
+      heap[i] = heap[big];
+      heap[big] = t;
+      i = big;
+    }
+  };
+
+  let sawElement = false;
+  let at = 0;
+  const offer = (key: unknown): void => {
+    at += 1;
+
+    if (isElement(key)) {
+      sawElement = true;
+
+      return;
+    }
+
+    if (heap.length < cap) {
+      heap.push({ key, at });
+      up(heap.length - 1);
+
+      return;
+    }
+
+    if (cap > 0 && compareTotal(heap[0].key, key) * sign > 0) {
+      heap[0] = { key, at };
+      down();
+    }
+  };
+
+  if (values.cursor === undefined) {
+    for (const v of values) {
+      offer(v);
+    }
+  } else {
+    const next = values.cursor();
+    const buf = cursorBuffer();
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      for (let i = 0; i < m; i += 1) {
+        offer(buf[i]);
+      }
+    }
+  }
+
+  if (sawElement) {
+    throw new LenkeError(
+      `order() over graph elements is not supported — elements have no natural order; ` +
+        `use order().by('<key>')`,
+      { code: ErrorCode.Syntax },
+    );
+  }
+
+  heap.sort(cmp);
+
+  return heap.map((e) => e.key);
+};
+
 export const fusedProjectedOrder = (
   values: Iterable<unknown> & { readonly drain?: () => unknown[] },
   opts: { readonly desc: boolean },

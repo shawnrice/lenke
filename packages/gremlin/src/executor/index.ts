@@ -41,9 +41,11 @@ import {
   fusableProjectedDedupeCount,
   fusableProjectedFold,
   fusableProjectedOrder,
+  fusableProjectedTopK,
   fusableValuesAggregate,
   fusableValuesTopK,
   fusedProjectedOrder,
+  topKProjectedWalk,
   fusedValuesAggregate,
   fusedValuesTopK,
 } from './aggregation.js';
@@ -2920,6 +2922,12 @@ const fusedProjectedResidual = (
   // rides the fused walk at 96.81 ms over 1M edges and `.order()` took it to **471.56 against a
   // hand floor of 146.27 — 3.22x**; the capped spelling returned TEN ROWS in 272.00.
   const consumed = effective.steps.length - projected.rest.length;
+  const topK = fusableProjectedTopK(projected.rest, effective.steps[consumed - 1]);
+
+  if (topK !== undefined) {
+    return topKProjectedWalk(projected.values, topK);
+  }
+
   const sortable = fusableProjectedOrder(projected.rest, effective.steps[consumed - 1]);
 
   return sortable === undefined ? undefined : fusedProjectedOrder(projected.values, sortable);
