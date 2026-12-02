@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2914: SHIPPED (13.5-22x) — `values(k).order().tail(n)` over a projected walk is a bounded selection (item 2902's heap, direction flipped, LATER arrivals winning ties, output reversed) instead of a full stable sort of every value: 3-hop `order().tail(3)` 622-624 -> 45-46 ms, `order(desc).tail(5)` 988-995 -> 44, two-hop `tail(300)` 174-176 -> 9.7
+
+### THE EQUIVALENCE
+
+The planner emits `[values(k), order, tail{n}]`. The generic path stably sorts all values ascending and keeps the
+last `n`. Those are the `n` GREATEST under (key, arrival): among equal keys a stable sort puts the later arrival
+later, so `tail` keeps the LATER of tied values. Output is ascending with ties in walk order.
+
+`topKProjectedWalk` with the direction flipped keeps the `n` greatest. Two changes make it exact:
+
+- `lateTies` ranks the later arrival first among equal keys;
+- a later arrival REPLACES an equal root.
+
+Its sorted output is then reversed into the generic order. For `order({desc}).tail(n)` the same holds with the
+directions exchanged.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- **`fusableProjectedOrderTail`** claims `[order, tail{n}]`: an uncapped identity order (a capped one is item 2902's
+  top-K), a global tail, after single-key `values`. It returns the flipped direction and `max(n, 0)`.
+- **`topKProjectedWalk`** gains `lateTies`, used in its comparator and in the replace-the-root test. Item 2902's
+  top-K passes nothing and is unchanged.
+- **`fusedProjectedResidual`** calls it and reverses the result.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 5, 2 alternated rounds; output identical by hash)
+
+```text
+                                       PRE              POST
+    x3 values(k).order().tail(3)       622.1 / 624.3    46.1 / 45.2
+    x3 values(n).order(desc).tail(5)   995.1 / 988.2    44.0 / 43.6
+    x2 values(n).order().tail(300)     175.5 / 174.3     9.8 /  9.7
+    x3 values(k).order().count  (ctl)  618.0 / 628.0   640.0 / 638.7
+    x3 values(k).sum  (ctl)             31.5 /  32.2    32.0 /  31.7
+```
+
+### TEETH (`executor/projected-order-tail.test.ts`, new)
+
+Ties are observable only between values that compare EQUAL yet differ, so the fixture carries `0` and `-0`.
+Comparisons are ELEMENT-WISE with `Object.is` against the generic path, forced by `fold().unfold()`. The cases:
+
+- 1-3 hops, asc and desc, `n` in 0 / 1 / 2 / 5 / 40 / 10,000, over mixed values (numbers, strings, null, a list,
+  `0` / `-0`);
+- a fixture of only `0` / `-0`, where the cut always falls inside a tie, asserting the generic output has both signs
+  (so the test is not vacuous);
+- across cursor chunks;
+- the gate.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    comparator ignores lateTies (ties sorted earliest-first)   1 fail  } the 0/-0 test, the only place a tie is
+    a later equal value does not replace the root              1 fail  } observable, and the reason it exists
+    output not reversed                                       14 fail
+    direction not flipped                                     36 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3194 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2913: SHIPPED — `elementMap(keys…)` is a hop-chain projection (a vertex's element map IS `valueMap(true, keys…)`'s row): 3-hop `elementMap().count()` 1620-1647 ms, two-hop rows 458-481 -> 63-78. And `mapWalk` gains a `count` that never builds a row, so `elementMap().count()` / `valueMap(k).count()` / `project('a').by('k').count()` at three hops all read ~30 ms (from 364 / 146 / 178 after the projection alone)
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
@@ -134272,7 +134331,7 @@ change.
     optional(values(zz)).count                       1490.3   (open; emits a value OR the vertex)
     where(values(k)).count                           1438.0   (open; a presence filter)
     simplePath().count 1217.3   path().count 1067.0          (open; path-tracking)
-    values(k).order().tail(3)                         660.4   (open; a bottom-K)
+    ~~values(k).order().tail(3)                         660.4~~ (2914: 45)
     values(k).fold().unfold().sum                     200.8   (open)
     fast already: has(k,gt50).count 4.6, as(a).values(k).sum 46.1, values(k).is(gt50).limit(5) 0.8,
                   has(k,gt50).values(n).max 50.7, dedupe().count (vertices) 78.6, id().groupCount 99.5

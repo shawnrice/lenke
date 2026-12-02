@@ -1405,6 +1405,42 @@ export const fusableProjectedTopK = (
 };
 
 /**
+ * `… values(k).order().tail(n)` over a projected walk (item 2914): an UNCAPPED identity `order` then a global
+ * `tail(n)`. The generic path sorts every value (stably) and keeps the last `n` — the `n` GREATEST under the
+ * order, where among equal keys the LATER arrival sorts later and so is the one kept. Returned as the
+ * flipped direction for `topKProjectedWalk` with `lateTies`, whose output is then reversed.
+ */
+export const fusableProjectedOrderTail = (
+  rest: readonly Step[],
+  consumedLast: Step | undefined,
+): { readonly desc: boolean; readonly cap: number } | undefined => {
+  if (rest.length !== 2) {
+    return undefined;
+  }
+
+  const [ord, tl] = rest;
+
+  if (
+    ord.kind !== 'order' ||
+    ord.scope === 'local' ||
+    ord.key !== undefined ||
+    ord.cap !== undefined ||
+    tl.kind !== 'tail' ||
+    tl.scope === 'local'
+  ) {
+    return undefined;
+  }
+
+  if (consumedLast?.kind !== 'values' || consumedLast.keys.length !== 1) {
+    return undefined;
+  }
+
+  const desc = identityOrderDesc(ord);
+
+  return desc === undefined ? undefined : { desc: !desc, cap: Math.max(tl.n, 0) };
+};
+
+/**
  * The top `cap` values of a projected walk under an IDENTITY order, read from its `cursor` (item 2900).
  *
  * THE SAME HEAP AS `streamTopByKey`, specialized to a key that IS the value: entries order by
@@ -1414,9 +1450,11 @@ export const fusableProjectedTopK = (
  */
 export const topKProjectedWalk = (
   values: HopWalk,
-  opts: { readonly desc: boolean; readonly cap: number },
+  opts: { readonly desc: boolean; readonly cap: number; readonly lateTies?: boolean },
 ): unknown[] => {
   const { desc, cap } = opts;
+  // `lateTies` (item 2914): among EQUAL keys the LATER arrival ranks first — what `order().tail(n)` keeps.
+  const late = opts.lateTies === true;
   const sign = desc ? -1 : 1;
 
   type Entry = { key: unknown; at: number };
@@ -1425,7 +1463,11 @@ export const topKProjectedWalk = (
   const cmp = (a: Entry, b: Entry): number => {
     const c = compareTotal(a.key, b.key) * sign;
 
-    return c !== 0 ? c : a.at - b.at;
+    if (c !== 0) {
+      return c;
+    }
+
+    return late ? b.at - a.at : a.at - b.at;
   };
   const up = (from: number): void => {
     let i = from;
@@ -1490,7 +1532,10 @@ export const topKProjectedWalk = (
       return;
     }
 
-    if (cap > 0 && compareTotal(heap[0].key, key) * sign > 0) {
+    const vsRoot = cap > 0 ? compareTotal(heap[0].key, key) * sign : 0;
+
+    // A later arrival beats an EQUAL root only when ties go to the latest.
+    if (cap > 0 && (vsRoot > 0 || (late && vsRoot === 0))) {
       heap[0] = { key, at };
       down();
     }

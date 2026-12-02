@@ -42,6 +42,7 @@ import {
   fusableProjectedDedupeCount,
   fusableProjectedFold,
   fusableProjectedOrder,
+  fusableProjectedOrderTail,
   fusableProjectedTail,
   fusableProjectedTopK,
   fusableValuesAggregate,
@@ -2944,6 +2945,12 @@ const fusedProjectedResidual = (
   // hand floor of 146.27 — 3.22x**; the capped spelling returned TEN ROWS in 272.00.
   const consumed = effective.steps.length - projected.rest.length;
   const topK = fusableProjectedTopK(projected.rest, effective.steps[consumed - 1]);
+  const orderTail = fusableProjectedOrderTail(projected.rest, effective.steps[consumed - 1]);
+
+  if (orderTail !== undefined) {
+    // The n GREATEST, latest-first among ties, reversed into the generic sort's ascending tail order.
+    return topKProjectedWalk(projected.values, { ...orderTail, lateTies: true }).toReversed();
+  }
 
   if (topK !== undefined) {
     return topKProjectedWalk(projected.values, topK);
