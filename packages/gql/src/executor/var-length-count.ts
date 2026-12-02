@@ -25,7 +25,7 @@ import type { Clause, LabelExpr, PathPattern } from '../ast.js';
 import { acyclicCountRow } from './acyclic-count.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import type { CClause, CNode, Params, Row } from './core.js';
-import { csrFor } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import type { InlinePred } from './inline-gate.js';
 import { inlineHolds } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
@@ -1237,12 +1237,24 @@ const farSeededCount = (
     return undefined;
   }
 
+  // ONLY ONCE THE REVERSED TABLES ARE WARM OR ASKED FOR (item 2824). `walkLevelCount` reads the CSR for the
+  // direction it walks, and the reversal walks the OTHER one: on a graph whose forward tables are warm, a one-off
+  // far-anchored count would pay a cold O(|V| + |E|) build (~190 ms at 200,000 x 5) where the forward walk costs
+  // ~15 ms. So the ask-history policy every CSR route uses (items 1889/2093) decides, keyed as `csrHopRoute` keys
+  // these tables: a first ask walks forward as before, a repeated one reverses.
+  const flipped = !a.inward;
+  const key = `hop:${flipped ? '<' : '>'}${a.types === undefined ? '*' : a.types.join('\u0000')}`;
+
+  if (!csrIsBuilt(graph, flipped, a.types) && !csrAskedBefore(graph, key)) {
+    return undefined;
+  }
+
   return varLengthDegreeCount(graph, {
     types: a.types,
     min: a.min,
     max: a.max,
     isTrail: a.isTrail,
-    inward: !a.inward,
+    inward: flipped,
     startName: eff,
     passes: alwaysTrue,
     seedPasses: (v: Vertex): boolean =>

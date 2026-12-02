@@ -111,8 +111,11 @@ describe('orient reverses a single quantified segment without changing the answe
           const cq = `MATCH ${prefix}${start}${arrowOf(range)}(b:P) WHERE b.uid = ${uid} RETURN count(*) AS c`;
           const cw = query(without, cq);
 
-          expect(query(withIndex, cq)).toStrictEqual(cw);
-          compared += 1;
+          // THREE asks: since item 2824 the reversal waits for the ask history, so a single ask never reverses.
+          for (let ask = 0; ask < 3; ask += 1) {
+            expect(query(withIndex, cq)).toStrictEqual(cw);
+            compared += 1;
+          }
         }
 
         // Spellings reversal MUST NOT take: a relationship variable and a quantified UNIT both bind ORDERED lists,

@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2824: SHIPPED — item 2823's "slow" TRAIL `{1,2}` was a measurement artefact, and chasing it found a real one-off cost: the far-seeded count is now ask-gated — a ONE-OFF far-anchored count on a forward-warm graph 177-184 ms -> 27.5-27.7 ms
+
+### THE `{1,2}` ROW WAS THE PROBE'S ORDER, NOT THE ROUTE
+
+Item 2823 recorded far-anchored TRAIL `{1,2}` at 4.1 ms against 17-24 µs for the other shapes and called it open.
+Reordering the probe moved the cost to whichever query ran FIRST (WALK `{1,2}` first: 3,842 µs; TRAIL `{1,2}` second:
+16.9 µs, again later: 3.6 µs). `walkLevelCount` calls `csrFor` for the direction it walks before its per-source branch,
+and the reversal walks the OTHER direction, so the first query paid a cold O(|V| + |E|) build (~190 ms at 200,000 x 5)
+averaged over 50 ops. There is no depth-2 trail defect; item 2823's OPEN note is struck.
+
+### BUT THAT BUILD IS A REAL REGRESSION FOR A ONE-OFF QUERY
+
+On a graph whose FORWARD tables are warm (any broad count builds them), item 2823 made a single far-anchored count pay
+that cold build for the reversed direction, where the forward walk it replaced cost ~15-28 ms.
+
+### THE CHANGE (`var-length-count.ts`)
+
+`farSeededCount` reverses only when the reversed tables are already built or `csrAskedBefore` says the shape is being
+asked repeatedly — items 1889/2093's policy, keyed as `csrHopRoute` keys these tables, the same one every CSR route of
+this stretch uses. A first ask walks forward exactly as before item 2823.
+
+### MEASURED (`oneoff2824.ts`, 200,000 x 5, forward tables warmed by a broad count first, two rounds)
+
+```text
+                        first ask            next 50 asks (average)
+    item 2823           184.0 / 177.2 ms     27.6 / 26.3 us        (the reversed build landed on ask 1)
+    POST                 27.5 /  27.7 ms     3,643 / 3,626 us      (the build lands on ask 2, then ~3-17 us each)
+```
+
+The usual ask-history trade: a one-off pays 6.5x less, a repeated workload pays the build one ask later. Answers
+identical throughout (`answer 30`, checksum 1,499).
+
+### TEETH
+
+The gate decides WHEN, not WHAT, so no answer test sees it; but it did silently disable item 2823's coverage — that
+oracle asked each count ONCE, which now never reverses. It now asks three times, and the reversal RAN 911 times under a
+trace; item 2823's wrong-direction mutant is caught again.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5851 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2823: SHIPPED — a far-anchored quantified COUNT now seeds its far end and walks inward: TRAIL `{1,3}` 15.2 ms -> 24 µs, WALK `{1,2}` 7.3 ms -> 17 µs at 200,000 vertices — and TRAIL `{1,2}` only 15.9 -> 4.1 ms, a follow-up
 
 ### THE LAST FAR-ANCHORED SHAPE
@@ -134177,7 +134218,7 @@ start — the same path multiset reversed — so the answer is unchanged. Extrac
     count var-length 1-2 hops (+ end filter)  (bench controls) 6.4 / 11.3 ms, unchanged
 ```
 
-**OPEN: the TRAIL `{1,2}` case stays O(|V| + |E|).** Its seeds are now correct and few, but it does not take the
+~~**OPEN: the TRAIL `{1,2}` case stays O(|V| + |E|).**~~ **NOT A DEFECT — item 2824: the probe's first query paid a one-time cold build; it reads 3.6-17 us once warm.** Its seeds are now correct and few, but it does not take the
 per-source route the `{1,3}` and WALK cases take (24 / 17 µs) — the depth-2 trail path appears to run the whole-graph
 level recurrence after seeding. Not chased here; the next item should find which admission sends max-2 trails past the
 per-source route.
