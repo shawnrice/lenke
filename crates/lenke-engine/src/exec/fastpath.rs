@@ -3146,8 +3146,11 @@ fn walk_levels_total<const INWARD: bool>(
     // expensive term costs Σ_b in(b)·out(b) = the TWO-walk count in lookups, where probing the
     // adjacency for the same number costs the THREE-walk count (686 priced the probing version at
     // ~78x; 689 measured the map version at 197x on a prototype).
-    let pairs: Option<std::collections::HashMap<u64, u32>> = if trail4 {
-        let mut m = std::collections::HashMap::with_capacity(store.edge_count());
+    // FNV, not std's SipHash (item 2795): one entry per wanted edge (1,000,000 on the bench row) and a lookup per
+    // trail-correction term, all keyed by a packed `(u32, u32)` — a key the default hasher spends most of its time on.
+    let pairs: Option<crate::exec::fnv::Map<u64, u32>> = if trail4 {
+        let mut m =
+            crate::exec::fnv::Map::with_capacity_and_hasher(store.edge_count(), Default::default());
 
         for v in 0..nc {
             for a in adj(v as u32) {

@@ -134150,6 +134150,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2795: SHIPPED — a three-engine census, and its one native engine target: the depth-4 TRAIL count's edge-pair multiplicity map is FNV instead of std's SipHash — `count 4-hop quantified [TRAIL]` 169.8-172.5 -> 114.4-117.4 ms FFI (1.48x) and 274.3-280.5 -> 174.2-180.3 ms wasm
+
+### THE CENSUS (`bun run bench`, ts / ffi / wasm, 200,000 x 5, best of 5; log scratchpad `bench2795.log`)
+
+After items 2784-2794. Where NATIVE loses to TS on engine work (not the boundary carrier):
+
+```text
+    row                                   ts      ffi     wasm
+    count 4-hop quantified [TRAIL]        91.1    164.6   267.2    <- this item
+    query: UNION ALL of two hops          21.2     38.0    43.3
+    count 3-hop + interior filter          9.1     13.1    20.6
+```
+
+The rows where native is 5-29x behind TS (`project the element [ts lazy]`, `project 3 columns`, `traverse 1-hop
+project`, `project the edge …`) are the FFI/wasm row-carrier — item 289's finding, TS's `[ts lazy]` rows skip
+materialization — not engine work. The decoders lead absolute time (TS 2.6-3.3 s on 5-edges/node formats) and are
+known ingest costs. Where TS loses: the item-311 data-layout floor rows and item 594's unreachable subquery row, as at
+item 2789.
+
+### THE TRAIL ROW IS NOT A REGRESSION AGAINST ITEM 693
+
+Item 693 recorded ffi 122.7 ms on this row at 200,000; today's isolated reading is 169.8-172.5. They are NOT comparable:
+items 1516/1518 later fixed the bench's degenerate edge generator (every vertex's edges had landed on ONE target), which
+changed this very fixture. Native vs TS on the SAME fixture today is the real gap: 170 against 63.
+
+### THE CHANGE (`crates/lenke-engine/src/exec/fastpath.rs`)
+
+The depth-4 trail correction (item 693) builds `pairs`, one entry per wanted edge (1,000,000 here) keyed by a packed
+`(u32, u32)`, and looks it up per correction term through `mult`. It was a `std::collections::HashMap` — SipHash on every
+insert and lookup. Now `crate::exec::fnv::Map`, the crate's own FNV map, pre-sized the same way. The map's contents and
+every lookup are unchanged, so the answer cannot change — only the hash function does.
+
+### MEASURED (`BENCH_ONLY='count 4-hop quantified [TRAIL]$'`, 200,000 x 5, best of 7)
+
+```text
+                 HEAD (three isolated runs)       POST (two runs)
+    ts           62.4 - 63.8                      62.4 - 63.3   (unchanged code)
+    ffi          169.8 - 172.5                    114.4 - 117.4
+    wasm         274.3 - 280.5                    174.2 - 180.3
+```
+
+Native still trails TS (63) on this row; what remains is the per-term `mult` lookups and the depth-3 `reused_trails`
+walk. A sorted-adjacency multiplicity (binary search instead of a map) is the next lever there, unpriced.
+
+### TEETH
+
+The hasher swap cannot change an answer, so no new oracle: `fastpath_fuzz` generates depth-4 TRAIL counts on fixtures
+where walk and trail reachability differ (item 602 widened it to depth 4 for exactly this correction) and compares the
+route against materialized rows — 1 / 0 here, and in the full suite. A mutation here would change speed only.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1581 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0, native `bun test` 1478 / 0, `bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2794: SHIPPED — native memoizes a keyless `count(*)` of a pure topology chain per `(version, rollbacks)`: `count 2-hop` 2.7 / 5.1 -> 0.0 ms and `count 3-hop` 4.9 / 7.9 -> 0.0 ms (FFI / wasm) on a repeat with no write between — the native twin of TS item 2135, keyed so that item 2793's rollback trap cannot serve a stale count
 
 ### THE CHANGE
