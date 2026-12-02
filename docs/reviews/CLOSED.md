@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2844: SHIPPED (MEMORY) — the seeded slot walks allocate per live slot, not per vertex: `out().out().has(uid).values()` 120 -> 26 µs and `out()x3` 180 -> 83 µs at 80,000 vertices; growth from 5k to 80k is now x1.5 (was x5.5 / x3.4)
+
+### THE CAUSE
+
+After item 2842 the seeded two-hop and 3+ hop walks still allocated O(|V|) per query. Profile at 80k (two-hop):
+
+- `seedMasks` 18.6%, plus its `hops.map(() => new Uint8Array(n))` 7.0%: one zero-filled `Uint8Array(n)` live mask
+  per level.
+- the `gateMask` map, 3.4%: one `Uint8Array(n)` gate memo per GATED run. The far run always has one, the indexed
+  `has`.
+
+### THE CHANGE (`hop-chain-values.ts`, both `pairSlotWalk` and `stackedWalk`)
+
+- The live masks are `Set<number>` per level, sized by the live slots, and the walks test `!live[d + 1].has(far)`.
+  Pooled typed buffers were considered and rejected: the walk's iterator is LAZY, so two traversals on one graph can
+  interleave, and a shared buffer would give a wrong answer.
+- `gateMask` is built only when the walk is UNSEEDED. A seeded walk revisits few slots, so `passes` falls back to
+  `runs[run].length === 0 || survives(…)`. That fallback also runs when seeding was attempted and declined, because
+  `seeded` (the result), not `seeds`, gates the memo.
+
+### MEASURED
+
+```text
+    seeded (indexed uid), 5k / 20k / 80k vertices x 5 (scale2843.ts):
+      out2.has.values    21.9 / 47.1 / 120.5  ->  17.5 / 19.9 / 25.9 us    x5.5 -> x1.5
+      out3.has.values    53.4 / 99.0 / 180.4  ->  54.4 / 65.5 / 82.7 us    x3.4 -> x1.5
+    unseeded (bench:gremlin 200,000 x 5, isolated, 3 rounds x 9 reps, min ratio POST/PRE):
+      V().out().out().values(age)          1.04   (PRE 85.8-94.1, POST 88.9-91.5)
+      V().out()x3.values(age)              1.03
+      V().out().has().out().values(age)    0.98
+      V().out().values(age)   control      0.99
+```
+
+All within noise. With item 2842's 1.06 on the same two-hop row, the CUMULATIVE unseeded cost of 2842 + 2844 could
+approach ~10%. It is recorded and not resolved, and the next regression census should price that row against
+`735a5ebe`. Still scaling with |V|: `out4.has.count` (x3.1, item 2838's reversed chain) and `both.has.values` (x1.6).
+
+### TEETH
+
+`far-seek-count.test.ts` is unchanged at 9 / 0. A new mutant that makes a seeded walk SKIP its gates (`return true`) is
+caught, 2 fail, with a clean load. A second far filter (`has('k', …)`) is what only the gate can enforce.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2948 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change. CI green on item 2843.
+
 ## Item 2843: SHIPPED — two seeded Gremlin routes no longer scan every vertex to keep `V()`'s row order: `out().has(uid).path()` 355 -> 19 µs and `both().has(uid).values()` 399 -> 31 µs at 80,000 vertices; both now flat in |V|. Rows arrive in SEED order — the same multiset, deterministic
 
 ### HOW IT WAS FOUND
