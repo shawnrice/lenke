@@ -51,7 +51,7 @@ import type {
   SortItem,
 } from '../ast.js';
 import { candidateCount, candidateVertexSource, matchesLabel } from '../graph-queries.js';
-import { countEdges, edgesOfTypes, relTypeNames } from './adjacency.js';
+import { countEdges, degreeOfTypes, edgesOfTypes, relTypeNames } from './adjacency.js';
 import { relHasPredicate } from './bindings.js';
 import { bothLabelledHopCount } from './both-labelled-hop.js';
 // The shortcuts read shared primitives + compiled types out of the executor
@@ -1067,41 +1067,6 @@ export const bucketSumsAreSound = (
   types: readonly string[] | undefined,
   multiTypeEdgeCount: number,
 ): boolean => types?.length === 1 || multiTypeEdgeCount === 0;
-
-/**
- * One vertex's degree summed across the hop's edge types, given its row of the edge index.
- *
- * Module scope and shared by both hop-count walks. The per-edge call cost this file records
- * elsewhere does not apply: since item 164 this runs once per SURVIVING vertex (plus once per
- * faulting one), not once per candidate.
- */
-const degreeOfTypes = (
-  byType: Map<string, Set<Edge>> | undefined,
-  types: string[] | undefined,
-): number => {
-  if (byType === undefined) {
-    return 0;
-  }
-
-  let deg = 0;
-
-  if (types === undefined) {
-    // Every type. Sound only because the caller reaches this with no type list
-    // only when `multiTypeEdgeCount === 0`, so no edge sits in two of the
-    // buckets being summed.
-    for (const set of byType.values()) {
-      deg += set.size;
-    }
-
-    return deg;
-  }
-
-  for (const t of types) {
-    deg += byType.get(t)?.size ?? 0;
-  }
-
-  return deg;
-};
 
 /**
  * The start side's seed set for a per-vertex hop walk, or `undefined` to walk the label bucket.
@@ -3553,6 +3518,12 @@ const buildTwoHopCount = <T>(
     const binding = new Map<string, unknown>();
     let count = 0;
 
+    // Item 2810: the GATED form keeps this loop (the CSR product above declines a middle gate) but reads each
+    // unlabelled directed side's degree from the CSR when it is warm — `csrDegree`, whose multi-typed guard
+    // keeps it equal to `sideOfVertex` — instead of the adjacency box (`bucketSize` was 22% self).
+    const aDeg = aBoth || aEff !== undefined ? null : csrDegree(graph, !toAOut, t1);
+    const cDeg = cBoth || cEff !== undefined ? null : csrDegree(graph, !fromCOut, t2);
+
     for (const b of mids) {
       if (!matchesLabel(b, midLabel)) {
         continue;
@@ -3583,9 +3554,9 @@ const buildTwoHopCount = <T>(
       //
       // The `both` arms are left on `undirectedSide` deliberately: they are a different shape
       // (two sides plus a loop correction) and have not been measured here.
-      const ways = aBoth
-        ? undirectedSide(graph, b.id, t1, aEff, aLoops)
-        : sideOfVertex(b, toAOut, t1, aEff);
+      const ways =
+        aDeg?.(b) ??
+        (aBoth ? undirectedSide(graph, b.id, t1, aEff, aLoops) : sideOfVertex(b, toAOut, t1, aEff));
 
       if (ways === 0) {
         continue;
@@ -3593,9 +3564,10 @@ const buildTwoHopCount = <T>(
 
       count +=
         ways *
-        (cBoth
-          ? undirectedSide(graph, b.id, t2, cEff, cLoops)
-          : sideOfVertex(b, fromCOut, t2, cEff));
+        (cDeg?.(b) ??
+          (cBoth
+            ? undirectedSide(graph, b.id, t2, cEff, cLoops)
+            : sideOfVertex(b, fromCOut, t2, cEff)));
     }
 
     return rowOf(count);

@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2810: SHIPPED — the MIDDLE-gated two-hop count reads both degrees from the CSR: `count 2-hop + mid filter` 27.9-28.0 -> 6.2-6.4 ms (4.4x), now level with the start- and end-filtered rows
+
+### THE COST
+
+`MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE b.age > 60 RETURN count(*)` is the sum, over passing middles, of
+in-degree x out-degree. `buildTwoHopCount` (`shortcuts.ts`) has a CSR degree-product arm (item 1890) but it declines a
+middle GATE (`twoHopCsrProduct`'s `gated`), so the gated form ran the per-middle loop reading two adjacency boxes —
+`bucketSize` 22% self. Its start- and end-filtered siblings already read 6-7 ms.
+
+### THE CHANGE
+
+Before that loop, `aDeg` / `cDeg` = `csrDegree(graph, inward, types)` for each side that is directed and unlabelled
+(`!toAOut` for the start side, `!fromCOut` for the far side); inside it, `aDeg?.(b) ?? <the old read>`. The gate still
+runs once per middle; only the two degree reads change. `csrDegree` is item 2805's helper: ask-gated, and DECLINING on
+a graph with multi-typed edges and several requested types, which keeps it equal to `sideOfVertex` (item 2806). To stay
+under `shortcuts.ts`'s 3,000-line cap, `degreeOfTypes` moved to `adjacency.ts` (unchanged).
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by `const cDeg = cBoth` and rebuilt)
+
+```text
+    row                                     HEAD          POST
+    count 2-hop + mid filter                27.9 / 28.0   6.2 / 6.4
+    count 2-hop + end filter   (control)     6.1 / 6.8    6.2 / 6.9
+    count 2-hop + start filter (control)     7.2 / 7.2    7.5 / 7.2
+```
+
+Probe (200,000 x 5, median of 11): 28.75 -> 6.68 ms, same answer (1,610,950).
+
+### TEETH
+
+New `mid-filter-two-hop-csr.test.ts`: 40 random multigraphs (multi-typed edges, self-loops), three random shapes each
+(direction and type spelling per hop, a random cut), each asked THREE times against brute force — 360 comparisons; the
+CSR degrees used on 218 executions. Four mutants, all caught: either side's orientation flipped, the far side reading
+the first hop's types, and the start side ignoring its label.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5848 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2809: SHIPPED — the correlated ONE-hop `COUNT {}` (item 2808's twin) reads the CSR degree under `csrAfterWork`: `query: subquery item` 24.9-25.2 -> 9.1-9.4 ms (2.7x)
 
 ### THE COST

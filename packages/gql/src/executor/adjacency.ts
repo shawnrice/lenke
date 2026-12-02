@@ -247,3 +247,38 @@ export const countEdges = (edges: Iterable<Edge>, keep: (e: Edge) => boolean): n
 
   return n;
 };
+
+/**
+ * One vertex's degree summed across the hop's edge types, given its row of the edge index.
+ *
+ * Shared by both hop-count walks in `shortcuts.ts` (moved here at item 2810 for that file's line cap). The per-edge call cost this file records
+ * elsewhere does not apply: since item 164 this runs once per SURVIVING vertex (plus once per
+ * faulting one), not once per candidate.
+ */
+export const degreeOfTypes = (
+  byType: Map<string, Set<Edge>> | undefined,
+  types: string[] | undefined,
+): number => {
+  if (byType === undefined) {
+    return 0;
+  }
+
+  let deg = 0;
+
+  if (types === undefined) {
+    // Every type. Sound only because the caller reaches this with no type list
+    // only when `multiTypeEdgeCount === 0`, so no edge sits in two of the
+    // buckets being summed.
+    for (const set of byType.values()) {
+      deg += set.size;
+    }
+
+    return deg;
+  }
+
+  for (const t of types) {
+    deg += byType.get(t)?.size ?? 0;
+  }
+
+  return deg;
+};
