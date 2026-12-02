@@ -134150,6 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2794: SHIPPED — native memoizes a keyless `count(*)` of a pure topology chain per `(version, rollbacks)`: `count 2-hop` 2.7 / 5.1 -> 0.0 ms and `count 3-hop` 4.9 / 7.9 -> 0.0 ms (FFI / wasm) on a repeat with no write between — the native twin of TS item 2135, keyed so that item 2793's rollback trap cannot serve a stale count
+
+### THE CHANGE
+
+- `store.rs`: a `rollbacks: u64` counter, bumped by every `rollback()` and never rewound, and a bounded `count_memo`
+  (`RwLock<FnvMap<String, (version, rollbacks, count)>>`, cleared whole past 256 entries; interior mutability for
+  `etype_loops`' reason — readers hold `&Store`). `memo_count` answers only when BOTH stamps are current. The clone
+  copies `rollbacks` and starts an empty memo. `version()`'s doc, which said "monotonic", now says it is not.
+- `exec.rs`, the `Aggregate` arm: `is_pure_chain_count` admits a keyless, non-DISTINCT `count(*)` whose input is a
+  `Scan` followed only by `Expand`s — nothing that reads a property, a parameter or a clock, so the answer is a function
+  of the data alone. The key is the input plan's text. A hit returns before every route; a miss stores the route's
+  answer. Lineage-tracked runs and the `plan_has_raw_element_order` bail are untouched.
+
+`version` covers every data write (`touch()` and the four batch sites), so any write invalidates; a rollback rewinds
+`version` (item 2793) but bumps `rollbacks`, so a later write landing on a rewound `version` is still a miss.
+
+### MEASURED (`BENCH_ONLY`, 200,000 x 5, best of 7)
+
+```text
+    row                          ts     ffi          wasm
+    count 2-hop                  0.2    2.7 -> 0.0   5.1 -> 0.0
+    count 3-hop                  0.0    4.9 -> 0.0   7.9 -> 0.0
+    count 3-hop + end filter    10.4    5.7 (a property read: NOT memoized, unchanged)
+```
+
+The win is for a REPEATED count with no write between — a dashboard re-polling, or the bench's reps; a first ask, or one
+after any write, costs what it did (plus formatting the plan text, microseconds).
+
+### TEETH
+
+`the_chain_count_memo_invalidates_on_writes_and_rollbacks`: every answer against `sum(1)` (the same count, which the memo
+does not take); a repeat MUST hit (`COUNT_MEMO_HITS`); then an added edge, a removed edge, two writes in a row, and a
+label removed from a scanned node; then item 2793's trap — a write inside a transaction, a count (memoized), ROLLBACK
+(asserted to rewind `version`), a DIFFERENT write asserted to land on the SAME `version` as the rolled-back one, and the
+count must equal the oracle and differ from the rolled-back answer. Three mutants, all caught: `ignore-rollbacks`,
+`rollback-no-bump`, `ignore-version`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1581 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 (the write and differential fuzzers included), native `bun test` 1478 / 0, `bun run check` /
+`fmt:check` / `lint` 0. ANOTHER doc-comment slip on the way (the seventh): the accessors first landed between
+`version()`'s doc and its `fn`; moved before the build.
+
 ## Item 2793: AUDITED — `Store::version` is NOT a safe memo key: a ROLLBACK rewinds it to the pre-transaction value by design, so a memo keyed on it alone would answer a later, different write from rolled-back data. Item 2792's native count memo must key on a NEVER-REWOUND generation
 
 ### THE AUDIT (`crates/lenke-engine/src/store.rs`)
@@ -134190,7 +134232,7 @@ different write landing on the same `version`), which is the test that would cat
 
 No code change in this item.
 
-## Item 2792: PRICED — (a) the keyed optional `max` / `count(z.k)` on native is ~10% over its plain floor, not taken; (b) native `count 2-hop` / `count 3-hop` lose to TS (2.7 / 4.9 ms FFI against 0.3 / 0.0) only because TS MEMOIZES the topology-only count per compiled query (item 2135) — a native memo is the lever, gated on auditing that every mutation AND rollback path bumps `Store::version`
+## Item 2792: PRICED — (a) the keyed optional `max` / `count(z.k)` on native is ~10% over its plain floor, not taken; (b) ~~OPEN~~ **TAKEN at item 2794** — native `count 2-hop` / `count 3-hop` lose to TS (2.7 / 4.9 ms FFI against 0.3 / 0.0) only because TS MEMOIZES the topology-only count per compiled query (item 2135) — a native memo is the lever, gated on auditing that every mutation AND rollback path bumps `Store::version`
 
 ### (a) KEYED OPTIONAL `max` AND `count(z.k)` (native, after item 2784's route took `count(z)`)
 

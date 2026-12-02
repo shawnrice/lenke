@@ -1760,6 +1760,17 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
                 return Ok(b);
             }
             let shortcuts_ok = !plan_has_raw_element_order(input);
+            // Item 2794: a keyless `count(*)` of a pure topology chain (a scan, then hops — nothing that reads a
+            // property, a parameter or a clock) is a function of the store's data alone, so it is memoized per
+            // `(version, rollbacks)`: a repeat with no write between answers without walking. The key is the chain's
+            // plan text. Lineage-tracked runs are left alone.
+            let memo_key = (!track && shortcuts_ok && is_pure_chain_count(input, keys, aggs))
+                .then(|| format!("{input:?}"));
+            if let Some(key) = &memo_key {
+                if let Some(c) = store.memo_count(key) {
+                    return Ok(scalar_num(c));
+                }
+            }
             let mut out = if let Some(b) = shortcuts_ok
                 .then(|| {
                     try_scan_count(input, keys, aggs, store)
@@ -1958,6 +1969,11 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // nests [7, [7]]). Seed a fresh per-row step-history from the agg column when a path()
             // is read (`track`) — the fast paths above return no lineage. The node/edge path stays
             // empty (a reduced value is not a graph element).
+            if let Some(key) = memo_key {
+                if let (1, Value::Num(c)) = (out.rows(), out.slot(0).value_at(0)) {
+                    store.put_memo_count(key, c);
+                }
+            }
             if track && keys.is_empty() && aggs.len() == 1 && !out.slots.is_empty() {
                 let col = out.slot(out.slots.len() - 1);
                 let vals: Vec<Value> = (0..out.rows()).map(|i| col.value_at(i)).collect();
@@ -3800,6 +3816,22 @@ fn expand(
         .as_ref()
         .map(|p| keep.iter().map(|&i| p[i]).collect());
     Ok(out)
+}
+
+/// Item 2794: is this a keyless, non-DISTINCT `count(*)` of a PURE TOPOLOGY chain — a `Scan` followed only by
+/// `Expand`s — whose answer depends on the store's data and nothing else (no property, parameter or clock read)?
+fn is_pure_chain_count(input: &Plan, keys: &[(String, Expr)], aggs: &[Agg]) -> bool {
+    fn chain(p: &Plan) -> bool {
+        match p {
+            Plan::Scan { .. } => true,
+            Plan::Expand { input, .. } => chain(input),
+            _ => false,
+        }
+    }
+    keys.is_empty()
+        && matches!(aggs, [a] if a.func == AggFn::Count && a.arg.is_none() && !a.distinct)
+        && matches!(input, Plan::Expand { .. })
+        && chain(input)
 }
 
 /// How many grouped optional counts `try_optional_grouped_count` served (item 2784). Process-wide, not

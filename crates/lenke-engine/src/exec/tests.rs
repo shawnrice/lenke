@@ -45753,3 +45753,77 @@ fn the_grouped_optional_count_route_matches_the_optional_rows() {
     let o = "MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END) AS c, sum(CASE WHEN z IS NULL THEN 0 ELSE 1 END) AS d";
     assert_eq!(rows_of(q, &mut st), rows_of(o, &mut st));
 }
+
+/// Item 2794: a keyless `count(*)` of a pure topology chain is memoized per `(version, rollbacks)`. Every answer is
+/// checked against `sum(1)` — the same count, which the memo does not take — and the memo must HIT on a repeat with no
+/// write. The decisive step is item 2793's trap: a write inside a transaction, a count (memoized at that version), a
+/// ROLLBACK (which rewinds `version`), then a DIFFERENT write that lands on the SAME `version` — a `version`-only key
+/// would answer it from the rolled-back data.
+#[test]
+fn the_chain_count_memo_invalidates_on_writes_and_rollbacks() {
+    let mut b = Builder::default();
+    for i in 0..8 {
+        b.node(&["P"], &[("n", n_val(f64::from(i)))]);
+    }
+    for i in 0..7 {
+        b.edge(i, i + 1, "E");
+        b.edge(i, (i + 3) % 8, "E");
+    }
+    let mut st = b.build();
+    let q = "MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c";
+    let oracle = "MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN sum(1) AS c";
+    let read = |st: &mut Store, q: &str| -> String {
+        format!(
+            "{:?}",
+            stmt(st, q)
+                .unwrap()
+                .rows
+                .iter()
+                .next()
+                .map(<[Value]>::to_vec)
+        )
+    };
+    let hits = || crate::store::COUNT_MEMO_HITS.load(std::sync::atomic::Ordering::Relaxed);
+    let check = |st: &mut Store, what: &str| {
+        assert_eq!(read(st, q), read(st, oracle), "{what}");
+    };
+
+    check(&mut st, "fresh");
+    let before = hits();
+    check(&mut st, "repeat");
+    assert!(hits() > before, "a repeat with no write must hit the memo");
+
+    stmt(&mut st, "MATCH (a {n: 0}), (b {n: 5}) INSERT (a)-[:E]->(b)").unwrap();
+    check(&mut st, "after an added edge");
+    stmt(&mut st, "MATCH ({n: 0})-[e:E]->({n: 5}) DELETE e").unwrap();
+    check(&mut st, "after a removed edge");
+    stmt(&mut st, "MATCH (a {n: 1}), (b {n: 6}) INSERT (a)-[:E]->(b)").unwrap();
+    stmt(&mut st, "MATCH (a {n: 2}), (b {n: 6}) INSERT (a)-[:E]->(b)").unwrap();
+    check(&mut st, "after two writes in a row");
+    stmt(&mut st, "MATCH (n {n: 3}) REMOVE n:P").unwrap();
+    check(&mut st, "after a label removed from a scanned node");
+
+    // Item 2793's trap.
+    let v0 = st.version();
+    stmt(&mut st, "START TRANSACTION").unwrap();
+    stmt(&mut st, "MATCH (a {n: 4}), (b {n: 7}) INSERT (a)-[:E]->(b)").unwrap();
+    let inside = read(&mut st, q); // memoized at the transaction's version
+    let v_inside = st.version();
+    stmt(&mut st, "ROLLBACK").unwrap();
+    assert_eq!(st.version(), v0, "rollback rewinds version");
+    stmt(&mut st, "MATCH (a {n: 5}), (b {n: 0}) INSERT (a)-[:E]->(b)").unwrap();
+    assert_eq!(
+        st.version(),
+        v_inside,
+        "the trap is armed: a different write lands on the SAME version"
+    );
+    check(
+        &mut st,
+        "after rollback + a different write on the same version",
+    );
+    assert_ne!(
+        read(&mut st, q),
+        inside,
+        "the rolled-back state's count must not be served"
+    );
+}

@@ -1404,6 +1404,14 @@ pub struct Store {
     /// its correctness argument is "cleared by the same thing that clears the CSR", and the worst
     /// case is one O(E) pass per write-epoch, which is what the query it serves already cost.
     etype_loops: std::sync::RwLock<Option<Vec<usize>>>,
+    /// How many full `rollback()`s this store has run (item 2794). Never rewound — unlike `version`, which a rollback
+    /// restores to its pre-transaction value (item 2793) — so `(version, rollbacks)` names one data state for good
+    /// and can key `count_memo`.
+    rollbacks: u64,
+    /// Item 2794: keyless `count(*)` results of pure topology chains, keyed by the chain's plan text and stamped with
+    /// the `(version, rollbacks)` they were computed at; a stale stamp is a miss. Interior mutability for the same
+    /// reason as `etype_loops`: every reader holds `&Store`. Bounded — cleared whole past `COUNT_MEMO_CAP` entries.
+    count_memo: std::sync::RwLock<FnvMap<String, (u64, u64, f64)>>,
     /// per-node outgoing / incoming adjacency, indexed by node id.
     out_adj: Vec<Vec<Adj>>,
     in_adj: Vec<Vec<Adj>>,
@@ -1690,6 +1698,8 @@ impl Clone for Store {
             // cannot be wrong if the clone diverges — and this is the explicit-field `Clone`
             // the comment above keeps complete on purpose, so the choice is recorded here.
             etype_loops: std::sync::RwLock::new(None),
+            rollbacks: self.rollbacks,
+            count_memo: std::sync::RwLock::new(FnvMap::default()), // a cache: the clone recomputes
             out_adj: self.out_adj.clone(),
             in_adj: self.in_adj.clone(),
             next_eid: self.next_eid,
@@ -1807,8 +1817,39 @@ impl Store {
         }
     }
 
-    /// The monotonic mutation version — changes on every data mutation, for
-    /// host-side change detection. Not observable in query results (see the field).
+    /// The memoized keyless count of `key` (item 2794), if it was computed at the current `(version, rollbacks)`.
+    pub(crate) fn memo_count(&self, key: &str) -> Option<f64> {
+        let guard = self
+            .count_memo
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.get(key) {
+            Some(&(v, r, c)) if v == self.version && r == self.rollbacks => {
+                #[cfg(test)]
+                COUNT_MEMO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some(c)
+            }
+            _ => None,
+        }
+    }
+
+    /// Record a keyless count for `key` at the current `(version, rollbacks)` (item 2794).
+    pub(crate) fn put_memo_count(&self, key: String, count: f64) {
+        const COUNT_MEMO_CAP: usize = 256;
+        let mut guard = self
+            .count_memo
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= COUNT_MEMO_CAP {
+            guard.clear();
+        }
+        guard.insert(key, (self.version, self.rollbacks, count));
+    }
+
+    /// The mutation version — changes on every data mutation, for host-side change detection. Not
+    /// observable in query results (see the field). NOT monotonic: a `rollback()` restores it to its
+    /// pre-transaction value (item 2793), so it must not key a result cache alone (item 2794 pairs it with
+    /// `rollbacks`).
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version
@@ -6732,6 +6773,9 @@ impl Store {
             self.version = version;
             self.epochs = epochs;
         }
+        // `version` just moved BACKWARDS, so a later, different write can land on a version a memo entry was stamped
+        // with; the rollback count is what tells those two states apart (item 2793's hazard, item 2794's key).
+        self.rollbacks = self.rollbacks.wrapping_add(1);
     }
 
     /// The change list of the most recent committed transaction — the
@@ -7199,6 +7243,8 @@ impl Builder {
             etype_counts,
             stale_reads: 0,
             etype_loops: std::sync::RwLock::new(None),
+            rollbacks: 0,
+            count_memo: std::sync::RwLock::new(FnvMap::default()),
             out_adj,
             in_adj,
             // Incremental edges continue the id sequence the build laid down.
@@ -7472,3 +7518,8 @@ thread_local! {
     /// How many unique checks took the index-backed touched-node path (item 2768).
     static UNIQUE_INDEXED_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// How many keyless chain counts `memo_count` answered from the memo (item 2794).
+#[cfg(test)]
+pub(crate) static COUNT_MEMO_HITS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
