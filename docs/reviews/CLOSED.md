@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2893: SHIPPED — item 2892's `forEach` lever in `foldProjectedMinMax`: Gremlin `values(k).min()` / `max()` over three hops 58.7-60.5 -> 34.0-34.6 ms (1.73x) and 36 -> 2 MiB at 50,000 nodes / fanout 4. A string key is flat; the scan / one-hop fallbacks stay within noise ONLY because the sink closure is created inside the `forEach` branch
+
+### THE CHANGE (`packages/gremlin/src/executor/aggregation.ts`)
+
+When the walk offers `forEach`, the min/max fold runs as its sink. It sees the same values in the same order, so
+ties resolve to the same first-seen value under `compareTotal`. A walk without `forEach` (the scan and one-hop walks
+in `node-values.ts`) keeps the drain-or-iterate loop with its body INLINE, byte-for-byte as before.
+
+### TWO SHAPES OF THE CHANGE WERE MEASURED WORSE BEFORE THIS ONE (the fallbacks are sub-millisecond)
+
+```text
+                                  scan min (fallback), median of 41, 3 rounds   PRE 0.6-0.8 ms
+    a shared `step` closure, used by both paths         1.0-1.2 -> 1.1-1.5 (11 reps)
+    inline fallback body, `step` built before the branch    0.7 / 0.7 / 0.7 -> 0.9 / 0.7 / 0.9
+    the sink created INSIDE the forEach branch (shipped)     0.6 / 0.8 / 0.7 -> 0.7 / 0.7 / 1.0   overlapping
+```
+
+A closure allocated on every call is a visible share of a 0.7 ms scan, even when it is never called.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4; answers identical)
+
+```text
+                                    PRE (median of 11 or 41)    POST
+    3-hop values(k).min()           59.9 / 59.8 / 58.7-60.5     34.7 / 34.6 / 34.0-34.6     1.73x
+    3-hop values(n).max()           59.5 / 58.9                 34.3 / 34.2
+    3-hop values(s).min() (string)  141.2 / 148.2 / 140-143     139.0 / 142.3 / 139-141     flat
+    1-hop min (fallback)            4.6-4.7 (41 reps)           4.7-4.8
+    3-hop sum (control, item 2892)  40.4-40.6                   40.7-41.3
+    MECH=cap, 3-hop min: the query needs      36 MiB -> 2 MiB
+```
+
+The STRING key gains no time. Item 1919's 2.09x for strings over iteration is the sink loop, and both arms already
+had it; the string comparison dominates. It still gains the memory.
+
+### TEETH
+
+Mutants against the whole gremlin suite, all caught:
+
+- nulls not skipped in the sink (`== null` -> `=== undefined`): 1 fail;
+- min and max swapped: 2 fail;
+- `forEach` branch returning before folding: 2 fail.
+
+The first run of two of them was refused by the anchor count, because item 2892's numeric fold carries identical
+text. They were re-run scoped to the min/max function body, and only those runs count.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2892: SHIPPED (TS GREMLIN MEMORY + SPEED) — `values(k).sum()` / `mean()` over a hop chain drained EVERY value into an array before folding them to one number: 36 MiB of numbers at 50,000 nodes / fanout 4. The chain walks now offer `forEach(sink)`, their eager loop without the array: the query needs 2 MiB, and it is 1.75x FASTER (56.4-58.0 -> 32.5-33.0 ms)
 
 ### HOW IT WAS FOUND: the TS GREMLIN twin of item 2887's memory audit
@@ -134208,7 +134256,7 @@ Mutants against the whole gremlin suite, all caught:
 
 The last one is caught by a single test, so it is noted as thin.
 
-OPEN, priced: `foldProjectedMinMax` drains the same way. `min` reads 59-62 ms, and the same lever probably gives it
+~~OPEN, priced: `foldProjectedMinMax` drains the same way.~~ DONE item 2893. `min` reads 59-62 ms, and the same lever probably gives it
 the same pair of wins.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;

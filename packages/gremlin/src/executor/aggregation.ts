@@ -348,6 +348,35 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
    * took the same drain for {@link foldProjectedNumeric}, where it is worth 1.58x/1.49x — the
    * drain is order-PRESERVING, so even an order-sensitive reduce can have it.
    */
+  // `forEach` FIRST (item 2893, item 2892's lever): the drain's eager loop without its array, so the
+  // walk's speed (item 1919's 2.09x on a string key came from the sink loop, not the array) at constant
+  // memory. The same values in the same order, so ties resolve to the same first-seen value. The sink is
+  // created INSIDE this branch: built unconditionally, it cost the sub-millisecond scan fallback ~25%.
+  if (values.forEach !== undefined) {
+    values.forEach((v) => {
+      if (v == null) {
+        return;
+      }
+
+      if (!seen) {
+        best = v;
+        seen = true;
+
+        return;
+      }
+
+      const c = compareTotal(v, best);
+
+      if (kind === 'min' ? c < 0 : c > 0) {
+        best = v;
+      }
+    });
+
+    return [seen ? best : null];
+  }
+
+  // THE FALLBACK KEEPS ITS INLINE BODY rather than calling `step`: the walks without `forEach` (a scan,
+  // one hop) are the sub-millisecond ones, where a call per element is a visible share.
   const src = values.drain === undefined ? values : values.drain();
 
   for (const v of src) {
