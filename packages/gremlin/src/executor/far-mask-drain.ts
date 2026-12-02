@@ -61,7 +61,9 @@
  */
 import type { Graph, Vertex } from '@lenke/core';
 
+import type { Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { seedForStep, seekWorthTaking } from './index-seed.js';
 
 /**
  * A LEAF MODULE, which is why `Gate` is declared here rather than imported. The obvious import is
@@ -110,6 +112,93 @@ const allPass = (v: Vertex, tests: readonly Gate[]): boolean => {
  * `inner` is the projection with the filter NOT folded in — the arm applies the filter from its mask
  * instead, so the per-edge work is one `Int32Array` read and one `Uint8Array` read.
  */
+/** The index candidates for the far `has`, when a seek is worth taking (item 2830), else `undefined`. */
+const seekFar = (
+  graph: Graph,
+  step: Extract<Step, { kind: 'has' }>,
+): ReadonlySet<Vertex> | undefined => {
+  const { vertexPropertyIndex: index, verticesById } = graph;
+
+  if (!seekWorthTaking(step, index, verticesById.size)) {
+    return undefined;
+  }
+
+  return seedForStep(step, index)?.build();
+};
+
+/**
+ * `farMaskDrain` for a SEEKED far filter (item 2830): only the seeds can pass, so only their in-neighbours can emit.
+ * Those sources are visited in SLOT order and each drains its own forward row against the accepted seeds — the same
+ * rows, in the same order, the full mask-and-drain produces, at O(the seeds' sources' out-degrees) instead of
+ * O(|V| + |E|). `g.V().out('T').has('uid', k).values('k')` read 200-360 us at 20,000 vertices for one vertex's value
+ * repeated by its in-degree.
+ */
+const seededDrain = (
+  spec: {
+    readonly graph: Graph;
+    readonly forward: boolean;
+    readonly type: string;
+    readonly tests: readonly Gate[];
+    readonly inner: (far: {
+      readonly id: string;
+      readonly properties: Record<string, unknown>;
+    }) => unknown;
+    readonly drops: boolean;
+    readonly key: string;
+    readonly fast: (value: unknown) => boolean;
+  },
+  seeds: ReadonlySet<Vertex>,
+): unknown[] => {
+  const { graph, forward, type, tests, inner, drops, key, fast } = spec;
+  const { vtx, memo, slotOf } = chainCsrFor(graph, forward, [type]);
+  const accepted = new Set<number>();
+  const sources = new Set<number>();
+
+  for (const f of seeds) {
+    const slot = slotOf.get(f);
+
+    if (slot === undefined || !fast(f.properties[key])) {
+      continue;
+    }
+
+    accepted.add(slot);
+
+    for (const e of (forward ? f.adjTo : f.adjFrom)?.get(type) ?? []) {
+      const s = slotOf.get(forward ? e.from : e.to);
+
+      if (s !== undefined) {
+        sources.add(s);
+      }
+    }
+  }
+
+  const acc: unknown[] = [];
+
+  for (const s of [...sources].sort((a, b) => a - b)) {
+    if (tests.length !== 0 && !allPass(vtx[s], tests)) {
+      continue;
+    }
+
+    const end = memo.off[s] + memo.len[s];
+
+    for (let i = memo.off[s]; i < end; i += 1) {
+      const far = memo.flat[i];
+
+      if (!accepted.has(far)) {
+        continue;
+      }
+
+      const value = inner(vtx[far]);
+
+      if (!drops || value !== undefined) {
+        acc.push(value);
+      }
+    }
+  }
+
+  return acc;
+};
+
 export const farMaskDrain = (spec: {
   graph: Graph;
   forward: boolean;
@@ -119,8 +208,16 @@ export const farMaskDrain = (spec: {
   drops: boolean;
   key: string;
   fast: (value: unknown) => boolean;
+  /** The far `has` step the mask tests, so an index can serve it (item 2830). */
+  seek?: Extract<Step, { kind: 'has' }>;
 }): unknown[] => {
   const { graph, forward, type, tests, inner, drops, key, fast } = spec;
+  const seeded = spec.seek === undefined ? undefined : seekFar(graph, spec.seek);
+
+  if (seeded !== undefined) {
+    return seededDrain(spec, seeded);
+  }
+
   const { vtx, memo } = chainCsrFor(graph, forward, [type]);
   const n = vtx.length;
   const accept = new Uint8Array(n);

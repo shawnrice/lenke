@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2830: SHIPPED — Gremlin's far-filtered hop VALUES seek an indexed far filter: `g.V().out('KNOWS').has('uid', k).values('k')` 363 µs -> 26 µs at 20,000 vertices (~14x); before, the index made it slower than without it (363 vs 202 µs)
+
+### HOW IT WAS FOUND
+
+Item 2829's audit, widened (`grem2830.ts`, 20,000 x 5, every shape on the same graph with and without a `uid` hash
+index). The row-returning twin of 2829's count, `out().has(uid).values(k)`, went through `farMaskDrain`
+(`far-mask-drain.ts`, 66% of the profile): it built a pass/fail mask over every slot of the chain CSR and drained every
+edge, so the index bought nothing.
+
+Rows from the same probe that are still open (the NEXT targets):
+
+```text
+    out.out.has.count        indexed 240 us   unindexed 410 us   (two hops, far seek not taken)
+    out.has.in.count         indexed 202 us   unindexed 200 us   (far filter mid-chain)
+    repeat(out).times(2).has.count   154 / 314 us
+    out.has.dedupe.count     indexed 950 us   unindexed 899 us
+    out.has.groupCount       22 ms both     (whole-graph groupCount; a different cost)
+    both.has.count / outE.inV.has.count   7.7 / 10.7 us — already seek
+```
+
+### THE CHANGE
+
+`farMaskDrain` takes the far `has` step (`seek`, passed by `start-filtered-hop-values.ts`'s `maskArm`). When
+`seekWorthTaking` admits it, `seededDrain` runs instead. It accepts the seeds that pass the fast test, collects their
+in-neighbours' CSR slots, visits those slots in ASCENDING SLOT ORDER (the order the full drain visits them), applies the
+start gates, and drains each slot's own forward row against the accepted set. That gives the same rows in the same
+order, at O(the seeds' neighbours' degrees) instead of O(|V| + |E|).
+
+### MEASURED (`grem2830.ts`, 20,000 x 5, answers compared as JSON strings, so including order)
+
+```text
+    FAR out.has.values      indexed 363.4 -> 26.3 us     unindexed 202-361 us (unchanged route; noise)
+    FAR out().has.count     22-24 us (item 2829, unchanged)
+```
+
+### TEETH
+
+`far-seek-count.test.ts` gains a POSITIONAL test (`toStrictEqual` on the row arrays). It runs 60 random multigraphs,
+indexed against unindexed, `out` and `in_`, with three far-filtered shapes: `values` alone, `values` behind a start
+`has`, and `id` behind a start `hasLabel`. That is 360 comparisons, and the seeded path is reached 360 times. All four
+mutants are caught:
+
+- reversed slot order;
+- start gates dropped;
+- the seed's own fast test dropped;
+- the accepted-set check dropped.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2941 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2829: SHIPPED — Gremlin's far-filtered hop count SEEKS an indexed far filter: `g.V().out('KNOWS').has('uid', k).count()` 570 µs -> 7.4 µs at 50,000 vertices (~77x); with the index it had been SLOWER than without (563 vs 257 µs)
 
 ### HOW IT WAS FOUND

@@ -148,7 +148,12 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
   let pick: (far: Far) => unknown;
   /** Set only for the single-`has` far filter the drain arm can serve (item 1692). */
   let maskArm:
-    | { key: string; fast: (v: unknown) => boolean; inner: (far: Far) => unknown }
+    | {
+        key: string;
+        fast: (v: unknown) => boolean;
+        inner: (far: Far) => unknown;
+        step: Extract<Step, { kind: 'has' }>;
+      }
     | undefined;
   // `values(k)` DROPS a far vertex lacking `k`; a bare hop and `id()` drop nothing.
   let drops = false;
@@ -235,7 +240,7 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
       // instead of once per edge. `pick` below is unchanged, so the lazy walks stay byte for byte
       // what they were — the arm serves `drain` only, because a mark pass before the first row
       // would destroy early exit.
-      maskArm = { key, fast: fastOne, inner };
+      maskArm = { key, fast: fastOne, inner, step: only };
       pick = (far) => (fastOne(far.properties[key]) ? inner(far) : undefined);
     } else {
       pick = (far) => (survives(far as unknown as Vertex, farTests) ? inner(far) : undefined);
@@ -386,6 +391,7 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
             drops,
             key: maskArm.key,
             fast: maskArm.fast,
+            seek: maskArm.step,
           });
         }
 
