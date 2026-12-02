@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2916: HELD, AND A SEMANTICS QUESTION FOR THE OWNER — `has(k)` then another key's projection after a hop chain is ~20x off its own value-predicate spelling, and the one-line fix (admit a single-key `hasKey` in `isVertexFilterStep`) is NOT shipped, because every fused presence route treats a STORED `undefined` as ABSENT while the generic `has(k)` treats it as PRESENT. Item 2896, shipped earlier the same day, extended that divergence to 3-hop counts
+
+### THE SPELLING GAP (TS Gremlin, 50,000 nodes, 1 in 4 lacking `k`, fanout 4, median of 5)
+
+```text
+    x2 has(k).values(n).sum            287.7 / 336.2 ms     with the fix: 15.2 / 12.8
+    x2 has(k, gt(-1)).values(n).sum     11.8 / 12.1         same rows on this fixture
+    x3 has(k).values(n).sum           1166.8 / 1239.7       with the fix: 62.4 / 66.3
+    x1 has(k).values(n).sum             44.4 / 33.4         with the fix: 23.0 / 21.9
+```
+
+The cause is the `asHasFilter` drift a fourth time: `isVertexFilterStep` admits `has` / `hasLabel` but not the
+`hasKey` that `has(k)` builds. Its two callers both hand the run to `collectVertexFilters`, which already converts a
+single-key `hasKey`.
+
+### WHY IT IS HELD: a stored `undefined`
+
+`asHasFilter` converts `hasKey(k)` to `has(k, {op: 'present'})`, and `matches` implements `present` as
+`value !== undefined`. Its comment justifies that with: "the numeric model converts a written `undefined` to `null`
+(and so does every ingest path)". **The core does not.** `addVertex({k: undefined})`, `setProperty(k, undefined)`,
+an overwrite with `undefined` and `addEdge({w: undefined})` all leave `k in bag === true` with value `undefined`. The
+generic `hasKey` step tests `k in bag`, so it KEEPS such an element, and every fused presence gate DROPS it.
+
+Measured on a 30-vertex fixture where a third of the vertices store `k: undefined` (fused / generic):
+
+```text
+    with this item's fix, has(k).values(n).sum at 1/2/3 hops   310/620/1240   against 580/1160/2320
+    ALREADY SHIPPED:
+      lead run   V().has(k).out().out().values(n).sum               620 against 1160
+      1-hop      out().has(k).count()  (item 1283's route)            20 against 40
+      3-hop      out()x3.has(k).count()  (ITEM 2896, this session)    80 against 160
+```
+
+So the divergence predates this item (item 1140/1283's `asHasFilter`), and item 2896 widened it to multi-hop counts.
+
+### THE OWNER QUESTION: what is a stored `undefined`?
+
+The readings disagree:
+
+| Reading                                                                | What a stored `undefined` is          |
+| ---------------------------------------------------------------------- | ------------------------------------- |
+| The numeric-model policy ("`undefined` still coerces to null")         | present-null                          |
+| The core write paths (no coercion)                                     | present-undefined                     |
+| The generic `has(k)` (`k in bag`)                                      | present                               |
+| Every fused presence route (`value !== undefined`)                     | absent                                |
+| The native engine (values cross as JSON, which DROPS `undefined` keys) | absent, as far as this item could see |
+
+The fixes are different depending on the answer:
+
+1. **Coerce at write**, as the policy says. Every `present` gate becomes right; `has(k)` keeps it as a present-null.
+   But TS then says present where native says absent.
+2. **Make `present` exact** (`k in bag`) in the gate compilers. Fused routes then match the generic TS step; native
+   still differs.
+3. **Declare a stored `undefined` absent**, as native and the fused routes already do, and make the generic `hasKey`
+   and `values(k)` agree.
+
+This item does not pick one. It also does not revert item 2896: that would only move which spellings disagree, since
+items 1140 / 1283 established the same conversion first.
+
+The 20x fix above is ready to re-apply (one line in `start-filtered-hop-values.ts`) once the question is settled.
+
+GATES. No code change; the tree is restored (`git status` shows only the two pre-existing native harness edits).
+
 ## Item 2915: SHIPPED (280x) — on an ELEMENT stream, `where(values(k…))` / `filter(values(k…))` is rewritten to `hasKey(k…)`: 3-hop `where(values(k)).count()` 1387-1442 -> 4.6-5.2 ms, reaching every presence-count rung (items 1283, 2896, 2897). A spelling gap of the class CLAUDE.md names: same answer, ~280x apart
 
 ### THE EQUIVALENCE, AND ITS ONE EXCEPTION
@@ -135258,7 +135321,7 @@ standing as item 1983's (the cold-ask table above is its measurement).
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2979 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2896: SHIPPED (SPELLING GAP, 280-410x) — `reversedTrailChain` was the SEVENTH raw-kind `has` detector item 1283 missed: Gremlin `V().out().out().out().has(k).count()` read 1120-1181 ms against 4.0 for `has(k, gt(-1))`, the same rows. `values(k).count()` (rewritten to `hasKey`) and two presence filters likewise. All now 2.8-4.2 ms
+## Item 2896: SHIPPED (SPELLING GAP, 280-410x) — **CAVEAT found at item 2916: like every `asHasFilter` presence route, it counts a STORED `undefined` as absent where the generic `has(k)` counts it present; owner question open** — `reversedTrailChain` was the SEVENTH raw-kind `has` detector item 1283 missed: Gremlin `V().out().out().out().has(k).count()` read 1120-1181 ms against 4.0 for `has(k, gt(-1))`, the same rows. `values(k).count()` (rewritten to `hasKey`) and two presence filters likewise. All now 2.8-4.2 ms
 
 ### HOW IT WAS FOUND: a residual census after a 3-hop `values(k)` (TS Gremlin, 50,000 nodes, fanout 4)
 
