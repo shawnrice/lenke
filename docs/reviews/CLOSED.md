@@ -66744,7 +66744,7 @@ the change and one without**.
   to `count(DISTINCT <edge>)` and rules out the match. Naming the ends changes nothing. **11th open
   divergence.**
 - **A COLUMN NAME divergence.** An UNALIASED list projection is `expr` in TS and `col0` in native;
-  `AS x` makes them agree. Column naming is part of the bytes a caller sees. **12th.**
+  `AS x` makes them agree. Column naming is part of the bytes a caller sees. **12th.** **WORSE THAN THIS SAYS (item 2919): TWO unaliased items in one `RETURN` both become `expr` in TS, and one column is SILENTLY DROPPED.**
 
 Neither is registered: `divergence-registry` refuses a `value` axis on purpose. Both are `test.failing`
 expected failures, which turn red when fixed rather than going quiet like a skip.
@@ -134150,6 +134150,40 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2919: RECORDED (CORRECTNESS, TS GQL; owner question) — the 12th open divergence (an unaliased item is `expr` in TS, `col<i>` in native) has a WORSE consequence than its record said: TWO unaliased items in one `RETURN` both get the name `expr` in TS, so ONE COLUMN IS SILENTLY DROPPED. Native keeps both (`col0`, `col1`). No code change: fixing it means choosing the naming contract
+
+### FOUND BY item 2918's census row `RETURN labels(z), count(*)`, whose TS output had ONE column
+
+Measured on a two-vertex graph:
+
+```text
+    RETURN labels(z), count(*)
+        TS      [{"expr":1},{"expr":1}]                       <- the labels column is GONE
+        native  [{"col0":["P","Q"],"col1":1},{"col0":["P"],"col1":1}]
+    RETURN size(labels(z)), count(*)
+        TS      [{"expr":1},{"expr":1}]                       <- size() column gone
+        native  [{"col0":1,"col1":1},{"col0":2,"col1":1}]
+    RETURN z.k, count(*)
+        TS      [{"z.k":2,"expr":1},...]   native  [{"z.k":2,"col1":1},...]   (no loss; names differ)
+    RETURN labels(z) AS l, count(*) AS c   identical in both engines
+```
+
+The existing record (`CLOSED.md`, "A COLUMN NAME divergence ... **12th**", and
+`cross-engine-divergences-open.md`) describes a naming difference for ONE unaliased list projection. With two
+unaliased non-property items, the TS row object has one key for both, and the later item OVERWRITES the earlier.
+
+### WHY THIS ITEM DOES NOT FIX IT
+
+Any fix picks the contract for unaliased column names:
+
+- adopt native's positional `col<i>`, which changes the visible output of every unaliased `RETURN count(*)` in every
+  TS caller, from `expr` to `col0`;
+- or keep `expr` and de-duplicate (`expr`, `expr_1`, …), a TS-only scheme native does not share.
+
+That is an owner decision, so it is surfaced, not acted on. `AS` sidesteps it in both engines today.
+
+GATES. Documentation only.
 
 ## Item 2918: SHIPPED (130-520x, TS GQL) — a `WHERE` that reads only the FAR variable is a per-far-vertex gate in the level-walk fold (`chainFoldLevels`), so `MATCH (a)-…->(z) WHERE <z only> RETURN agg(z.…)` no longer sweeps every path: 3-hop `WHERE z.k > 50 RETURN sum(z.n)` 814-828 -> 5.9-6.2 ms, `WHERE z.zz IS NOT NULL RETURN sum(z.n)` 1833-1878 -> 3.5-4.1, `max` 930-977 -> 3.7-3.9, `count(DISTINCT)` 610-636 -> 4.1-4.9, a two-conjunct `avg` 807-811 -> 5.3-5.5
 
