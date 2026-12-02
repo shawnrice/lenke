@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2878: SHIPPED (MEMORY + SPEED) — `tail(n)` after `cyclicPath()` / `simplePath()` read from the end: item 2660's infallibility whitelist now admits `slots_have_dup`, the path filters' one call, whose only error path is its arguments. `cyclicPath().values('n').tail(3)` 330.38 / 803.69 -> 0.00 / 0.00 MiB at fanout 6 / 8, and 174.5 / 419.6 -> 1.8 / 1.4 ms (97x / 300x)
+
+### HOW IT WAS FOUND: the terminal-step audit re-run with a SELECTIVE non-empty filter (wasm, N=20,000, fanout 8)
+
+After `out()x3.cyclicPath()`, 17 terminal steps were measured: dedup, top-K, sum, groupCount, fold, tail, dedup().by,
+count, order.limit, project.dedup, min, group, range, dedup.count, values.dedup.count, path.count, valueMap.dedup.count.
+Every one is at 0-22 MiB except:
+
+```text
+    cyclicPath().values('n').tail(3)     803.69 MiB    <- 3 rows
+```
+
+Items 2871-2877 closed the rest of the class. (The planned second filter, `where(out('E').values('n').is(lt(40)))`,
+is not supported by the native engine and raises at once, so it priced nothing.)
+
+### THE CAUSE
+
+`try_tail_from_the_end` (item 2660) reads source blocks from the END, so it never evaluates the earlier rows. That
+is why its body must be INFALLIBLE: the general path would raise a fault in an early row, and reading from the end
+would silently skip it. The whitelist admitted no `Expr::Call`. `simplePath` / `cyclicPath` lower to
+`slots_have_dup(slot0..slotk)` (item 2655), so the route declined and the general path materialized the whole
+fan-out.
+
+### THE CHANGE (`exec.rs`, `tail_body_infallible`)
+
+The whitelist gains `Expr::Call { name: "slots_have_dup", args }` exactly when every argument is itself whitelisted.
+Its evaluator, read in full before admitting it, evaluates the argument columns and compares the `Value::Num` node
+ids in each row; it has no error path of its own. It is admitted BY NAME: every other call stays out until someone
+proves it infallible.
+
+### MEASURED (wasm, N=20,000; time best of 3; answers identical in both arms)
+
+```text
+                                       memory F=6 / F=8 (MiB)             time F=6 / F=8 (ms)
+    cyclicPath().values('n').tail(3)   330.38 / 803.69 -> 0.00 / 0.00   174.5 / 419.6 -> 1.8 / 1.4
+    simplePath().values('n').tail(3)   330.38 / 803.69 -> 0.00 / 0.00   190.3 / 480.0 -> 0.8 / 1.5
+    values('n').tail(3) (control)        0.00 /   0.00 -> unchanged       0.4 /   0.7 -> 0.4 / 0.7
+```
+
+### TEETH
+
+- Item 2660's `tail_from_the_end_matches_the_general_slice` gains `cyclicPath().values('k')` and `simplePath()`
+  chains. It calls the route DIRECTLY and requires `Some`, so a decline fails it. It checks every row in order, at
+  n = 1 / 3 / 50 / 1,000,000 and first blocks of default and 1.
+- `tail_from_the_end_declines_a_fallible_body_and_tail_zero` gains a `startingWith` filter, which lowers to a
+  `starts_with` call, to pin the whitelist BOUNDARY: only the named call is admitted.
+
+Two mutants, both caught:
+
+- the arm removed;
+- ANY call admitted, with its arguments still checked.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2334 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2877: SHIPPED (MEMORY) — the keyless capped stream (`LIMIT` / `range` / `SKIP` with no `ORDER BY`) doubled its block to 8,192 sources whatever each one expanded to. When a filter keeps the stream from reaching its cap, every block walked 8,192 x fan-out rows: `out()x3.where(out('E').count().is(0)).values('n').range(2, 5)` 68.13 / 168.75 -> 0.00 / 0.00 MiB at fanout 6 / 8. Blocks are now ALSO bounded by the rows they materialize. `SizedBody` borrows an unsplit body instead of cloning it
 
 ### THE CAUSE (`pull_capped_stream`)

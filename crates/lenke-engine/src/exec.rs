@@ -7069,6 +7069,11 @@ fn tail_body_infallible(body: &Plan) -> bool {
             | Expr::PropertyExists { .. } => true,
             Expr::IsNull { expr, .. } | Expr::Not(expr) => ok(expr),
             Expr::And(a, b) | Expr::Or(a, b) => ok(a) && ok(b),
+            // `simplePath()` / `cyclicPath()` (item 2878): `slots_have_dup` only compares the node ids in
+            // its argument columns and has no error path of its own, so it is infallible exactly when its
+            // arguments are. Without it a `cyclicPath().values('n').tail(3)` declined, and the general
+            // path materialized the whole fan-out: 803.69 MiB at fanout 8 to return 3 rows.
+            Expr::Call { name, args } if name == "slots_have_dup" => args.iter().all(ok),
             _ => false,
         }
     }

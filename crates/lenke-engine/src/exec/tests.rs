@@ -39774,6 +39774,9 @@ fn tail_from_the_end_matches_the_general_slice() {
         "g.V().out('E').out('E').values('k')",
         "g.V().hasLabel('Q').out('E').hasLabel('Q').values('n')",
         "g.V().out('E').out('E').out('E')",
+        // Item 2878: the path filters, whose `slots_have_dup` is admitted as infallible.
+        "g.V().out('E').out('E').out('E').cyclicPath().values('k')",
+        "g.V().out('E').out('E').simplePath()",
     ] {
         for n in [1usize, 3, 50, 1_000_000] {
             let q = format!("{chain}.tail({n})");
@@ -39813,6 +39816,9 @@ fn tail_from_the_end_declines_a_fallible_body_and_tail_zero() {
     for q in [
         "g.V().out('E').has('k', gt(5)).values('n').tail(3)",
         "g.V().out('E').values('k').tail(0)",
+        // Item 2878 admitted ONE call, `slots_have_dup`, by name. Any other call stays outside the
+        // whitelist until someone proves it infallible: this pins that boundary.
+        "g.V().out('E').has('s', startingWith('a')).values('n').tail(3)",
     ] {
         let plan = crate::opt::optimize_indexed(
             crate::gremlin::parse(q).unwrap(),
