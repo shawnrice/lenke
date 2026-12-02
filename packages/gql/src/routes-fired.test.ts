@@ -699,6 +699,12 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L) OPTIONAL MATCH (a)-[:R]->(b) RETURN a.k AS g, count(*) AS c',
       ['optionalGroupedHopCount'],
     ],
+    // The anchor may end a CHAIN, weighted by its walk multiplicity (item 2788).
+    [
+      'optional hop GROUPED count behind a chain',
+      'MATCH (a:L)-[:R]->(x:L) OPTIONAL MATCH (x)-[:R]->(b) RETURN x.k AS g, count(b) AS c',
+      ['optionalGroupedHopCount'],
+    ],
     // `count(b)` of the far variable rides the same rung, adding the degree instead of max(1, degree) (item 2785).
     [
       'optional hop GROUPED count of the far variable',

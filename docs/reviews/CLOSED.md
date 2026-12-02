@@ -134150,6 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2788: SHIPPED (pure TS) — the optional grouped hop rung takes an anchor that ENDS A CHAIN, weighted by its walk multiplicity: `MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k, count(z)` 299.3 -> 0.92 ms (~325x), `count(*)` 292.2 -> 0.49, far-keyed 310.9 -> 1.08 (20,000 x 6)
+
+### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`; `chain-fold-levels.ts` exports `levelWalk` / `chainShapeOf`)
+
+Item 2123's rung answered `MATCH (a:L) OPTIONAL MATCH (a)-[:T]->(b) RETURN <a or b>.k, count(..)` for a single-node
+first MATCH only. Behind a chain, every walk of the chain that ends at the optional anchor `x` is one incoming row, and
+each of them sees the same optional hop from `x`. So `x` contributes its per-anchor amount (degree, `max(1, degree)`, or
+per-edge far-key bumps and the miss row's NULL-group bump) ONCE PER WALK: weighted by `levelWalk`'s multiplicity —
+label-satisfying walks ending at `x`, every label applied, walk semantics as `chain-fold-levels.ts` records.
+A single-node anchor is weight 1, the rung as it was; an anchor no walk reaches (weight 0) contributes no row and
+opens no group. `chainShapeOf(m, 1)` admits the chain (one segment or more, no carried WHERE); keys must still name
+the anchor or the far node (`hopKeyedCountStar`), and item 2787's bare-anchor guard still applies.
+
+### MEASURED (pure TS, N=20,000, F=6; 14 reps, first 3 dropped, median; gql dist rebuilt per arm)
+
+```text
+                                                                               HEAD        POST
+    … (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k, count(z)   299.30 ms   0.92
+    … RETURN x.k, count(*)                                                      292.15      0.49
+    … RETURN z.k, count(*)   (far-keyed)                                        310.89      1.08
+    one-hop control, three alternated rounds: count(z) 1.28-1.82 / 1.30-1.31, count(*) 1.27-1.77 / 1.27-1.29
+```
+
+The one-hop control read 1.31 -> 1.84 in the first single run; three alternated rounds put both arms at 1.27-1.31 with
+one 1.8 outlier on EACH side — noise, not the per-anchor weight bookkeeping.
+
+### TEETH
+
+`optional-grouped-hop.test.ts` gains a chain block against the general path (forced by `ORDER BY`), over a graph where
+anchors are reached by SEVERAL walks (parallel and converging edges — asserted: some anchor has more than one incoming
+walk), some anchors have no outgoing edge, some vertices are `Q`, a self-loop, and an UNREACHED `P` anchor with a key of
+its own: eight shapes — anchor-keyed `count(*)` / `count(b)` / `count(b:P)`, far-keyed `count(*)` / `count(b)`, an
+unlabelled incoming hop, a `Q`-started chain, and a two-segment chain before the hop. `routes-fired.test.ts` pins that
+the rung fires behind a chain.
+
+Four mutants, all caught: `weight-one` (8), `no-zero-skip` (6 — it SURVIVED the first fixture, whose keys took only three
+values all present among reached anchors, so a stray zero group merged unseen; the lonely `k: 99` anchor was added),
+`far-unweighted` (2), `miss-unweighted` (1).
+
+GATES. `bun test` in `packages/gql` 5829 / 0, native `bun test` 1478 / 0, `bun run fuzz` 57 / 0 (gql dist rebuilt),
+`bun run check` / `fmt:check` / `lint` 0. No Rust change.
+
 ## Item 2787: FIXED (pure TS) — a WRONG ANSWER in the TS optional-hop rungs: a label, inline properties or inline WHERE on the optional pattern's anchor (`OPTIONAL MATCH (a:Q)-[:E]->(b)`) was ignored, so the grouped rung answered 6 / 6 where the general path answers 3 / 6; both rungs now decline a conditioned anchor. AND a cross-engine divergence registered: native REFUSES the re-label, TS answers it three different ways
 
 ### FOUND (while reading the rung for the two-hop extension)

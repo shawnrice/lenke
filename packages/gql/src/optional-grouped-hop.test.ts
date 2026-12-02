@@ -391,3 +391,79 @@ describe('optionalGroupedHopCount with count(b) (item 2785)', () => {
     }
   });
 });
+
+/*
+ * Item 2788 — the anchor may END A CHAIN: `MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b) RETURN x.k, count(..)`.
+ * Each walk ending at `x` is an incoming row, so `x` contributes its per-anchor amount ONCE PER WALK (`levelWalk`'s
+ * multiplicity). The fixture makes that weight bite: anchors are reached by SEVERAL walks (parallel and converging
+ * edges), some anchors have no outgoing edge, some vertices are not `P`, and the general path (forced by ORDER BY)
+ * is the reference.
+ */
+describe('optionalGroupedHopCount behind a chain (item 2788)', () => {
+  const chainGraph = (): Graph => {
+    const g = new Graph();
+    const n = 12;
+
+    for (let i = 0; i < n; i += 1) {
+      g.addVertex({ id: `v${i}`, labels: [i % 5 === 4 ? 'Q' : 'P'], properties: { k: i % 3 } });
+    }
+
+    let e = 0;
+    const edge = (from: number, to: number): void => {
+      g.addEdge({
+        id: `e${e}`,
+        from: g.getVertexById(`v${from}`)!,
+        to: g.getVertexById(`v${to}`)!,
+        labels: ['E'],
+        properties: {},
+      });
+      e += 1;
+    };
+
+    for (let i = 0; i < n; i += 1) {
+      if (i % 4 !== 3) {
+        edge(i, (i * 5 + 1) % n);
+        edge(i, (i * 7 + 2) % n);
+      }
+
+      if (i % 3 === 0) {
+        edge(i, (i * 5 + 1) % n); // a parallel edge: two walks into the same anchor
+      }
+    }
+
+    edge(6, 6); // a self-loop
+    // An UNREACHED anchor with a key of its own: no walk ends here, so its group must not appear at all (a zero
+    // weight is no incoming row, not a group at count 0).
+    g.addVertex({ id: 'lonely', labels: ['P'], properties: { k: 99 } });
+    edge(11, 11);
+
+    return g;
+  };
+  const g = chainGraph();
+
+  for (const q of [
+    'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b) RETURN x.k AS g, count(*) AS c',
+    'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b) RETURN x.k AS g, count(b) AS c',
+    'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b:P) RETURN x.k AS g, count(b) AS c',
+    'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b) RETURN b.k AS g, count(*) AS c',
+    'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b) RETURN b.k AS g, count(b) AS c',
+    'MATCH (a)-[:E]->(x) OPTIONAL MATCH (x)<-[:E]-(b) RETURN x.k AS g, count(b) AS c',
+    'MATCH (a:Q)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(b) RETURN x.k AS g, count(*) AS c',
+    'MATCH (a:P)-[:E]->(m)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(b) RETURN x.k AS g, count(b) AS c',
+  ]) {
+    test(q, () => {
+      const { fused, general } = bothRoutes(g, q);
+
+      expect(fused).toBe(general);
+    });
+  }
+
+  test('the weight bites: the fixture has an anchor reached by more than one walk', () => {
+    const many = query(
+      g,
+      'MATCH (a:P)-[:E]->(x:P) RETURN x.n AS x, count(*) AS c ORDER BY c DESC LIMIT 1',
+    ) as { c: number }[];
+
+    expect(many[0]?.c ?? 0).toBeGreaterThan(1);
+  });
+});

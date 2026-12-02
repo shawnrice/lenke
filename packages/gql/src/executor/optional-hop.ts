@@ -22,6 +22,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Clause, Projection } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
+import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { Params, Row } from './core.js';
 import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
 import { valueKey } from './rows.js';
@@ -323,19 +324,36 @@ export const detectOptionalGroupedHopCount = (
   }
 
   const [anchor] = m.patterns;
-  const v = anchor.start.variable;
+  /*
+   * THE ANCHOR MAY END A CHAIN (item 2788): `MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z) RETURN x.k,
+   * count(z)`. Every walk of the chain that ends at `x` is one incoming row for `x`, and each of them sees the
+   * same optional hop from `x` — so `x` contributes its per-anchor amount ONCE PER WALK: weighted by `levelWalk`'s
+   * multiplicity (label-satisfying walks ending there, every label applied, WALK semantics as that module
+   * records). A single-node anchor is weight 1, the rung as it was. `chainShapeOf` refuses a carried WHERE, so a
+   * chain anchor has no gate. Measured 288 ms on two hops at 20,000 x 6 before.
+   */
+  const chain = anchor.segments.length > 0 ? chainShapeOf(m, 1) : null;
 
-  if (anchor.segments.length !== 0 || anchor.pathVar !== undefined || v === undefined) {
+  if (anchor.segments.length > 0 && chain === null) {
     return null;
   }
 
-  const anchorGate = anchorFilterGate(anchor.start, m.where, v);
+  const v =
+    chain === null
+      ? anchor.start.variable
+      : anchor.segments[anchor.segments.length - 1].node.variable;
+
+  if (anchor.pathVar !== undefined || v === undefined) {
+    return null;
+  }
+
+  const anchorGate = chain === null ? anchorFilterGate(anchor.start, m.where, v) : undefined;
 
   if (anchorGate === null) {
     return null;
   }
 
-  const { label } = anchor.start;
+  const label = chain === null ? anchor.start.label : undefined;
 
   if (label !== undefined && label.kind !== 'label') {
     return null;
@@ -398,8 +416,18 @@ export const detectOptionalGroupedHopCount = (
   const name = label?.name;
 
   return (graph: Graph, params: Params): Row[] => {
-    const vertices: Iterable<Vertex> =
-      name === undefined ? graph.verticesById.values() : (graph.verticesByLabel.get(name) ?? []);
+    // Item 2788: a chain anchor walks `levelWalk`'s ordering with its multiplicities; a single node walks its
+    // label bucket at weight 1.
+    const walk = chain === null ? null : levelWalk(graph, chain.levels, chain.startLabel);
+    let vertices: Iterable<Vertex> = graph.verticesById.values();
+
+    if (walk !== null) {
+      vertices = walk.order;
+    } else if (name !== undefined) {
+      vertices = graph.verticesByLabel.get(name) ?? [];
+    }
+
+    let at = -1;
     // ONE binding map for the whole scan, as the ungrouped rung does.
     const binding = new Map<string, unknown>();
     /*
@@ -409,6 +437,14 @@ export const detectOptionalGroupedHopCount = (
     const groups = new Map<string, { key: unknown; n: number }>();
 
     for (const vertex of vertices) {
+      at += 1;
+
+      const w = walk === null ? 1 : walk.u[at];
+
+      if (w === 0) {
+        continue; // no walk of the chain ends here, so no incoming row
+      }
+
       if (anchorGate !== undefined && !anchorGate(vertex, binding, params, graph)) {
         continue;
       }
@@ -439,7 +475,7 @@ export const detectOptionalGroupedHopCount = (
           add = 1;
         }
 
-        bump(groups, vertex.properties[keyProp] ?? null, add);
+        bump(groups, vertex.properties[keyProp] ?? null, add * w);
 
         continue;
       }
@@ -464,13 +500,13 @@ export const detectOptionalGroupedHopCount = (
         }
 
         matched += 1;
-        bump(groups, other.properties[keyProp] ?? null, 1);
+        bump(groups, other.properties[keyProp] ?? null, w);
       }
 
       if (matched === 0) {
         // THE NULL-FILLED ROW: `b` is null, so `b.k` is NULL and the row groups there. `count(b)` does not
         // count it (item 2785), but the row still opens the NULL group, at 0.
-        bump(groups, null, countsFar ? 0 : 1);
+        bump(groups, null, countsFar ? 0 : w);
       }
     }
 

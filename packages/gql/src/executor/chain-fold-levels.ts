@@ -137,7 +137,7 @@ const levelOf = (rel: RelPattern, node: NodePattern): Level | null => {
  * path would. A rung that ignored those labels would OVER-count, which is the one way this module
  * could produce a wrong answer rather than merely decline.
  */
-const levelWalk = (
+export const levelWalk = (
   graph: Graph,
   levels: readonly Level[],
   startLabel: string | undefined,
@@ -201,7 +201,7 @@ const levelWalk = (
  * `detectChainProjection`'s: no relationship variable, no inline properties, no union types,
  * single-name labels — so everything it refuses falls to the existing rungs unchanged.
  */
-type ChainShape = {
+export type ChainShape = {
   readonly levels: readonly Level[];
   readonly startLabel: string | undefined;
   readonly pattern: PathPattern;
@@ -221,7 +221,7 @@ type ChainShape = {
  * Depth is a POLICY about which rung should serve a width, not a fact about whether the pattern is
  * a plain chain — which is what this function is for.
  */
-const chainShapeOf = (m: Clause, minSegments = 2): ChainShape | null => {
+export const chainShapeOf = (m: Clause, minSegments = 2): ChainShape | null => {
   if (
     m.kind !== 'match' ||
     m.optional ||
