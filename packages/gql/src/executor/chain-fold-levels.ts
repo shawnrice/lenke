@@ -10,6 +10,7 @@ import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import { columnName, resolveCount, valueKey } from './rows.js';
+import { asTruth } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { propOf } from './values.js';
 
@@ -855,6 +856,27 @@ export const detectChainDistinctLevels = (
   };
 };
 
+/** The clause with its `WHERE` removed, for reading the SHAPE only (item 2918). */
+const withoutWhere = (m: Clause): Clause =>
+  m.kind === 'match' && m.where !== undefined ? { ...m, where: undefined } : m;
+
+/**
+ * The far-only `WHERE` as a per-vertex gate (item 2918): `undefined` when there is none, `null` when it
+ * reads anything but `farVar` (the rung declines), else the compiled predicate. The fold keeps a vertex
+ * when `asTruth(gate) === true`, the general path's own filter rule, so UNKNOWN and FALSE both drop.
+ */
+const farGateOf = (m: Clause, farVar: string): CompiledExpr | undefined | null => {
+  const where = m.kind === 'match' ? m.where : undefined;
+
+  if (where === undefined) {
+    return undefined;
+  }
+
+  const reads = freePredicateVars(where);
+
+  return reads.size === 1 && reads.has(farVar) ? compileExpr(where) : null;
+};
+
 /**
  * The aggregates this rung folds, and WHY each is here (item 2409 widened the first line).
  *
@@ -897,7 +919,12 @@ export const detectChainFoldLevels = (
    * to under 2.2 MiB. `rewrites.ts` takes the precedence decision and carries the full measurement
    * and the accepted 1.3x fanout-1 trade.
    */
-  const shape = chainShapeOf(m, 1);
+  // A `WHERE` THAT READS ONLY THE FAR VARIABLE IS A PER-VERTEX GATE (item 2918): every path ending at a
+  // vertex the gate rejects is a row the general path drops, so the fold skips that vertex and all `u_v`
+  // of its paths. The shape is read WITHOUT the `WHERE` (the shared `chainShapeOf` still refuses one, for
+  // its other callers), and the gate is admitted below only once `freePredicateVars` proves it reads
+  // the far variable and nothing else.
+  const shape = chainShapeOf(withoutWhere(m), 1);
 
   if (shape === null) {
     return null;
@@ -1004,6 +1031,12 @@ export const detectChainFoldLevels = (
     return null;
   }
 
+  const gate = farGateOf(m, farVar);
+
+  if (gate === null) {
+    return null;
+  }
+
   const outName = proj.items[0].name;
   /*
    * ONE COMPILATION EITHER WAY. `foldedAggs` already lowered the argument for `min`/`max`/`count`;
@@ -1017,7 +1050,7 @@ export const detectChainFoldLevels = (
     const { u, order } = levelWalk(graph, levels, startLabel);
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar });
+    const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar, gate });
 
     /*
      * **THE BAIL HANDS THE WHOLE QUERY BACK, IT DOES NOT ANSWER PART OF IT.** A weighted `sum`
@@ -1056,10 +1089,12 @@ type FoldPass = {
   readonly env: FoldEnv;
   readonly binding: Map<string, unknown>;
   readonly farVar: string;
+  /** A far-only `WHERE`, kept per vertex when it is TRUE (item 2918). */
+  readonly gate?: (env: FoldEnv) => unknown;
 };
 
 const foldLevel = (pass: FoldPass): unknown => {
-  const { u, order, name, distinct, argFn, env, binding, farVar } = pass;
+  const { u, order, name, distinct, argFn, env, binding, farVar, gate } = pass;
   const seen = distinct ? new Set<string>() : undefined;
   const isWeighted = name === 'sum' || name === 'avg';
   let total = 0;
@@ -1077,6 +1112,10 @@ const foldLevel = (pass: FoldPass): unknown => {
     }
 
     binding.set(farVar, order[v]);
+
+    if (gate !== undefined && asTruth(gate(env)) !== true) {
+      continue;
+    }
 
     const cell = argFn(env);
 

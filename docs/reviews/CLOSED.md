@@ -134151,6 +134151,88 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2918: SHIPPED (130-520x, TS GQL) — a `WHERE` that reads only the FAR variable is a per-far-vertex gate in the level-walk fold (`chainFoldLevels`), so `MATCH (a)-…->(z) WHERE <z only> RETURN agg(z.…)` no longer sweeps every path: 3-hop `WHERE z.k > 50 RETURN sum(z.n)` 814-828 -> 5.9-6.2 ms, `WHERE z.zz IS NOT NULL RETURN sum(z.n)` 1833-1878 -> 3.5-4.1, `max` 930-977 -> 3.7-3.9, `count(DISTINCT)` 610-636 -> 4.1-4.9, a two-conjunct `avg` 807-811 -> 5.3-5.5
+
+### FOUND BY the first TS GQL census of shapes after a 3-hop match (50,000 nodes, fanout 4)
+
+```text
+    fast already (1.5-6.5 ms): sum, count, count(DISTINCT), max, avg, z.k/count(*) grouped, DISTINCT rows,
+      sum(COALESCE), sum(CASE), sum(z.k + 1), WHERE z.k > 50 RETURN count(*)
+    WHERE z.zz IS NOT NULL RETURN sum(z.n)    1877.3   <- this item
+    (and WHERE z.k > 50 RETURN sum(z.n): 855 when profiled - the census's count(*) form had its own route)
+    size(collect(z.k))                        1920.3   open
+    z.n ORDER BY z.n DESC LIMIT 5             1805.9   open
+    labels(z), count(*)                       1222.4   open; and its OUTPUT looks wrong: ONE column `expr` —
+                                                       both unaliased items appear to get the name `expr`, so one
+                                                       overwrites the other. Check against native before calling
+                                                       it a bug.
+```
+
+The unfiltered aggregates are answered by `chainFoldLevels` (item 2409): a level walk computes each far vertex's
+path multiplicity `u_v` and folds `Σ u_v · x_v` (or a set fold for min / max / DISTINCT). `chainShapeOf` refused
+any `WHERE`, so a filter on `z` alone sent the query to the row sweep (`deepWidthReductions`, 855 ms) or the general
+path (1877 ms).
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+- `detectChainFoldLevels` reads the SHAPE from the clause without its `WHERE` (`withoutWhere`). The shared
+  `chainShapeOf` still refuses one for its other callers.
+- `farGateOf` admits the `WHERE` only when `freePredicateVars` proves it reads the far variable and nothing else, and
+  compiles it.
+- `foldLevel` evaluates the gate per far vertex after binding it, and skips the vertex unless
+  `asTruth(gate) === true`. That is the general path's own filter rule, so UNKNOWN (null) and FALSE both drop. A
+  rejected vertex drops all `u_v` of its paths, as the general path drops each of those rows.
+- Evaluation order across vertices differs from the row order. The owner ruling at item 1543 (evaluation order is
+  chosen per engine for speed) covers which raise surfaces first. Float `sum` / `avg` remain under item 2401's
+  precision contract, as the unfiltered fold already was.
+
+### MEASURED (TS GQL, 50,000 nodes, 1 in 4 with `zz`, fanout 4, median of 3, 2 alternated rounds; answers identical)
+
+```text
+                                                PRE              POST
+    WHERE z.k > 50 RETURN sum(z.n)              814.0 / 827.9    6.2 / 5.9
+    WHERE z.zz IS NOT NULL RETURN sum(z.n)     1833.4 / 1878.4   4.1 / 3.5
+    WHERE z.k > 50 RETURN max(z.n)              977.0 / 929.6    3.9 / 3.7
+    WHERE z.k = 3 RETURN count(DISTINCT z.n)    635.5 / 610.4    4.9 / 4.1
+    WHERE z.k > 50 AND z.n < 40000 avg(z.n)     806.8 / 810.8    5.5 / 5.3
+    WHERE a.k > 50 RETURN sum(z.n)  (DECLINES) 1059.3 / 1042.8  1068.2 / 1044.8
+    RETURN sum(z.n)  (ctl)                        5.2 /    5.0    3.3 /    3.1
+```
+
+### TEETH
+
+`chain-fold-far-where.test.ts` (new) takes the general path as its oracle WITHOUT changing the question: it appends
+`AND (a.n IS NULL OR a.n IS NOT NULL)`, which is TRUE for every `a`, so the `WHERE` reads `a` and the rung declines.
+At 2 and 3 hops it covers nine gates:
+
+- comparisons, `IS (NOT) NULL`;
+- a bare boolean property and its `NOT`;
+- a conjunction, `IN`, a parameter.
+
+Each is checked under six aggregates, over numbers, strings (cross-type `>` is UNKNOWN, not an error), a stored null
+and absent keys. A non-vacuity check and the start-variable decline complete it.
+
+`hop-aggregate-admission-2628.test.ts` used a far-only `WHERE` as THE way to make this rung decline (so it could
+pin `hopAggregate`'s admission set). Its shape now also reads `a` (`AND a.n > 0`, true on that fixture), with the
+reason recorded.
+
+Mutants against the whole gql suite, under the 16G cap, on a CLEAN baseline:
+
+```text
+    gate ignored                                    23 fail
+    UNKNOWN kept (=== false instead of !== true)    10 fail
+    gate admitted when it ALSO reads another var     4 fail
+    gate evaluated before the vertex is bound       27 fail
+```
+
+THE FIRST MUTANT RUN WAS MISREAD. It ran before the three item 2628 route tests were updated, so every mutant count
+included 3 baseline failures. Net of them, the third mutant had caused ZERO: it survived. The rerun on the clean
+baseline is the table above.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (lint first refused the detector's complexity, 40 > 35, resolved by
+extracting `withoutWhere` / `farGateOf`); gql `bun test` 5886 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0; native
+`bun test` 1478 / 0. No Rust change.
+
 ## Item 2917: SHIPPED (33-43x) — `optional(values(key))` is a hop-chain projection: the far vertex's value at `key` when it is in the bag, else the vertex itself. 3-hop `optional(values(zz)).count()` 1583-1700 -> 48 ms, two-hop rows 418-433 -> 10-14. Exact for a stored `undefined` too: this fusion tests `key in props`, not item 2916's `present`
 
 ### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
