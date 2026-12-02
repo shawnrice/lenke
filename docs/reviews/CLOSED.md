@@ -134150,6 +134150,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2783: BUILT, MEASURED, REVERTED — the KEYED optional count as a plan rewrite ("plain hop per group" UNION ALL "every input group at zero", merged) is a regression on one hop (1.93-1.97 -> 2.52-3.02 ms) and only 13.7 -> 11.7 ms on two hops against a 1.36 ms floor; the group set costs what the miss rows did
+
+### THE TARGET
+
+Item 2782's keyed sibling. `MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k AS g, count(z) AS c` costs
+13.65-13.87 ms against 1.33-1.39 for the plain grouped two-hop count (one hop: 1.93-2.10 against 0.88-0.98). Item 2782's
+move does not apply as is: a group whose rows are ALL misses must survive with `count = 0` (or a NULL min / max).
+
+### WHAT WAS BUILT (opt.rs, not shipped)
+
+`Aggregate(K, merge) <- Union ALL( Aggregate(K, aggs) <- plain hop , Project[K.., 0 | NULL] <- hop input )`, `merge` =
+`sum` of partial counts, `min` / `max` of partial extrema; admitted for non-DISTINCT `count` / `min` / `max` over an
+appended slot, keys reading input slots only (`sum` excluded: `partial + 0` turns -0.0 into 0.0). Exact by
+construction — every original group appears in the right arm and no other can.
+
+### MEASURED (wasm, N=20,000, FANOUT=6, two rounds)
+
+```text
+    row                                                                        HEAD r1 / r2     POST r1 / r2
+    q30plaing   MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(z)  (floor, 1 hop)    0.88 / 0.88  ->  0.89 / 0.89
+    q30optg     … OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k, count(z)          1.97 / 1.93  ->  2.52 / 3.02   WORSE
+    q30plaing2  two-hop plain, grouped on x.k (floor)                          1.36 / 1.35  ->  1.41 / 1.36
+    q30optg2    MATCH (a)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(z) RETURN x.k, count(z)  13.87 / 13.65 -> 11.79 / 11.73
+```
+
+### WHY
+
+The partial over the plain hop is cheap (it rides the grouped count route, ~the floor). The GROUP SET is not: the right
+arm projects the key over EVERY input row of the optional hop — 120,000 rows on the two-hop form — into a generic
+`Union` and a second, generic `Aggregate`. That is the same order of work as the optional rows it replaces, and on one
+hop it is more. A plan-level rewrite cannot avoid building the group set from rows.
+
+### WHAT WOULD WORK (not built)
+
+A dedicated grouped-optional-count ROUTE in the executor: per input row, read its key, add the landed node's typed
+degree (0 on a miss) into the group's running count — one pass, no optional rows, no union. The TS engine has exactly
+such a rung (`optionalGroupedHopCount`, item 2123, the grouped twin of its optional hop count). Priced here at the
+~10x gap above (two hops); a route, so it needs its own differential test and a counter that proves it ran.
+
 ## Item 2782: SHIPPED — a keyless aggregate that ignores an OPTIONAL hop's miss rows runs over the plain hop: `MATCH (a)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(z) RETURN count(z)` 9.70-9.73 -> 0.46-0.48 ms (~21x) and 21.81 -> 0.00 MiB; the one-hop form 1.25-1.26 -> 0.32-0.33 ms
 
 ### FOUND (round 25: a memory census of every `wasmmem-2425.mjs` shape at fanout 6)
