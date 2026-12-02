@@ -15,6 +15,7 @@ import { farEndSeeksNarrower } from './matching.js';
 import {
   outputColumnSorts,
   pagedRows,
+  sortRowsByColumns,
   sortedRows,
   unsortedPageRoute,
   withoutSortOrWindow,
@@ -469,6 +470,8 @@ type Sweep = {
   dedup: DistinctSink | undefined;
   cur: Vertex[];
   nxt: Vertex[];
+  /** Item 2887's window compaction, when this walk serves an ordered page; checked once per SOURCE. */
+  readonly compact: ((out: Row[]) => void) | undefined;
 };
 
 /**
@@ -542,6 +545,12 @@ const sweepBlock = (s: Sweep, len: number): void => {
         }
 
         emitRow(s);
+      }
+
+      // ONCE PER SOURCE, not per row (item 2887): the ordered page's compaction, if any. A block is
+      // 4,096 sources, so checking only between blocks let one block buffer ~262,000 rows.
+      if (emitting && s.compact !== undefined) {
+        s.compact(s.out);
       }
     }
 
@@ -649,7 +658,9 @@ const descendUnion = (level: number, v: Vertex, d: DescentUnion): void => {
   }
 };
 
-type SweepUnion = Omit<Sweep, 'hops'> & {
+// `compact` is the plain sweep's (item 2887); the union twin does not take part, so it is OMITTED rather
+// than carried as a permanently-undefined field.
+type SweepUnion = Omit<Sweep, 'hops' | 'compact'> & {
   hops: readonly UnionHop[];
   multiLabel: boolean;
   nxtLen: number;
@@ -746,6 +757,46 @@ const sweepBlockUnion = (s: SweepUnion, len: number): void => {
   }
 };
 
+/**
+ * A BOUNDED buffer for the ORDERED rung's window (item 2887). `detectChainOrderedProjection` sorts
+ * and pages the walk's rows AFTER the walk, so `ORDER BY … LIMIT 10` over three hops held every
+ * projected row first: 266.98 MiB at 50,000 nodes / fanout 4, growing n^1.73, to return ten. It now
+ * registers a compaction here for the one walk it is about to run; the walk TAKES it (read and
+ * cleared at once, so a nested query run from inside the walk cannot see it) and applies it between
+ * blocks, keeping `out`'s identity.
+ *
+ * EXACT, not approximate: the compaction keeps the first `skip + limit` rows under the SAME stable
+ * selection the final sort uses, and they stay AHEAD of every later row in `out`. A row it drops
+ * already has `skip + limit` rows that beat it (by key, or equal-and-earlier), and those still beat
+ * it at the end — so the final page is the uncompacted page, row for row.
+ */
+let pendingCompact: ((out: Row[]) => void) | undefined;
+
+/** The buffer floor below which no compaction runs; a test lowers it (the fixtures are tiny). */
+let compactFloor = 65_536;
+/** How many compactions ran — a test's evidence that the bounded path really executed. */
+let compactions = 0;
+
+/** TEST ONLY: set the compaction floor, returning the previous one so the caller can restore it. */
+export const setOrderedPageCompactFloorForTest = (floor: number): number => {
+  const prev = compactFloor;
+
+  compactFloor = floor;
+
+  return prev;
+};
+
+/** TEST ONLY: how many ordered-page compactions have run in this process. */
+export const orderedPageCompactionsForTest = (): number => compactions;
+
+const takeCompact = (): ((out: Row[]) => void) | undefined => {
+  const c = pendingCompact;
+
+  pendingCompact = undefined;
+
+  return c;
+};
+
 const sweep = (
   nodes: readonly NodePattern[],
   hops: readonly Hop[],
@@ -774,6 +825,7 @@ const sweep = (
       dedup: distinct && { ...distinct, keys: newOneColumnKeys() },
       cur: [],
       nxt: [],
+      compact: takeCompact(),
     };
     const [startLabel] = labels;
     let len = 0;
@@ -991,6 +1043,10 @@ const walk = (
       dedup: distinct && { ...distinct, keys: newOneColumnKeys() },
     };
     const [startLabel] = labels;
+    // Item 2887's ordered-page compaction — the depth-first twin of the sweep's, for chains whose
+    // projection reads an INTERIOR or SOURCE variable (which the far-end-only sweep cannot serve).
+    // Checked once per SOURCE, in the runner, so `Descent`'s shape is untouched.
+    const compact = takeCompact();
 
     for (const a of graph.vertices) {
       if (!matchesLabel(a, startLabel)) {
@@ -1002,6 +1058,10 @@ const walk = (
       }
 
       descend(0, a, d);
+
+      if (compact !== undefined) {
+        compact(out);
+      }
     }
 
     return out;
@@ -1259,7 +1319,42 @@ export const detectChainOrderedProjection = (
     compiled.map((c, i) => (i === 1 ? withoutSortOrWindow(c) : c)),
   );
 
-  return sortedRows(rows, plan);
+  // Item 2887: a LITERAL window bounds the walk's buffer (see `pendingCompact`). A parameterized one
+  // (`plan.page`) resolves per call and keeps the materializing form.
+  if (rows === null || plan.limit === undefined || plan.page !== undefined) {
+    return sortedRows(rows, plan);
+  }
+
+  const cap = plan.skip + plan.limit;
+  const window = { sorts: plan.sorts, skip: 0, limit: cap };
+  const bounded: RowsFn = (graph, params) => {
+    // At RUN time, not detect time: the detector's result is cached across calls.
+    const threshold = Math.max(cap * 4, compactFloor);
+
+    pendingCompact = (out: Row[]): void => {
+      if (out.length < threshold) {
+        return;
+      }
+
+      compactions += 1;
+
+      const top = sortRowsByColumns(out, window, params);
+
+      out.length = 0;
+
+      for (const r of top) {
+        out.push(r);
+      }
+    };
+
+    try {
+      return rows(graph, params);
+    } finally {
+      pendingCompact = undefined;
+    }
+  };
+
+  return sortedRows(bounded, plan);
 };
 
 /**

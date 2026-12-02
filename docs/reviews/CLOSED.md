@@ -134151,6 +134151,92 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2887: SHIPPED (TS MEMORY) — the TS ordered chain rung held EVERY projected row of a 3+-hop walk before paging: `ORDER BY … LIMIT 10` over three hops peaked 259-267 MiB at 50,000 nodes / fanout 4, growing n^1.64-1.88, to return ten rows. It now compacts its buffer to the window's first `skip + limit` rows once per SOURCE: 17-40 MiB, no growth, answers identical, slightly faster
+
+### HOW IT WAS FOUND: the TS twin of items 2871-2878's wasm audit
+
+`peakmem-2419.mjs` (`MECH=highwater`, the live-heap high water scoped to the query window), with 3-hop GQL shapes at
+fanout 4 and N = 25,000 / 50,000:
+
+```text
+    ORDER BY z.k LIMIT 10                        79 -> 264 MiB   n^1.73   <- this item
+    RETURN a.k AS g, sum(z.k) (grouped)         365 -> 399 MiB            OPEN
+    WHERE a <> z RETURN DISTINCT z.k             10 ->  29 MiB   n^1.48   OPEN
+    WHERE a.k < z.k RETURN count(*)             2.5 -> 8.9 MiB   n^1.81   OPEN (small)
+    DISTINCT / count(DISTINCT) / LIMIT / collect behind an empty filter       flat
+    2-hop ORDER BY … LIMIT 10                    24 ->  57 MiB   n^1.26   OPEN (another rung: hop2-projection)
+    1-hop ORDER BY … LIMIT 10                   0.7 -> 1.9 MiB            bounded (item 2459's boundedTopK)
+```
+
+Instrumenting both general top-K sites showed NEITHER fires for the 3-hop query. A CPU profile put the route at
+`chain-projection.ts`: `detectChainOrderedProjection` runs the chain walk, whose `emitRow` pushes every projected
+row into `out`, and only then applies `sortRowsByColumns`, whose heap bounds the TIME, not the buffer. Item 1852
+deliberately admitted windows to this rung (10x faster than the lazy general path); this keeps that win and
+removes its memory cost.
+
+### THE CHANGE (`packages/gql/src/executor/chain-projection.ts`)
+
+- For a LITERAL window, `detectChainOrderedProjection` registers a compaction closure (`pendingCompact`) just before
+  running the walk, and clears it in a `finally`.
+- The walk TAKES it (`takeCompact` reads and clears it at once, so a nested query run from inside the walk cannot see
+  it) and applies it ONCE PER SOURCE:
+  - the far-end-only sweep checks it in `sweepBlock` at the emitting level, carried on the `Sweep` state (the union
+    twin's type omits it);
+  - the depth-first `walk` checks it in its runner loop, after each `descend`, so `Descent`'s shape is untouched.
+- Compaction, when `out` reaches `max(4 x cap, 65,536)` rows, keeps `sortRowsByColumns(out, {limit: cap})` in
+  place. That is the same stable selection the final sort uses.
+- EXACT, not approximate. Kept rows stay ahead of every later row, and within equal keys in arrival order. A dropped
+  row already has `cap` rows that beat it, and they still do at the end.
+- Per SOURCE, not per BLOCK. The first cut compacted between blocks of 4,096 sources, and one block emits ~262,000
+  rows: 261 -> 82 MiB, still growing n^1.69. Per source gives 39.8.
+
+### MEASURED
+
+```text
+    TS high water, N = 50,000, fanout 4                 PRE           POST
+    3-hop ORDER BY z.k LIMIT 10 (sweep)              266.8 MiB      39.8 MiB   (n^0.21)
+    3-hop ORDER BY z.k LIMIT 10, reads a.n (walk)    259.5           17.0
+    TS time, median of 9, 2 rounds (answer hashes identical)   PRE             POST
+    3-hop top-K (sweep)                               819.2 / 787.1   763.5 / 766.6
+    3-hop top-K (walk)                                923.6 / 942.8   885.5 / 868.5
+    3-hop rows, no ORDER BY (control, shares sweep)   733.6 / 681.6   736.6 / 750.9   flat to +5%, noisy
+    1-hop top-K (control, another rung)                24.6 /  21.7    25.0 /  31.0   noisy
+```
+
+The unordered control pays one `emitting && s.compact !== undefined` test per source. Its two readings straddle 5%;
+it is recorded as unresolved within this probe's noise, not as flat.
+
+### TEETH (`chain-ordered-page-bounded.test.ts`)
+
+Test hooks:
+
+- `setOrderedPageCompactFloorForTest` lowers the 65,536 floor, because the fixtures are tiny. The threshold is
+  computed at RUN time because the detector's result is cached.
+- `orderedPageCompactionsForTest` counts compactions, and each case must make it MOVE.
+
+Five queries over a tie-heavy 3-hop fixture must equal, POSITIONALLY, the same query with compaction off (floor =
+Infinity): sweep and walk routes, SKIP, two mixed-direction keys, DISTINCT, and a non-key projected column.
+
+Four mutants, all caught:
+
+- compact to `cap - 1`;
+- REVERSE the kept rows (breaks tie order);
+- the walk's compaction removed;
+- the sweep's compaction removed.
+
+THE TIE-REVERSAL MUTANT FIRST SURVIVED. Every case's output columns were all sort keys, so tied rows were IDENTICAL
+and their order invisible. A case projecting a NON-key column (`a.n AS s ORDER BY k`) catches it. The walk-route
+case first FAILED its counter check because only the sweep took the compaction: it reads `a.n`, a source variable,
+which the far-end sweep cannot serve. `walk` now takes it too.
+
+### A HARNESS NOTE
+
+`peakmem-2419.mjs` spawns its children as the literal `'peakmem-2419.mjs'`. A copied harness therefore runs the
+ORIGINAL's shapes in its children, and every new shape reads "THE CHILD DIED".
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5857 / 0; gremlin 2956 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2886: REFUTED — item 2884's typed-CSR slice in the TRAIL correction (`reused_trails_at_3`) is NOT a lever: the 3-hop TRAIL count moved ~3% on wasm, MIRROR flat, and the 4-hop TRAIL count got ~6% WORSE on wasm. Reverted
 
 ### WHAT WAS TRIED
