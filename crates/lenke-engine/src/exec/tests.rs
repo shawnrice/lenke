@@ -46398,3 +46398,68 @@ fn sized_body_counts_rows_below_the_deepest_filter() {
         "the cases must nest two or more filters ({nested})"
     );
 }
+
+// ---- item 2877: a capped stream's blocks are bounded by the rows they MATERIALIZE --------------------
+
+/// A keyless LIMIT/SKIP the filter never lets the stream reach doubled its block to 8,192 sources
+/// whatever each one expanded to: `out()x3.where(out().count().is(0)).values('n').range(2, 5)` grew
+/// 168.75 MiB at fanout 8 to return nothing. With the row target forced small (the fixture cannot
+/// reach 65,536), no block may materialize more than about two sources' worth of rows — 64 paths per
+/// source here — and the answer must be the general path's, every row in order, empty AND not.
+#[test]
+fn a_capped_streams_blocks_are_bounded_by_rows_materialized() {
+    let st = cyclic_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    for q in [
+        "g.V().out().out().out().where(out().count().is(0)).values('k').range(2, 5)",
+        "g.V().out().out().out().where(out().count().is(0)).limit(3)",
+        "g.V().out().out().out().cyclicPath().values('k').range(2, 500)",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let page = match &plan {
+            Plan::Project { input, .. } => input.as_ref(),
+            other => other,
+        };
+        let Plan::OrderPage {
+            input, skip, limit, ..
+        } = page
+        else {
+            panic!("expected a keyless OrderPage for {q}, got {plan:?}");
+        };
+        let cap = skip.unwrap_or(0) + limit.unwrap_or(0);
+        // The general path: the whole input, then the page.
+        let all = pull(input, &st, false).unwrap();
+        CAPPED_TARGET_OVERRIDE.with(|c| c.set(Some(50)));
+        CAPPED_MAX_MADE.with(|c| c.set(0));
+        let got = pull_capped_stream(input, &st, cap, false);
+        let max_made = CAPPED_MAX_MADE.with(|c| c.get());
+        CAPPED_TARGET_OVERRIDE.with(|c| c.set(None));
+        let got = got.unwrap().unwrap_or_else(|| panic!("declined: {q}"));
+        let n = got.rows().min(cap);
+        let keep: Vec<usize> = (0..n).collect();
+        let want_n = all.rows().min(cap);
+        let want_keep: Vec<usize> = (0..want_n).collect();
+        assert_eq!(
+            rows(&got.gather(&keep)),
+            rows(&all.gather(&want_keep)),
+            "{q}"
+        );
+        assert!(
+            max_made <= 128,
+            "{q}: a block materialized {max_made} rows (target 50, 64 per source)"
+        );
+    }
+}

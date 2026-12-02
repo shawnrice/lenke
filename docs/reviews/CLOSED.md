@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2877: SHIPPED (MEMORY) — the keyless capped stream (`LIMIT` / `range` / `SKIP` with no `ORDER BY`) doubled its block to 8,192 sources whatever each one expanded to. When a filter keeps the stream from reaching its cap, every block walked 8,192 x fan-out rows: `out()x3.where(out('E').count().is(0)).values('n').range(2, 5)` 68.13 / 168.75 -> 0.00 / 0.00 MiB at fanout 6 / 8. Blocks are now ALSO bounded by the rows they materialize. `SizedBody` borrows an unsplit body instead of cloning it
+
+### THE CAUSE (`pull_capped_stream`)
+
+The block starts at 1 source and doubles to a fixed 8,192. That is right for a LIMIT the stream reaches quickly: it
+produces just past the cap, like a lazy engine. It is wrong when the cap is never reached, which happens behind a
+selective or empty filter. Every other streamed driver sizes on rows MATERIALIZED (items 2639 / 2658); this one was
+never given that bound.
+
+### THE CHANGE (`exec.rs`)
+
+- `pull_capped_stream` runs each block through `SizedBody`, so it gets `made`, the rows before the body's filters.
+- The next block is `min(double, 8192, CAPPED_TARGET_ROWS * sources_so_far / made_so_far)`, with
+  `CAPPED_TARGET_ROWS` = 65,536, the other drivers' target.
+- Blocks stay in source order and are concatenated in order, so the rows up to the cap are unchanged. Only the
+  overshoot past the cap and the block boundaries move.
+- `SizedBody` now holds `Cow<Plan>`: an unsplit body is BORROWED. It used to be cloned once per query in every
+  driver. That clone was the only cost a no-filter body paid, and the capped stream serves sub-millisecond LIMITs,
+  so it was removed rather than argued about.
+
+### MEASURED (wasm, N=20,000; answers' length and hash identical in every arm)
+
+```text
+                                              memory F=6 / F=8 (MiB)          time F=6 / F=8 (ms, best of 3)
+    where(..is(0)).values('n').range(2, 5)     68.13 / 168.75 -> 0.00 / 0.00   139.9 / 305.7 -> 129.0 / 302.6
+    cyclicPath().values('n').range(2, 5)        0.00 /   0.00 -> unchanged       0.7 /   1.5 ->   0.7 /   1.4
+    cyclicPath().path().limit(3) (tracked)      0.00 /   0.00 -> unchanged       3.0 /   6.4 ->   3.1 /   6.4
+```
+
+The fast unfiltered LIMITs first read 0.1 -> 0.2 and 0.2 -> 0.4 ms. Those were best-of-3 sub-millisecond readings,
+and the plan clone was a real candidate cost. After the `Cow` change they were re-measured: two SAVED wasm files
+(confirmed to differ), 300 reps each with the median taken, and three order-alternated rounds.
+
+```text
+    values('n').range(2, 5)    PRE 33.1 / 32.9 / 36.8 us    POST 37.4 / 33.5 / 33.6 us    overlapping
+    values('n').limit(1000)    PRE 91.1 / 87.7 / 86.6 us    POST 88.7 / 88.8 / 89.1 us    overlapping
+```
+
+### TEETH
+
+New `a_capped_streams_blocks_are_bounded_by_rows_materialized`:
+
+- a test-only `CAPPED_TARGET_OVERRIDE` (50 rows) and `CAPPED_MAX_MADE` recorder, because the fixtures cannot reach
+  65,536;
+- no block may materialize more than 128 rows (64 paths per source);
+- on two empty filtered pages and one non-empty `cyclicPath` page, the answer must equal the general path's page,
+  every row in order.
+
+Two mutants, both caught:
+
+- the row bound dropped;
+- sizing on survivors instead of `made`.
+
+The 178 `capped` / `limit` / `range` / `path` tests pass, including item 2709's lineage-tracked capped stream.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2334 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0, after a first run failed on the unformatted
+temporary harness file, which was deleted and the gates re-run; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0.
+No TS change.
+
 ## Item 2876: SHIPPED (MEMORY) — `SizedBody` split at the FIRST filter of a run, so a selective filter UNDER another filter sized blocks on survivors again: `dedup().by('k').count()` behind `cyclicPath()` 315.88 / 723.56 -> 0.00 / 0.00 MiB at fanout 6 / 8, and behind an empty `where` 151.56 / 329.25 -> 0.00. It now splits at the DEEPEST filter
 
 ### HOW IT WAS FOUND
@@ -134218,7 +134278,7 @@ GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo
     values('n').order().limit(5)           486.19       <- this item (same driver)
     values('n').tail(3)                    486.19       NOT this class: item 2660's infallibility whitelist (item 2876)
     dedup().by('k').count()                329.25       DONE item 2876 (deepest-filter split, not emptiness)
-    values('n').range(2, 5)                168.75       OPEN
+    values('n').range(2, 5)                168.75       DONE item 2877 (capped stream sized on rows materialized)
     values.dedup / sum / min / count / fold / groupCount / group / project.dedup / dedup.count    0.00-4.06   fine
 ```
 

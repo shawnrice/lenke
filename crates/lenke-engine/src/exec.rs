@@ -3471,6 +3471,10 @@ thread_local! {
     /// How many keyless pages streamed WITH lineage (item 2709): an answer comparison cannot tell the
     /// stream from the materialized path it replaces.
     pub(crate) static CAPPED_STREAM_TRACKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Item 2877: a test-only override of `CAPPED_TARGET_ROWS` (the fixtures are far too small to
+    /// reach 65,536), and the largest block `made` the stream saw.
+    pub(crate) static CAPPED_TARGET_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static CAPPED_MAX_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Short-circuit a keyless `LIMIT`/`SKIP` (no `ORDER BY`) over a streamable chain
@@ -3481,6 +3485,10 @@ thread_local! {
 /// (same order) to materializing the whole input and slicing, just computed early.
 /// With `track` (item 2709) each block is seeded with the lineage `pull` seeds a scan with, and the
 /// blocks' lineage concatenates row-wise like their slots, so a path-reading LIMIT streams too.
+/// Item 2877: a capped stream's block materializes at most about this many rows (the other streamed
+/// drivers' target).
+const CAPPED_TARGET_ROWS: usize = 65_536;
+
 fn pull_capped_stream(
     plan: &Plan,
     store: &Store,
@@ -3505,6 +3513,18 @@ fn pull_capped_stream(
     let mut total = 0usize;
     let mut start = 0usize;
     let mut block = 1usize;
+    // Item 2877: the doubling is ALSO bounded by the rows a block MATERIALIZES (before the body's
+    // filters, `SizedBody`, item 2658). Doubling alone grows to 8,192 sources whatever each one
+    // expands to, so a LIMIT the filter never lets the stream reach walked 8,192 x fan-out rows per
+    // block: `out()x3.where(out().count().is(0)).values('n').range(2, 5)` grew 168.75 MiB at fanout 8.
+    let sized = SizedBody::new(&body);
+    let mut made_total = 0usize;
+    #[cfg(test)]
+    let target = CAPPED_TARGET_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or(CAPPED_TARGET_ROWS);
+    #[cfg(not(test))]
+    let target = CAPPED_TARGET_ROWS;
     while start < ids.len() && total < cap {
         let end = (start + block).min(ids.len());
         let mut seed = Batch::single(Col::Nodes(ids[start..end].to_vec()));
@@ -3515,11 +3535,15 @@ fn pull_capped_stream(
         if track && start == 0 {
             CAPPED_STREAM_TRACKED.with(|c| c.set(c.get() + 1));
         }
-        let b = pull_body(&body, store, &seed)?;
+        let (b, made) = sized.run(store, &seed)?;
+        #[cfg(test)]
+        CAPPED_MAX_MADE.with(|c| c.set(c.get().max(made)));
         total += b.rows();
+        made_total += made;
         acc.push(b);
         start = end;
-        block = block.saturating_mul(2).min(8192);
+        let by_rows = (target.saturating_mul(start) / made_total.max(1)).max(1);
+        block = block.saturating_mul(2).min(8192).min(by_rows);
     }
     Ok(Some(concat_batches(&acc, store)))
 }
@@ -7315,20 +7339,22 @@ fn split_at_filter(body: &Plan) -> Option<(Plan, Plan)> {
 /// `out()x3.cyclicPath().count()` keeps 162 rows of ~81k and grew 283.06 / 683.50 MiB at fanout
 /// 6 / 8. The filter itself still runs through `pull_body` (a `Filter` over `Row`), so which rows it
 /// keeps has ONE derivation — the arm below, not a copy of it.
-pub(super) struct SizedBody {
-    inner: Plan,
+pub(super) struct SizedBody<'a> {
+    // BORROWED when there is no filter to split (item 2877): a clone of the whole plan per query
+    // was the only cost a no-filter body paid, and the capped stream serves sub-millisecond LIMITs.
+    inner: std::borrow::Cow<'a, Plan>,
     filter: Option<Plan>,
 }
 
-impl SizedBody {
-    pub(super) fn new(body: &Plan) -> Self {
+impl<'a> SizedBody<'a> {
+    pub(super) fn new(body: &'a Plan) -> Self {
         match split_at_filter(body) {
             Some((inner, tail)) => SizedBody {
-                inner,
+                inner: std::borrow::Cow::Owned(inner),
                 filter: Some(tail),
             },
             None => SizedBody {
-                inner: body.clone(),
+                inner: std::borrow::Cow::Borrowed(body),
                 filter: None,
             },
         }
