@@ -963,6 +963,40 @@ const projectionOf = (
     };
   }
 
+  // `coalesce(values(a), values(b), …)` (item 2911), every option exactly ONE single-key `values`: the
+  // generic `coalesceStep` takes the first option that yields, and `values(k)` on a vertex yields exactly
+  // when `k in props` — so this is the first PRESENT key's value, or nothing. It drops like `values(k)`
+  // above (a stored `undefined` drops), the same rule this walk already applies to a single key.
+  if (proj.kind === 'coalesce') {
+    const keys: string[] = [];
+
+    for (const plan of proj.plans) {
+      const [only] = plan.steps;
+
+      if (plan.steps.length !== 1 || only.kind !== 'values' || only.keys.length !== 1) {
+        return undefined;
+      }
+
+      keys.push(only.keys[0]);
+    }
+
+    return {
+      pick: (far) => {
+        const props = far.properties;
+
+        for (const key of keys) {
+          if (key in props) {
+            return props[key];
+          }
+        }
+
+        return undefined;
+      },
+      drops: true,
+      consumed: 1,
+    };
+  }
+
   // `project(keys…).by(…)` (item 2910), for bys needing no graph or context — identity or a property key;
   // the same fresh-row-per-visit construction as `valueMap`.
   if (proj.kind === 'project' && projectBysFusable(proj.keys, proj.bys)) {

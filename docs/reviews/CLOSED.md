@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2911: SHIPPED (60x) — `coalesce(values(a), values(b), …)` with every option one single-key `values` is a hop-chain projection: the first PRESENT key's value per far vertex. 3-hop `coalesce(values(zz), values(k)).sum()` 1915-1924 -> 32-33 ms, `.groupCount()` 2018-2039 -> 38-39, two-hop rows 495-502 -> 10-12. A non-`values` option declines (flat)
+
+### THE THIRD CENSUS (TS Gremlin, 3 hops, 50,000 nodes, fanout 4; `sum` floor 33.8 ms)
+
+```text
+    coalesce(values(zz), values(k)).sum              1964.5   <- this item
+    choose(has(k,gt50), constant(1), constant(0)).sum 1768.5   (open)
+    elementMap().count                               1541.8   (open; rides item 2909's mapWalk)
+    optional(values(zz)).count                       1490.3   (open; emits a value OR the vertex)
+    where(values(k)).count                           1438.0   (open; a presence filter)
+    simplePath().count 1217.3   path().count 1067.0          (open; path-tracking)
+    values(k).order().tail(3)                         660.4   (open; a bottom-K)
+    values(k).fold().unfold().sum                     200.8   (open)
+    fast already: has(k,gt50).count 4.6, as(a).values(k).sum 46.1, values(k).is(gt50).limit(5) 0.8,
+                  has(k,gt50).values(n).max 50.7, dedupe().count (vertices) 78.6, id().groupCount 99.5
+```
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+
+`projectionOf` gains `coalesce` when EVERY option's plan is exactly `[values(oneKey)]`. `coalesceStep` takes the
+first option that yields, and `values(k)` on a vertex yields exactly when `k in props`. So `pick` is the first present
+key's value, else `undefined`, which drops.
+
+A stored `null` IS present, so it is the answer and does not fall through. A stored `undefined` drops: the walk's
+existing rule for an `undefined` pick, which the single-key `values(k)` projection already applies. That convention is
+SHARED with that projection, not new, and a test pins the two as identical.
+
+### MEASURED (median of 3, 2 alternated rounds; answers identical)
+
+```text
+                                                      PRE               POST
+    x3 coalesce(values(zz), values(k)).sum            1924.4 / 1914.9   32.1 / 33.0
+    x3 coalesce(values(nope), values(k)).groupCount   2038.6 / 2017.9   38.1 / 38.8
+    x2 coalesce(values(zz), values(k)) rows            501.7 /  495.0    9.8 / 11.8
+    x3 coalesce(values(zz), constant(0)).sum (DECLINES) 2010.0 / 2041.6  2000.1 / 1944.8
+    sum (ctl)                                           32.5 /   32.5   32.5 /  32.4
+```
+
+### TEETH (`executor/hop-chain-coalesce.test.ts`, new)
+
+The oracle is `identity()` before the `coalesce`. At 2-3 hops and four option lists it compares rows (multiset),
+`count` and `groupCount`, over vertices with the first key, the second only, both, neither, and a stored `null` that
+must NOT fall through. It also pins the stored-`undefined` convention against the fused `values(k)`, and checks the
+route: non-`values`, multi-key and multi-step options decline.
+
+The test's first `null` assertion was itself wrong: its sentinel `7` collided with `a = i` at `i = 7`. The generic
+path agreed with the fusion throughout, and the sentinel is now 777.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    `!= null` instead of `in` (null falls through)   6 fail
+    options tried in reverse                          7 fail
+    one-step check removed                            1 fail — SURVIVED until a MULTI-STEP option starting with
+                                                      `values` (pipe(values(a), is(gt(3)))) was added to the
+                                                      route and answer tests; fusing it would drop the `is`
+    multi-key values admitted                         1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3138 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2910: SHIPPED (6.8-14x) — `project(keys…).by(…)` is a hop-chain projection when every `by` is none / `identity` / a property key: 3-hop `project('a').by('k').count()` 1209-1241 -> 174-184 ms, two-hop rows 383-408 -> 29-40. A `by(traversal)` still declines (383-415 -> 391-400, flat). Output byte-identical; rows fresh
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
