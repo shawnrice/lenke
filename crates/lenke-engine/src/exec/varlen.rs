@@ -1548,6 +1548,15 @@ pub(super) fn shortest_path(
     let mut bfs_dist: Vec<u32> = vec![0; n_nodes + 1];
     let mut bfs_gen: u32 = 0;
     let mut preds = PredDag::with_slots(n_nodes + 1);
+    // Item 2883: the predecessor DAG is read only to REBUILD a path (`track`, including the cycle
+    // branch's `first_pred_chain`) or to COUNT paths (`All`). `ANY SHORTEST … RETURN count(*)` needs
+    // neither, and recorded a predecessor per discovered edge for nothing.
+    let need_preds = track || matches!(selector, ShortestSelector::All);
+    // Reused across sources, cleared per source (item 2883): the BFS order, its queue and the
+    // cycle-closing edges were three fresh allocations per SOURCE (100,000 in the bench row).
+    let mut order: Vec<u32> = Vec::new();
+    let mut q: VecDeque<u32> = VecDeque::new();
+    let mut cycle_edges: Vec<(u32, u32, u32)> = Vec::new();
 
     for (row, &start) in src.iter().enumerate() {
         guard_path_growth(keep.len(), path_values.len() + path_edges.len(), store)?;
@@ -1564,16 +1573,19 @@ pub(super) fn shortest_path(
         bfs_gen += 1;
         seen[slot(start)] = bfs_gen;
         bfs_dist[slot(start)] = 0;
-        preds.clear();
-        preds.open(start);
-        let mut order: Vec<u32> = vec![start];
-        let mut q: VecDeque<u32> = VecDeque::new();
+        if need_preds {
+            preds.clear();
+            preds.open(start);
+        }
+        order.clear();
+        order.push(start);
+        q.clear();
         q.push_back(start);
         // Edges that CLOSE a cycle back to `start` as `(len, tail, eid)` where `len =
         // dist[tail] + 1`. A `+`-style (min >= 1) quantifier treats the source as a
         // valid endpoint at the shortest such length (a cycle) — standard BFS never
         // re-reaches `start`, so collect the closing edges here.
-        let mut cycle_edges: Vec<(u32, u32, u32)> = Vec::new();
+        cycle_edges.clear();
         // Early-stop bookkeeping (a no-op when `target_bits` is None).
         let mut remaining = remaining_init;
         let mut stop_dist: Option<u32> = None;
@@ -1620,8 +1632,10 @@ pub(super) fn shortest_path(
                     None => {
                         seen[nbr] = bfs_gen;
                         bfs_dist[nbr] = dv + 1;
-                        preds.open(a.nbr);
-                        preds.push(a.nbr, v, a.eid);
+                        if need_preds {
+                            preds.open(a.nbr);
+                            preds.push(a.nbr, v, a.eid);
+                        }
                         order.push(a.nbr);
                         q.push_back(a.nbr);
                         // First time we reach a target: once all are found, the deepest is
@@ -1637,7 +1651,7 @@ pub(super) fn shortest_path(
                     }
                     // Another edge onto a node at its shortest distance — a second
                     // shortest-path predecessor.
-                    Some(dn) if dn == dv + 1 => {
+                    Some(dn) if dn == dv + 1 && need_preds => {
                         preds.push(a.nbr, v, a.eid);
                     }
                     _ => {}

@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2883: SHIPPED — native `shortest_path` stops recording the predecessor DAG when nothing reads it (`ANY` without a tracked path), and reuses its per-source BFS buffers: `query: ANY SHORTEST count, no WHERE` ffi 18.9 -> 9.6 ms (TS 8.8; wasm 20.4 -> 11.9). `ALL SHORTEST`, path-reading and cycle-back shapes gain 1.2-1.6x from the buffers alone
+
+### HOW IT WAS FOUND
+
+It was the last native-behind-TS row of the item 2879 census. Decomposed (FFI, `optionalDoc`, median of 15):
+
+```text
+    ANY SHORTEST (a:Person)-[:KNOWS]->{1,2}(b:Person) RETURN count(*)   23.7 ms   599,994 pairs
+    same, no label on b                                                 21.6
+    plain {1,2} var-length count(*) (not shortest)                       9.9      599,998 rows
+```
+
+The label filter costs about 2 ms; the shortest-path BFS was the rest. It was already a generation-stamped dense-array
+BFS (TS adopted the same design at item 2800), so the algorithm was not the gap. Two per-source costs were:
+
+1. `preds.open` / `preds.push` recorded a predecessor for every discovered edge. The DAG is read only to REBUILD a
+   path (`track`, including the cycle branch's `first_pred_chain`) or to COUNT paths (`ShortestSelector::All`).
+   `ANY` without a tracked path reads neither.
+2. `order` (`vec![start]`), the BFS queue and `cycle_edges` were fresh allocations for EVERY source: 100,000 here.
+
+### THE CHANGE (`exec/varlen.rs`, `shortest_path`)
+
+- `need_preds = track || selector == All` gates `preds.clear/open/push`. A `track` row in count-only mode still keeps
+  the DAG, because the cycle branch rebuilds through it.
+- `order`, `q` and `cycle_edges` are allocated once and cleared per source.
+- Rows, their order and every emitted value are unchanged.
+
+### MEASURED (FFI, `optionalDoc`, median of 15, 2 order-alternated rounds; every answer identical)
+
+```text
+                                              PRE r1 / r2       POST r1 / r2
+    bench row (ANY count, b labelled)          23.14 / 23.79     10.09 / 13.89
+    ANY count, b unlabelled                    21.74 / 22.07      8.76 / 11.98
+    ALL SHORTEST count (DAG kept)              38.36 / 39.63     32.00 / 32.57    buffers only
+    path read: sum(path_length(p)) (DAG kept)  45.77 / 44.99     38.48 / 40.78    buffers only
+    cycle-back {1,3} WHERE a = b count         38.24 / 40.21     25.17 / 22.63
+    bench.ts row (ts / ffi / wasm)             8.8 / 18.9 / 20.4  ->  8.8 / 9.6 / 11.9
+```
+
+### TEETH
+
+The existing shortest-path tests catch both mutants:
+
+- `need_preds` forced false: 9 fail;
+- `need_preds` ignoring `track`, so a rebuilt path reads an empty DAG: 6 fail.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2336 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
+### THE ITEM 2879 CENSUS IS NOW WORKED THROUGH
+
+Every native-behind-TS row is taken, closed, corrected or attributed:
+
+- `element_id IN` (2879, 2880): taken;
+- distinct over a hop (2881): taken;
+- ABSENT key: not taken, deliberately (2881);
+- path-bound control: a bench bug (2882);
+- ANY SHORTEST: here;
+- the projection rows: the FFI row carrier, attributed by earlier items.
+
 ## Item 2882: BENCH CORRECTION — `query: path bound, project a prop [2160 ctl]` aggregated `b.k`, which `graphDoc` does not have, so it measured the ABSENT-KEY path. Item 2402 fixed exactly this on four sibling rows and missed this one. On the real key native is AHEAD (ffi 1.8 against ts 4.0); the census "native 1.8x behind" (4.6 vs 8.4) was the absent key
 
 ### HOW IT WAS FOUND
