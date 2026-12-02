@@ -230,7 +230,7 @@ describe('a cached plan is still serializable', () => {
     const round = JSON.parse(JSON.stringify(plan)) as Plan;
 
     expect(round.steps.map((s) => s.kind)).toEqual(['V', 'out', 'count']);
-    expect(Object.keys(round)).toEqual(['steps', 'readsPath', 'kinds', 'mayFault']);
+    expect(Object.keys(round)).toEqual(['steps', 'readsPath', 'kinds', 'mayFault', 'mutates']);
   });
 
   test('and after the rewritten case, whose slot holds a different plan', () => {
@@ -244,7 +244,7 @@ describe('a cached plan is still serializable', () => {
     // eslint-disable-next-line unicorn/prefer-structured-clone -- see above
     const round = JSON.parse(JSON.stringify(plan)) as Plan;
 
-    expect(Object.keys(round)).toEqual(['steps', 'readsPath', 'kinds', 'mayFault']);
+    expect(Object.keys(round)).toEqual(['steps', 'readsPath', 'kinds', 'mayFault', 'mutates']);
     expect(round.steps.map((s) => s.kind)).toEqual(['V', 'union', 'count']);
   });
 });

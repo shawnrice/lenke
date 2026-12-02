@@ -18,7 +18,6 @@ import {
   FILTER_WRAPPER_BITS,
   KIND_BITS,
   maskOfSteps,
-  planMutates,
   stepReadsPath,
 } from '../ast.js';
 import { tagsObservedFrom } from '../ast.js';
@@ -3158,7 +3157,13 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
 
   // Decide once whether any step observes the path; if not, traversers skip
   // path bookkeeping for the whole run (see planReadsPath / startTraverser).
-  const ctx = newContext(planReadsPath(planned), !planMutates(planned));
+  // `mutates` is carried by construction (item 2867); `planMutates` walked the whole tree on every call. `=== false`,
+  // NOT `!`: a plan deserialized from JSON written before the flag existed has no `mutates`, and reading that as
+  // "stable" would turn on the tree-key memo item 1922 proved is a WRONG ANSWER under mutation. Absent = not stable.
+  const ctx = newContext(
+    planReadsPath(planned),
+    (planned as { readonly mutates?: boolean }).mutates === false,
+  );
 
   // Peel leading source-configuration steps (`withSack`) — like TinkerPop's
   // GraphTraversalSource config they precede the actual source (V()/E()/…), so

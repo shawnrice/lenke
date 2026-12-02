@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2867: SHIPPED — a Gremlin plan's `mutates` is carried by CONSTRUCTION, as `readsPath` and `mayFault` already were: `toArray` stopped walking the whole plan tree on every call. A built point lookup is ~4% faster (separated rounds), a built 1-hop ~4%. Serialized plans gain a `mutates` key, and a plan serialized before it is read SAFELY
+
+### HOW IT WAS FOUND
+
+The TS Gremlin serving path builds a traversal per call. Measured now (20,000 users, hash index on `name`):
+
+```text
+    built, fixed key            1,116 ns      built, varying key 1,541 (1,401 with pre-built strings)
+    GQL, varying key              331 ns      <- the whole call
+```
+
+The Gremlin overhead is plan construction and dispatch, not the lookup. Item 1593 had attributed most of the
+fixed-to-varying gap to "index-bucket and cache locality". The GQL call varies its key too and costs 331 in total, and
+pre-built key strings recover about 140 of the 425, so most of that gap is per-call overhead plus key construction.
+In the profile of the fixed-key built call, the top frame (11.5%) was `planMutates`: a recursive walk over every step
+and every sub-plan field, run by `toArray` on EVERY call to decide `keysStable`.
+
+### THE CHANGE (`packages/gremlin/src`)
+
+- `Plan.mutates`, carried by construction:
+  - `analyzeStep` reports a third bit, folding nested sub-plans' own flags exactly as it does `reads` and `faults`.
+  - `appendStep` ORs it in; `emptyPlan` is `false`; `match.ts`' `planOfSteps` computes it.
+  - Rewrites inherit it through `...plan`. That is safe: no rewrite introduces a mutation step, and `fuseLocal` inlines
+    a sub-plan whose mutations the enclosing flag already counted.
+- The executor reads `mutates === false`, NOT `!mutates`. `deserialize` is a bare `JSON.parse`, so a plan serialized
+  BEFORE this change has no `mutates`. Reading that absence as "stable" would turn on the tree-key memo that item 1922
+  proved is a WRONG ANSWER under mutation. Absent therefore means "not stable".
+- `planMutates` stays, as the ORACLE the tests compare against.
+
+### MEASURED (3 order-alternated rounds, 200,000 calls each, median; PRE built from HEAD's source)
+
+```text
+    built fixed key     PRE 1041 / 1093 / 1082   POST 1029 / 1019 / 1026   separated, ~4%
+    built 1-hop count   PRE 2317 / 2271 / 2302   POST 2218 / 2178 / 2192   separated, ~4%
+    built varying key   PRE 1322 / 1393 / 1354   POST 1358 / 1324 / 1321   overlapping
+```
+
+The 4% gained is well under the 11.5% profile share. That is item 1104's rule again: a profile share is a nomination,
+not a price.
+
+**A measurement note.** The arm marker `grep -c 'plan.mutates' dist/esm/index.mjs` printed NOTHING, not even 0, on the
+built bundle. Python read the same file and found it (`grep-silently-skips-unicode`). The arms were then verified with
+Python.
+
+### TEETH
+
+New `plan-mutates-flag.test.ts` covers:
+
+- the flag equals the recursive oracle on an 18-plan corpus. It holds mutations at the top level, one and two levels
+  deep, under `union` / `choose` (test and branches) / `optional` / `sideEffect` / `local` / `coalesce` / `repeat`,
+  and in a `path().by(traversal)`;
+- the same over `effectivePlan`'s rewrites;
+- a LEGACY plan (JSON with `mutates` deleted) on item 1922's cyclic fixture must give the same tree as the fresh plan.
+
+Five mutants were all caught:
+
+- `appendStep` ignoring the step's own flag;
+- `analyzeStep` not folding sub-plans;
+- the early return loosened back to `reads && faults`. This one first SURVIVED: `path` is both path-reading and
+  fault-capable and carries sub-plans in `by`. The `path().by(property(…))` case was added, and the mutant is now caught;
+- the executor treating every plan as stable (4 behavioural fails in the full suite);
+- `!mutates` in place of `=== false` (the legacy test).
+
+API NOTE. A serialized plan's JSON gains a `mutates` key. Three tests pinning the key list were updated
+(`effective-plan-cache` x2, `static-check-cache`).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2951 / 0; gql 5852 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2866: AUDIT (MEMORY) — TS DECLARED property indexes are clean under churn: hash and range indexes on vertex and edge properties prune each value's bucket when its last holder is removed, even when every round brings never-seen values
 
 ### WHY

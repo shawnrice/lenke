@@ -150,6 +150,6 @@ describe('a passing plan is checked once', () => {
     // eslint-disable-next-line unicorn/prefer-structured-clone -- see above
     const round = JSON.parse(JSON.stringify(plan)) as Plan;
 
-    expect(Object.keys(round)).toEqual(['steps', 'readsPath', 'kinds', 'mayFault']);
+    expect(Object.keys(round)).toEqual(['steps', 'readsPath', 'kinds', 'mayFault', 'mutates']);
   });
 });

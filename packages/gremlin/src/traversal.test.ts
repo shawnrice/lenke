@@ -19,6 +19,7 @@ describe('traversal AST', () => {
       readsPath: false,
       kinds: 0,
       mayFault: true,
+      mutates: false,
     });
   });
 
@@ -39,6 +40,7 @@ describe('traversal AST', () => {
           readsPath: false,
           kinds: 0,
           mayFault: true,
+          mutates: false,
         },
         times: 3,
       },

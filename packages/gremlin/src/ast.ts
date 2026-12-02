@@ -533,6 +533,14 @@ export type Plan = {
    */
   readonly mayFault: boolean;
   /**
+   * Does any step anywhere in this plan tree mutate the graph (`addV`, `addE`, `property`, `drop`, including inside a
+   * sub-plan)? CARRIED BY CONSTRUCTION (item 2867), exactly as `readsPath` and `mayFault` are: `toArray` answered it
+   * with `planMutates`' recursive walk on EVERY call — 11.5% of a built point lookup's profile. Rewrites inherit it
+   * through `...plan`, which is safe: no rewrite introduces a mutation step, and `fuseLocal` inlines a sub-plan whose
+   * mutations the enclosing flag already counted. `planMutates` stays as the oracle the tests compare against.
+   */
+  readonly mutates: boolean;
+  /**
    * `effectivePlan`'s memo of the GRAPH-FREE PREFIX of its rewrite chain. MUTABLE, unlike every
    * field above, and symbol-keyed — see {@link EFF_PREFIX} for why.
    *
@@ -808,6 +816,7 @@ export const emptyPlan: Plan = {
   readsPath: false,
   kinds: 0,
   mayFault: false,
+  mutates: false,
   [EFF_PREFIX]: undefined,
   [EFF_CHECKED]: undefined,
 };
@@ -1056,12 +1065,14 @@ export type StepFn = ((plan: Plan) => Plan) & { readonly [STEP_FN]: true };
  * `readsPath` over a step SLICE, and the tests assert each independently); this is the hot path's
  * version.
  */
-const analyzeStep = (step: Step): { reads: boolean; faults: boolean } => {
+const analyzeStep = (step: Step): { reads: boolean; faults: boolean; mutates: boolean } => {
   let reads = PATH_DEPENDENT_KINDS.has(step.kind);
   let faults = MAY_FAULT_KINDS.has(step.kind);
+  // Item 2867: whether the step tree MUTATES, carried by construction like `reads` and `faults`.
+  let mutates = MUTATION_KINDS.has(step.kind);
 
-  if (reads && faults) {
-    return { reads, faults };
+  if (reads && faults && mutates) {
+    return { reads, faults, mutates };
   }
 
   const fields = step as unknown as Record<string, unknown>;
@@ -1083,7 +1094,7 @@ const analyzeStep = (step: Step): { reads: boolean; faults: boolean } => {
     fields.test === undefined &&
     fields.bys === undefined
   ) {
-    return { reads, faults };
+    return { reads, faults, mutates };
   }
 
   const visit = (sub: Plan | undefined): void => {
@@ -1093,6 +1104,7 @@ const analyzeStep = (step: Step): { reads: boolean; faults: boolean } => {
 
     reads = reads || sub.readsPath;
     faults = faults || sub.mayFault;
+    mutates = mutates || sub.mutates;
   };
 
   for (const name of SUBPLAN_FIELDS) {
@@ -1113,18 +1125,19 @@ const analyzeStep = (step: Step): { reads: boolean; faults: boolean } => {
     }
   }
 
-  return { reads, faults };
+  return { reads, faults, mutates };
 };
 
 export const appendStep = (step: Step): StepFn => {
   // Computed ONCE per step constructor, not per plan the step is appended to — and in ONE walk.
-  const { reads, faults } = analyzeStep(step);
+  const { reads, faults, mutates } = analyzeStep(step);
   const bit = KIND_BITS[step.kind] ?? 0;
   const fn = (plan: Plan): Plan => ({
     steps: [...plan.steps, step],
     readsPath: plan.readsPath || reads,
     kinds: plan.kinds | bit,
     mayFault: plan.mayFault || faults,
+    mutates: plan.mutates || mutates,
     // Items 1647/1648's cache slots, present from birth so every plan has one hidden class. NOT
     // copied from `plan`: this is a different step list, so neither its normalised form nor its
     // static-check verdict is this one's.
@@ -1163,3 +1176,6 @@ export type TraverserView = {
   readonly tags: ReadonlyMap<string, unknown>;
   readonly sideEffects: ReadonlyMap<string, readonly unknown[]>;
 };
+
+/** Whether a single step (with its sub-plans' own flags) mutates — for builders outside `appendStep` (item 2867). */
+export const stepMutates = (step: Step): boolean => analyzeStep(step).mutates;

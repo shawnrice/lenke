@@ -127,6 +127,7 @@ describe('seedSingleHasId', () => {
     readsPath: false,
     kinds: maskOfSteps(steps),
     mayFault: false,
+    mutates: false,
   });
 
   test('rewrites `V()` + one-id `hasId` into a seeded `V`', () => {
