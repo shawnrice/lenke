@@ -553,3 +553,42 @@ export const csrDegree = (
     return at === undefined ? 0 : off[at + 1] - off[at];
   };
 };
+
+/** Slow-path work spent per graph, topology version and table shape — `csrAfterWork`'s ledger. */
+const spent = new WeakMap<Graph, { tv: number; by: Map<string, number> }>();
+
+/**
+ * The CSR tables once the SLOW path has already spent as much as a build costs (item 2808), else `null`.
+ *
+ * `csrIfWarm` counts QUERY asks, which only a caller with one call per execution can supply. A per-ROW
+ * helper (`twoHopSide`, called once per outer row of a correlated `COUNT {}`) has no execution scope, and
+ * counting its calls as asks would flood the ask history. So this gate counts WORK instead: each slow-path
+ * call reports the edges it walked, and the tables are built when the total for this topology version
+ * reaches the vertex count — by then the walks have cost at least what the O(|V| + |E|) build will, so a
+ * narrow query never builds and a wide one pays at most about double once, then reads the tables.
+ */
+export const csrAfterWork = (
+  graph: Graph,
+  inward: boolean,
+  types: string[] | undefined,
+  work: number,
+): CsrTables | null => {
+  if (csrIsBuilt(graph, inward, types)) {
+    return csrFor(graph, inward, types);
+  }
+
+  const tv = graph.topologyVersion;
+  let entry = spent.get(graph);
+
+  if (entry === undefined || entry.tv !== tv) {
+    entry = { tv, by: new Map() };
+    spent.set(graph, entry);
+  }
+
+  const key = shapeKey(inward, types);
+  const total = (entry.by.get(key) ?? 0) + work;
+
+  entry.by.set(key, total);
+
+  return total >= graph.vertexCount ? csrFor(graph, inward, types) : null;
+};

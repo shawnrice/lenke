@@ -22,6 +22,8 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { LabelExpr, NodePattern, RelPattern } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { countEdges, edgesOfTypes } from './adjacency.js';
+import type { CsrTables } from './csr-cache.js';
+import { csrAfterWork } from './csr-cache.js';
 
 export const plainNode = (n: NodePattern): boolean =>
   (n.properties?.length ?? 0) === 0 && n.where === undefined;
@@ -217,7 +219,88 @@ export type TwoHopSide = {
  * adjacency primitives (audit item 212). The MIDDLE label is checked before the second leg is
  * counted, so a rejected middle costs one label test rather than a `side` call.
  */
+/** The first hop's tables (out of the start) and the second's (out of the middle) — item 2808. */
+const firstTables = (graph: Graph, w: TwoHopSide, work: number): CsrTables | null =>
+  csrAfterWork(graph, !w.firstOut, w.t1, work);
+const secondTables = (graph: Graph, w: TwoHopSide, work: number): CsrTables | null =>
+  csrAfterWork(graph, !w.secondOut, w.t2, work);
+
+/** Report the slow path's walk to both tables' work ledgers (item 2808), so a wide query builds them. */
+const noteTwoHopWork = (graph: Graph, w: TwoHopSide, work: number): void => {
+  firstTables(graph, w, work);
+  secondTables(graph, w, work);
+};
+
+/**
+ * `twoHopSide` for a label-free two-hop count from the CSR, or `undefined` while either table is unbuilt.
+ * Both tables index the SAME vertex order only when built at the same vertex version, so that is checked
+ * rather than assumed. A multi-typed edge is one CSR slot and one `edgesOfTypes` item alike, and `side`'s
+ * unlabelled degree counts it once too, so the two routes agree on every graph.
+ */
+/** Resolved tables per plan, valid for one graph at one topology version — the per-ROW check is one compare. */
+const resolved = new WeakMap<
+  TwoHopSide,
+  { graph: Graph; tv: number; first: CsrTables; second: CsrTables }
+>();
+
+const tablesFor = (graph: Graph, w: TwoHopSide): { first: CsrTables; second: CsrTables } | null => {
+  const hit = resolved.get(w);
+
+  if (hit?.graph === graph && hit.tv === graph.topologyVersion) {
+    return hit;
+  }
+
+  const first = firstTables(graph, w, 0);
+  const second = first === null ? null : secondTables(graph, w, 0);
+
+  if (first === null || second === null || first.order !== second.order) {
+    return null;
+  }
+
+  const entry = { graph, tv: graph.topologyVersion, first, second };
+
+  resolved.set(w, entry);
+
+  return entry;
+};
+
+const twoHopFromCsr = (graph: Graph, id: string, w: TwoHopSide): number | undefined => {
+  const tables = tablesFor(graph, w);
+
+  if (tables === null) {
+    return undefined;
+  }
+
+  const { first, second } = tables;
+
+  const vertex = graph.verticesById.get(id);
+  const at = vertex === undefined ? undefined : first.idx.get(vertex);
+
+  if (at === undefined) {
+    return 0;
+  }
+
+  let n = 0;
+
+  for (let k = first.off[at]; k < first.off[at + 1]; k += 1) {
+    const m = first.nbr[k];
+
+    n += second.off[m + 1] - second.off[m];
+  }
+
+  return n;
+};
+
 export const twoHopSide = (graph: Graph, id: string, w: TwoHopSide): number => {
+  // The CSR route first (item 2808), so a hit never pays for the start's adjacency Map below.
+  if (w.midLabel === undefined && w.farLabel === undefined) {
+    const fast = twoHopFromCsr(graph, id, w);
+
+    if (fast !== undefined) {
+      return fast;
+    }
+  }
+
   const byType = (w.firstOut ? graph.edgesFromByLabel : graph.edgesToByLabel).get(id);
   let n = 0;
 
@@ -226,8 +309,20 @@ export const twoHopSide = (graph: Graph, id: string, w: TwoHopSide): number => {
   // another `Map.get` — two lookups an edge where one does. This branch reads the endpoint id
   // the EDGE already stores and never materializes the vertex (item 140's point, one segment on).
   if (w.midLabel === undefined) {
+    // THE SLOW PATH REPORTS ITS WORK (item 2808): with no far label the CSR route at the top answers this
+    // shape as the sum of the middle vertices' second-hop degrees, two int reads each, instead of an adjacency
+    // getter, a type Map and a generator per middle vertex — ~490 ns each on the bench's `2-hop subquery
+    // item`, which item 2358 called a constant-factor floor of the Map layout. Its tables are built once this
+    // walk has paid for them.
+    let walked = 0;
+
     for (const e of edgesOfTypes(byType, w.t1)) {
       n += side(graph, w.firstOut ? e.toId : e.fromId, w.secondOut, w.t2, w.farLabel);
+      walked += 1;
+    }
+
+    if (w.farLabel === undefined) {
+      noteTwoHopWork(graph, w, walked + 1);
     }
 
     return n;

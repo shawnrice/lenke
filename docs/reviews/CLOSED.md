@@ -118063,7 +118063,7 @@ and a degenerate generator throws — because item 702's skewed LCG _"returned t
 
 GATES. `bun run fmt` 0, `bun run check` 0. One probe (four skews); no production change.
 
-## Item 2358 — the mid-vertex degree memo is DECLINED on arithmetic, and the decline corrects my own item 2357 ceiling: a memo replaces two `Map.get`s with one rather than eliminating the degree work, so the ceiling is (1 - 1/FAN) of HALF of it — 33% at FAN=3, against a threading change through three hot functions
+## Item 2358 — **(its "constant-factor floor" conclusion is SUPERSEDED: item 2808 read the CSR, 145 -> 18 ms)** — the mid-vertex degree memo is DECLINED on arithmetic, and the decline corrects my own item 2357 ceiling: a memo replaces two `Map.get`s with one rather than eliminating the degree work, so the ceiling is (1 - 1/FAN) of HALF of it — 33% at FAN=3, against a threading change through three hot functions
 
 Item 2357 measured the reach factor and put the memo's ceiling at 66.7% of the degree work at FAN=3. This
 item set out to build the A/B and instead refuted it by reading, in two steps.
@@ -134150,6 +134150,55 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2808: SHIPPED — the correlated two-hop `COUNT {}` reads the CSR: `query: 2-hop subquery item` 144.7-145.9 -> 17.6-19.5 ms (7.8x). Item 2358 had closed this row as "a constant-factor floor … not improvable without a different algorithm"; a new `csrAfterWork` gate builds the tables from accumulated slow-path WORK, since a per-row helper cannot supply query asks
+
+### WHY 2358's FLOOR WAS NOT ONE
+
+Item 2358 refuted a mid-vertex memo by arithmetic that priced a string-keyed `Map.get` at 5-10 ns. This session's
+profiles (items 2801-2807) measured the adjacency path — getter, type Map, generator — at ~200-500 ns a vertex, and
+this row's profile said the same: `bucketSize` 40% + `edgesOfTypes` 19% self, ~490 ns per middle vertex over 322,190
+of them, where a plain scan of the same 64,438 outer rows costs 4.4 ms. "A different algorithm" was the CSR, which the
+row's earlier items predate as a shared structure.
+
+### THE CHANGE (`hop-sides.ts`, `csr-cache.ts`)
+
+`twoHopSide` with no middle or far label is the sum, over the start's first-hop neighbours, of their second-hop
+degrees: `twoHopFromCsr` reads it as `off` differences over two CSRs (the first hop from the start, the second from
+the middle). It is tried FIRST, so a hit never pays for the start's adjacency Map; the two tables must share one vertex
+order (built at one vertex version), which is checked; and they are resolved ONCE per plan per graph per topology
+version (a `WeakMap` keyed on the plan object) so the per-row check is one compare — that took 44 ms to 20.
+
+THE GATE IS NEW. `csrIfWarm` counts QUERY asks, and `twoHopSide` runs once per OUTER ROW with no execution scope —
+counting its calls as asks would flood the ask history. `csrAfterWork(graph, inward, types, work)` counts WORK: the
+slow path reports the edges it walked, and the tables are built when the total for this topology version and table
+shape reaches the vertex count — by then the walks have cost at least what the O(|V| + |E|) build will. A narrow
+query never builds; the bench row builds inside its first execution. No multi-typed-edge guard is needed: the first
+hop iterates `edgesOfTypes` and `side`'s unlabelled degree counts such an edge once, as the CSR does.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by `const twoHopFromCsr` and rebuilt)
+
+```text
+    row                                   HEAD           POST
+    2-hop subquery item                   145.9 / 144.7  17.6 / 19.5
+    subquery item              (control)   24.4 / 25.0   25.1 / 24.4   (one hop: untouched)
+    count 2-hop + mid filter   (control)   28.4 / 27.8   26.9 / 28.7
+```
+
+Probe (200,000 x 5, median of 11): 158.8 -> 20.1 ms, same answer (1,610,950 over 64,438 rows).
+
+### TEETH
+
+`two-hop-subquery-csr.test.ts`: 40 random multigraphs, random direction and type spelling (`:T`, `:T|U`, untyped) per
+hop, multi-typed edges, self-loops; each query asked three times, then the graph is WRITTEN and asked twice more;
+brute force from the edge list with walk semantics (which the test confirmed the engine uses) — 200 comparisons; the
+CSR path REACHED 696 times. Mutants: `memo-ignores-topology`, `first-wrong-side`, `second-wrong-side`,
+`second-uses-first-types`, `count-first-degree` caught; `ledger-ignores-topology` SURVIVED the answer oracle — the
+ledger decides WHEN to build, never the answer — so `csr-after-work.test.ts` asserts the policy directly (threshold,
+per-shape ledgers, reset on a write) and catches it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5847 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
 
 ## Item 2807: SHIPPED — `OPTIONAL MATCH` grouped by a FAR key, every vertex an anchor, answered from the CSR: `query: OPTIONAL + GROUP BY, far key [2124]` 58.2-60.6 -> 3.0-3.1 ms (19x, now on par with native's 2.9). Item 2356 had closed this row's residual as "inherent"
 
