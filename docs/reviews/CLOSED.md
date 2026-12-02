@@ -134150,6 +134150,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2780: REFUTED — `spelling_probe`'s standing "1-hop projection: GQL vs Gremlin" PERF CLIFF (1.62x) is not an engine gap: piece by piece the GQL spelling's hop is 2x FASTER than Gremlin's filtered one and its projection costs the same; the flag is `exec::run`'s string-row materialization inside a long sweep
+
+### WHAT WAS FLAGGED
+
+`MATCH (a:Person)-[:KNOWS]->(b) RETURN b.name` (1.67 ms) against `g.V().hasLabel('Person').out('KNOWS').values('name')`
+(1.03), "plans differ". They do: Gremlin's `values('name')` adds `Filter(PropertyExists name)` over the hop, so it
+does MORE work. In a sweep with three probe spellings the GQL plain projection of a STRING read 1.28-1.31 ms against
+0.95 for the same query with a redundant `WHERE b.name IS NOT NULL` — and for a NUMBER (`b.age`) the order inverted
+(plain 0.33, filtered 0.54-0.56).
+
+### THE INSTRUMENT THAT SETTLED IT (in-crate, 20,000 Person x 5 KNOWS, 15 reps, median / min)
+
+```text
+                                              pull (hop)   eval (projection)   run (pull + eval + render)
+    RETURN b.name                               0.204         0.233              1.154 / 0.840
+    WHERE b.name IS NOT NULL RETURN b.name      0.425         0.232              1.085 / 1.079
+    RETURN b.age                                0.208         0.093              0.378 / 0.376
+    RETURN b                                    0.215         0.005              5.543 / 5.487
+```
+
+The engine work favours the plain spelling (the hop without the presence filter is 2x cheaper, the projection is
+identical, the endpoint ids are in the same order). What `run` adds on top is RENDERING the result into `Rows` — ~0.7
+ms for 100,000 strings, where each cell clones an `Arc<str>` into a `Value` — and that step is bimodal for the plain
+spelling (min 0.84 under the filtered spelling's 1.08). The probe's sweep order and allocator state pick a mode;
+the "cliff" is that mode. `run` is the tests' and the probe's materializer, not the production read path (FFI renders
+JSON / Arrow through `json_out` / `arrow`), so nothing here prices a user-visible gap.
+
+Not a lever, and no change. Kept the flag's explanation here so the next pass over `spelling_probe` output does not
+re-derive it; the probe's group is left as is (it still guards the plan-shape question it was added for).
+
 ## Item 2779: REFUTED — item 2773's "pure-TS comma-pattern WHERE is ~3.3x the inline spelling" does not survive the TS method: with warm-up dropped, every spelling is linear and within 1.25x of each other (two_where 0.40 ms against two_inline 0.32 at 20,000), under the spelling probe's 2x flag; no TS change
 
 ### WHAT 2773 MEASURED, AND WHY IT MISLED
