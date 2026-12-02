@@ -2161,6 +2161,35 @@ const runFold = (fold: AggFold, values: unknown[]): unknown => {
 };
 
 /**
+ * `sum` / `avg` as a fold that BUFFERS ITS VALUES and finishes through {@link aggregateOverValues} —
+ * the array path's own implementation, over the array the array path would build (item 2888).
+ *
+ * They are not left folds: the operation is chosen by looking at the WHOLE group (a temporal anywhere
+ * means `temporalSum`, an array anywhere throws — item 467), and a float sum's last bit depends on
+ * order. Neither needs the group's BINDINGS, only its argument VALUES, in arrival order, nullish
+ * dropped — which is what `stepFolded` feeds a fold. So a group holds one value per row instead of
+ * one `Binding` map per row: `RETURN a.k, sum(z.k)` over 1.6M three-hop rows held 365 MiB of
+ * bindings. Same values, same order, same function: the answer is the array path's, bit for bit.
+ *
+ * IT LIVES IN `groupFolds`, NEVER IN `foldedAggs`. Other rungs read `foldedAggs` as "every aggregate
+ * is an order-insensitive SET fold" — `chain-fold-levels` folds such an entry over the SUPPORT and
+ * ignores path multiplicity, so a `sum` there would be a wrong answer. `foldFor` is untouched for the
+ * same reason.
+ */
+const bufferedValuesFold = (a: Extract<Expr, { kind: 'func' }>): AggFold | undefined =>
+  !a.star && !a.distinct && (a.name === 'sum' || a.name === 'avg')
+    ? {
+        init: () => [] as unknown[],
+        step: (acc, v) => {
+          (acc as unknown[]).push(v);
+
+          return acc;
+        },
+        finish: (acc) => aggregateOverValues(a.name, acc as unknown[], 0),
+      }
+    : undefined;
+
+/**
  * Compile an aggregate. The argument expression is lowered once; at run time we
  * fold it over the `group` of bindings (or `[binding]` when called outside an
  * aggregating projection).
@@ -2415,6 +2444,12 @@ export type CProjection = {
     readonly fold: AggFold;
     readonly argFn: CompiledExpr;
   }[];
+  /**
+   * The folds `buildGroups` runs (item 2888): `foldedAggs` when that applies, else `foldedAggs`'s
+   * admission WIDENED by the value-buffering `sum`/`avg`. Read by `buildGroups` ONLY — every other
+   * reader of `foldedAggs` infers order-insensitivity from it, which a buffered sum does not have.
+   */
+  groupFolds?: CProjection['foldedAggs'];
   /** The non-aggregate item closures, used to build each group's key. */
   groupKeys: readonly CompiledExpr[];
   /**
@@ -2606,13 +2641,15 @@ export const compileProjection = (projection: Projection): CProjection => {
   // the slot — the same node the closure in `compileAggregate` looks itself up by.
   const foldableOf = (
     expr: Expr,
+    buffered: boolean,
   ):
     | { expr: Extract<Expr, { kind: 'func' }>; fold: AggFold; argFn: CompiledExpr }[]
     | undefined => {
     const out: { expr: Extract<Expr, { kind: 'func' }>; fold: AggFold; argFn: CompiledExpr }[] = [];
 
     for (const a of collectAggregates(expr)) {
-      const fold = foldFor(a.name, a.star, a.distinct);
+      const fold =
+        foldFor(a.name, a.star, a.distinct) ?? (buffered ? bufferedValuesFold(a) : undefined);
       const [arg] = a.args;
 
       if (fold === undefined || arg === undefined) {
@@ -2624,7 +2661,9 @@ export const compileProjection = (projection: Projection): CProjection => {
 
     return out;
   };
-  const foldedAggs = (():
+  const foldsOf = (
+    buffered: boolean,
+  ):
     | typeof undefined
     | { expr: Extract<Expr, { kind: 'func' }>; fold: AggFold; argFn: CompiledExpr }[] => {
     if (!aggregating || countedGroups || having !== undefined) {
@@ -2637,7 +2676,7 @@ export const compileProjection = (projection: Projection): CProjection => {
       ...projection.items.map((i) => i.expr),
       ...(projection.orderBy ?? []).map((o) => o.expr),
     ]) {
-      const part = foldableOf(e);
+      const part = foldableOf(e, buffered);
 
       if (part === undefined) {
         return undefined;
@@ -2648,7 +2687,11 @@ export const compileProjection = (projection: Projection): CProjection => {
 
     // No aggregates at all means plain grouping — nothing to fold, so keep the normal path.
     return all.length > 0 ? all : undefined;
-  })();
+  };
+  const foldedAggs = foldsOf(false);
+  // Item 2888: the GROUPING step's folds — `foldedAggs` plus the buffered `sum`/`avg`. Read ONLY by
+  // `buildGroups`; when `foldedAggs` applies it is the same list, so nothing changes there.
+  const groupFolds = foldedAggs ?? foldsOf(true);
   // See `CProjection.cannotFault`. The allowlist is deliberately tiny and STRUCTURAL — a
   // shape is fault-free because of what it is, not because of an analysis of what it contains,
   // so a new `Expr` arm cannot be admitted by accident.
@@ -2704,6 +2747,7 @@ export const compileProjection = (projection: Projection): CProjection => {
     aggregating,
     countedGroups,
     ...(foldedAggs ? { foldedAggs } : {}),
+    ...(groupFolds ? { groupFolds } : {}),
     cannotFault,
     groupKeys,
     groupKeyNames,

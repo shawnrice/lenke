@@ -526,7 +526,8 @@ export const buildGroups = (
   const counts = proj.countedGroups ? new Map<unknown, CountedGroup>() : undefined;
   // FOLDED groups keep one accumulator per aggregate plus a representative. Same shape as
   // `counts`, one slot wider: the bindings are stepped into the accumulators and dropped.
-  const { foldedAggs } = proj;
+  // `groupFolds`, not `foldedAggs` (item 2888): the grouping step may also buffer `sum`/`avg` values.
+  const { groupFolds: foldedAggs } = proj;
   const folds = foldedAggs ? new Map<unknown, FoldedBucket>() : undefined;
   // Item 2789's rule, on the general path (item 2790): ONE grouping key keys a PRIMITIVE value by the value itself
   // — a `Map` compares by SameValueZero, which groups exactly as `valueKey` does for every primitive (`-0` with `0`,

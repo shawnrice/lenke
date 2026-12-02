@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2888: SHIPPED (TS MEMORY) — a grouped `sum` / `avg` on the general TS projection kept EVERY member `Binding` until the group finished: `RETURN a.k AS g, sum(z.k)` over three hops peaked 396 MiB at 50,000 nodes / fanout 4. Groups now buffer only the argument VALUES and finish through the array path's own `aggregateOverValues`: 101 MiB, answers bit-identical, the same or faster. A first version put the buffered fold in `foldedAggs` and would have been a WRONG ANSWER on the chain level fold
+
+### HOW IT WAS FOUND
+
+It was the largest open shape of item 2887's TS audit (365-399 MiB, nearly flat in N). A CPU profile put it on the
+GENERAL projection: `applyProjection` -> `buildGroups` over lazy bindings. No chain rung takes it, because they refuse
+`sum` as order-sensitive. `buildGroups` has three bucket shapes: kept bindings, counted groups (`count(*)`, item 297)
+and folded accumulators (`foldedAggs`, item 377). `foldFor` admits only `count` / `min` / `max`, so a `sum` kept a whole
+`Binding` map per row.
+
+### WHY A FOLD CAN STILL BE EXACT
+
+`sum` / `avg` are not left folds: the operation is chosen by looking at the WHOLE group (a temporal anywhere means
+`temporalSum`, an array anywhere throws, item 467), and a float sum's last bit depends on order. Neither needs the
+BINDINGS, though; both need only the argument VALUES, in arrival order, with nullish values dropped. That is exactly
+what `stepFolded` feeds a fold, and exactly the array `compileAggregate` builds (`group.map(argFn)`, then
+`filter(!isNullish)`). So the fold buffers the values and finishes with `aggregateOverValues`, the single
+implementation item 468 extracted. Same values, same order, same function.
+
+### THE TRAP, CAUGHT BY THE ROUTE SUITE
+
+The first cut widened `foldableOf` so the buffered fold landed in `CProjection.foldedAggs`. Four route assertions in
+"every fast-path detector fires for its own shape" (items 2409 / 2410) failed. Every other reader of `foldedAggs`
+infers ORDER-INSENSITIVITY from it. `chain-fold-levels` folds a `foldedAggs` entry over the path SUPPORT and ignores
+multiplicity, and weights `sum` / `avg` only when `foldedAggs` is undefined. So a buffered `sum` there would be summed
+unweighted: a wrong answer, not a route change.
+
+The fold therefore lives in a NEW field, `groupFolds`:
+
+- it is `foldedAggs` when that applies, and otherwise the same admission widened by the buffered `sum` / `avg`;
+- `buildGroups` alone reads it;
+- `foldedAggs` and `foldFor` are byte-for-byte unchanged.
+
+### MEASURED (TS, fanout 4; time median of 7; answer hashes identical)
+
+```text
+                                       peak N=25k / N=50k (MiB)              time at 50k (ms)
+    RETURN a.k, sum(z.k)    PRE   361.72 / 396.42 (n^0.13)                  2642.1
+                            POST   74.52 / 101.49 (n^0.45)                  2590.1
+    RETURN a.k, avg(z.n)    PRE   366.30 / 409.77                           2484.8
+                            POST   74.53 / 102.80                           2160.8
+```
+
+What remains is the value buffer itself, one number per row. That is inherent to a whole-collection `sum` that must
+see every value before choosing its operation.
+
+### TEETH (`grouped-sum-buffered-fold.test.ts`)
+
+THE ORACLE IS THE SAME QUERY WITH `collect(1)` ADDED, which defeats folding for the whole projection, so its `sum` /
+`avg` columns come from kept bindings. Over a 3-hop chain, with these cases:
+
+- order-sensitive floats (`0.1i +- 1e15`);
+- NULLs and absent keys;
+- a duration sum;
+- a keyless group, an empty group, and `ORDER BY` an aggregate;
+- `sum(DISTINCT …)`, which must NOT take the fold;
+- the mixed numeric + temporal fault, which must raise the same message.
+
+THE FIRST VERSION'S FIXTURE NEVER REACHED THE FOLD. Single-node `MATCH (a:P) … sum(a.x)` is answered by the
+node-scan rung, so reversing the buffer or deleting `avg` passed. Only the DISTINCT case, which goes general, caught
+anything. On the 3-hop chain, all mutants are caught:
+
+- finish over REVERSED values: 5 fail;
+- the DISTINCT guard dropped: 1 fail;
+- `avg` finishing to null: 3 fail;
+- the buffered fold placed in `foldedAggs`: the 4 route assertions fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5866 / 0; gremlin 2956 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2887: SHIPPED (TS MEMORY) — the TS ordered chain rung held EVERY projected row of a 3+-hop walk before paging: `ORDER BY … LIMIT 10` over three hops peaked 259-267 MiB at 50,000 nodes / fanout 4, growing n^1.64-1.88, to return ten rows. It now compacts its buffer to the window's first `skip + limit` rows once per SOURCE: 17-40 MiB, no growth, answers identical, slightly faster
 
 ### HOW IT WAS FOUND: the TS twin of items 2871-2878's wasm audit
@@ -134160,7 +134230,7 @@ fanout 4 and N = 25,000 / 50,000:
 
 ```text
     ORDER BY z.k LIMIT 10                        79 -> 264 MiB   n^1.73   <- this item
-    RETURN a.k AS g, sum(z.k) (grouped)         365 -> 399 MiB            OPEN
+    RETURN a.k AS g, sum(z.k) (grouped)         365 -> 399 MiB            DONE item 2888 (-> 101 MiB)
     WHERE a <> z RETURN DISTINCT z.k             10 ->  29 MiB   n^1.48   OPEN
     WHERE a.k < z.k RETURN count(*)             2.5 -> 8.9 MiB   n^1.81   OPEN (small)
     DISTINCT / count(DISTINCT) / LIMIT / collect behind an empty filter       flat
