@@ -201,7 +201,14 @@ export const hopChainValuesShortcut = (plan: Plan, graph: Graph): HopValues | un
             drops,
             chainFarSeeds(steps.slice(last + 1, farEnd), graph),
           )
-        : stackedWalk(graph, hops, runs, pick, drops),
+        : stackedWalk(
+            graph,
+            hops,
+            runs,
+            pick,
+            drops,
+            chainFarSeeds(steps.slice(last + 1, farEnd), graph),
+          ),
   };
 };
 
@@ -359,6 +366,7 @@ const stackedWalk = (
   runs: readonly Gate[][],
   pick: (far: Vertex) => unknown,
   drops: boolean,
+  seeds?: ReadonlySet<Vertex>,
 ): HopValues['values'] => {
   const depth = hops.length;
   const [leadGates] = runs;
@@ -430,10 +438,15 @@ const stackedWalk = (
    * visits most slots; a filter admitting a handful out of 200,000 is the shape that would lose,
    * and no probe covers it.
    */
+  // Item 2839: item 2836's per-level LIVE masks, here for three hops and more — a branch into a slot that cannot reach
+  // an index seed yields nothing, so skipping it keeps every row and its order. Only seed slots then need a value.
+  const live = seeds === undefined ? undefined : seedMasks(csrs, hops, seeds, n);
   const vals: unknown[] = Array.from({ length: n });
 
   for (let s = 0; s < n; s += 1) {
-    vals[s] = pick(vtx[s]);
+    if (live === undefined || live[depth][s] === 1) {
+      vals[s] = pick(vtx[s]);
+    }
   }
 
   const valueAt = (slot: number): unknown => vals[slot];
@@ -454,7 +467,7 @@ const stackedWalk = (
     const end = new Int32Array(depth);
 
     for (let s = 0; s < n; s += 1) {
-      if (anyLead && !passes(s, 0)) {
+      if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
         continue;
       }
 
@@ -472,6 +485,10 @@ const stackedWalk = (
 
         const far = csrs[d].memo.flat[cur[d]];
         cur[d] += 1;
+
+        if (live?.[d + 1][far] === 0) {
+          continue;
+        }
 
         if (!passes(far, d + 1)) {
           continue;
@@ -507,7 +524,7 @@ const stackedWalk = (
       const end = new Int32Array(depth);
 
       for (let s = 0; s < n; s += 1) {
-        if (anyLead && !passes(s, 0)) {
+        if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
           continue;
         }
 
@@ -525,6 +542,10 @@ const stackedWalk = (
 
           const far = csrs[d].memo.flat[cur[d]];
           cur[d] += 1;
+
+          if (live?.[d + 1][far] === 0) {
+            continue;
+          }
 
           if (!passes(far, d + 1)) {
             continue;

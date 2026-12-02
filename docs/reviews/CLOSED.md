@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2839: SHIPPED — Gremlin's 3+ hop VALUES walk uses item 2836's live masks: `g.V().out(T)x3.has('uid', k).values('k')` 23.2 ms -> 0.31 ms at 20,000 vertices (~75x), `in.out.in.has(uid).id()` 22.5 -> 0.26 ms; rows and order unchanged
+
+### THE CHANGE
+
+`stackedWalk` (`hop-chain-values.ts`, the walk `hopChainValuesShortcut` picks at more than two hops) has the same
+structure as `pairSlotWalk`. It gets item 2836's treatment unchanged:
+
+- `chainFarSeeds` at the call site;
+- `seedMasks` for one live mask per level (it was already depth-generic);
+- both walks skip a dead start or a dead next slot;
+- `vals` is filled only for seed slots.
+
+### MEASURED (`grem2838.ts`, 20,000 x 5, same answers)
+
+```text
+    out3.has.values          indexed 23,222 -> 309 us     unindexed ~23 ms (unchanged route)
+    in.out.in.has.id         indexed 22,501 -> 265 us
+    out3/out4.has.count      64 / 112 us (item 2838, unchanged)
+```
+
+### TEETH
+
+`far-seek-count.test.ts` gains a positional 3-4 hop values test, compared through JSON. It runs 60 random multigraphs,
+indexed against unindexed, with five shapes: mixed directions, two edge types, a second far filter, a start `has` plus
+an interior `hasLabel`, and bare vertex rows at four hops. That is 300 comparisons, and the masks are built 169 times.
+Three mutants are caught, each with the file loading (0 load errors):
+
+- values filled from the wrong level's mask;
+- starts tested against the wrong level;
+- arrivals tested against their own level instead of the next.
+
+### A HARNESS BUG, FOUND AND FIXED — two earlier verdicts corrected
+
+The mutant loop split each `"from|to"` spec on `|`. A spec containing `||` was cut in the wrong place and wrote a
+SYNTAX ERROR, which `bun test` reports as `0 pass 1 fail` ("Unhandled error between tests"). It looks like a caught
+mutant, and it is not one. This explains the two unexplained readings:
+
+- Item 2835's "decline every seek" mutant: its `0 pass 1 fail` was the syntax error. The direct run's 6 / 0 is its real
+  verdict, and that verdict is right, because declining only removes the speedup.
+- Item 2836's values-mask mutant: also a syntax error in the loop. Its direct run, `6 pass 1 fail`, was the real catch.
+
+The loop now splits on `@@` and counts `Unhandled error` lines, so a load failure can never read as a catch.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2948 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2838: SHIPPED — an INDEX made deep Gremlin counts ~5,000x SLOWER, and no longer does: `g.V().out(T)x4.has('uid', k).count()` 2.3 s -> 116 µs indexed (unindexed 0.4 ms), `out(T)x3` 2.6 ms -> 81 µs. The cliff predates the 2829 campaign (2.26 s at `735a5ebe`)
 
 ### HOW IT WAS FOUND
@@ -134290,7 +134336,7 @@ That is 300 comparisons, and the masks are built 272 times. Four mutants are cau
 - a one-level-short backward walk.
 
 One harness note: the mutant loop's one-line summary printed `0 pass 1 fail` for the values-mask mutant, while a
-direct run shows `6 pass 1 fail`. A failing file can garble that summary, so verdicts that matter are re-run directly.
+direct run shows `6 pass 1 fail`. The cause is the loop's `|` split writing a syntax error (item 2839); the direct run is the real verdict.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2946 / 0; `bun run fuzz` 57 / 0; native `bun test`
 1478 / 0. No Rust change.
@@ -134337,7 +134383,7 @@ That is 240 comparisons, and the seek path is reached 240 times. Mutants:
 - Skipping the seeds' fast test SURVIVES and is EQUIVALENT: an indexed equality only returns vertices that pass it, and
   `pick` re-tests anyway.
 - Declining every seek passes 6 / 0 when run directly, as it must, since it only removes the speedup. One in-loop run of
-  this mutant printed `0 pass 1 fail`; that was not reproduced and not explained.
+  this mutant printed `0 pass 1 fail`: a SYNTAX ERROR from the loop's `|` split (explained at item 2839).
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2945 / 0; `bun run fuzz` 57 / 0; native `bun test`
 1478 / 0. No Rust change. CI green on item 2833.
