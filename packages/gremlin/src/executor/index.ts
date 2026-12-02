@@ -41,10 +41,12 @@ import {
   fusableProjectedDedupeCount,
   fusableProjectedFold,
   fusableProjectedOrder,
+  fusableProjectedTail,
   fusableProjectedTopK,
   fusableValuesAggregate,
   fusableValuesTopK,
   fusedProjectedOrder,
+  tailProjectedWalk,
   topKProjectedWalk,
   fusedValuesAggregate,
   fusedValuesTopK,
@@ -2851,6 +2853,12 @@ const fusedProjectedResidual = (
 
   if (fusableProjectedDedupe(projected.rest)) {
     return dedupeProjectedWalk(projected.values);
+  }
+
+  const tailN = fusableProjectedTail(projected.rest);
+
+  if (tailN !== undefined) {
+    return tailProjectedWalk(projected.values, tailN);
   }
 
   if (fusableProjectedGroupCount(projected.rest)) {

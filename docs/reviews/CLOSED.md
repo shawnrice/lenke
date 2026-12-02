@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2903: SHIPPED — Gremlin `values(k).tail(n)` over a projected walk keeps a ring of `n` over the walk's cursor: 3 hops 96.1-98.1 -> 34.2-35.0 ms (2.8x) in the mixed process, either order; `tail(500)` 97-122 -> 34.4-34.9
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `fusableProjectedTail` claims a lone GLOBAL `tail(n)` as the projected residual; the planner emits it as
+  `[tail{n}]`, verified by printing `projected.rest`.
+- `tailProjectedWalk` is `tailTraversers`' ring buffer over the walk's cursor (item 2900), or over iteration
+  without one. The ring index carries ACROSS chunks (`(seen + i) % n`). The output is the last `n` in walk order. For
+  `n < 1` the walk is still run to its end and `[]` is returned, as the generic step drains its stream.
+
+### MEASURED — item 2899's mixed probe plus four tail rows, `R=11`, both orders, 2 rounds (ms)
+
+```text
+                       PRE                    POST
+    tail(3) values(k)  96.1-98.1              34.4-35.0
+    tail() values(n)   96.2-99.0              34.2-34.8
+    tail(500)          97.3-121.9             34.4-34.9
+    x1 tail(3)         7.6-7.7 / 10.8-12.5    7.8-8.2 / 4.3   (first in REV=0 / late in REV=1)
+    controls           unchanged within ~1 ms in both orders
+```
+
+### TEETH (`executor/projected-tail.test.ts`, new)
+
+- Fused equals the generic `fold().unfold().tail(n)` POSITIONALLY, at 1-3 hops and `n` = 0, 1, 3, 7, 10,000, on a
+  fixture where 1 vertex in 11 lacks the key.
+- Across chunks (19,200 values, `n` = 1, 5, 4097, 9000), fused == generic == the fold's own `slice(-n)`.
+- The gate's refusals: a local tail, a second step, a non-tail.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    ring index not carried across chunks   1 fail (the cross-chunk test, which is what it is for)
+    output not rotated to the oldest      4 fail
+    gate admitting a local tail           13 fail
+    the route returning []                14 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3046 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2902: SHIPPED — Gremlin `values(k).order().limit(n)` over a projected walk is a bounded top-K over the walk's cursor: 3 hops 102.4-105.0 -> 43.2-44.7 ms (2.35x) in the mixed process, either order; `limit(200)` likewise; one hop 12.5-14.1 -> 7.5-8.0 when it runs late
 
 ### WHY IT WAS UNSERVED
@@ -134515,7 +134555,7 @@ native `bun test` 1478 / 0. No Rust change.
 ```text
     sum 32.2   is(gt 50).count 3.4   range 0.3       <- on fused rungs
     count 1153.7                                     <- 340x the predicate count over a SUPERSET of its rows
-    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form; bare 2901)   ~~order.limit 103~~ (2902)   tail 96   math.sum 968   (open)
+    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form; bare 2901)   ~~order.limit 103~~ (2902)   ~~tail 96~~ (2903)   math.sum 968   (open)
 ```
 
 Spellings of the count, alone in their processes:

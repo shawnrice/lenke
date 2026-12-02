@@ -858,6 +858,64 @@ export const dedupeProjectedWalk = (values: HopWalk): unknown[] => {
   return out;
 };
 
+/** A lone GLOBAL `tail(n)` as the projected walk's whole residual (item 2903). */
+export const fusableProjectedTail = (rest: readonly Step[]): number | undefined => {
+  if (rest.length !== 1) {
+    return undefined;
+  }
+
+  const [step] = rest;
+
+  return step.kind === 'tail' && step.scope !== 'local' ? step.n : undefined;
+};
+
+/**
+ * The last `n` values of a projected walk, in walk order — `tailTraversers`' ring buffer over the
+ * walk's cursor instead of 3.2M traversers (item 2903). For `n < 1` the walk is still run to its end,
+ * as the generic step drains its stream.
+ */
+export const tailProjectedWalk = (values: HopWalk, n: number): unknown[] => {
+  const ring: unknown[] = Array.from({ length: Math.max(n, 0) });
+  let seen = 0;
+
+  if (values.cursor === undefined) {
+    for (const v of values) {
+      if (n >= 1) {
+        ring[seen % n] = v;
+      }
+
+      seen += 1;
+    }
+  } else {
+    const next = values.cursor();
+    const buf = cursorBuffer();
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      if (n >= 1) {
+        for (let i = 0; i < m; i += 1) {
+          ring[(seen + i) % n] = buf[i];
+        }
+      }
+
+      seen += m;
+    }
+  }
+
+  if (n < 1) {
+    return [];
+  }
+
+  const kept = seen < n ? seen : n;
+  const start = seen < n ? 0 : seen % n;
+  const out: unknown[] = [];
+
+  for (let i = 0; i < kept; i += 1) {
+    out.push(ring[(start + i) % n]);
+  }
+
+  return out;
+};
+
 /** Count without a traverser: the drained array's length, or one counting pass. */
 const countIterable = (it: Iterable<unknown>): number => {
   let n = 0;
