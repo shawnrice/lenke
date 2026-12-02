@@ -440,16 +440,24 @@ const stackedWalk = (
    */
   // Item 2839: item 2836's per-level LIVE masks, here for three hops and more — a branch into a slot that cannot reach
   // an index seed yields nothing, so skipping it keeps every row and its order. Only seed slots then need a value.
-  const live = seeds === undefined ? undefined : seedMasks(csrs, hops, seeds, n);
-  const vals: unknown[] = Array.from({ length: n });
+  // Item 2842: seeded, the walk is O(the answer) — it visits only the live START slots (ascending, so the order
+  // holds) and computes a value at emission instead of filling an n-slot array; unseeded, both stay as they were.
+  const seeded = seeds === undefined ? undefined : seedMasks(csrs, hops, seeds, n);
+  const live = seeded?.masks;
+  const startOf = seeded?.starts;
+  let valueAt: (slot: number) => unknown;
 
-  for (let s = 0; s < n; s += 1) {
-    if (live === undefined || live[depth][s] === 1) {
+  if (live === undefined) {
+    const vals: unknown[] = Array.from({ length: n });
+
+    for (let s = 0; s < n; s += 1) {
       vals[s] = pick(vtx[s]);
     }
-  }
 
-  const valueAt = (slot: number): unknown => vals[slot];
+    valueAt = (slot) => vals[slot];
+  } else {
+    valueAt = (slot) => pick(vtx[slot]);
+  }
 
   /**
    * STILL WRITTEN TWICE, LAZY AND EAGER, and the sink closure does not avoid it — a generator
@@ -466,8 +474,10 @@ const stackedWalk = (
     const cur = new Int32Array(depth);
     const end = new Int32Array(depth);
 
-    for (let s = 0; s < n; s += 1) {
-      if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
+    for (let i = 0, lim = startOf?.length ?? n; i < lim; i += 1) {
+      const s = startOf === undefined ? i : startOf[i];
+
+      if (anyLead && !passes(s, 0)) {
         continue;
       }
 
@@ -523,8 +533,10 @@ const stackedWalk = (
       const cur = new Int32Array(depth);
       const end = new Int32Array(depth);
 
-      for (let s = 0; s < n; s += 1) {
-        if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
+      for (let i = 0, lim = startOf?.length ?? n; i < lim; i += 1) {
+        const s = startOf === undefined ? i : startOf[i];
+
+        if (anyLead && !passes(s, 0)) {
           continue;
         }
 
@@ -654,16 +666,24 @@ const pairSlotWalk = (
    */
   // Item 2836: an indexed far filter gives one LIVE mask per level (slots that can still reach a seed); a branch into
   // a dead slot yields nothing, so skipping it keeps every row and its order. Only seed slots then need a value.
-  const live = seeds === undefined ? undefined : seedMasks(csrs, hops, seeds, n);
-  const vals: unknown[] = Array.from({ length: n });
+  // Item 2842: seeded, the walk is O(the answer) — it visits only the live START slots (ascending, so the order
+  // holds) and computes a value at emission instead of filling an n-slot array; unseeded, both stay as they were.
+  const seeded = seeds === undefined ? undefined : seedMasks(csrs, hops, seeds, n);
+  const live = seeded?.masks;
+  const startOf = seeded?.starts;
+  let valueAt: (slot: number) => unknown;
 
-  for (let s = 0; s < n; s += 1) {
-    if (live === undefined || live[depth][s] === 1) {
+  if (live === undefined) {
+    const vals: unknown[] = Array.from({ length: n });
+
+    for (let s = 0; s < n; s += 1) {
       vals[s] = pick(vtx[s]);
     }
-  }
 
-  const valueAt = (slot: number): unknown => vals[slot];
+    valueAt = (slot) => vals[slot];
+  } else {
+    valueAt = (slot) => pick(vtx[slot]);
+  }
 
   /**
    * STILL WRITTEN TWICE, LAZY AND EAGER, and the sink closure does not avoid it — a generator
@@ -680,8 +700,10 @@ const pairSlotWalk = (
     const cur = new Int32Array(depth);
     const end = new Int32Array(depth);
 
-    for (let s = 0; s < n; s += 1) {
-      if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
+    for (let i = 0, lim = startOf?.length ?? n; i < lim; i += 1) {
+      const s = startOf === undefined ? i : startOf[i];
+
+      if (anyLead && !passes(s, 0)) {
         continue;
       }
 
@@ -737,8 +759,10 @@ const pairSlotWalk = (
       const cur = new Int32Array(depth);
       const end = new Int32Array(depth);
 
-      for (let s = 0; s < n; s += 1) {
-        if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
+      for (let i = 0, lim = startOf?.length ?? n; i < lim; i += 1) {
+        const s = startOf === undefined ? i : startOf[i];
+
+        if (anyLead && !passes(s, 0)) {
           continue;
         }
 
@@ -872,14 +896,15 @@ const chainFarSeeds = (farRun: readonly Step[], graph: Graph): ReadonlySet<Verte
 /**
  * One mask per level of a slot walk: `masks[depth]` marks the seeds, `masks[d]` the slots with a level-`d` edge into
  * a live level-`d + 1` slot — found backwards through the vertex's own type buckets (`out` arrives via `adjTo`).
- * `undefined` when a level keeps more than a quarter of the graph: the prune would not pay for itself.
+ * `undefined` when a level keeps more than a quarter of the graph: the prune would not pay for itself. `starts` is
+ * the level-0 live slots, ascending (item 2842), so a walk can visit them without scanning every slot.
  */
 const seedMasks = (
   csrs: readonly ChainCsr[],
   hops: readonly (readonly [string, boolean])[],
   seeds: ReadonlySet<Vertex>,
   n: number,
-): Uint8Array[] | undefined => {
+): { masks: Uint8Array[]; starts: Int32Array } | undefined => {
   const [{ slotOf }] = csrs;
   const masks: Uint8Array[] = hops.map(() => new Uint8Array(n));
   const top = new Uint8Array(n);
@@ -920,5 +945,7 @@ const seedMasks = (
     level = next;
   }
 
-  return masks;
+  const starts = Int32Array.from(level, (v) => slotOf.get(v) ?? 0).sort();
+
+  return { masks, starts };
 };

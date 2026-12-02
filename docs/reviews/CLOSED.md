@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2842: SHIPPED (MEMORY + speed) — the seeded Gremlin slot walks stop allocating and scanning per graph vertex: `out().out().has(uid).values()` 144 -> 46 µs at 20,000 vertices and 494 -> 97 µs at 80,000 (~5x). The `Array(n)` per query is gone from the seeded path
+
+### THE CAUSE
+
+Items 2836/2839 made the seeded two-hop and 3+ hop walks skip dead branches. But each query still did two O(|V|)
+things, so a constant-size answer cost time linear in the graph: 51 / 144 / 494 µs at 5k / 20k / 80k vertices. The
+profile at 20k:
+
+- `Array.from({ length: n })` for `vals`: 22.5% (`from`), plus the fill loop at 9%. That is an n-slot array allocated
+  per query.
+- the walk's start loop over all n slots, testing `live[0]`: 22%.
+
+### THE CHANGE (`hop-chain-values.ts`)
+
+- `seedMasks` returns `{ masks, starts }`. `starts` is the level-0 live slots as an `Int32Array`, sorted ASCENDING so
+  the visit order is unchanged.
+- Seeded, both walks (iterator and `drain`, in both `pairSlotWalk` and `stackedWalk`) loop over `starts`. Unseeded,
+  they loop `0..n` exactly as before.
+- Seeded, `valueAt` computes `pick(vtx[slot])` at emission. No n-slot `vals` array is allocated, since only seed slots
+  can emit. Unseeded, the array is filled as before.
+
+RESIDUAL O(|V|): the per-level `Uint8Array(n)` masks and the gate masks remain. They are typed and zero-filled, so they
+are cheap, and that is why 80k still reads 97 µs rather than flat.
+
+### MEASURED
+
+```text
+    seeded (indexed uid), 20,000 / 80,000 vertices x 5:
+      out2.has.values      144.2 -> 45.8 us     494.4 -> 96.6 us
+      out3.has.values       (309 at 2839) -> 70.3 us   145.7 us at 80k
+    unseeded (bench:gremlin, 200,000 x 5, isolated, 3 rounds x 9 reps, min):
+      V().out().out().values(age)   PRE 81.7 84.8 79.4   POST 83.8 85.7 83.9   1.06 (overlapping; at most ~6%)
+      V().out()x3.values(age)       PRE 489 478 502      POST 480 484 480      1.00
+      V().out().values(age) ctl     1.00
+```
+
+The unseeded two-hop row may have paid up to ~6%. `valueAt` is now one of two closures chosen at runtime. The ranges
+overlap, so this is recorded rather than resolved.
+
+### TEETH
+
+`far-seek-count.test.ts` is unchanged at 9 / 0 (its positional two-hop and 3-4 hop tests cover both walks). Two new
+mutants are caught, both with clean loads:
+
+- `starts` left unsorted, which is walk order: 1 fail;
+- values computed from the wrong slot: 2 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2948 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2841: SHIPPED (native) — `ANY SHORTEST` with an indexed far filter walks BACKWARDS from the targets: `MATCH ANY SHORTEST (a:Person)-[:KNOWS]->{1,4}(b:Person WHERE b.uid = $k) RETURN count(*)` 261 ms -> 0.17 ms at 20,000 vertices (~1,500x); it was the same with and without the index
 
 ### HOW IT WAS FOUND
