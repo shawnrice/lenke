@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2886: REFUTED — item 2884's typed-CSR slice in the TRAIL correction (`reused_trails_at_3`) is NOT a lever: the 3-hop TRAIL count moved ~3% on wasm, MIRROR flat, and the 4-hop TRAIL count got ~6% WORSE on wasm. Reverted
+
+### WHAT WAS TRIED
+
+The quantified TRAIL counts (`count 3-hop quantified [TRAIL]`: ffi 19.8 / wasm 33.5 after item 2884) run item
+2884's level loop plus the trail correction. `reused_trails_at_3` is called per source (and, at depth 4, per vertex).
+It scans each source's edges and each neighbour's adjacency for a back edge, testing every edge's type with
+`edge_carries_wanted`. Both scans were given the typed slice under item 2884's guard.
+
+### MEASURED (bench.ts rows, best of 5, two order-alternated rounds, ffi / wasm)
+
+```text
+                                          PRE r1 / r2                  POST r1 / r2
+    count 3-hop quantified [TRAIL]       19.0, 34.6 / 17.9, 35.3      16.3, 33.4 / 16.2, 33.4    ~3% wasm
+    count 3-hop quantified MIRROR        15.9, 32.4 / 19.6, 32.0      16.2, 32.5 / 15.8, 32.3    flat
+    count 4-hop quantified [TRAIL]       47.8, 90.5 / 47.9, 90.5      47.3, 95.7 / 46.9, 96.3    ~6% WORSE wasm
+    count var-length 1-3 hops [WALK]      4.0,  5.4 /  4.1,  5.4       4.0,  5.4 /  4.0,  5.4    control
+```
+
+### WHAT IT SAYS
+
+The correction is not where the TRAIL rows spend their wasm time, and the extra per-call closure plus slice
+selection costs the 4-hop row, which calls it once per VERTEX, more than it saves. Item 2884's win came from the
+level loop's per-vertex, per-level sum. For TRAIL, the wasm remainder (33 against 16-20 ffi) lies elsewhere and has
+not been located. The next step there is a phase split, not another typed-slice graft. (The table-build pass, also
+O(E) once, was not tried: one pass cannot hold a 15 ms gap.)
+
+GATES. None needed: the change was reverted before commit; `.so` and wasm were rebuilt from the reverted source.
+
 ## Item 2885: SHIPPED — item 2884's typed-CSR slice in the sibling `degree_algebra_total` (the `max <= 2` count): `count var-length 1-2 hops` wasm 9.5 -> 6.5 ms (1.46x), ffi 5.1-5.9 -> 3.7-4.1; the end-filtered spelling wasm 10.0 -> 6.6, ffi 4.8-4.9 -> 4.2-4.3
 
 ### THE CHANGE (`exec/fastpath.rs`, `degree_algebra_total`)
