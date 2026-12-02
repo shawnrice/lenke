@@ -963,6 +963,29 @@ fn gen_pred_kind(rng: &mut Lcg, slot: usize, selective: bool, kind: usize) -> Ex
         // sometimes a NUMBER or a non-id string. The number is the case the rewrite must
         // DECLINE on: an external id is a string, so a cross-type `=` matches nothing, and
         // a rewrite that seeded `"5"` from `= 5` would invent a row the scan never finds.
+        // Item 2879: a third of the time, the `IN [ … ]` spelling `id_seek_target` also seeds. Its
+        // elements are what the rewrite must get EXACTLY right: DUPLICATES (an id repeated — `IN` is
+        // membership, a seed that kept both would emit the node twice), NUMBERS (match no external
+        // id), a NULL (only turns a miss into UNKNOWN), MISSES, and an empty list.
+        10 if rng.below(3) == 0 => {
+            let mut items: Vec<Value> = Vec::new();
+            for _ in 0..rng.below(6) {
+                let v = match rng.below(8) {
+                    0 => Value::Num(f64::from(rng.below(NODES as usize) as u32)),
+                    1 => Value::Null,
+                    2 if !items.is_empty() => items[rng.below(items.len())].clone(),
+                    _ => Value::Str(rng.below(NODES as usize + 4).to_string().into()),
+                };
+                items.push(v);
+            }
+            Expr::In {
+                needle: Box::new(Expr::Call {
+                    name: "element_id".into(),
+                    args: vec![Expr::Slot(slot)],
+                }),
+                haystack: Box::new(Expr::Lit(Value::List(items))),
+            }
+        }
         10 => {
             let lit = match rng.below(8) {
                 0 => Expr::Lit(Value::Num(f64::from(rng.below(NODES as usize) as u32))),

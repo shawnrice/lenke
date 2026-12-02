@@ -1785,9 +1785,10 @@ enum Seed {
     Index(String, Value),
     /// `key op value`, with an optional SECOND bound closing it into an interval (item 1026).
     Range(String, CompareOp, Value, Option<(CompareOp, Value)>),
-    /// `element_id(n) = '<id>'` as a CONJUNCT — the most selective seed there is (at most
-    /// ONE row), so it outranks every other rung. Lowers to a `Plan::NodeSeed`.
-    Id(String),
+    /// `element_id(n) = '<id>'` (or `IN` a literal list, item 2879) as a CONJUNCT — the most
+    /// selective seed there is (one row per listed id), so it outranks every other rung. Lowers to a
+    /// `Plan::NodeSeed`.
+    Id(Vec<String>),
     /// One key, several DISTINCT values — an `IN` list or a same-key `=`-OR-chain appearing as a
     /// CONJUNCT. Lowers to the same `UNION ALL` of `IndexSeek`s that `multi_seek` builds for a
     /// whole predicate; see `union_of_seeks`.
@@ -2282,7 +2283,35 @@ fn seed_from_pinned_edge_id(plan: &Plan) -> Option<Plan> {
 /// and the heap-backed case tracks the inline one (5.63 against a 5.76 control, 3.09 floor).
 /// So a symbolic-`Expr` rewrite resolving the id once per batch would buy, at most, the
 /// ordering case above. Price it against that number, not against 619's 2,274 µs.
-fn id_seek_target(pred: &Expr) -> Option<String> {
+fn id_seek_target(pred: &Expr) -> Option<Vec<String>> {
+    // `element_id(n) IN [ … ]` (item 2879): a literal list of ids seeds the same `NodeSeed`, one id per
+    // DISTINCT string element. A native scan filtered the whole label instead — 9.4 ms for 10,000 ids
+    // over 200,000 nodes and 8.2 for 1,000, flat in the list because it was a full scan, where TS seeds
+    // (1.9). Exactness, element by element: a DUPLICATE is dropped, because `IN` is membership and
+    // `NodeSeed` would emit the node twice (it serves Gremlin's `g.V('a','a')`, which keeps both); a
+    // non-string matches no external id, and a NULL only turns a miss into UNKNOWN, which `WHERE` drops
+    // — so dropping either keeps exactly the rows the filter keeps.
+    if let Expr::In { needle, haystack } = pred {
+        let Expr::Call { name, args } = needle.as_ref() else {
+            return None;
+        };
+        if name != "element_id" || args.len() != 1 || !matches!(args[0], Expr::Slot(0)) {
+            return None;
+        }
+        let Expr::Lit(Value::List(items)) = haystack.as_ref() else {
+            return None;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<String> = items
+            .iter()
+            .filter_map(|v| match v {
+                Value::Str(s) => Some(s.to_string()),
+                _ => None,
+            })
+            .filter(|s| seen.insert(s.clone()))
+            .collect();
+        return Some(ids);
+    }
     let Expr::Compare {
         op: CompareOp::Eq,
         left,
@@ -2303,7 +2332,7 @@ fn id_seek_target(pred: &Expr) -> Option<String> {
         return None;
     }
     match v {
-        Value::Str(s) => Some(s.to_string()),
+        Value::Str(s) => Some(vec![s.to_string()]),
         _ => None,
     }
 }
@@ -4146,7 +4175,7 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 if let Some(ext) = id_seek_target(&pred) {
                     (
                         Plan::NodeSeed {
-                            ext_ids: vec![ext],
+                            ext_ids: ext,
                             label: l,
                         },
                         true,
@@ -4215,7 +4244,7 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     // so peeling one conjunct out is a no-op on the rows.
                     let seek = match seed {
                         Seed::Id(ext) => Plan::NodeSeed {
-                            ext_ids: vec![ext],
+                            ext_ids: ext,
                             label: l,
                         },
                         Seed::Index(key, value) => Plan::IndexSeek {

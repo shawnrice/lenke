@@ -119327,7 +119327,7 @@ add first.
 
 GATES. `bun run fmt` 0, `bun run check` 0. Bench rows only; no production change.
 
-## Item 2377 — **THE THIRD COVERAGE HOLE IN THREE ITEMS, and the biggest: `element_id` has 49 mentions in this file and ZERO rows in `bench.ts`, `spelling-probe.ts` and `bench-usage.ts`, so item 1315's seeding ship (614x and 1276x) was guarded by nothing.** Two rows added; the seed is HEALTHY — TS is **5.3x FASTER than native** on a 10k-id seek
+## Item 2377 — **THE THIRD COVERAGE HOLE IN THREE ITEMS, and the biggest: `element_id` has 49 mentions in this file and ZERO rows in `bench.ts`, `spelling-probe.ts` and `bench-usage.ts`, so item 1315's seeding ship (614x and 1276x) was guarded by nothing.** Two rows added; ~~the seed is HEALTHY — TS is **5.3x FASTER than native** on a 10k-id seek~~ CORRECTED item 2879: native never seeded the `IN` spelling (a full label scan); it does now, 9.36 -> 1.50 ms
 
 Items 2375 and 2376 closed two Gremlin coverage holes, so this item asked the same question of the GQL
 instruments. The GQL id seek exists and is well worked — `matching.ts` carries a dedicated `seedHints`
@@ -134150,6 +134150,72 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2879: SHIPPED — native `element_id(n) IN [ … ]` seeds `Plan::NodeSeed` instead of scanning the label: 10,000 ids over 200,000 nodes 9.36 -> 1.50 ms (now AHEAD of TS's 1.9), 1,000 ids 8.06 -> 0.15 ms (54x). Item 2377's "TS 5.3x faster, nothing to take" was a native FULL SCAN
+
+### HOW IT WAS FOUND
+
+Item 2879 started as a GQL version of items 2871-2878's filtered-terminal audit. It was clean: a cross-slot `WHERE`
+behind 14 terminal forms gave 0 MiB everywhere except `collect` over half the rows, whose output list is that
+large anyway. So a fresh census (`bun run bench`, scratchpad `bench2879.log`) followed. Its `element_id IN [10k ids]`
+row read TS 1.9 / ffi 9.4. Item 2377 had recorded that as "the seed is fine, nothing to take" without splitting the
+cost. Split now (FFI):
+
+```text
+    query(literal 1,000)        8.24 ms      prepared literal 1,000 (no parse)    8.24
+    query(literal 10,000)       9.43         prepared literal 10,000              9.58
+```
+
+The time was FLAT in the list size and unchanged by preparing the query. That is neither parse cost nor a per-id
+lookup; it is a full 200,000-node label scan with a set test, about 40 ns per node. The single-id spelling seeded
+(`= 'v12345'`, 0.004 ms); the `IN` spelling never did.
+
+### THE CHANGE (`opt.rs`, `id_seek_target`)
+
+`id_seek_target` now returns `Option<Vec<String>>` and accepts `element_id(n) IN <literal list>` as well as `=`. Both
+its call sites (the `Scan` arm and the conjunct seed `Seed::Id`) feed the list into `Plan::NodeSeed { ext_ids }`,
+which already took a list. `NodeSeed` drops an unknown or deleted id and enforces the label, so the seed equals
+`Scan(label) + Filter(element_id IN …)`, element by element:
+
+- A DUPLICATE id is kept once. `IN` is membership, and `NodeSeed` would emit the node twice, because it also serves
+  Gremlin's `g.V('a','a')`, which keeps both.
+- A NUMBER is dropped. An external id is a string, so a number matches nothing.
+- A NULL is dropped. It only turns a miss into UNKNOWN, which `WHERE` drops.
+
+Row ORDER becomes list order instead of node order. Unordered results are multisets (the cross-engine contract),
+and the order is deterministic within the engine.
+
+### MEASURED (FFI, 200,000 nodes, median of 25; answers identical)
+
+```text
+                                        PRE        POST
+    literal IN, 1,000 ids               8.06 ms    0.15 ms     54x
+    literal IN, 10,000 ids              9.36       1.50        6.2x   (TS: 1.9)
+    prepared $ids, 1,000                8.29       0.29        the bound list seeds too
+    prepared $ids, 10,000              10.96       2.68
+    element_id = one id (control)       0.004      0.003
+```
+
+OPEN, priced and not taken: a MIXED list (`['v1','v1','nope',5,null,'v2']`) takes 28 ms in BOTH arms, more than the
+plain scan, and does not seed. It probably lowers to something other than an `Expr::Lit(List)`; its answer is
+correct.
+
+### TEETH: the rewrite fuzzer, widened first (CLAUDE.md's rule for a planner rewrite)
+
+`rewrite_fuzz`'s node `element_id` generator emitted only `=`, so the new arm was unfuzzed. A third of its draws are
+now `element_id(slot) IN [ … ]` lists of 0-5 elements: hits, misses, numbers, a NULL, and REPEATED elements. It
+passes at the default seeds and at `LENKE_OPT_FUZZ_SEEDS=500000` (105 s). Mutants, each run against `rewrite_fuzz`
+under the timeout and memory cap:
+
+- deduplication removed: caught, 3 fuzz tests fail;
+- numbers accepted as ids (`5` -> `"5"`, a real external id in this fixture): caught, 3 fail;
+- the slot check dropped from the `IN` arm: SURVIVED. Item 617's own mutant, the slot check dropped from the `=` arm,
+  ALSO survives today. Both checks are unreachable from their current call sites, which only see a predicate over a
+  bare `Scan`, where slot 0 is the only slot. That predates this item; it is recorded, not fixed here.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0, after `useless_conversion` on the
+generator's `.into()`; `cargo test --release` 2334 / 0 (capped); `rewrite_fuzz` 500k clean; `.so` rebuilt with
+`capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No TS change.
 
 ## Item 2878: SHIPPED (MEMORY + SPEED) — `tail(n)` after `cyclicPath()` / `simplePath()` read from the end: item 2660's infallibility whitelist now admits `slots_have_dup`, the path filters' one call, whose only error path is its arguments. `cyclicPath().values('n').tail(3)` 330.38 / 803.69 -> 0.00 / 0.00 MiB at fanout 6 / 8, and 174.5 / 419.6 -> 1.8 / 1.4 ms (97x / 300x)
 
