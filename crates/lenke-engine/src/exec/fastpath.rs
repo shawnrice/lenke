@@ -9125,10 +9125,15 @@ pub(super) fn try_nhop_sweep_count(
     // the feature, which is `pull-alignment-is-load-bearing` one module along. Accepted: a 5%
     // constant on forward chains against removing an O(degree^hops) cliff on mixed ones.
     let mut next = vec![0u64; nc];
+    let mut seen: Vec<u8> = Vec::new();
     for (i, (want, hop)) in wants.iter().zip(&chain.hops).enumerate().take(passes) {
         // Hop `i` lands on slot `i + 1`.
         let gate = chain.gates[i + 1].as_deref();
         next.fill(0);
+        if gate.is_some() {
+            seen.clear();
+            seen.resize(nc, 0);
+        }
         for (v, &w) in ways.iter().enumerate() {
             if w == 0 {
                 continue;
@@ -9163,10 +9168,22 @@ pub(super) fn try_nhop_sweep_count(
                             continue;
                         }
                         let j = a.nbr as usize;
-                        if next[j] == 0 && !gate_ok(a.nbr, g) {
-                            continue;
+                        // `seen[j]`: 0 = not yet tested, 1 = passes, 2 = fails (item 2798). The test ran
+                        // once per EDGE into a vertex that fails it — `next[j] == 0` stays true for a
+                        // failing vertex, so its gate re-ran for every in-edge (~700,000 property reads on
+                        // the bench's interior row against 200,000 vertices).
+                        let ok = match seen[j] {
+                            1 => true,
+                            2 => false,
+                            _ => {
+                                let ok = gate_ok(a.nbr, g);
+                                seen[j] = if ok { 1 } else { 2 };
+                                ok
+                            }
+                        };
+                        if ok {
+                            next[j] += w;
                         }
-                        next[j] += w;
                     }
                 }
             }

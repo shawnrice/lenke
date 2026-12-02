@@ -134150,6 +134150,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2798: SHIPPED — native's gated chain sweep tests each gate ONCE PER VERTEX instead of once per in-edge into a failing vertex: `count 3-hop + interior filter` 13.1-13.3 -> 6.1 ms FFI (2.2x, now ahead of TS's 9.1) and 20.6 -> 10.1 ms wasm
+
+### THE DEFECT (`crates/lenke-engine/src/exec/fastpath.rs`, the gated chain sweep — items 306/748/309)
+
+The sweep skipped re-testing a gate with `next[j] == 0 && !gate_ok(..)`: a vertex already reached this pass had passed,
+so its test was skipped. But a vertex that FAILS is never reached, `next[j]` stays 0, and its gate re-ran for EVERY
+in-edge. On the bench row (`WHERE b.age > 60`, 29 of 90 ages pass, 1,000,000 edges over 200,000 vertices) that is
+~700,000 property reads where 200,000 suffice.
+
+### THE CHANGE
+
+A per-pass `seen: Vec<u8>` (0 untested, 1 passes, 2 fails), cleared and resized only on a gated pass and reused across
+passes. The test runs at most once per vertex per pass; the answer is unchanged (a gate is a pure function of the vertex).
+
+### MEASURED (`BENCH_ONLY`, 200,000 x 5, best of 9, each row isolated)
+
+```text
+    row                              ts     ffi            wasm
+    count 3-hop + interior filter    9.1    13.3 -> 6.1    20.6 -> 10.1
+    count 3-hop + start filter       7.6     5.6 -> 5.6    (control: the seed gate, untouched)
+    count 3-hop + end filter         —       5.7 -> 5.8    (control: the flip makes it a start gate)
+```
+
+### TEETH
+
+Three mutants, all caught: `always-pass` (memo every vertex as passing) 15 failures, `inverted` 16, `no-reset` (keep
+the previous pass's verdicts — wrong when two positions carry DIFFERENT gates) 6, including
+`a_two_hop_chain_gated_at_its_interior_position_agrees_with_the_general_path` and
+`a_conjunction_over_two_positions_splits_into_two_gates`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1581 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0, native `bun test` 1478 / 0, `bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2797: NEGATIVE RESULT, no change — native's `query: UNION ALL of two hops` gap to TS (38.0 vs 21.2 in item 2795's census) is NOT the union: native's UNION ALL costs exactly two of its arms, and the arm itself is item 289's row carrier
 
 ### THE CONTROL
@@ -134174,7 +134207,7 @@ TS's UNION ALL costs ~3.3x its own arm (22-25 against 7.1). Item 2124 measured t
 cheaper together than apart), so this is a fixture-specific reading, and TS still wins the row outright. Noted, not
 priced: no row is slow in absolute terms.
 
-The census's third candidate, `count 3-hop + interior filter` (ts 9.1, ffi 13.1), is next.
+~~The census's third candidate, `count 3-hop + interior filter` (ts 9.1, ffi 13.1), is next.~~ **TAKEN at item 2798**: 13.3 -> 6.1 ms.
 
 ## Item 2796: SHIPPED — the depth-4 TRAIL correction reads its edge multiplicities from a per-source DENSE ARRAY instead of an O(E) pair map: `count 4-hop quantified [TRAIL]` 114.4-117.4 -> 44.5-46.0 ms FFI (now FASTER than TS's 63) and 174.2-180.3 -> 102.9-108.1 ms wasm; the 1,000,000-entry map is gone
 
