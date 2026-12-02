@@ -117966,7 +117966,7 @@ instrument's own record corrected how I had presented its output.**
 
 GATES. `bun run fmt` 0, `bun run check` 0. No probe, no production change — two reads and a caveat.
 
-## Item 2356 — **THE LAST HIGH-RATIO BENCH ROW IS CLOSED, AND ITS OWN HEADING WOULD HAVE SENT ME CHASING A CORRECTED NUMBER: item 2124 advertises "1.85x remains" while its BODY strikes that through as a work-count error (the real gap is 1.39x, corrected at item 2125). Heading fixed here — the 36th instance of the failure item 1301 swept for**
+## Item 2356 — ~~**THE LAST HIGH-RATIO BENCH ROW IS CLOSED,~~ **its "inherent" residual TAKEN at item 2807 (58 -> 3.0 ms from the CSR)** — **THE LAST HIGH-RATIO BENCH ROW IS CLOSED, AND ITS OWN HEADING WOULD HAVE SENT ME CHASING A CORRECTED NUMBER: item 2124 advertises "1.85x remains" while its BODY strikes that through as a work-count error (the real gap is 1.39x, corrected at item 2125). Heading fixed here — the 36th instance of the failure item 1301 swept for**
 
 `OPTIONAL + GROUP BY, far key` was the one row from item 2353's table with no explanation. It carries its
 own item number, `[2124]`, which is the fastest path to whether it is settled — and it is, twice over.
@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2807: SHIPPED — `OPTIONAL MATCH` grouped by a FAR key, every vertex an anchor, answered from the CSR: `query: OPTIONAL + GROUP BY, far key [2124]` 58.2-60.6 -> 3.0-3.1 ms (19x, now on par with native's 2.9). Item 2356 had closed this row's residual as "inherent"
+
+### WHY IT WAS STILL OPEN
+
+Items 2124/2125/2356: shipped 358 -> 111, residual re-priced at 1.39x against the non-OPTIONAL form, "the remainder is
+INHERENT: the OPTIONAL form must visit every anchor". True of the walk, and both forms walk: the profile (75 ms on the
+probe) was the rung's own loop 23%, `edgesOfTypes` 19%, the `properties` getter 16%, `adjFrom` 9% — every anchor's
+edges through the adjacency getter and a generator, and the far key read once per EDGE.
+
+### THE CHANGE (`optional-hop.ts`, `csr-cache.ts`)
+
+When the key is on the far end and every vertex is an anchor (no chain, no anchor filter, no far label, the anchor
+label absent or vacuous), the answer is each far vertex's in-degree in its key's group plus ONE NULL row per anchor
+with no qualifying edge — `farKeyedFromCsr` reads both from two ask-gated CSRs (the far side's in-edges, the anchors'
+out-edges) in one pass over the shared vertex order. `count(b)` keeps item 2785's rule (the NULL rows open the group
+at 0). No multi-typed-edge guard is needed here, unlike item 2806: the walk it replaces iterated `edgesOfTypes`, which
+yields such an edge ONCE, exactly as the CSR does. `csrIfWarm` (new) factors the built-or-asked gate out of
+`csrDegree`, which now calls it.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by `const farKeyedFromCsr` and rebuilt)
+
+```text
+    row                                       HEAD          POST
+    OPTIONAL + GROUP BY, far key [2124]       58.2 / 60.6   3.1 / 3.0
+    OPTIONAL + GROUP BY [item 2123] (control) 10.2 / 12.4  10.0 / 10.3   (start-keyed: untouched)
+    OPTIONAL plain count            (control)  1.7 / 1.9    1.6 / 2.2
+```
+
+### TEETH
+
+New `optional-far-key-csr.test.ts`: 50 random multigraphs (multi-typed edges, self-loops, parallel edges, unmatched
+anchors, far vertices with NO key whose NULL group must merge with the unmatched rows), `:T` / `:T|U` / untyped, both
+directions, `count(*)` and `count(b)`, each asked THREE times against a brute-force oracle — 1,800 comparisons; the CSR
+branch confirmed REACHED 1,500 times. Six mutants, all caught: `into-wrong-side`, `from-wrong-side`,
+`null-not-counted`, `null-group-dropped`, `count-b-counts-nulls`, `key-not-null-merged`.
+
+### A RED FUZZER THAT WAS NOT THIS CHANGE
+
+The native suite's TS-vs-Rust differential fuzz failed once: `FUZZ_SEED=559542771`, an OPTIONAL hop with an inline
+landing `WHERE` — TS null-fills, native raises `E_INVALID_VALUE`. It REPLAYS ON THE PRE-CHANGE CODE (both files
+restored and rebuilt), and this rung requires a plain landing node, so it cannot reach that query. It is the second
+witness of the open family first recorded at item 2790 (seed 2910060794). A fresh-seed re-run: 1478 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5843 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0 (after the replay above). No Rust change.
 
 ## Item 2806: SHIPPED — the start-filtered twin (`startOnlyHopCount`) gets item 2805's CSR degree: `traverse 1-hop + start filter` 30.4-31.4 -> 6.3-7.1 ms (4.5x). And `csrDegree` gains a MULTI-TYPED-EDGE guard that three existing tests forced: the CSR's degree is the right number, but not the number a downstream correction subtracts from
 

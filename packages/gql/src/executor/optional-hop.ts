@@ -24,7 +24,9 @@ import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { Params, Row } from './core.js';
+import { csrIfWarm } from './csr-cache.js';
 import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
+import { vacuousLabel } from './labels.js';
 import { valueKey } from './rows.js';
 import { anchorFilterGate, countStarColumn, pageOneRow } from './shortcuts.js';
 
@@ -427,6 +429,25 @@ export const detectOptionalGroupedHopCount = (
       vertices = graph.verticesByLabel.get(name) ?? [];
     }
 
+    // EVERY vertex an anchor, keyed on the far end (item 2807): the answer is each far vertex's IN-degree in
+    // its own group, plus one NULL row per anchor with no qualifying edge — read from the CSR, O(V), instead
+    // of walking each anchor's edges through the adjacency getter and a generator and reading the far
+    // property once per EDGE. `edgesOfTypes` and the CSR both yield a multi-typed edge ONCE, so the two
+    // agree on every graph.
+    if (
+      onFar &&
+      walk === null &&
+      anchorGate === undefined &&
+      far === undefined &&
+      (label === undefined || vacuousLabel(graph, label))
+    ) {
+      const rows = farKeyedFromCsr(graph, { out, types, keyProp, countsFar, keyCol, countCol });
+
+      if (rows !== null) {
+        return rows;
+      }
+    }
+
     let at = -1;
     // ONE binding map for the whole scan, as the ungrouped rung does.
     const binding = new Map<string, unknown>();
@@ -518,6 +539,59 @@ export const detectOptionalGroupedHopCount = (
 
     return rows;
   };
+};
+
+/**
+ * `detectOptionalGroupedHopCount`'s far-keyed answer from the CSR when every vertex is an anchor (item 2807), or
+ * `null` while either table is cold and unasked-for. One pass over the shared vertex order reads both degrees.
+ */
+const farKeyedFromCsr = (
+  graph: Graph,
+  s: {
+    readonly out: boolean;
+    readonly types: string[] | undefined;
+    readonly keyProp: string;
+    readonly countsFar: boolean;
+    readonly keyCol: string;
+    readonly countCol: string;
+  },
+): Row[] | null => {
+  // The far vertex's IN-edges for an outward hop, and the anchor's OUT-edges to find the unmatched.
+  const into = csrIfWarm(graph, s.out, s.types);
+  const from = into === null ? null : csrIfWarm(graph, !s.out, s.types);
+
+  if (into === null || from === null) {
+    return null;
+  }
+
+  const groups = new Groups();
+  const { order } = into;
+  let unmatched = 0;
+
+  for (let v = 0; v < order.length; v += 1) {
+    const d = into.off[v + 1] - into.off[v];
+
+    if (d > 0) {
+      groups.add(order[v].properties[s.keyProp] ?? null, d);
+    }
+
+    if (from.off[v + 1] === from.off[v]) {
+      unmatched += 1;
+    }
+  }
+
+  // THE NULL-FILLED ROWS, as the walk adds them: `count(b)` does not count them but they still OPEN the group.
+  if (unmatched > 0) {
+    groups.add(null, s.countsFar ? 0 : unmatched);
+  }
+
+  const rows: Row[] = [];
+
+  for (const { key, n } of groups.order) {
+    rows.push({ [s.keyCol]: key, [s.countCol]: n });
+  }
+
+  return rows;
 };
 
 /**

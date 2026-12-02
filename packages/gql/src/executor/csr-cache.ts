@@ -504,6 +504,24 @@ export const twoHopCsrProduct = (
 };
 
 /**
+ * The CSR tables for `(inward, types)` when they are already built or the shape's ask history says a build
+ * amortizes, else `null` (items 1889/2093's policy) — keyed as `csrHopRoute` keys them, so every route reading
+ * these tables shares one ask history. Item 2807 factored it out of `csrDegree` for a caller that needs the
+ * tables themselves.
+ */
+export const csrIfWarm = (
+  graph: Graph,
+  inward: boolean,
+  types: string[] | undefined,
+): CsrTables | null => {
+  const key = `hop:${inward ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`;
+
+  return csrIsBuilt(graph, inward, types) || csrAskedBefore(graph, key)
+    ? csrFor(graph, inward, types)
+    : null;
+};
+
+/**
  * A vertex's degree over `types` — its IN-edges when `inward`, else its OUT-edges — from the cached CSR
  * (a far-keyed `->` hop wants the far vertex's in-edges; a start-keyed one the start's out-edges), or `null` while the tables are cold and unasked-for (item 2805). Keyed as
  * `csrHopRoute` keys these tables, so every route reading them shares one ask history.
@@ -513,8 +531,6 @@ export const csrDegree = (
   inward: boolean,
   types: string[] | undefined,
 ): ((v: Vertex) => number) | null => {
-  const key = `hop:${inward ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`;
-
   // NOT THE SAME NUMBER on a multi-typed edge, and callers depend on the old one (item 2806). The bucket sum
   // this replaces counts an edge carrying `m` of the requested types `m` times, and the undirected start
   // count subtracts exactly that overcount afterwards (item 1078); the CSR yields each edge once. So decline
@@ -523,11 +539,13 @@ export const csrDegree = (
     return null;
   }
 
-  if (!csrIsBuilt(graph, inward, types) && !csrAskedBefore(graph, key)) {
+  const tables = csrIfWarm(graph, inward, types);
+
+  if (tables === null) {
     return null;
   }
 
-  const { off, idx } = csrFor(graph, inward, types);
+  const { off, idx } = tables;
 
   return (v: Vertex): number => {
     const at = idx.get(v);
