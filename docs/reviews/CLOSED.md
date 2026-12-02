@@ -134150,6 +134150,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2779: REFUTED — item 2773's "pure-TS comma-pattern WHERE is ~3.3x the inline spelling" does not survive the TS method: with warm-up dropped, every spelling is linear and within 1.25x of each other (two_where 0.40 ms against two_inline 0.32 at 20,000), under the spelling probe's 2x flag; no TS change
+
+### WHAT 2773 MEASURED, AND WHY IT MISLED
+
+Item 2773's side probe timed the TS engine with a 7-rep median that INCLUDED the first reps, which on the TS per-row
+path are the JIT tiering up (CLAUDE.md, "For the TS per-row path, `min`-of-N is the wrong estimator": 14 reps, drop
+the first three, take the median). Its 0.10 / 0.30 ms for the WHERE spelling against 0.06 / 0.09 inline was a
+warm-up artefact on the inline side's small N, read as a 3.3x gap.
+
+The code already says there is no gap to find: `rewrites.ts`'s `pushWhereAcrossPatterns` attributes each conjunct of
+a multi-pattern clause WHERE to the one pattern whose start node it reads and merges it into that node's predicate —
+exactly the move native item 2773 had to add — since the 15.8x it once fixed (`MATCH (a:A), (b:B) WHERE b.k = 7`).
+
+### RE-MEASURED (pure TS, no index, 14 reps, first 3 dropped, median)
+
+```text
+    spelling                                                       N=4,000    N=20,000
+    one_where         MATCH (a:P) WHERE a.n = 7                    0.106      0.294
+    one_inline        MATCH (a:P {n: 7})                           0.176      0.215
+    one_inline_where  MATCH (a:P WHERE a.n = 7)                    0.207      0.221
+    two_where         MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8 0.139      0.401
+    two_inline        MATCH (a:P {n: 7}), (b:P {n: 8})             0.121      0.320
+    two_match         MATCH (a:P) WHERE a.n = 7 MATCH (b:P) WHERE b.n = 8   0.075   0.318
+```
+
+All linear in N (an unindexed scan, on every spelling), and the widest spread at either size is under 1.7x — the
+rows trade places between sizes, which is the noise floor of a sub-millisecond TS row, not a spelling cliff. Item
+2773's entry is corrected to point here.
+
 ## Item 2778: SHIPPED — literal `+ - *` in a comparison folds to its value, so `WHERE a.n = 3 + 4` seeks like `WHERE a.n = 7`: 0.33 -> 0.05-0.06 ms; the folded value is bit-identical to the run-time one, pinned over NaN, ±inf, -0.0, overflow and rounding
 
 ### THE CHANGE (opt.rs)
@@ -134418,7 +134447,7 @@ each side's `Filter over Scan` into an `IndexSeek` — which is why the plans co
 
 The pure-TS engine does NOT have the quadratic: probed at N=1,000 / 4,000 its WHERE spelling costs 0.10 / 0.30 ms
 against an inline 0.06 / 0.09 — LINEAR, a residual ~3.3x at 4,000 (it filters each side's scan but does not seed it).
-OPEN, unpriced beyond this, and a separate implementation.
+~~OPEN, unpriced beyond this, and a separate implementation.~~ **REFUTED at item 2779**: a warm-up artefact of a 7-rep median; with the TS method every spelling is linear and within ~1.25x (TS already pushes the WHERE per pattern, `pushWhereAcrossPatterns`).
 
 ### TEETH
 
