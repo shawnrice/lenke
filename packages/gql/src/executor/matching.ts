@@ -824,8 +824,44 @@ export const FAR_BUCKET_TINY = 1024;
 export const farBucketIsDecisive = (endCount: number, startCount: number): boolean =>
   endCount > 0 && endCount * FAR_BUCKET_DECISIVE <= startCount;
 
+/**
+ * May a QUANTIFIED path be walked from its other end without changing anything observable (item 2821)?
+ *
+ * A single quantified segment matches the same multiset of paths read backwards — every path mode (WALK, TRAIL,
+ * ACYCLIC, SIMPLE) is a property of the path's edge/node multiset, which reversal preserves — so the rows are the
+ * same and only their order (unspecified) changes. What reversal WOULD change, and is therefore refused:
+ *   - a relationship variable or a quantified unit (`((x)-[e]->(y)){n,m}`): both bind ORDERED lists per hop;
+ *   - more than one segment, which would reorder a quantified hop against fixed ones;
+ *   - a selector that dedups per one ENDPOINT — bare `ANY` keeps one path per far endpoint, so reading from the
+ *     other end changes which endpoint it dedups on. Walk and the shortest selectors are per PAIR, symmetric.
+ *
+ * Why it matters: a selective FAR anchor on `MATCH (a)-[:T]->{1,2}(b WHERE b.uid = $k) RETURN a.k` enumerated every
+ * 1-2 hop path from all 200,000 starts and filtered the end — 3.3 s a query — where seeding the far end is O(reach).
+ */
+const reversibleQuantified = (pattern: CPath): boolean => {
+  if (pattern.segments.length !== 1) {
+    return false;
+  }
+
+  const [seg] = pattern.segments;
+  const { selector } = pattern;
+
+  return (
+    seg.unit === undefined &&
+    seg.rel.variable === undefined &&
+    (selector === undefined ||
+      selector === 'walk' ||
+      selector === 'anyShortest' ||
+      selector === 'allShortest')
+  );
+};
+
 export const orient = (graph: Graph, pattern: CPath, binding: Binding, params: Params): CPath => {
-  if (pattern.segments.length === 0 || pattern.segments.some((s) => s.rel.quantifier)) {
+  if (pattern.segments.length === 0) {
+    return pattern;
+  }
+
+  if (pattern.segments.some((s) => s.rel.quantifier) && !reversibleQuantified(pattern)) {
     return pattern;
   }
 

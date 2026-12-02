@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2821: SHIPPED — `orient` now walks a single QUANTIFIED segment from a far end that seeks narrower: a quantified projection anchored on an indexed far key 173-257 ms -> 0.12-0.56 ms (310-2,100x), and an `ACYCLIC {1,3}` one 1,348 -> 0.18 ms (7,400x), at 20,000 vertices
+
+### HOW IT WAS FOUND
+
+Item 2820's audit, re-run with an INDEXED-PROPERTY anchor (`uid`, hash index) and the anchor moved to the FAR end
+(`spell2821.ts`): every start-anchored pair passed, but the far-anchored quantified rows did not — not a SPELLING gap
+(both spellings equally slow) but a missing seek: `MATCH (a)-[:KNOWS]->{1,2}(b WHERE b.uid = $k) RETURN a.k` read
+3.33 s / 4.26 s a query at 200,000 vertices, and `ANY SHORTEST` from a far anchor did not finish. `orient`
+(`matching.ts`) already picks the cheaper end for FIXED-length paths and refused every quantified one ("reversing a
+quantified walk is not handled here"), so the matcher enumerated every 1-2 hop path from all 200,000 starts and
+filtered the end.
+
+### THE CHANGE
+
+`reversibleQuantified(pattern)` admits a quantified path to `orient`'s existing estimate-and-reverse when it can be
+read backwards without changing anything observable: ONE segment; no relationship variable and no quantified UNIT (both
+bind ORDERED per-hop lists); a selector that is walk or a shortest one (per PAIR, symmetric) — not bare `ANY`, which
+dedups per one endpoint. Every path mode (WALK/TRAIL/ACYCLIC/SIMPLE) is a property of the path's element multiset and
+survives reversal. `reversePath` already handled the quantifier (it keeps it and flips the direction). A path variable
+never reaches `orient` (checked: identical `nodes(p)[0]` with and without the index).
+
+### MEASURED (`far2821.ts`, 20,000 x 5, hash index on `uid`, 20 ops, identical checksums HEAD/POST)
+
+```text
+    far-anchored                         HEAD            POST
+    {1,2} project, inline far WHERE      173,208 us      561.5 us
+    {1,2} project, clause far WHERE      257,488 us      120.3 us
+    ACYCLIC {1,3} project                1,348,371 us    181.5 us
+    ANY SHORTEST {1,2} count             214,569 us      210,676 us   <- unchanged: `shortestEndpointCount`
+                                                                         answers it and never reaches `orient`
+```
+
+Controls, unchanged: `count var-length 1-2 hops + end filter` 10.8 ms (a level rung), `project var-length 1-3 hops +
+start filter` 61.8 ms (item 2803's rung).
+
+### TEETH
+
+New `orient-quantified.test.ts`: each random graph built TWICE — with the `uid` index (reversal fires; 851 reversals
+under a trace) and without (it cannot, so the matcher walks forward) — and every query compared as multisets across
+seven selector/mode prefixes (none, WALK, ACYCLIC, SIMPLE, ANY SHORTEST, ALL SHORTEST, bare ANY), ranges `{1,2}` /
+`{0,2}` / `{1,3}`, both directions, two start labels, with self-loops, parallel edges and a second edge type; plus
+ORDERED spellings (`element_id(e[0])` over a relationship variable, `x[0].k` over a unit's group variable) that
+reversal must not touch. Mutants:
+
+- `admit-unit` CAUGHT — after the unit case was made variable-free; with `[r:T]` inside, the relationship-variable guard
+  refused it first and the mutant survived.
+- `admit-relvar` SURVIVES, and is REDUNDANT today: a quantified relationship variable compiles to a UNIT (traced:
+  `QeU`), so the unit guard always refuses it first. Kept as a belt against a compile change, recorded here as not
+  independently tested.
+- `admit-any` SURVIVES as an EQUIVALENT mutant today: bare `ANY` never reaches `orient` (traced).
+- `admit-multi-segment` SURVIVES because reversing a quantified + fixed chain is ALSO correct; the one-segment limit
+  is conservative, not load-bearing.
+- `never-reverse` survives, as a cost gate must; the probe above is its guard.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5851 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2820: SHIPPED — a 164x equivalent-spelling gap I introduced at item 2803: `MATCH (a:Person WHERE element_id(a) = $k)-[:KNOWS]->{1,2}(b) RETURN b.k` took the new `varLengthProjection` rung, which scanned every start (7,095 µs), while the clause spelling went to the seeking general matcher (43 µs). The rung now declines an index-seekable start: 36.6 µs
 
 ### HOW IT WAS FOUND — an audit of item 2819's shape across the routes
