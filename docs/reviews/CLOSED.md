@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2863: AUDIT (MEMORY) — every long-lived cache in the query engines is BOUNDED: nothing grows with the number of distinct query texts or patterns a long-running host sends
+
+### WHY
+
+A serving host keeps one graph and one engine alive indefinitely. A module-level cache keyed on query TEXT would leak in
+proportion to distinct texts. That is a realistic load: `bench:usage`'s `append node` row interpolates literals, so
+every call is a new text.
+
+### THE CENSUS (every module-level `new Map` / `new WeakMap` / `new Set` named cache, memo or seen, in gql / gremlin / core / native `src`; and the Rust `parse_cache`)
+
+```text
+    gql     parseCache (text -> Statement)       Map   LRU, PARSE_CACHE_CAP = 512 (index.ts)
+            seenOnce   (admission filter)        Set   evicts its oldest at the same 512 cap
+            planCache  (Query -> Plan)           WeakMap   collected with the Query
+            csrCache / vertexIndexCache          WeakMap<Graph, …>   collected with the graph; inner maps capped (MAX_SHAPES)
+    gremlin regexCache (pattern -> RegExp)       Map   cleared at 1,000
+            chainCsrCache / unfilteredCountCache / edge-flat cache   WeakMap<Graph, …>
+    native  parse_cache (thread_local)           LRU, CAP = 64, with an admission ring of fixed size
+```
+
+`seenOnce` was the one worth checking. It holds the texts seen ONCE, so under the all-miss workload it exists for, no
+text ever gets a second sighting. It is bounded by the same cap (`index.ts`, the `seenOnce.size >= PARSE_CACHE_CAP`
+eviction), so it does not leak.
+
+### VERDICT
+
+Nothing to fix. The census method (a `new Map|WeakMap` named cache, then a bound found in the next 60 lines, then a
+manual read of every flagged one) is quick to re-run after new caches are added.
+
 ## Item 2862: STALE-CLAIM FIX — CLAUDE.md still said one `add_edge` demotes every later native read "for the rest of the session". Items 1121/1122 fixed that long ago, and a re-measurement confirms the re-arm
 
 ### HOW IT WAS FOUND
