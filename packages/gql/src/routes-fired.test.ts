@@ -322,14 +322,14 @@ describe('every fast-path detector fires for its own shape', () => {
      * ANSWERS would reveal it if they stopped declining.
      */
     /*
-     * KEYED ON THE **FAR** END, which is why `chainGroupedLevels` does NOT join this case: its
-     * recurrence answers walks-per-START, so a far key is not a per-start quantity. The two cases
-     * below are the near-keyed shapes it does take.
+     * KEYED ON THE **FAR** END. `chainGroupedLevels` did NOT join this case until item 2786, when its
+     * walks-per-START recurrence became walks THROUGH any position (forward x backward); it now runs
+     * first, `chainGroupedCount` still matches.
      */
     [
       'three-hop grouped count',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.k AS k, count(*) AS c',
-      ['chainGroupedCount'],
+      ['chainGroupedCount', 'chainGroupedLevels'],
     ],
     [
       'chain grouped count on the NEAR key',
@@ -355,7 +355,7 @@ describe('every fast-path detector fires for its own shape', () => {
     [
       'two-hop grouped count',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN c.k AS k, count(*) AS c',
-      ['hop2GroupedCount'],
+      ['chainGroupedLevels', 'hop2GroupedCount'],
     ],
     /**
      * EVERY REFUSAL IS ASSERTED AT BOTH WIDTHS, and a mutation run is why. The two rungs live in

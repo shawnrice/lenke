@@ -119,11 +119,11 @@ describe('item 2632: the rung this reaches, and the ones it does not', () => {
   test('a 3-segment chain grouped on the START key takes chainGroupedLevels', () => {
     expect(routes(CHAIN)).toContain('chainGroupedLevels');
 
-    // Grouping on the FAR end is a different rung — the level fold is specifically the backward
-    // path-count, so this separates the two.
+    // Grouping on the FAR end reaches it too since item 2786 (forward walks times backward walks per
+    // position); `chainGroupedCount` still matches beside it.
     const far = 'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.k AS k, count(*) AS c';
 
-    expect(routes(far)).not.toContain('chainGroupedLevels');
+    expect(routes(far)).toEqual(['chainGroupedCount', 'chainGroupedLevels']);
 
     // And with paging this rung is the SOLE route, which is what makes its slice arithmetic
     // reachable from the surface at all.
@@ -132,13 +132,14 @@ describe('item 2632: the rung this reaches, and the ones it does not', () => {
   });
 
   test('a TWO-hop chain reaches it too when the key is on the start', () => {
-    // The chain length is not the selector — the key's POSITION is. Keyed on the start a two-hop
-    // chain reaches this rung beside `hop2GroupedCount`; keyed on the far end it does not.
+    // Keyed on the start a two-hop chain reaches this rung beside `hop2GroupedCount`; since item 2786
+    // keyed on the far end it does too.
     expect(routes('MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN a.k AS k, count(*) AS c')).toEqual([
       'chainGroupedLevels',
       'hop2GroupedCount',
     ]);
     expect(routes('MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN c.k AS k, count(*) AS c')).toEqual([
+      'chainGroupedLevels',
       'hop2GroupedCount',
     ]);
 

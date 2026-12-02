@@ -89,11 +89,17 @@ describe('detectChainGroupedLevels — keyed on the chain START, not the far end
     expect(bag(compiled.chainGroupedLevels?.(g, {}) ?? [])).toStrictEqual(bag(query(g, text, {})));
   });
 
-  it('DECLINES a key on the FAR variable, which a different detector takes', () => {
-    const compiled = routes(`${C3} RETURN z.k AS k, count(*) AS n`);
+  it('ADMITS a key on the FAR variable (item 2786) and answers as the general path', () => {
+    // It DECLINED this until item 2786 multiplied the forward walk by the backward one per position;
+    // `chainGroupedCount` below it still matches the shape, and this rung now runs first.
+    const text = `${C3} RETURN z.k AS k, count(*) AS n`;
+    const compiled = routes(text);
 
-    expect(compiled.chainGroupedLevels).toBeNull();
+    expect(compiled.chainGroupedLevels).not.toBeNull();
     expect(compiled.chainGroupedCount).not.toBeNull();
+    expect(bag(compiled.chainGroupedLevels?.(g, {}) ?? [])).toStrictEqual(
+      bag(query(g, `${C3} RETURN z.k AS k, sum(1) AS n`, {})),
+    );
   });
 
   it('DECLINES an ungrouped count', () => {

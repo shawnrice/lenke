@@ -134150,6 +134150,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2786: SHIPPED (pure TS) — `chainGroupedLevels` takes a group key on ANY node of the chain, not only the start: two-hop grouped by the MIDDLE node 60.4 -> 1.02 ms, by the FAR node 66.0 -> 0.38 ms (20,000 x 6); the rung's comment had said a non-start key "cannot" be expressed by the recurrence
+
+### FOUND (pricing the TS grouped two-hop count, which item 2785 flagged at ~54x native)
+
+Pure TS, 20,000 x 6, 14 reps with the first 3 dropped, median: keyed on the START the two-hop grouped count rides
+`chainGroupedLevels` (1.2-2.1 ms); keyed on the MIDDLE node it took the per-path walk at 60.4 ms, on the FAR node 66.0.
+The rung refused both: "THE KEY MUST BE ON THE START: keyed anywhere else the count is not a per-start quantity and this
+recurrence cannot express it." True of ONE recurrence. Native item 2731 answers the middle key as `prefix(x) * suffix(x)`.
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`keyedWalkCounts(graph, levels, startLabel, at)`: per vertex at chain position `at`, the number of label-satisfying walks
+of the whole chain THROUGH it — the start's own walk count at `at === 0` (unchanged); otherwise `levelWalk` over
+`levels[0..at)` (forward walks INTO the vertex, its own label applied) times `walksFromStart` over `levels[at..)` seeded
+with that vertex's label (walks OUT of it), or just the forward count at the far end. `csrFor` gives every level one
+vertex ordering, so the two vectors index the same vertices. The detector resolves the key variable to its position.
+Walk semantics, as the existing rungs (the parser's default `trail` is irrelevant without a quantifier — this module's
+own recorded evidence).
+
+### MEASURED (pure TS, N=20,000, F=6; 14 reps, first 3 dropped, median; gql dist rebuilt)
+
+```text
+    MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN a.k, count(*)     (start key, the rung already)  2.14 -> 1.44 ms
+    … RETURN x.k, count(*)   (MIDDLE)                                                          60.40 -> 1.02
+    … RETURN z.k, count(*)   (FAR)                                                             66.02 -> 0.38
+    … RETURN x.k, count(z)   (middle, count of the far end)                                    62.83 -> 0.71
+    MATCH (a)-[:E]->(x)-[:E]->(z) RETURN x.k, count(*)   (unlabelled)                          60.20 -> 0.85
+```
+
+### TEETH, AND THE TESTS IT MOVED
+
+`chain-grouped-any-position.test.ts` (new): ten shapes — two-hop middle and far keys with and without labels, a NON-vacuous
+middle label (`x:Q`) and start label, three-hop with BOTH middle positions and the far end, mixed edge directions, and the
+start key — each asserted to TAKE the rung and to equal the general path's answer via `sum(1)` (the same count, which
+the rung declines, so the oracle cannot be the rung). The fixture has a non-vacuous label, self-loops, parallel edges and
+a key NULL or absent on some vertices; and two chains that REPEAT a variable (`(a)->(x)->(a)`, `(a)->(x)->(x)`) are
+answer-checked too.
+
+Five tests pinned the old boundary ("a non-start key declines"): `last-route-detectors.test.ts` (now ADMITS the far key
+and checks its answer against `sum(1)`), `chain-grouped-levels-2632.test.ts` (two route sets), and `routes-fired.test.ts`
+(the two- and three-hop far-keyed cases now list `chainGroupedLevels` beside the rung they already named — it sits above
+both in the ladder and runs first).
+
+One CROSS-ENGINE test failed and was corrected: `gql-conformance.test.ts`'s grouped var-length block compared TS and
+native as STRINGS, and the two-hop far-keyed cases now emit the SAME groups in a different order (vertex order against
+native's path order: `[A, C, B]` / `[A, B, C]`, counts identical). Per CLAUDE.md's ruling that cross-engine identity is
+CONTENT, not POSITION (2026-11-22), the block now compares an unordered result as a multiset and keeps positional
+comparison for its `ORDER BY` cases.
+
+Five mutants. `add-not-mul`, `index-shift`, `forward-too-far`, `middle-as-far` caught. `back-unmasked` (seed the backward
+walk with no label) is EQUIVALENT: the forward factor already zeroes every vertex at that position failing its label, so
+the product cannot change.
+
+GATES. `bun test` in `packages/gql` 5815 / 0, native `bun test` 1478 / 0, `bun run fuzz` 57 / 0 (gql dist rebuilt),
+`bun run check` / `fmt:check` / `lint` 0. No Rust change.
+
 ## Item 2785: SHIPPED (pure TS) — the TS `optionalGroupedHopCount` rung now answers `count(b)` of the far variable too: `MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k, count(b)` 54.9-56.1 -> 1.56 ms (35x), with a far label 55.0 -> 3.57 ms; the rung's own comment had ruled it out on a false premise
 
 ### FOUND (pricing native items 2782 / 2784's shapes on the TS engine)

@@ -1235,6 +1235,39 @@ const walksFromStart = (
 };
 
 /**
+ * Per vertex at chain position `at`, the number of label-satisfying walks of the whole chain THROUGH it
+ * (item 2786): the start's own walk count at `at === 0`; otherwise forward walks into the vertex over
+ * `levels[0..at)` times backward walks out of it over `levels[at..)` — or just the forward count at the far
+ * end. Both factors mask the vertex by its own label, and `csrFor` gives every level one vertex ordering,
+ * so the two vectors index the same vertices. Exported for its unit test.
+ */
+export const keyedWalkCounts = (
+  graph: Graph,
+  levels: readonly Level[],
+  startLabel: string | undefined,
+  at: number,
+): { f: Float64Array; order: readonly Vertex[] } => {
+  if (at === 0) {
+    return walksFromStart(graph, levels, startLabel);
+  }
+
+  const { u, order } = levelWalk(graph, levels.slice(0, at), startLabel);
+
+  if (at === levels.length) {
+    return { f: u, order };
+  }
+
+  const back = walksFromStart(graph, levels.slice(at), levels[at - 1].label);
+  const f = new Float64Array(u.length);
+
+  for (let v = 0; v < u.length; v += 1) {
+    f[v] = u[v] * back.f[v];
+  }
+
+  return { f, order };
+};
+
+/**
  * `MATCH <chain of 2+ segments> … RETURN <start>.k, count(*)` GROUPED — from the walk counts, with
  * no row materialized (item 2013).
  *
@@ -1289,14 +1322,29 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
       picked.keyExpr.kind === 'var' && picked.keyExpr.name === letName ? shape.let.expr : undefined;
   }
 
-  // THE KEY MUST BE ON THE **START**: keyed anywhere else the count is not a per-start quantity
-  // and this recurrence cannot express it. `grouped-hop.ts`'s far-key walk is the shape that needs
-  // per-edge visits, and item 1313 records why it cannot be reordered.
-  if (
-    keySource?.kind !== 'prop' ||
-    chain.pattern.start.variable === undefined ||
-    keySource.variable !== chain.pattern.start.variable
-  ) {
+  /*
+   * THE KEY MAY BE ON ANY NODE OF THE CHAIN (item 2786). On the START it is the per-start walk count
+   * below. Keyed on the node at position `at >= 1` — a MIDDLE landing or the FAR end — the count of a
+   * vertex `x` there is (label-satisfying walks from a start TO `x`) x (walks FROM `x` to an end): the
+   * forward recurrence over the first `at` levels times the backward one over the rest, each with every
+   * label applied. This comment used to say a non-start key "is not a per-start quantity and this
+   * recurrence cannot express it" — true of ONE recurrence, and why the middle- and far-keyed counts fell
+   * to the per-path walk at 60-66 ms against 1-2 for the start key (20,000 x 6). Native item 2731 answers
+   * the middle key the same way (`prefix(x) * suffix(x)`).
+   */
+  if (keySource?.kind !== 'prop' || chain.pattern.start.variable === undefined) {
+    return null;
+  }
+
+  let at = -1;
+
+  if (keySource.variable === chain.pattern.start.variable) {
+    at = 0;
+  } else {
+    at = chain.pattern.segments.findIndex((seg) => seg.node.variable === keySource.variable) + 1;
+  }
+
+  if (at <= 0 && keySource.variable !== chain.pattern.start.variable) {
     return null;
   }
 
@@ -1320,7 +1368,7 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
   const { skip, limit } = shape.ret.projection;
 
   return (graph: Graph, params: Params) => {
-    const { f, order } = walksFromStart(graph, chain.levels, chain.startLabel);
+    const { f, order } = keyedWalkCounts(graph, chain.levels, chain.startLabel, at);
     const groups = new Map<string, { key: unknown; n: number }>();
 
     for (let v = 0; v < order.length; v += 1) {

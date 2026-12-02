@@ -2463,7 +2463,19 @@ suite('GQL differential: grouped var-length count shortcut (TS vs native)', () =
   for (const [name, q] of cases) {
     test(name, () => {
       const [ts, native] = both(q);
-      expect(ts, q).toBe(native);
+
+      // An unordered grouped result is a MULTISET (CLAUDE.md, "Cross-engine identity is about CONTENT, not
+      // POSITION", decided 2026-11-22): without an ORDER BY the group order is each engine's own walk. Item 2786's
+      // TS rung emits groups in vertex order where native emits them in path order; the rows are identical. A query
+      // WITH an ORDER BY is still compared positionally.
+      if (/ORDER BY/i.test(q)) {
+        expect(ts, q).toBe(native);
+      } else {
+        const rows = (json: string) =>
+          (JSON.parse(json) as unknown[]).map((r) => JSON.stringify(r)).sort();
+
+        expect(rows(ts), q).toEqual(rows(native));
+      }
     });
   }
 });
