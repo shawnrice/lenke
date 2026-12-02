@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2812: CENSUS + REGRESSION PASS after items 2805-2811 — every win holds in the full sweep; six rows read slower in-sweep (up to 3.3x) and all isolate to baseline
+
+### THE SWEEP (`BENCH_ENGINES=ts,ffi,wasm bun run bench`, 90 rows; scratchpad `bench2812.log`), against item 2804's
+
+```text
+    ts 2804 -> 2812       row
+     54.0 ->   3.3        OPTIONAL + GROUP BY, far key [2124]   (2807)
+    152.8 ->  21.8        2-hop subquery item                   (2808)
+     42.1 ->   6.6        traverse 1-hop + filter               (2805)
+     33.0 ->   6.5        traverse 1-hop + start filter         (2806)
+     34.0 ->   7.9        count 2-hop + mid filter              (2810)
+     34.1 ->   8.3        UNION of two hops [2147]              (2811)
+     28.8 ->  13.1        subquery item                         (2809)
+      9.7 ->   4.2        max over a hop / sum over a hop        (2811, both)
+```
+
+### SIX ROWS READ SLOWER IN-SWEEP — NONE IS
+
+```text
+    row                          2804 sweep   2812 sweep   ISOLATED, best of 9, two runs
+    group, no aggregate             3.1         10.2        3.0 / 3.1
+    select group + having           3.0         10.1        3.6 / 3.6
+    count distinct                  2.7          4.0        3.0 / 2.9
+    top groups by count             3.7          5.0        3.0 / 3.1
+```
+
+(`group + aggregate` 3.7 -> 4.6 and `count + prop filter ~49%` 2.9 -> 4.0 are the same order and size.) All under 11 ms, the
+
+> 10% noise band; none reaches the code items 2805-2811 touched (scans and grouping, not hops). Item 1130's shape again.
+
+### WHAT IT NOMINATES NEXT (TS > 3x native, > 5 ms, decoders and closed rows excluded)
+
+`count var-length 1-2 hops + end filter` (15.1 / 4.8), `OPTIONAL + GROUP BY [item 2123]` (start-keyed; 11.9 / 3.2),
+`hop min+max over a string` (16.3 / 3.5, item 2799's fold, now on `levelWalk`'s fast path but still per-vertex
+property reads), `ANY SHORTEST 1-6 hops` (11.1 / 0.8; narrow, cold-seed by design at item 2800).
+
+No code change. GATES: `bun run fmt:check` 0.
+
 ## Item 2811: SHIPPED — `levelWalk` answers ONE unlabelled level from every vertex as the in-degree off the CSR, O(V) instead of a scatter over all E edges: `UNION of two hops` 18.0-18.7 -> 7.3-7.9 ms (2.4x), `max over a hop` 9.7-9.9 -> 4.0-4.2 (2.4x), `hop min+max over a string` 19.9-20.0 -> 14.3-14.9 (1.4x)
 
 ### THE FIND
