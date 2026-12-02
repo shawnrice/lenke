@@ -134151,6 +134151,88 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2873: SHIPPED (MEMORY) — `fold()` / a plain `collect` behind a SELECTIVE filter streams instead of materializing the unfiltered frontier: `out()x3.cyclicPath().values('k').fold()` 330.38 / 803.69 -> 8.50 / 22.13 MiB at fanout 6 / 8. Admitted only when the PROBE block shows the filter is selective, because admitted unconditionally it was a 1.57x regression on a filter that keeps everything
+
+### THE CAUSE
+
+`fold()` is an `Aggregate` with `AggFn::Collect`. Item 2653 kept a non-distinct `collect` OUT of the streamed fold, and
+measured why: unfiltered, its list IS the answer, so streaming cannot bound it, and growing the list block by block
+over-allocates (427 -> 620 MiB). That reasoning ignores a filter. Behind `cyclicPath()` the list is a few hundred
+values, but the materialized path holds the whole UNFILTERED frontier with lineage to produce them.
+
+### FIRST ATTEMPT: admit a plain `collect` whenever the streamed body splits at a filter. REFUTED by the worst case
+
+```text
+                                                   PRE (MiB)      admitted (MiB)
+    cyclicPath().values('k').fold()   F=6 / F=8    330 / 804      8.50 / 22.13     the target
+    simplePath().values('k').fold()   F=6 / F=8    495 / 804      638.88 / 1262.44  1.29x / 1.57x WORSE
+```
+
+`simplePath()` keeps ~all rows. Its list is as large as the unfiltered answer, and it hit item 2653's over-allocation
+again.
+
+### THE CHANGE (`exec/aggregation.rs`, `try_streamed_fold`)
+
+- `foldable` admits a non-distinct `Collect` / `CollectList`.
+- It is held to a body `split_at_filter` accepts (item 2871); frontier modes and unfiltered bodies decline before any
+  work.
+- On the FIRST (probe) block the driver declines a plain `collect` unless the filter kept fewer than 1 in
+  `COLLECT_MAX_KEEP_DENOM` = 8 of the rows the block materialized. Declining costs only that block, which the
+  materialized path redoes.
+
+### MEASURED (wasm, N=20,000; time best of 3; answer length and hash identical in every arm)
+
+```text
+                                       memory F=6 / F=8 (MiB)            time F=6 / F=8 (ms)
+    cyclicPath.values.fold   (target)  330.38 / 803.69 -> 8.50 / 22.13   178.5 / 417.2 -> 163.2 / 380.5
+    simplePath.values.fold   (worst)   495.13 / 803.69 -> 500.88 / 807.88  352.3 / 850.7 -> 351.0 / 881.8
+    values.fold  (unfiltered control)  330.38 / 798.75 -> unchanged        210.4 / 592.4 -> 218.0 / 503.2
+    GQL collect(z.k)       (control)   427.25 / 979.81 -> unchanged        205.5 / 489.8 -> 202.2 / 491.3
+```
+
+The worst case pays the probe block: +6 / +4 MiB, and +3.6% time at fanout 8. It is recorded as that cost, not
+rounded away.
+
+### TEETH
+
+New `a_plain_collect_streams_only_behind_a_selective_filter` uses a sparse pseudo-random fixture (3 out-edges per
+node), where a 3-hop `cyclicPath` is selective and `simplePath` is not. Every node of `cyclic_fixture` has a
+self-loop, so `cyclicPath` keeps most paths there, and that fixture could not show the gate. At forced blocks 7 and 13:
+
+- the selective shape streams, and gives the materialized rows exactly;
+- `simplePath` and the unfiltered fold decline.
+
+Mutants:
+
+- the probe gate removed: caught;
+- the admission reverted to DISTINCT-only: caught;
+- the filtered-body requirement loosened to any body: SURVIVED, and it is answer-equivalent. An unfiltered body's
+  probe keeps everything (`n == made`), so the probe gate declines it anyway. The requirement only saves that block's
+  work.
+
+(Mutant 1's first run was refused by the anchor-count check, because `cargo fmt` had wrapped the line, and nothing
+ran. It was re-run on the formatted text.)
+
+### A PRE-EXISTING DIVERGENCE, SURFACED BY THIS RUN'S RANDOM SEED (not caused here; reported, not acted on)
+
+The first native `bun test` failed `differential-fuzz` at `FUZZ_SEED=3763597042`:
+
+```text
+    MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE (('Infinity' >= {a: 1e-7, b: ''}.a) AND
+      ((-0.0 <= cot(-0.0)) = (NOT duration('PT-2.5S'))))) RETURN t.n AS x, n.n AS y ORDER BY x, y
+    ts:     ok, six rows with y = null
+    native: err E_INVALID_VALUE
+    (evaluation-order: no registry entry covers this shape)
+```
+
+There is no aggregate in it. The same seed fails identically on the PRE build (`aggregation.rs` restored, `.so`
+rebuilt, replayed). It is the inline-pattern-predicate boolean-context family on an `OPTIONAL MATCH`, next to owner
+decision #2 and item 2638, and it is left for the owner. A second full run with fresh seeds was clean.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0, after `nonminimal_bool` asked for
+`is_none_or`; `cargo test --release` 2330 / 0 (capped); `.so` rebuilt with `capi`; `bun run fmt:check` / `lint` /
+`check` 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No TS change.
+
 ## Item 2872: SHIPPED (MEMORY) — `values(k).dedup()` after a path filter pulled the whole frontier: `FrontierStream` now declines a multi-hop chain topped by a filter the walk cannot apply. `out()x3.cyclicPath().values('k').dedup()` 803.69 MiB -> 0.00 at fanout 8, and 7-12% faster. Item 2871's class, one route over
 
 ### HOW IT WAS FOUND (wasm, N=20,000, fanout 8; a discovery batch of filtered shapes)
@@ -134204,7 +134286,7 @@ Three mutants, all caught:
 
 ### STILL OPEN (priced here, not taken)
 
-- `cyclicPath().values('k').fold()`: 330 / 804 MiB at fanout 6 / 8 to fold the few survivors.
+- ~~`cyclicPath().values('k').fold()`: 330 / 804 MiB at fanout 6 / 8 to fold the few survivors.~~ DONE item 2873.
 - `where(out('E').count().is(0)).values('k').dedup().count()`: 490 MiB at fanout 8. The `where` sub-traversal is not
   walkable, so a frontier route probably pulls it whole. Find its route first; item 2871's lesson is that the general
   driver may not be the one taking it.

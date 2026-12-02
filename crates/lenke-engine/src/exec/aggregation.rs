@@ -1300,6 +1300,10 @@ fn direct_num_column<'a>(arg: Option<&Expr>, store: &'a Store) -> Option<(&'a [f
     }
 }
 
+/// A plain `collect` streams only while its filter keeps fewer than 1 in this many materialized rows
+/// (item 2873). Above it, the materialized path's exact-size list wins.
+const COLLECT_MAX_KEEP_DENOM: usize = 8;
+
 pub(super) fn try_streamed_fold(
     input: &Plan,
     keys: &[(String, Expr)],
@@ -1320,7 +1324,8 @@ pub(super) fn try_streamed_fold(
     let foldable = aggs.iter().all(|a| match a.func {
         AggFn::Count => !(a.distinct && a.arg.is_none()),
         AggFn::Sum | AggFn::Avg => a.arg.is_some(),
-        AggFn::Collect | AggFn::CollectList => a.distinct && a.arg.is_some(),
+        // A plain `collect` is admitted here and then held to a FILTERED body below (item 2873).
+        AggFn::Collect | AggFn::CollectList => a.arg.is_some(),
         // Item 2663: the moments `stddev` folds, in the same order `aggregate`'s one-pass loop
         // adds them, so the result is bit-identical. Not DISTINCT (that would need the generic
         // per-row path's sink, not worth it unmeasured).
@@ -1383,6 +1388,20 @@ pub(super) fn try_streamed_fold(
             (Some(b), ids)
         }
     };
+    // A NON-distinct `collect` streams ONLY over a body that splits at a filter (item 2873). Unfiltered,
+    // its list IS the answer and streaming loses (item 2653's 427 -> 620 MiB, above). Behind a filter
+    // the materialized path holds the whole UNFILTERED frontier to keep the survivors:
+    // `out()x3.cyclicPath().values('k').fold()` grew 330.38 / 803.69 MiB at fanout 6 / 8.
+    let plain_collect = aggs
+        .iter()
+        .any(|a| matches!(a.func, AggFn::Collect | AggFn::CollectList) && !a.distinct);
+    if plain_collect
+        && body
+            .as_ref()
+            .is_none_or(|b| super::split_at_filter(b).is_none())
+    {
+        return None;
+    }
     if ids.len() <= first {
         return None;
     }
@@ -1507,6 +1526,15 @@ pub(super) fn try_streamed_fold(
             }
         };
         let n = b.rows();
+        // A plain `collect` keeps streaming only when the PROBE block shows the filter is SELECTIVE
+        // (item 2873). If it keeps most of what it materialized, the list is about the size of the
+        // unfiltered stream, and growing it block by block costs MORE than the materialized path's
+        // exact-size list: admitted unconditionally, `simplePath()` (which keeps ~all rows) went
+        // 495.13 -> 638.88 MiB at fanout 6 and 803.69 -> 1262.44 at 8. Declining here costs only the
+        // probe block, which the materialized path redoes.
+        if plain_collect && start == 0 && n.saturating_mul(COLLECT_MAX_KEEP_DENOM) > made {
+            return None;
+        }
         rows_seen += made;
         start = end;
         // Size the next block from the fan-out observed so far: ~FOLD_TARGET_ROWS rows, at

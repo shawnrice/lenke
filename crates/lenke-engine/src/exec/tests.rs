@@ -46125,3 +46125,77 @@ fn a_filtered_chain_values_dedup_streams_instead_of_pulling_the_frontier() {
         assert_eq!(rows(&got), rows(&want), "block {block}");
     }
 }
+
+// ---- item 2873: a plain `collect` streams behind a SELECTIVE filter, and only then ------------------
+
+/// Sparse and pseudo-random: three out-edges per node, so a 3-hop `cyclicPath` keeps few paths and a
+/// `simplePath` keeps most — the two sides of item 2873's probe gate.
+fn sparse_cycle_fixture() -> Store {
+    let n = 60usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| b.node(&["P"], &[("k", n_val((i % 7) as f64))]))
+        .collect();
+    for i in 0..n {
+        for (m, c) in [(7usize, 1usize), (11, 3), (13, 5)] {
+            b.edge(ids[i], ids[(i * m + c) % n], "E");
+        }
+    }
+    b.build()
+}
+
+/// `fold()` (a plain `collect`) behind a filter used to materialize the whole UNFILTERED frontier:
+/// `out()x3.cyclicPath().values('k').fold()` grew 330.38 / 803.69 MiB at fanout 6 / 8. It now streams —
+/// but only when the probe block shows the filter is selective, because a filter that keeps most rows
+/// made the streamed list cost MORE (803.69 -> 1262.44 MiB). The streamed answer must be the
+/// materialized one exactly (a list's order is part of its value here: same rows, same walk).
+#[test]
+fn a_plain_collect_streams_only_behind_a_selective_filter() {
+    let st = sparse_cycle_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut streamed = 0;
+    for (q, selective) in [
+        (
+            "g.V().out().out().out().cyclicPath().values('k').fold()",
+            true,
+        ),
+        (
+            "g.V().out().out().out().simplePath().values('k').fold()",
+            false,
+        ),
+        ("g.V().out().out().out().values('k').fold()", false),
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let Plan::Aggregate { input, keys, aggs } = &plan else {
+            panic!("expected an Aggregate for {q}, got {plan:?}");
+        };
+        let want = with_fold_block(usize::MAX, || pull(&plan, &st, false)).unwrap();
+        for block in [7usize, 13] {
+            let got = with_fold_block(block, || {
+                super::aggregation::try_streamed_fold(input, keys, aggs, &st)
+            });
+            assert_eq!(got.is_some(), selective, "{q} at block {block}");
+            if let Some(got) = got {
+                assert_eq!(rows(&got), rows(&want), "{q} at block {block}");
+                streamed += 1;
+            }
+        }
+    }
+    assert_eq!(
+        streamed, 2,
+        "the selective shape must stream at both block sizes"
+    );
+}
