@@ -46243,3 +46243,43 @@ fn an_empty_streamed_distinct_answers_with_the_materialized_shape() {
         }
     }
 }
+
+// ---- item 2875: an EMPTY streamed top-K answers instead of re-pulling the fan-out ------------------
+
+/// `try_streamed_top_k` declined when no block kept a row (`kept?`), so the general path re-pulled the
+/// whole fan-out it had just streamed (486.19 MiB at fanout 8 for zero rows). Called DIRECTLY — a
+/// whole-query comparison cannot see a decline, because the general path then gives the same empty
+/// answer (that version of this test passed both mutants) — it must serve at forced blocks 1 and 7,
+/// and its empty answer must equal `order_page(pull(..))` under `Debug`, every slot's representation
+/// included.
+#[test]
+fn an_empty_streamed_top_k_answers_with_the_general_paths_shape() {
+    let st = cyclic_fixture();
+    for q in [
+        "g.V().out().out().out().where(out().count().is(0)).order().by('k').limit(10).values('k')",
+        "g.V().out().out().out().where(out().count().is(0)).order().by('k', desc).range(2, 7)",
+    ] {
+        let (input, keys, skip, limit, fault) = gremlin_order_page(q, &st);
+        let want = order_page(
+            &pull(&input, &st, false).unwrap(),
+            &st,
+            &keys,
+            skip,
+            limit,
+            fault,
+        )
+        .unwrap();
+        assert_eq!(want.rows(), 0, "the case must be EMPTY: {q}");
+        for block in [1usize, 7] {
+            let got = with_fold_block(block, || {
+                try_streamed_top_k(&input, &keys, skip, limit, &st, fault)
+            })
+            .unwrap_or_else(|| panic!("block {block} declined: {q}"));
+            assert_eq!(
+                format!("{got:?}"),
+                format!("{want:?}"),
+                "{q} at block {block}"
+            );
+        }
+    }
+}

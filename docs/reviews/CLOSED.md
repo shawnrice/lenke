@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2875: SHIPPED (MEMORY + SPEED) — item 2874's defect in the streamed TOP-K: an EMPTY result declined (`kept?`) and the general path re-pulled the whole fan-out. `out()x3.where(out('E').count().is(0)).order().by('n').limit(10)`: 182.06 / 486.19 -> 0.00 / 0.00 MiB at fanout 6 / 8, and 4.1x faster. A sibling audit found four more drivers with the same symptom
+
+### THE AUDIT (wasm, N=20,000, fanout 8; one always-empty filter in front of every streamed terminal step)
+
+```text
+    order().by('n').limit(10)              486.19 MiB   <- this item
+    values('n').order().limit(5)           486.19       <- this item (same driver)
+    values('n').tail(3)                    486.19       OPEN
+    dedup().by('k').count()                329.25       OPEN
+    values('n').range(2, 5)                168.75       OPEN
+    values.dedup / sum / min / count / fold / groupCount / group / project.dedup / dedup.count    0.00-4.06   fine
+```
+
+A non-empty `cyclicPath()` top-K measured 0.00 at item 2872, so EMPTINESS is the trigger, as at item 2874.
+
+### THE CHANGE (`exec/order.rs`, `try_streamed_top_k`)
+
+- It keeps the first empty block's output.
+- `kept.or(empty)` then goes through the same `order_page` the general path applies to its zero-row pull.
+
+### MEASURED (wasm, N=20,000; time best of 3; answers identical in both arms)
+
+```text
+                                       memory F=6 / F=8 (MiB)            time F=6 / F=8 (ms)
+    where(..is(0)).order.by.limit       182.06 / 486.19 -> 0.00 / 0.00    534.7 / 1244.9 -> 131.8 / 296.3
+    where(..is(0)).values.order.limit   182.06 / 486.19 -> 0.00 / 0.00    520.0 / 1248.2 -> 127.2 / 293.8
+    cyclicPath top-K (non-empty)          0.00 /   0.00 -> unchanged      see below
+    unfiltered top-K (control)            0.00 /   0.00 -> unchanged        1.0 /    1.1 ->   1.0 /   1.1
+```
+
+The non-empty control first read 164.3 -> 187.0 ms at fanout 6, which would be +14%. It was re-measured as three
+order-alternated rounds against two SAVED wasm files, confirmed to differ: PRE 160.0 / 159.8 / 158.1 against POST
+159.2 / 158.8 / 162.8. FLAT. The first reading was a best-of-3 outlier.
+
+### THE FIRST TEST HAD NO TEETH, AND THE MUTANTS SAID SO
+
+Version 1 compared the WHOLE query (forced block 7 against the declined stream) and required the top-K counter to
+move. Both mutants SURVIVED, `kept?` restored and a shapeless empty batch, for two reasons:
+
+- the counter increments BEFORE the `kept?` line, so a decline still counts as "streamed";
+- the declined general path then returns the same empty answer.
+
+Version 2 calls `try_streamed_top_k` DIRECTLY, through the existing `gremlin_order_page` helper. It requires `Some`
+at forced blocks 1 and 7, and compares against `order_page(pull(..))` under `Debug`. It catches both mutants.
+
+The same trap would hide in any test that observes a decline only through the final answer. Item 2874's test calls
+its driver directly and panics on a decline, so it does not have this weakness.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2332 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2874: SHIPPED (MEMORY + SPEED) — an EMPTY streamed DISTINCT declined, so the materialized path re-ran the whole fan-out it had just streamed, in one piece. It now answers with an empty block's batch, whose shape equals the materialized empty answer, `Debug` for `Debug`. `out()x3.where(out('E').count().is(0)).values('k').dedup().count()`: 182.06 / 490.25 -> 0.00 / 4.06 MiB at fanout 6 / 8, and 2.0x faster
 
 ### HOW IT WAS FOUND: by tracing the route, per item 2871's lesson, not by guessing

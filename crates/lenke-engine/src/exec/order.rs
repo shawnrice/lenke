@@ -1207,6 +1207,8 @@ pub(super) fn try_streamed_top_k(
     }
     let sized = super::SizedBody::new(&body);
     let mut kept: Option<Batch> = None;
+    // The first EMPTY block's output, the answer's shape if no block keeps a row (item 2874's class).
+    let mut empty: Option<Batch> = None;
     let mut first_block = true;
     let (mut start, mut block, mut rows) = (0usize, first, 0usize);
     while start < ids.len() {
@@ -1232,6 +1234,9 @@ pub(super) fn try_streamed_top_k(
             }
         }
         if b.rows() == 0 {
+            if empty.is_none() {
+                empty = Some(b);
+            }
             continue;
         }
         let merged = match kept.take() {
@@ -1242,7 +1247,11 @@ pub(super) fn try_streamed_top_k(
     }
     #[cfg(test)]
     super::aggregation::TOPK_STREAMED.with(|c| c.set(c.get() + 1));
-    let kept = kept?;
+    // NOTHING KEPT used to DECLINE (`kept?`), and the general path then re-pulled the whole fan-out it
+    // had just streamed: `out()x3.where(out('E').count().is(0)).order().by('n').limit(10)` grew
+    // 486.19 MiB at fanout 8 for zero rows (item 2875). The empty block goes through the same
+    // `order_page` the general path applies to its zero-row pull, and the test compares the shapes.
+    let kept = kept.or(empty)?;
     order_page(&kept, store, keys, skip, Some(limit), fault_on_element).ok()
 }
 
