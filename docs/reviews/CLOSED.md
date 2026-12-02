@@ -134150,6 +134150,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2781: CHECKED, NO REGRESSION — the six optimizer rules of items 2773-2778 add nothing measurable to planning: parse+optimize 0.704-0.715 us/op at HEAD against 0.726-0.765 with `opt.rs` as it stood before item 2773; the optimize share is 0.045-0.068 us on both arms
+
+### WHY CHECK
+
+Items 2773-2778 each added an arm or a normalization to `apply_local` / `normalize_pred` (mixed-conjunction Join
+split, any-width projection, Distinct, OptionalExpand, group-key Aggregate, literal-arithmetic fold). Every query is
+planned through those arms whether or not one fires, and a plan-cache miss pays it — so the per-query planning cost
+is the one place these items could have taxed EVERY query.
+
+### MEASURED (`parseplan_883`, fresh query text per op so no cache serves it, min of 7 per run)
+
+`opt.rs` swapped between the pre-2773 copy and HEAD under a restore trap (every other file at HEAD; the arms
+asserted by grepping for `split_through_items`, absent pre and present post); three alternated rounds.
+
+```text
+                     PRE (before 2773)             POST (HEAD)
+    parse            0.719 / 0.664 us/op           0.643 / 0.647 / 0.667
+    parse+optimize   0.765 / 0.726                 0.704 / 0.715 / 0.712
+    optimize share   0.046 / 0.062                 0.061 / 0.068 / 0.045
+    textOnly control 0.046                         0.046-0.048
+```
+
+(Round 1's PRE line was lost to the output tail; rounds 2-3 are complete for both arms.) The optimize share overlaps
+completely; the parse rows, which no item touched, move by as much between rounds as anything here. The query is
+the probe's own two-hop `WHERE` shape, so the new arms are consulted on every op. Nothing to fix.
+
 ## Item 2780: REFUTED — `spelling_probe`'s standing "1-hop projection: GQL vs Gremlin" PERF CLIFF (1.62x) is not an engine gap: piece by piece the GQL spelling's hop is 2x FASTER than Gremlin's filtered one and its projection costs the same; the flag is `exec::run`'s string-row materialization inside a long sweep
 
 ### WHAT WAS FLAGGED
