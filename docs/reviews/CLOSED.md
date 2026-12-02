@@ -134150,6 +134150,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2772: SHIPPED, and a WRONG-ANSWER FIX — the cardinality re-check reads only the nodes a write can have moved (one-edge INSERT under a cardinality rule 0.13-0.14 -> 0.05 ms, the unconstrained cost), and a node DELETE now forces the full pass: before this, DETACH DELETE was never re-checked, so deleting a vertex's only neighbour broke its MIN silently, where the TS engine rejects it
+
+### THE BUG (found while pricing)
+
+`run_deferred_checks` re-ran EVERY cardinality rule over its whole label when any edge was added, deleted or had a
+property written, and NOTHING on a node delete — `Change::NodeDeleted` set neither trigger. But `delete_node_inner`
+removes the node's incident edges directly, recording only `NodeDeleted`, so a neighbour's degree can fall below its
+MIN unseen. Reproduced: with `Person -WORKS_AT-> out, min 1`, deleting the edge is rejected (`E_CARDINALITY`) but
+`MATCH (c:Co) DETACH DELETE c` was ACCEPTED, after which the full check fails on the store. The TS engine rejects the
+same statement (`cardinality constraint on 'Person' (WORKS_AT out) violated`), so this was also a silent cross-engine
+divergence. Neither fuzzer declares constraints, which is why neither saw it.
+
+### THE CHANGE (store.rs)
+
+`run_deferred_checks` now collects `degree_nodes`: both endpoints of every added and deleted edge (`edge_ends` is
+append-only, so a deleted edge's endpoints stay readable) and every node that was added or gained a label. A property
+write on an edge moves no degree and no longer triggers anything. `check_cardinality_for_nodes` judges each rule on
+those nodes' live members of its label, with the same predicate and error as `check_cardinality_rule`; when they are
+over a quarter of a rule's label it runs that full pass instead. Any node delete runs the full pass (`node_deleted`),
+since its neighbours are not recorded — that is the fix. `edge_changed`, now unused, is gone.
+
+### MEASURED (wasm, N=20,000, FANOUT=6; rows in `foldtime-2639.mjs`, `UNDO` deletes the `F` edge after each rep)
+
+```text
+    row                                                           HEAD r1 / r2    POST r1 / r2
+    q22ecardbare  INSERT one (P)-[:F]->(P) edge, no constraint    0.06 / 0.05  -> 0.09 / 0.05
+    q22ecard      the same, cardinality(P, F, out, 0..5)          0.14 / 0.13  -> 0.05 / 0.05
+```
+
+The saving grows with the constrained labels: the pass it replaces was O(members of every constrained label) per
+edge write. A node delete under a cardinality rule pays that full pass, as before for edge deletes — correctness first.
+
+Seen on the way (NOT this item): the first spelling of the row, `MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8 INSERT
+…`, ran the wasm engine OUT OF MEMORY on both arms — the comma pattern's WHERE is not pushed into each side before the
+20,000 x 20,000 cross product. The inline `{n: 7}` spelling seeds both sides. A spelling gap; to be priced.
+
+### TEETH
+
+`cardinality_check_on_moved_nodes_matches_the_full_pass`: fourteen scenarios over an outbound `1..=2` rule on
+`Person` and an inbound `..=2` rule on `Co` (12 members each, so single-edge writes stay on the incremental path):
+dropping a sole edge, one of two, a third edge, a second, a third employee (inbound max), an edge of another type,
+a new person with and without an employer, a loose node joining `Person`, leaving `Person` then dropping the edge,
+DETACH DELETE of a sole employer (the bug) and of an employee, re-homing inside a transaction, and dropping an edge
+inside one. Every accepted run is checked against the ORACLE, the full pass. Run against HEAD's store.rs it fails at
+exactly `DETACH DELETE a sole employer: want ok=false, got Ok(())`.
+
+Seven mutants, all caught: `no-node-delete-fallback`, `no-edge-delete-endpoints`, `no-label-join`, `no-node-added`,
+`direction-ignored`, `no-type-filter`, `no-label-filter`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1568 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0, `bun run check` / `fmt:check` / `lint` 0. Native `bun test` 1477 / 1: the one failure was the
+differential fuzz's COVERAGE floor (`hopUntypedGenerated > 19`) on a random draw — no divergence, and it declares no
+constraints, so this change cannot reach it. Three isolated re-runs passed with 31, 38 and 33 untyped hops. A rare
+low draw of a floor set at 19 against a typical ~30-38; logged, not changed here.
+
 ## Item 2771: SHIPPED — the EDGE unique check judges a write by its TOUCHED edges, counting their key tuples in one allocation-free pass over the type: a write to one node's six `E` edges under an edge unique constraint (120,000 edges, all keyed) 17.5 ms -> 3.7-3.8 ms; `edges_of_type` resolves the type id once
 
 ### THE CHANGE (store.rs), two parts, measured separately

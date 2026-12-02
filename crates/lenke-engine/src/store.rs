@@ -3466,17 +3466,24 @@ impl Store {
 
         // Touched, still-live node labels + edge types (an add or a property write
         // can violate; a delete removes the element, so it cannot). First-seen
-        // order, deduped. `edge_changed` gates the cardinality re-check.
+        // order, deduped.
         let mut labels: Vec<String> = Vec::new();
         let mut etypes: Vec<String> = Vec::new();
-        let mut edge_changed = false;
         // The touched nodes themselves, for the index-backed unique check (item 2768).
         let mut touched: Vec<u32> = Vec::new();
         // ... and the touched edges, for the per-edge required / type checks (item 2770).
         let mut touched_edges: Vec<u32> = Vec::new();
+        // Nodes whose degree, or whose membership of a label, a change may have moved — the only nodes the cardinality
+        // re-check needs to read (item 2772). A node DELETE removes its edges without recording them, so its
+        // neighbours are unknown afterwards: it forces the full re-check (`node_deleted`).
+        let mut degree_nodes: Vec<u32> = Vec::new();
+        let mut node_deleted = false;
         for c in changes {
             match c {
                 Change::NodeAdded(n) | Change::NodeProp { node: n, .. } | Change::NodeLabel(n) => {
+                    if matches!(c, Change::NodeAdded(_) | Change::NodeLabel(_)) {
+                        degree_nodes.push(*n);
+                    }
                     if self.is_alive(*n) {
                         touched.push(*n);
                         for l in self.labels_of(*n) {
@@ -3487,16 +3494,27 @@ impl Store {
                     }
                 }
                 Change::EdgeAdded(eid) | Change::EdgeProp { eid, .. } => {
-                    edge_changed = true;
                     touched_edges.push(*eid);
+                    if let (Change::EdgeAdded(_), Some(&(u, v))) =
+                        (c, self.edge_ends.get(*eid as usize))
+                    {
+                        degree_nodes.push(u);
+                        degree_nodes.push(v);
+                    }
                     if let Some(t) = self.edge_type_name(*eid) {
                         if !etypes.contains(&t) {
                             etypes.push(t);
                         }
                     }
                 }
-                Change::EdgeDeleted(_) => edge_changed = true,
-                Change::NodeDeleted(_) => {}
+                Change::EdgeDeleted(eid) => {
+                    // `edge_ends` is append-only, so a deleted edge's endpoints are still readable.
+                    if let Some(&(u, v)) = self.edge_ends.get(*eid as usize) {
+                        degree_nodes.push(u);
+                        degree_nodes.push(v);
+                    }
+                }
+                Change::NodeDeleted(_) => node_deleted = true,
             }
         }
 
@@ -3514,15 +3532,19 @@ impl Store {
             self.check_edge_required_for_touched(t, &touched_edges)?;
             self.check_type_for_touched_edges(t, &touched_edges)?;
         }
-        // Cardinality: an edge add/delete shifts degrees, and a new node of a
-        // constrained label can break a MIN. Re-check every rule when either applies.
-        if !self.cardinality.is_empty()
-            && (edge_changed
-                || labels
-                    .iter()
-                    .any(|l| self.cardinality.iter().any(|r| &r.label == l)))
-        {
-            self.check_all_cardinality()?;
+        // Cardinality: an edge add/delete shifts its endpoints' degrees, and a node that is new to a constrained label
+        // can break a MIN — so only `degree_nodes` can have become violating (item 2772). A node delete forces the full
+        // re-check: it drops its edges unrecorded, so a NEIGHBOUR's degree can fall below its MIN (before item 2772
+        // this case was not re-checked at all, and the TS engine rejected what this engine accepted). A bulk write
+        // also takes the full pass, which is cheaper there.
+        if !self.cardinality.is_empty() {
+            if node_deleted {
+                self.check_all_cardinality()?;
+            } else if !degree_nodes.is_empty() {
+                degree_nodes.sort_unstable();
+                degree_nodes.dedup();
+                self.check_cardinality_for_nodes(&degree_nodes)?;
+            }
         }
         // Validators and invariants (predicate / whole-graph query) need the query
         // evaluator, so exec runs them after this via `enforce_expr_constraints`.
@@ -3956,6 +3978,37 @@ impl Store {
                 min,
                 max,
             });
+        }
+        Ok(())
+    }
+
+    /// The cardinality rules, judged on `nodes` only (item 2772): each live member of a rule's label must have its
+    /// typed degree inside the bound. Same predicate and error as `check_cardinality_rule`'s write-time arm; when the
+    /// nodes are a large share of a rule's label, that full pass runs instead.
+    fn check_cardinality_for_nodes(&self, nodes: &[u32]) -> Result<(), String> {
+        for r in &self.cardinality {
+            if nodes.len().saturating_mul(4) > self.nodes_with_label(&r.label).len() {
+                self.check_cardinality_rule(&r.label, &r.etype, r.direction, r.min, r.max, false)?;
+                continue;
+            }
+            let tid = self.etype_id(&r.etype);
+            for &id in nodes {
+                if !self.is_alive(id) || !self.is_labeled(id, &r.label) {
+                    continue;
+                }
+                let adj = if r.direction == 1 {
+                    self.inc(id)
+                } else {
+                    self.out(id)
+                };
+                let degree = match tid {
+                    Some(t) => adj.iter().filter(|a| a.etype == t).count() as u32,
+                    None => 0,
+                };
+                if degree < r.min || r.max.is_some_and(|m| degree > m) {
+                    return Err("E_CARDINALITY: write violates a cardinality constraint (a vertex's edge degree is outside its declared min..max bound)".to_string());
+                }
+            }
         }
         Ok(())
     }

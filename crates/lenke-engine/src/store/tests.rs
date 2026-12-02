@@ -4018,3 +4018,131 @@ fn edge_unique_check_on_touched_edges_matches_the_scan() {
         }
     }
 }
+
+/// Item 2772: the cardinality re-check reads only the nodes a write can have moved — the endpoints of added and
+/// deleted edges, and nodes new to a label — and a node DELETE forces the full pass. Before 2772 a DETACH DELETE was not
+/// re-checked at all, so deleting a person's only employer was ACCEPTED here while the TS engine rejected it.
+/// Each scenario checks its outcome and, after every accepted run, the ORACLE: the full pass must still hold.
+#[test]
+fn cardinality_check_on_moved_nodes_matches_the_full_pass() {
+    let go = |q: &str, st: &mut Store| -> Result<(), String> {
+        crate::exec::run_query(crate::gql::parse(q).unwrap(), st).map(|_| ())
+    };
+    // Persons p0..p11 (ids 0..11) each WORKS_AT their own company c0..c11 (ids 12..23); p1 also works at c2. Rules:
+    // a Person has 1..=2 outgoing WORKS_AT; a Co has at most 2 incoming.
+    let build = || {
+        let mut b = Builder::default();
+        for i in 0..12 {
+            b.node(&["Person"], &[("name", s(&format!("p{i}")))]);
+        }
+        for i in 0..12 {
+            b.node(&["Co"], &[("name", s(&format!("c{i}")))]);
+        }
+        b.node(&["Loose"], &[("name", s("loose"))]);
+        for i in 0..12 {
+            b.edge(i, 12 + i, "WORKS_AT");
+        }
+        b.edge(1, 14, "WORKS_AT");
+        let mut st = b.build();
+        st.create_cardinality_constraint("Person", "WORKS_AT", 0, 1, Some(2))
+            .unwrap();
+        st.create_cardinality_constraint("Co", "WORKS_AT", 1, 0, Some(2))
+            .unwrap();
+        st
+    };
+    let del = |p: &str, c: &str| {
+        format!("MATCH ({{name: '{p}'}})-[e:WORKS_AT]->({{name: '{c}'}}) DELETE e")
+    };
+    let add = |p: &str, c: &str, t: &str| {
+        format!("MATCH (a {{name: '{p}'}}), (b {{name: '{c}'}}) INSERT (a)-[:{t}]->(b)")
+    };
+    let tx = |stmts: Vec<String>| {
+        let mut v = vec!["START TRANSACTION".to_string()];
+        v.extend(stmts);
+        v.push("COMMIT".to_string());
+        v
+    };
+    let scenarios: Vec<(&str, Vec<String>, bool)> = vec![
+        ("drop a sole employer edge", vec![del("p0", "c0")], false),
+        ("drop one of two", vec![del("p1", "c1")], true),
+        ("a third employer", vec![add("p1", "c5", "WORKS_AT")], false),
+        ("a second employer", vec![add("p3", "c5", "WORKS_AT")], true),
+        (
+            "a third employee (inbound max)",
+            vec![add("p4", "c2", "WORKS_AT")],
+            false,
+        ),
+        (
+            "an edge of another type",
+            vec![add("p0", "c3", "KNOWS"), add("p0", "c3", "KNOWS")],
+            true,
+        ),
+        (
+            "a new person with no employer",
+            vec!["INSERT (:Person {name: 'new'})".to_string()],
+            false,
+        ),
+        (
+            "a new person with one",
+            vec![
+                "MATCH (c {name: 'c6'}) INSERT (:Person {name: 'new'})-[:WORKS_AT]->(c)"
+                    .to_string(),
+            ],
+            true,
+        ),
+        (
+            "a loose node joins Person",
+            vec!["MATCH (n {name: 'loose'}) SET n:Person".to_string()],
+            false,
+        ),
+        (
+            "leave Person, then drop the edge",
+            vec![
+                "MATCH (n {name: 'p7'}) REMOVE n:Person".to_string(),
+                del("p7", "c7"),
+            ],
+            true,
+        ),
+        (
+            "DETACH DELETE a sole employer",
+            vec!["MATCH (c {name: 'c8'}) DETACH DELETE c".to_string()],
+            false,
+        ),
+        (
+            "DETACH DELETE an employee",
+            vec!["MATCH (p {name: 'p9'}) DETACH DELETE p".to_string()],
+            true,
+        ),
+        (
+            "re-homed inside a transaction",
+            tx(vec![del("p10", "c10"), add("p10", "c11", "WORKS_AT")]),
+            true,
+        ),
+        (
+            "dropped inside a transaction",
+            tx(vec![
+                del("p10", "c10"),
+                "MATCH (n {name: 'p0'}) SET n.x = 1".to_string(),
+            ]),
+            false,
+        ),
+    ];
+    for (name, stmts, ok) in scenarios {
+        let mut st = build();
+        let mut result = Ok(());
+        for q in &stmts {
+            result = go(q, &mut st);
+            if result.is_err() {
+                break;
+            }
+        }
+        match (ok, &result) {
+            (true, Ok(())) => assert!(
+                st.check_all_cardinality().is_ok(),
+                "{name}: a violation slipped through"
+            ),
+            (false, Err(e)) => assert!(e.contains("E_CARDINALITY"), "{name}: {e}"),
+            _ => panic!("{name}: want ok={ok}, got {result:?}"),
+        }
+    }
+}
