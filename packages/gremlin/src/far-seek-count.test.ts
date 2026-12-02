@@ -13,6 +13,7 @@ import {
   V,
   both,
   count,
+  dedupe,
   eq,
   has,
   hasLabel,
@@ -176,6 +177,18 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
         traversal(V(), in_('T'), has('uid', eq(uid)), has('k', eq(k)), out('T'), count()),
         traversal(V(), hasLabel('Q'), out('T'), has('uid', eq(uid)), out('T'), count()),
         traversal(V(), repeat(out('T')).times(2), has('uid', eq(uid)), count()),
+        // Item 2832: the DISTINCT far count (`filteredDistinctHopCount`) seeks too.
+        traversal(V(), out('T'), has('uid', eq(uid)), dedupe(), count()),
+        traversal(V(), in_('T'), has('uid', eq(uid)), has('k', eq(k)), dedupe(), count()),
+        traversal(
+          V(),
+          has('k', eq(k)),
+          out('T'),
+          hasLabel('Q'),
+          has('uid', eq(uid)),
+          dedupe(),
+          count(),
+        ),
       ];
 
       for (const t of shapes) {
@@ -190,7 +203,7 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
       }
     }
 
-    expect(compared).toBe(420);
-    expect(nonZero).toBeGreaterThan(120);
+    expect(compared).toBe(600);
+    expect(nonZero).toBeGreaterThan(170);
   });
 });

@@ -546,7 +546,14 @@ const filteredDistinctHopCount = (mid: readonly Step[], graph: Graph): number | 
    * `WeakMap` 43.8, and a cached reference **16.1**. Driving from `far.source` also reuses the
    * filter run's own candidate set instead of a second enumeration.
    */
-  for (const w of far.source) {
+  // SEEK AN INDEXED FAR FILTER (item 2832): every far filter is still applied below, so the seek only narrows the
+  // candidates. `V().out(T).has('uid', k).dedupe().count()` read 760-950 us at 20,000 vertices for a 0-or-1 answer.
+  const seeked = farSeek(
+    far.rest.filter((f): f is Extract<Step, { kind: 'has' }> => f.kind === 'has'),
+    graph,
+  );
+
+  for (const w of seeked ?? far.source) {
     const box = fwd ? w.adjTo : w.adjFrom;
 
     if (box === undefined) {

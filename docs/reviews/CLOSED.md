@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2832: SHIPPED — Gremlin's DISTINCT far-filtered hop count seeks an indexed far filter: `g.V().out('KNOWS').has('uid', k).dedupe().count()` 954 µs -> 10.5 µs at 20,000 vertices (~90x)
+
+### THE CAUSE
+
+`filteredDistinctHopCount` (`count-shortcut.ts`; 66% of the profile in its `hasAny` check) iterated `far.source`, which
+it builds with `seed: false`. So every vertex was a candidate, even when an index served the far filter: 954 µs indexed
+against 885 µs unindexed.
+
+### THE CHANGE
+
+The loop iterates `farSeek(far.rest's has filters, graph) ?? far.source` (item 2829's helper). Every far filter is still
+applied per candidate. It does not switch to `seed: true`, because that would move a lone far `hasLabel` out of `rest`
+and trip the rung's `far.rest.length === 0` decline.
+
+### MEASURED (`grem2830.ts`, 20,000 x 5, same answers)
+
+```text
+    out.has.dedupe.count     indexed 954.0 -> 10.5 us     unindexed ~885-987 us (unchanged route)
+```
+
+All eight far-filter rows in the probe now seek, at 7-23 µs.
+
+### TEETH
+
+`far-seek-count.test.ts`'s two-hop test gains three distinct shapes:
+
+- `out` then `dedupe`;
+- `in_` with a second unindexed filter;
+- a start `has` with a far `hasLabel`.
+
+There are now 600 comparisons, and the distinct seek path is reached 180 times. Two mutants are caught: a strict subset
+of the seeds, and skipping the far-filter re-check on seeded candidates.
+
+ALSO. CI on item 2830 failed in the macOS `Install dependencies` step with `vite@8.1.0 failed to resolve`, a registry
+flake unrelated to the change. The failed job was re-run.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2942 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2831: SHIPPED — Gremlin's two-hop counts seed their filtered run from an index. At 20,000 vertices: `out().out().has(uid).count()` 240 -> 17 µs, `out().has(uid).in().count()` 202 -> 7.6 µs, `repeat(out()).times(2).has(uid).count()` 154 -> 16 µs
 
 ### THE CAUSE
@@ -134172,7 +134211,7 @@ seek only narrows the iteration. `seed: false` callers are unchanged.
     out.out.has.count        indexed 240.1 -> 16.8 us     unindexed ~365-410 (unchanged route)
     out.has.in.count         indexed 202.0 ->  7.6 us
     repeat2.has.count        indexed 153.8 -> 15.7 us
-    out.has.dedupe.count     954 / 885 us   — STILL OPEN (a different rung)
+    out.has.dedupe.count     954 / 885 us   — closed by item 2832 (10.5 us)
 ```
 
 ### TEETH
