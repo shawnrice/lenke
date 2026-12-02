@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2816: MEMORY PRICED, NO CHANGE — the CSR cache that items 2801-2815 put seven more routes on retains 27.6 MB on a 1,227.7 MB graph (2.2%), bounded by `MAX_SHAPES = 8` per graph and released with the graph
+
+### WHY ASK
+
+This stretch moved seven TS routes (DISTINCT far/start walks, far/start-filtered hop counts, the correlated one- and
+two-hop `COUNT {}`, the OPTIONAL grouped counts, ANY SHORTEST, the quantified projection, `levelWalk`'s one-level path)
+onto the shared CSR cache. Each shape is an `Int32Array` of |V| + 1 offsets and one of |E| neighbours (≈ 4.8 MB at
+200,000 x 5), kept across queries until the topology changes, plus per-plan memos (`WeakMap`s) and item 2808's work
+ledger. A speed loop that adds retained state owes a number for it.
+
+### MEASURED (`mem2816.ts`, scratchpad; 200,000 vertices x 5 edges, `Bun.gc(true)` twice before each reading, under the 16G cgroup cap)
+
+All nine route shapes of this stretch, both directions, each asked three times so every gate builds its tables:
+
+```text
+    graph itself                          1227.7 MB   1,228 B/edge (vertices with two properties included)
+    CSR cache + memos retained              27.6 MB   27.6 B/edge   2.2% of the graph      (two runs, identical)
+```
+
+`MAX_SHAPES = 8` bounds it per graph (a ninth shape clears the map), the outer `WeakMap` releases it with the graph,
+and every entry is dropped on the next topology version. So the worst case is ~8 x (|V| + |E|) x 4 bytes ≈ 38 MB here,
+~3% of the graph. Nothing to fix.
+
+No code change. GATES: `bun run fmt:check` 0.
+
 ## Item 2815: SHIPPED — a NARROW-seeded `ANY SHORTEST … count(*)` takes item 2800's CSR BFS once the shape's ask history says a build amortizes: `query: ANY SHORTEST 1-6 hops [item 2149]` 8.8-9.5 -> 5.0-5.2 ms (1.8x). Plus a priced non-target: `hop min+max over a string` is at its comparison floor
 
 ### THE CHANGE (`shortest-endpoint-count.ts`)
