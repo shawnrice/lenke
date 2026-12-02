@@ -134151,6 +134151,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2871: SHIPPED (MEMORY) — item 2658's open half. A selective filter UNDER a `Project` / `MapSlot` grew the wasm instance 286-799 MiB to return one row; `SizedBody` now looks through those wrappers, and the single-property DISTINCT route declines a filter it cannot walk. `values('k').dedup().count()` after `cyclicPath()`: 330.38 / 798.75 -> 8.50 / 22.13 MiB at fanout 6 / 8, and 4-11% faster
+
+### HOW IT WAS FOUND
+
+Item 2658 peeled only a TOP `Filter` and recorded "a filter under a `Project` / `MapSlot` still sizes on its
+survivors — not seen to grow here, left". This tick built the shapes that put one there and measured them on wasm
+(N=20,000, fresh instance per shape, exact high water):
+
+```text
+                                                       fanout 6     fanout 8
+    out()x3.cyclicPath().count()             (2658)       8.50        20.06    control
+    ... .cyclicPath().values('k').count()                 8.50        22.13    count sees the Filter on top
+    ... .cyclicPath().values('k').sum()                   8.50        20.06
+    ... .cyclicPath().values('n').order().limit(10)       0.00         0.00
+    ... .cyclicPath().values('k').dedup().count()       330.38       798.75    <- 1 row
+    ... .cyclicPath().project('k','n')...dedup().count() 285.69      699.56    <- 1 row
+```
+
+### TWO CAUSES, NOT ONE
+
+1. `project(...).dedup()` reaches `try_streamed_distinct` with body `Project{Filter{…}}`. `SizedBody` peeled no
+   filter, so the driver sized its blocks on the SURVIVORS: item 2658's bug, one wrapper down. FIX:
+   `split_at_filter` looks through `Project` and `MapSlot`, both 1:1 on rows, and rebuilds them over the filter's
+   tail. The tail runs the same filter on the same rows and then the same projections, in the same order.
+2. `values('k').dedup()` never reached that driver. `try_distinct_frontier_prop` claims every one-column
+   endpoint-property DISTINCT and reads the frontier through `chain_frontier_blocks`. A `cyclicPath` filter is not
+   frontier-walkable, so that function handed over the WHOLE frontier in one piece: every unfiltered row, with
+   lineage. Fixing (1) alone moved this shape by 0.00 MiB. FIX: the route declines a top `Filter` that
+   `frontier_walkable` rejects, and the streamed general DISTINCT takes the shape.
+
+THE FIRST GUARD WAS TOO BROAD, AND THE SUITE CAUGHT IT. Declining on ANY top `Filter` failed
+`the_streamed_frontier_distinct_matches_the_general_path_in_order`. A labelled GQL pattern `(x:P)-[:E]->(z:P)` also
+puts a label `Filter` on top, and that one IS walkable (items 2679 / 2687). It is this route's main case. The guard
+is now `Filter && !frontier_walkable`.
+
+### MEASURED (wasm, N=20,000; final code; time is best of 5, answers identical in both arms)
+
+```text
+                                        memory MiB, F=6 / F=8           time ms, F=6 / F=8
+    cyclicPath.values.dedup.count     330.38 / 798.75 -> 8.50 / 22.13   170.3 / 423.8 -> 164.1 / 378.8
+    cyclicPath.project.dedup.count    285.69 / 699.56 -> 8.50 / 20.06   147.4 / 334.3 -> 140.0 / 312.8
+    GQL labelled DISTINCT z.k (ctl)     0.00 /   0.00 -> 0.00 /  0.00     1.1 /   1.2 ->   1.1 /   1.2
+    out()x3.values.dedup.count (ctl)    0.00 /   0.00 -> 0.00 /  0.00     1.2 /   1.3 ->   1.2 /   1.3
+```
+
+### TEETH
+
+New Rust tests in `exec/tests.rs`:
+
+- `sized_body_counts_rows_below_a_filter_under_row_wrappers`:
+  - `SizedBody`'s output equals `pull_body` of the whole body, row for row;
+  - its `made` equals the rows below the filter, counted by an INDEPENDENT walker rather than `split_at_filter`;
+  - it covers the values, project, sack and unfiltered spellings;
+  - it asserts that both the `Project` arm and the `MapSlot` arm (`sack(sum).by(k)`) are reached.
+- `a_filtered_chain_distinct_streams_instead_of_materializing`:
+  - the frontier route declines;
+  - the streamed DISTINCT takes the shape at forced blocks 1 / 7 / 13 and gives the materialized rows, in order.
+
+Six mutants, all caught:
+
+- `Project` arm -> `None`;
+- `MapSlot` arm -> `None`;
+- `MapSlot` tail with `append` flipped;
+- the guard removed (fails 1 test);
+- the walkability condition dropped (fails the labelled-GQL test).
+
+A first batch went through zsh and was partly INVALID: `\&\&` kept its backslashes and failed to build, and one
+anchor matched twice, so the "pass" it printed ran unmutated code. That batch was re-run from Python with
+anchor-count assertions. Only verdicts from that re-run are counted.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2328 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2870: SHIPPED — `analyzeStep` answers a LEAF step kind from a compiler-checked table instead of three `Set.has` calls and five megamorphic field reads: Gremlin plan construction ~1.14x (6 steps, 227-235 -> 202-205 ns). The served lookups moved within their noise
 
 ### HOW IT WAS FOUND
@@ -143945,8 +144019,9 @@ block materialized), then apply the filter through `pull_body` as a `Filter` ove
 it keeps keeps ONE derivation (the `pull_body` arm, whose comments record why a second derivation is
 refused). Each driver now sizes on `made`. The top-K's 2M-row decline gate now also projects
 MATERIALIZED rows, which is the quantity that costs memory. The frontier-mode loops
-(`frontier_ids_from`) carry no predicate and are unchanged. Only a TOP filter is peeled; a filter
-under a `Project` / `MapSlot` still sizes on its survivors — not seen to grow here, left.
+(`frontier_ids_from`) carry no predicate and are unchanged. Only a TOP filter is peeled; ~~a filter
+under a `Project` / `MapSlot` still sizes on its survivors — not seen to grow here, left.~~ DONE item 2871: it did
+grow (286-799 MiB), and `SizedBody` now looks through both.
 
 ### MEASURED (wasm, N=20,000; time 3 alternated rounds, medians; answers md5-identical raw AND sorted)
 

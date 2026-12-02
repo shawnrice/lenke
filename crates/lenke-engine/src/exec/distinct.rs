@@ -761,6 +761,15 @@ pub(super) fn try_distinct_frontier_prop(input: &Plan, store: &Store) -> Option<
     if key.contains('.') {
         return None;
     }
+    // A filter the frontier walk CANNOT re-apply (a path predicate such as `cyclicPath`) makes
+    // `chain_frontier_blocks` hand over the WHOLE frontier at once — every row of the unfiltered
+    // fan-out, with lineage. `out()x3.cyclicPath().values('k').dedup().count()` grew 330.38 / 798.75
+    // MiB at fanout 6 / 8 to return one row. Decline, and `try_streamed_distinct` takes it in blocks
+    // sized on the rows materialized BELOW the filter (items 2658, 2871). A label or endpoint filter
+    // IS walkable (items 2679, 2687) and stays here: a labelled GQL pattern is this route's main case.
+    if matches!(chain.as_ref(), Plan::Filter { .. }) && !super::frontier_walkable(chain) {
+        return None;
+    }
     let endpoint = chain_pull_width(chain)?.checked_sub(1)?;
     if *slot != endpoint {
         return None;

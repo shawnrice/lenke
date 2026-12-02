@@ -7232,6 +7232,56 @@ fn branch_yields_values(kind: &crate::ir::PerElemKind, arms: &[Plan]) -> bool {
         })
 }
 
+/// Split a body at its `Filter`, looking THROUGH row-for-row wrappers above it (item 2871): returns
+/// the filter's input, and the filter plus those wrappers rebuilt over `Plan::Row`.
+///
+/// Item 2658 split only at a TOP `Filter`. A `values(k)` or `project(...)` after the filter puts a
+/// `MapSlot` / `Project` on top, the split missed, and the driver sized its blocks on the SURVIVORS
+/// again: `out()x3.cyclicPath().values('k').dedup().count()` grew 330.38 / 798.75 MiB at fanout 6 / 8,
+/// and the `project('k','n')` spelling 285.69 / 699.56, against 8.50 / 20.06 for the bare filter.
+///
+/// ONLY 1:1 WRAPPERS, which is what makes the split exact: `Project` and `MapSlot` each map one row to
+/// one row, so the tail runs the same filter on the same rows and then the same projections, in the
+/// same order. A row-changing operator (a hop, a dedup, a limit) above the filter ends the search,
+/// and the body is then sized whole, as before.
+fn split_at_filter(body: &Plan) -> Option<(Plan, Plan)> {
+    match body {
+        Plan::Filter { input, pred } => Some((
+            input.as_ref().clone(),
+            Plan::Filter {
+                input: Box::new(Plan::Row),
+                pred: pred.clone(),
+            },
+        )),
+        Plan::Project { input, items } => split_at_filter(input).map(|(inner, tail)| {
+            (
+                inner,
+                Plan::Project {
+                    input: Box::new(tail),
+                    items: items.clone(),
+                },
+            )
+        }),
+        Plan::MapSlot {
+            input,
+            slot,
+            value,
+            append,
+        } => split_at_filter(input).map(|(inner, tail)| {
+            (
+                inner,
+                Plan::MapSlot {
+                    input: Box::new(tail),
+                    slot: *slot,
+                    value: value.clone(),
+                    append: *append,
+                },
+            )
+        }),
+        _ => None,
+    }
+}
+
 /// A streamed driver's body, split at a TOP `Filter` so block sizing can count what a block
 /// MATERIALIZES rather than what survives (item 2658). The drivers size each block from the
 /// rows-per-source seen so far; counting the filter's OUTPUT made a selective filter grow the blocks
@@ -7246,15 +7296,12 @@ pub(super) struct SizedBody {
 
 impl SizedBody {
     pub(super) fn new(body: &Plan) -> Self {
-        match body {
-            Plan::Filter { input, pred } => SizedBody {
-                inner: input.as_ref().clone(),
-                filter: Some(Plan::Filter {
-                    input: Box::new(Plan::Row),
-                    pred: pred.clone(),
-                }),
+        match split_at_filter(body) {
+            Some((inner, tail)) => SizedBody {
+                inner,
+                filter: Some(tail),
             },
-            _ => SizedBody {
+            None => SizedBody {
                 inner: body.clone(),
                 filter: None,
             },

@@ -45922,3 +45922,123 @@ fn the_reverse_shortest_route_matches_the_forward_bfs() {
     assert_eq!(compared, 40 * 14);
     assert!(non_empty > 150, "{non_empty}");
 }
+
+// ---- item 2871: a filter UNDER a row-for-row wrapper is still split, and a filtered chain streams ----
+
+/// The rows a body MATERIALIZES below its filter, looking through `Project` / `MapSlot` — written
+/// out here rather than calling `split_at_filter`, so the oracle does not share the subject's code.
+fn rows_below_filter(body: &Plan, st: &Store, seed: &Batch) -> (usize, Option<&'static str>) {
+    let mut p = body;
+    let mut wrapper = None;
+    loop {
+        match p {
+            Plan::Project { input, .. } => {
+                wrapper.get_or_insert("Project");
+                p = input;
+            }
+            Plan::MapSlot { input, .. } => {
+                wrapper = Some("MapSlot");
+                p = input;
+            }
+            Plan::Filter { input, .. } => {
+                return (pull_body(input, st, seed).unwrap().rows(), wrapper);
+            }
+            _ => return (pull_body(body, st, seed).unwrap().rows(), None),
+        }
+    }
+}
+
+fn distinct_input(plan: &Plan) -> &Plan {
+    match plan {
+        Plan::Distinct { input } => input,
+        Plan::Project { input, .. } | Plan::Aggregate { input, .. } => distinct_input(input),
+        other => panic!("no Distinct in {other:?}"),
+    }
+}
+
+/// `SizedBody` must count the rows below a filter that sits under `Project` (a `values(k)`, a
+/// `project(...)`) or `MapSlot` (a `sack`) — item 2658 split only at a TOP filter, and these grew
+/// 286-799 MiB on wasm. Its output must still be `pull_body` of the whole body, row for row.
+#[test]
+fn sized_body_counts_rows_below_a_filter_under_row_wrappers() {
+    let st = cyclic_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for q in [
+        "g.V().out().out().out().cyclicPath().values('k').dedup().count()",
+        "g.V().out().out().out().cyclicPath().project('a','b').by('k').by('k').dedup().count()",
+        "g.withSack(0).V().out().out().out().cyclicPath().sack(sum).by('k').sack().dedup().count()",
+        "g.V().out().out().out().values('k').dedup().count()",
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        );
+        let (body, ids) =
+            streaming_chain(distinct_input(&plan), &st).unwrap_or_else(|| panic!("declined: {q}"));
+        let sized = SizedBody::new(&body);
+        let mut separated = false;
+        for c in ids.chunks(7) {
+            let seed = Batch::single(Col::Nodes(c.to_vec()));
+            let (got, made) = sized.run(&st, &seed).unwrap();
+            let want = pull_body(&body, &st, &seed).unwrap();
+            assert_eq!(rows(&got), rows(&want), "{q}");
+            let (below, wrapper) = rows_below_filter(&body, &st, &seed);
+            assert_eq!(made, below, "{q}");
+            if let Some(w) = wrapper {
+                seen.insert(w);
+            }
+            separated |= made > got.rows();
+        }
+        assert_eq!(separated, q.contains("cyclicPath"), "{q}");
+    }
+    // Both wrapper arms are reached, or this test does not cover them.
+    assert!(
+        seen.contains("Project") && seen.contains("MapSlot"),
+        "{seen:?}"
+    );
+}
+
+/// `values(k).dedup()` over a FILTERED chain used to take `try_distinct_frontier_prop`, which hands a
+/// non-walkable chain's whole frontier over at once (330 / 799 MiB at fanout 6 / 8). It must now
+/// decline, and the streamed general DISTINCT must take the shape and give the materialized rows in
+/// order, at several forced block sizes.
+#[test]
+fn a_filtered_chain_distinct_streams_instead_of_materializing() {
+    let st = cyclic_fixture();
+    let q = "g.V().out().out().out().cyclicPath().values('k').dedup().count()";
+    let plan = crate::opt::optimize_indexed(
+        crate::gremlin::parse(q).unwrap(),
+        &st as &dyn crate::opt::IndexOracle,
+    );
+    let input = distinct_input(&plan);
+    assert!(super::distinct::try_distinct_frontier_prop(input, &st).is_none());
+    let want = distinct_batch(pull(input, &st, false).unwrap());
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slots[0].value_at(i)))
+            .collect()
+    };
+    assert!(
+        want.rows() > 1,
+        "the fixture must keep several distinct values"
+    );
+    // 40 sources: every size here makes several blocks (one block declines by design).
+    for block in [1usize, 7, 13] {
+        let before = distinct_streamed();
+        let got = with_fold_block(block, || super::distinct::try_streamed_distinct(input, &st))
+            .unwrap_or_else(|| panic!("declined at block {block}"));
+        assert_eq!(distinct_streamed(), before + 1, "block {block}");
+        assert_eq!(rows(&got), rows(&want), "block {block}");
+    }
+}
