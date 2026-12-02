@@ -5957,3 +5957,89 @@ fn a_filter_on_top_keeps_its_projections_columns() {
         "a bare filtered frontier still has one implicit column"
     );
 }
+
+/// Item 2775: a filter moves below a whole-row `Distinct` when its conjunct cannot tell apart rows the dedup calls
+/// equal. Raw against optimized (same rows); `seeks` says whether the optimized plan reaches an `IndexSeek`.
+/// `x` holds `0.0` on one node and `-0.0` on another, which the dedup collapses.
+#[test]
+fn a_dedup_blind_filter_moves_below_a_distinct() {
+    let mut b = Builder::default();
+    b.node(&["P"], &[("n", n(1.0)), ("x", n(0.0))]);
+    b.node(&["P"], &[("n", n(2.0)), ("x", n(-0.0))]);
+    for i in 3..30 {
+        b.node(
+            &["P"],
+            &[("n", n(f64::from(i))), ("x", n(f64::from(i % 4)))],
+        );
+    }
+    let mut store = b.build();
+    store.create_index("n");
+    let cases: &[(&str, bool)] = &[
+        (
+            "MATCH (a:P) WITH DISTINCT a WHERE a.n = 7 RETURN a.x AS x",
+            true,
+        ),
+        (
+            "MATCH (a:P) WITH DISTINCT a.n AS v, a.x AS x WHERE v = 7 RETURN x",
+            true,
+        ),
+        (
+            "MATCH (a:P) WITH DISTINCT a.x AS v WHERE v = 0 RETURN v",
+            true,
+        ),
+        (
+            "MATCH (a:P) WITH DISTINCT a.x AS v WHERE atan2(0, v) > 1 RETURN v",
+            false,
+        ),
+        (
+            "MATCH (a:P) WITH DISTINCT a.x AS v WHERE v >= 0 AND atan2(0, v) > 1 RETURN v",
+            false,
+        ),
+    ];
+    for (q, seeks) in cases {
+        let plan = crate::gql::parse(q).unwrap();
+        let opt = assert_rows_preserved_indexed(&plan, &store);
+        assert_eq!(
+            format!("{opt:?}").contains("IndexSeek"),
+            *seeks,
+            "{q}: got {opt:?}"
+        );
+    }
+    // A conjunct that is not dedup-blind (a function call) stays ABOVE the dedup, while its blind sibling moves.
+    // No function this engine has can currently tell two dedup-equal rows apart — they normalise -0.0, which is
+    // the obvious candidate (probed: atan2, sign and to_string answer alike for 0.0 and -0.0) — so the rows cannot
+    // show a wrong move here; the plan can.
+    let opt = crate::opt::optimize_indexed(
+        crate::gql::parse(
+            "MATCH (a:P) WITH DISTINCT a.x AS v WHERE v >= 0 AND atan2(0, v) > 1 RETURN v",
+        )
+        .unwrap(),
+        &store,
+    );
+    fn filter_over_distinct(p: &Plan) -> bool {
+        match p {
+            Plan::Filter { input, .. } => {
+                matches!(input.as_ref(), Plan::Distinct { .. }) || filter_over_distinct(input)
+            }
+            Plan::Project { input, .. } => filter_over_distinct(input),
+            _ => false,
+        }
+    }
+    assert!(
+        filter_over_distinct(&opt),
+        "the function-call conjunct must stay above the dedup, got {opt:?}"
+    );
+    // ... and a conjunct that CANNOT raise yet is not on the blind list (a CASE) stays above too: `can_raise` alone
+    // does not keep it there, so this is the case that pins `dedup_blind` itself.
+    let opt = crate::opt::optimize_indexed(
+        crate::gql::parse(
+            "MATCH (a:P) WITH DISTINCT a.x AS v WHERE v >= 0 AND CASE WHEN v = 0 THEN true ELSE false END RETURN v",
+        )
+        .unwrap(),
+        &store,
+    );
+    assert!(
+        filter_over_distinct(&opt),
+        "the CASE conjunct must stay above the dedup, got {opt:?}"
+    );
+}

@@ -3483,6 +3483,41 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 true,
             )
         }
+        // A filter moves BELOW a whole-row `Distinct` (item 2775), conjunct by conjunct, when the conjunct cannot
+        // raise and cannot tell apart two rows the dedup calls equal (`dedup_blind`). `WITH DISTINCT a WHERE a.n = 7`
+        // kept its Filter above the dedup, so item 2774's move below the projection never saw it and the label was
+        // scanned; below the dedup it reaches the projection, then the scan, and seeks. Exact: the dedup keeps the
+        // FIRST row of each group, and a dedup-blind conjunct answers every row of a group alike, so filtering
+        // first keeps or drops whole groups — the same surviving groups, each with the same first row.
+        Plan::Filter { input, pred }
+            if matches!(input.as_ref(), Plan::Distinct { .. }) && any_dedup_movable(&pred) =>
+        {
+            let Plan::Distinct { input: inner } = *input else {
+                unreachable!("guarded on a Distinct")
+            };
+            let mut conj = Vec::new();
+            flatten_and(pred, &mut conj);
+            let (moved, kept): (Vec<Expr>, Vec<Expr>) = conj
+                .into_iter()
+                .partition(|c| !can_raise(c) && dedup_blind(c));
+            let moved = and_all(moved).expect("the guard found one");
+            let distinct = Plan::Distinct {
+                input: Box::new(Plan::Filter {
+                    input: inner,
+                    pred: moved,
+                }),
+            };
+            (
+                match and_all(kept) {
+                    None => distinct,
+                    Some(pred) => Plan::Filter {
+                        input: Box::new(distinct),
+                        pred,
+                    },
+                },
+                true,
+            )
+        }
         // Gremlin `fold().count(local)` is a ROW count (item 2661).
         Plan::Project { input, items } if fold_count_local(&input, &items) => {
             let (name, _) = items.into_iter().next().expect("one item, checked");
@@ -4307,6 +4342,39 @@ fn any_pushable(e: &Expr, bound: usize) -> bool {
     match e {
         Expr::And(a, b) => any_pushable(a, bound) || any_pushable(b, bound),
         other => pushable(other, bound),
+    }
+}
+
+/// Item 2775: does `e` answer alike for any two rows a whole-row `Distinct` calls EQUAL? The dedup keys rows by
+/// `group_key`, which collapses `-0.0` with `0.0` and one NaN with another, so a conjunct that could tell those apart
+/// (`1 / x`, a function call, a string rendering) is not blind. Comparisons, the boolean connectives, null / label /
+/// existence tests, IN, and the plain reads (slot, property, literal, parameter) treat those values alike — every
+/// comparison already equates `-0.0` with `0.0`, and NaN compares unequal to everything, itself included.
+/// Conservative: anything not listed is not blind.
+fn dedup_blind(e: &Expr) -> bool {
+    match e {
+        Expr::Slot(_)
+        | Expr::Prop { .. }
+        | Expr::Lit(_)
+        | Expr::Param(_)
+        | Expr::PropertyExists { .. }
+        | Expr::IsLabeled { .. } => true,
+        Expr::Compare { left, right, .. }
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Xor(left, right) => dedup_blind(left) && dedup_blind(right),
+        Expr::Not(x) => dedup_blind(x),
+        Expr::IsNull { expr, .. } => dedup_blind(expr),
+        Expr::In { needle, haystack } => dedup_blind(needle) && dedup_blind(haystack),
+        _ => false,
+    }
+}
+
+/// The guard of item 2775's arm: does any conjunct of `pred` move below a `Distinct`?
+fn any_dedup_movable(e: &Expr) -> bool {
+    match e {
+        Expr::And(a, b) => any_dedup_movable(a) || any_dedup_movable(b),
+        other => !can_raise(other) && dedup_blind(other),
     }
 }
 

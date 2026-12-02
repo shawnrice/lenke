@@ -134150,6 +134150,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2775: SHIPPED — a DEDUP-BLIND filter moves below a whole-row `Distinct`, so `WITH DISTINCT … WHERE` seeks an index: 0.58 -> 0.04 ms (`WITH DISTINCT a`) and 2.43-2.52 -> 0.04-0.05 ms (`WITH DISTINCT a.n AS v, a.k AS k WHERE v = 7`)
+
+### THE CHANGE (opt.rs)
+
+Item 2774's sweep left `WITH DISTINCT a WHERE a.n = 7` scanning: `Filter` sat above `Distinct`, so 2774's move below
+the projection never saw it. A new arm moves each conjunct that cannot raise and is `dedup_blind` below the
+`Distinct`, keeping the rest above; once below, 2774 carries it under the projection and the seed arms seek.
+
+Exact because the dedup keeps the FIRST row of each `group_key` group and a dedup-blind conjunct answers every row
+of a group alike: filtering first keeps or drops whole groups, so the same groups survive, each with the same first
+row, in the same order. `dedup_blind` is a whitelist — slot, property, literal, parameter, existence and label tests,
+comparisons, the boolean connectives, IS NULL and IN — because `group_key` collapses values that are not bit-equal
+(`-0.0` with `0.0`, NaN with NaN), and a conjunct that could separate them would pick a different survivor.
+Arithmetic, function calls, CASE and everything else stay above.
+
+Probed while writing the test: no function in this engine CAN currently separate two dedup-equal rows — `atan2`,
+`sign` and `to_string` all normalise `-0.0` (both rows answer alike), although storage keeps it. So the whitelist is
+the safe side of a question that has no counterexample today; a future function that exposes `-0.0` cannot turn it
+into a wrong answer.
+
+### MEASURED (wasm, N=20,000, FANOUT=6, hash index on `n`; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                                        HEAD r1 / r2    POST r1 / r2
+    q24where  MATCH (a:P) WHERE a.n = 7 RETURN a.k (control)                   0.05 / 0.05  -> 0.04 / 0.04
+    q25dist   MATCH (a:P) WITH DISTINCT a WHERE a.n = 7 RETURN a.k             0.58 / 0.59  -> 0.04 / 0.04
+    q25distv  MATCH (a:P) WITH DISTINCT a.n AS v, a.k AS k WHERE v = 7 RETURN k 2.43 / 2.52 -> 0.05 / 0.04
+```
+
+### TEETH
+
+`a_dedup_blind_filter_moves_below_a_distinct` — over a store holding both `0.0` and `-0.0` in `x`: five queries raw
+against optimized (same rows), three required to reach an `IndexSeek`; and two structural checks that a conjunct
+off the list stays ABOVE the dedup while its blind sibling moves — a function call (`atan2`), and a `CASE`. Fails on
+HEAD's opt.rs.
+
+Four mutants. `drop-kept` and `rule-off` caught. `everything-blind` (`_ => true`) SURVIVED the first draft: the only
+non-blind conjunct tested was a function call, which `can_raise` ALSO refuses, so the two guards covered for each
+other; the `CASE` check (cannot raise, not blind) was added and catches it. `no-raise-check` is EQUIVALENT and was
+not chased: every expression on the blind list is non-raising, so `dedup_blind` alone already implies `!can_raise`
+— kept as defence in depth, like item 2678's `no-slot-check`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1575 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 100.8 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2774: SHIPPED — a filter moves below a projection of ANY width, conjunct by conjunct, so `WITH … WHERE` and `LET … FILTER` seed an index like the clause `WHERE`: four spellings 0.10-0.51 -> 0.03-0.05 ms, the plain `WHERE`'s cost; and a top `Filter` over a wide projection now renders all of its columns
 
 ### FOUND (sweeping the operators for item 2773's whole-predicate gap)
