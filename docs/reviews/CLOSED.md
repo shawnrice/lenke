@@ -134150,6 +134150,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2790: SHIPPED (pure TS) — the GENERAL grouped path keys one grouping key by the value itself (or an interned symbol for an object) instead of building `valueKey`'s string per row: a grouped 500,000-row hop 682-700 -> 598-629 ms (number key) and 746-776 -> 624-668 ms (string key)
+
+### FOUND (item 2789's lever, looked for elsewhere)
+
+A sweep of `valueKey(` call sites in `packages/gql/src/executor`: the grouped rungs `grouped-hop.ts`, `node-scan.ts` and
+`shortcuts.ts` already split primitives from objects; `buildGroups` in `projection.ts` — the GENERAL grouped path every
+aggregate without a rung takes — keyed every row with `valueKey(soleKey(…))`. Priced with a raw-key arm (unsafe,
+pricing only): 709 -> 614 ms and 760 -> 640 ms on `MATCH (a:P)-[:E]->(b) WHERE b.n % 2 = 0 RETURN b.k, avg(b.n)` at
+200,000 x 5, about 13-16%. Its only caller reads `groups.values()`, so the key type is internal.
+
+### THE CHANGE (`packages/gql/src/executor/projection.ts`)
+
+For ONE grouping key, `soleGroupKey`: a primitive value is its own `Map` key (SameValueZero groups exactly as `valueKey`
+does for every primitive — `-0` with `0`, every NaN together, `5` / `'5'`, `null` / `undefined`, `1` / `1n` apart); an
+OBJECT value maps to a `Symbol` interned per distinct `valueKey` string, so it can never collide with a raw string and
+one `Map` keeps the first-seen group order. The multi-key stringify and the scalar constant key are unchanged.
+`stepFolded` and the bucket maps take `unknown` keys.
+
+### MEASURED (pure TS, 200,000 nodes x 5 edges; 10 reps, first 3 dropped, median; two alternated rounds)
+
+```text
+                                                                       HEAD r1 / r2      POST r1 / r2
+    MATCH (a:P)-[:E]->(b) WHERE b.n % 2 = 0 RETURN b.k, avg(b.n)       681.99 / 700.16 -> 629.17 / 597.92
+    … RETURN b.s (a string key), avg(b.n)                              745.63 / 776.15 -> 668.24 / 624.33
+    MATCH (a:P) WHERE a.n % 3 = 0 RETURN a.k, max, min   (a rung; control) 15.98 / 14.98 -> 14.56 / 14.34
+```
+
+### TEETH
+
+`general-group-key-by-value.test.ts` (new): the ORACLE is the TWO-key spelling of the same grouping (the real key plus a
+constant), which still takes the multi-key `valueKey` path. Keys: `-0` / `0`, two NaNs, `5` / `'5'`, `true` / `'true'`,
+NULL stored / absent, two equal lists and a reversed one, and two LOOK-ALIKE strings — `'[n1,n2,]'` (exactly
+`valueKey([1, 2])`) and `'n5'` (exactly `valueKey(5)`) — which a string-tagged scheme would merge. 15 vertices, 11 groups.
+Two mutants, both caught 3 / 3: `objects-by-identity` (equal lists split) and `objects-as-strings` (object keys as their
+`valueKey` in the same map — the look-alike merges).
+
+### A PRE-EXISTING DIVERGENCE THE FUZZER DREW
+
+`bun run fuzz`'s first run failed one differential case: `FUZZ_SEED=2910060794`, an OPTIONAL MATCH inline landing WHERE
+whose `n.x IS FALSE` conjunct settles before a raising `CAST` — TS answers (null-filled), native raises
+`E_INVALID_VALUE`; the fuzzer reports an evaluation-order difference with no registry entry. It REPLAYS IDENTICALLY with
+`projection.ts` reverted (the query has no aggregate), so it is not this change. Registered in
+`cross-engine-divergences-open`; a second random-seed run passed 57 / 0.
+
+GATES. `bun test` in `packages/gql` 5836 / 0, native `bun test` 1478 / 0, `bun run fuzz` 57 / 0 (second run; first run's
+one failure above), `bun run check` / `fmt:check` / `lint` 0. No Rust change.
+
 ## Item 2789: SHIPPED (pure TS) — a TS-vs-wasm census of `bun run bench`, and its one fresh lever: the optional grouped rung keys a PRIMITIVE group by value instead of building a `valueKey` string per anchor — `query: OPTIONAL + GROUP BY [item 2123]` 18.2-22.8 -> 9.8-10.0 ms and its far-key twin 96.1-100.6 -> 47.8-56.3 ms (~1.9x each)
 
 ### THE CENSUS (`BENCH_ENGINES=ts,wasm bun run bench`, 200,000 nodes, 73 rows, best of 5)
