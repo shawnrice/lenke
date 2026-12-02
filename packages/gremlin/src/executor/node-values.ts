@@ -30,6 +30,7 @@
 import type { Graph } from '@lenke/core';
 
 import type { ID, Plan, Predicate, Step } from '../ast.js';
+import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { seedForStep } from './index-seed.js';
 import type { RunContext } from './runtime.js';
@@ -323,7 +324,7 @@ export const scanValuesResidual = (
     return undefined;
   }
 
-  const values = nodeValuesShortcut({ ...plan, steps: steps.slice(0, 2) }, graph);
+  const values = nodeValuesShortcut(withSteps(plan, steps.slice(0, 2)), graph);
 
   return values === undefined ? undefined : { values, rest: steps.slice(2) };
 };
@@ -765,7 +766,7 @@ export const scanWhereValuesDedupe = (plan: Plan, graph: Graph): NodeValues | un
   }
 
   // The prefix must be exactly what the undeduped rung answers; `hop` is recovered the same way.
-  if (nodeValuesWhereShortcut({ ...plan, steps: steps.slice(0, 3) }, graph) === undefined) {
+  if (nodeValuesWhereShortcut(withSteps(plan, steps.slice(0, 3)), graph) === undefined) {
     return undefined;
   }
 
@@ -911,7 +912,7 @@ export const scanWhereHasKeyCountResidual = (
   }
 
   const asValues: Step = { kind: 'values', keys: [projection.keys[0]] };
-  const values = nodeValuesWhereShortcut({ ...plan, steps: [steps[0], steps[1], asValues] }, graph);
+  const values = nodeValuesWhereShortcut(withSteps(plan, [steps[0], steps[1], asValues]), graph);
 
   return values === undefined ? undefined : { values, rest: [tail] };
 };
@@ -927,7 +928,7 @@ export const scanWhereValuesResidual = (
     return undefined;
   }
 
-  const values = nodeValuesWhereShortcut({ ...plan, steps: steps.slice(0, 3) }, graph);
+  const values = nodeValuesWhereShortcut(withSteps(plan, steps.slice(0, 3)), graph);
 
   return values === undefined ? undefined : { values, rest: steps.slice(3) };
 };

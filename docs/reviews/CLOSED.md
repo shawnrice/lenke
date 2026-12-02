@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2869: SHIPPED — Gremlin plans are copied as an EXPLICIT literal (`withSteps`), not `{ ...plan, steps }`: the spread's generic object clone was 12.8% of a built point lookup. Built lookups are 1.14-1.17x faster and a built 1-hop ~6%, all separated
+
+### HOW IT WAS FOUND
+
+Re-profiling the built point lookup after item 2868 put the engine's generic `cloneObject` at the top (12.8% self).
+Its callers were the two `{ ...plan, steps }` spreads on that path:
+
+- `rewritten`, reached through `dropVacuousLabels` (6.9%, plus `rewritten`'s own 9.8%);
+- `scanValuesResidual`'s probe plan (5.8%).
+
+A plan carries two symbol-keyed cache slots (items 1647/1648), and spreading an object with symbol keys does not take
+the fast clone path.
+
+### THE CHANGE (`packages/gremlin/src`)
+
+- New `withSteps(plan, steps)` in `ast.ts`. It is an explicit literal in `appendStep`'s key order: it INHERITS the
+  four flags exactly as the spread did, and RESETS the two cache slots.
+- `rewritten` is now the same literal, with its recomputed `kinds` and `mayFault`.
+- Seven probe and rewrite sites that spread a plan now call `withSteps`: four in `node-values.ts`, one in
+  `count-shortcut.ts`, two in `index.ts`.
+- Resetting the slots is the ONE deliberate difference from the spread. The spread copied the PARENT's normalised
+  form and static-check verdict onto a different step list, which is `rewritten`'s own recorded hazard. Nothing read
+  them off a probe plan, so this closes a latent hazard rather than fixing an observed bug.
+- AN ABSENT `mutates` STAYS ABSENT. A plan serialized before item 2867 lacks the flag, and the executor's
+  `=== false` reads absence as "may mutate". A literal that defaulted it to `false` would re-open item 1922's wrong
+  answer, and that would happen through `rewritten`, which runs whenever a vacuous `hasLabel` is dropped.
+
+### MEASURED (3 order-alternated rounds, one shape per process, 200,000 calls, median ns; arms told apart by Python counting `withSteps` in the bundle: 0 vs 9)
+
+```text
+    V.hasLabel(vacuous).has(k).values, fixed     PRE 933 / 955 / 958      POST 806 / 818 / 798     ~1.17x
+    same, varying key                            PRE 1157 / 1158 / 1159   POST 1033 / 995 / 985    ~1.14x
+    V.has(k).values, varying (probe spread only) PRE 769 / 757 / 772      POST 678 / 677 / 651     ~1.14x
+    V.has(k).out.count, varying                  PRE 2781 / 2776 / 2823   POST 2664 / 2621 / 2612  ~6%
+```
+
+A FIRST RUN OF THIS A/B WAS INVALID, AND THE ARM MARKER IS WHAT CAUGHT IT. In zsh, `for f in $FILES` does not
+word-split, so every arm swap failed and both arms built the POST code. The marker read 9 in every arm. The run is
+still useful as a NULL: identical code read 800-827 and 973-1031 ns, so this probe's noise is ~5%. Every row above
+separates by more than that. Use a zsh array (`FILES=(…)`), or `${=FILES}`.
+
+### TEETH
+
+New `with-steps.test.ts` checks three things:
+
+- `withSteps` has the same string keys, in the same order and with the same values, as the spread it replaced, and
+  the cache slots are reset (the parent's slots are populated first, so a copy would show);
+- an absent `mutates` stays absent;
+- a LEGACY plan through `dropVacuousLabels` -> `rewritten` keeps `mutates` absent and gives item 1922's cyclic
+  fixture the fresh plan's tree.
+
+Mutants, 4 of 5 caught:
+
+- `?? false` in `withSteps`: caught;
+- `?? false` in `rewritten`: caught;
+- a copied cache slot: caught;
+- `kinds: 0`: caught;
+- `...plan` put back ahead of the explicit fields: survived, and it is EQUIVALENT. The explicit fields after it
+  overwrite everything the spread copies, slots included, so only speed can see it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5852 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2868: SHIPPED — `traversal(...)` builds its plan in ONE pass instead of `reduce`-ing through an intermediate plan per step: Gremlin plan construction ~1.33x (a 6-step build 286-306 -> 217-222 ns), the built serving lookup 4-7%
 
 ### THE CAUSE

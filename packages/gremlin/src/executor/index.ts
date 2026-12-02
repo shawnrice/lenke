@@ -20,7 +20,7 @@ import {
   maskOfSteps,
   stepReadsPath,
 } from '../ast.js';
-import { tagsObservedFrom } from '../ast.js';
+import { tagsObservedFrom, withSteps } from '../ast.js';
 import type { Plan, Step } from '../ast.js';
 import {
   barrierProjectedBag,
@@ -1597,12 +1597,16 @@ const LOCAL_TRANSPARENT_STEPS: ReadonlySet<Step['kind']> = new Set<Step['kind']>
  * replaced, so a carried-over `true` is at worst stale and only declines an optimisation.
  */
 const rewritten = (plan: Plan, steps: readonly Step[]): Plan => ({
-  ...plan,
+  // An explicit literal, not `...plan` (item 2869): see `withSteps`. Keys in `appendStep`'s order, so every plan
+  // shares one hidden class and one JSON key order.
   steps,
+  readsPath: plan.readsPath,
   kinds: maskOfSteps(steps),
   // Recomputed for the same reason as `kinds`: `fuseLocal` inlines sub-plan steps into the top
   // level, so a rewrite can introduce a kind that CAN fault where the original plan had none.
   mayFault: anyMayFault(steps),
+  // INHERITED, and an absent flag stays ABSENT: a legacy plan's missing `mutates` must still read as "not stable".
+  mutates: plan.mutates,
   // RESET, NOT INHERITED (items 1647/1648). Object spread COPIES enumerable own symbol
   // properties, so `...plan` would hand this new plan the normalised form — and the static-check
   // verdict — of a DIFFERENT step list. The verdict is the dangerous one: a rewrite can INTRODUCE a
@@ -1959,7 +1963,7 @@ export const dropCountedProjection = (plan: Plan): Plan => {
     return plan;
   }
 
-  return { ...plan, steps: [...steps.slice(0, -2), last] };
+  return withSteps(plan, [...steps.slice(0, -2), last]);
 };
 
 export const dropCountedSelect = (plan: Plan): Plan => {
@@ -2603,10 +2607,7 @@ export const asGroupCountByKey = (plan: Plan): { plan: Plan } | undefined => {
   }
 
   return {
-    plan: {
-      ...plan,
-      steps: [...plan.steps.slice(0, -1), { kind: 'values', keys: [key] }],
-    },
+    plan: withSteps(plan, [...plan.steps.slice(0, -1), { kind: 'values', keys: [key] }]),
   };
 };
 

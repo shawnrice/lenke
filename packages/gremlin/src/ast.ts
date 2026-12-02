@@ -1133,6 +1133,24 @@ const analyzeStep = (step: Step): { reads: boolean; faults: boolean; mutates: bo
   return { reads, faults, mutates };
 };
 
+/**
+ * `{ ...plan, steps }`, as an EXPLICIT literal (item 2869). Spreading a plan goes through the engine's generic
+ * object clone, because a plan carries two symbol-keyed slots. That clone was 12.8% of a built point lookup, split
+ * between `rewritten` and the shortcut probes. A literal also gives every plan `appendStep`'s one hidden class.
+ *
+ * The four flags are INHERITED, exactly as the spread inherited them. The two cache slots are RESET, NOT copied, for
+ * `rewritten`'s reason (items 1647/1648): they describe the parent's step list, not this one.
+ */
+export const withSteps = (plan: Plan, steps: readonly Step[]): Plan => ({
+  steps,
+  readsPath: plan.readsPath,
+  kinds: plan.kinds,
+  mayFault: plan.mayFault,
+  mutates: plan.mutates,
+  [EFF_PREFIX]: undefined,
+  [EFF_CHECKED]: undefined,
+});
+
 export const appendStep = (step: Step): StepFn => {
   // Computed ONCE per step constructor, not per plan the step is appended to — and in ONE walk.
   const { reads, faults, mutates } = analyzeStep(step);

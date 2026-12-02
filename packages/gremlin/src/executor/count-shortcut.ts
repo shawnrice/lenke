@@ -1,6 +1,7 @@
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { ID, Plan, Predicate, Step } from '../ast.js';
+import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { seedForStep, seekWorthTaking } from './index-seed.js';
 import { valueDedupeFilter } from './runtime.js';
@@ -124,7 +125,7 @@ export const countShortcut = (plan: Plan, graph: Graph): number | undefined => {
   const expanded = expandRepeats(mid);
 
   if (expanded !== undefined) {
-    return countShortcut({ ...plan, steps: [source, ...expanded, last] }, graph);
+    return countShortcut(withSteps(plan, [source, ...expanded, last]), graph);
   }
 
   if (mid.length === 0) {
