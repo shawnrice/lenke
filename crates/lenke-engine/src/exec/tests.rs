@@ -46283,3 +46283,118 @@ fn an_empty_streamed_top_k_answers_with_the_general_paths_shape() {
         }
     }
 }
+
+// ---- item 2876: SizedBody splits at the DEEPEST filter of a run, not the first ----------------------
+
+/// Rows a body materializes below its DEEPEST filter, walking through `Project` / `MapSlot` / `Filter`
+/// — written out here so the oracle does not share `split_at_filter`'s code.
+fn rows_below_deepest_filter(body: &Plan, st: &Store, seed: &Batch) -> Option<usize> {
+    let mut p = body;
+    let mut below: Option<&Plan> = None;
+    loop {
+        match p {
+            Plan::Project { input, .. } | Plan::MapSlot { input, .. } => p = input,
+            Plan::Filter { input, .. } => {
+                below = Some(input);
+                p = input;
+            }
+            _ => break,
+        }
+    }
+    below.map(|b| pull_body(b, st, seed).unwrap().rows())
+}
+
+/// `dedup().by('k')` puts a `PropertyExists` filter OVER a `MapSlot` OVER the selective filter. Item
+/// 2871's split stopped at the TOP filter, so `made` counted the survivors of the deeper one and the
+/// blocks grew to the cap: 316 / 724 MiB at fanout 6 / 8 behind `cyclicPath()`, 329 behind an empty
+/// `where`. `made` must be the rows below the DEEPEST filter, and the output still `pull_body` of the
+/// whole body, row for row. Three spellings, and one whose filters both sit on top.
+#[test]
+fn sized_body_counts_rows_below_the_deepest_filter() {
+    let cyclic = cyclic_fixture();
+    // `k` is ABSENT on every fifth vertex here, so the OUTER `PropertyExists` filter really drops rows:
+    // without this fixture, a tail that forgot to re-apply it survived (every `cyclic_fixture` node has `k`).
+    let nulls = null_bearing_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let mut nested = 0;
+    let mut outer_dropped = false;
+    for (q, st) in [
+        (
+            "g.V().out().out().out().cyclicPath().dedup().by('k').count()",
+            &cyclic,
+        ),
+        (
+            "g.V().out().out().out().where(out().count().is(0)).dedup().by('k').count()",
+            &cyclic,
+        ),
+        (
+            "g.V().out().out().out().simplePath().dedup().by('k').count()",
+            &cyclic,
+        ),
+        (
+            "g.V().out().out().out().cyclicPath().has('k').dedup().by('k').count()",
+            &cyclic,
+        ),
+        (
+            "g.V().out('E').out('E').out('E').simplePath().dedup().by('k').count()",
+            &nulls,
+        ),
+    ] {
+        let plan = crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            st as &dyn crate::opt::IndexOracle,
+        );
+        let (input, _) = distinct_by_of(match &plan {
+            Plan::Aggregate { input, .. } => input,
+            other => other,
+        });
+        let (body, ids) = streaming_chain(input, st).unwrap_or_else(|| panic!("declined: {q}"));
+        // The case must really NEST filters, or it does not test the deeper split.
+        let mut filters = 0;
+        let mut p = &body;
+        while let Plan::Project { input, .. }
+        | Plan::MapSlot { input, .. }
+        | Plan::Filter { input, .. } = p
+        {
+            filters += usize::from(matches!(p, Plan::Filter { .. }));
+            p = input;
+        }
+        if filters >= 2 {
+            nested += 1;
+        }
+        let sized = SizedBody::new(&body);
+        for c in ids.chunks(7) {
+            let seed = Batch::single(Col::Nodes(c.to_vec()));
+            let (got, made) = sized.run(st, &seed).unwrap();
+            let want = pull_body(&body, st, &seed).unwrap();
+            assert_eq!(rows(&got), rows(&want), "{q}");
+            assert_eq!(
+                Some(made),
+                rows_below_deepest_filter(&body, st, &seed),
+                "{q}"
+            );
+            // Does the OUTERMOST filter drop anything here? Its input is the body minus that filter.
+            if let Plan::Filter { input, .. } = &body {
+                outer_dropped |= pull_body(input, st, &seed).unwrap().rows() > got.rows();
+            }
+        }
+    }
+    assert!(
+        outer_dropped,
+        "some case's OUTER filter must drop rows, or its re-application is untested"
+    );
+    assert!(
+        nested >= 3,
+        "the cases must nest two or more filters ({nested})"
+    );
+}

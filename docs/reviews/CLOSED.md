@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2876: SHIPPED (MEMORY) — `SizedBody` split at the FIRST filter of a run, so a selective filter UNDER another filter sized blocks on survivors again: `dedup().by('k').count()` behind `cyclicPath()` 315.88 / 723.56 -> 0.00 / 0.00 MiB at fanout 6 / 8, and behind an empty `where` 151.56 / 329.25 -> 0.00. It now splits at the DEEPEST filter
+
+### HOW IT WAS FOUND
+
+Item 2875's empty-filter audit priced `out()x3.where(out('E').count().is(0)).dedup().by('k').count()` at 329.25 MiB.
+Its plan is `Aggregate{DistinctBy{Filter{PropertyExists}{MapSlot{Filter{where}{chain}}}}}`: `by('k')` puts a
+presence filter ON TOP of the selective one. Item 2871's `split_at_filter` stopped at that top filter, so `made`
+counted the rows after the `where`. That is zero, and the blocks grew to the 65,536-source cap. This is item 2658's
+bug two levels down. Emptiness was not the trigger: the NON-empty `cyclicPath()` spelling grew 723.56 MiB through
+the same split.
+
+The other two audit rows are different causes, and neither is taken here:
+
+- `values('n').tail(3)` declines because `tail_body_infallible` does not admit a `CountSubquery`. That whitelist is
+  item 2660's deliberate fault-preservation guard, and widening it needs an infallibility proof, not a sizing fix.
+- `values('n').range(2, 5)` at 168.75 MiB: not yet traced.
+
+### THE CHANGE (`exec.rs`, `split_at_filter`)
+
+The `Filter` arm recurses first. If its input splits deeper, the result is that deeper inner part, plus this filter
+re-applied over the deeper tail. A filter only drops rows, so the tail applies the same filters to the same rows in
+the same order the body did.
+
+### MEASURED (wasm, N=20,000; time best of 3; answers identical in both arms)
+
+```text
+                                              memory F=6 / F=8 (MiB)            time F=6 / F=8 (ms)
+    where(..is(0)).dedup().by('k').count()     151.56 / 329.25 -> 0.00 / 0.00   107.8 / 247.4 -> 102.5 / 231.4
+    cyclicPath().dedup().by('k').count()       315.88 / 723.56 -> 0.00 / 0.00   143.4 / 335.7 -> 137.9 / 320.1
+    out()x3.dedup().by('k').count() (control)    0.00 /   0.00 -> unchanged     191.1 / 446.4 -> 192.9 / 445.0
+    where(..is(0)).values('k').dedup() (ctl)     0.00 /   0.00 -> unchanged     128.9 / 299.1 -> 132.5 / 301.0
+```
+
+### TEETH
+
+New `sized_body_counts_rows_below_the_deepest_filter`:
+
+- `made` equals the rows below the DEEPEST filter, counted by an INDEPENDENT walker;
+- the output equals `pull_body` of the whole body, row for row;
+- the cases cover `cyclicPath` / empty `where` / `simplePath` / `cyclicPath().has(k)`;
+- it asserts that at least 3 cases really nest two or more filters, and that some case's OUTER filter really drops
+  rows.
+
+THE OUTER-FILTER ASSERTION IS THERE BECAUSE A MUTANT SURVIVED WITHOUT IT. Dropping the re-applied outer filter from
+the tail passed: every `cyclic_fixture` node has `k`, so the `PropertyExists` filter drops nothing there. A
+`null_bearing_fixture` case (`k` absent on every fifth vertex) was added. Both mutants are now caught:
+
+- the deeper split ignored;
+- the outer filter dropped from the tail.
+
+(The first attempt to add that case failed its anchor assertion after `cargo fmt` had re-wrapped the test, and
+nothing was written. The mutant run that followed exercised the OLD test, so its "survived" verdict was discarded.
+The edit was redone with format-tolerant anchors, and only the re-run counts.)
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2333 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2875: SHIPPED (MEMORY + SPEED) — item 2874's defect in the streamed TOP-K: an EMPTY result declined (`kept?`) and the general path re-pulled the whole fan-out. `out()x3.where(out('E').count().is(0)).order().by('n').limit(10)`: 182.06 / 486.19 -> 0.00 / 0.00 MiB at fanout 6 / 8, and 4.1x faster. A sibling audit found four more drivers with the same symptom
 
 ### THE AUDIT (wasm, N=20,000, fanout 8; one always-empty filter in front of every streamed terminal step)
@@ -134158,8 +134216,8 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     order().by('n').limit(10)              486.19 MiB   <- this item
     values('n').order().limit(5)           486.19       <- this item (same driver)
-    values('n').tail(3)                    486.19       OPEN
-    dedup().by('k').count()                329.25       OPEN
+    values('n').tail(3)                    486.19       NOT this class: item 2660's infallibility whitelist (item 2876)
+    dedup().by('k').count()                329.25       DONE item 2876 (deepest-filter split, not emptiness)
     values('n').range(2, 5)                168.75       OPEN
     values.dedup / sum / min / count / fold / groupCount / group / project.dedup / dedup.count    0.00-4.06   fine
 ```

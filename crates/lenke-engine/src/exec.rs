@@ -7257,13 +7257,28 @@ fn branch_yields_values(kind: &crate::ir::PerElemKind, arms: &[Plan]) -> bool {
 /// and the body is then sized whole, as before.
 fn split_at_filter(body: &Plan) -> Option<(Plan, Plan)> {
     match body {
-        Plan::Filter { input, pred } => Some((
-            input.as_ref().clone(),
-            Plan::Filter {
-                input: Box::new(Plan::Row),
-                pred: pred.clone(),
-            },
-        )),
+        // The DEEPEST filter of the run, not the first (item 2876): `dedup().by('k')` puts a
+        // `PropertyExists` filter on top, over a `MapSlot`, over the selective `where`. Splitting at the
+        // top one counted the rows AFTER the `where` — zero when nothing survives — and the blocks grew
+        // to the cap: `out()x3.where(out().count().is(0)).dedup().by('k').count()` 329.25 MiB at fanout 8.
+        // A filter only drops rows, so the tail can re-apply this one over the deeper split's tail, in
+        // the same order the body applied them.
+        Plan::Filter { input, pred } => Some(match split_at_filter(input) {
+            Some((inner, tail)) => (
+                inner,
+                Plan::Filter {
+                    input: Box::new(tail),
+                    pred: pred.clone(),
+                },
+            ),
+            None => (
+                input.as_ref().clone(),
+                Plan::Filter {
+                    input: Box::new(Plan::Row),
+                    pred: pred.clone(),
+                },
+            ),
+        }),
         Plan::Project { input, items } => split_at_filter(input).map(|(inner, tail)| {
             (
                 inner,
