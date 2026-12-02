@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2880: SHIPPED — the `OR`-chain spelling seeds too, and it is what GQL lowers a SHORT `IN` list to: `element_id(n) IN ['v1','v2']` 8.10 -> 0.004 ms, 17 ids 63.65 -> 0.011 ms, a mixed list 28.19 -> 0.005 ms. And the 500k rewrite fuzzer caught item 2879's seed REORDERING rows through a sort tie; fixed with `NodeSeed.scan_order`
+
+### HOW IT WAS FOUND
+
+Item 2879 left one row open: the mixed list `['v1','v1','nope',5,null,'v2']` took 28 ms in both arms and did not
+seed. Its plan was not an `Expr::In` at all but an `Or` chain of `element_id(n) = <lit>`, and so are
+`IN ['v1','v2']` and a 17-element list. GQL lowers a short `IN` to the `OR` chain. So item 2879's `In` arm only ever
+reached LONG lists, and the common shape, a handful of ids, still scanned the label. CLAUDE.md's
+equivalent-spellings rule names exactly this pair: `k = $a OR k = $b` against `k IN [$a, $b]`.
+
+### THE CHANGE
+
+- `opt.rs`: `id_seek_target` gains an `Or` arm. Every disjunct must be `element_id(n) = <literal>`, in either operand
+  order (`id_eq_comparand`); ANY other disjunct declines the whole chain, because seeding from some arms of an `Or`
+  loses the rows only the other arms keep. A non-string comparand contributes nothing, and duplicates are dropped,
+  for item 2879's reasons.
+- `ir.rs` / `exec.rs`: `Plan::NodeSeed` gains `scan_order`. The GQL rewrites set it, and exec then sorts the resolved
+  ids ascending, which is the replaced `Scan`'s order. Gremlin's `g.V(ids)` keeps the requested order (`false`).
+
+### THE 500k FUZZER FOUND A REORDERING, AND IT WAS ITEM 2879'S AS MUCH AS THIS ITEM'S
+
+The first 500,000-seed run failed `optimizing_preserves_rows_across_shapes` at seed 259256: an
+`ORDER BY a, b, c SKIP 1 LIMIT 4` whose page boundary cut through a TIE. The two differing rows had equal sort keys
+and different unsorted path columns. A stable sort breaks a tie by walk order, and the seed walked in LIST order
+while the scan walked in node order, so the page kept a different tie member.
+
+By the contract that is legal: an equal-key group is a multiset (2026-11-22). But the fuzzer compares multisets
+unless the keys are total, on the premise that a rewrite PRESERVES walk order. That premise is what makes it this
+repo's most productive wrong-answer finder, so the seed was made to honour it rather than the fuzzer weakened.
+Item 2879's `IN` arm had the same latent reordering. It passed 500k only because this item's generator change
+shifted the random stream onto the failing shape.
+
+### MEASURED (FFI, 200,000 nodes, median of 25; answers identical)
+
+```text
+                                       PRE         POST
+    IN ['v1','v2']                     8.101 ms    0.004 ms
+    IN [17 ids]                       63.649       0.011      (the OR chain cost MORE than a plain scan)
+    IN mixed dup/miss/num/null        28.190       0.005
+    OR chain of 3 element_id =        11.888       0.004
+    OR with a non-id arm (declines)    4.688       4.649      unchanged: must not seed
+    IN [10k ids] (item 2879's arm)     1.482       1.524      control
+```
+
+### TEETH
+
+- `rewrite_fuzz`'s generator gains the `OR` spelling: chains of 1-5 `element_id = <lit>` disjuncts with hits,
+  misses, numbers, NULLs and repeats. A quarter of the chains carry ONE non-id disjunct (`age = k`), which the
+  rewrite must decline. It is clean at the default depth and at 500,000 seeds (107 s).
+- Mutants against `rewrite_fuzz`, all caught (3 fuzz tests fail each):
+  - a non-id disjunct skipped instead of declining, which would LOSE rows;
+  - deduplication removed;
+  - numbers accepted as ids.
+- Mutant: the scan-order sort removed. Caught by the 500k sweep at seed 259256 again, and NOT at the default depth.
+  So a deterministic test was added:
+- `a_gql_id_seed_keeps_the_scans_order_and_gremlin_keeps_its_own`:
+  - long `IN`, short `IN` and an `OR` chain, ids listed in REVERSE node order, must match the raw plan POSITIONALLY,
+    and must really seed;
+  - `g.V('9','3','6')` must keep its requested order.
+
+  Both of its mutants are caught: the sort removed, and Gremlin's seed scan-ordered.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2335 / 0 (capped);
+`rewrite_fuzz` 500k clean; `.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz`
+57 / 0; native `bun test` 1478 / 0. No TS change.
+
 ## Item 2879: SHIPPED — native `element_id(n) IN [ … ]` seeds `Plan::NodeSeed` instead of scanning the label: 10,000 ids over 200,000 nodes 9.36 -> 1.50 ms (now AHEAD of TS's 1.9), 1,000 ids 8.06 -> 0.15 ms (54x). Item 2377's "TS 5.3x faster, nothing to take" was a native FULL SCAN
 
 ### HOW IT WAS FOUND
@@ -134196,7 +134262,7 @@ and the order is deterministic within the engine.
     element_id = one id (control)       0.004      0.003
 ```
 
-OPEN, priced and not taken: a MIXED list (`['v1','v1','nope',5,null,'v2']`) takes 28 ms in BOTH arms, more than the
+~~OPEN, priced and not taken~~ DONE item 2880 (it was the `OR`-chain spelling): a MIXED list (`['v1','v1','nope',5,null,'v2']`) takes 28 ms in BOTH arms, more than the
 plain scan, and does not seed. It probably lowers to something other than an `Expr::Lit(List)`; its answer is
 correct.
 

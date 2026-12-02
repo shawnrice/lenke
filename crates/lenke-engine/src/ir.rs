@@ -597,9 +597,16 @@ pub enum Plan {
     /// — so this is `Scan(label) + Filter(element_id = id)` with the scan removed, not a
     /// label-blind seed. Gremlin's `g.V(ids)` has no label to apply and passes `None`;
     /// the GQL rewrite carries the one its `MATCH (n:L)` scanned (item 617).
+    ///
+    /// `scan_order` (item 2880): emit the nodes in NODE order — the order the `Scan` this replaces
+    /// would have produced — rather than the requested order. The GQL rewrites set it, so a
+    /// `LIMIT` through a sort TIE keeps the same rows the scan kept, and the rewrite fuzzer's
+    /// premise (an optimization preserves walk order) holds; Gremlin's `g.V(ids)` keeps the
+    /// requested order and leaves it off.
     NodeSeed {
         ext_ids: Vec<String>,
         label: Option<String>,
+        scan_order: bool,
     },
     /// Seed slot 0 with the ONE node at an end of the live edge whose external id is
     /// `ext` — the single node an `Expand` can start from if the hop is only ever going to

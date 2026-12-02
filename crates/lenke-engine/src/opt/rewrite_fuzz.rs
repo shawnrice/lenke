@@ -967,6 +967,59 @@ fn gen_pred_kind(rng: &mut Lcg, slot: usize, selective: bool, kind: usize) -> Ex
         // elements are what the rewrite must get EXACTLY right: DUPLICATES (an id repeated — `IN` is
         // membership, a seed that kept both would emit the node twice), NUMBERS (match no external
         // id), a NULL (only turns a miss into UNKNOWN), MISSES, and an empty list.
+        // Item 2880: the `OR`-chain spelling — also what GQL lowers a SHORT `IN` list to. A quarter of
+        // the chains carry ONE non-id disjunct (`age = k`): the rewrite must DECLINE those, because
+        // seeding from the id arms alone would lose the rows only the other arm keeps.
+        10 if rng.below(4) == 0 => {
+            let id_eq = |rng: &mut Lcg, prev: &[Value]| -> (Expr, Value) {
+                let v = match rng.below(8) {
+                    0 => Value::Num(f64::from(rng.below(NODES as usize) as u32)),
+                    1 => Value::Null,
+                    2 if !prev.is_empty() => prev[rng.below(prev.len())].clone(),
+                    _ => Value::Str(rng.below(NODES as usize + 4).to_string().into()),
+                };
+                let call = Expr::Call {
+                    name: "element_id".into(),
+                    args: vec![Expr::Slot(slot)],
+                };
+                let (left, right) = if rng.below(2) == 0 {
+                    (call, Expr::Lit(v.clone()))
+                } else {
+                    (Expr::Lit(v.clone()), call)
+                };
+                (
+                    Expr::Compare {
+                        op: CompareOp::Eq,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    v,
+                )
+            };
+            let mut seen: Vec<Value> = Vec::new();
+            let (mut chain, v) = id_eq(rng, &seen);
+            seen.push(v);
+            let mixed = rng.below(4) == 0;
+            let n = 1 + rng.below(4);
+            for i in 0..n {
+                let d = if mixed && i == n / 2 {
+                    Expr::Compare {
+                        op: CompareOp::Eq,
+                        left: Box::new(Expr::Prop {
+                            slot,
+                            key: "age".into(),
+                        }),
+                        right: Box::new(Expr::Lit(Value::Num(f64::from(rng.below(10) as u32)))),
+                    }
+                } else {
+                    let (d, v) = id_eq(rng, &seen);
+                    seen.push(v);
+                    d
+                };
+                chain = Expr::Or(Box::new(chain), Box::new(d));
+            }
+            chain
+        }
         10 if rng.below(3) == 0 => {
             let mut items: Vec<Value> = Vec::new();
             for _ in 0..rng.below(6) {

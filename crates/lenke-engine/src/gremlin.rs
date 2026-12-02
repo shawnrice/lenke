@@ -1642,6 +1642,7 @@ impl Parser {
                     Plan::NodeSeed {
                         ext_ids,
                         label: None,
+                        scan_order: false,
                     }
                 } else {
                     self.expect(&Tok::RParen)?;

@@ -21035,6 +21035,7 @@ fn seed_cost_by_entry_point() {
             Box::new(|_| Plan::NodeSeed {
                 ext_ids: vec![],
                 label: None,
+                scan_order: false,
             }),
         ),
         (
@@ -21042,6 +21043,7 @@ fn seed_cost_by_entry_point() {
             Box::new(|i| Plan::NodeSeed {
                 ext_ids: vec![format!("absent{i}")],
                 label: None,
+                scan_order: false,
             }),
         ),
         (
@@ -21049,6 +21051,7 @@ fn seed_cost_by_entry_point() {
             Box::new(|i| Plan::NodeSeed {
                 ext_ids: vec![(i % ROWS).to_string()],
                 label: None,
+                scan_order: false,
             }),
         ),
         (
@@ -21056,6 +21059,7 @@ fn seed_cost_by_entry_point() {
             Box::new(|i| Plan::NodeSeed {
                 ext_ids: (0..64).map(|k| ((i * 64 + k) % ROWS).to_string()).collect(),
                 label: None,
+                scan_order: false,
             }),
         ),
         (
@@ -46468,4 +46472,47 @@ fn a_capped_streams_blocks_are_bounded_by_rows_materialized() {
             "{q}: a block materialized {max_made} rows (target 50, 64 per source)"
         );
     }
+}
+
+// ---- item 2880: a GQL id seed emits rows in the SCAN's order; Gremlin's g.V(ids) keeps its own ------
+
+/// The GQL `element_id` rewrites replace `Scan(label) + Filter`, so they must yield the scan's row
+/// ORDER: a `LIMIT` through a sort tie keeps whichever rows the walk reached first, and the rewrite
+/// fuzzer found exactly that at 500,000 seeds (seed 259256) when the seed followed the LIST's order.
+/// Positional, against the raw plan, with the ids listed in REVERSE node order, in both spellings (a
+/// long `IN` and the `OR` chain a short `IN` lowers to). Gremlin's `g.V(ids)` is the other contract —
+/// it keeps the requested order — and must not change.
+#[test]
+fn a_gql_id_seed_keeps_the_scans_order_and_gremlin_keeps_its_own() {
+    let st = cyclic_fixture();
+    let seq = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slots[0].value_at(i)))
+            .collect()
+    };
+    let ids: Vec<String> = (0..40).rev().map(|i| format!("'{i}'")).collect();
+    for q in [
+        format!("MATCH (n:P) WHERE element_id(n) IN [{}] RETURN n.k AS k", ids.join(",")),
+        format!("MATCH (n:P) WHERE element_id(n) IN [{}] RETURN n.k AS k", ids[..5].join(",")),
+        "MATCH (n:P) WHERE element_id(n) = '9' OR element_id(n) = '3' OR element_id(n) = '6' RETURN n.k AS k"
+            .to_string(),
+    ] {
+        let raw = crate::gql::parse(&q).unwrap();
+        let opt = optimized(&q, &st);
+        assert!(format!("{opt:?}").contains("NodeSeed"), "the rewrite must fire: {q}");
+        let want = seq(&pull(&raw, &st, false).unwrap());
+        assert!(want.len() > 1, "{q}");
+        assert_eq!(seq(&pull(&opt, &st, false).unwrap()), want, "{q}");
+    }
+    let plan = crate::gremlin::parse("g.V('9', '3', '6').values('k')").unwrap();
+    let got = seq(&pull(&plan, &st, false).unwrap());
+    let one = |id: &str| -> String {
+        let p = crate::gremlin::parse(&format!("g.V('{id}').values('k')")).unwrap();
+        seq(&pull(&p, &st, false).unwrap()).remove(0)
+    };
+    assert_eq!(
+        got,
+        vec![one("9"), one("3"), one("6")],
+        "g.V(ids) keeps the requested order"
+    );
 }

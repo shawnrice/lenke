@@ -1146,7 +1146,11 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             batch.lineage = lineage;
             batch
         }
-        Plan::NodeSeed { ext_ids, label } => {
+        Plan::NodeSeed {
+            ext_ids,
+            label,
+            scan_order,
+        } => {
             // Resolve each external id to a LIVE node; an unknown/deleted id is
             // silently dropped (Gremlin `g.V(<missing>)` yields nothing for it).
             //
@@ -1155,11 +1159,16 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // and not a bucket scan. It makes the seed equivalent to the
             // `Scan(label) + Filter(element_id = id)` that `opt` rewrote away; without it a
             // labelled GQL point lookup would return a node of the WRONG label.
-            let ids: Vec<u32> = ext_ids
+            let mut ids: Vec<u32> = ext_ids
                 .iter()
                 .filter_map(|e| store.node_by_ext(e).filter(|&id| store.is_alive(id)))
                 .filter(|&id| label.as_ref().is_none_or(|l| store.is_labeled(id, l)))
                 .collect();
+            // The order the replaced `Scan` produced (item 2880): node ids ascend in a label bucket
+            // and in the whole-graph scan alike.
+            if *scan_order {
+                ids.sort_unstable();
+            }
             let lineage = track.then(|| Lineage::seed(&ids));
             let mut batch = Batch::single(Col::Nodes(ids));
             batch.lineage = lineage;

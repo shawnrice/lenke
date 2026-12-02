@@ -2283,6 +2283,28 @@ fn seed_from_pinned_edge_id(plan: &Plan) -> Option<Plan> {
 /// and the heap-backed case tracks the inline one (5.63 against a 5.76 control, 3.09 floor).
 /// So a symbolic-`Expr` rewrite resolving the id once per batch would buy, at most, the
 /// ordering case above. Price it against that number, not against 619's 2,274 µs.
+/// The literal an `element_id(n) = <literal>` disjunct compares against (either operand order), or
+/// `None` when the disjunct is anything else.
+fn id_eq_comparand(pred: &Expr) -> Option<&Value> {
+    let Expr::Compare {
+        op: CompareOp::Eq,
+        left,
+        right,
+    } = pred
+    else {
+        return None;
+    };
+    let (call, v) = match (left.as_ref(), right.as_ref()) {
+        (e, Expr::Lit(v)) => (e, v),
+        (Expr::Lit(v), e) => (e, v),
+        _ => return None,
+    };
+    let Expr::Call { name, args } = call else {
+        return None;
+    };
+    (name == "element_id" && args.len() == 1 && matches!(args[0], Expr::Slot(0))).then_some(v)
+}
+
 fn id_seek_target(pred: &Expr) -> Option<Vec<String>> {
     // `element_id(n) IN [ … ]` (item 2879): a literal list of ids seeds the same `NodeSeed`, one id per
     // DISTINCT string element. A native scan filtered the whole label instead — 9.4 ms for 10,000 ids
@@ -2310,6 +2332,26 @@ fn id_seek_target(pred: &Expr) -> Option<Vec<String>> {
             })
             .filter(|s| seen.insert(s.clone()))
             .collect();
+        return Some(ids);
+    }
+    // The `OR`-chain spelling (item 2880): `element_id(n) = 'a' OR element_id(n) = 'b' …`, which is also
+    // what GQL lowers a SHORT `IN` list to — `IN ['v1','v2']` and a 17-element list both reached the
+    // planner as `Or` chains and scanned the label, so item 2879's `In` arm only ever saw long lists.
+    // Every disjunct must be an `element_id(n) = <literal>`, in either operand order; anything else
+    // declines the whole chain, because seeding from SOME arms of an `Or` would lose the others' rows. A
+    // non-string comparand contributes nothing, for the `In` arm's reasons, and duplicates are dropped.
+    if let Expr::Or(_, _) = pred {
+        let mut disjuncts = Vec::new();
+        flatten_or(pred.clone(), &mut disjuncts);
+        let mut seen = std::collections::HashSet::new();
+        let mut ids = Vec::new();
+        for d in &disjuncts {
+            if let Value::Str(s) = id_eq_comparand(d)? {
+                if seen.insert(s.to_string()) {
+                    ids.push(s.to_string());
+                }
+            }
+        }
         return Some(ids);
     }
     let Expr::Compare {
@@ -4177,6 +4219,7 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                         Plan::NodeSeed {
                             ext_ids: ext,
                             label: l,
+                            scan_order: true,
                         },
                         true,
                     )
@@ -4246,6 +4289,7 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                         Seed::Id(ext) => Plan::NodeSeed {
                             ext_ids: ext,
                             label: l,
+                            scan_order: true,
                         },
                         Seed::Index(key, value) => Plan::IndexSeek {
                             label: l,
