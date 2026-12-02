@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2837: REGRESSION PASS over items 2829-2836 (the Gremlin far-seek campaign): `bench:gremlin` level within noise, every answer the same; the one 1.60x in-sweep row isolates to 1.01x
+
+### WHY THIS INSTRUMENT
+
+The campaign added index checks to UNINDEXED Gremlin paths. One is `farSeek` in `filteredHopCount` and the distinct
+count. Another is `seed: true` in `asVertexFilters`, which now asks the index. `seedFromIndex` now routes `V().hop…` to
+`seedFromFarIndex`, and the two-hop `pairSlotWalk` gained a per-edge `live?.[d + 1][far]` check. `bench:gremlin`
+(200,000 vertices / 1,000,000 edges, no index) measures exactly those paths. `bench:usage`'s TS Gremlin row is a
+START seek (`V().hasLabel().has(name).values()`), which none of 2829-2836 reach.
+
+### SWEEP (TS only, PRE = gremlin `src` at `735a5ebe`, before item 2829; POST = HEAD; PRE, POST, PRE, POST)
+
+Each arm is asserted by `seedFromFarIndex` occurrences in the built dist: 0 for PRE, at least 1 for POST. The tree was
+restored by a trap. Every row answered `same` in all four runs. Rows at or above 1 ms, min of the rounds:
+
+```text
+    all rows                                  0.96-1.07  except:
+    V().out() [bare]                          1.60  (PRE read 7.1 then 4.5 — one outlier)
+    V().has().out().count()                   1.11
+    V().out().out().id()                      1.07
+```
+
+### ISOLATED (one row per process, 9 reps, three order-alternated rounds; a control the changes do not reach)
+
+```text
+    V().out() [bare]                PRE 7.0 7.0 7.3      POST 7.3 7.1 7.1      1.01
+    V().out().out().id()            PRE 78.8 82.3 84.3   POST 81.3 82.3 97.1   1.03
+    V().out().out().values(age)     PRE 87.4 86.5 86.2   POST 86.0 81.2 90.3   0.94
+    V().has().out().count()         PRE 22.3 22.9 23.0   POST 22.4 22.2 22.9   1.00
+    V().out().values(age)  control  PRE 56.1 55.8 55.1   POST 57.2 55.4 57.7   1.01
+```
+
+### VERDICT
+
+There is no regression. The per-edge `live` check on the two-hop walk prices inside noise: the two rows it reaches move
+in opposite directions, 1.03 and 0.94. No code change.
+
 ## Item 2836: SHIPPED — Gremlin's two-hop VALUES walk masks each level to slots that can reach an index seed: `g.V().out('KNOWS').out('KNOWS').has('uid', k).values('k')` 4.8 ms -> 0.25 ms at 20,000 vertices (~20x), rows and order unchanged
 
 ### THE CAUSE
