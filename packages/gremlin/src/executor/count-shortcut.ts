@@ -1128,6 +1128,33 @@ const edgeHopSeededCount = (
   return n;
 };
 
+/**
+ * The far vertices an index serves for one of these filters, or `undefined` to scan (item 2829). The cheapest
+ * worthwhile seek among the filters wins; `seekWorthTaking` is the same admission every Gremlin seek uses.
+ */
+const farSeek = (
+  filters: readonly Extract<Step, { kind: 'has' }>[],
+  graph: Graph,
+): Iterable<Vertex> | undefined => {
+  const { vertexPropertyIndex: index, verticesById } = graph;
+  const { size } = verticesById;
+  let best: { count: number; build: () => ReadonlySet<Vertex> } | null = null;
+
+  for (const f of filters) {
+    if (!seekWorthTaking(f, index, size)) {
+      continue;
+    }
+
+    const c = seedForStep(f, index);
+
+    if (c !== null && (best === null || c.count < best.count)) {
+      best = c;
+    }
+  }
+
+  return best?.build();
+};
+
 const filteredHopCount = (hop: Step, rest: readonly Step[], graph: Graph): number | undefined => {
   // `both` IS `out` PLUS `in`, EXACTLY, AND THE SELF-LOOP NEEDS NO CORRECTION (item 1087).
   //
@@ -1279,7 +1306,11 @@ const filteredHopCount = (hop: Step, rest: readonly Step[], graph: Graph): numbe
   if (hop.labels.length === 1 || graph.multiTypeEdgeCount === 0) {
     let n = 0;
 
-    for (const v of graph.vertices) {
+    // SEEK THE FAR END WHEN AN INDEX SERVES ONE OF ITS FILTERS (item 2829): the count is the hop degree summed
+    // over far vertices passing every filter, and an indexed equality picks those out directly — every filter
+    // still runs per candidate below, exactly as on the scan. `g.V().out('T').has('uid', k).count()` read
+    // 257-563 us over 50,000 vertices for an answer that is one vertex's in-degree.
+    for (const v of farSeek(filters, graph) ?? graph.vertices) {
       // THE VERTEX'S OWN BOX, not a hash of its id into the graph's map (item 591). This rung read
       // `edgesToByLabel.get(v.id)` while `startFilteredHopCount` three functions below has read
       // the box since it was written — one rung in this file learned the lesson and its neighbour

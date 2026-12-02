@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2829: SHIPPED — Gremlin's far-filtered hop count SEEKS an indexed far filter: `g.V().out('KNOWS').has('uid', k).count()` 570 µs -> 7.4 µs at 50,000 vertices (~77x); with the index it had been SLOWER than without (563 vs 257 µs)
+
+### HOW IT WAS FOUND
+
+The audit carried to Gremlin (`grem2829.ts`, 50,000 x 5, each traversal on the same graph with and without a `uid`
+hash index): every START-seeked shape uses the index (14-44 µs indexed against 300-1,600 µs unindexed, same answers) —
+but `V().out('KNOWS').has('uid', k).count()` read 563 µs indexed and 257 µs unindexed: the index bought nothing, and the
+answer is one vertex's in-degree. `filteredHopCount` (`count-shortcut.ts`) iterated every vertex and tested the far
+filters on each (`vertices` 15% + the rung 13% of the profile).
+
+Item 661 recorded `V().out().has().count()` as a SHARED FLOOR; that stands for the UNINDEXED predicate it measured
+(`age > 44`), which this change does not touch — `seekWorthTaking` declines without an index, so the scan runs as before.
+
+### THE CHANGE (`packages/gremlin/src/executor/count-shortcut.ts`)
+
+`farSeek(filters, graph)`: the cheapest worthwhile index seek among the far `has` filters (`seekWorthTaking` +
+`seedForStep`, the admission every Gremlin seek uses), or `undefined`. The single-type branch's vertex loop iterates it
+when present; EVERY filter still runs per candidate, so a seek on one conjunct of several is exact. The multi-typed
+branch walks edge buckets and is unchanged.
+
+### MEASURED (`grem2829.ts`, 50,000 x 5, same answers)
+
+```text
+    FAR: out().has(uid).count     indexed 570.2 -> 7.4 us     unindexed 249.8-544.4 us (noise; unchanged route)
+    start-seeked shapes            unchanged (14-44 us indexed)
+```
+
+### TEETH
+
+New `far-seek-count.test.ts`: 60 random multigraphs built with and without the index; `out` / `in_` / `both`; the
+indexed equality alone, with a second unindexed filter (which the seek over-approximates) and with a far `hasLabel`;
+540 comparisons, the seek path REACHED 720 times. A mutant returning a strict SUBSET of the seeded candidates fails;
+two mutants changing WHICH seek is chosen (first filter only; the costliest) SURVIVE and are EQUIVALENT — every filter
+is re-applied per candidate, so the choice is cost, not answer.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2940 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2828: SHIPPED — the OPTIONAL hop PROJECTION seeks a filtered anchor too (item 2827's twin): one indexed anchor at 50,000 vertices 2,366-2,751 µs -> 2.9-4.2 µs (~650-800x)
 
 ### THE CAUSE
