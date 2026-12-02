@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2910: SHIPPED (6.8-14x) — `project(keys…).by(…)` is a hop-chain projection when every `by` is none / `identity` / a property key: 3-hop `project('a').by('k').count()` 1209-1241 -> 174-184 ms, two-hop rows 383-408 -> 29-40. A `by(traversal)` still declines (383-415 -> 391-400, flat). Output byte-identical; rows fresh
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- **`element-rows.ts` gains `projectRow`.** It is `projectStep`'s loop with `evalBy`'s two arms inlined for a vertex:
+  - identity: the vertex itself;
+  - key: `Object.hasOwn(bag, key) ? bag[key]`, else the key is OMITTED (TinkerPop's `{}`, not a filter).
+- **The gate.** `projectBysFusable` admits only bys needing no graph or run context. `evalBy`'s other arms (a
+  traversal, a token, a column) need `applyPlanToStream`, `ctx` or tokens, so they keep the generic path.
+- **`hop-chain-values.ts`.** `projectionOf` gains `project` on the same fresh-row-per-visit construction as item
+  2909's `valueMap` (`pick: far => far`, `row: projectRow`).
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 5 lacking `n`, fanout 4, median of 5, 2 alternated rounds)
+
+```text
+                                             PRE               POST
+    x3 project('a').by('k').count            1209.0 / 1241.4   183.7 / 174.4
+    x2 project('a','b').by('k').by('n') rows  393.2 /  383.4    40.5 /  35.8   800,000 distinct, same hash
+    x2 project('a','v').by('n') rows (v = vertex)  400.1 / 408.0   29.5 / 28.9   same hash
+    x2 project('a').by(values('k')) (DECLINES)     383.4 / 414.8  391.5 / 399.7
+    x3 values(k).sum  (ctl)                    32.5 /  32.8     32.1 /  31.8
+```
+
+### TEETH (`executor/hop-chain-project.test.ts`, new)
+
+The oracle is `identity()` before `project(...)`. Rows compare as a multiset of JSON at 2-3 hops over five forms,
+including an absent key and an identity `by`. Checked directly:
+
+- every row a fresh object;
+- an absent key OMITTED;
+- identity yielding the very vertex object;
+- the route: a key `by` takes the walk, `by(values('k'))` declines it;
+- `count`, across cursor chunks.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    absent key kept as `undefined`        1 fail — ONLY the direct check: JSON drops undefined values, so the
+                                           multiset comparisons CANNOT see {a: undefined} against {}
+    identity yields the id               5 fail
+    gate admits a traversal by           1 fail (the route test)
+    by index off by one                 10 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3127 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2909: SHIPPED (6.5-9.5x) — `valueMap(…)` is a hop-chain projection: the walk carries the far vertex and `mapWalk` builds a FRESH map per row. 3-hop `valueMap(k).count()` 1176-1219 -> 128-133 ms, 2-hop `valueMap()` rows 379-383 -> 40.5-41.3, `valueMap(true, 'n')` rows 478-486 -> 69-74. Output byte-identical; every row a distinct object
 
 ### WHY NOT BUILD THE MAP IN `pick`
@@ -134404,7 +134451,7 @@ pipeline at ~1.2 s. Each needs a multi-emit or map-building projection, not a sc
     sum (floor) 33.2     is(gt50).count 4.7 (already rewritten)
     is(gt50) then: sum 124.2  dedupe.count 130.0  max 135.6  groupCount 129.3   <- this item
     element projections: ~~label().groupCount 1137~~ (2906: 44)  ~~values(k,n).sum 1224~~ (2907: 101)  ~~valueMap(k).count 1195~~ (2909: 130)
-                         project('a').by('k').count 1285                           <- OPEN, next
+                         ~~project('a').by('k').count 1285~~ (2910: 180)                           <- OPEN, next
     smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  id().dedupe.count 87.6   (open)
 ```
 

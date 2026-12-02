@@ -4,6 +4,8 @@
  */
 import type { Edge, Vertex } from '@lenke/core';
 
+import type { By } from '../ast.js';
+
 /** The first label in INSERTION order (a `Set` keeps it), or `undefined` for none. */
 export const firstLabel = (s: ReadonlySet<string>): string | undefined => {
   for (const l of s) {
@@ -64,6 +66,52 @@ export const valueMapRow = (
     : {};
 
   copyProps(out, el.properties, keys);
+
+  return out;
+};
+
+/**
+ * The `by` modulators a fused `project()` can evaluate WITHOUT graph or run context (item 2910): none
+ * (identity), `identity`, or a property `key`. Anything else (a traversal, a token, a column) declines.
+ */
+export const projectBysFusable = (
+  keys: readonly string[],
+  bys: readonly By[] | undefined,
+): boolean => {
+  for (let i = 0; i < keys.length; i += 1) {
+    const by = bys?.[i];
+
+    if (by !== undefined && by.kind !== 'identity' && by.kind !== 'key') {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
+ * One `project(keys…).by(…)` row for a VERTEX — `projectStep`'s loop with `evalBy`'s identity and key
+ * arms inlined (item 2910): identity is the vertex itself; a key reads the bag with `Object.hasOwn`, and an
+ * absent key is OMITTED from the row (TinkerPop keeps the traverser with `{}`, it does not filter). A FRESH
+ * object per call, for the reason `valueMapRow` gives. Only reached for bys `projectBysFusable` admits.
+ */
+export const projectRow = (
+  el: Vertex,
+  keys: readonly string[],
+  bys: readonly By[] | undefined,
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  const bag = el.properties;
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const by = bys?.[i];
+
+    if (by === undefined || by.kind === 'identity') {
+      out[keys[i]] = el;
+    } else if (by.kind === 'key' && Object.hasOwn(bag, by.key)) {
+      out[keys[i]] = bag[by.key];
+    }
+  }
 
   return out;
 };

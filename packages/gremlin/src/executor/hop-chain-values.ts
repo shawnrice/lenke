@@ -2,7 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { type ChainCsr, chainCsrFor, collectVertexFilters } from './count-shortcut.js';
-import { valueMapRow } from './element-rows.js';
+import { projectBysFusable, projectRow, valueMapRow } from './element-rows.js';
 import type { HopValues } from './hop-values.js';
 import { seedForStep, seekWorthTaking } from './index-seed.js';
 import { labelOf } from './runtime.js';
@@ -960,6 +960,19 @@ const projectionOf = (
       drops: false,
       consumed: 1,
       row: (far) => valueMapRow(far as Vertex, keys, tokens),
+    };
+  }
+
+  // `project(keys…).by(…)` (item 2910), for bys needing no graph or context — identity or a property key;
+  // the same fresh-row-per-visit construction as `valueMap`.
+  if (proj.kind === 'project' && projectBysFusable(proj.keys, proj.bys)) {
+    const { keys, bys } = proj;
+
+    return {
+      pick: (far) => far,
+      drops: false,
+      consumed: 1,
+      row: (far) => projectRow(far as Vertex, keys, bys),
     };
   }
 
