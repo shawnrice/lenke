@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2840: AUDIT — item 2838's lesson applied to GQL: NO index cliff. 33 far-filter shapes (depths 1-4 by seven tails, plus var-length, ANY SHORTEST, undirected and OPTIONAL) are all faster with the index, up to ~8,000x; answers are the same multisets
+
+### WHY
+
+Item 2838 found a Gremlin count that an index made ~5,000x SLOWER, and that a regression pass without an index could not
+see. The TS GQL engine has the same kinds of reversal and seek rungs, so the same question needed asking there.
+
+### THE SWEEP (`gql2840.ts`, 20,000 x 5, the same graph with and without a hash index on `uid`)
+
+The shapes are `MATCH (a:Person)-[:KNOWS]->…->(b:Person WHERE b.uid = $k)` at depths 1-4, with seven tails: `count`,
+projection, `DISTINCT`, grouped, `sum`, `LIMIT` and `ORDER BY … LIMIT`. Then `->{1,3}` var-length count and
+projection, `ANY SHORTEST` to depth 4, an undirected 2-hop count, and an OPTIONAL far filter. A row counts as a CLIFF if
+it is more than 2x slower indexed (and over 200 µs).
+
+```text
+    cliffs                       0
+    far1..far4 counts            300 / 43 / 95 / 196 us indexed   vs 1,147 / 412 / 841 / 703 us unindexed
+    far2..far4 row tails         33-793 us indexed                vs 3.5 ms - 4.77 s unindexed
+    ANY SHORTEST {1,4} count     550 us                           vs 4.64 s
+    var-length {1,3} count       1,323 us                         vs 2,044 us — the narrowest margin, still a win
+```
+
+### CORRECTNESS (`gql2840b`, 1,500 x 3, `uid` repeated so several vertices match)
+
+Sixteen depth-and-tail shapes plus var-length, each run on 15 values of `k`, indexed against unindexed. That is 255
+comparisons over 14,379 rows. The four tails are projection, `DISTINCT`, grouped and `RETURN a, b`.
+
+```text
+    multiset mismatches          0
+    positional differences       255 of 255 — the indexed plan walks from the far end, so rows arrive in another order
+```
+
+Row order of an unordered result is unspecified, and the contract is the multiset, so a positional difference is
+expected. The sweep's `DIFF` marks were that order, not values.
+
+### VERDICT
+
+The GQL engine has no index cliff on these shapes, and no change is needed. The Gremlin cliff was specific to
+`reversedTrailCount` declining a seekable start.
+
 ## Item 2839: SHIPPED — Gremlin's 3+ hop VALUES walk uses item 2836's live masks: `g.V().out(T)x3.has('uid', k).values('k')` 23.2 ms -> 0.31 ms at 20,000 vertices (~75x), `in.out.in.has(uid).id()` 22.5 -> 0.26 ms; rows and order unchanged
 
 ### THE CHANGE
