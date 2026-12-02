@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2834: AUDIT — item 2833's vacuous-vertex-equality finding hid NO wrong answer: every suite passes with element equality made observable (core 511, gremlin 2944, gql 5852, native 1478; 0 fail)
+
+### THE QUESTION
+
+Item 2833 found that Bun's `toStrictEqual` / `toEqual` call ANY two `Vertex` (or `Edge`) objects equal. Elements keep
+their state in `#private` fields and getters, so they have no own enumerable properties to compare. Any oracle test
+comparing element rows therefore passed whatever the rows were. Grepping cannot say which of the repo's thousands of
+`toEqual` sites see elements, so the question needed a dynamic answer: is a wrong answer hiding behind one?
+
+### THE CENSUS (never committed)
+
+Both element constructors (`core/src/core/Vertex.ts`, `Edge.ts`) temporarily gained an own, ENUMERABLE getter
+`__census`. It returns `id|sorted labels|JSON(properties)`, plus `from>to` for an edge, read live, so a later property
+write is seen. With it, equality compares elements by content. The steps:
+
+1. Rebuild core: tests resolve `@lenke/core` to `dist`.
+2. Check it is live: `Object.keys(v)` returns `["__census"]`.
+3. Check it has teeth: a throwaway test asserting `[a]` strict-equals `[b]` for two different vertices FAILS under it.
+4. Run every suite.
+
+```text
+    core      511 pass  0 fail
+    gremlin  2944 pass  0 fail
+    gql      5852 pass  0 fail
+    native   1478 pass  0 fail
+```
+
+Then both files were restored byte-identically (`git diff --quiet`) and core rebuilt; `Object.keys(v)` is `[]` again.
+
+### VERDICT
+
+No element comparison in the four suites was hiding an inequality, and no test or code change is needed. The rule
+stands for NEW oracles: compare element rows through `JSON.stringify`, or map them to ids. The census can be re-run in
+minutes: patch the two constructors, rebuild core, run the suites, restore and rebuild.
+
 ## Item 2833: SHIPPED — Gremlin's GENERAL executor prunes `V()`'s starts to those that can reach an index seed: `V().out(T).has('uid', k).path()` 22.8 ms -> 0.26 ms at 20,000 vertices (~88x); `valueMap` 16.2 -> 0.13 ms, `dedupe().values()` 17.3 -> 0.12 ms, `limit(1)` 3.2 -> 0.05 ms — rows, paths and ORDER unchanged
 
 ### HOW IT WAS FOUND
@@ -134211,7 +134246,7 @@ equal.** A vertex keeps its state in private fields and getters, so it has no ow
 and path row compared that way was vacuous: the mutant printed `v9…v0` against the oracle's `v0…v9`, and the assertion
 passed. The file now compares rows through `JSON.stringify`, which serializes a vertex as its id, labels and
 properties, and the mutant is caught. Items 2829-2832's comparisons were counts, values and ids, so they were not
-affected. Three other gremlin test files use `toStrictEqual` on `toArray` output and are unaudited for vertex rows.
+affected. ~~Three other gremlin test files use `toStrictEqual` on `toArray` output and are unaudited for vertex rows.~~ Item 2834 audited every suite dynamically: none hides a wrong answer.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2944 / 0; `bun run fuzz` 57 / 0; native `bun test`
 1478 / 0. No Rust change. CI green on items 2831 and 2832; 2830's run was cancelled when 2831's superseded it.
