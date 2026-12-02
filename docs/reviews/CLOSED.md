@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2819: SHIPPED — a ~1,500x EQUIVALENT-SPELLING GAP closed: `MATCH ANY SHORTEST (a)…(b) WHERE element_id(a) = $k RETURN count(*)` scanned every vertex (6.55-6.61 ms) while the inline spelling took 20 µs; the rung now SEEKS the compiled start node — 4.0-4.4 µs
+
+### HOW IT WAS FOUND
+
+Following item 2818's lesson — price each CSR route on its NARROWEST caller — on item 2815's narrow ANY SHORTEST. A
+single-seed probe (`seed2819*.ts`, 200,000 x 5, 2,000 ops) showed no 2815 effect at all, because the spelling decided
+the route:
+
+```text
+    (a:Person WHERE element_id(a) = $k)  inline     20.5 us/op   (another route, which seeks)
+    (a:Person) … WHERE element_id(a) = $k  clause   6,365 / 6,454 us/op (pre-2815)  6,609 / 7,393 (2815)
+```
+
+`shortestEndpointCount` (`shortest-endpoint-count.ts`, item 2151) iterated `candidateVertices(startLabel)` and ran
+`inlineHolds` on all 200,000 — no seek, for any predicate. Exactly CLAUDE.md's "equivalent spellings must cost the same"
+failure, and invisible to every correctness test. The bench row `ANY SHORTEST 1-6 hops` filters an UNINDEXED property,
+so it could not show it either.
+
+### THE CHANGE
+
+The detector now receives the compiled clauses (`rewrites.ts`) and, when there is a start predicate, calls
+`seekedSeeds(graph, compiledStart, …)` — the same seeding `walkLevelCount` uses, which sees a clause `WHERE` on the start
+because `compileLinear` attaches it to that node. A seeked handful takes the per-vertex BFS (no |V|-sized scratch); each
+seed is still label-checked and predicate-checked, because a seek on ONE conjunct over-approximates a conjunction. No
+seek (no index, or not worth it) falls through to the existing paths unchanged.
+
+### MEASURED (same session, alternated, each arm asserted by its comment line and rebuilt)
+
+```text
+                                              HEAD               POST
+    single-seed clause-WHERE probe (us/op)    6,551 / 6,614      4.4 / 4.0      same checksum (31,470)
+    ANY SHORTEST 1-6 hops (ms)                5.2 / 5.3          5.7 / 5.3      (unindexed: nothing to seek)
+    ANY SHORTEST count, no WHERE (ms)         9.2 / 8.6          8.9 / 8.7      (no predicate)
+```
+
+### TEETH
+
+New block in `shortest-endpoint-count.test.ts`: 30 random graphs with a hash index on `tag`, both directions, four
+start predicates — indexed equality, `element_id`, `IN`, and a COMPOUND `tag = x AND element_id(a) <> …` — each asked
+three times against `ORDER BY` (refused by the rung, so the general matcher answers); the seek path REACHED 486 times.
+Mutants: dropping the label check on seeds caught; dropping the predicate re-check SURVIVED until the compound case was
+added (every single-conjunct seek is exact) and is caught by it; dropping the seek altogether survives — it changes
+cost, not answers, and the probe above is its guard.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5850 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2818: REGRESSION FOUND AND FIXED — items 2805/2806 made an INDEX-SEEKED hop count 1.4-1.5x slower (`bench:usage` `interleaved: write + traversal` 388-411k -> 254-283k ops/s); the CSR degree is now taken only when no seek narrowed the sources: 383-394k, back at the pre-stretch figure
 
 ### HOW IT WAS FOUND

@@ -3041,7 +3041,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
   return {
     clauses,
     varLengthCount: detectVarLengthCount(fast, clauses),
-    shortestEndpointCount: detectShortestEndpointCount(fast),
+    shortestEndpointCount: detectShortestEndpointCount(fast, clauses),
     countShortcut: detectCountShortcut(fast, clauses),
     /*
      * The GROUPED optional-hop count (item 2123), above its ungrouped sibling because it is the

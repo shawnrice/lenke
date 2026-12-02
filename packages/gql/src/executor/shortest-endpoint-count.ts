@@ -32,12 +32,13 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr, LabelExpr, PathPattern } from '../ast.js';
 import { candidateVertices, matchesLabel } from '../graph-queries.js';
-import type { Params, Row } from './core.js';
+import type { CClause, Params, Row } from './core.js';
 import type { CsrTables } from './csr-cache.js';
 import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import type { InlinePred } from './inline-gate.js';
 import { inlineHolds } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
+import { seekedSeeds } from './matching.js';
 import { chainGatesOf, countStarColumn, gateWith } from './shortcuts.js';
 
 /** The pattern shapes this rung answers, with everything it needs pulled out. */
@@ -401,6 +402,7 @@ const reachableCountCsr = (
 
 export const detectShortestEndpointCount = (
   clauses: readonly Clause[],
+  compiled: readonly CClause[] = [],
 ): ((graph: Graph, params: Params) => Row[] | undefined) | null => {
   if (clauses.length !== 2) {
     return null;
@@ -433,9 +435,44 @@ export const detectShortestEndpointCount = (
     return null;
   }
 
+  // THE INDEX SEEK (item 2819). The compiled start node carries a clause `WHERE` on the start as its own
+  // predicate (`compileLinear`), so `seekedSeeds` finds the same index candidate `walkLevelCount` does. Without
+  // it this rung scanned EVERY vertex and tested the predicate: `WHERE element_id(a) = $k` read 6.4 ms a query
+  // against 20 us for the inline spelling another route serves — a ~320x equivalent-spelling gap.
+  const [cm] = compiled;
+  const startNode =
+    shape.startPred !== undefined && cm?.kind === 'match' && cm.patterns.length === 1
+      ? cm.patterns[0].start
+      : undefined;
+
   return (graph: Graph, params: Params): Row[] => {
     /* ONE binding, reused across every seed — `inlineHolds` writes the element into it and reads it. */
     const binding = new Map<string, unknown>();
+    const seeded =
+      startNode === undefined ? undefined : seekedSeeds(graph, startNode, new Map(), params);
+
+    // A seeked handful takes the per-vertex walk: the CSR route's |V|-sized scratch would cost more than the
+    // walk it saves. The predicate is still applied, exactly as `walkLevelCount` re-filters its seeds.
+    if (seeded !== undefined) {
+      let n = 0;
+
+      for (const seed of seeded) {
+        if (
+          matchesLabel(seed, shape.startLabel) &&
+          inlineHolds(shape.startPred, seed, binding, params, graph)
+        ) {
+          n += reachableCount(
+            graph,
+            seed,
+            shape,
+            farLabelIsVacuous(graph, shape.farLabel) ? undefined : shape.farLabel,
+          );
+        }
+      }
+
+      return [{ [column]: n }];
+    }
+
     /*
      * COMPUTED ONCE PER CALL, not per endpoint and not at compile time: a write can add a vertex
      * without the label, and the same closure serves the graph afterwards.

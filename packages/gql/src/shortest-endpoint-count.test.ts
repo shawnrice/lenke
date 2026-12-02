@@ -766,3 +766,67 @@ describe('the CSR breadth-first search agrees with the general matcher on random
     expect(nonZero).toBeGreaterThan(150);
   });
 });
+
+describe('a clause WHERE on the start SEEKS an index (item 2819)', () => {
+  // Item 2819: the rung scanned every vertex and tested the predicate; it now seeks through the compiled start
+  // node, as `walkLevelCount` does. Each spelling is compared against `ORDER BY` (which the rung refuses) on random
+  // graphs WITH a hash index on `tag` and on `element_id`, so both the seeked and the unseeked paths are answered.
+  let seed = 0x2819;
+  const rnd = (n: number): number => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+
+    return Math.floor((seed / 2147483648) * n);
+  };
+
+  test('indexed equality, element_id and IN — against the general matcher, three asks each', () => {
+    let nonZero = 0;
+
+    for (let round = 0; round < 30; round += 1) {
+      const g = new Graph();
+      const nv = 3 + rnd(12);
+
+      g.createIndex({ on: 'vertex', kind: 'hash', keys: ['tag'] });
+
+      const vs = Array.from({ length: nv }, (_, i) =>
+        g.addVertex({
+          id: `v${i}`,
+          labels: rnd(4) === 0 ? ['Q'] : ['P'],
+          properties: { tag: rnd(3) },
+        }),
+      );
+
+      for (let j = rnd(3 * nv + 1); j > 0; j -= 1) {
+        const from = vs[rnd(nv)];
+        const to = rnd(5) === 0 ? from : vs[rnd(nv)];
+
+        g.addEdge({ id: `e${j}`, from, to, labels: [rnd(4) === 0 ? 'U' : 'T'], properties: {} });
+      }
+
+      const pick = `v${rnd(nv)}`;
+
+      for (const where of [
+        `WHERE a.tag = ${rnd(3)}`,
+        `WHERE element_id(a) = '${pick}'`,
+        `WHERE a.tag IN [0, 2]`,
+        // A COMPOUND predicate: the index serves `tag` and OVER-approximates the conjunction, so the seeds must
+        // still be re-filtered — the case that makes that re-check load-bearing.
+        `WHERE a.tag = ${rnd(3)} AND element_id(a) <> '${pick}'`,
+      ]) {
+        for (const rel of ['-[:T]->{1,2}', '<-[:T]-{1,3}']) {
+          const q = `MATCH ANY SHORTEST (a:P)${rel}(b) ${where} RETURN count(*) AS c`;
+          const want = query(g, `${q} ORDER BY c`);
+
+          for (let ask = 0; ask < 3; ask += 1) {
+            expect(query(g, q)).toStrictEqual(want);
+          }
+
+          if ((want[0] as { c: number }).c > 0) {
+            nonZero += 1;
+          }
+        }
+      }
+    }
+
+    expect(nonZero).toBeGreaterThan(60);
+  });
+});
