@@ -59,4 +59,38 @@ describe('elements with no properties share one frozen bag (item 2851)', () => {
     }).toThrow();
     expect(b.properties).toStrictEqual({});
   });
+
+  // Item 2852: an element with no properties stores NO box and no `elementProperties` entry; a read caches a shared
+  // frozen sentinel, and the first write creates a real box without ever touching the sentinel.
+  test('no box is stored until the first write, and the sentinel is never mutated', () => {
+    const { g, a, b, c, e1, e2 } = build();
+    const stored = (id: string): boolean => g.elementProperties.has(id);
+
+    expect(stored('a')).toBe(false);
+    expect(stored('e1')).toBe(false);
+    expect(stored('c')).toBe(true);
+    expect(a.propertyKeys).toStrictEqual([]);
+    expect(e2.propertyKeys).toStrictEqual([]);
+
+    e1.setProperty('w', 2);
+    expect(stored('e1')).toBe(true);
+    expect(e1.properties).toStrictEqual({ w: 2 });
+    expect(e1.propertyKeys).toStrictEqual(['w']);
+    expect(e2.properties).toStrictEqual({});
+    expect(stored('e2')).toBe(false);
+
+    b.properties = {};
+    expect(stored('b')).toBe(false);
+    a.properties = { x: 1 };
+    expect(a.properties).toStrictEqual({ x: 1 });
+    expect(b.properties).toStrictEqual({});
+    expect(Object.isFrozen(b.properties)).toBe(true);
+
+    e1.properties = {};
+    expect(e1.properties).toStrictEqual({});
+    e1.setProperty('w', 3);
+    expect(e1.properties).toStrictEqual({ w: 3 });
+    expect(e2.properties).toStrictEqual({});
+    expect(c.properties).toStrictEqual({ k: 1 });
+  });
 });

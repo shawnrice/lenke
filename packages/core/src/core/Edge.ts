@@ -11,6 +11,7 @@ import { soleLabelOf } from './label-sole.js';
  */
 const WIDE_BAG = 64;
 import {
+  EMPTY_BOX,
   freezeBag,
   normalizeProperties,
   normalizePropertyValue,
@@ -202,7 +203,7 @@ export class Edge {
     // The box is cached on FIRST read and then never looked up again. `??=` rather than a
     // constructor assignment so an element built outside the normal path still shares the one
     // box for its id — the whole point of the indirection (see `Graph.elementProperties`).
-    this.#box ??= this.#graph.elementProperties.get(this.#id);
+    this.#box ??= this.#graph.elementProperties.get(this.#id) ?? EMPTY_BOX;
 
     return this.#box?.bag ?? {};
   }
@@ -233,7 +234,7 @@ export class Edge {
       return undefined;
     }
 
-    this.#box ??= this.#graph.elementProperties.get(this.#id);
+    this.#box ??= this.#graph.elementProperties.get(this.#id) ?? EMPTY_BOX;
 
     const box = this.#box;
 
@@ -294,7 +295,14 @@ export class Edge {
     // REPLACE the box's bag rather than the map entry, so every instance holding this box —
     // there can be more than one for an id — sees the write. The bag itself stays frozen.
     const frozen = freezeBag(bag);
-    const box = this.#box ?? this.#graph.elementProperties.get(this.#id);
+    const cached = this.#box === EMPTY_BOX ? undefined : this.#box;
+    const box = cached ?? this.#graph.elementProperties.get(this.#id);
+
+    if (box === undefined && frozen === EMPTY_BOX.bag) {
+      this.#box = EMPTY_BOX; // no properties: no box, no map entry (item 2852)
+
+      return;
+    }
 
     if (box === undefined) {
       this.#box = { bag: frozen };

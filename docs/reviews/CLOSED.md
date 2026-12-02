@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2852: SHIPPED (MEMORY) — an element with no properties stores no property box and no map entry: TS edges 1,012 -> 939 B/edge (-7%; -14% with item 2851), the 500,000-edge graph 582 -> 546 MB, and reading such an edge's properties 9.9 -> 6.1 ns
+
+### THE LEVER
+
+After item 2851, an empty-property element still held its own `PropBox {bag}` and an `elementProperties` map entry
+pointing at the shared empty bag. A throwaway build that skipped both priced it at 1,012 -> 939 B/edge. It broke only
+item 2851's tests, because the getter then returned a fresh, unfrozen `{}`.
+
+### WHY IT IS SAFE
+
+- **`elementProperties` is fully encapsulated.** An audit of every package's `src` (with Python, not grep; see
+  `grep-silently-skips-unicode`) found it read and written ONLY by `Edge` and `Vertex`. `Graph` merely constructs and
+  clears it. Nothing iterates it.
+- **The read cache is kept.** `element-caches-beat-the-store` is FIRM. A box-less element's read does
+  `this.#box ??= map.get(id) ?? EMPTY_BOX`, so it misses the map ONCE and then reads through the cached sentinel. The
+  read got faster, not slower.
+- **The sentinel is never written.** `EMPTY_BOX` is frozen `{bag: EMPTY_BAG}`. `#commitNormalized` treats a cached
+  `EMPTY_BOX` as "no box". An empty write keeps the element box-less; a non-empty write creates a real box.
+- `propertyKeys` of an empty element is `[]` either way: there is no memo below width 64.
+
+### MEASURED (100,000 x 5, edges with ids and no properties; after vs item 2851's tree, same script)
+
+```text
+    edges                          1,012 -> 939 B/edge
+    total heap                     581.9 -> 545.5 MB      (613.9 before item 2851)
+    read e.properties.w, 500k edges  9.9 -> 6.1 ns/edge (min of 7)
+```
+
+### TEETH
+
+`empty-bag.test.ts` gains a test covering:
+
+- an empty element has no `elementProperties` entry, a property-bearing one does;
+- `propertyKeys` is `[]`;
+- `setProperty` creates a box;
+- `properties = {}` on a box-less element keeps it box-less;
+- writes, re-empties and re-writes leave every other element untouched.
+
+Three mutants, each run against the FULL core suite, all caught with clean loads:
+
+- the empty commit storing a fresh box: 1 fail;
+- `Edge` reusing the cached sentinel for a write, which mutates the shared frozen box: 3 fail;
+- the same in `Vertex`: 14 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 515 / 0; gremlin 2948 / 0; gql 5852 / 0;
+serialization 145 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2851: SHIPPED (MEMORY) — elements with no properties share ONE frozen empty bag: TS edges 1,076 -> 1,012 B/edge (-64 B, -6%), and the 100,000-node / 500,000-edge graph's heap 614 -> 582 MB
 
 ### WHY THIS LEVER, AND NOT ITEM 2850'S

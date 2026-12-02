@@ -187,6 +187,19 @@ export const normalizePropertyValue = (value: unknown): unknown => {
 const EMPTY_BAG: Readonly<Record<string, unknown>> = Object.freeze({});
 
 /**
+ * The one frozen property BOX every element with no properties reads through (item 2852): such an element stores no
+ * box and no `elementProperties` entry at all (-73 B/edge), and caches this sentinel on its first read so later reads
+ * stay off the map (`element-caches-beat-the-store`). A WRITE treats it as "no box" and creates a real one, so the
+ * sentinel itself is never mutated — and it is frozen, so a mistake there would throw rather than alias every element.
+ */
+export const EMPTY_BOX: {
+  readonly bag: Record<string, unknown>;
+  readonly keys?: readonly string[];
+} = Object.freeze({
+  bag: EMPTY_BAG,
+});
+
+/**
  * Freeze a normalized property bag for storage — or, when it has no keys, return the SHARED frozen empty bag (item
  * 2851). Bags are already frozen (an in-place `el.properties.x = …` throws), so a shared empty one is observably the
  * same, and an edge with no properties stops retaining its own `{}`: 1,076 -> 1,012 B/edge at 500,000 edges. Nothing
