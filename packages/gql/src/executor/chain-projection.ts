@@ -21,6 +21,7 @@ import {
   unsortedPageRoute,
   withoutSortOrWindow,
 } from './ordered-rows.js';
+import { sortableColumn } from './ordered-rows.js';
 import { foldedRowsReducer, pathSumAggFor } from './path-sum-fold.js';
 import { plainRowProjectionIgnoringDistinct, projectRow, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
@@ -1310,7 +1311,7 @@ export const detectChainOrderedProjection = (
     return null;
   }
 
-  const cols = projection.items.map((item, i) => item.alias ?? `__col${i}`);
+  const cols = projection.items.map(sortableColumn);
   const plan = outputColumnSorts(ret, cols);
 
   // `undefined` is "no sort" (impossible here, the orderBy is non-empty) and `null` is a DECLINE:

@@ -27,7 +27,7 @@ import type { Graph } from '@lenke/core';
 
 import type { Clause, CountValue, Expr, SortItem } from '../ast.js';
 import type { CClause, Params, Row } from './core.js';
-import { resolveCount } from './rows.js';
+import { columnName, resolveCount } from './rows.js';
 import { reducedRowComparator, sortColumnKind } from './sort-column-specialize.js';
 import { compareSort } from './values.js';
 
@@ -162,6 +162,21 @@ export type SortPlan = {
 };
 
 /**
+ * The column a rung's rows key item `i` by, as `outputColumnSorts` must see it (item 2921): the COMPILED name,
+ * `alias ?? columnName(expr)` — the row key every rung writes, and the name the general path resolves an
+ * `ORDER BY` name against (`core.ts`). Three rungs passed a `__col<i>` placeholder for an unaliased item
+ * instead, which no row carries: harmless while no sort could name one, but item 2921's first cut resolved
+ * `ORDER BY z.n` to `__col0`, read `undefined` from every row and returned UNSORTED pages.
+ *
+ * A COMPUTED unaliased item is named the generic `expr` (item 2919's open naming question), so `ORDER BY expr`
+ * sorts by that item here exactly as it does on the general path: a variable named `expr` is shadowed by the
+ * output column in both, and an earlier draft that kept the placeholder for computed items only made the rungs
+ * decline what the general path answers the same way.
+ */
+export const sortableColumn = (item: { alias?: string; expr: Expr }): string =>
+  item.alias ?? columnName(item.expr);
+
+/**
  * The projection's `ORDER BY` as column sorts, or `null` to decline.
  *
  * `undefined` means there is no sort and the caller's streaming path applies unchanged — the three
@@ -254,14 +269,15 @@ export const outputColumnSorts = (
     }
 
     const { variable, key } = e;
+    const i = ret.projection.items.findIndex(
+      (it) => it.expr.kind === 'prop' && it.expr.variable === variable && it.expr.key === key,
+    );
 
-    return ret.projection.items.find(
-      (it) =>
-        it.alias !== undefined &&
-        it.expr.kind === 'prop' &&
-        it.expr.variable === variable &&
-        it.expr.key === key,
-    )?.alias;
+    // AN UNALIASED ITEM TOO, by its column (item 2921): `RETURN z.n ORDER BY z.n` matched no ALIASED item,
+    // the key stayed an expression, the check below declined, and `compileLinear` built NO rung (1.77 s at
+    // three hops) while `RETURN z.n AS n ORDER BY n` took `chainOrderedProjection`. `cols[i]` is item `i`'s
+    // ROW KEY in every caller (`sortableColumn` above for the three that used a `__col<i>` placeholder).
+    return i < 0 ? undefined : (ret.projection.items[i].alias ?? cols[i]);
   };
 
   const resolved: SortItem[] = keys.map((k) => {

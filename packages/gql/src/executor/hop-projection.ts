@@ -44,8 +44,9 @@ import type { SortPlan } from './ordered-rows.js';
 import {
   outputColumnSorts,
   pagedRows,
-  sortRowsByColumns,
+  sortableColumn,
   sortedRows,
+  sortRowsByColumns,
   unsortedPageRoute,
   withoutSortOrWindow,
 } from './ordered-rows.js';
@@ -2498,8 +2499,7 @@ export const detectOptionalOrderedProjection = (
     return null;
   }
 
-  const cols = projection.items.map((item, i) => item.alias ?? `__col${i}`);
-  const plan = outputColumnSorts(ret, cols);
+  const plan = outputColumnSorts(ret, projection.items.map(sortableColumn));
 
   // `undefined` is "no sort" (impossible here, the orderBy is non-empty) and `null` is a DECLINE:
   // a key that does not name an output column cannot be answered by sorting the rung's rows.

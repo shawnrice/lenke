@@ -134151,7 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2920: SHIPPED (55-85x, TS GQL) — a literal `ORDER BY … LIMIT` page over a FAR-ONLY projection of a 3+-segment chain comes from the LEVEL WALK, one row per far vertex repeated up to its path multiplicity, instead of the path sweep's row per path: 3-hop `RETURN z.n AS n ORDER BY n DESC LIMIT 5` 663 -> 12 ms, `SKIP 3 LIMIT 4` 680 -> 9.2, a two-key page 797 -> 9.3, behind a far `WHERE` 715 -> 8.2. And the census row's own UNALIASED spelling (`RETURN z.n ORDER BY z.n`) reaches NO rung at all: next item
+## Item 2921: SHIPPED (spelling gap, 150-250x, TS GQL) — `ORDER BY <expression of an UNALIASED item>` resolves to that item's column, as `ORDER BY <alias>` already did: 3-hop `RETURN z.n ORDER BY z.n DESC LIMIT 5` 1731 -> 11.2 ms (its aliased twin: 9.8 -> 10.5), a two-key unaliased page 2003 -> 7.9, 2-hop 407 -> 212 (its aliased twin: 210 -> 194). OPEN AFTER IT: the 2-hop ordered page itself, ~200 ms in BOTH spellings against ~10 at three hops
+
+### THE GAP
+
+`outputColumnSorts` (`ordered-rows.ts`) maps an `ORDER BY` key spelled as a property read to an output column
+(item 642), but only to an ALIASED item. `RETURN z.n ORDER BY z.n` therefore kept the key as an expression, the
+all-keys-are-columns check declined, and `compileLinear` built NO rung (route probe: `[]`), while
+`RETURN z.n AS n ORDER BY n` took `chainOrderedProjection`. Same answer, 170x apart: CLAUDE.md's
+equivalent-spelling class.
+
+### THE CHANGE (`packages/gql/src/executor`)
+
+- `aliasOf` matches ANY item reading the same property, returning `alias ?? cols[i]`.
+- `sortableColumn(item)` = `alias ?? columnName(expr)`, the COMPILED name: the key every rung writes into its
+  rows, and the name the general path resolves an `ORDER BY` name against (`core.ts`). `hop-projection`,
+  `hop2-projection` and `chain-projection` passed a `__col<i>` placeholder for an unaliased item instead, which
+  no row carries. Harmless while no sort could name an unaliased item. THE FIRST CUT of this item widened
+  `aliasOf` alone, resolved `ORDER BY z.n` to `__col0`, read `undefined` from every row, and returned UNSORTED
+  pages: `{"z.n":171},{"z.n":35932},{"z.n":null},…`, caught by eye in the A/B output before any test existed.
+- A COMPUTED unaliased item is named `expr` (item 2919's open naming question). A draft kept the placeholder for
+  computed items, to stop a variable named `expr` in the `ORDER BY` resolving to that column. The mutant removing
+  that exception SURVIVED, and the reason was that the general path ALSO resolves `ORDER BY expr` to the output
+  column (output names shadow variables there). So the exception made the rungs decline what the general path
+  answers identically, and was removed.
+
+### MEASURED (TS GQL, 50,000 nodes, 1 in 7 lacking `n`, fanout 4, median of 3; answers identical)
+
+```text
+                                                       PRE      POST
+    x3 RETURN z.n ORDER BY z.n DESC LIMIT 5           1731.3     11.2
+    x3 RETURN z.n AS n ORDER BY n DESC LIMIT 5 (ctl)     9.8     10.5
+    x3 RETURN z.k, z.n ORDER BY z.k DESC, z.n LIMIT 6 2003.2      7.9
+    x2 RETURN z.n ORDER BY z.n LIMIT 5                 407.3    211.7
+    x2 RETURN z.n AS n ORDER BY n LIMIT 5 (ctl)        209.8    193.6
+    scan RETURN n.n ORDER BY n.n LIMIT 5 (ctl)           5.2      4.2
+```
+
+(A second earlier round of the same A/B: 1752.9 / 1787.6 -> 11.2 / 12.4 on the first row.)
+
+### TEETH
+
+`order-by-unaliased-column.test.ts` (new): six unaliased tails (DESC, ASC, SKIP, two-key both ways, no window)
+at 1, 2 and 3 hops, compared POSITIONALLY against the general path (forced by `WHERE (a.n IS NULL OR a.n IS NOT
+NULL)`, true for every `a`). Every page is a function of its keys (`n` unique per vertex, projected columns are
+all keys). Plus:
+
+- a non-vacuity check that the page really is sorted, not walk order;
+- a ROUTE test per chain length: the unaliased spelling builds the aliased twin's rung (an alias-only `aliasOf`
+  declines and answers identically, so only the route shows it);
+- `ORDER BY expr` beside a computed unaliased item, unwindowed (an item that can fault declines any windowed
+  sort, item 610, which made the first version of this case vacuous).
+
+Mutants against the whole gql suite, under the 16G cap, on a clean baseline (5922 / 0):
+
+```text
+    sortableColumn returns a placeholder (the first cut's bug)   13 fail
+    aliasOf alias-only again                                      2 fail (the route tests)
+    aliasOf matches on the variable alone, ignoring the key      36 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (lint first refused `hop-projection.ts` at 3001 lines: the `cols`
+local was inlined); gql `bun test` 5922 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0.
+No Rust change.
+
+## Item 2920: SHIPPED (55-85x, TS GQL) — a literal `ORDER BY … LIMIT` page over a FAR-ONLY projection of a 3+-segment chain comes from the LEVEL WALK, one row per far vertex repeated up to its path multiplicity, instead of the path sweep's row per path: 3-hop `RETURN z.n AS n ORDER BY n DESC LIMIT 5` 663 -> 12 ms, `SKIP 3 LIMIT 4` 680 -> 9.2, a two-key page 797 -> 9.3, behind a far `WHERE` 715 -> 8.2. ~~And the census row's own UNALIASED spelling (`RETURN z.n ORDER BY z.n`) reaches NO rung at all: next item~~ FIXED at item 2921 (1731 -> 11.2 ms)
 
 ### THE EQUIVALENCE, AND THE ONE CONDITION THAT MAKES IT EXACT
 
