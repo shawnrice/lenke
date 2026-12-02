@@ -34,7 +34,7 @@ import type { Clause, Expr, LabelExpr, PathPattern } from '../ast.js';
 import { candidateVertices, matchesLabel } from '../graph-queries.js';
 import type { Params, Row } from './core.js';
 import type { CsrTables } from './csr-cache.js';
-import { csrFor, csrIsBuilt } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import type { InlinePred } from './inline-gate.js';
 import { inlineHolds } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
@@ -452,7 +452,13 @@ export const detectShortestEndpointCount = (
       (shape.startLabel === undefined ||
         (shape.startLabel.kind === 'label' && vacuousLabel(graph, shape.startLabel)));
 
-    if (broad || csrIsBuilt(graph, inward, types)) {
+    // A NARROW seed also takes the CSR once the shape's ask history says a build amortizes (item 2815) — the
+    // policy `csrHopRoute` uses for these very tables; item 2800 admitted only `broad` or already-built.
+    if (
+      broad ||
+      csrIsBuilt(graph, inward, types) ||
+      csrAskedBefore(graph, `hop:${inward ? '<' : '>'}${shape.type}`)
+    ) {
       const csr = csrFor(graph, inward, types);
       const n = csr.order.length;
       const bfs: CsrBfs = {

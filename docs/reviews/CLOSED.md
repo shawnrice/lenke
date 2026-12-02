@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2815: SHIPPED — a NARROW-seeded `ANY SHORTEST … count(*)` takes item 2800's CSR BFS once the shape's ask history says a build amortizes: `query: ANY SHORTEST 1-6 hops [item 2149]` 8.8-9.5 -> 5.0-5.2 ms (1.8x). Plus a priced non-target: `hop min+max over a string` is at its comparison floor
+
+### THE CHANGE (`shortest-endpoint-count.ts`)
+
+Item 2800 took the CSR BFS only when every vertex is a seed (`broad`) or the tables were already built, keeping a
+narrow COLD seed on the per-vertex walk because a build for a few seeds is item 1889's regression. That left a
+narrow seed asked REPEATEDLY on the slow walk forever unless something else happened to build the tables. The admission
+now also asks `csrAskedBefore(graph, hop:<dir><type>)` — the policy `csrHopRoute` uses for these very tables — so a first
+narrow ask is unchanged and a repeated one switches. The BFS itself, its seed rule and its `inlineHolds` start gate are
+item 2800's, unchanged.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by its comment line and rebuilt)
+
+```text
+    row                                     HEAD          POST
+    ANY SHORTEST 1-6 hops [2149] (narrow)    8.8 / 9.5    5.2 / 5.0
+    ANY SHORTEST count, no WHERE (control)   8.9 / 8.6    9.0 / 9.3   (broad: already on the CSR)
+    distinct over a hop          (control)   3.1 / 3.1    3.4 / 3.4
+```
+
+### TEETH
+
+`shortest-endpoint-count.test.ts`'s item-2800 oracle now asks every query THREE times, which is what reaches the
+ask-gated branch — the narrow CSR path RAN 630 times under a trace (a single ask never reaches it). A mutant dropping the
+start-predicate check INSIDE the CSR loop — code item 2800 only ever ran with no predicate — fails 6.
+
+### PRICED, NOT BUILT: `hop min+max over a string`
+
+16.4 ms against a single-aggregate scan floor of 7.5. The profile's top frames are `compareCodePoints` (two string
+comparisons per reached endpoint — the work itself) and the fold loop; `levelWalk` is 0.5% since item 2811. No lever
+beyond the comparisons it must do.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5849 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2814: SHIPPED — `walkLevelCount` takes the CSR's own `order` when the start label is vacuous, instead of copying the label bucket and resolving every source's index through a `Map`: `count var-length 1-2 hops + end filter` 15.2-15.7 -> 10.8 ms, `count var-length 1-2 hops` 9.8-10.0 -> 6.4, `count 3-hop quantified [TRAIL]` 17.7-17.9 -> 14.0-14.2
 
 ### THE COST

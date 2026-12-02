@@ -750,7 +750,11 @@ describe('the CSR breadth-first search agrees with the general matcher on random
         for (const q of asks) {
           const want = query(g, `${q} ORDER BY c`);
 
-          expect(query(g, q)).toStrictEqual(want);
+          // THREE asks (item 2815): a narrow seed takes the CSR once its ask history says so, which a
+          // single ask never reaches.
+          for (let ask = 0; ask < 3; ask += 1) {
+            expect(query(g, q)).toStrictEqual(want);
+          }
 
           if ((want[0] as { c: number }).c > 0) {
             nonZero += 1;
