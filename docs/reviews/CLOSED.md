@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2848: CENSUS — `bench:usage` after the seek campaign (2829-2847): nothing new to nominate; every large ratio is an entry already settled above
+
+### THE RUN (`BENCH_ENGINES=ts,engine`, 20,000 users, 250 ms batches, best of 3; ops/s, higher is better)
+
+```text
+    workload                               ts(-)     ts(+) engine(-) engine(+)
+    read: point lookup                      4.1k     1.80M     55.9k    501.2k
+    gremlin(built) read: point lookup       2.9k    474.9k         -         -
+    gremlin(built) read: reused plan        3.0k     1.83M         -         -
+    read: permission check                  2.8k    580.4k     40.0k    132.2k
+    read: 2-hop recommendation              2.0k    629.2k     43.1k    230.7k
+    read: keyed dedup lookup                5.9k    179.7k     52.8k    120.4k
+    write: property update                  2.1k    422.5k     45.8k    399.1k
+    write: append node                    269.0k    290.7k    461.4k    429.0k
+    write: append node [params]           690.3k    655.6k    458.3k    420.0k
+    interleaved: write + point read         1.2k    390.4k     24.8k    219.9k
+    interleaved: write + traversal          1.1k    332.4k     24.6k    177.9k
+    write: 100 updates in one statement    63.4k     1.28M    137.6k    880.8k
+    analytic: fan-out spread 1-3 hops       2.1k    235.2k     46.4k    330.7k
+    analytic: cycle detection 2-4 hops      1.2k    263.4k     43.7k    248.6k
+    interleaved: append + link              2.0k    217.9k     40.9k    278.1k
+```
+
+### TRIAGE
+
+- **Every `ts(-)` row reads 1-6k ops/s, against native's 25-56k.** These are UNINDEXED: each op scans 20,000 users,
+  about 12 ns per vertex in TS against about 1 ns in native's columnar scan. CLOSED's front matter settles this:
+  "a big `ts/nat` ratio … is not a nomination on its own". The unindexed scan is the columnar-versus-element floor.
+  The dense vertex ordinal that would close it is `no-dense-vertex-ordinal`, built and DISQUALIFIED. With an index,
+  both seek.
+- **Indexed, TS leads native on every read row.** For example, point lookup is 1.80M against 501k: native pays
+  per-call FFI marshalling. That cost is already accounted (item 291's family).
+- **`write: append node` 269k against `[params]` 690k:** literal text defeats the parse cache. This row is already
+  recorded as flipping direction between isolated runs.
+- **The analytic rows** (fan-out 1-3, cycle 2-4) are within 1.4x of native, indexed. No seek-campaign shape appears in
+  this workload, so the campaign's wins do not show here and its costs (items 2845/2846) do not either.
+
+### VERDICT
+
+The serving surface has no fresh target. The next work is native `ALL SHORTEST` and undirected reversal, which item
+2841 declined, or another area.
+
 ## Item 2847: REFUTED — the seeded `out()x4.has(uid).count()` growth with |V| (x3.1 from 5k to 80k in item 2843's census) is NOT an O(|V|) term: the profile is the O(reach) `mapChainCount` walk itself, and the growth is memory locality
 
 ### THE QUESTION
