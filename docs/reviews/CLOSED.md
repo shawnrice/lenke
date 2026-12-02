@@ -134150,6 +134150,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2778: SHIPPED — literal `+ - *` in a comparison folds to its value, so `WHERE a.n = 3 + 4` seeks like `WHERE a.n = 7`: 0.33 -> 0.05-0.06 ms; the folded value is bit-identical to the run-time one, pinned over NaN, ±inf, -0.0, overflow and rounding
+
+### THE CHANGE (opt.rs)
+
+Round 24's probe: `a.n = 3 + 4` scanned where `a.n = 7` seeked — the seed arms want a literal, and literal
+arithmetic was never folded. `normalize_pred` gains a `Compare` arm that runs `fold_lit_arith` on both operands:
+bottom-up, `Arith` over two NUMBER literals folds for `+`, `-` and `*` only (so `1 + 2 * 3` folds too). Each is ONE
+IEEE-754 operation, exactly what `evaluator::arith_general` computes for a `Col::Num` pair, so the value cannot
+differ. Not folded: `/` and `%` (a zero divisor raises at run time and must keep raising there), and any non-number
+literal (NULL, string, temporal — the evaluator's rules for those differ). The evaluator itself is untouched: an
+edit to its hot loop has taxed unrelated rows before (`executor-edits-perturb`), and the test below pins equality
+instead of sharing code.
+
+This is NOT the `libm-constants-not-foldable` hazard: that note is about transcendental functions, whose results
+vary by libm build; `+ - *` are correctly rounded by IEEE-754 on every target, wasm included.
+
+### MEASURED (wasm, N=20,000, FANOUT=6, hash index on `n`; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                    HEAD r1 / r2   POST r1 / r2
+    q24where  MATCH (a:P) WHERE a.n = 7 RETURN a.k  (twin)   0.05 / 0.04 -> 0.04 / 0.04
+    q28arith  MATCH (a:P) WHERE a.n = 3 + 4 RETURN a.k       0.33 / 0.33 -> 0.05 / 0.06
+```
+
+### TEETH
+
+`literal_arithmetic_folds_to_the_runtime_value`: for `+ - *` over every pair of twelve values (0, -0.0, 1.5, 0.1,
+0.2, 3, NaN, ±inf, ±1e308, 5e-324) the fold's bits equal those the evaluator produces for the same UNFOLDED `Arith`
+run as a projection (which the fold does not touch); `/` and `%` stay unfolded; and two queries (`a.n = 3 + 4`,
+`1 + 2 * 3 = a.n`) are raw-equal to optimized and reach an `IndexSeek`.
+
+Four mutants, all caught: `fold-div-too`, `sub-is-add`, `mul-is-add`, `no-compare-fold`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1578 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 101.0 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2777: SHIPPED — a filter on GROUP KEYS moves below a keyed aggregate: `WITH a, count(b) AS c WHERE a.n = 7` 0.82-0.85 -> 0.09-0.11 ms and `WITH a.n AS v, count(*) AS c WHERE v = 7` 1.10-1.11 -> 0.09 ms, the cost of filtering before the WITH
 
 ### FOUND (round 24's opening probe)

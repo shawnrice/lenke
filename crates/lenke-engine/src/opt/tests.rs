@@ -6173,3 +6173,82 @@ fn a_group_key_filter_moves_below_a_keyed_aggregate() {
         );
     }
 }
+
+/// Item 2778: literal `+ - *` folds to EXACTLY the value the evaluator computes — bit for bit, over NaN, the
+/// infinities, -0.0, overflow and rounding — by running the same unfolded `Arith` as a projection (which the fold does
+/// not touch) and comparing bits. `/` and `%` are left unfolded. And the fold reaches the seed: `a.n = 3 + 4` seeks.
+#[test]
+fn literal_arithmetic_folds_to_the_runtime_value() {
+    use crate::ir::ArithOp;
+    let mut b = Builder::default();
+    b.node(&["P"], &[("n", n(7.0))]);
+    let store = b.build();
+    let vals = [
+        0.0,
+        -0.0,
+        1.5,
+        0.1,
+        0.2,
+        3.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        1e308,
+        -1e308,
+        5e-324,
+    ];
+    let lit = |x: f64| Expr::Lit(Value::Num(x));
+    for op in [ArithOp::Add, ArithOp::Sub, ArithOp::Mul] {
+        for &x in &vals {
+            for &y in &vals {
+                let e = Expr::Arith {
+                    op,
+                    left: Box::new(lit(x)),
+                    right: Box::new(lit(y)),
+                };
+                let Expr::Lit(Value::Num(folded)) = fold_lit_arith(e.clone()) else {
+                    panic!("{op:?} {x} {y} did not fold");
+                };
+                let plan = Plan::Project {
+                    input: Box::new(Plan::Scan {
+                        label: Some("P".to_string()),
+                    }),
+                    items: vec![("v".into(), e)],
+                };
+                let rows = run(&plan, &store);
+                let Value::Num(runtime) = rows.rows.iter().next().unwrap()[0].clone() else {
+                    panic!("not a number");
+                };
+                assert!(
+                    folded.to_bits() == runtime.to_bits() || (folded.is_nan() && runtime.is_nan()),
+                    "{op:?} {x} {y}: folded {folded:?} runtime {runtime:?}"
+                );
+            }
+        }
+    }
+    for op in [ArithOp::Div, ArithOp::Rem] {
+        let e = Expr::Arith {
+            op,
+            left: Box::new(lit(1.0)),
+            right: Box::new(lit(0.0)),
+        };
+        assert!(
+            matches!(fold_lit_arith(e), Expr::Arith { .. }),
+            "{op:?} must not fold"
+        );
+    }
+    // Nested, and through a comparison into the seed.
+    let mut idx = Builder::default();
+    for i in 0..20 {
+        idx.node(&["P"], &[("n", n(f64::from(i)))]);
+    }
+    let mut store = idx.build();
+    store.create_index("n");
+    for q in [
+        "MATCH (a:P) WHERE a.n = 3 + 4 RETURN a.n AS n",
+        "MATCH (a:P) WHERE 1 + 2 * 3 = a.n RETURN a.n AS n",
+    ] {
+        let opt = assert_rows_preserved_indexed(&crate::gql::parse(q).unwrap(), &store);
+        assert!(format!("{opt:?}").contains("IndexSeek"), "{q}: got {opt:?}");
+    }
+}

@@ -758,6 +758,13 @@ fn negate_op(op: CompareOp) -> CompareOp {
 
 fn normalize_pred(e: Expr, input: &Plan) -> Expr {
     match e {
+        // Literal arithmetic in a comparison folds to its value (item 2778), so `a.n = 3 + 4` reaches the seed arms
+        // as `a.n = 7` — before, it scanned while `a.n = 7` seeked.
+        Expr::Compare { op, left, right } => Expr::Compare {
+            op,
+            left: Box::new(fold_lit_arith(*left)),
+            right: Box::new(fold_lit_arith(*right)),
+        },
         Expr::In { needle, haystack } => {
             if let (Expr::Lit(crate::value::Value::Str(l)), Expr::Call { name, args }) =
                 (needle.as_ref(), haystack.as_ref())
@@ -4219,6 +4226,37 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
 /// (a constant, or a Path) trivially qualifies.
 fn refs_below(expr: &Expr, bound: usize) -> bool {
     max_slot(expr).is_none_or(|m| m < bound)
+}
+
+/// Item 2778: fold `Arith` over two NUMBER literals, bottom-up, for `+`, `-` and `*` only. Each is ONE IEEE-754
+/// operation, exactly what `evaluator::arith_general` computes for a `Col::Num` pair at run time, so the folded
+/// value is bit-identical to the unfolded one (`literal_arithmetic_folds_to_the_runtime_value` pins that over
+/// NaN, the infinities, -0.0 and rounding cases). `/` and `%` are NOT folded: a zero divisor raises at run time,
+/// and leaving them alone keeps that raise where it was. A non-number literal (NULL, a string, a temporal) is left
+/// for the evaluator, whose rules for those differ. Nothing else in an expression is touched.
+fn fold_lit_arith(e: Expr) -> Expr {
+    use crate::ir::ArithOp::{Add, Mul, Sub};
+    use crate::value::Value;
+    match e {
+        Expr::Arith { op, left, right } => {
+            let (l, r) = (fold_lit_arith(*left), fold_lit_arith(*right));
+            match (op, &l, &r) {
+                (Add | Sub | Mul, Expr::Lit(Value::Num(x)), Expr::Lit(Value::Num(y))) => {
+                    Expr::Lit(Value::Num(match op {
+                        Add => x + y,
+                        Sub => x - y,
+                        _ => x * y,
+                    }))
+                }
+                _ => Expr::Arith {
+                    op,
+                    left: Box::new(l),
+                    right: Box::new(r),
+                },
+            }
+        }
+        other => other,
+    }
 }
 
 /// Flatten a top-level AND tree into its conjuncts (order preserved).
