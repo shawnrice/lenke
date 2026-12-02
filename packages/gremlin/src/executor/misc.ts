@@ -173,7 +173,241 @@ export const mathStep = function* (
 // (`pi`/`e`), or an identifier resolved via `resolve` (variables win over
 // constants and function names). Every fault throws `InvalidValue` — the SAME
 // code the native `MathP` raises. A faithful twin of the native `MathP`.
-export const evalMath = (expr: string, resolve: (name: string) => number | undefined): number => {
+type MathNode = (resolve: (name: string) => number | undefined) => number;
+
+/** Abandons a compile: the caller keeps the interleaved parser. */
+const notCompiled = (): never => {
+  throw new SyntaxError('not compiled');
+};
+
+/**
+ * THE PARSE, ONCE PER EXPRESSION, FOR EXPRESSIONS WHOSE ONLY NAME IS `_` (item 2904).
+ *
+ * `evalMath` parses and evaluates in ONE pass, per traverser. At three hops that re-parsed `_ + 1`
+ * 3.2M times: 74% of `values(k).math('_ + 1').sum()`'s 953 ms was the parser (`skip` alone 32%).
+ *
+ * It cannot be compiled in general, because the interleaved parser resolves each identifier AS it
+ * parses. A name that resolves (an `as_` tag, a projected key) is a VARIABLE; otherwise it may be a
+ * function call, a juxtaposed unary function or a constant. So the tree's SHAPE can depend on the
+ * traverser. With `_` as the ONLY identifier it cannot: `_` always resolves (to `Number(...)` of the
+ * current value, possibly NaN). The tree is fixed, and this builds it once.
+ *
+ * The closures keep the interleaved evaluator's ORDER: left operand, then right, then the zero check,
+ * and one `resolve('_')` per occurrence, left to right. The faults are the same ones (division by
+ * zero) at the same points. Anything that does not compile — another name, a syntax error, a bad
+ * literal — returns `null` and keeps the interleaved path. A malformed expression therefore reports
+ * exactly what it did before, in the order it did before.
+ */
+const compileMath = (expr: string): MathNode | null => {
+  // Every identifier must be `_`; any other name can change the parse per traverser.
+  for (const m of expr.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+    if (m[0] !== '_') {
+      return null;
+    }
+  }
+
+  let pos = 0;
+  const peek = (): string => expr[pos] ?? '';
+  const skip = (): void => {
+    while (pos < expr.length && /\s/.test(expr[pos])) {
+      pos++;
+    }
+  };
+  const primary = (): MathNode => {
+    skip();
+    const ch = peek();
+
+    if (ch === '(') {
+      pos++;
+      const inner = add();
+      skip();
+
+      if (peek() !== ')') {
+        notCompiled();
+      }
+
+      pos++;
+
+      return inner;
+    }
+
+    if (ch === '_') {
+      pos++;
+
+      // `_(…)` would make the parser read a call after a resolved variable: leave it to it.
+      skip();
+
+      if (peek() === '(') {
+        notCompiled();
+      }
+
+      return (resolve) => {
+        const v = resolve('_');
+
+        if (v === undefined) {
+          throw mathFault(`unbound variable '_' in '${expr}'`);
+        }
+
+        return v;
+      };
+    }
+
+    const start = pos;
+
+    while (pos < expr.length && /[0-9.]/.test(expr[pos])) {
+      pos++;
+    }
+
+    if (start === pos) {
+      notCompiled();
+    }
+
+    const n = Number(expr.slice(start, pos));
+
+    if (Number.isNaN(n)) {
+      notCompiled();
+    }
+
+    return () => n;
+  };
+  const unary = (): MathNode => {
+    skip();
+    const ch = peek();
+
+    if (ch === '-') {
+      pos++;
+      const inner = unary();
+
+      return (resolve) => -inner(resolve);
+    }
+
+    if (ch === '+') {
+      pos++;
+
+      return unary();
+    }
+
+    return primary();
+  };
+  const power = (): MathNode => {
+    const base = unary();
+    skip();
+
+    if (peek() === '^') {
+      pos++;
+      const exponent = power();
+
+      return (resolve) => {
+        const b = base(resolve);
+
+        return b ** exponent(resolve);
+      };
+    }
+
+    return base;
+  };
+  const mul = (): MathNode => {
+    let left = power();
+    skip();
+
+    while (peek() === '*' || peek() === '/' || peek() === '%') {
+      const op = peek();
+      pos++;
+      const l = left;
+      const r = power();
+
+      if (op === '*') {
+        left = (resolve) => {
+          const a = l(resolve);
+
+          return a * r(resolve);
+        };
+      } else {
+        const divide = op === '/';
+
+        left = (resolve) => {
+          const a = l(resolve);
+          const b = r(resolve);
+
+          if (b === 0) {
+            throw mathFault('division by zero');
+          }
+
+          return divide ? a / b : a % b;
+        };
+      }
+
+      skip();
+    }
+
+    return left;
+  };
+  const add = (): MathNode => {
+    let left = mul();
+    skip();
+
+    while (peek() === '+' || peek() === '-') {
+      const minus = peek() === '-';
+      pos++;
+      const l = left;
+      const r = mul();
+
+      left = (resolve) => {
+        const a = l(resolve);
+        const b = r(resolve);
+
+        return minus ? a - b : a + b;
+      };
+      skip();
+    }
+
+    return left;
+  };
+
+  try {
+    const root = add();
+    skip();
+
+    return pos < expr.length ? null : root;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return null;
+    }
+
+    throw error;
+  }
+};
+
+/** Compiled `_`-only expressions, by text; `null` records "keep the interleaved parser". Bounded. */
+const compiledMath = new Map<string, MathNode | null>();
+const MAX_COMPILED_MATH = 256;
+
+const compiledFor = (expr: string): MathNode | null => {
+  const hit = compiledMath.get(expr);
+
+  if (hit !== undefined) {
+    return hit;
+  }
+
+  if (compiledMath.size >= MAX_COMPILED_MATH) {
+    compiledMath.clear();
+  }
+
+  const built = compileMath(expr);
+  compiledMath.set(expr, built);
+
+  return built;
+};
+
+/**
+ * The INTERLEAVED parser-evaluator: parses `expr` and evaluates it in one pass, resolving each name as
+ * it is read. Exported for the differential test against `compileMath`, and used directly for every
+ * expression that does not compile.
+ */
+export const evalMathInterleaved = (
+  expr: string,
+  resolve: (name: string) => number | undefined,
+): number => {
   let pos = 0;
   const peek = (): string => expr[pos] ?? '';
   const skip = () => {
@@ -374,4 +608,13 @@ export const evalMath = (expr: string, resolve: (name: string) => number | undef
   }
 
   return result;
+};
+
+/** For the differential test: does `expr` take the compiled path? */
+export const mathCompilesForTest = (expr: string): boolean => compiledFor(expr) !== null;
+
+export const evalMath = (expr: string, resolve: (name: string) => number | undefined): number => {
+  const compiled = compiledFor(expr);
+
+  return compiled === null ? evalMathInterleaved(expr, resolve) : compiled(resolve);
 };

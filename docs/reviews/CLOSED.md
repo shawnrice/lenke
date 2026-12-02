@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2904: SHIPPED (5-12.7x) — TS Gremlin `math()` re-parsed its expression for EVERY traverser. Expressions whose only name is `_` are now parsed once into a cached closure tree: 3-hop `values(k).math('_ + 1').sum()` 947-978 -> 191-193 ms, a longer expression 3274-3292 -> 257-260, one hop 70-75 -> 13.7-15.5. Answers bit-identical
+
+### FOUND BY item 2896's census row (`math.sum 968` against `sum 32`)
+
+A profile put 74% inclusive in `evalMath`, with its recursive-descent parser `parseAdd` -> `parseMul` -> `parsePower`
+-> `parsePrimary` and `skip`'s `/\s/` test (32% self) running per value. `math('_ + 1')` was parsed 3.2M times.
+
+### WHY ONLY `_`
+
+The parser resolves each identifier AS it parses. A name that resolves (an `as_` tag, a `project()`ed key) is a
+variable. Otherwise it can be a function call, a juxtaposed unary function (`sin _`) or a constant (`pi`). The tree's
+SHAPE can therefore depend on the traverser, so compiling in general would change semantics.
+
+`_` always resolves (to `Number(...)` of the current value, possibly NaN). With it as the ONLY name, the tree is
+fixed. Every other expression keeps the interleaved path untouched, now exported as `evalMathInterleaved`.
+
+### THE CHANGE (`packages/gremlin/src/executor/misc.ts`)
+
+`compileMath` mirrors the grammar (`+ -` < `* / %` < `^` right-assoc < unary < primary) and returns closures that
+keep the interleaved evaluator's ORDER: left, then right, then the zero check, with one `resolve('_')` per
+occurrence.
+
+Anything that does not compile returns `null` and stays interleaved: another identifier, `_(`, a syntax error, a bad
+literal, trailing input. A malformed expression thus reports exactly what it did before, in the same order. A compile
+never evaluates, so it cannot throw a runtime fault first.
+
+The cache is keyed by text and bounded at 256 entries (cleared when full). It records `null` too, so a non-compiling
+expression is classified once.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 7, 2 alternated rounds; answers identical)
+
+```text
+                                                    PRE               POST
+    x3 values(k).math('_ + 1').sum()                946.8 / 978.4     190.7 / 193.2     5.0x
+    x3 values(k).math('_ * 2').count()              886.4 / 893.0     194.2 / 194.2
+    x3 math('_ * 2 - 1 / (_ + 1) ^ 2 % 7').sum()   3274.4 / 3292.0    260.2 / 256.9     12.7x, same float
+    x1 values(k).math('_ + 1').sum()                 69.8 / 74.8       13.7 / 15.5
+```
+
+What remains of the 190 ms is the generic traverser pipeline around `math`. A projected-walk fusion of
+`math(...).sum()` would be a separate item.
+
+### TEETH (`executor/math-compiled.test.ts`, new)
+
+- **A DIFFERENTIAL TEST.** 2,000 generated expressions (whitespace variants, unary signs, parens, all six operators,
+  depth 1-4) × 8 values of `_` (0, 1, -2.5, 3, NaN, 1e300, -0, 0.1). The compiled path must equal
+  `evalMathInterleaved` on the number (`Object.is`), on the thrown message, and on the `resolve` call sequence. More
+  than 1,500 compile and more than 100 runs fault, so it is not vacuous.
+- **Malformed and non-`_` expressions.** `_ +`, `(_ + 1`, `_(1)`, `1..2`, `a + _`, `sin _`, `pi * _` and others must
+  NOT compile, and must give the same outcome.
+- **End to end.** A tagged `math('a + _')` still answers through the interleaved path.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    compiled division drops its zero check      2 fail
+    `%` evaluated as `/`                        2 fail
+    `+`/`-` swapped                              9 fail
+    unary minus dropped                          3 fail
+    `^` operands swapped                         2 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3049 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2903: SHIPPED — Gremlin `values(k).tail(n)` over a projected walk keeps a ring of `n` over the walk's cursor: 3 hops 96.1-98.1 -> 34.2-35.0 ms (2.8x) in the mixed process, either order; `tail(500)` 97-122 -> 34.4-34.9
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
@@ -134555,7 +134620,7 @@ native `bun test` 1478 / 0. No Rust change.
 ```text
     sum 32.2   is(gt 50).count 3.4   range 0.3       <- on fused rungs
     count 1153.7                                     <- 340x the predicate count over a SUPERSET of its rows
-    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form; bare 2901)   ~~order.limit 103~~ (2902)   ~~tail 96~~ (2903)   math.sum 968   (open)
+    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form; bare 2901)   ~~order.limit 103~~ (2902)   ~~tail 96~~ (2903)   ~~math.sum 968~~ (2904: 193)
 ```
 
 Spellings of the count, alone in their processes:
