@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2898: SHIPPED — Gremlin `values(k).groupCount()` (identity-keyed) over a projected walk was unfused, while its twin `groupCount().by(k)` had been fused since item 1834: 3 hops 107-108 -> 44.4 ms (2.4x), 2 hops 24 -> 8.2, 1 hop 8.5 -> 4.5, a scan 1.6 -> 0.7. The shared tally now reads `forEach`, which ALSO took `groupCount().by(k)` 74.5 -> 44 ms
+
+### FOUND BY item 2896's census row (`groupCount 108` against `sum 32` after a 3-hop `values(k)`)
+
+Item 1834 fused `groupCount().by(k)` through `asGroupCountByKey`. A walk's projected values tallied by `groupKey` is
+exactly what `groupCountStep` does with an IDENTITY `by`. But the spelling that projects FIRST left a
+`[groupCount]` residual, which `fusedProjectedResidual` had no arm for, so each value went through a traverser.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `fusableProjectedGroupCount` claims a lone `groupCount` whose `by` (legacy or modulator) resolves to `identity`.
+- `fusedProjectedResidual` answers it with `tallyProjectedGroupCount(projected.values)`. That is the same function
+  item 1834's path uses, with the same `tallyGroupCount` / `groupKey` / first-seen order.
+- `tallyProjectedGroupCount` reads the walk's `forEach` when offered (item 2892's lever).
+
+A KEYED `groupCount` after `values()` is a different question: `by(k)` on a scalar reads nothing, so the answer is an
+empty map. It still declines.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 11, 2 alternated rounds; maps identical, incl. key order)
+
+```text
+                                     PRE              POST
+    x3 values(k).groupCount()        107.3 / 108.1    44.4 / 44.5
+    x3 values(n).groupCount()        162.4 / 162.7    74.7 / 75.3    50,000 groups
+    x2 values(k).groupCount()         23.6 /  23.9     8.2 /  8.2
+    x1 values(k).groupCount()          8.4 /   8.6     4.5 /  4.5
+    V().values(k).groupCount()         1.6 /   1.6     0.7 /  0.7
+    x3 groupCount().by(k)  (1834's)   74.5 /  74.6    43.7 / 44.4    the shared tally's forEach
+    x3 sum ALONE  (control, 3 rounds) 32.3-32.6        32.8-33.1      +1.3%, under the noise floor
+    x3 min ALONE  (control, 3 rounds) 38.5-38.8        38.6-38.7      flat
+```
+
+In the mixed process `sum` read 32 -> 36. Alone it is the +1.3% above, so the mixed reading is not the result.
+
+### TEETH (`executor/projected-groupcount-identity.test.ts`, new)
+
+The test covers:
+
+- at 0-3 hops, fused entries equal the generic `fold().unfold().groupCount()` oracle AS ORDERED ENTRY LISTS, on
+  numbers / string twins / null / equal lists / Date / boolean / absent keys;
+- a non-vacuity check on the buckets;
+- a keyed `groupCount` after `values()` equals its generic answer;
+- the gate's refusals.
+
+Mutants against the whole gremlin suite, all caught:
+
+```text
+    tally each forEach value twice      9 fail
+    the gate admitting ANY by           1 fail -> 2 after adding the keyed-after-values query test
+    the route returning an empty Map    7 fail
+    the forEach sink skipping nulls     4 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2986 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2897: SHIPPED (8-14x) — `filteredHopCount` reads far degrees from the remembered slot CSR on the second ask: Gremlin `V().out(T).has(k).count()` 30.0-32.2 -> 2.7-2.8 ms, `out(T).hasLabel(L).count()` 61-66 -> 4.2-5.0, at 200,000 vertices. The "SHARED FLOOR" ruling priced the `Map.get`, not this route
 
 ### WHY THIS WAS NOT ALREADY CLOSED
@@ -134236,7 +134292,7 @@ native `bun test` 1478 / 0. No Rust change.
 ```text
     sum 32.2   is(gt 50).count 3.4   range 0.3       <- on fused rungs
     count 1153.7                                     <- 340x the predicate count over a SUPERSET of its rows
-    groupCount 108   dedupe 112   order.limit 103   tail 96   math.sum 968   (generator pipeline; open)
+    ~~groupCount 108~~ (item 2898)   ~~dedupe 112~~ (2895, count form)   order.limit 103   tail 96   math.sum 968   (open)
 ```
 
 Spellings of the count, alone in their processes:

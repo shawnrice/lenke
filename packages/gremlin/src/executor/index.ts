@@ -81,7 +81,11 @@ import {
 } from './node-values.js';
 import { optionalHopValues } from './optional-hop-values.js';
 import { pathHopValues } from './path-hop-values.js';
-import { groupCountShortcut, tallyProjectedGroupCount } from './projection.js';
+import {
+  fusableProjectedGroupCount,
+  groupCountShortcut,
+  tallyProjectedGroupCount,
+} from './projection.js';
 import type { RunContext } from './runtime.js';
 import {
   keyToBy,
@@ -2839,6 +2843,10 @@ const fusedProjectedResidual = (
 
   if (fusableProjectedDedupeCount(projected.rest)) {
     return dedupeCountProjectedWalk(projected.values);
+  }
+
+  if (fusableProjectedGroupCount(projected.rest)) {
+    return [tallyProjectedGroupCount(projected.values)];
   }
 
   /**
