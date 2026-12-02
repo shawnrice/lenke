@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2861: PRICED — an `AdjMap` prototype (SOLE `{type, value}` switching in place to a `Map`) makes typed `get(type)` FASTER than native `Map.get` (5.4 vs 18.7 ns), but makes `for…of byType.values()` ~2.6x SLOWER in a MIXED population (43.9 vs 16.7 ns): iterator-protocol polymorphism. Lever B pays only if the iterating readers move off `values()`
+
+### THE MICROBENCHMARK (200,000 instances, min of 9 after warm-up; two runs agreed)
+
+```text
+    get('KNOWS'):  native Map 18.65-18.79   AdjMap all-sole 5.35-5.62   AdjMap 25% map-mode 10.94-11.53
+                   polymorphic site (Map | AdjMap) 12.36-12.64
+    values() loop: native Map 16.43-19.58   AdjMap all-sole (generator) 14.23-15.15   (native iterator) 10.27
+                   AdjMap 25% map-mode, generator `yield*`  31.90-33.43
+                   AdjMap 25% map-mode, array/map iterator  43.92   <- the for…of site sees TWO iterator types
+```
+
+`get` wins on every population: the object is smaller and there is no hash. That favours the typed hops, which are most
+traversals. `values()` loses as soon as single-type and multi-type vertices are mixed, which is the normal case. The
+for-of site then receives both an array iterator and a map iterator. Swapping the generator for direct iterators did
+not fix it; it got worse (33 -> 44 ns).
+
+### WHAT THAT MEANS FOR LEVER B
+
+About 170 of item 2860's 290 adjacency reads pass the per-vertex map on to a helper or iterate `.values()`. UNTYPED hops
+iterate every vertex's map: `V().out()` / `MATCH (a)-[r]->(b)`, and `bench:gremlin`'s `[UNTYPED]` rows. Those would
+regress about 2.6x per vertex visit while typed hops sped up. Item 2845's lesson applies directly. There are two ways
+forward:
+
+- **(a)** Give `AdjMap` a monomorphic walk, `forEachSet(cb)`, or a `buckets()` array that is cached per mode, and move
+  the iterating readers to it. That touches about 100 readers, each to be A/B'd.
+- **(b)** Leave lever B closed. The win is about 224 B per single-type direction (item 2860), against a real untyped
+  hop cost.
+
+Recorded as PRICED with the trade explicit. It is not started: (a) is a multi-tick refactor of hot loops across both
+engines, and its case rests on a microbenchmark that real megamorphic sites may not reproduce. The TS footprint work
+of items 2850-2859 stands on its own (edge -37%, vertex -34%).
+
 ## Item 2860: PRICED — item 2857's lever B (adjacency): a one-entry `Map<type, Set<Edge>>` costs 264 B against 40 B for a `{type, set}` holder, so a single-type direction could save ~224 B (~448 B per node at degree 1+1). It has 290 readers in core / GQL / Gremlin / native and sits on every traversal's hot path, so it is a planned multi-step change, not a tick's edit
 
 ### THE UNIT COSTS (200,000 each, retained after GC)
