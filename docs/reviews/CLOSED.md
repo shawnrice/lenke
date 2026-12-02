@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2833: SHIPPED — Gremlin's GENERAL executor prunes `V()`'s starts to those that can reach an index seed: `V().out(T).has('uid', k).path()` 22.8 ms -> 0.26 ms at 20,000 vertices (~88x); `valueMap` 16.2 -> 0.13 ms, `dedupe().values()` 17.3 -> 0.12 ms, `limit(1)` 3.2 -> 0.05 ms — rows, paths and ORDER unchanged
+
+### HOW IT WAS FOUND
+
+`grem2833.ts` (20,000 x 5, every shape on the same graph with and without a `uid` hash index) took items 2829-2832's
+far-filter audit to shapes that return rows. Shapes with a dedicated rung already seek (`id`, bare vertices, `in`,
+`outE.inV`: 13-36 µs). Everything that falls through to the general executor read the SAME with and without the index:
+`path` 22.8 / 22.7 ms, `valueMap` 16.2 / 22.2, `dedupe.values` 17.3 / 20.5, `limit(1)` 3.2 / 3.0. `seedFromIndex`
+(`index-seed.ts`) only seeds a filter that sits directly on `V()`, and a hop in front of it ends that search.
+
+### THE CHANGE (`packages/gremlin/src/executor/index-seed.ts`)
+
+`seedFromFarIndex` runs when `V()` (no ids) is followed by a run of 1-3 hops (`out` / `in` / `both`), then a run of
+commuting filters holding a worthwhile index seek (`seekWorthTaking`, the cheapest candidate):
+
+- It walks BACKWARDS from the seeds across the same hops (`arrivalsFrom`: `out` reads `adjTo` -> `e.from`, `in` reads
+  `adjFrom` -> `e.to`, `both` reads both). That gives every start able to arrive at a seed.
+- The stream is `graph.vertices`, the iterable `V()` itself uses, filtered to those starts, with the same
+  `startTraverser(v, tracksPath)` calls. EVERY step still runs.
+- A dropped start's traversers would all die at that `has`, and only hops lie between `V()` and the `has`, so nothing
+  can observe them. Rows, paths and order are identical, including under `limit` / `tail` / `range`.
+- It declines when a level of the walk exceeds a quarter of the graph, or when there are more than three hops.
+- A multi-typed edge is bucketed under each of its types (`core/src/algorithms/adjacency.ts`), so the named buckets
+  reach it. A forced walk over every type was an EQUIVALENT mutant and was removed.
+
+### MEASURED (`grem2833.ts`, 20,000 x 5, answers compared as JSON, so including order)
+
+```text
+    out.has.path             indexed 22,765 -> 260 us      unindexed ~22,700-23,700 (unchanged route)
+    out.has.valueMap         indexed 16,179 -> 131 us
+    out.has.dedupe.values    indexed 17,292 -> 122 us
+    out.has.limit1           indexed  3,219 ->  47 us
+    both.has.values          13.3 ms both — NOT reached (a hop-values rung runs first): OPEN
+    out.out.has.values        4.8 ms both — NOT reached (hop-chain rung runs first): OPEN
+```
+
+The ~260 µs floor is the filtered pass over `graph.vertices`, which keeps the order.
+
+### TEETH — AND A VACUOUS ORACLE FOUND ON THE WAY
+
+`far-seek-count.test.ts` gains two tests:
+
+- A general-executor test: 60 random multigraphs, now with some `['T','U']` multi-typed edges, and nine shapes.
+  The shapes cover `path`, `valueMap`, `dedupe`, `limit`, `tail`, `range`, `simplePath`, `as`/`select` and `fold`,
+  behind 1-3 hops with start, mid and far filters. That is 540 comparisons, and the prune is reached 323 times.
+- A deterministic ORDER case: edges into a hub are added in reverse vertex order, so the reverse walk finds the starts
+  backwards.
+
+Mutants caught:
+
+- the wrong endpoint on the backward walk;
+- `both` walking one side only;
+- a one-hop-short walk;
+- the stream in walk order instead of `graph.vertices` order.
+
+The order mutant first SURVIVED, and the reason is a testing finding. **`toStrictEqual` calls ANY two `Vertex` objects
+equal.** A vertex keeps its state in private fields and getters, so it has no own properties to compare. Every vertex
+and path row compared that way was vacuous: the mutant printed `v9…v0` against the oracle's `v0…v9`, and the assertion
+passed. The file now compares rows through `JSON.stringify`, which serializes a vertex as its id, labels and
+properties, and the mutant is caught. Items 2829-2832's comparisons were counts, values and ids, so they were not
+affected. Three other gremlin test files use `toStrictEqual` on `toArray` output and are unaudited for vertex rows.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2944 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change. CI green on items 2831 and 2832; 2830's run was cancelled when 2831's superseded it.
+
 ## Item 2832: SHIPPED — Gremlin's DISTINCT far-filtered hop count seeks an indexed far filter: `g.V().out('KNOWS').has('uid', k).dedupe().count()` 954 µs -> 10.5 µs at 20,000 vertices (~90x)
 
 ### THE CAUSE

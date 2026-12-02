@@ -11,6 +11,7 @@ import { Graph } from '@lenke/core';
 
 import {
   V,
+  as_,
   both,
   count,
   dedupe,
@@ -18,13 +19,29 @@ import {
   has,
   hasLabel,
   id,
+  fold,
+  hasNot,
   in_,
+  limit,
   out,
+  path,
+  range,
   repeat,
+  select,
+  simplePath,
+  tail,
   toArray,
   traversal,
+  valueMap,
   values,
 } from './index.js';
+
+/**
+ * Rows compared through JSON: a `Vertex` keeps its state in private fields and getters, so `toStrictEqual` sees no own
+ * properties and calls ANY two vertices equal — vertex and path rows compared that way were vacuous (found by item
+ * 2833's order mutant surviving). A vertex serializes as its id, labels and properties.
+ */
+const canon = (rows: readonly unknown[]): string => JSON.stringify(rows);
 
 let seed = 0x2829;
 const rnd = (n: number): number => {
@@ -51,7 +68,13 @@ const build = (spec: Spec, indexed: boolean): Graph => {
   );
 
   spec.edges.forEach((e, j) => {
-    g.addEdge({ id: `e${j}`, from: vs[e.from], to: vs[e.to], labels: [e.type], properties: {} });
+    g.addEdge({
+      id: `e${j}`,
+      from: vs[e.from],
+      to: vs[e.to],
+      labels: e.type === 'TU' ? ['T', 'U'] : [e.type],
+      properties: {},
+    });
   });
 
   return g;
@@ -88,7 +111,7 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
         for (const t of shapes) {
           const want = toArray(t, without);
 
-          expect(toArray(t, withIndex)).toStrictEqual(want);
+          expect(canon(toArray(t, withIndex))).toBe(canon(want));
           compared += 1;
 
           if ((want[0] as number) > 0) {
@@ -134,7 +157,7 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
         for (const t of shapes) {
           const want = toArray(t, without);
 
-          expect(toArray(t, withIndex)).toStrictEqual(want);
+          expect(canon(toArray(t, withIndex))).toBe(canon(want));
           compared += 1;
 
           if (want.length > 0) {
@@ -194,7 +217,7 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
       for (const t of shapes) {
         const want = toArray(t, without);
 
-        expect(toArray(t, withIndex)).toStrictEqual(want);
+        expect(canon(toArray(t, withIndex))).toBe(canon(want));
         compared += 1;
 
         if ((want[0] as number) > 0) {
@@ -205,5 +228,75 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
 
     expect(compared).toBe(600);
     expect(nonZero).toBeGreaterThan(170);
+  });
+
+  // Item 2833: the GENERAL executor prunes `V()`'s starts to those that can reach an index seed across the leading
+  // hops. Compared POSITIONALLY: the pruned stream is `graph.vertices` filtered, so rows, paths and order must all be
+  // identical — including under `limit`/`tail`/`range` (which see order) and a path-reading tail.
+  test('general traversals behind leading hops and an indexed far filter: identical rows, paths and order', () => {
+    let compared = 0;
+    let nonEmpty = 0;
+
+    for (let round = 0; round < 60; round += 1) {
+      const nv = 2 + rnd(12);
+      const spec: Spec = {
+        labels: Array.from({ length: nv }, () => (rnd(3) === 0 ? ['P', 'Q'] : ['P'])),
+        props: Array.from({ length: nv }, () => ({ uid: rnd(4), k: rnd(3) })),
+        edges: Array.from({ length: rnd(3 * nv + 1) }, () => {
+          const from = rnd(nv);
+
+          const pick = rnd(12);
+          const type = ['U', 'U', 'U', 'TU', 'TU', 'TU'][pick] ?? 'T';
+
+          return { from, to: rnd(5) === 0 ? from : rnd(nv), type };
+        }),
+      };
+      const withIndex = build(spec, true);
+      const without = build(spec, false);
+      const uid = rnd(4);
+      const k = rnd(3);
+      const f = has('uid', eq(uid));
+      const shapes = [
+        traversal(V(), out('T'), f, path()),
+        traversal(V(), in_('T'), f, has('k', eq(k)), valueMap('k')),
+        traversal(V(), both('T'), f, dedupe(), values('k')),
+        traversal(V(), out(), f, limit(2), path()),
+        traversal(V(), out('T'), out('T'), f, tail(1), path()),
+        traversal(V(), out('T'), in_('U'), hasLabel('Q'), f, range(1, 3), id()),
+        traversal(V(), out('T'), out('T'), out('T'), f, simplePath(), path()),
+        traversal(V(), out('T'), hasNot('missing'), f, as_('x'), in_('T'), select('x'), id()),
+        traversal(V(), out('T'), f, fold()),
+      ];
+
+      for (const t of shapes) {
+        const want = toArray(t, without);
+
+        expect(canon(toArray(t, withIndex))).toBe(canon(want));
+        compared += 1;
+
+        if (want.length > 0 && JSON.stringify(want) !== '[[]]') {
+          nonEmpty += 1;
+        }
+      }
+    }
+
+    expect(compared).toBe(540);
+    expect(nonEmpty).toBeGreaterThan(150);
+  });
+
+  // The pruned stream must keep `V()`'s order, not the reverse walk's. Edges into the hub are added in REVERSE vertex
+  // order, so the hub's in-adjacency lists the starts backwards; a stream in walk order reverses the paths.
+  test('the pruned starts keep V() order when the reverse walk finds them in another', () => {
+    const spec: Spec = {
+      // 100 unconnected vertices keep the 10 starts under the prune's quarter-of-the-graph cap.
+      labels: Array.from({ length: 111 }, () => ['P']),
+      props: Array.from({ length: 111 }, (_, i) => ({ uid: i === 10 ? 1 : 100 + i, k: i })),
+      edges: Array.from({ length: 10 }, (_, j) => ({ from: 9 - j, to: 10, type: 'T' })),
+    };
+    const t = traversal(V(), out('T'), has('uid', eq(1)), path());
+    const want = toArray(t, build(spec, false));
+
+    expect(want).toHaveLength(10);
+    expect(canon(toArray(t, build(spec, true)))).toBe(canon(want));
   });
 });

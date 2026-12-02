@@ -740,6 +740,107 @@ const seedRest = <E>(
  * matching property index, return the seed stream plus the residual steps;
  * otherwise `null` to fall back to a normal scan.
  */
+type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
+
+const isHop = (step: Step | undefined): step is HopStep =>
+  step?.kind === 'out' || step?.kind === 'in' || step?.kind === 'both';
+
+/** The vertices one `hop` step reaches `w` FROM — `hop` walked backwards. A superset is safe; a subset is not. */
+const arrivalsFrom = (w: Vertex, hop: HopStep, anyType: boolean, into: Set<Vertex>): void => {
+  const pass = (box: Map<string, Set<Edge>> | undefined, pick: (e: Edge) => Vertex): void => {
+    if (box === undefined) {
+      return;
+    }
+
+    for (const [type, set] of box) {
+      if (anyType || hop.labels.includes(type)) {
+        for (const e of set) {
+          into.add(pick(e));
+        }
+      }
+    }
+  };
+
+  if (hop.kind !== 'in') {
+    pass(w.adjTo, (e) => e.from);
+  }
+
+  if (hop.kind !== 'out') {
+    pass(w.adjFrom, (e) => e.to);
+  }
+};
+
+/**
+ * `V().hop…hop.has(indexed)…` — PRUNE THE STARTS TO THOSE THAT CAN REACH A SEED (item 2833). Walking backwards from
+ * the index's candidates across the same hops gives every start that can arrive at one; any other start's traversers
+ * all die at that `has`, and nothing between `V()` and it can observe them (only hops), so dropping them early changes
+ * no row, no path and no order — the stream is `graph.vertices` itself, filtered, and every step still runs. At
+ * 20,000 vertices `V().out(T).has('uid', k).path()` read 22.8 ms indexed — identical to unindexed.
+ */
+const seedFromFarIndex = (
+  rest: readonly Step[],
+  graph: Graph,
+  tracksPath: boolean,
+): SeededPlan | null => {
+  const hops: HopStep[] = [];
+
+  for (let i = 0; isHop(rest[i]) && hops.length <= MAX_PRUNE_HOPS; i++) {
+    hops.push(rest[i] as HopStep);
+  }
+
+  if (hops.length === 0 || hops.length > MAX_PRUNE_HOPS) {
+    return null;
+  }
+
+  const { vertexPropertyIndex: index, verticesById } = graph;
+  const { size } = verticesById;
+  let seek: Candidate<Vertex> | null = null;
+
+  for (let i = hops.length; i < rest.length && COMMUTING_FILTERS.has(rest[i].kind); i++) {
+    const c = seekWorthTaking(rest[i], index, size) ? seedForStep(rest[i], index) : null;
+
+    if (c !== null && c.count < (seek?.count ?? Infinity)) {
+      seek = c;
+    }
+  }
+
+  if (seek === null) {
+    return null;
+  }
+
+  // A multi-typed edge is bucketed under EVERY one of its types (`algorithms/adjacency.ts`), so the named buckets
+  // reach it; the set absorbs the repeats. A forced walk of every type here was an equivalent mutant (item 2833).
+  let reach: ReadonlySet<Vertex> = seek.build();
+
+  for (let h = hops.length - 1; h >= 0; h--) {
+    const next = new Set<Vertex>();
+    const hop = hops[h];
+
+    for (const w of reach) {
+      arrivalsFrom(w, hop, hop.labels.length === 0, next);
+    }
+
+    if (next.size > size / 4) {
+      return null; // the prune would keep most starts: not worth the walk
+    }
+
+    reach = next;
+  }
+
+  const starts = reach;
+  const stream = (function* () {
+    for (const v of graph.vertices) {
+      if (starts.has(v)) {
+        yield startTraverser(v, tracksPath);
+      }
+    }
+  })();
+
+  return { stream, steps: rest };
+};
+
+const MAX_PRUNE_HOPS = 3;
+
 export const seedFromIndex = (plan: Plan, graph: Graph, tracksPath: boolean): SeededPlan | null => {
   const [source, ...rest] = plan.steps;
 
@@ -748,6 +849,10 @@ export const seedFromIndex = (plan: Plan, graph: Graph, tracksPath: boolean): Se
   }
 
   if (source.kind === 'V' && !source.ids) {
+    if (isHop(rest[0])) {
+      return seedFromFarIndex(rest, graph, tracksPath);
+    }
+
     return seedRest<Vertex>(
       rest,
       graph.vertexPropertyIndex,
