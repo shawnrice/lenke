@@ -40,7 +40,8 @@ type VertexLike = { id: string; labels: Iterable<string>; properties: Record<str
 // The endpoints as the STORED ids. `from`/`to` resolve an id the edge already holds
 // through `getVertexById` and read the same string back off the vertex — 37 ns a side,
 // per edge, for nothing (audit items 140 and 397). Both callers pass a real `Edge`.
-type EdgeLike = VertexLike & { fromId: string; toId: string };
+// `labelIter` reads labels without building a lazy edge's `Set` (item 2855).
+type EdgeLike = VertexLike & { fromId: string; toId: string; labelIter: Iterable<string> };
 
 const nodeLine = (vertex: VertexLike): string =>
   JSON.stringify({
@@ -56,7 +57,7 @@ const edgeLine = (edge: EdgeLike): string =>
     id: edge.id,
     from: edge.fromId,
     to: edge.toId,
-    labels: [...edge.labels],
+    labels: [...edge.labelIter],
     properties: normalizeBag(edge.properties),
   });
 

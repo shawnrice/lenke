@@ -138,6 +138,22 @@ export class Edge {
     return this.#to;
   }
 
+  /**
+   * The edge's labels for READ-ONLY iteration, without building a lazy single-label edge's `Set` (item 2855). The
+   * serializers iterate every edge's labels; through `labels` an export materialized all 500,000 sets (+254 B/edge,
+   * item 2854's whole saving). Returns the live `Set` when one exists, else a one-element array — do not mutate it.
+   */
+  get labelIter(): Iterable<string> {
+    this.#lbox ??= this.#graph?.elementLabels.get(this.id);
+    const box = this.#lbox;
+
+    if (box === undefined) {
+      return [];
+    }
+
+    return box.set ?? (box.sole === undefined ? [] : [box.sole]);
+  }
+
   get labels(): Set<string> {
     // The label box, cached on first read exactly as `#box` is for properties (audit item 162).
     // Unlike `Vertex`'s twin this tolerates a detached edge and reads as empty, which is what it

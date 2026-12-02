@@ -977,7 +977,7 @@ export const encodeEdges = (graph: Graph): string => {
   let i = 0;
 
   for (const edge of graph.edges) {
-    const typeStr = joinLabels(edge.labels);
+    const typeStr = joinLabels(edge.labelIter);
     rows.push(
       buildRow(
         [guardField(edge.id), guardField(edge.fromId), guardField(edge.toId), typeStr],
@@ -1135,7 +1135,7 @@ export async function* encodeEdgesStream(graph: Graph): AsyncGenerator<string> {
           guardField(edge.id),
           guardField(edge.fromId),
           guardField(edge.toId),
-          joinLabels(edge.labels),
+          joinLabels(edge.labelIter),
         ],
         keys,
         types,

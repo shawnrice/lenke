@@ -122,7 +122,7 @@ export const encode = (graph: Graph, space?: string | number): string => {
       from: edge.fromId,
       to: edge.toId,
       undirected: false,
-      labels: [...edge.labels],
+      labels: [...edge.labelIter],
       properties: normalizeBag(edge.properties),
     });
   }

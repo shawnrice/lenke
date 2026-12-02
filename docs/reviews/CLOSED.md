@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2855: SHIPPED (MEMORY) — exporting a graph no longer rebuilds every edge's label `Set`: after an ndjson / csv / pg-json / graphson / pg-text export the graph retains ~0 B/edge, where it retained +254 B/edge (item 2854's whole saving). Not a leak: the serializers read `edge.labels`
+
+### THE FINDING
+
+Item 2854 measured about 113 B/edge "retained after an ndjson export, in both versions", and recorded it as a separate
+target. An object census before and after the export (after GC) gave the real reading: **+500,000 `Set` and +500,000
+butterflies**, 254 B/edge in all. These are exactly the lazy label sets, which the serializers' `edge.labels` reads
+materialized. The "113 in both" was a baseline mismatch: the unchanged core already HELD those sets before the export.
+So there is no leak, and the serializers simply undid item 2854.
+
+### THE CHANGE
+
+- `Edge.labelIter` (`core/src/core/Edge.ts`) is a read-only iterable. It returns the live `Set` when one exists, else
+  `[sole]`, and never builds a lazy edge's `Set`.
+- Every serializer's EDGE label read now uses it: `ndjson` (whose structural `EdgeLike` gains `labelIter`), `csv` (two
+  sites), `pg-text` (two sites), `pg-json`, `graphson`, and the equality canonicalizer.
+- The `pg-json` reads at lines 169-199 are over DECODED documents, not graph edges, and were left alone.
+
+### MEASURED (100,000 x 5, retained heap after each export and GC, relative to before the first)
+
+```text
+    after ndjson     -2 B/edge   +Sets 0     (was +254 B/edge, +500,000 Sets)
+    after csv        -1          +Sets 0
+    after pg-json    -1          +Sets 0
+    after graphson   -1          +Sets 0
+    after pg-text    -1          +Sets 0
+```
+
+### TEETH
+
+New `serialization/src/export-keeps-labels-lazy.test.ts`, one test per format. Each checks that no lazy edge has a
+`Set` after the export, and that a round-trip still carries every edge's labels. The round-trip compares labels as a
+multiset, because `pg-text` does not keep edge ids, so a serializer that dropped labels cannot pass. Mutants, run on the
+serialization suite:
+
+- `labelIter` returning `this.labels`, which materializes: 5 fail;
+- `labelIter` dropping `sole`: 45 fail;
+- the `csv` edge row reverted to `edge.labels`: 1 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core 520 / 0; serialization 150 / 0; gremlin 2948 / 0; gql 5852 / 0;
+`bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2854: SHIPPED (MEMORY) — a single-label edge builds its label `Set` lazily: TS edges 939 -> 683 B/edge (-27%) after build and after typical traversals; the 500,000-edge graph's edges 470 -> 342 MB. A later full LABEL READ (a serializer) brings back exactly today's cost, never more
 
 ### THE CHANGE (`packages/core/src/core`: `Graph.ts`, `Edge.ts`, `Vertex.ts`, `label-sole.ts`)
@@ -134180,7 +134222,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     addEdge ns/edge           1,621-1,628 med   1,585-1,597 med  min 1,475-1,478 vs 1,430-1,495 — within noise
 ```
 
-Note: serialization leaves about 113 B/edge resident in BOTH versions. That is a separate memory target. Making the
+~~Note: serialization leaves about 113 B/edge resident in BOTH versions. That is a separate memory target.~~ Item 2855: not a leak, the serializers' `edge.labels` reads materialized the lazy sets; fixed there. Making the
 serializers read `labelIterOf` would also keep this item's saving through an export.
 
 ### TEETH

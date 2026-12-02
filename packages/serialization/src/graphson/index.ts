@@ -238,7 +238,7 @@ export const encode = (graph: Graph): string => {
       '@type': 'g:Edge',
       '@value': {
         id: edge.id,
-        label: joinLabels(edge.labels),
+        label: joinLabels(edge.labelIter),
         inV: edge.toId,
         outV: edge.fromId,
         properties,
