@@ -26,6 +26,7 @@ import type { By, Plan } from '../ast.js';
 // is only called from inside `evalBy`, by which time both modules' exports
 // are bound. Same shape as `applyStep`/`applyPlanToStream` mutual-recursion.
 import { applyPlanToStream } from './dispatch.js';
+import { firstLabel } from './element-rows.js';
 
 // ---------- Traverser ----------
 
@@ -174,13 +175,9 @@ export const isVertex = (x: unknown): x is Vertex => isVertexShaped(x);
 
 export const isEdge = (x: unknown): x is Edge => isEdgeShaped(x);
 
-export const firstLabel = (s: ReadonlySet<string>): string | undefined => {
-  for (const l of s) {
-    return l;
-  }
-
-  return undefined;
-};
+// `firstLabel` LIVES IN THE LEAF `element-rows.ts` since item 2909, so that module can use it without
+// an import cycle; re-exported here for every existing importer.
+export { firstLabel };
 
 /**
  * An element's label, preferring the core's cached `soleLabel` over iterating the set (item 2085).

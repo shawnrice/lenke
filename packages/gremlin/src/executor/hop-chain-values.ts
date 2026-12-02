@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { type ChainCsr, chainCsrFor, collectVertexFilters } from './count-shortcut.js';
+import { valueMapRow } from './element-rows.js';
 import type { HopValues } from './hop-values.js';
 import { seedForStep, seekWorthTaking } from './index-seed.js';
 import { labelOf } from './runtime.js';
@@ -11,7 +12,7 @@ import {
   isVertexFilterStep,
   survives,
 } from './start-filtered-hop-values.js';
-import { drainCursor, flattenWalk } from './walk-cursor.js';
+import { drainCursor, flattenWalk, mapWalk } from './walk-cursor.js';
 
 /**
  * `V().out(T).out(T).values(k)` — TWO hops answered by one nested walk instead of the traverser
@@ -196,6 +197,10 @@ export const hopChainValuesShortcut = (plan: Plan, graph: Graph): HopValues | un
     (walkKindFor(at.length) === 'pair'
       ? pairSlotWalk(graph, hops, runs, pick, drops)
       : stackedWalk(graph, hops, runs, pick, drops));
+
+  if (tail.row !== undefined) {
+    return { rest, values: mapWalk(walk, tail.row) };
+  }
 
   return { rest, values: tail.fan === true ? flattenWalk(walk) : walk };
 };
@@ -907,7 +912,15 @@ const singleTypeHop = (step: Step | undefined): readonly [string, boolean] | und
 /** What comes off the LAST far vertex, and how many steps that consumes — `hopValuesShortcut`'s set. */
 const projectionOf = (
   proj: Step | undefined,
-): { pick: (far: Vertex) => unknown; drops: boolean; consumed: number; fan?: true } | undefined => {
+):
+  | {
+      pick: (far: Vertex) => unknown;
+      drops: boolean;
+      consumed: number;
+      fan?: true;
+      row?: (far: unknown) => unknown;
+    }
+  | undefined => {
   // ONE key. `values()` with no key emits every property value and `values(a, b)` fans out per key;
   // both are different shapes. A monomorphic closure chosen ONCE per plan, not a per-edge branch.
   if (proj?.kind === 'values' && proj.keys.length === 1) {
@@ -933,6 +946,21 @@ const projectionOf = (
 
   if (proj.kind === 'id') {
     return { pick: (far) => far.id, drops: false, consumed: 1 };
+  }
+
+  // `valueMap(keys…)` / `valueMap(true, …)` (item 2909): the walk carries the far VERTEX and `mapWalk`
+  // builds a FRESH map per row with `projectValueMap`'s rules (`valueMapRow`). Built in `pick`, it would be
+  // one object per vertex shared by every row reaching it.
+  if (proj.kind === 'valueMap') {
+    const { keys } = proj;
+    const tokens = proj.includeTokens === true;
+
+    return {
+      pick: (far) => far,
+      drops: false,
+      consumed: 1,
+      row: (far) => valueMapRow(far as Vertex, keys, tokens),
+    };
   }
 
   // MULTI-KEY `values(a, b, …)` and bare `values()` (item 2907): `projectValues` emits, per element,

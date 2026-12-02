@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2909: SHIPPED (6.5-9.5x) — `valueMap(…)` is a hop-chain projection: the walk carries the far vertex and `mapWalk` builds a FRESH map per row. 3-hop `valueMap(k).count()` 1176-1219 -> 128-133 ms, 2-hop `valueMap()` rows 379-383 -> 40.5-41.3, `valueMap(true, 'n')` rows 478-486 -> 69-74. Output byte-identical; every row a distinct object
+
+### WHY NOT BUILD THE MAP IN `pick`
+
+The unseeded walks precompute `pick` ONCE PER VERTEX (that is what made items 2906-2907 cheap). A map built there
+would be ONE object shared by every row that reaches the vertex, and a caller mutating a row would see it in others.
+The generic step builds a fresh object per traverser. So `pick` returns the vertex, a type these walks already carry,
+and the new `mapWalk` cursor rewrites each chunk in place with `row(vertex)`.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- **`element-rows.ts` (new LEAF)** holds `copyProps`, moved verbatim from `projection.ts`, which now imports it. It
+  also holds `valueMapRow`, `projectValueMap`'s body for one element, and `firstLabel`.
+  - `firstLabel` moved there because the leaf needs it and `runtime.ts` -> `dispatch.ts` closes a cycle (the lint's
+    `no-cycle` refused the first version).
+  - `runtime.ts` imports and re-exports it, so every importer is unchanged.
+  - One copy of each rule, so nothing can drift.
+- **`walk-cursor.ts`** gains `mapWalk(inner, row)`: same length, same order, rewritten per chunk.
+- **`hop-chain-values.ts`**: `projectionOf` gains `valueMap` (keys and `includeTokens`), returning `pick: far => far`
+  and `row: far => valueMapRow(...)`, and the assembly applies `mapWalk` when a `row` is set.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 3 two-labelled, fanout 4, median of 7, 2 alternated rounds)
+
+```text
+                               PRE              POST            rows  distinct objects
+    x3 valueMap(k).count       1176.3 / 1219.0  132.8 / 127.8
+    x2 valueMap() rows          379.4 / 383.2    41.3 / 40.5    800,000 / 800,000   same hash
+    x2 valueMap(true, n) rows   477.8 / 486.1    74.0 / 69.0    800,000 / 800,000   same hash
+    x3 values(k).sum  (ctl)      32.0 / 31.9     32.0 / 31.8
+```
+
+### TEETH (`executor/hop-chain-value-map.test.ts`, new)
+
+The oracle is `identity()` before `valueMap(...)`, which declines the whole chain so the generic step answers. Rows
+compare as a multiset of JSON at 2-3 hops, for `valueMap()`, `(k)`, `(k, n, nope)`, `(true)` and `(true, n)`, on
+absent / null / string / number values and two-labelled vertices.
+
+ROW IDENTITY is checked directly: two rows reaching the same vertex are different objects, mutating one does not
+show in the other, and every row is distinct. Plus `count` and a run across cursor chunks.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    map built in `pick` (SHARED per vertex)   1 fail (the row-identity test, which is what it is for)
+    includeTokens ignored                      4 fail
+    mapWalk skips the first row per chunk     11 fail
+    requested keys ignored                     7 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3114 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+OPEN: `project('a').by(...)` (needs `evalBy` with graph and ctx per row) and `elementMap` can ride `mapWalk` the same
+way.
+
 ## Item 2908: SHIPPED — the unseeded hop walks EMIT SLOTS, not values: their hot loop writes integers only, and a type-chosen module-level copier moves the values per chunk. Item 2907's finding (any non-numeric projection costs every later numeric fold 7-10% in the same process) is gone for folds whose own consumer stays numeric; e.g. after a string projection, 3-hop `sum` 35.5-35.9 -> 31.9-32.6 ms, `groupCount` 41.6-41.9 -> 37.7-38.4, `fold` 47.6-51.1 -> 45.9-46.8, equal to the no-string times
 
 ### THE MECHANISM, located before the change
@@ -134348,7 +134403,7 @@ pipeline at ~1.2 s. Each needs a multi-emit or map-building projection, not a sc
 ```text
     sum (floor) 33.2     is(gt50).count 4.7 (already rewritten)
     is(gt50) then: sum 124.2  dedupe.count 130.0  max 135.6  groupCount 129.3   <- this item
-    element projections: ~~label().groupCount 1137~~ (2906: 44)  ~~values(k,n).sum 1224~~ (2907: 101)  valueMap(k).count 1195
+    element projections: ~~label().groupCount 1137~~ (2906: 44)  ~~values(k,n).sum 1224~~ (2907: 101)  ~~valueMap(k).count 1195~~ (2909: 130)
                          project('a').by('k').count 1285                           <- OPEN, next
     smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  id().dedupe.count 87.6   (open)
 ```

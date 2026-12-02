@@ -116,3 +116,61 @@ export const flattenWalk = (inner: {
     cursor,
   };
 };
+
+/**
+ * A walk whose every value is REPLACED by `row(value)` (item 2909) — how a per-row projection (a
+ * `valueMap` map, built FRESH per row) rides the hop walks: the walk carries the far vertex and this maps
+ * each chunk in place. Same length, same order; no `count` is exposed (the inner one would still be right,
+ * but nothing needs it here).
+ */
+export const mapWalk = (
+  inner: {
+    [Symbol.iterator](): Iterator<unknown>;
+    cursor?: () => (buf: unknown[]) => number;
+  },
+  row: (value: unknown) => unknown,
+): {
+  [Symbol.iterator](): Iterator<unknown>;
+  drain: () => unknown[];
+  cursor?: () => (buf: unknown[]) => number;
+} => {
+  const source = inner.cursor;
+  const cursor =
+    source === undefined
+      ? undefined
+      : (): ((buf: unknown[]) => number) => {
+          const next = source();
+
+          return (buf: unknown[]): number => {
+            const m = next(buf);
+
+            for (let i = 0; i < m; i += 1) {
+              buf[i] = row(buf[i]);
+            }
+
+            return m;
+          };
+        };
+
+  return {
+    *[Symbol.iterator]() {
+      for (const v of inner) {
+        yield row(v);
+      }
+    },
+    drain: (): unknown[] => {
+      if (cursor !== undefined) {
+        return drainCursor(cursor());
+      }
+
+      const out: unknown[] = [];
+
+      for (const v of inner) {
+        out.push(row(v));
+      }
+
+      return out;
+    },
+    cursor,
+  };
+};
