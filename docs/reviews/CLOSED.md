@@ -134150,6 +134150,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2797: NEGATIVE RESULT, no change — native's `query: UNION ALL of two hops` gap to TS (38.0 vs 21.2 in item 2795's census) is NOT the union: native's UNION ALL costs exactly two of its arms, and the arm itself is item 289's row carrier
+
+### THE CONTROL
+
+A temporary row (not committed) running ONE arm alone, `MATCH (a:Person)-[:KNOWS]->(b) RETURN b.k AS k`, on the same
+`optionalDoc` (200,000 vertices, 300,000 edges, so 300,000 rows per arm), interleaved with the UNION ALL row, best of 7,
+two rounds:
+
+```text
+                           ts           ffi
+    one arm                7.1 / 7.1    16.6 / 16.7
+    UNION ALL (2 arms)    24.7 / 22.1   30.3 / 37.2
+```
+
+Native's UNION ALL is 2 x 16.6 = 33 within the row's own noise: the concatenation adds nothing. The whole gap is the
+single arm, 55 ns/row against TS's 24, which is projecting 300,000 rows across the FFI boundary — item 289's carrier,
+the same class as `traverse 1-hop project` (171 vs 17). Not an engine target.
+
+### WHAT IT DOES SHOW, ON THE OTHER SIDE
+
+TS's UNION ALL costs ~3.3x its own arm (22-25 against 7.1). Item 2124 measured the opposite on its own fixture (both arms
+cheaper together than apart), so this is a fixture-specific reading, and TS still wins the row outright. Noted, not
+priced: no row is slow in absolute terms.
+
+The census's third candidate, `count 3-hop + interior filter` (ts 9.1, ffi 13.1), is next.
+
 ## Item 2796: SHIPPED — the depth-4 TRAIL correction reads its edge multiplicities from a per-source DENSE ARRAY instead of an O(E) pair map: `count 4-hop quantified [TRAIL]` 114.4-117.4 -> 44.5-46.0 ms FFI (now FASTER than TS's 63) and 174.2-180.3 -> 102.9-108.1 ms wasm; the 1,000,000-entry map is gone
 
 ### THE OBSERVATION
