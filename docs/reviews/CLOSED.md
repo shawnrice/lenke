@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2885: SHIPPED — item 2884's typed-CSR slice in the sibling `degree_algebra_total` (the `max <= 2` count): `count var-length 1-2 hops` wasm 9.5 -> 6.5 ms (1.46x), ffi 5.1-5.9 -> 3.7-4.1; the end-filtered spelling wasm 10.0 -> 6.6, ffi 4.8-4.9 -> 4.2-4.3
+
+### THE CHANGE (`exec/fastpath.rs`, `degree_algebra_total`)
+
+Under item 2884's guard (one wanted type, no multi-label edge, a fresh CSR per vertex), both loops read the vertex's
+per-type CSR slice and skip `edge_carries_wanted`:
+
+- the out-degree pass, when it is not already `plain` (`adj.len()`);
+- the per-source loop.
+
+The body, endpoint and traversal masks still run on every edge. The counts are integers, so order cannot change
+them.
+
+### MEASURED (bench.ts rows, best of 5, two order-alternated rounds, ffi / wasm)
+
+```text
+                                              PRE r1 / r2                   POST r1 / r2
+    count var-length 1-2 hops                 5.1, 9.5 / 5.9, 9.5           4.1, 6.5 / 3.7, 6.5
+    count var-length 1-2 hops + end filter    4.8, 10.0 / 4.9, 10.0         4.2, 6.6 / 4.3, 6.7
+    count 2-hop + mid filter (control)        4.8, 8.1 / 4.8, 8.1           4.9, 8.1 / 4.9, 8.2    other route
+    count var-length 1-3 hops [WALK] (2884)   3.9, 5.2 / 3.9, 5.4           4.0, 5.4 / 4.0, 5.4
+```
+
+### TEETH
+
+Item 2884's `walk_level_count_typed_csr_respects_multi_label_edges` gains three `{1,2}` queries: OUT, IN, and OUT
+with an endpoint filter. Its degree-4 fixture admits this route too (40 x 4^2 = 640 > 2 x (40 + 160)). Mutants
+against the WHOLE lib suite, all caught:
+
+- the guard removed: 2 fail;
+- direction swapped: 7 fail;
+- the degree pass dropping the body filter: 3 fail.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2337 / 0 (capped);
+`rewrite_fuzz` at 200k clean; `.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz`
+57 / 0; native `bun test` 1478 / 0. No TS change.
+
 ## Item 2884: SHIPPED — the walk-level count sums each vertex's per-type CSR slice when ONE type is wanted and no edge is multi-label: `count var-length 1-3 hops [WALK]` wasm 22.7 -> 5.5 ms (4.1x), ffi 6.3 -> 4.0. The quantified TRAIL counts ride the same loop: wasm 3-hop 46.9 -> 33.5, MIRROR 41.0 -> 32.5, 4-hop 110.0 -> 88.3
 
 ### HOW IT WAS FOUND

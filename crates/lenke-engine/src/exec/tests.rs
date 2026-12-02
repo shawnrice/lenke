@@ -46612,6 +46612,10 @@ fn walk_level_count_typed_csr_respects_multi_label_edges() {
     for q in [
         "MATCH WALK (a)-[:E]->{1,3}(b) RETURN count(*) AS c",
         "MATCH WALK (a)<-[:E]-{1,3}(b) RETURN count(*) AS c",
+        // Item 2885: `degree_algebra_total` (max <= 2) reads the typed slice under the same guard.
+        "MATCH WALK (a)-[:E]->{1,2}(b) RETURN count(*) AS c",
+        "MATCH WALK (a)<-[:E]-{1,2}(b) RETURN count(*) AS c",
+        "MATCH WALK (a)-[:E]->{1,2}(b) WHERE b.k > 10 RETURN count(*) AS c",
     ] {
         let plan = crate::opt::optimize(crate::gql::parse(q).unwrap());
         st.set_csr_enabled(true);

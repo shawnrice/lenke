@@ -3540,6 +3540,20 @@ fn degree_algebra_total<const INWARD: bool>(
         plain,
     } = args;
     let adj = |v: u32| if INWARD { store.inc(v) } else { store.out(v) };
+    // Item 2885: item 2884's per-type CSR slice, here too. With ONE wanted type and no multi-label
+    // edge, a vertex's typed slice holds exactly the edges `edge_carries_wanted` keeps (the typed
+    // CSR is keyed by the PRIMARY type, which a multi-label edge's secondary type would escape —
+    // hence the guard). A stale CSR returns `None` per vertex and the general test runs.
+    let typed = (want.len() == 1 && !store.has_multi_label_edges()).then(|| want[0]);
+    let typed_adj = |v: u32| {
+        typed.and_then(|t| {
+            if INWARD {
+                store.in_typed_csr(v, t)
+            } else {
+                store.out_typed_csr(v, t)
+            }
+        })
+    };
     let mut outdeg = vec![0u64; nc];
 
     for (v, d) in outdeg.iter_mut().enumerate() {
@@ -3548,6 +3562,11 @@ fn degree_algebra_total<const INWARD: bool>(
         // forces the walk over the adjacency.
         *d = if plain {
             adj.len() as u64
+        } else if let Some(slice) = typed_adj(v as u32) {
+            slice
+                .iter()
+                .filter(|a| passes(a.nbr) && body_fn(a.nbr) && trav_fn(a.eid))
+                .count() as u64
         } else {
             adj.iter()
                 .filter(|a| {
@@ -3582,8 +3601,12 @@ fn degree_algebra_total<const INWARD: bool>(
             continue; // every repetition from this source fails the predicate
         }
 
-        for a in adj(s) {
-            if !edge_carries_wanted(store, a, want) {
+        let (edges, typed_hit) = match typed_adj(s) {
+            Some(slice) => (slice, true),
+            None => (adj(s), false),
+        };
+        for a in edges {
+            if !typed_hit && !edge_carries_wanted(store, a, want) {
                 continue;
             }
 
