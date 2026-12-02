@@ -214,6 +214,58 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
     expect(nonEmpty).toBeGreaterThan(80);
   });
 
+  // Item 2836: the two-hop VALUES walk (`pairSlotWalk`) masks each level to slots that can still reach a seed.
+  test('two-hop far-filtered values and ids keep their rows and order', () => {
+    let compared = 0;
+    let nonEmpty = 0;
+
+    for (let round = 0; round < 60; round += 1) {
+      const nv = 2 + rnd(12);
+      const spec: Spec = {
+        labels: Array.from({ length: nv }, () => (rnd(3) === 0 ? ['P', 'Q'] : ['P'])),
+        props: Array.from({ length: nv }, () => ({ uid: rnd(4), k: rnd(3) })),
+        edges: Array.from({ length: rnd(3 * nv + 1) }, () => {
+          const from = rnd(nv);
+
+          return { from, to: rnd(5) === 0 ? from : rnd(nv), type: rnd(4) === 0 ? 'U' : 'T' };
+        }),
+      };
+      const withIndex = build(spec, true);
+      const without = build(spec, false);
+      const uid = rnd(4);
+      const k = rnd(3);
+      const shapes = [
+        traversal(V(), out('T'), out('T'), has('uid', eq(uid)), values('k')),
+        traversal(V(), out('T'), in_('T'), has('uid', eq(uid)), has('k', eq(k)), id()),
+        traversal(V(), in_('T'), out('U'), has('uid', eq(uid)), values('uid')),
+        traversal(
+          V(),
+          has('k', eq(k)),
+          out('T'),
+          hasLabel('Q'),
+          in_('T'),
+          has('uid', eq(uid)),
+          values('k'),
+        ),
+        traversal(V(), in_('T'), in_('T'), has('uid', eq(uid))),
+      ];
+
+      for (const t of shapes) {
+        const want = toArray(t, without);
+
+        expect(canon(toArray(t, withIndex))).toBe(canon(want));
+        compared += 1;
+
+        if (want.length > 0) {
+          nonEmpty += 1;
+        }
+      }
+    }
+
+    expect(compared).toBe(300);
+    expect(nonEmpty).toBeGreaterThan(80);
+  });
+
   // Item 2831: the TWO-hop counts seed their filtered run (the trailing one, or the one between the hops) from the
   // index. A second unindexed filter and a start filter ride along; `repeat(...).times(2)` lowers to the same rung.
   test('two-hop counts with an indexed trailing or interior filter', () => {

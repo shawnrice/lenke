@@ -1,8 +1,9 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
-import { chainCsrFor, collectVertexFilters } from './count-shortcut.js';
+import { type ChainCsr, chainCsrFor, collectVertexFilters } from './count-shortcut.js';
 import type { HopValues } from './hop-values.js';
+import { seedForStep, seekWorthTaking } from './index-seed.js';
 import {
   type Gate,
   compileGates,
@@ -192,7 +193,14 @@ export const hopChainValuesShortcut = (plan: Plan, graph: Graph): HopValues | un
     rest,
     values:
       walkKindFor(at.length) === 'pair'
-        ? pairSlotWalk(graph, hops, runs, pick, drops)
+        ? pairSlotWalk(
+            graph,
+            hops,
+            runs,
+            pick,
+            drops,
+            chainFarSeeds(steps.slice(last + 1, farEnd), graph),
+          )
         : stackedWalk(graph, hops, runs, pick, drops),
   };
 };
@@ -580,6 +588,7 @@ const pairSlotWalk = (
   runs: readonly Gate[][],
   pick: (far: Vertex) => unknown,
   drops: boolean,
+  seeds?: ReadonlySet<Vertex>,
 ): HopValues['values'] => {
   const depth = hops.length;
   const [leadGates] = runs;
@@ -622,10 +631,15 @@ const pairSlotWalk = (
    * The projection per slot, EAGER — item 1799, and `stackedWalk`'s copy above carries the
    * measurement and the two conditions (a pure `pick`, and a walk that visits most slots).
    */
+  // Item 2836: an indexed far filter gives one LIVE mask per level (slots that can still reach a seed); a branch into
+  // a dead slot yields nothing, so skipping it keeps every row and its order. Only seed slots then need a value.
+  const live = seeds === undefined ? undefined : seedMasks(csrs, hops, seeds, n);
   const vals: unknown[] = Array.from({ length: n });
 
   for (let s = 0; s < n; s += 1) {
-    vals[s] = pick(vtx[s]);
+    if (live === undefined || live[depth][s] === 1) {
+      vals[s] = pick(vtx[s]);
+    }
   }
 
   const valueAt = (slot: number): unknown => vals[slot];
@@ -646,7 +660,7 @@ const pairSlotWalk = (
     const end = new Int32Array(depth);
 
     for (let s = 0; s < n; s += 1) {
-      if (anyLead && !passes(s, 0)) {
+      if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
         continue;
       }
 
@@ -664,6 +678,10 @@ const pairSlotWalk = (
 
         const far = csrs[d].memo.flat[cur[d]];
         cur[d] += 1;
+
+        if (live?.[d + 1][far] === 0) {
+          continue;
+        }
 
         if (!passes(far, d + 1)) {
           continue;
@@ -699,7 +717,7 @@ const pairSlotWalk = (
       const end = new Int32Array(depth);
 
       for (let s = 0; s < n; s += 1) {
-        if (anyLead && !passes(s, 0)) {
+        if (live?.[0][s] === 0 || (anyLead && !passes(s, 0))) {
           continue;
         }
 
@@ -717,6 +735,10 @@ const pairSlotWalk = (
 
           const far = csrs[d].memo.flat[cur[d]];
           cur[d] += 1;
+
+          if (live?.[d + 1][far] === 0) {
+            continue;
+          }
 
           if (!passes(far, d + 1)) {
             continue;
@@ -801,4 +823,81 @@ const projectionOf = (
   // Any other step declines the whole shortcut, as `hopValuesShortcut` does: treating an
   // unrecognised step as a residual over a bare hop would re-route a family nothing has measured.
   return undefined;
+};
+
+/**
+ * The far run's index candidates (item 2836): the cheapest worthwhile seek among its `has` steps, or `undefined`.
+ * The far gates still run on every arrival, so a superset is exact.
+ */
+const chainFarSeeds = (farRun: readonly Step[], graph: Graph): ReadonlySet<Vertex> | undefined => {
+  const { vertexPropertyIndex: index, verticesById } = graph;
+  let best: { count: number; build: () => ReadonlySet<Vertex> } | null = null;
+
+  for (const step of farRun) {
+    if (step.kind !== 'has' || !seekWorthTaking(step, index, verticesById.size)) {
+      continue;
+    }
+
+    const c = seedForStep(step, index);
+
+    if (c !== null && (best === null || c.count < best.count)) {
+      best = c;
+    }
+  }
+
+  return best?.build();
+};
+
+/**
+ * One mask per level of a slot walk: `masks[depth]` marks the seeds, `masks[d]` the slots with a level-`d` edge into
+ * a live level-`d + 1` slot — found backwards through the vertex's own type buckets (`out` arrives via `adjTo`).
+ * `undefined` when a level keeps more than a quarter of the graph: the prune would not pay for itself.
+ */
+const seedMasks = (
+  csrs: readonly ChainCsr[],
+  hops: readonly (readonly [string, boolean])[],
+  seeds: ReadonlySet<Vertex>,
+  n: number,
+): Uint8Array[] | undefined => {
+  const [{ slotOf }] = csrs;
+  const masks: Uint8Array[] = hops.map(() => new Uint8Array(n));
+  const top = new Uint8Array(n);
+  let level: Vertex[] = [];
+
+  for (const v of seeds) {
+    const slot = slotOf.get(v);
+
+    if (slot !== undefined && top[slot] === 0) {
+      top[slot] = 1;
+      level.push(v);
+    }
+  }
+
+  masks.push(top);
+
+  for (let d = hops.length - 1; d >= 0; d -= 1) {
+    const [type, fwd] = hops[d];
+    const mask = masks[d];
+    const next: Vertex[] = [];
+
+    for (const w of level) {
+      for (const e of (fwd ? w.adjTo : w.adjFrom)?.get(type) ?? []) {
+        const u = fwd ? e.from : e.to;
+        const slot = slotOf.get(u);
+
+        if (slot !== undefined && mask[slot] === 0) {
+          mask[slot] = 1;
+          next.push(u);
+        }
+      }
+    }
+
+    if (next.length > n / 4) {
+      return undefined;
+    }
+
+    level = next;
+  }
+
+  return masks;
 };

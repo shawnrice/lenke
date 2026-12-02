@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2836: SHIPPED — Gremlin's two-hop VALUES walk masks each level to slots that can reach an index seed: `g.V().out('KNOWS').out('KNOWS').has('uid', k).values('k')` 4.8 ms -> 0.25 ms at 20,000 vertices (~20x), rows and order unchanged
+
+### THE CAUSE
+
+`pairSlotWalk` (`hop-chain-values.ts`) is `hopChainValuesShortcut`'s two-hop walk over the chain CSRs. Its profile was
+`walk` 48% and `passes` 34%. It visited every start and every 2-path, testing the far gate on each arrival. It also
+precomputed `pick` for EVERY slot (`vals`), an O(|V|) allocation per query. With the index it read 5.0 ms, against
+4.8 ms without.
+
+### THE CHANGE
+
+- `chainFarSeeds(far run, graph)` finds the cheapest worthwhile index seek among the far run's `has` steps.
+- `seedMasks(csrs, hops, seeds, n)` builds one `Uint8Array` per level. `masks[depth]` marks the seeds, and each
+  `masks[d]` marks the slots with a level-`d` edge into a live level-`d + 1` slot. They are found BACKWARDS through each
+  vertex's own type bucket (`out` arrives via `adjTo` -> `e.from`, `in` via `adjFrom` -> `e.to`) in the shared slot
+  space (`csrs[0].slotOf`). It declines when a level keeps more than a quarter of the graph.
+- Both walks (the iterator and `drain`) skip a dead start and a dead next slot. A dead branch yields nothing, so the
+  rows and their order are identical, and every gate still runs.
+- `vals` is filled only for seed slots, the only slots the masked walk can emit.
+
+### MEASURED (`grem2833.ts`, 20,000 x 5, answers compared as JSON)
+
+```text
+    out.out.has.values       indexed 4,782 -> 245 us      unindexed ~4.7-5.1 ms (unchanged route)
+```
+
+All ten rows of `grem2833.ts` now read 13-365 µs with the index.
+
+### TEETH
+
+`far-seek-count.test.ts` gains a positional two-hop values test, compared through JSON. It runs 60 random multigraphs,
+indexed against unindexed, with five shapes:
+
+- `out` then `out`;
+- `out` then `in`, with a second far filter, returning `id`;
+- `in` then `out` across two edge types;
+- a start `has` and an interior `hasLabel`;
+- bare vertex rows behind `in` then `in`.
+
+That is 300 comparisons, and the masks are built 272 times. Four mutants are caught:
+
+- the wrong endpoint on the backward walk;
+- the wrong bucket (`adjFrom` / `adjTo` swapped);
+- values filled from the wrong level's mask;
+- a one-level-short backward walk.
+
+One harness note: the mutant loop's one-line summary printed `0 pass 1 fail` for the values-mask mutant, while a
+direct run shows `6 pass 1 fail`. A failing file can garble that summary, so verdicts that matter are re-run directly.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2946 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2835: SHIPPED — Gremlin's `both` far-filtered hop values skip starts that neighbour no index seed: `g.V().both('KNOWS').has('uid', k).values('k')` 14.3 ms -> 0.37 ms at 20,000 vertices (~39x), rows and order unchanged
 
 ### THE CAUSE
@@ -134174,7 +134226,7 @@ site put the rung one over the complexity cap.
 ```text
     both.has.values          indexed 14,337 -> 370 us     unindexed ~14.3 ms (unchanged route)
     other rows               unchanged
-    out.out.has.values        4.8 ms both — STILL OPEN (the hop-chain rung)
+    out.out.has.values        4.8 ms both — closed by item 2836 (0.25 ms)
 ```
 
 ### TEETH
@@ -134266,7 +134318,7 @@ commuting filters holding a worthwhile index seek (`seekWorthTaking`, the cheape
     out.has.dedupe.values    indexed 17,292 -> 122 us
     out.has.limit1           indexed  3,219 ->  47 us
     both.has.values          13.3 ms both — NOT reached (a hop-values rung runs first): closed by item 2835 (0.37 ms)
-    out.out.has.values        4.8 ms both — NOT reached (hop-chain rung runs first): OPEN
+    out.out.has.values        4.8 ms both — NOT reached (hop-chain rung runs first): closed by item 2836 (0.25 ms)
 ```
 
 The ~260 µs floor is the filtered pass over `graph.vertices`, which keeps the order.
