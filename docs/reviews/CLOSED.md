@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2817: REFUTED, REVERTED — native's depth-3 trail correction does NOT pay for its O(Σ deg²) reverse-edge scan at the bench's degree: a dense once-per-source count moved `count 3-hop quantified [TRAIL]` 18.5 -> 17.5 ms FFI and `count 4-hop quantified [TRAIL]` not at all
+
+### WHY IT LOOKED LIKE A TARGET
+
+Item 2812's sweep ranked wasm-over-ffi gaps; the quantified TRAIL rows read wasm 2.3-2.5x ffi, and on the 3-hop row ffi
+(18.5) lost to TS (16.8). `reused_trails_at_3` (`fastpath.rs`) counts the `e0 == e2` bad walks by scanning EVERY
+neighbour's whole adjacency for edges back to the source — O(deg(v) · deg(b)) per source — the same shape item 2796
+removed from the depth-4 correction for 2.5x.
+
+### WHAT WAS TRIED
+
+A `back: Vec<u32>` scratch of |V|, filled per source from its REVERSE adjacency (the same edges seen from the other end,
+with the wanted-type and `trav_fn` tests, `body_fn(v)` once), read as `back[b]` per neighbour, and cleared. Clippy
+clean; `bounded_trail_counts_agree_with_enumeration` and `fastpath_fuzz` both green.
+
+### MEASURED (FFI, best of 7, two runs)
+
+```text
+    row                                   HEAD (2812 sweep)   POST
+    count 3-hop quantified [TRAIL]        18.5                17.6 / 17.5
+    count 4-hop quantified [TRAIL]        46.0                45.4 / 46.9
+```
+
+About 5% on one row, inside its noise, nothing on the other. At degree 5 the inner scan is ~25 cheap compares a source
+and is not where the time goes — the level recurrence's per-edge `edge_carries_wanted` and `&dyn Fn` filter calls are
+the larger share, shared by every depth. Reverted (`git diff` on `fastpath.rs` empty, `.so` rebuilt). The idea would
+pay at high degree (deg² grows), which no bench row exercises; recorded here so a later pass prices it on a fixture
+that does, instead of re-deriving it from this row.
+
+### THE WASM GAP ITSELF
+
+wasm 2.3-2.5x ffi on these rows is the generic wasm tax on a tight `&dyn Fn`-heavy loop (item 289's family of
+boundary/runtime costs), not a native algorithm defect: the same rows run 1.0-1.1x TS on ffi.
+
+No code change. GATES: `bun run fmt:check` 0; `cargo fmt -- --check` 0 (tree at HEAD).
+
 ## Item 2816: MEMORY PRICED, NO CHANGE — the CSR cache that items 2801-2815 put seven more routes on retains 27.6 MB on a 1,227.7 MB graph (2.2%), bounded by `MAX_SHAPES = 8` per graph and released with the graph
 
 ### WHY ASK
