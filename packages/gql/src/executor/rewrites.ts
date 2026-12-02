@@ -3047,7 +3047,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
      * The GROUPED optional-hop count (item 2123), above its ungrouped sibling because it is the
      * narrower shape: a bare `count(*)` cannot reach it.
      */
-    optionalGroupedHopCount: detectOptionalGroupedHopCount(fast),
+    optionalGroupedHopCount: detectOptionalGroupedHopCount(fast, clauses),
     optionalHopCount: detectOptionalHopCount(fast),
     forCount: detectForCount(fast, clauses),
     forProjection: detectForProjection(fast, clauses),

@@ -23,10 +23,11 @@ import type { Clause, Projection } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
-import type { Params, Row } from './core.js';
+import type { CClause, CNode, Params, Row } from './core.js';
 import { csrDegree, csrIfWarm } from './csr-cache.js';
 import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
+import { seekedSeeds } from './matching.js';
 import { valueKey } from './rows.js';
 import { anchorFilterGate, countStarColumn, pageOneRow } from './shortcuts.js';
 
@@ -297,6 +298,7 @@ const closedFormFits = (
  */
 export const detectOptionalGroupedHopCount = (
   clauses: readonly Clause[],
+  compiled: readonly CClause[] = [],
 ): ((graph: Graph, params: Params) => Row[]) | null => {
   if (clauses.length !== 3) {
     return null;
@@ -416,18 +418,14 @@ export const detectOptionalGroupedHopCount = (
   const out = rel.direction === 'out';
   const far = node.label;
   const name = label?.name;
+  // The compiled anchor, for item 2827's seek — only when an anchor filter exists to seek on.
+  const seedNode = compiledAnchor(compiled, chain === null, anchorGate);
 
   return (graph: Graph, params: Params): Row[] => {
     // Item 2788: a chain anchor walks `levelWalk`'s ordering with its multiplicities; a single node walks its
     // label bucket at weight 1.
     const walk = chain === null ? null : levelWalk(graph, chain.levels, chain.startLabel);
-    let vertices: Iterable<Vertex> = graph.verticesById.values();
-
-    if (walk !== null) {
-      vertices = walk.order;
-    } else if (name !== undefined) {
-      vertices = graph.verticesByLabel.get(name) ?? [];
-    }
+    const { vertices, seeded } = anchorSource(graph, params, { walk, seedNode, name });
 
     // EVERY vertex an anchor, keyed on the far end (item 2807): the answer is each far vertex's IN-degree in
     // its own group, plus one NULL row per anchor with no qualifying edge — read from the CSR, O(V), instead
@@ -451,8 +449,11 @@ export const detectOptionalGroupedHopCount = (
     // START-KEYED, no chain and no far label (item 2813): the anchor's degree from the CSR when warm, instead of
     // its adjacency box (`bucketSize` + the `adjFrom` getter were 37% of the profile). `csrDegree` declines where
     // a multi-typed edge could make it differ from `sideOfVertex`.
+    // Not for a SEEKED handful: the CSR's fixed per-query cost exceeds the box reads it saves (item 2818's lesson).
     const startDeg =
-      !onFar && walk === null && far === undefined ? csrDegree(graph, !out, types) : null;
+      !onFar && walk === null && far === undefined && !seeded
+        ? csrDegree(graph, !out, types)
+        : null;
     let at = -1;
     // ONE binding map for the whole scan, as the ungrouped rung does.
     const binding = new Map<string, unknown>();
@@ -543,6 +544,67 @@ export const detectOptionalGroupedHopCount = (
     }
 
     return rows;
+  };
+};
+
+/**
+ * The compiled anchor node to seek on (item 2827): only for a plain anchor (no chain) that carries a filter, and only
+ * from a one-pattern first clause; else `undefined`.
+ */
+const compiledAnchor = (
+  compiled: readonly CClause[],
+  plainAnchor: boolean,
+  anchorGate: unknown,
+): CNode | undefined => {
+  const [cm] = compiled;
+
+  if (
+    !plainAnchor ||
+    anchorGate === undefined ||
+    cm?.kind !== 'match' ||
+    cm.patterns.length !== 1
+  ) {
+    return undefined;
+  }
+
+  return cm.patterns[0].start;
+};
+
+/**
+ * Which vertices the grouped OPTIONAL rung visits as anchors (item 2827). A chain walk's order when there is a chain;
+ * an INDEX SEEK on the compiled anchor when its filter has one — the rung used to scan every vertex (or the label
+ * bucket) and run the gate on each, 670 us for ONE seeked anchor at 50,000 vertices; the gate still runs per seed —
+ * else the label bucket, else every vertex.
+ */
+const anchorSource = (
+  graph: Graph,
+  params: Params,
+  a: {
+    readonly walk: { readonly order: readonly Vertex[] } | null;
+    readonly seedNode: CNode | undefined;
+    readonly name: string | undefined;
+  },
+): { vertices: Iterable<Vertex>; seeded: boolean } => {
+  const { walk, seedNode, name } = a;
+
+  if (walk !== null) {
+    return { vertices: walk.order, seeded: false };
+  }
+
+  const found =
+    seedNode === undefined ? undefined : seekedSeeds(graph, seedNode, new Map(), params);
+
+  if (found !== undefined) {
+    return {
+      vertices: name === undefined ? found : found.filter((x) => x.labels.has(name)),
+      seeded: true,
+    };
+  }
+
+  return {
+    vertices:
+      name === undefined ? graph.verticesById.values() : (graph.verticesByLabel.get(name) ?? []),
+    seeded: false,
   };
 };
 

@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2827: SHIPPED — the grouped OPTIONAL hop count SEEKS its anchor: one indexed anchor at 50,000 vertices 634-672 µs -> 4.8-8.6 µs (~100x); the sibling OPTIONAL projection rung has the same scan and is next
+
+### HOW IT WAS FOUND
+
+Item 2820's audit widened (`spell2827.ts`, 15 pairs, hash index on `uid`, 50,000 x 5): OPTIONAL (count, grouped,
+projection, var-length), aggregates (count DISTINCT, avg, collect), a WITH pipeline, ORDER BY LIMIT, EXISTS, a props-map
+spelling, and four FAR-anchored shapes. No SPELLING gap anywhere (all within 4.1x at µs scale, same answers) — but two
+rows were slow under BOTH spellings: `MATCH (x:P WHERE x.uid = $k) OPTIONAL MATCH (x)-[:T]->(b) RETURN b.k, count(*)`
+672 / 634 µs, and the projection form 2,751 / 2,366 µs, for ONE anchor of degree 5. `detectOptionalGroupedHopCount`
+(`optional-hop.ts`, items 2124/2785-2789) iterated every vertex (or the label bucket) and ran `anchorGate` on each.
+
+### THE CHANGE (`optional-hop.ts`, `rewrites.ts`)
+
+The detector now receives the compiled clauses and, for a plain anchor carrying a filter, seeks it with `seekedSeeds` on
+the compiled anchor node (`compiledAnchor` / `anchorSource`, extracted for the complexity cap). Seeds are label-checked
+(they come from the index, not the label bucket) and still pass the per-anchor gate. Item 2813's `startDeg` CSR degree is
+skipped when seeded — item 2818's lesson: on a seeked handful the CSR's fixed cost exceeds the box reads it saves.
+
+### MEASURED
+
+```text
+    OPTIONAL grouped, one indexed anchor (50k)    inline 671.9 -> 8.6 us    clause 634.3 -> 4.8 us   (same answers)
+    OPTIONAL + GROUP BY [item 2123]       (bench, unfiltered)   6.5 ms   (unchanged: no filter, nothing to seek)
+    OPTIONAL + GROUP BY, far key [2124]   (bench, unfiltered)   3.4 ms   (unchanged: item 2807's CSR branch)
+```
+
+### TEETH
+
+New `optional-anchor-seek.test.ts`: each random graph built with and without the `uid` index and every query compared as
+multisets — inline and clause anchor filters, a FILTERING anchor label (`:S`), start- and far-keyed groups, `count(*)`
+and `count(b)`, both directions; 1,920 comparisons, the seek path REACHED 1,488 times. Mutants: dropping the label check
+on seeds caught; skipping the gate on seeded anchors caught; dropping the "anchor has a filter" guard SURVIVES and is
+EQUIVALENT — with no filter `seekedSeeds` finds no candidate and returns `undefined`, so the scan runs as before; the
+guard only saves the lookup.
+
+### NEXT
+
+`OPTIONAL project` (2,366-2,751 µs for one anchor) is `detectOptionalHopProjection` in `hop-projection.ts`, iterating
+`candidateVertexSource(startLabel)` — the same missing seek.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5852 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2826: CENSUS + REGRESSION PASS after items 2813-2825 — the wins hold; the one large in-sweep slowdown (`UNION ALL of two hops` 21.1 -> 37.5 ms) isolates to no change against the pre-stretch code
 
 ### THE SWEEP (`BENCH_ENGINES=ts,ffi,wasm bun run bench`, 90 rows; scratchpad `bench2826.log`), against item 2812's
