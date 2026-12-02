@@ -134150,6 +134150,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2793: AUDITED — `Store::version` is NOT a safe memo key: a ROLLBACK rewinds it to the pre-transaction value by design, so a memo keyed on it alone would answer a later, different write from rolled-back data. Item 2792's native count memo must key on a NEVER-REWOUND generation
+
+### THE AUDIT (`crates/lenke-engine/src/store.rs`)
+
+Every write to `version`:
+
+```text
+    1761  touch()                       += 1   (skipped while `loading`)
+    1780  end_bulk()                    += 1   (one bump for the whole load; a load runs no queries)
+    4781 / 4905 / 4951 / 5251  batch write / insert / delete paths   += n
+    6587  begin()                       SNAPSHOTS (version, epochs) into `tx_snapshot`
+    6732  rollback()                    self.version = <the snapshot>      <- REWINDS
+```
+
+`begin()` says why: "Capture the reactive counters so a rollback can restore them: the undo replay re-touches every
+reverted cell, which would otherwise leave them advanced." That is right for its purpose — `version` is the REACTIVE
+counter `ffi.rs` exposes (field 2) and subscribers should not see phantom changes from an aborted transaction — and it
+makes the counter non-monotone. `rollback_to` (a savepoint) has no snapshot and does not rewind.
+
+### THE WRONG ANSWER A NAIVE MEMO WOULD SHIP
+
+```text
+    version V      count = c0
+    BEGIN; add edge e1          -> V+1;  count -> memo (V+1, c1)
+    ROLLBACK                    -> V     (e1 gone)
+    add a DIFFERENT edge e2     -> V+1;  count -> memo HIT (V+1) -> c1     WRONG: c1 counted e1, not e2
+```
+
+Silent, plausible, and invisible to every test that does not roll back and then write.
+
+### WHAT THE MEMO NEEDS (the plan for the next item)
+
+A generation that only ever moves forward: either a separate `memo_gen` bumped wherever `version` is (all six sites)
+AND on every `rollback` / `rollback_to`, or the pair `(version, rollbacks)` with a rollback counter that never rewinds.
+The pair is the smaller change — `version` already covers every data-changing path, and a rollback is the only thing
+that moves it backwards. The invalidation tests item 2135 used, plus the sequence above (a rollback followed by a
+different write landing on the same `version`), which is the test that would catch a `version`-only key.
+
+No code change in this item.
+
 ## Item 2792: PRICED — (a) the keyed optional `max` / `count(z.k)` on native is ~10% over its plain floor, not taken; (b) native `count 2-hop` / `count 3-hop` lose to TS (2.7 / 4.9 ms FFI against 0.3 / 0.0) only because TS MEMOIZES the topology-only count per compiled query (item 2135) — a native memo is the lever, gated on auditing that every mutation AND rollback path bumps `Store::version`
 
 ### (a) KEYED OPTIONAL `max` AND `count(z.k)` (native, after item 2784's route took `count(z)`)
