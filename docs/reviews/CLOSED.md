@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2881: SHIPPED — the native frontier DISTINCT's NUMERIC arm skips a repeated endpoint node before hashing its value, as the string arm always did: `query: distinct over a hop` 8.1 -> 3.5 ms (2.3x), with TS at 3.3. And item 2402's absent-key row is recorded as deliberately NOT taken
+
+### THE CENSUS ROWS (bench2879.log), taken in order
+
+- `query: sum over a hop, ABSENT key [item 2402]` (TS 5.6, ffi 13.0): NOT TAKEN. Item 2402 created this row to
+  isolate the path that runs when the aggregated key exists on NO node (`graphDoc` has no `b.k`). A constant fold for
+  a missing column would pin every aggregate's empty-versus-all-null result. That is a semantic commitment for a
+  workload no real schema produces. A SPARSE key that does exist is the realistic case, and it takes the real
+  column path the neighbouring rows measure.
+- `query: distinct over a hop` (TS 3.3 after item 2801's far-driven walk, ffi 8.0): taken here.
+
+### THE CAUSE (`exec/distinct.rs`, `try_distinct_frontier_prop`)
+
+The one-hop frontier holds one entry per EDGE: 1,000,000 here, over 200,000 nodes, so each endpoint repeats about
+five times. The `Str` arm skips a repeated node with a bitset before hashing ("string hashing is the cost"). The
+`Num` arm hashed `num_group_bits` for every entry, so `f.age`, a number, paid a hash per edge.
+
+### THE CHANGE
+
+The `Num` arm gets the same `seen_node` bitset. Order is unchanged: a node's FIRST occurrence still drives the
+insert, and a repeat could only have been rejected by `seen`.
+
+### MEASURED (FFI, `graphDoc`: 200,000 nodes, 1,000,000 KNOWS edges; median of 31; 2 order-alternated rounds; answer length AND hash identical, including the unordered spelling, so first-seen order is preserved)
+
+```text
+                                      PRE r1 / r2       POST r1 / r2
+    distinct over a hop (bench row)   8.154 / 8.112     3.520 / 3.484    2.3x
+    same, no ORDER BY                 8.140 / 8.174     3.523 / 3.488
+    3-hop DISTINCT (control)          9.568 / 9.452     9.589 / 9.844    flat
+```
+
+The three-hop control reaches this arm only through `chain_frontier`'s already-deduplicated endpoint set. It pays
+the bitset's allocation (one bool per node) and nothing else.
+
+### TEETH
+
+The existing DISTINCT tests caught the gross mutant, the skip inverted so every value is lost (4 fail). They did NOT
+catch an ALIASED bitset (`seen_node[i / 2]`, so pairs of nodes share a slot): no fixture had a numeric endpoint value
+unique per node. New `the_numeric_frontier_distinct_skips_repeated_nodes_without_losing_values`:
+
+- every node's value is unique;
+- three pseudo-random in-edges per node, and it asserts the endpoints REPEAT;
+- the route must equal `distinct_batch(pull(..))`, in order.
+
+Both mutants are now caught.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2336 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2880: SHIPPED — the `OR`-chain spelling seeds too, and it is what GQL lowers a SHORT `IN` list to: `element_id(n) IN ['v1','v2']` 8.10 -> 0.004 ms, 17 ids 63.65 -> 0.011 ms, a mixed list 28.19 -> 0.005 ms. And the 500k rewrite fuzzer caught item 2879's seed REORDERING rows through a sort tie; fixed with `NodeSeed.scan_order`
 
 ### HOW IT WAS FOUND

@@ -847,11 +847,19 @@ pub(super) fn try_distinct_frontier_prop(input: &Plan, store: &Store) -> Option<
             })?;
         }
         Column::Num { data, present, .. } => {
+            // The Str arm's node bitset, here too (item 2881): a hop endpoint repeats once per
+            // in-edge, and the value hash ran for every repeat. Order is unchanged — a node's FIRST
+            // occurrence still drives the insert, and a repeat could only have been rejected by
+            // `seen`. `distinct over a hop` (`f.age`, a number) paid a hash per edge.
+            let mut seen_node = vec![false; store.node_count()];
             let mut seen: FnvSet<u64> = FnvSet::default();
             chain_frontier_blocks(chain, store, endpoint, &mut |frontier: &[u32]| {
                 for &node in frontier {
                     if node != u32::MAX && present[node as usize] {
                         let i = node as usize;
+                        if std::mem::replace(&mut seen_node[i], true) {
+                            continue; // a repeated endpoint node: its value is already in `seen`
+                        }
                         if seen.insert(value::num_group_bits(data[i])) {
                             out.push(Value::Num(data[i]));
                         }

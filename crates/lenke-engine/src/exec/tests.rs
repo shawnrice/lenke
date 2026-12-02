@@ -46516,3 +46516,50 @@ fn a_gql_id_seed_keeps_the_scans_order_and_gremlin_keeps_its_own() {
         "g.V(ids) keeps the requested order"
     );
 }
+
+// ---- item 2881: the numeric frontier DISTINCT skips repeated endpoint NODES --------------------------
+
+/// `try_distinct_frontier_prop`'s Num arm now skips a repeated endpoint node before hashing its value,
+/// as the Str arm always did: one hash per distinct node instead of one per in-edge (`distinct over a
+/// hop` 8.1 -> 3.5 ms). The skip is only sound if a node's value was inserted on its FIRST visit, so
+/// the fixture makes every node's value UNIQUE (a skipped node's value then appears nowhere else) and
+/// every node an endpoint SEVERAL times. The route must give the general dedup's rows, in order.
+#[test]
+fn the_numeric_frontier_distinct_skips_repeated_nodes_without_losing_values() {
+    let n = 60usize;
+    let mut b = Builder::default();
+    let ids: Vec<u32> = (0..n)
+        .map(|i| b.node(&["P"], &[("k", n_val((i * 3 + 1) as f64))]))
+        .collect();
+    for i in 0..n {
+        b.edge(ids[i], ids[(i * 7 + 3) % n], "E");
+        b.edge(ids[i], ids[(i * 11 + 5) % n], "E");
+        b.edge(ids[i], ids[(i * 13 + 2) % n], "E");
+    }
+    let st = b.build();
+    let q = "MATCH (a:P)-[:E]->(z:P) RETURN DISTINCT z.k AS k";
+    let plan = optimized(q, &st);
+    let Plan::Distinct { input } = &plan else {
+        panic!("expected a Distinct plan: {plan:?}");
+    };
+    let all = pull(input, &st, false).unwrap();
+    assert!(
+        all.rows() > n,
+        "endpoints must REPEAT ({} rows over {n} nodes)",
+        all.rows()
+    );
+    let want = distinct_batch(all);
+    let got =
+        super::distinct::try_distinct_frontier_prop(input, &st).expect("the route must serve");
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| format!("{:?}", b.slots[0].value_at(i)))
+            .collect()
+    };
+    assert_eq!(rows(&got), rows(&want));
+    assert!(
+        want.rows() > n / 2,
+        "most nodes must be reached ({})",
+        want.rows()
+    );
+}
