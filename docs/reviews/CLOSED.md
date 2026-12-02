@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2868: SHIPPED — `traversal(...)` builds its plan in ONE pass instead of `reduce`-ing through an intermediate plan per step: Gremlin plan construction ~1.33x (a 6-step build 286-306 -> 217-222 ns), the built serving lookup 4-7%
+
+### THE CAUSE
+
+`traversal(...steps)` was `steps.reduce((p, step) => step(p), emptyPlan)`. Each `appendStep` function returned a NEW
+`Plan` object with a NEW array re-spread from the previous one (`[...plan.steps, step]`) and two symbol slots. A
+k-step traversal allocated k plan objects and k arrays, then kept only the last, and copied k(k+1)/2 step references.
+That frame (`fn`) was 11.4% of a built point lookup in item 2867's profile. Item 1577 had already cut construction
+4.27x by replacing `Object.defineProperty`; this is the remaining allocation.
+
+### THE CHANGE (`packages/gremlin/src/ast.ts`, `traversal.ts`)
+
+- `appendStep` already computed its step's flags once per builder call. It now also TAGS its function, by plain
+  assignment (item 1577's lesson), with the step, a 3-bit flag word (reads, faults, mutates), its kind bit, and a
+  `STEP_SELF` back-reference.
+- `buildPlan(fns)` collects each RUN of tagged functions into one array and ORs their flags into a single plan. An
+  UNTAGGED function (a combinator that wraps or replaces the plan) is applied exactly as `reduce` applied it, after the
+  run before it is flushed.
+- The `STEP_SELF === f` guard ignores tags COPIED onto another function. `Object.assign(other, fn)` copies enumerable
+  symbol keys, and the copy would otherwise be trusted.
+- `traversal` is now `buildPlan(steps)`.
+
+### MEASURED (3 order-alternated rounds, 200,000 calls each, median ns; PRE built from HEAD's source, arms told apart by Python, since grep silently fails on the bundle)
+
+```text
+    build only, 6 steps    PRE 286 / 293 / 306      POST 219 / 217 / 222      ~1.33x
+    built fixed key        PRE 996 / 1004 / 994     POST 950 / 969 / 949      ~4%
+    built varying key      PRE 1307 / 1291 / 1265   POST 1220 / 1178 / 1169   ~7%
+    built 1-hop count      PRE 2078 / 2114 / 2115   POST 2125 / 2124 / 2132   +~0.5%: separated by 9 ns, recorded rather than dismissed
+```
+
+### TEETH
+
+New `build-plan.test.ts`: `buildPlan` must EQUAL the `reduce` it replaced, with the same steps (by structure, since an
+untagged function makes a fresh step on each call) and the same four flags. The corpus covers:
+
+- empty, single and long runs;
+- untagged combinators at the start, middle and end;
+- nested `union` / `repeat().times()` / `path().by()` / `sideEffect` / `choose`, and mutations;
+- a tag copied onto an impostor function by `Object.assign`.
+
+Four mutants were all caught:
+
+- flags dropped on flush;
+- the `STEP_SELF` guard loosened to "any tag present";
+- the flushed run dropping the plan's earlier steps;
+- `kinds` not ORed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2953 / 0; gql 5852 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2867: SHIPPED — a Gremlin plan's `mutates` is carried by CONSTRUCTION, as `readsPath` and `mayFault` already were: `toArray` stopped walking the whole plan tree on every call. A built point lookup is ~4% faster (separated rounds), a built 1-hop ~4%. Serialized plans gain a `mutates` key, and a plan serialized before it is read SAFELY
 
 ### HOW IT WAS FOUND

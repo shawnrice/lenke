@@ -1,4 +1,4 @@
-import { emptyPlan, type Plan } from './ast.js';
+import { buildPlan, type Plan } from './ast.js';
 
 type StepFn = (plan: Plan) => Plan;
 
@@ -13,5 +13,4 @@ type StepFn = (plan: Plan) => Plan;
  * Use this instead of (or alongside) `pipe` when you want a clearly-named
  * traversal entry point. Both produce the same `Plan` value.
  */
-export const traversal = (...steps: StepFn[]): Plan =>
-  steps.reduce<Plan>((p, step) => step(p), emptyPlan);
+export const traversal = (...steps: StepFn[]): Plan => buildPlan(steps);

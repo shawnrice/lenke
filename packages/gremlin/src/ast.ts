@@ -1050,6 +1050,11 @@ export const stepReadsPath = (step: Step): boolean => {
  */
 export const STEP_FN: unique symbol = Symbol.for('@lenke/gremlin/StepFn');
 
+const STEP_SELF: unique symbol = Symbol('appendStep.self');
+const STEP_ONE: unique symbol = Symbol('appendStep.step');
+const STEP_BITS: unique symbol = Symbol('appendStep.bits');
+const STEP_KIND: unique symbol = Symbol('appendStep.kind');
+
 export type StepFn = ((plan: Plan) => Plan) & { readonly [STEP_FN]: true };
 
 /**
@@ -1157,6 +1162,15 @@ export const appendStep = (step: Step): StepFn => {
   // step function as the SOURCE, and every `Object.assign` in this package passes `fn` as the
   // TARGET. `step-fn-marker.test.ts` pins both halves of that claim.
   (fn as unknown as Record<symbol, boolean>)[STEP_FN] = true;
+  // Item 2868: the step and its precomputed flags ride on the function, so `buildPlan` can assemble a whole traversal in
+  // ONE pass instead of `reduce`-ing through an intermediate plan (a fresh object and a re-spread array) per step.
+  // `STEP_SELF` is the guard: a tag copied onto some OTHER function would not point back at it, so it is ignored.
+  const tagged = fn as unknown as Record<symbol, unknown>;
+
+  tagged[STEP_SELF] = fn;
+  tagged[STEP_ONE] = step;
+  tagged[STEP_BITS] = (reads ? 1 : 0) | (faults ? 2 : 0) | (mutates ? 4 : 0);
+  tagged[STEP_KIND] = bit;
 
   return fn as StepFn;
 };
@@ -1179,3 +1193,52 @@ export type TraverserView = {
 
 /** Whether a single step (with its sub-plans' own flags) mutates — for builders outside `appendStep` (item 2867). */
 export const stepMutates = (step: Step): boolean => analyzeStep(step).mutates;
+
+/**
+ * Build a plan from step functions — what `traversal` / `pipe` do — in ONE pass over any run of `appendStep` functions
+ * (item 2868). `steps.reduce((p, f) => f(p), emptyPlan)` built an intermediate `Plan` per step: a new object, a new
+ * array re-spread from the last, two symbol slots. A function without the tags (a combinator that wraps or replaces
+ * the plan) is applied exactly as `reduce` would, after the run before it is flushed into a plan.
+ */
+export const buildPlan = (fns: readonly ((plan: Plan) => Plan)[]): Plan => {
+  let plan: Plan = emptyPlan;
+  let run: Step[] = [];
+  let flags = 0;
+  let kinds = 0;
+
+  const flush = (): void => {
+    if (run.length === 0) {
+      return;
+    }
+
+    plan = {
+      steps: plan.steps.length === 0 ? run : [...plan.steps, ...run],
+      readsPath: plan.readsPath || (flags & 1) !== 0,
+      kinds: plan.kinds | kinds,
+      mayFault: plan.mayFault || (flags & 2) !== 0,
+      mutates: plan.mutates || (flags & 4) !== 0,
+      [EFF_PREFIX]: undefined,
+      [EFF_CHECKED]: undefined,
+    };
+    run = [];
+    flags = 0;
+    kinds = 0;
+  };
+
+  for (const f of fns) {
+    const tagged = f as unknown as Record<symbol, unknown>;
+
+    if (tagged[STEP_SELF] === f) {
+      run.push(tagged[STEP_ONE] as Step);
+      flags |= tagged[STEP_BITS] as number;
+      kinds |= tagged[STEP_KIND] as number;
+    } else {
+      flush();
+      plan = f(plan);
+    }
+  }
+
+  flush();
+
+  return plan;
+};
