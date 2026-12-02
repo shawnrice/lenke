@@ -470,8 +470,6 @@ type Sweep = {
   dedup: DistinctSink | undefined;
   cur: Vertex[];
   nxt: Vertex[];
-  /** Item 2887's window compaction, when this walk serves an ordered page; checked once per SOURCE. */
-  readonly compact: ((out: Row[]) => void) | undefined;
 };
 
 /**
@@ -483,6 +481,9 @@ type Sweep = {
  * unblocked form lost, and 1.49-2.79x where it won.
  */
 const SWEEP_BLOCK = 4096;
+
+/** The block a COMPACTING sweep uses (item 2890): small enough that one block's rows stay bounded. */
+const COMPACT_SWEEP_BLOCK = 256;
 
 /**
  * One block, level by level: expand `cur[0..len)` into `nxt`, swap, and emit at the deepest level.
@@ -545,12 +546,6 @@ const sweepBlock = (s: Sweep, len: number): void => {
         }
 
         emitRow(s);
-      }
-
-      // ONCE PER SOURCE, not per row (item 2887): the ordered page's compaction, if any. A block is
-      // 4,096 sources, so checking only between blocks let one block buffer ~262,000 rows.
-      if (emitting && s.compact !== undefined) {
-        s.compact(s.out);
       }
     }
 
@@ -660,7 +655,7 @@ const descendUnion = (level: number, v: Vertex, d: DescentUnion): void => {
 
 // `compact` is the plain sweep's (item 2887); the union twin does not take part, so it is OMITTED rather
 // than carried as a permanently-undefined field.
-type SweepUnion = Omit<Sweep, 'hops' | 'compact'> & {
+type SweepUnion = Omit<Sweep, 'hops'> & {
   hops: readonly UnionHop[];
   multiLabel: boolean;
   nxtLen: number;
@@ -825,9 +820,14 @@ const sweep = (
       dedup: distinct && { ...distinct, keys: newOneColumnKeys() },
       cur: [],
       nxt: [],
-      compact: takeCompact(),
     };
     const [startLabel] = labels;
+    // Item 2887's compaction runs HERE, between blocks, never inside `sweepBlock`: a per-source check in
+    // that hot loop cost an UNORDERED sweep run after ordered ones in the same process +9% (item 2890).
+    // A compacting walk uses SMALLER blocks instead, so one block emits ~16,000 rows at fanout 4^3
+    // rather than ~262,000 — the bound comes from the block size, not from a check in the inner loop.
+    const compact = takeCompact();
+    const block = compact === undefined ? SWEEP_BLOCK : COMPACT_SWEEP_BLOCK;
     let len = 0;
 
     for (const a of graph.vertices) {
@@ -843,9 +843,13 @@ const sweep = (
 
       len += 1;
 
-      if (len === SWEEP_BLOCK) {
+      if (len === block) {
         sweepBlock(s, len);
         len = 0;
+
+        if (compact !== undefined) {
+          compact(out);
+        }
       }
     }
 

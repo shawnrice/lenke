@@ -21,7 +21,8 @@ import { query } from './index.ts';
 
 const fixture = (): Graph => {
   const g = new Graph();
-  const n = 60;
+  // MORE THAN ONE COMPACTING SWEEP BLOCK (256 sources, item 2890), or the sweep never compacts.
+  const n = 600;
   const vs = Array.from({ length: n }, (_, i) =>
     g.addVertex({ id: `v${i}`, labels: ['P'], properties: { k: i % 7, n: i } }),
   );

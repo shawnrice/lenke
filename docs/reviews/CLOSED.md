@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2890: SHIPPED (CORRECTION OF ITEM 2887) — the mixed-process re-check item 2889 called for found item 2887's per-source check in `sweepBlock` costing an UNORDERED 3-hop sweep run after ordered queries +5-9%. The check is gone from the hot loop: a compacting sweep now uses SMALLER blocks and compacts in the runner between them. The control is back to its pre-2887 time, and the top-K stays bounded
+
+### THE RE-CHECK (TS, 50,000 nodes, fanout 4, median of 9)
+
+Item 2887 measured its unordered control only with the shapes in separate positions. Item 2889 showed that misses a
+regression a MIXED workload pays. Ordered queries were run first, then the controls:
+
+```text
+                                       mixed                    alone
+    ctl: 3-hop rows (sweep)   pre-2887  684.7 / 676.5           699.0 / 715.2
+                              HEAD      740.0 / 750.2  (+9%)    694.8 / 711.5   flat
+    ctl: 3-hop rows + a.n     pre-2887  844.8 / 821.0           797.1 / 847.5
+      (walk)                  HEAD      823.0 / 862.9           830.3 / 862.2   noisy, no clear signal
+```
+
+The sweep's check sat inside `sweepBlock`'s source loop, exactly the shape item 2889 bisected for the 2-hop rung.
+
+### THE CHANGE (`packages/gql/src/executor/chain-projection.ts`)
+
+- `sweepBlock` is byte-identical to pre-2887 again: the per-source check and the `Sweep.compact` field are removed.
+- The sweep RUNNER takes the compaction. While compacting it uses `COMPACT_SWEEP_BLOCK` = 256 sources instead of
+  `SWEEP_BLOCK` = 4,096, and calls it between blocks.
+- One 256-source block emits ~16,000 rows at fanout 4^3, so the bound now comes from the block size, not from a check
+  in the inner loop. An unordered sweep keeps 4,096 and never calls anything.
+- The depth-first `walk` keeps its per-source check in its RUNNER loop, which its control does not show costing
+  anything.
+
+### MEASURED
+
+```text
+    3 arms alternated, one mixed process each, median of 9 (ms)
+                                   pre-2887             HEAD (2887)           new (2890)
+    ctl: 3-hop rows (sweep)        716.1 / 705.7 / 725.8   755.0 / 732.4 / 720.3   701.6 / 703.9 / 715.9
+    ctl: 3-hop rows + a.n (walk)   839.5 / 822.1 / 839.4   847.0 / 816.6 / 818.9   822.2 / 805.5 / 814.1
+    3-hop top-K (sweep), mixed, HEAD -> new: 759.0 / 769.9 -> 714.7 / 719.6
+    3-hop top-K peak (high water)  N=25k 45.98 MiB, N=50k 7.64 MiB: bounded (the readings are GC-timing noisy at this
+                                   scale; 2887's PRE was 266.98 at 50k)
+```
+
+### TEETH
+
+`chain-ordered-page-bounded.test.ts`'s fixture grows from 60 to 600 nodes. A compacting sweep block is 256 sources,
+and at 60 the sweep cases compacted NOTHING: the counter check failed 3 / 5, which is that check doing its job. Both
+new mutants are caught (3 fail each):
+
+- the runner's compaction removed;
+- the compacting sweep keeping the 4,096-source block.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5866 / 0; gremlin 2956 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2889: REFUTED — item 2887's buffer compaction in the TWO-hop ordered rung (`hop2-projection`) halves its memory (57.4 -> 28.9 MiB at 50,000 nodes) but costs an UNORDERED 2-hop projection run in the SAME PROCESS +20-25%. Three mitigations failed; reverted. A bisection pins the cost to the per-source compaction check inside the walk's source loop
 
 ### WHAT WAS TRIED
@@ -134270,7 +134321,7 @@ anything. On the 3-hop chain, all mutants are caught:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5866 / 0; gremlin 2956 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2887: SHIPPED (TS MEMORY) — the TS ordered chain rung held EVERY projected row of a 3+-hop walk before paging: `ORDER BY … LIMIT 10` over three hops peaked 259-267 MiB at 50,000 nodes / fanout 4, growing n^1.64-1.88, to return ten rows. It now compacts its buffer to the window's first `skip + limit` rows once per SOURCE: 17-40 MiB, no growth, answers identical, slightly faster
+## Item 2887: SHIPPED (TS MEMORY) [its sweep check cost a MIXED workload +9%; CORRECTED by item 2890] — the TS ordered chain rung held EVERY projected row of a 3+-hop walk before paging: `ORDER BY … LIMIT 10` over three hops peaked 259-267 MiB at 50,000 nodes / fanout 4, growing n^1.64-1.88, to return ten rows. It now compacts its buffer to the window's first `skip + limit` rows once per SOURCE: 17-40 MiB, no growth, answers identical, slightly faster
 
 ### HOW IT WAS FOUND: the TS twin of items 2871-2878's wasm audit
 
