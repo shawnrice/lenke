@@ -162,3 +162,84 @@ describe('the per-endpoint extremum fold (item 1246)', () => {
     ).toEqual([{ lo: null, hi: null }]);
   });
 });
+
+describe('the one-level fold agrees with the per-row walk on random graphs (item 2799)', () => {
+  // Since item 2799 a plain one-direction typed hop answers `min`/`max` from `levelWalk`'s reach
+  // vector with NO vacuity or degree gate in front, so every shape below reaches it. The oracle is
+  // the same query with the edge BOUND (`[e:T]`), which this fold refuses — the per-row walk.
+  // Each graph has: a start label on a SUBSET (not vacuous), a far label on another subset, two edge
+  // types, self-loops, parallel edges, missing values, and mixed string/number values.
+  let seed = 0x2799;
+  const rnd = (n: number): number => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+
+    return Math.floor((seed / 2147483648) * n);
+  };
+
+  test('min/max pairs over 60 random graphs, both directions, start and far labels', () => {
+    let compared = 0;
+    let nonNull = 0;
+
+    for (let round = 0; round < 60; round += 1) {
+      const g = new Graph();
+      const nv = 3 + rnd(12);
+      const vs = Array.from({ length: nv }, (_, i) => {
+        const labels = ['N'];
+
+        if (rnd(3) > 0) {
+          labels.push('S');
+        }
+
+        if (rnd(2) === 0) {
+          labels.push('F');
+        }
+
+        const r = rnd(5);
+        const properties: Record<string, unknown> = {};
+
+        if (r === 1) {
+          properties.k = `s${rnd(50)}`;
+        } else if (r > 1) {
+          properties.k = rnd(100) - 50;
+        }
+
+        return g.addVertex({ id: `v${i}`, labels, properties });
+      });
+      const ne = rnd(3 * nv);
+
+      for (let k = 0; k < ne; k += 1) {
+        const from = vs[rnd(nv)];
+        const to = rnd(5) === 0 ? from : vs[rnd(nv)];
+
+        g.addEdge({ id: `e${k}`, from, to, labels: [rnd(3) === 0 ? 'U' : 'T'], properties: {} });
+      }
+
+      for (const [arrowL, arrowR] of [
+        ['-', '->'],
+        ['<-', '-'],
+      ]) {
+        for (const [start, far] of [
+          ['a', 'x'],
+          ['a:S', 'x'],
+          ['a', 'x:F'],
+          ['a:S', 'x:F'],
+        ]) {
+          const ret = 'RETURN min(x.k) AS lo, max(x.k) AS hi';
+          const got = query(g, `MATCH (${start})${arrowL}[:T]${arrowR}(${far}) ${ret}`);
+          const want = query(g, `MATCH (${start})${arrowL}[e:T]${arrowR}(${far}) ${ret}`);
+
+          expect(got).toStrictEqual(want);
+          compared += 1;
+
+          if (want[0].lo !== null) {
+            nonNull += 1;
+          }
+        }
+      }
+    }
+
+    // The fixture must actually produce answers, not just agree on nulls.
+    expect(compared).toBe(480);
+    expect(nonNull).toBeGreaterThan(300);
+  });
+});

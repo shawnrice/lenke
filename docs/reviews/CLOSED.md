@@ -121110,8 +121110,9 @@ own bench row reads 18.6).
 flat in BOTH degree and width (81-88 ms across degrees 2-16 at one property and at four); the walk's
 is per edge and scales with both. So the crossover is a function of two costs and this gate reads only
 the degree term — measured at ~5 on this probe at either width, and well above 5 on `graphDoc`. **6 is
-the value that loses nothing on every fixture measured, not a derived optimum**, and a width- or
-cost-aware gate is OPEN. That is item 1345's own "the gate is a PROXY and errs BOTH ways", now with a
+the value that loses nothing on every fixture measured, not a derived optimum**, and ~~a width- or
+cost-aware gate is OPEN~~ **for a one-direction typed hop the gate is GONE (item 2799): the fold's reach test now comes
+from `levelWalk` and is flat in degree at ~22 ms, so it wins at every degree; undirected keeps this gate.** That is item 1345's own "the gate is a PROXY and errs BOTH ways", now with a
 second instance.
 
 ### AND THE SECOND FINDING CORRECTS ITEM 2401, ONE ITEM AFTER I WROTE IT
@@ -134149,6 +134150,62 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2799: SHIPPED — TS's per-endpoint `min`/`max` fold takes its reach test from `levelWalk`'s dense CSR pass for a one-direction typed hop: `hop min+max over a string` 79.2-79.6 -> 20.2-20.4 ms (3.9x), `over a dict` 68.3-69.1 -> 18.3-18.8 (3.7x), `over a number` 32.9-37.0 -> 12.5-12.6 (2.6-2.9x); flat in degree, so it no longer needs item 2402's degree gate
+
+### THE FIND (a probe split, then a profile)
+
+`hop-multi-agg-floor-probe.ts`, N=200,000 DEG=5: `max(x.name)` alone **11.8 ms**, `min(x.name), max(x.name)` **83.5** —
+7x for one more aggregate. The profile of the single named `levelWalk` / `foldLevel` (`chain-fold-levels.ts`, the one-
+aggregate detector); the pair's named `compareCodePoints` at 30% and `walkRows`. The pair never reached
+`primedEndpointExtremum` at all: item 2402 raised `MIN_EDGES_PER_VERTEX` to 6 because the fold's per-vertex reach test
+(a string-keyed `Map.get(x.id)` into a 200,000-entry index plus a nested type lookup — `hasAnyOfTypes`, 68% of that
+fold) made it lose below degree 6. So at degree 5 the pair took the per-EDGE walk and compared two strings per edge.
+
+### THE CHANGE (`packages/gql/src/executor/hop-endpoint-extremum.ts`)
+
+When the pattern is a one-level chain by `chainShapeOf(m, 1)` (a plain typed hop, `->` or `<-`, label tests only), the
+fold computes reach with `levelWalk(graph, levels, startLabel)` and folds every vertex whose multiplicity is non-zero.
+`levelWalk` applies the start label EXACTLY and the far label too, so neither the vacuity admission nor the degree
+gate is needed on this path, and it does not take them. An undirected hop, or anything `chainShapeOf` refuses, keeps
+the old gated fold and its fallback, byte-identical.
+
+### MEASURED
+
+Probe, median of 11 after 3 dropped, N=200,000, HEAD -> POST:
+
+```text
+    degree         1      2      5      8
+    pair-str    27.2   42.1   84.6  110.5   ->  22.1  21.7  22.3  21.9
+    pair-num    13.2   26.0   41.9  107.6   ->  13.2  13.7  13.6  14.5
+```
+
+Flat in degree, as a dense O(E) + O(V) pass should be, and no worse at degree 1. Bench, TS, two alternated rounds,
+each arm asserted to be its code and rebuilt:
+
+```text
+    row                                         HEAD          POST
+    hop min+max over a string [wide multi-agg]  79.2 / 79.6   20.4 / 20.2
+    hop min+max over a dict [wide multi-agg]    68.3 / 69.1   18.3 / 18.8
+    hop min+max over a number                   32.9 / 37.0   12.5 / 12.6
+    hop min+max at degree 1                     19.4 / 18.6   19.1 / 18.9
+    max over a hop            (control)          9.6 / 9.8     9.5 / 9.8
+    distinct over a hop       (control)         42.2 / 42.7   42.6 / 42.5
+```
+
+The degree-1 row's label `[gate declines fold]` now describes only the undirected / multi-type fallback; the row is
+flat either way.
+
+### TEETH
+
+`hop-endpoint-extremum.test.ts` gains a randomized oracle: 60 graphs with a start label on a SUBSET, a far label on
+another, two edge types, self-loops, parallel edges, missing values and mixed string/number values, both directions,
+four label combinations — 480 comparisons of `min, max` against the same query with the edge BOUND (`[e:T]`, which this
+fold refuses, so the per-row walk answers), at least 300 of them non-null. Three mutants, all caught:
+`ignore-start-label`, `fold-unreached` (fold every vertex) and `drop-far-label`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5837 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
 
 ## Item 2798: SHIPPED — native's gated chain sweep tests each gate ONCE PER VERTEX instead of once per in-edge into a failing vertex: `count 3-hop + interior filter` 13.1-13.3 -> 6.1 ms FFI (2.2x, now ahead of TS's 9.1) and 20.6 -> 10.1 ms wasm
 

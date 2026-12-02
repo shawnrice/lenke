@@ -12,6 +12,7 @@ import type { Edge, Graph } from '@lenke/core';
 import type { Clause, Expr } from '../ast.js';
 import { candidateVertexSource, matchesLabel } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
+import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { AggFold, CompiledExpr, Params, Row } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
@@ -172,6 +173,60 @@ export const primedEndpointExtremum = (
   // makes the answer true via either bucket, and `min`/`max` do not care how many times a value
   // would have arrived. So `-[:T]-` is the union of the two buckets and nothing is subtracted.
   const bothDirections = rel.direction === 'both';
+  // ONE plain typed hop in one direction is a one-level chain (item 2799), and `levelWalk` answers
+  // "which far vertices does a qualifying start reach" over the cached CSR with dense arrays: it
+  // applies the start label exactly (no vacuity needed) and the far label too. Item 2402 found this
+  // fold's whole cost in the per-vertex reach test below — a string-keyed `Map.get(x.id)` into a
+  // 200,000-entry index plus a nested type lookup — and raised the degree gate to 6 to route AROUND
+  // it, which sent a `min, max` pair at degree 5 to the per-edge walk (84 ms, 30% of it comparing
+  // strings twice an edge) while a single `max` took this same level walk at 11.8.
+  const shape = bothDirections ? null : chainShapeOf(m, 1);
+  const level = shape?.levels.length === 1 ? shape : null;
+
+  if (level !== null) {
+    return (graph, params) => {
+      const { u, order } = levelWalk(graph, level.levels, level.startLabel);
+      const binding = new Map<string, unknown>();
+      const env = { binding, params, graph };
+      const state: unknown[] = accs.map((a) => (a.kind === 'fold' ? a.fold.init() : undefined));
+
+      for (let v = 0; v < order.length; v += 1) {
+        if (u[v] === 0) {
+          continue;
+        }
+
+        binding.set(farVar, order[v]);
+
+        for (let i = 0; i < accs.length; i += 1) {
+          const a = accs[i];
+
+          if (a.kind !== 'fold') {
+            continue;
+          }
+
+          const value = args[i].fn(env);
+
+          if (isNullish(value)) {
+            continue;
+          }
+
+          state[i] = a.fold.step(state[i], value);
+        }
+      }
+
+      const out: Row = {};
+
+      for (let i = 0; i < accs.length; i += 1) {
+        const a = accs[i];
+
+        if (a.kind === 'fold') {
+          out[a.out] = a.fold.finish(state[i]);
+        }
+      }
+
+      return [out];
+    };
+  }
 
   return (graph, params) => {
     // THE RUN-TIME ADMISSION. A start label no vertex fails costs nothing to drop; any other
