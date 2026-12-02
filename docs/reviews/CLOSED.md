@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2906: SHIPPED (30x) — `label()` is a hop-chain projection: Gremlin `V().out()x3.label().groupCount()` 1325-1343 -> 43-44 ms, `.label().dedupe()` 1293-1358 -> 43-49, two hops 317-321 -> 8. Before it, `projectionOf` declined the WHOLE chain on any step but `values(k)` / `id()` / none
+
+### FOUND BY item 2905's census: element projections at ~1.2 s each
+
+`label().groupCount` 1137 ms, `values(k,n).sum` 1224, `valueMap(k).count` 1195, `project('a').by('k').count` 1285,
+against `values(k).groupCount` 44. `label()` is the one of the four whose value is ONE scalar per far vertex, so it
+slots into the existing chain walk with no new machinery.
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+
+`projectionOf` gains `label` as `pick: (far) => labelOf(far) ?? null, drops: false, consumed: 1`. That is the
+generic step's rule for a vertex, and a far end always is one: `labelOf` takes the cached sole label, else the first
+in insertion order. Every residual fusion (`groupCount`, `dedupe`, top-K, `tail`, `is`, ...) then applies unchanged.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 3 two-labelled, fanout 4, median of 7, 2 alternated rounds)
+
+```text
+                                  PRE               POST
+    x3 label.groupCount           1343.4 / 1324.7   43.7 / 43.3
+    x3 label.dedupe               1292.7 / 1357.7   42.6 / 48.5
+    x2 label.groupCount            316.9 /  321.4    7.8 /  8.6
+    x3 label.count  (ctl)            0.0 /    0.0    0.0 /  0.0   (count never reaches the projection)
+```
+
+THE NUMERIC `values(k).groupCount()` CONTROL read 39.3 -> 52.4 in the same process. It was isolated before any
+conclusion:
+
+```text
+                                          PRE           POST
+    values(k).groupCount ALONE            39.3 / 40.2   39.4 / 39.9    flat
+    after a STRING values(s).groupCount   46.3 / 45.6   45.0 / 45.0    the SAME slowdown in PRE
+```
+
+So the movement is the shared tally (`tallyGroupCount` / `groupKey`) seeing both string and number keys. A string
+`values(s).groupCount()` already went through it before this item. It is a mixed-type property of the tally, not
+something this change introduced.
+
+### TEETH (`executor/hop-chain-label.test.ts`, new)
+
+The oracle is INDEPENDENT of the walk: a brute-force adjacency walk applying the generic rule (first label in
+insertion order). A `fold().unfold()` oracle would run the same projection. The fixture has sole, `['B', 'A']` and
+`['A', 'C']` vertices.
+
+At 2 and 3 hops it checks:
+
+- rows as a multiset;
+- `groupCount` entries;
+- `dedupe`;
+- `count`;
+- a far `hasLabel('A')`, under which the `['B', 'A']` vertices must still report `B`.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught (3 fail each):
+
+- the last label instead of the first;
+- the id instead of the label;
+- the projection step not consumed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3089 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+OPEN: `values(k, n)` (fans out per key), `valueMap` and `project` (a map per far vertex) are still on the element
+pipeline at ~1.2 s. Each needs a multi-emit or map-building projection, not a scalar `pick`.
+
 ## Item 2905: SHIPPED — a LEADING `is(pred)` in a projected walk's residual filters the walk's cursor and re-dispatches the rest, so every fused fold now works behind a value filter: 3-hop `values(k).is(gt(50)).sum()` 121.6-124.5 -> 36.9 ms, `.max()` / `.groupCount()` / `.dedupe().count()` 128-138 -> 40-43, bare `is(...)` rows 151-155 -> 45 (3-3.5x)
 
 ### FOUND BY the second residual census (TS Gremlin, 3 hops, 50,000 nodes, fanout 4)
@@ -134158,7 +134221,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     sum (floor) 33.2     is(gt50).count 4.7 (already rewritten)
     is(gt50) then: sum 124.2  dedupe.count 130.0  max 135.6  groupCount 129.3   <- this item
-    element projections: label().groupCount 1137  values(k,n).sum 1224  valueMap(k).count 1195
+    element projections: ~~label().groupCount 1137~~ (2906: 44)  values(k,n).sum 1224  valueMap(k).count 1195
                          project('a').by('k').count 1285                           <- OPEN, next
     smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  id().dedupe.count 87.6   (open)
 ```

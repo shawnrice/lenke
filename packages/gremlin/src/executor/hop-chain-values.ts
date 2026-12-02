@@ -4,6 +4,7 @@ import type { Plan, Step } from '../ast.js';
 import { type ChainCsr, chainCsrFor, collectVertexFilters } from './count-shortcut.js';
 import type { HopValues } from './hop-values.js';
 import { seedForStep, seekWorthTaking } from './index-seed.js';
+import { labelOf } from './runtime.js';
 import {
   type Gate,
   compileGates,
@@ -855,6 +856,13 @@ const projectionOf = (
 
   if (proj.kind === 'id') {
     return { pick: (far) => far.id, drops: false, consumed: 1 };
+  }
+
+  // `label()` (item 2906): the generic step's `labelOf(v) ?? null` for a vertex, which a far end always
+  // is, so nothing drops. Without this arm the chain declined WHOLE, and `out()x3.label().groupCount()`
+  // ran 3.2M element traversers (1137 ms) where `values(k).groupCount()` reads 44.
+  if (proj.kind === 'label') {
+    return { pick: (far) => labelOf(far) ?? null, drops: false, consumed: 1 };
   }
 
   // Any other step declines the whole shortcut, as `hopValuesShortcut` does: treating an
