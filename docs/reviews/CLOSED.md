@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2847: REFUTED — the seeded `out()x4.has(uid).count()` growth with |V| (x3.1 from 5k to 80k in item 2843's census) is NOT an O(|V|) term: the profile is the O(reach) `mapChainCount` walk itself, and the growth is memory locality
+
+### THE QUESTION
+
+Item 2843's scaling census left one seeded Gremlin row that grew with graph size. The other seeded rows had been
+flattened in items 2843-2845 by removing per-query O(|V|) allocations and scans:
+
+```text
+    g out4.has.count     28.8 / 47.4 / 88.6 us at 5k / 20k / 80k     x3.1
+```
+
+This route is item 2838's reversed trail chain. A seeded source with few seeds goes to `mapChainCount`, because
+`denseChainCount` declines below `max(|V| >> 4, 1024)` seeds.
+
+### THE PROFILE (80,000 x 5, 6,000 queries)
+
+```text
+    degreeOfTypes   10.5%     mapChainCount   10.3%     bucketsOf   3.6%     Set   2.8%
+    no |V|-sized allocation, no scan of graph.vertices, no Array.from of length n
+```
+
+The walk visits about 5^4 vertices backwards from one seed, the same count at every graph size. Its per-vertex cost
+rises because the vertices it touches are scattered across a larger heap. That is a locality cost, not an
+asymptotic one. A typed-array walk would need a CSR, whose build is the per-query cost the seeded routes avoid
+(`csr-cache`, `bench:usage`), so there is no lever here worth its risk.
+
+### VERDICT
+
+Not a target. Item 2843's census row is explained, and every seeded far-filter row is now either flat or bounded by
+its own reach.
+
 ## Item 2846: REGRESSION PASS — the whole Gremlin seek campaign (2829-2845) priced CUMULATIVELY against the code before it (`735a5ebe`): unindexed `bench:gremlin` level, every answer the same; the one separated row did not reproduce under a per-file bisect
 
 ### WHY
