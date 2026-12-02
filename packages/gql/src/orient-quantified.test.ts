@@ -106,6 +106,15 @@ describe('orient reverses a single quantified segment without changing the answe
         expect(multiset(query(withIndex, q))).toStrictEqual(want);
         compared += 1;
 
+        // Item 2823: the same far anchor under `count(*)` — the level recurrence seeds the far end and walks inward.
+        if (prefix === '' || prefix === 'WALK ' || prefix === 'ACYCLIC ') {
+          const cq = `MATCH ${prefix}${start}${arrowOf(range)}(b:P) WHERE b.uid = ${uid} RETURN count(*) AS c`;
+          const cw = query(without, cq);
+
+          expect(query(withIndex, cq)).toStrictEqual(cw);
+          compared += 1;
+        }
+
         // Spellings reversal MUST NOT take: a relationship variable and a quantified UNIT both bind ORDERED lists,
         // so the FIRST element names the hop nearest the start — reversing would hand back the last one instead.
         if (prefix === '' && start === '(a:P)') {

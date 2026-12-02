@@ -21,11 +21,12 @@
 
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
-import type { Clause, PathPattern } from '../ast.js';
+import type { Clause, LabelExpr, PathPattern } from '../ast.js';
 import { acyclicCountRow } from './acyclic-count.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
-import type { CClause, Params, Row } from './core.js';
+import type { CClause, CNode, Params, Row } from './core.js';
 import { csrFor } from './csr-cache.js';
+import type { InlinePred } from './inline-gate.js';
 import { inlineHolds } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
 import { seekedSeeds } from './matching.js';
@@ -1189,6 +1190,68 @@ export const depth4Admissible = (
  */
 export const mirrorAdmissible = (inward: boolean, max: number | null): boolean =>
   !inward || (max !== null && max >= 2);
+/** The compiled FAR node of a one-pattern, one-segment match, or `undefined` (item 2823). */
+const compiledFarNode = (cm: CClause | undefined): CNode | undefined =>
+  cm?.kind === 'match' && cm.patterns.length === 1 ? cm.patterns[0].segments[0]?.node : undefined;
+
+/**
+ * The quantified count read from its FAR end, or `undefined` when that does not apply (item 2823).
+ *
+ * The count of walks (or trails) from any start into a qualifying end is the count of walks from that end, read
+ * backwards, to any start — the same path multiset reversed. So with no start predicate and a start label every
+ * vertex carries, and an index that serves the end predicate, seed the seeked ends, flip the direction, move the
+ * end predicate onto the seeds, and let every vertex pass at the far side. A far anchor (`(b WHERE b.uid = $k)`)
+ * read 11.5 ms walking from all 200,000 starts.
+ */
+const farSeededCount = (
+  graph: Graph,
+  params: Params,
+  a: {
+    readonly types: string[] | undefined;
+    readonly min: number;
+    readonly max: number;
+    readonly isTrail: boolean;
+    readonly inward: boolean;
+    readonly eff: string | undefined;
+    readonly startLabel: LabelExpr | undefined;
+    readonly startPred: InlinePred | undefined;
+    readonly endPred: InlinePred | undefined;
+    readonly farNode: CNode | undefined;
+    readonly binding: Map<string, unknown>;
+  },
+): number | undefined => {
+  const { endPred, farNode, eff, binding } = a;
+
+  if (
+    a.startPred !== undefined ||
+    endPred === undefined ||
+    farNode === undefined ||
+    (a.startLabel !== undefined && !vacuousLabel(graph, a.startLabel))
+  ) {
+    return undefined;
+  }
+
+  const far = seekedSeeds(graph, farNode, new Map(), params);
+
+  if (far === undefined) {
+    return undefined;
+  }
+
+  return varLengthDegreeCount(graph, {
+    types: a.types,
+    min: a.min,
+    max: a.max,
+    isTrail: a.isTrail,
+    inward: !a.inward,
+    startName: eff,
+    passes: alwaysTrue,
+    seedPasses: (v: Vertex): boolean =>
+      (eff === undefined || v.labels.has(eff)) && inlineHolds(endPred, v, binding, params, graph),
+    seeds: () => far,
+    passesIsVacuous: true,
+  });
+};
+
 export const detectVarLengthCount = (
   clauses: readonly Clause[],
   /*
@@ -1426,11 +1489,34 @@ export const detectVarLengthCount = (
     };
   }
 
+  // THE FAR END, as compiled — for `farSeededCount`'s reversal (item 2823).
+  const farNode = compiledFarNode(cm);
+
   return (graph, params) => {
     const eff = endLabel === undefined || vacuousLabel(graph, endLabel) ? undefined : endLabel.name;
     // One binding map reused across endpoints — the idiom `buildNodeCount` already uses, since
     // `inlineHolds` overwrites the node's own variable per element.
     const binding = new Map<string, unknown>();
+
+    // SEED THE FAR END WHEN AN INDEX SERVES IT AND THE START IS FREE (item 2823) — see `farSeededCount`.
+    const reversed = farSeededCount(graph, params, {
+      types,
+      min,
+      max,
+      isTrail,
+      inward,
+      eff,
+      startLabel,
+      startPred,
+      endPred,
+      farNode,
+      binding,
+    });
+
+    if (reversed !== undefined) {
+      return [{ [column]: reversed }];
+    }
+
     const passes =
       eff === undefined
         ? (v: Vertex): boolean => inlineHolds(endPred, v, binding, params, graph)

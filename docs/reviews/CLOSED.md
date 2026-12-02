@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2823: SHIPPED — a far-anchored quantified COUNT now seeds its far end and walks inward: TRAIL `{1,3}` 15.2 ms -> 24 µs, WALK `{1,2}` 7.3 ms -> 17 µs at 200,000 vertices — and TRAIL `{1,2}` only 15.9 -> 4.1 ms, a follow-up
+
+### THE LAST FAR-ANCHORED SHAPE
+
+Items 2821/2822 reversed the matcher's quantified paths toward a narrower far seek; the COUNT form never reaches the
+matcher — `varLengthCount`'s level recurrence (`walkLevelCount`) answers it, seeding every start and testing the end
+predicate at the last level. `spell2821.ts` read 11.5 ms for both spellings at 200,000 vertices.
+
+### THE CHANGE (`var-length-count.ts`)
+
+`farSeededCount`: with NO start predicate, a start label absent or vacuous, an end predicate, and an index that serves
+it (`seekedSeeds` on the compiled far node), count from the far end — `inward` flipped, the seeked ends as `seeds`, the
+end predicate (and end label) moved onto them as `seedPasses`, and every vertex passing at the far side. The count of
+walks (or trails) from any start into a qualifying end is the count of walks from that end, read backwards, to any
+start — the same path multiset reversed — so the answer is unchanged. Extracted from the detector for the complexity cap.
+
+### MEASURED (`vlfar2823.ts`, 200,000 x 5, hash index on `uid`, 50 ops, identical checksums HEAD/POST)
+
+```text
+    far-anchored count                       HEAD          POST
+    TRAIL {1,3}, inline end WHERE            15,154 us     24.1 us
+    WALK  {1,2}, clause WHERE                 7,320 us     17.3 us
+    TRAIL {1,2}, clause WHERE                15,943 us   4,109 us      <- only 3.9x: see below
+    count var-length 1-2 hops (+ end filter)  (bench controls) 6.4 / 11.3 ms, unchanged
+```
+
+**OPEN: the TRAIL `{1,2}` case stays O(|V| + |E|).** Its seeds are now correct and few, but it does not take the
+per-source route the `{1,3}` and WALK cases take (24 / 17 µs) — the depth-2 trail path appears to run the whole-graph
+level recurrence after seeding. Not chased here; the next item should find which admission sends max-2 trails past the
+per-source route.
+
+### TEETH
+
+`orient-quantified.test.ts` (item 2821's indexed-vs-unindexed twin oracle) gains the `count(*)` form for the plain,
+WALK and ACYCLIC prefixes across every range, direction and start label; the reversal RAN 312 times. Four mutants, all
+caught: the direction not flipped, a non-trivial far-side test, the end predicate dropped from the seeds, and a
+filtering start label admitted.
+
+### A RED FUZZER THAT WAS NOT THIS CHANGE
+
+`bun run fuzz` failed once on the differential fuzzer, `FUZZ_SEED=1426150392`: an OPTIONAL hop with an inline landing
+`WHERE` (`'0' || true` raises in native, TS null-fills). It REPLAYS ON THE PRE-CHANGE CODE (file restored and rebuilt)
+and this rung cannot reach it — the third witness of the open family items 2790/2807 recorded. A fresh-seed rerun: 57 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5851 / 0; `bun run fuzz` 57 / 0 (after the replay
+above); native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2822: SHIPPED — the shortest selectors' seed-driver branch now ORIENTS too: a far-anchored `MATCH ANY SHORTEST (a)-[:KNOWS]->{1,2}(b) WHERE b.uid = $k RETURN count(*)` 210.7 -> 0.15 ms at 20,000 vertices (~1,400x)
 
 ### WHY ITEM 2821 DID NOT REACH IT
