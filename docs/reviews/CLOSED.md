@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2853: PRICED — a one-element label `Set` costs 256 B of a TS edge's 939; creating it LAZILY on first `edge.labels` read is semantically safe (each edge still gets its own private Set), but it only pays once the INSERT path stops reading the getter. One pricing build read 247 B/edge, and that was an ARTIFACT: the edges were missing from the indexes
+
+### WHY THIS ROUTE IS NOT BLOCKED, WHEN ITEM 2850'S WAS
+
+Item 2850's interning SHARED one `Set` across edges, so an in-place `edge.labels.add()` would relabel every sharing
+edge. That is inside the open `label-index-vs-setter` decision. A LAZY Set shares nothing. A single-label edge stores
+only `{set: undefined, sole}` and builds ITS OWN `new Set([sole])` on first read, caching it in its own box. Mutation
+semantics are therefore unchanged: same identity per edge, same bypass, no decision taken.
+
+### THE PRICING, INCLUDING THE NUMBER THAT WAS WRONG
+
+1. **First throwaway, 247 B/edge.** It stored `{set: undefined, sole}` for single-label edges but left the getter
+   returning `this.#lbox?.set ?? new Set()`, which is EMPTY for those edges. The insert path read that empty set, so
+   the edges were never indexed under `KNOWS`. The 692 B "saving" was the missing index buckets. It was rejected on
+   sight, as too good to be true.
+2. **Second throwaway, 939 B/edge, no saving**, with a getter that materializes `new Set([sole])`. Asserted correct:
+   `edgesByLabel(KNOWS)` = 500,000 and the sum of `adjFrom` = 500,000. But `Set` count +700,001: every edge's Set was
+   built DURING insert, because something below `addEdge` (whose own reads are only `params.labels`) reads `edge.labels`.
+3. **The unit cost, measured directly:** a retained one-element `new Set(['KNOWS'])` is **256 B**, and its `{set, sole}`
+   box is 32 B.
+
+### SO THE LEVER IS
+
+Up to -256 B/edge (-27% of 939). It needs the insert and index paths to read `sole` (or `labelsOf(box)`), not the
+`edge.labels` getter. There are also the 12 direct `box.set` reads in `Edge`, `Vertex` and `Graph`'s label add/remove
+paths, which an audit found. All 12 already go through `?.set ?? …` and would move to one helper. A traversal that
+reads `edge.labels` would then materialize sets ON DEMAND, so a graph whose edges are filtered by label in every query
+earns less. Nothing earns less than today.
+
+THE LESSON, recorded in the testing hub: a memory pricing build must ASSERT the structure it built (index sizes,
+adjacency sums) before its number is trusted. A build that silently drops data always measures as a saving.
+
 ## Item 2852: SHIPPED (MEMORY) — an element with no properties stores no property box and no map entry: TS edges 1,012 -> 939 B/edge (-7%; -14% with item 2851), the 500,000-edge graph 582 -> 546 MB, and reading such an edge's properties 9.9 -> 6.1 ns
 
 ### THE LEVER
