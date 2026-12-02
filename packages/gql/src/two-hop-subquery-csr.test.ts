@@ -4,6 +4,8 @@
  * per plan for one topology version. So each query is asked THREE times (the first ask's walk builds the tables
  * on these small graphs), then the graph is WRITTEN and asked again — the memo must not outlive the topology.
  *
+ * Item 2809 adds the ONE-hop twin, asked alongside each two-hop query.
+ *
  * The oracle is brute force from the edge list: per outer vertex, every (first edge, second edge) pair in the
  * written directions and types, a multi-typed edge matching once.
  */
@@ -38,6 +40,29 @@ const brute = (
   for (let n = 0; n < nv; n += 1) {
     if (ks[n] > cut) {
       out.push(step(n, hops[0]).reduce((acc, m) => acc + step(m, hops[1]).length, 0));
+    }
+  }
+
+  return out;
+};
+
+/** Brute force for the one-hop twin: the first hop's degree per admitted outer vertex. */
+const oneHop = (
+  edges: readonly E[],
+  nv: number,
+  h: { forward: boolean; wanted: readonly string[] },
+  ks: readonly number[],
+  cut: number,
+): number[] => {
+  const out: number[] = [];
+
+  for (let n = 0; n < nv; n += 1) {
+    if (ks[n] > cut) {
+      out.push(
+        edges.filter(
+          (e) => (h.forward ? e.from : e.to) === n && e.types.some((t) => h.wanted.includes(t)),
+        ).length,
+      );
     }
   }
 
@@ -89,6 +114,8 @@ describe('the correlated two-hop COUNT {} agrees with brute force across asks an
       const h2 = { forward: rnd(2) === 0, rel: r2, wanted: w2 };
       const cut = rnd(3) - 1;
       const q = `MATCH (n:P) WHERE n.k > ${cut} RETURN COUNT { MATCH (n)${spell(h1)}(m)${spell(h2)}(f) } AS c`;
+      // Item 2809: the ONE-hop twin (`oneHopCountOf`), the first hop's degree per outer vertex.
+      const q1 = `MATCH (n:P) WHERE n.k > ${cut} RETURN COUNT { MATCH (n)${spell(h1)}(m) } AS c`;
       const ask = (): void => {
         const want = brute(edges, nv, [h1, h2], ks, cut).sort((a, b) => a - b);
         const got = query(g, q)
@@ -96,6 +123,15 @@ describe('the correlated two-hop COUNT {} agrees with brute force across asks an
           .sort((a, b) => a - b);
 
         expect(got).toStrictEqual(want);
+        compared += 1;
+
+        const one = oneHop(edges, nv, h1, ks, cut);
+
+        expect(
+          query(g, q1)
+            .map((r) => r.c as number)
+            .sort((a, b) => a - b),
+        ).toStrictEqual(one.sort((a, b) => a - b));
         compared += 1;
 
         if (want.some((c) => c > 0)) {
@@ -114,7 +150,7 @@ describe('the correlated two-hop COUNT {} agrees with brute force across asks an
       ask();
     }
 
-    expect(compared).toBe(200);
+    expect(compared).toBe(400);
     expect(nonZero).toBeGreaterThan(100);
   });
 });

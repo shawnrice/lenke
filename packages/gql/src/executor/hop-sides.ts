@@ -219,6 +219,65 @@ export type TwoHopSide = {
  * adjacency primitives (audit item 212). The MIDDLE label is checked before the second leg is
  * counted, so a rejected middle costs one label test rather than a `side` call.
  */
+/** A correlated ONE-hop count's plan (item 2809): the hop's direction, types and the far label. */
+export type OneHopSide = {
+  readonly out: boolean;
+  readonly types: string[] | undefined;
+  readonly label: LabelExpr | undefined;
+};
+
+/** Resolved tables per one-hop plan, valid for one graph at one topology version (item 2809). */
+const oneResolved = new WeakMap<OneHopSide, { graph: Graph; tv: number; t: CsrTables }>();
+
+const oneHopTables = (graph: Graph, w: OneHopSide, work: number): CsrTables | null => {
+  const hit = oneResolved.get(w);
+
+  if (hit?.graph === graph && hit.tv === graph.topologyVersion) {
+    return hit.t;
+  }
+
+  const t = csrAfterWork(graph, !w.out, w.types, work);
+
+  if (t !== null) {
+    oneResolved.set(w, { graph, tv: graph.topologyVersion, t });
+  }
+
+  return t;
+};
+
+/**
+ * A correlated one-hop `COUNT {}` per outer vertex (item 2809, the one-hop twin of item 2808): with no far label it
+ * is the vertex's degree, read from the CSR once the slow path's walk has paid for the tables, instead of the
+ * adjacency getter and a type Map per row (~330 ns on the bench's `subquery item`). `side`'s unlabelled degree
+ * counts a multi-typed edge ONCE, as the CSR does, so the two agree on every graph.
+ */
+export const oneHopCountOf = (graph: Graph, v: Vertex, w: OneHopSide): number => {
+  if (w.label === undefined) {
+    const t = oneHopTables(graph, w, 0);
+
+    if (t !== null) {
+      const at = t.idx.get(v);
+
+      return at === undefined ? 0 : t.off[at + 1] - t.off[at];
+    }
+  }
+
+  const d = sideOfVertex(v, w.out, w.types, w.label);
+
+  if (w.label === undefined) {
+    oneHopTables(graph, w, d + 1);
+  }
+
+  return d;
+};
+
+/** `oneHopCountOf` for a caller holding the vertex's ID (item 2809). */
+export const oneHopCount = (graph: Graph, id: string, w: OneHopSide): number => {
+  const v = graph.verticesById.get(id);
+
+  return v === undefined ? 0 : oneHopCountOf(graph, v, w);
+};
+
 /** The first hop's tables (out of the start) and the second's (out of the middle) — item 2808. */
 const firstTables = (graph: Graph, w: TwoHopSide, work: number): CsrTables | null =>
   csrAfterWork(graph, !w.firstOut, w.t1, work);

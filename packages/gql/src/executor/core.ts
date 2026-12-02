@@ -1361,13 +1361,16 @@ const degreeCountSubquery = (
   }
 
   if (h2 === undefined) {
+    const one: OneHopSide = { out: h1.out, types: h1.types, label: h1.label };
+
     return {
       startVar,
       inner,
       // The ONE-hop degree reads the anchor's adjacency box; see `sideOfVertex` for why `side`
-      // itself is left on the id (item 355) and what claim this is taken under (item 493).
-      countOf: (v, _graph) => sideOfVertex(v, h1.out, h1.types, h1.label),
-      count: (graph, id) => side(graph, id, h1.out, h1.types, h1.label),
+      // itself is left on the id (item 355) and what claim this is taken under (item 493). Since
+      // item 2809 it reads the CSR degree once the slow path has paid for the tables.
+      countOf: (v, graph) => oneHopCountOf(graph, v, one),
+      count: (graph, id) => oneHopCount(graph, id, one),
     };
   }
 
@@ -6448,15 +6451,15 @@ import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 // the shortcuts' import of the trunk's bucket primitives form a safe function-level
 // cycle, matching the other executor submodules.
 import {
+  oneHopCount,
+  oneHopCountOf,
   plainNode,
   plainRel,
-  side,
-  sideOfVertex,
   sideOfVertexGated,
   threeHopSide,
   twoHopSide,
 } from './hop-sides.js';
-import type { ThreeHopSide, TwoHopSide } from './hop-sides.js';
+import type { OneHopSide, ThreeHopSide, TwoHopSide } from './hop-sides.js';
 import { compareTruth, valueIsTypedTy } from './predicates.js';
 import { COUNT_FOLD, FOLDED, extremumFold, foldFor } from './projection.js';
 import { columnName, valueKey } from './rows.js';

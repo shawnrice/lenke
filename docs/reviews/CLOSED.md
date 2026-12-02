@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2809: SHIPPED — the correlated ONE-hop `COUNT {}` (item 2808's twin) reads the CSR degree under `csrAfterWork`: `query: subquery item` 24.9-25.2 -> 9.1-9.4 ms (2.7x)
+
+### THE COST
+
+`MATCH (n:Person) WHERE n.age > 60 RETURN COUNT { MATCH (n)-[:KNOWS]->(m) } AS c` is n's degree per outer row. The
+compiled subquery degree (`core.ts`, `countOf` / `count`) called `sideOfVertex` / `side`, whose profile was one frame —
+`bucketSize` at 30% self, ~330 ns a row over 64,438 rows, where the same rows without the subquery cost 4.2 ms.
+
+### THE CHANGE (`hop-sides.ts`, `core.ts`)
+
+`oneHopCountOf(graph, v, plan)` / `oneHopCount(graph, id, plan)`: with no far label, the degree is `off[at + 1] -
+off[at]` from the CSR — resolved once per plan object per graph per topology version, built by item 2808's
+`csrAfterWork` once the slow path's reported walk (`degree + 1` a row) reaches the vertex count. A labelled far end
+keeps the slow path. `side`'s unlabelled degree counts a multi-typed edge once, as the CSR does — no guard needed.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by `export const oneHopCountOf` and rebuilt)
+
+```text
+    row                                     HEAD          POST
+    subquery item                           24.9 / 25.2   9.1 / 9.4
+    2-hop subquery item         (control)   18.0 / 18.0  16.2 / 17.2   (item 2808's route; not this one)
+    traverse 1-hop + start filter (control)  6.6 / 6.9    6.9 / 6.3
+```
+
+### TEETH
+
+`two-hop-subquery-csr.test.ts` asks the one-hop twin beside every two-hop query (three asks, a write, two more) against
+a brute-force degree — 400 comparisons; the one-hop CSR path REACHED 927 times. Four mutants, all caught: wrong side,
+memo ignoring the topology, off-by-one, ignoring the types.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5847 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2808: SHIPPED — the correlated two-hop `COUNT {}` reads the CSR: `query: 2-hop subquery item` 144.7-145.9 -> 17.6-19.5 ms (7.8x). Item 2358 had closed this row as "a constant-factor floor … not improvable without a different algorithm"; a new `csrAfterWork` gate builds the tables from accumulated slow-path WORK, since a per-row helper cannot supply query asks
 
 ### WHY 2358's FLOOR WAS NOT ONE
