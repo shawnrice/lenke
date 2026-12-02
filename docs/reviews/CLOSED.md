@@ -134150,6 +134150,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2796: SHIPPED — the depth-4 TRAIL correction reads its edge multiplicities from a per-source DENSE ARRAY instead of an O(E) pair map: `count 4-hop quantified [TRAIL]` 114.4-117.4 -> 44.5-46.0 ms FFI (now FASTER than TS's 63) and 174.2-180.3 -> 102.9-108.1 ms wasm; the 1,000,000-entry map is gone
+
+### THE OBSERVATION
+
+Item 2795 made the pair map FNV. Every lookup the depth-4 correction makes, `m(x, y)`, has the CORRECTED SOURCE `s` as
+its second argument: `trails_at_4_from(s)` calls `used_trails_at_3(b, s, ..)`, and every `mult` there is `m(_, s)`. So a
+map over all ordered pairs was answering a question about one column at a time.
+
+### THE CHANGE (`crates/lenke-engine/src/exec/fastpath.rs`)
+
+`Trail4Ctx::mult: &dyn Fn(u32, u32) -> u64` becomes `into_s: &[u32]`, a dense array with `into_s[y] = m(y, s)` for the
+source currently corrected. The level-4 correction fills it from `s`'s REVERSE adjacency (`inc(s)` for an outward hop,
+`out(s)` for an inward one — the edges that make `y` adjacent-to `s` in the hop's own orientation), counting only wanted
+edge types exactly as the pair map's build did, runs `trails_at_4_from(s)`, and clears the same entries. The O(E) map,
+its build pass and the hash per lookup are gone: memory drops from ~one hash entry per edge (1,000,000 here) to one
+`u32` per vertex.
+
+### MEASURED (`BENCH_ONLY='count 4-hop quantified [TRAIL]$'`, 200,000 x 5, best of 7)
+
+```text
+            item 2795 (FNV map)     this item
+    ts      62.4 - 63.3             62.8 - 63.0   (unchanged code)
+    ffi     114.4 - 117.4           44.5 - 46.0
+    wasm    174.2 - 180.3           102.9 - 108.1
+```
+
+Against the census's starting point (item 2795): ffi 170 -> 45 (3.8x), wasm 275 -> 105 (2.6x).
+
+### TEETH
+
+`bounded_trail_counts_agree_with_enumeration` (per-source brute force over 40 random multigraphs with self-loops,
+parallel and reverse edges, depths 1-4 and ranges) now also adds up to five random edges of ANOTHER type `N` per graph,
+which the typed `-[:K]->` hop must ignore and the enumeration never sees. Three mutants: `no-clear` and
+`wrong-orientation` caught (2 tests each, `fastpath_fuzz` among them); `no-type-filter` (count every reverse edge)
+SURVIVED the existing tests — no fixture had a second edge type — and the `N` edges were added to catch it, which they
+do.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1581 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0, native `bun test` 1478 / 0, `bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2795: SHIPPED — a three-engine census, and its one native engine target: the depth-4 TRAIL count's edge-pair multiplicity map is FNV instead of std's SipHash — `count 4-hop quantified [TRAIL]` 169.8-172.5 -> 114.4-117.4 ms FFI (1.48x) and 274.3-280.5 -> 174.2-180.3 ms wasm
 
 ### THE CENSUS (`bun run bench`, ts / ffi / wasm, 200,000 x 5, best of 5; log scratchpad `bench2795.log`)
@@ -134192,7 +134232,7 @@ every lookup are unchanged, so the answer cannot change — only the hash functi
 ```
 
 Native still trails TS (63) on this row; what remains is the per-term `mult` lookups and the depth-3 `reused_trails`
-walk. A sorted-adjacency multiplicity (binary search instead of a map) is the next lever there, unpriced.
+walk. ~~A sorted-adjacency multiplicity (binary search instead of a map) is the next lever there, unpriced.~~ **TAKEN at item 2796** — a per-source dense array instead: 115 -> 45 ms.
 
 ### TEETH
 

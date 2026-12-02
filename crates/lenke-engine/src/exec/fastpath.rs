@@ -3146,32 +3146,11 @@ fn walk_levels_total<const INWARD: bool>(
     // expensive term costs Σ_b in(b)·out(b) = the TWO-walk count in lookups, where probing the
     // adjacency for the same number costs the THREE-walk count (686 priced the probing version at
     // ~78x; 689 measured the map version at 197x on a prototype).
-    // FNV, not std's SipHash (item 2795): one entry per wanted edge (1,000,000 on the bench row) and a lookup per
-    // trail-correction term, all keyed by a packed `(u32, u32)` — a key the default hasher spends most of its time on.
-    let pairs: Option<crate::exec::fnv::Map<u64, u32>> = if trail4 {
-        let mut m =
-            crate::exec::fnv::Map::with_capacity_and_hasher(store.edge_count(), Default::default());
-
-        for v in 0..nc {
-            for a in adj(v as u32) {
-                if edge_carries_wanted(store, a, want) {
-                    *m.entry((v as u64) << 32 | u64::from(a.nbr)).or_insert(0) += 1;
-                }
-            }
-        }
-
-        Some(m)
-    } else {
-        None
-    };
-    let mult = |x: u32, y: u32| -> u64 {
-        pairs
-            .as_ref()
-            .and_then(|m| m.get(&(u64::from(x) << 32 | u64::from(y))))
-            .map_or(0, |&c| u64::from(c))
-    };
-    // `u` is swapped per level, so without these the depth-4 terms would read a vector that has
-    // already been overwritten.
+    // `m(y, s)` for the source being corrected lives in this dense array, filled per source from its reverse
+    // adjacency and cleared after (item 2796). It replaced an O(E) pair map — std's SipHash until item 2795, FNV
+    // after — because every multiplicity depth 4 reads has the corrected source as its SECOND argument.
+    let mut into_s: Vec<u32> = if trail4 { vec![0; nc] } else { Vec::new() };
+    let rev = |v: u32| if INWARD { store.out(v) } else { store.inc(v) };
     let mut walk2: Vec<u64> = Vec::new();
     let mut t3: Vec<u64> = Vec::new();
 
@@ -3243,6 +3222,15 @@ fn walk_levels_total<const INWARD: bool>(
                     }
 
                     let v = s as usize;
+                    if len == 4 {
+                        for a in rev(s) {
+                            if edge_carries_wanted(store, a, want) {
+                                if let Some(c) = into_s.get_mut(a.nbr as usize) {
+                                    *c += 1;
+                                }
+                            }
+                        }
+                    }
                     let bad = match len {
                         2 => tables.self_loops[v] * tables.pass[v],
                         3 => {
@@ -3258,11 +3246,18 @@ fn walk_levels_total<const INWARD: bool>(
                                 t: &tables,
                                 walk2: &walk2,
                                 t3: &t3,
-                                mult: &mult,
+                                into_s: &into_s,
                             },
                         )),
                         _ => 0,
                     };
+                    if len == 4 {
+                        for a in rev(s) {
+                            if let Some(c) = into_s.get_mut(a.nbr as usize) {
+                                *c = 0;
+                            }
+                        }
+                    }
 
                     total = total.checked_sub(bad)?;
                 }
@@ -3297,8 +3292,10 @@ struct Trail4Ctx<'a> {
     walk2: &'a [u64],
     /// `t3(v) = walk_3(v) − reused_trails_at_3(v)`, the per-source depth-3 count.
     t3: &'a [u64],
-    /// `m(u,v)` — the ordered-pair edge multiplicity, O(1) off an O(E) map.
-    mult: &'a dyn Fn(u32, u32) -> u64,
+    /// `into_s[y]` = `m(y, s)`, the ordered-pair edge multiplicity INTO the source `s` being corrected (item 2796).
+    /// Every multiplicity depth 4 reads has `s` as its second argument, so one dense array filled from `s`'s
+    /// reverse adjacency (and cleared after) replaces the O(E) pair map item 2795 sped up and the hash per lookup.
+    into_s: &'a [u32],
 }
 
 /// The walks of length 3 from `v` that REUSE an edge — subtracted from `u_3(v)` to turn a walk
@@ -3341,9 +3338,11 @@ fn used_trails_at_3<const INWARD: bool>(b: u32, a: u32, x: &Trail4Ctx<'_>) -> u6
         want,
         t,
         walk2,
-        mult,
+        into_s,
         ..
     } = x;
+    // Every caller passes the corrected source as `a`, so `m(_, a)` is `into_s[_]` (item 2796).
+    let mult = |y: u32, _a: u32| -> u64 { u64::from(into_s[y as usize]) };
     let adj = |n: u32| if INWARD { store.inc(n) } else { store.out(n) };
     let bi = b as usize;
     // i64 THROUGHOUT, not u64 with saturating subtraction. The terms are only non-negative in

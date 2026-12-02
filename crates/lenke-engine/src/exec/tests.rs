@@ -14720,6 +14720,15 @@ fn bounded_trail_counts_agree_with_enumeration() {
             b.edge(u, v, "K");
         }
 
+        // Item 2796: edges of ANOTHER type, which the typed `K` hop must ignore everywhere — including in the
+        // depth-4 correction's multiplicities, which come from a reverse-adjacency fill since that item. The
+        // enumeration above never sees them (`edges` is `K` only), so a leak changes the count.
+        for _ in 0..(rnd() % 6) {
+            let u = (rnd() % nv) as u32;
+            let v = (rnd() % nv) as u32;
+            b.edge(u, v, "N");
+        }
+
         let store = b.build();
 
         // Exact depths AND ranges. A range is what exercises the per-level corrections: one
