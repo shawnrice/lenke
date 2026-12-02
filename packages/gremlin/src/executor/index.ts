@@ -27,6 +27,7 @@ import {
   barrierProjectedStore,
   countProjectedBag,
   countProjectedWalk,
+  dedupeCountProjectedWalk,
   foldProjectedList,
   foldProjectedMinMax,
   foldProjectedNumeric,
@@ -35,6 +36,7 @@ import {
   fusableProjectedBagCount,
   fusableProjectedBarrier,
   fusableProjectedCount,
+  fusableProjectedDedupeCount,
   fusableProjectedFold,
   fusableProjectedOrder,
   fusableValuesAggregate,
@@ -2833,6 +2835,10 @@ const fusedProjectedResidual = (
    */
   if (fusableProjectedFold(projected.rest)) {
     return foldProjectedList(projected.values);
+  }
+
+  if (fusableProjectedDedupeCount(projected.rest)) {
+    return dedupeCountProjectedWalk(projected.values);
   }
 
   /**

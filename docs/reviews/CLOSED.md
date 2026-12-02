@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2895: SHIPPED — Gremlin `values(k).dedupe().count()` over a HOP CHAIN had no fused residual and ran every value through the generator pipeline: 3 hops 104-105 -> 41.5 ms (2.5x), 2 hops 23 -> 7.5 ms (3.1x), a 50,000-distinct key 140-141 -> 69 ms (2.0x)
+
+### HOW IT WAS FOUND
+
+The item 2894 loose end ("the cap harness gives no reading for `dedup().count()`") was the HARNESS's bug: it called
+`G.dedup`, and the export is `dedupe`. Running the shape properly showed it at 3x the `sum` fold over the same 3.2M
+values. A profile put 58% in `generatorResume`:
+
+- the projected walk was fused;
+- the `[dedupe, count]` residual was not, so each value went through `startTraverser` -> `filterTraverser` ->
+  `countStep`.
+
+Item 2169 had fused the SCAN form (`V().values(k).dedupe().count()`), and `hop-values-dedupe.ts` the one-hop form.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `fusableProjectedDedupeCount` claims a plain `dedupe()` (no `labels`, no `by`) followed by a global `count()`.
+- `dedupeCountProjectedWalk` counts what `valueDedupeFilter` keeps. That is the generic `dedupe` step's own key
+  function, so composite, temporal and null/undefined keys answer as unfused.
+- It reads the walk's `forEach` (item 2892) when offered, with the sink built only on that branch (item 2893), and
+  iterates otherwise. Its input is `projected.values`, the same stream the generic path wraps in traversers.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 15, 2 alternated rounds; answers identical)
+
+```text
+                                        PRE              POST
+    3-hop values(k).dedupe().count()    104.9 / 104.3    41.5 / 41.5    [97]
+    3-hop values(n).dedupe().count()    140.4 / 141.2    69.5 / 69.1    [50000]
+    2-hop values(k).dedupe().count()     23.0 /  23.4     7.6 /  7.5
+    1-hop (hop-values-dedupe's route)     3.1 /   3.1     3.1 /   3.1    control, flat
+    3-hop dedupe().limit(5).count()       0.4 /   0.4     0.4 /   0.4    control, flat
+    3-hop sum, ALONE in its process      32.5-32.7        32.5-32.8      control, flat
+```
+
+In the MIXED probe, the `sum` control read 44 -> 36 in POST's favour. That is CLAUDE.md's call-site-redistribution
+signature: the PRE arm's generator-heavy dedupe ran first in the same process. Measured alone, it is flat, so the
+mixed reading is not a result.
+
+### OBSERVED, NOT DECIDED: two equal `Date`s are two distinct dedupe values
+
+The new test's oracle, the unfused `values(k).dedupe().fold()`, keeps both `new Date(0)` values. The generic dedupe
+keys a `Date` by identity. The fused count matches it (9, not the 8 I predicted). Whether equal Dates should dedupe is
+a conformance question for the owner, not a perf item; the test pins the CURRENT number and says so.
+
+### TEETH (`executor/hop-dedupe-count-fusion.test.ts`, new)
+
+The test covers:
+
+- fused count = unfused length at 1, 2 and 3 hops, on a fixture of number / string twin / null / equal lists / Dates
+  / boolean / absent key;
+- a direct `forEach` walk whose drain and iterator throw;
+- the gate's refusals.
+
+Mutants against the whole gremlin suite, all caught:
+
+```text
+    count non-nulls instead of keeping distinct     3 fail
+    a plain Set instead of valueDedupeFilter        3 fail
+    the gate ignoring `by`                          1 fail
+    the route returning [0]                         2 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2962 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2894: SHIPPED — item 2892's `forEach` lever in `countProjectedBag`: Gremlin `values(k).aggregate(x).count()` over three hops held every value TWICE (the drained array, then the bag). It now pushes straight into the bag: 56 -> 22 MiB and 65-68 -> 52 ms at 50,000 nodes / fanout 4
 
 ### WHAT WAS SURVEYED (the remaining drain consumers in `aggregation.ts`, after items 2892-2893)
@@ -134160,7 +134225,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     count()                                                  4 MiB    (control)
     values(k).count()                                        2 MiB    (rewritten to hasKey; no drain)
     values(k).aggregate(x).count()   countProjectedBag      56 MiB    <- the bag (needed) + a drained copy (not)
-    values(k).dedup().count()                                no reading: the cap child printed none, like
+    values(k).dedup().count()                                no reading: HARNESS BUG (`G.dedup` is `dedupe`), see item 2895; like
                                                              item 2892's `mean`; not investigated here
 ```
 

@@ -12,6 +12,7 @@ import {
   type RunContext,
   startTraverser,
   type Traverser,
+  valueDedupeFilter,
 } from './runtime.js';
 import {
   allPlainStringKeys,
@@ -722,6 +723,57 @@ export const fusableProjectedCount = (rest: readonly Step[]): boolean => {
   }
 
   return !('scope' in step) || step.scope === undefined || step.scope === 'global';
+};
+
+/** A global `count()` after a plain `dedupe()` — no `labels`, no `by`, which change what it keys on. */
+export const fusableProjectedDedupeCount = (rest: readonly Step[]): boolean => {
+  if (rest.length !== 2) {
+    return false;
+  }
+
+  const [dedupe, counted] = rest;
+
+  if (
+    dedupe.kind !== 'dedupe' ||
+    (dedupe.labels?.length ?? 0) > 0 ||
+    (dedupe.bys?.length ?? 0) > 0
+  ) {
+    return false;
+  }
+
+  return counted.kind === 'count' && !('scope' in counted && counted.scope === 'local');
+};
+
+/**
+ * `… values(k).dedupe().count()` over a projected walk, without a traverser per value (item 2895).
+ *
+ * THE DISTINCTNESS TEST IS `valueDedupeFilter`, the one the generic `dedupe` step uses, over THE SAME
+ * VALUES the generic path would wrap in traversers (`projected.values`), so composite, temporal and
+ * null/undefined keys answer exactly as unfused. Item 2169 fused the scan form; a hop chain fell to the
+ * generator pipeline: 3.2M values through `startTraverser`, `filterTraverser` and `countStep`. `forEach`
+ * (item 2892) when the walk offers it; the sink is built only on that branch (item 2893).
+ */
+export const dedupeCountProjectedWalk = (values: HopWalk): unknown[] => {
+  const keep = valueDedupeFilter();
+  let n = 0;
+
+  if (values.forEach !== undefined) {
+    values.forEach((v) => {
+      if (keep(v)) {
+        n += 1;
+      }
+    });
+
+    return [n];
+  }
+
+  for (const v of values) {
+    if (keep(v)) {
+      n += 1;
+    }
+  }
+
+  return [n];
 };
 
 /** Count without a traverser: the drained array's length, or one counting pass. */
