@@ -15716,7 +15716,7 @@ the right discipline — maintain incrementally, rebuild only when identity chan
 engine had it in `set_edge_prop` and `add_edge` but not in their twins. Three of the five fixes just
 extended a technique already present in the same file.
 
-## 680 — ONE adjacency write permanently demotes every later read, and the penalty is SELECTIVITY not 2x
+## 680 — ONE adjacency write ~~permanently~~ demotes every later read (~~permanent~~: items 1121/1122 re-arm after 4 stale reads; re-measured at item 2862), and the penalty is SELECTIVITY not 2x
 
 **DIAGNOSED (native), fix named with its blocker. No code change.** Tonight's lever — grep every
 `rebuild_*` caller and ask what the host path costs — applied to the CSR read overlay.
@@ -134150,6 +134150,43 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 2862: STALE-CLAIM FIX — CLAUDE.md still said one `add_edge` demotes every later native read "for the rest of the session". Items 1121/1122 fixed that long ago, and a re-measurement confirms the re-arm
+
+### HOW IT WAS FOUND
+
+While choosing a fresh speed target, CLAUDE.md's benchmark section nominated item 680: "`rebuild_csr` runs only at
+LOAD … nothing to re-arm it, so ONE `add_edge` demotes EVERY later read for the rest of the session". Checked against
+the SOURCE, as CLOSED.md's own rule requires:
+
+- `Store::rearm_if_warranted` (`store.rs`) counts reads served on a stale overlay at the QUERY BOUNDARY, where the
+  caller holds `&mut`, and calls `rebuild_csr` after `REARM_AFTER = 4`.
+- It is hooked into `lnk_query` (`ffi.rs:594`) and, since item 1122's follow-up, into the `prepared_run` arm of
+  `lnk_command` (`ffi.rs:1163`).
+- The algorithm commands deliberately do not re-arm.
+
+So the target was already closed in code, while the instruction file every session reads still advertised it.
+
+### RE-MEASURED (native FFI, 50,000 nodes, 1 edge in 50 of type WANTED; `MATCH (a)-[:WANTED]->(b) WITH b RETURN count(b.x)`)
+
+```text
+    fresh                      2.51  1.75  1.72 ms           answer 0
+    after ONE written edge     1.86  1.87  1.90  18.12  0.38  0.35  0.34   answer 1
+                               (three stale reads, the fourth pays the rebuild, fresh after)
+```
+
+A first attempt wrote nothing: an `INSERT` attached to `{id: 'v0'}`, a PROPERTY these nodes do not have. It measured
+"no penalty" until a write that certainly adds an edge was used. That is the same lesson as items 2853 and 2838: assert
+the fixture did what you meant (here, the answer moving 0 -> 1).
+
+### THE CHANGE
+
+- CLAUDE.md's paragraph now says the permanent demotion is FIXED (1121/1122), names both hooked entry points and the
+  algorithm-command exception, and quotes this re-measurement. It keeps 680's still-true finding that the stale
+  penalty, while it lasts, scales with the queried type's selectivity.
+- Item 680's heading is struck through on "permanently".
+
+No code change.
 
 ## Item 2861: PRICED — an `AdjMap` prototype (SOLE `{type, value}` switching in place to a `Map`) makes typed `get(type)` FASTER than native `Map.get` (5.4 vs 18.7 ns), but makes `for…of byType.values()` ~2.6x SLOWER in a MIXED population (43.9 vs 16.7 ns): iterator-protocol polymorphism. Lever B pays only if the iterating readers move off `values()`
 
