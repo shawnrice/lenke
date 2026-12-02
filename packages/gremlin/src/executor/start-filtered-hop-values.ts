@@ -272,8 +272,8 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
   const tests = compileGates(filters);
 
   if (hop.kind === 'both') {
-    // SEEK THE FAR FILTER (item 2835): only a neighbour of a passing seed can emit, so both loops skip every other
-    // start — the same buckets and the same `graph.vertices` order, so the same rows in the same order.
+    // SEEK THE FAR FILTER (item 2835): only a neighbour of a passing seed can emit, so both loops visit just those
+    // starts — in seed order since item 2843 (O(the answer); the same multiset), not `graph.vertices` order.
     // `V().both(T).has('uid', k).values('k')` read 13-18 ms at 20,000 vertices, the same with the index as without.
     const starts = bothSeedNeighbours(graph, maskArm, type);
 
@@ -281,8 +281,8 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
       rest,
       values: {
         *[Symbol.iterator]() {
-          for (const v of graph.vertices) {
-            if ((starts !== undefined && !starts.has(v)) || !survives(v, tests)) {
+          for (const v of starts ?? graph.vertices) {
+            if (!survives(v, tests)) {
               continue;
             }
 
@@ -314,8 +314,8 @@ export const startFilteredHopValues = (plan: Plan, graph: Graph): HopValues | un
         drain() {
           const acc: unknown[] = [];
 
-          for (const v of graph.vertices) {
-            if ((starts !== undefined && !starts.has(v)) || !survives(v, tests)) {
+          for (const v of starts ?? graph.vertices) {
+            if (!survives(v, tests)) {
               continue;
             }
 

@@ -43,6 +43,13 @@ import {
  */
 const canon = (rows: readonly unknown[]): string => JSON.stringify(rows);
 
+/** Rows as a MULTISET (sorted JSON per row): for routes whose row ORDER is not contracted (item 2843). */
+const bag = (rows: readonly unknown[]): string =>
+  rows
+    .map((row) => JSON.stringify(row))
+    .sort()
+    .join('\n');
+
 let seed = 0x2829;
 const rnd = (n: number): number => {
   seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -171,8 +178,8 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
     expect(nonEmpty).toBeGreaterThan(100);
   });
 
-  // Item 2835: the `both` twin — its loop skips starts that neighbour no seed. Positional, through JSON.
-  test('both-hop far-filtered values and ids keep their rows and order', () => {
+  // Item 2835: the `both` twin — its loop visits only starts that neighbour a seed, in seed order since item 2843.
+  test('both-hop far-filtered values and ids keep their rows (a multiset since item 2843)', () => {
     let compared = 0;
     let nonEmpty = 0;
 
@@ -201,7 +208,7 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
       for (const t of shapes) {
         const want = toArray(t, without);
 
-        expect(canon(toArray(t, withIndex))).toBe(canon(want));
+        expect(bag(toArray(t, withIndex))).toBe(bag(want));
         compared += 1;
 
         if (want.length > 0) {
@@ -432,9 +439,10 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
   });
 
   // Item 2833: the GENERAL executor prunes `V()`'s starts to those that can reach an index seed across the leading
-  // hops. Compared POSITIONALLY: the pruned stream is `graph.vertices` filtered, so rows, paths and order must all be
-  // identical — including under `limit`/`tail`/`range` (which see order) and a path-reading tail.
-  test('general traversals behind leading hops and an indexed far filter: identical rows, paths and order', () => {
+  // hops. Since item 2843 the starts stream in SEED order (O(the answer)), so rows and paths compare as a MULTISET;
+  // `fold` compares its one list as a multiset; `limit`/`tail`/`range` pick rows by order, so they are checked for
+  // the right COUNT drawn from the unlimited answer.
+  test('general traversals behind leading hops and an indexed far filter: the same rows and paths', () => {
     let compared = 0;
     let nonEmpty = 0;
 
@@ -461,33 +469,66 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
         traversal(V(), out('T'), f, path()),
         traversal(V(), in_('T'), f, has('k', eq(k)), valueMap('k')),
         traversal(V(), both('T'), f, dedupe(), values('k')),
-        traversal(V(), out(), f, limit(2), path()),
-        traversal(V(), out('T'), out('T'), f, tail(1), path()),
-        traversal(V(), out('T'), in_('U'), hasLabel('Q'), f, range(1, 3), id()),
         traversal(V(), out('T'), out('T'), out('T'), f, simplePath(), path()),
         traversal(V(), out('T'), hasNot('missing'), f, as_('x'), in_('T'), select('x'), id()),
-        traversal(V(), out('T'), f, fold()),
       ];
 
       for (const t of shapes) {
         const want = toArray(t, without);
 
-        expect(canon(toArray(t, withIndex))).toBe(canon(want));
+        expect(bag(toArray(t, withIndex))).toBe(bag(want));
         compared += 1;
 
-        if (want.length > 0 && JSON.stringify(want) !== '[[]]') {
+        if (want.length > 0) {
           nonEmpty += 1;
         }
+      }
+
+      const folded = traversal(V(), out('T'), f, fold());
+      const [gotList] = toArray(folded, withIndex) as unknown[][];
+      const [wantList] = toArray(folded, without) as unknown[][];
+
+      expect(bag(gotList)).toBe(bag(wantList));
+      compared += 1;
+
+      // Order-picking tails: the right COUNT, every row drawn from the unlimited answer.
+      const picks: [ReturnType<typeof traversal>, ReturnType<typeof traversal>][] = [
+        [traversal(V(), out(), f, limit(2), path()), traversal(V(), out(), f, path())],
+        [
+          traversal(V(), out('T'), out('T'), f, tail(1), path()),
+          traversal(V(), out('T'), out('T'), f, path()),
+        ],
+        [
+          traversal(V(), out('T'), in_('U'), hasLabel('Q'), f, range(1, 3), id()),
+          traversal(V(), out('T'), in_('U'), hasLabel('Q'), f, id()),
+        ],
+      ];
+
+      for (const [limited, full] of picks) {
+        const got = toArray(limited, withIndex).map((row) => JSON.stringify(row));
+        const pool = toArray(full, without).map((row) => JSON.stringify(row));
+
+        expect(got).toHaveLength(toArray(limited, without).length);
+
+        for (const row of got) {
+          const at = pool.indexOf(row);
+
+          expect(at).toBeGreaterThanOrEqual(0);
+          pool.splice(at, 1);
+        }
+
+        compared += 1;
       }
     }
 
     expect(compared).toBe(540);
-    expect(nonEmpty).toBeGreaterThan(150);
+    expect(nonEmpty).toBeGreaterThan(100);
   });
 
-  // The pruned stream must keep `V()`'s order, not the reverse walk's. Edges into the hub are added in REVERSE vertex
-  // order, so the hub's in-adjacency lists the starts backwards; a stream in walk order reverses the paths.
-  test('the pruned starts keep V() order when the reverse walk finds them in another', () => {
+  // Since item 2843 the pruned stream is in the reverse walk's order, not `V()`'s: the same MULTISET of paths, and the
+  // same order on every run (within-engine determinism). Edges into the hub are added in REVERSE vertex order, so the
+  // two orders differ here — which is what makes this the case that checks the multiset and not an accident of order.
+  test('the pruned starts give the same paths as a multiset, deterministically', () => {
     const spec: Spec = {
       // 100 unconnected vertices keep the 10 starts under the prune's quarter-of-the-graph cap.
       labels: Array.from({ length: 111 }, () => ['P']),
@@ -497,7 +538,11 @@ describe('the far-filtered hop count seeks an indexed far filter (item 2829)', (
     const t = traversal(V(), out('T'), has('uid', eq(1)), path());
     const want = toArray(t, build(spec, false));
 
+    const indexed = build(spec, true);
+    const got = toArray(t, indexed);
+
     expect(want).toHaveLength(10);
-    expect(canon(toArray(t, build(spec, true)))).toBe(canon(want));
+    expect(bag(got)).toBe(bag(want));
+    expect(canon(toArray(t, indexed))).toBe(canon(got));
   });
 });

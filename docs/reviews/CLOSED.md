@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2843: SHIPPED — two seeded Gremlin routes no longer scan every vertex to keep `V()`'s row order: `out().has(uid).path()` 355 -> 19 µs and `both().has(uid).values()` 399 -> 31 µs at 80,000 vertices; both now flat in |V|. Rows arrive in SEED order — the same multiset, deterministic
+
+### HOW IT WAS FOUND
+
+A scaling census (`scale2843.ts`) timed every seeked far-filter shape, Gremlin and GQL, indexed, at 5k / 20k / 80k
+vertices x 5. A constant-size answer should cost about the same at every size. The GQL rows are flat apart from
+`ANY SHORTEST` at x2. Five Gremlin rows grew with |V|. The two largest grew for the same reason:
+
+```text
+    out.has.path      (item 2833's prune)    51.2 / 111.8 / 355.1 us    x6.9
+    both.has.values   (item 2835's loop)     64.8 / 161.5 / 398.7 us    x6.2
+```
+
+Both filtered `graph.vertices`, an O(|V|) pass per query, for one reason: to emit rows in exactly `V()`'s order. Items
+2833 and 2835 promised that order. It is not contracted: an unordered result is a multiset, and Gremlin's own start
+seek (`seedRest`, `V().has(indexed)`) already streams in index order. A cached vertex ordinal could have kept it, but
+`no-dense-vertex-ordinal` records that design as built and disqualified, and under interleaved writes it would rebuild
+on every query.
+
+### THE CHANGE
+
+- `seedFromFarIndex` (`index-seed.ts`) streams the starts in the reverse walk's own order, which is deterministic
+  (`Set` insertion order).
+- `startFilteredHopValues`' `both` loops iterate `starts ?? graph.vertices`, in seed-neighbour order.
+
+Every step still runs, so the rows are the same multiset. Within-engine determinism holds: the same query on the same
+graph gives the same order on every run.
+
+### MEASURED (`scale2843.ts`, indexed, 5k / 20k / 80k)
+
+```text
+    out.has.path        51.2 / 111.8 / 355.1  ->  22.3 / 20.5 / 18.9 us    flat
+    both.has.values     64.8 / 161.5 / 398.7  ->  21.1 / 24.6 / 31.3 us    flat
+    still scaling: out2/out3.has.values (x5.5 / x3.4: the per-level Uint8Array(n) masks), out4.has.count (x2.6)
+```
+
+### TESTS CHANGED, NOT WEAKENED
+
+The order-sensitive comparisons in `far-seek-count.test.ts` for these two routes are now MULTISET (`bag`, sorted JSON
+rows):
+
+- The general-executor test compares rows and paths as a multiset, and `fold`'s single list as a multiset.
+- The order-PICKING tails (`limit`, `tail`, `range`) now check the right COUNT, with every row drawn without
+  replacement from the unlimited answer. A different row may legitimately be picked.
+- The old "keep `V()` order" case is now "the same multiset, and the same order on every run".
+
+All five mutants are caught under these checks, with clean loads:
+
+- the backward walk's wrong endpoint;
+- `both` walking one side;
+- a hop short;
+- a start dropped from the seed-order stream;
+- `both` losing its `e.to` side.
+
+HEADINGS EDITED: items 2833 and 2835 claimed unchanged ORDER. Their headings now point here.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2948 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change. CI green on items 2841 and 2842.
+
 ## Item 2842: SHIPPED (MEMORY + speed) — the seeded Gremlin slot walks stop allocating and scanning per graph vertex: `out().out().has(uid).values()` 144 -> 46 µs at 20,000 vertices and 494 -> 97 µs at 80,000 (~5x). The `Array(n)` per query is gone from the seeded path
 
 ### THE CAUSE
@@ -134507,7 +134566,7 @@ direct run shows `6 pass 1 fail`. The cause is the loop's `|` split writing a sy
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2946 / 0; `bun run fuzz` 57 / 0; native `bun test`
 1478 / 0. No Rust change.
 
-## Item 2835: SHIPPED — Gremlin's `both` far-filtered hop values skip starts that neighbour no index seed: `g.V().both('KNOWS').has('uid', k).values('k')` 14.3 ms -> 0.37 ms at 20,000 vertices (~39x), rows and order unchanged
+## Item 2835: SHIPPED — Gremlin's `both` far-filtered hop values skip starts that neighbour no index seed: `g.V().both('KNOWS').has('uid', k).values('k')` 14.3 ms -> 0.37 ms at 20,000 vertices (~39x), rows unchanged (~~and order~~: seed order since item 2843)
 
 ### THE CAUSE
 
@@ -134589,7 +134648,7 @@ No element comparison in the four suites was hiding an inequality, and no test o
 stands for NEW oracles: compare element rows through `JSON.stringify`, or map them to ids. The census can be re-run in
 minutes: patch the two constructors, rebuild core, run the suites, restore and rebuild.
 
-## Item 2833: SHIPPED — Gremlin's GENERAL executor prunes `V()`'s starts to those that can reach an index seed: `V().out(T).has('uid', k).path()` 22.8 ms -> 0.26 ms at 20,000 vertices (~88x); `valueMap` 16.2 -> 0.13 ms, `dedupe().values()` 17.3 -> 0.12 ms, `limit(1)` 3.2 -> 0.05 ms — rows, paths and ORDER unchanged
+## Item 2833: SHIPPED — Gremlin's GENERAL executor prunes `V()`'s starts to those that can reach an index seed: `V().out(T).has('uid', k).path()` 22.8 ms -> 0.26 ms at 20,000 vertices (~88x); `valueMap` 16.2 -> 0.13 ms, `dedupe().values()` 17.3 -> 0.12 ms, `limit(1)` 3.2 -> 0.05 ms — rows and paths unchanged (~~and ORDER~~: seed order since item 2843)
 
 ### HOW IT WAS FOUND
 

@@ -774,7 +774,7 @@ const arrivalsFrom = (w: Vertex, hop: HopStep, anyType: boolean, into: Set<Verte
  * `V().hop…hop.has(indexed)…` — PRUNE THE STARTS TO THOSE THAT CAN REACH A SEED (item 2833). Walking backwards from
  * the index's candidates across the same hops gives every start that can arrive at one; any other start's traversers
  * all die at that `has`, and nothing between `V()` and it can observe them (only hops), so dropping them early changes
- * no row, no path and no order — the stream is `graph.vertices` itself, filtered, and every step still runs. At
+ * no row and no path; every step still runs. Rows arrive in seed order (item 2843), the same multiset. At
  * 20,000 vertices `V().out(T).has('uid', k).path()` read 22.8 ms indexed — identical to unindexed.
  */
 const seedFromFarIndex = (
@@ -827,12 +827,14 @@ const seedFromFarIndex = (
     reach = next;
   }
 
+  // SEED ORDER, NOT `V()` ORDER (item 2843): filtering `graph.vertices` to keep `V()`'s order cost O(|V|) per query
+  // (51 -> 355 us from 5k to 80k vertices for a constant-size answer). Row order of an unordered result is not
+  // contracted — the rows are a multiset, and `seedRest` already streams in index order — so the starts stream in the
+  // reverse walk's own (deterministic) order and the route is O(the answer).
   const starts = reach;
   const stream = (function* () {
-    for (const v of graph.vertices) {
-      if (starts.has(v)) {
-        yield startTraverser(v, tracksPath);
-      }
+    for (const v of starts) {
+      yield startTraverser(v, tracksPath);
     }
   })();
 
