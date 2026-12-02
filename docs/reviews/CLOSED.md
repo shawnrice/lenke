@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2892: SHIPPED (TS GREMLIN MEMORY + SPEED) — `values(k).sum()` / `mean()` over a hop chain drained EVERY value into an array before folding them to one number: 36 MiB of numbers at 50,000 nodes / fanout 4. The chain walks now offer `forEach(sink)`, their eager loop without the array: the query needs 2 MiB, and it is 1.75x FASTER (56.4-58.0 -> 32.5-33.0 ms)
+
+### HOW IT WAS FOUND: the TS GREMLIN twin of item 2887's memory audit
+
+No memory instrument had covered the TS Gremlin engine. `peakmem-2419.mjs` was copied with Gremlin shapes as builder
+functions (`G:` names). For 3 hops, fanout 4, N = 25,000 / 50,000:
+
+```text
+                               high water             MECH=cap: the query NEEDS
+    count()       (control)    0.03 / 0.03 MiB         2 / 4 MiB
+    values(k)     (control)    17.1 / 81.3 MiB         (returns 3.2M rows)
+    values(k).sum()            30.3 / 87.2 MiB         18 / 34 MiB    <- retention, linear in the values
+    groupCount().by(k)          8.3 / 16.2 MiB          2 /  2 MiB    churn
+    values(n).tail(3)           9.6 / 20.3 MiB          2 /  2 MiB    churn
+    order().by(k).limit(10), dedupe, cyclicPath + dedupe / fold      16-29 MiB, mild growth (high water only)
+```
+
+Item 2891's lesson was applied before any work: confirm a high-water "growth" with `MECH=cap`. Only `sum` holds memory.
+
+### THE CAUSE, AND WHY IT WAS DELIBERATE
+
+`foldProjectedNumeric` took the walk's `drain()`, the whole value array, and folded it. Item 2408 measured that
+choice at 1.58x faster than iterating the walk's generator, because a value crossing a generator boundary is the
+per-element cost (item 1919). It accepted the array as the price ("the array is still built"). But the walks'
+`drain` is literally `walk((value) => acc.push(value))`, an eager loop with a sink. The speed came from the sink
+loop, not the array.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `HopWalk` gains an optional `forEach(sink)`.
+- The three walks in `hop-chain-values.ts` that have `walk(sink)` + `drain` expose it as `walk(sink)`.
+- `foldProjectedNumeric` prefers `forEach`, falling back to the drain and then to iteration. It sees the same values
+  in the same order, so the left fold re-associates nothing.
+- `foldProjectedMinMax` and the list folds are unchanged here; `collect`'s array IS its answer.
+
+### MEASURED (TS, 50,000 nodes, fanout 4, median of 11, 2 order-alternated rounds; answers identical)
+
+```text
+                    PRE              POST             MECH=cap, the query needs
+    sum             56.4 / 58.0 ms   33.0 / 32.5 ms   36 MiB -> 2 MiB
+    mean            53.9 / 54.6      32.7 / 32.4      (the cap run printed a Bun crash banner instead of a reading;
+                                                       the time shows it takes the same path)
+    min (control)   58.8 / 61.0      61.3 / 61.9      untouched, still drains
+```
+
+It is FASTER, not just smaller, because growing a 3.2M-element array was itself a cost the fold never needed.
+
+### TEETH
+
+Mutants against the whole gremlin suite, all caught:
+
+- the `forEach` sink dropping `count += 1` (`mean` wrong): 4 fail;
+- the sink not skipping nulls: 3 fail;
+- the walks' `forEach` doing nothing: 1 fail.
+
+The last one is caught by a single test, so it is noted as thin.
+
+OPEN, priced: `foldProjectedMinMax` drains the same way. `min` reads 59-62 ms, and the same lever probably gives it
+the same pair of wins.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2891: AUDIT (TS MEMORY) — the last two open shapes of item 2887's TS audit are NOT retention: `WHERE a <> z RETURN DISTINCT z.k` and `WHERE a.k < z.k RETURN count(*)` read as growing peaks (n^1.48, n^1.81) on the high-water mechanism, but the minimum-heap bisection says they need 4-6 MiB above the graph. Closed, nothing to fix. (Also recorded: TS ingest, the census's largest TS absolute, stays closed)
 
 ### WHY THE HIGH-WATER READING WAS NOT ENOUGH

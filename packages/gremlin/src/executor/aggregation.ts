@@ -266,16 +266,30 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
   // NAMED `drained` RATHER THAN `src`, which is the twin's name for the same thing, so that a
   // mutation anchor on this loop reaches ONE of the two folds. The first A/B here lost a run to a
   // line that occurred twice ([[ambiguous-anchor-strings]]).
-  const drained = values.drain === undefined ? values : values.drain();
+  // `forEach` FIRST (item 2892): the drain's eager loop without its array — the same values in the same
+  // order, so the left fold re-associates nothing, at constant memory.
+  if (values.forEach !== undefined) {
+    values.forEach((v) => {
+      if (v == null) {
+        return;
+      }
 
-  for (const v of drained) {
-    if (v == null) {
-      continue;
+      sawNonNull = true;
+      total += asNumber(v);
+      count += 1;
+    });
+  } else {
+    const drained = values.drain === undefined ? values : values.drain();
+
+    for (const v of drained) {
+      if (v == null) {
+        continue;
+      }
+
+      sawNonNull = true;
+      total += asNumber(v);
+      count += 1;
     }
-
-    sawNonNull = true;
-    total += asNumber(v);
-    count += 1;
   }
 
   if (!sawNonNull) {

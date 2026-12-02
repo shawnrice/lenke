@@ -83,6 +83,13 @@ import { adjacentEdges, otherEndpoint } from './movement.js';
  */
 export type HopWalk = Iterable<unknown> & {
   drain?: () => unknown[];
+  /**
+   * The walk's EAGER loop with a caller's sink (item 2892): `drain` without the array. A fold that needs
+   * one accumulator, not the values, takes this — the drain's speed (no generator boundary, item 1919)
+   * at constant memory. `values(k).sum()` over three hops held 34 MiB of drained numbers at 50,000
+   * nodes / fanout 4 to return one.
+   */
+  forEach?: (sink: (value: unknown) => void) => void;
   /** See `NodeValues.count` (item 2062): a tight-loop row count, where one beats drain and iterate. */
   count?: () => number;
 };

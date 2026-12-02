@@ -554,6 +554,9 @@ const stackedWalk = (
 
       return acc;
     },
+    forEach(sink: (value: unknown) => void) {
+      walk(sink);
+    },
   };
 };
 
@@ -753,6 +756,9 @@ const pairSlotWalk = (
       walk((value) => acc.push(value));
 
       return acc;
+    },
+    forEach(sink: (value: unknown) => void) {
+      walk(sink);
     },
   };
 };
@@ -989,6 +995,9 @@ const seededValues = (
       walk((value) => acc.push(value));
 
       return acc;
+    },
+    forEach(sink: (value: unknown) => void) {
+      walk(sink);
     },
   };
 };
