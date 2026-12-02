@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2872: SHIPPED (MEMORY) — `values(k).dedup()` after a path filter pulled the whole frontier: `FrontierStream` now declines a multi-hop chain topped by a filter the walk cannot apply. `out()x3.cyclicPath().values('k').dedup()` 803.69 MiB -> 0.00 at fanout 8, and 7-12% faster. Item 2871's class, one route over
+
+### HOW IT WAS FOUND (wasm, N=20,000, fanout 8; a discovery batch of filtered shapes)
+
+```text
+    cyclicPath().values('k').dedup()                    803.69 MiB   <- 97 values; 0.00 without the filter
+    cyclicPath().values('k').fold()                     803.69       the unfiltered fold is 798.75 too: its OUTPUT is
+                                                                     the cost there, and the filtered case is open below
+    where(out('E').count().is(0)).values.dedup.count    490.25       open below
+    groupCount / group().by(count) / min / mean / sum   20-22        fine
+    simplePath() spellings, top-K, GQL WHERE a <> z      0-22        fine
+```
+
+### THE CAUSE
+
+Without the `count()`, `dedup()` lowers to `DistinctBy`, whose first route is `try_distinct_value_col`. That route reads
+endpoint ids through `FrontierStream`. For a chain it can WALK, item 2654 made the stream arrive in blocks. For one it
+cannot (`cyclicPath` reads the path), it fell through to `pull(chain)`, the WHOLE frontier with lineage, which is
+exactly the item 2871 defect in a sibling route.
+
+### THE CHANGE (`exec.rs`, `FrontierStream::new`, its only caller being `try_distinct_value_col`)
+
+It declines when the chain has two or more hops, is topped by a `Filter`, and that filter is NOT
+`frontier_walkable`. `DistinctBy` then takes `try_distinct_by_streamed`, which sizes its blocks below the filter via
+`SizedBody` (items 2658 / 2871).
+
+The guard is item 2871's, narrowed the same way: label and endpoint filters are walkable and keep the frontier
+stream. One-hop chains keep the whole pull, which is bounded by |E| (item 2654's measured reason).
+
+### MEASURED (wasm, N=20,000; time best of 5; answer length and hash identical in both arms, so the same ORDER too)
+
+```text
+                                       memory F=8            time F=6 / F=8
+    cyclicPath().values('k').dedup()   803.69 -> 0.00 MiB    173.1 / 424.2 -> 161.1 / 372.7 ms
+    values('k').dedup() (control)        0.00 -> 0.00         49.0 / 109.3 ->  50.6 / 108.4
+```
+
+### TEETH
+
+New Rust test `a_filtered_chain_values_dedup_streams_instead_of_pulling_the_frontier`:
+
+- the unfiltered and label-filtered controls keep `try_distinct_value_col`;
+- `FrontierStream` declines the cyclic chain at the projected property's slot;
+- the streamed block loop (`distinct_by_blocks`) gives the general path's rows, in order, at forced blocks 1 / 7 / 13.
+
+Three mutants, all caught:
+
+- the guard removed;
+- the walkability condition dropped (the label-filtered control);
+- the hop threshold raised to 4.
+
+### STILL OPEN (priced here, not taken)
+
+- `cyclicPath().values('k').fold()`: 330 / 804 MiB at fanout 6 / 8 to fold the few survivors.
+- `where(out('E').count().is(0)).values('k').dedup().count()`: 490 MiB at fanout 8. The `where` sub-traversal is not
+  walkable, so a frontier route probably pulls it whole. Find its route first; item 2871's lesson is that the general
+  driver may not be the one taking it.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2329 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2871: SHIPPED (MEMORY) — item 2658's open half. A selective filter UNDER a `Project` / `MapSlot` grew the wasm instance 286-799 MiB to return one row; `SizedBody` now looks through those wrappers, and the single-property DISTINCT route declines a filter it cannot walk. `values('k').dedup().count()` after `cyclicPath()`: 330.38 / 798.75 -> 8.50 / 22.13 MiB at fanout 6 / 8, and 4-11% faster
 
 ### HOW IT WAS FOUND

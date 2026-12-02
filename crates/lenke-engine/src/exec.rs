@@ -5590,6 +5590,17 @@ impl<'a> FrontierStream<'a> {
                 failed: false,
             });
         }
+        // A multi-hop chain under a filter the walk CANNOT re-apply (a path predicate such as
+        // `cyclicPath`) would be pulled WHOLE here — every unfiltered row, with lineage:
+        // `out()x3.cyclicPath().values('k').dedup()` grew 803.69 MiB at fanout 8 to return 97 values,
+        // against 0.00 without the filter. Decline, so `DistinctBy` takes `try_distinct_by_streamed`,
+        // whose blocks are sized below the filter (items 2658, 2871, 2872).
+        if expand_hops(chain) >= 2
+            && matches!(chain, Plan::Filter { .. })
+            && !frontier_walkable(chain)
+        {
+            return None;
+        }
         let mut b = pull(chain, store, false).ok()?;
         // MOVE the slot's column out of the batch rather than cloning it.
         let Some(Col::Nodes(ids)) = b

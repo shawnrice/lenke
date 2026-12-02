@@ -46042,3 +46042,86 @@ fn a_filtered_chain_distinct_streams_instead_of_materializing() {
         assert_eq!(rows(&got), rows(&want), "block {block}");
     }
 }
+
+// ---- item 2872: a filtered chain's `values(k).dedup()` streams instead of pulling the frontier ----
+
+fn distinct_by_of(plan: &Plan) -> (&Plan, &[usize]) {
+    match plan {
+        Plan::DistinctBy { input, key_slots } => (input, key_slots),
+        Plan::Project { input, .. } => distinct_by_of(input),
+        other => panic!("no DistinctBy in {other:?}"),
+    }
+}
+
+/// `FrontierStream` pulled a non-walkable multi-hop chain WHOLE, so `out()x3.cyclicPath().values('k')
+/// .dedup()` grew 803.69 MiB at fanout 8 for 97 values. It must decline that chain, still serve a
+/// walkable one (unfiltered, or label-filtered), and the streamed dedup that takes the shape must give
+/// the general path's rows in order at several forced block sizes.
+#[test]
+fn a_filtered_chain_values_dedup_streams_instead_of_pulling_the_frontier() {
+    let st = cyclic_fixture();
+    let rows = |b: &Batch| -> Vec<String> {
+        (0..b.rows())
+            .map(|i| {
+                b.slots
+                    .iter()
+                    .map(|c| format!("{:?}", c.value_at(i)))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    };
+    let opt = |q: &str| {
+        crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &st as &dyn crate::opt::IndexOracle,
+        )
+    };
+    let chain_of = |input: &Plan| -> Plan {
+        let Plan::Project { input: pin, .. } = input else {
+            panic!("expected a Project, got {input:?}");
+        };
+        pin.as_ref().clone()
+    };
+
+    // The walkable controls keep their frontier stream.
+    for q in [
+        "g.V().out().out().out().values('k').dedup()",
+        "g.V().out().out().out().hasLabel('P').values('k').dedup()",
+    ] {
+        let plan = opt(q);
+        let (input, _) = distinct_by_of(&plan);
+        assert!(
+            super::fastpath::try_distinct_value_col(input, &st).is_some(),
+            "the walkable control lost its route: {q}"
+        );
+    }
+
+    let q = "g.V().out().out().out().cyclicPath().values('k').dedup()";
+    let plan = opt(q);
+    let (input, key_slots) = distinct_by_of(&plan);
+    let chain = chain_of(input);
+    // The slot `try_distinct_value_col` hands the stream: the projected property's own.
+    let Plan::Project { items, .. } = input else {
+        unreachable!()
+    };
+    let [(_, Expr::Prop { slot, .. })] = items.as_slice() else {
+        panic!("expected one property item, got {items:?}");
+    };
+    assert!(FrontierStream::new(&chain, &st, *slot).is_none());
+    assert!(super::fastpath::try_distinct_value_col(input, &st).is_none());
+
+    let want = pull(&plan, &st, false).unwrap();
+    assert!(
+        want.rows() > 1,
+        "the fixture must keep several distinct values"
+    );
+    let (body, ids) = streaming_chain(input, &st).expect("the filtered chain must stream");
+    for block in [1usize, 7, 13] {
+        let got = with_fold_block(block, || {
+            super::order::distinct_by_blocks(&body, &ids, key_slots, &st)
+        })
+        .unwrap();
+        assert_eq!(rows(&got), rows(&want), "block {block}");
+    }
+}
