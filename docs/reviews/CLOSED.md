@@ -134151,7 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2858: PRICED — item 2857's lever A (a lazy single-label VERTEX label Set, 256 B of 759 per node) is VIABLE: with the four `addVertex` reads patched, every vertex stays lazy after build, and 7 of 10 typical queries leave them lazy. The other 3 materialize through just three sites
+## Item 2859: SHIPPED (MEMORY) — single-label VERTICES build their label `Set` lazily too: a TS vertex 759 -> 503 B (-34%), and all 10 census queries (GQL and Gremlin, label-matching included) leave every vertex lazy
+
+### THE CHANGE (item 2858's plan; `packages/core/src/core` and two Gremlin sites)
+
+- **Insert.** `addVertex`'s four label reads use `labelIterOf`: `missingRequired`, `typeViolation`, `uniqueConflict`
+  (all `Iterable<string>`) and the `verticesByLabel` loop. The getter there had built every vertex's set on insert.
+- **Lazy commit.** `Vertex`'s setter takes the lazy single-label commit. `commitSoleEdgeLabel` is renamed
+  `commitSoleLabel`, since it now serves both element kinds.
+- **Read-only view.** `Vertex.labelSet` mirrors `Edge.labelSet`: the live `Set` when the vertex owns one, else the
+  interned one-label set.
+- **Gremlin reads.** `count-shortcut.ts` `passesLabels`, and the compiled label gates in
+  `start-filtered-hop-values.ts` (`survives`), read `labelSet`.
+- **Semantics unchanged.** Each vertex still gets its OWN mutable `Set` on its first `labels` read. The open
+  `label-index-vs-setter` behaviour is exactly as it was.
+
+### MEASURED
+
+```text
+    vertex alone (1 label, 2 props), 100,000:   759 -> 503 B/node   verticesByLabel(Person) = 100,000
+    addVertex ns, alternated:   POST med 781 / 787   PRE med 878 / 757   (min 652-661 vs 668-680): level
+    census (20,000 x 5, fresh graph per query), vertices materialized:
+      gql (a:Person) count, (a:Person)->(b:Company), labels(a), (a:Person {k:3}), (a)->(b:Company) a.k,
+      WHERE a:Person OR a:Company; grem hasLabel count, out.hasLabel, V().label(), hasLabel.out.values
+                                               all 0 of 20,000, answers as built
+```
+
+### TEETH
+
+`lazy-edge-labels.test.ts` (7 / 0) gains a vertex test covering:
+
+- the lazy state after insert, and the eager multi-label vertex;
+- `verticesByLabel` complete;
+- a UNIQUE constraint still enforced at insert through `labelIterOf`;
+- `labelSet` without materializing;
+- `addLabelToVertex` and `removeLabelFromVertex` on lazy vertices, with the index kept.
+
+Item 2856's own test is corrected for vertices now being lazy: it reads the own set first and then asserts `labelSet`
+is it. My first edit compared in the wrong order. Four mutants, run on the full core suite, were all caught:
+
+- `labelSet` materializing;
+- the insert index loop reading `vertex.labels`;
+- an eager setter;
+- the unique check given no labels.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core 522 / 0; serialization 150 / 0; gremlin 2948 / 0; gql 5852 / 0;
+`bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
+TS FOOTPRINT SINCE ITEM 2850: edge 1,076 -> 683 B, vertex 759 -> 503 B. Adjacency (~820 B per node at degree 1+1) is
+item 2857's open lever B.
+
+## Item 2858: PRICED (~~open~~: SHIPPED at item 2859, 759 -> 503 B/node) — item 2857's lever A (a lazy single-label VERTEX label Set, 256 B of 759 per node) is VIABLE: with the four `addVertex` reads patched, every vertex stays lazy after build, and 7 of 10 typical queries leave them lazy. The other 3 materialize through just three sites
 
 ### THE CENSUS (a throwaway build, never committed; 20,000 vertices x 5 edges, a fresh graph per query)
 

@@ -4,7 +4,7 @@ import { rando, sortedByKey } from '@lenke/utils';
 
 import type { Edge } from './Edge.js';
 import type { Graph, LabelBox, PropBox } from './Graph.js';
-import { labelSetOf, soleLabelOf } from './label-sole.js';
+import { labelSetOf, NO_LABELS, soleLabelOf, soleLabelSet } from './label-sole.js';
 
 /**
  * Bags wider than this memoize their key list on the {@link PropBox} (audit item 336). Below
@@ -118,9 +118,19 @@ export class Vertex {
   // whole body is a private-field read, so there was no redundant work to remove. What this
   // getter actually costs is the string-keyed `Map.get` and the `Set` the caller then
   // iterates, neither of which the rewrite touched.
-  /** Read-only labels, the twin of `Edge.labelSet` (item 2856); a vertex's set is always built, so this is `labels`. */
+  /**
+   * Read-only labels without building a lazy single-label vertex's own `Set` (item 2859, the twin of `Edge.labelSet`):
+   * the live `Set` when one exists, else the shared interned one-label set. Never mutate it; use `labels` to write.
+   */
   get labelSet(): ReadonlySet<string> {
-    return this.labels;
+    this.#lbox ??= this.#graph?.elementLabels.get(this.id);
+    const box = this.#lbox;
+
+    if (box === undefined) {
+      return NO_LABELS;
+    }
+
+    return box.set ?? (box.sole === undefined ? NO_LABELS : soleLabelSet(box.sole));
   }
 
   get labels(): Set<string> {
@@ -159,6 +169,13 @@ export class Vertex {
 
     // Otherwise through the graph's funnel, which mutates the box rather than replacing the map
     // entry, so another instance for this id that has already cached the box sees the write.
+    // A NEW single-label vertex stores only `sole` (item 2859, as edges since 2854); its own `Set` is built on first read.
+    const sole = next.size === 1 ? soleLabelOf(next) : undefined;
+
+    if (sole !== undefined && this.#graph!.commitSoleLabel(this.id, sole)) {
+      return;
+    }
+
     this.#graph!.commitElementLabels(this.id, next);
   }
   /**

@@ -203,7 +203,7 @@ export class Edge {
     // A NEW single-label edge stores only `sole` (item 2854); its own `Set` is built on first read.
     const sole = next.size === 1 ? soleLabelOf(next) : undefined;
 
-    if (sole !== undefined && this.#graph!.commitSoleEdgeLabel(this.id, sole)) {
+    if (sole !== undefined && this.#graph!.commitSoleLabel(this.id, sole)) {
       return;
     }
 

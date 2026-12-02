@@ -528,12 +528,12 @@ export const compileGates = (filters: readonly VertexFilter[]): Gate[] =>
       if (step.labels.length === 1) {
         const [only] = step.labels;
 
-        return (v) => v.labels.has(only);
+        return (v) => v.labelSet.has(only);
       }
 
       const { labels } = step;
 
-      return (v) => labels.some((l) => v.labels.has(l));
+      return (v) => labels.some((l) => v.labelSet.has(l));
     }
 
     const { key, pred } = step;

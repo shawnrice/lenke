@@ -899,7 +899,7 @@ const passesLabels = (v: Vertex, labelSets: readonly (readonly string[])[]): boo
     let any = false;
 
     for (const l of labels) {
-      if (v.labels.has(l)) {
+      if (v.labelSet.has(l)) {
         any = true;
         break;
       }

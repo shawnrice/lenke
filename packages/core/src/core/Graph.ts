@@ -1811,7 +1811,7 @@ export class Graph {
         this.txTouched.add(vertex.id);
       }
     } else {
-      const missing = this.missingRequired(vertex.labels, vertex.properties);
+      const missing = this.missingRequired(this.labelIterOf(vertex.id), vertex.properties);
 
       if (missing) {
         throw new LenkeError(
@@ -1820,7 +1820,7 @@ export class Graph {
         );
       }
 
-      const badType = this.typeViolation(vertex.labels, vertex.properties);
+      const badType = this.typeViolation(this.labelIterOf(vertex.id), vertex.properties);
 
       if (badType) {
         throw new LenkeError(
@@ -1829,7 +1829,7 @@ export class Graph {
         );
       }
 
-      const dup = this.uniqueConflict(vertex.labels, vertex.properties, vertex);
+      const dup = this.uniqueConflict(this.labelIterOf(vertex.id), vertex.properties, vertex);
 
       if (dup) {
         throw new LenkeError(
@@ -1853,7 +1853,8 @@ export class Graph {
     this.topologyVersion += 1;
     this.vertexVersion += 1;
 
-    for (const label of vertex.labels) {
+    // `labelIterOf`, not `vertex.labels`: reading the getter here built every vertex's lazy `Set` on insert (item 2859).
+    for (const label of this.labelIterOf(vertex.id)) {
       this.indexVertexLabel(label, vertex);
     }
 
@@ -1971,10 +1972,10 @@ export class Graph {
   };
 
   /**
-   * `commitElementLabels` for a NEW single-label edge (item 2854): store only `sole`, no `Set`. Only when the id has no
+   * `commitElementLabels` for a NEW single-label element (items 2854 edges, 2859 vertices): store only `sole`, no `Set`. Only when the id has no
    * box yet — an existing box (an id re-added) keeps the eager path, so no element holding that box sees it change shape.
    */
-  commitSoleEdgeLabel = (id: string, sole: string): boolean => {
+  commitSoleLabel = (id: string, sole: string): boolean => {
     if (this.elementLabels.has(id)) {
       return false;
     }

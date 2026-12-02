@@ -100,6 +100,41 @@ describe('single-label edges build their label Set lazily (item 2854)', () => {
     expect(e1.labelSet).toBe(e1.labels);
     expect([...e1.labelSet].sort()).toStrictEqual(['T', 'X']);
     expect([...e2.labelSet]).toStrictEqual(['T']);
-    expect(a.labelSet).toBe(a.labels);
+    // Since item 2859 a single-label vertex is lazy too: `labelSet` is the interned set until `labels` builds its own.
+    expect([...a.labelSet]).toStrictEqual(['P']);
+    const own = a.labels;
+
+    expect(a.labelSet).toBe(own);
+  });
+
+  // Item 2859: single-label VERTICES are lazy as well.
+  test('a single-label vertex holds no Set after insert; indexes, label writes and constraints still work', () => {
+    const g = new Graph();
+    g.createUniqueConstraint('User', 'email');
+    const u = g.addVertex({ id: 'u', labels: ['User'], properties: { email: 'x@y' } });
+    const p = g.addVertex({ id: 'p', labels: ['P'], properties: {} });
+    const both = g.addVertex({ id: 'b', labels: ['P', 'Q'], properties: {} });
+
+    expect(g.elementLabels.get('u')?.set).toBeUndefined();
+    expect(g.elementLabels.get('p')?.set).toBeUndefined();
+    expect(g.elementLabels.get('b')?.set).toBeInstanceOf(Set);
+    expect([...(g.verticesByLabel.get('P') ?? [])].map((v) => v.id).sort()).toStrictEqual([
+      'b',
+      'p',
+    ]);
+    expect(() =>
+      g.addVertex({ id: 'u2', labels: ['User'], properties: { email: 'x@y' } }),
+    ).toThrow();
+
+    expect([...p.labelSet]).toStrictEqual(['P']);
+    expect(both.labelSet).toBe(both.labels);
+    expect(g.elementLabels.get('p')?.set).toBeUndefined();
+
+    g.addLabelToVertex('R', p);
+    expect([...p.labels].sort()).toStrictEqual(['P', 'R']);
+    expect([...(g.verticesByLabel.get('R') ?? [])].map((v) => v.id)).toStrictEqual(['p']);
+    g.removeLabelFromVertex('User', u);
+    expect([...u.labels]).toStrictEqual([]);
+    expect(g.verticesByLabel.get('User')?.size ?? 0).toBe(0);
   });
 });
