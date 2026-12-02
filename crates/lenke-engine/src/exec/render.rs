@@ -861,7 +861,7 @@ pub(super) fn empty_rows() -> Rows {
 }
 
 /// The output column names a plan produces, seen through row-shape-preserving
-/// operators (`Distinct`, `OrderPage`) down to the naming one. `None` means no
+/// operators (`Distinct`, `OrderPage`, `Filter`) down to the naming one. `None` means no
 /// explicit projection — the row is the raw slot-0 frontier.
 pub(super) fn output_names(plan: &Plan) -> Option<Vec<String>> {
     match plan {
@@ -871,9 +871,16 @@ pub(super) fn output_names(plan: &Plan) -> Option<Vec<String>> {
             names.extend(aggs.iter().map(|a| a.name.clone()));
             Some(names)
         }
+        // A `Filter` keeps its input's columns, so it is seen through like `Distinct` (item 2774). Before, a
+        // `Filter` over a WIDE projection named nothing and rendered slot 0 alone: `Filter <- Project [p0, p1]`
+        // answered one column where `Project [p0, p1]` answered two. GQL never builds that top (RETURN is the
+        // outermost operator), but the rewrite fuzzer's raw plans did, and item 2774's move of a filter BELOW such
+        // a projection then changed the column count: the optimized plan was right and the raw reference was not.
+        // A bare filtered frontier (`Filter <- Scan`) still names nothing, so its rendering is unchanged.
         Plan::Distinct { input }
         | Plan::OrderPage { input, .. }
-        | Plan::SortLocal { input, .. } => output_names(input),
+        | Plan::SortLocal { input, .. }
+        | Plan::Filter { input, .. } => output_names(input),
         // UNION names come from the LEFT arm (the TS engine's rule).
         Plan::Union { left, .. } => output_names(left),
         _ => None,

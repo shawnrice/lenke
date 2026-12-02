@@ -134150,6 +134150,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2774: SHIPPED — a filter moves below a projection of ANY width, conjunct by conjunct, so `WITH … WHERE` and `LET … FILTER` seed an index like the clause `WHERE`: four spellings 0.10-0.51 -> 0.03-0.05 ms, the plain `WHERE`'s cost; and a top `Filter` over a wide projection now renders all of its columns
+
+### FOUND (sweeping the operators for item 2773's whole-predicate gap)
+
+A plan probe over eight common shapes, store indexed on `n`: `MATCH (a:P) FILTER a.n = 7` seeks, but every
+`WITH`/`LET` spelling of it kept `Filter` above a `Project` above `Scan` — `WITH a, a.k AS k WHERE a.n = 7`,
+`WITH a.n AS v, a.k AS k WHERE v = 7`, `LET v = a.n FILTER v = 7`, `(a:P)-[:E]->(b) WITH a, b WHERE a.n = 7`.
+Item 2678 moved a filter below a ONE-item projection only (`filter_through_project`); a `WITH` almost always
+carries two or more. `WITH DISTINCT a WHERE …` and `OPTIONAL MATCH … WITH a, b WHERE …` are stranded too —
+different operators (`Distinct`, `OptionalExpand`), left for later items.
+
+### THE CHANGE (opt.rs, `filter_split_through_project`, replacing `filter_through_project`)
+
+The conjunction is flattened and each conjunct moves below `Project [items]` when either
+
+- every slot it reads names an item that is a plain `Slot(s)` — renamed with `map_slots` (which refuses the
+  subquery and path families; a slot naming any other item maps to `usize::MAX` and refuses, the
+  `right_pushable` trick); or
+- it reads ONE item that is a slot, property or constant — renumbered to slot 0 and substituted by item 2678's
+  `subst_slot0`, which refuses an element read of a value.
+
+The rest stays above. Exact for 2678's reasons: a projection keeps rows one for one, a moved conjunct sees the
+same values, and none of those items can raise. 2678's one-item rule is the `j = 0` case of the second bullet, so
+its function was removed rather than kept beside the general one.
+
+### THE FUZZER FOUND A RENDERING BUG ON THE WAY (exec/render.rs)
+
+The first post build failed `rewrite_fuzz` (seed 573): the raw plan answered ONE column, the optimized TWO. The
+raw plan's top was `Filter <- Project [p0 = Slot 0, p1 = Slot 1]`, and `output_names` — which names a result's
+columns — saw through `Distinct` / `OrderPage` / `SortLocal` but not `Filter`, so a top `Filter` named nothing and
+rendered slot 0 alone. Moving the filter below the projection made `Project` the top and both columns appear: the
+OPTIMIZED plan was right and the reference was not. A filter keeps its input's columns, so `output_names` now sees
+through it. GQL never builds that top (RETURN is outermost), every end-to-end WITH/WHERE probe answered correctly
+on both arms, a bare filtered frontier (`Filter <- Scan`) still names nothing, and the Gremlin and cross-engine
+fuzzers pass unchanged — so no shipped output moves. `a_filter_on_top_keeps_its_projections_columns` pins it.
+
+### MEASURED (wasm, N=20,000, FANOUT=6, hash index on `n`; rows in `foldtime-2639.mjs`)
+
+```text
+    row                                                                   HEAD r1 / r2    POST r1 / r2
+    q24where  MATCH (a:P) WHERE a.n = 7 RETURN a.k (control)              0.04 / 0.04  -> 0.05 / 0.05
+    q24with   MATCH (a:P) WITH a, a.k AS k WHERE a.n = 7 RETURN k         0.11 / 0.10  -> 0.03 / 0.03
+    q24withv  MATCH (a:P) WITH a.n AS v, a.k AS k WHERE v = 7 RETURN k    0.33 / 0.34  -> 0.04 / 0.04
+    q24let    MATCH (a:P) LET v = a.n FILTER v = 7 RETURN a.k             0.30 / 0.30  -> 0.04 / 0.03
+    q24hop    MATCH (a:P)-[:E]->(b) WITH a, b WHERE a.n = 7 RETURN b.k    0.50 / 0.51  -> 0.05 / 0.04
+```
+
+Small numbers because N=20,000 is small: the stranded form is a scan (O(label)) and the moved one a seek.
+
+### TEETH
+
+`a_filter_moves_below_a_projection_of_any_width`: six queries, each raw against optimized (same rows) and each
+required to reach an `IndexSeek`; two of them mixed (`a.n = 7 AND a.k = k`, `v = 7 AND v < k`), whose second
+conjunct cannot move and must stay above the projection; and a FALLIBLE item (`a.n / 0 AS z WHERE z > 1`) whose
+conjunct must not move (structural — it raises on every row either way). Fails on HEAD's opt.rs at the first query.
+
+Four mutants, all caught: `rename-any-item`, `one-item-fallible`, `one-item-multi-read`, `drop-kept`. The rendering
+fix's own test fails without it.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1574 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 104.1 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2773: SHIPPED — a SPELLING CLIFF closed: a mixed conjunction over a Join now SPLITS, each one-sided conjunct going to its side, so `MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8` optimizes to the same plan as `MATCH (a:P {n: 7}), (b:P {n: 8})` — it ran the wasm engine OUT OF MEMORY at 20,000 nodes (11.9 ms at 2,000) and now costs 0.06-0.08 ms, the inline spelling's cost
 
 ### FOUND (item 2772's harness row)

@@ -2928,31 +2928,56 @@ fn agg_through_project(
     Some((keys, aggs))
 }
 
-/// Item 2678: `Filter(pred) <- Project [one item e]`, with `pred` reading only the projected value
-/// (`Slot(0)`) and `e` a slot, property or constant, is `Project [e] <- Filter(pred[Slot(0) := e])`.
-/// Exact: a projection keeps rows one for one, `pred` sees the same value either way, so the same
-/// rows survive and the same evaluations raise; and `e` cannot raise, so running the projection on
-/// FEWER rows hides no fault. Gremlin `values('k').is(gt(50)).count()` was 133x `has('k', gt(50))
-/// .count()` natively (126 against 0.95 ms over three hops) — the filter sat above the projection,
-/// where no count route looks; below it, the count-blind peel (item 2659) removes the projection.
-/// The pure-TS build closed the same gap at item 1314 (`fuseValuesIsCount`).
-/// Returns the pushed predicate, or `None`.
-fn filter_through_project(input: &Plan, pred: &Expr) -> Option<Expr> {
+/// Items 2678 and 2774: a filter moves below a projection, per CONJUNCT, through a projection of any width.
+/// (Item 2678 shipped the one-item form: Gremlin `values('k').is(gt(50)).count()` was 133x `has('k', gt(50))
+/// .count()` natively — the filter sat above the projection, where no count route looks. Item 2774 generalised it.) A conjunct
+/// moves below `Project [items]` when either
+/// - every slot it reads names an item that is itself a plain `Slot(s)` — it is then the same conjunct with each
+///   slot renamed to `s` (`map_slots`, which also refuses the subquery and path families). This is the GQL
+///   `WITH a, a.k AS k WHERE a.n = 7` shape: the predicate reads `a` through the projection, and before this it
+///   stayed above, so the seed arms never saw `a.n = 7` over the scan — `MATCH (a:P) WITH a, a.k AS k WHERE
+///   a.n = 7` scanned where `MATCH (a:P) WHERE a.n = 7 WITH a, a.k AS k` seeked; or
+/// - it reads ONE item that is a property or a constant, which is item 2678's one-item rule after a renumbering.
+///
+/// Exact for the same reasons as 2678: a projection keeps rows one for one, the moved conjunct sees the same
+/// values, and an item that is a slot, a property or a constant cannot raise. The rest stays above (AND is symmetric for the keep-TRUE filter).
+/// Returns `(moved, kept)`, or `None` when nothing moves.
+fn filter_split_through_project(input: &Plan, pred: &Expr) -> Option<(Expr, Option<Expr>)> {
     let Plan::Project { items, .. } = input else {
         return None;
     };
-    let [(_, e)] = items.as_slice() else {
-        return None;
+    let rename = |c: &Expr| -> Option<Expr> {
+        let renamed = map_slots(c, &|j| match items.get(j) {
+            Some((_, Expr::Slot(s))) => *s,
+            _ => usize::MAX,
+        })?;
+        (max_slot(&renamed) != Some(usize::MAX)).then_some(renamed)
     };
-    if !matches!(e, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
-        return None;
+    // A conjunct reading ONE item `j` that is a property or a constant — `WITH a.n AS v, a.k AS k WHERE v = 7` —
+    // is item 2678's one-item case once `j` is renumbered to slot 0: `subst_slot0` then puts the item in (and
+    // refuses an element read of a value, which has no properties).
+    let through_one_item = |c: &Expr| -> Option<Expr> {
+        items.iter().enumerate().find_map(|(j, (_, item))| {
+            if !matches!(item, Expr::Slot(_) | Expr::Prop { .. } | Expr::Lit(_)) {
+                return None;
+            }
+            let only_j = map_slots(c, &|x| if x == j { 0 } else { usize::MAX })?;
+            if max_slot(&only_j) != Some(0) {
+                return None; // reads another item too, or no slot at all (the rename handles a constant)
+            }
+            crate::gremlin::subst_slot0(&only_j, item)
+        })
+    };
+    let mut conj = Vec::new();
+    flatten_and(pred.clone(), &mut conj);
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    for c in conj {
+        match rename(&c).or_else(|| through_one_item(&c)) {
+            Some(m) => moved.push(m),
+            None => kept.push(c),
+        }
     }
-    // `subst_slot0` leaves any OTHER slot as it is — which would then read the projection's INPUT.
-    // A one-item projection has only slot 0, so a predicate reading another is not ours to move.
-    if reads_slot_other_than_0(pred) {
-        return None;
-    }
-    crate::gremlin::subst_slot0(pred, e)
+    Some((and_all(moved)?, and_all(kept)))
 }
 
 /// Does `e` read any slot but 0 (directly, or as a property / label test of one)? Conservative: an
@@ -3428,23 +3453,32 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 true,
             )
         }
-        // A filter on a projected value moves BELOW the projection (item 2678).
-        Plan::Filter { input, pred } if filter_through_project(&input, &pred).is_some() => {
-            let pushed = filter_through_project(&input, &pred).expect("checked");
+        // A filter on a projected value moves BELOW the projection (item 2678) — conjunct by conjunct since
+        // item 2774, and through a projection of ANY width when the conjunct reads only items that are plain
+        // slots (`WITH a, a.k AS k WHERE a.n = 7`), so the seed arms can then see it.
+        Plan::Filter { input, pred } if filter_split_through_project(&input, &pred).is_some() => {
+            let (pushed, kept) = filter_split_through_project(&input, &pred).expect("checked");
             let Plan::Project {
                 input: inner,
                 items,
             } = *input
             else {
-                unreachable!("filter_through_project matched a Project")
+                unreachable!("filter_split_through_project matched a Project")
+            };
+            let project = Plan::Project {
+                input: Box::new(Plan::Filter {
+                    input: inner,
+                    pred: pushed,
+                }),
+                items,
             };
             (
-                Plan::Project {
-                    input: Box::new(Plan::Filter {
-                        input: inner,
-                        pred: pushed,
-                    }),
-                    items,
+                match kept {
+                    None => project,
+                    Some(pred) => Plan::Filter {
+                        input: Box::new(project),
+                        pred,
+                    },
                 },
                 true,
             )

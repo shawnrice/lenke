@@ -5845,3 +5845,115 @@ fn a_raising_left_conjunct_stays_above_when_a_mixed_conjunction_splits() {
     assert_eq!(bag(&run(&plan, &store)), Vec::<String>::new());
     assert_eq!(bag(&run(&opt, &store)), Vec::<String>::new());
 }
+
+/// Item 2774: a filter moves below a projection of ANY width, conjunct by conjunct, so `WITH … WHERE` and
+/// `LET … FILTER` seed an index like the plain clause `WHERE`. Every query is checked raw against optimized (the
+/// same rows); `seeks` says whether the optimized plan must reach an `IndexSeek`.
+#[test]
+fn a_filter_moves_below_a_projection_of_any_width() {
+    let mut b = Builder::default();
+    for i in 0..40 {
+        b.node(
+            &["P"],
+            &[("n", n(f64::from(i))), ("k", n(f64::from(i % 7)))],
+        );
+    }
+    for i in 0..39 {
+        b.edge(i, i + 1, "E");
+    }
+    let mut store = b.build();
+    store.create_index("n");
+    let cases: &[(&str, bool)] = &[
+        ("MATCH (a:P) WITH a, a.k AS k WHERE a.n = 7 RETURN k", true),
+        (
+            "MATCH (a:P) WITH a.n AS v, a.k AS k WHERE v = 7 RETURN k",
+            true,
+        ),
+        ("MATCH (a:P) LET v = a.n FILTER v = 7 RETURN a.k AS k", true),
+        (
+            "MATCH (a:P)-[:E]->(b) WITH a, b WHERE a.n = 7 RETURN b.k AS k",
+            true,
+        ),
+        // Mixed: `a.n = 7` moves and seeds; `a.k = k` reads a slot item AND a value item, and `v < k` two value
+        // items — neither can move, both stay above, and the rows must still match.
+        (
+            "MATCH (a:P) WITH a, a.k AS k WHERE a.n = 7 AND a.k = k RETURN k",
+            true,
+        ),
+        (
+            "MATCH (a:P) WITH a.n AS v, a.k AS k WHERE v = 7 AND v < k RETURN k",
+            true,
+        ),
+    ];
+    for (q, seeks) in cases {
+        let plan = crate::gql::parse(q).unwrap();
+        let opt = assert_rows_preserved_indexed(&plan, &store);
+        let s = format!("{opt:?}");
+        assert_eq!(
+            s.contains("IndexSeek"),
+            *seeks,
+            "{q}: seek expected={seeks}, got {opt:?}"
+        );
+    }
+    // The residual conjuncts of the two mixed cases really are kept above the projection.
+    // A FALLIBLE item (`a.n / 0`): the conjunct reading it must not move — it raises on every row either way, so
+    // the rows cannot tell; the plan can.
+    for q in [
+        "MATCH (a:P) WITH a, a.n / 0 AS z WHERE z > 1 RETURN a.k AS k",
+        "MATCH (a:P) WITH a, a.k AS k WHERE a.n = 7 AND a.k = k RETURN k",
+        "MATCH (a:P) WITH a.n AS v, a.k AS k WHERE v = 7 AND v < k RETURN k",
+    ] {
+        let opt = optimize_indexed(crate::gql::parse(q).unwrap(), &store);
+        fn filter_over_project(p: &Plan) -> bool {
+            match p {
+                Plan::Filter { input, .. } => {
+                    matches!(input.as_ref(), Plan::Project { .. }) || filter_over_project(input)
+                }
+                Plan::Project { input, .. } => filter_over_project(input),
+                _ => false,
+            }
+        }
+        assert!(
+            filter_over_project(&opt),
+            "{q}: the residual must stay above the projection, got {opt:?}"
+        );
+    }
+}
+
+/// Item 2774: a `Filter` keeps its input's columns, so a plan whose TOP is `Filter <- Project [p0, p1]` renders TWO
+/// columns, like the `Project` alone. It rendered slot 0 alone before — the raw reference the rewrite fuzzer compared
+/// item 2774's move against — while a bare filtered frontier (`Filter <- Scan`) still renders its one implicit column.
+#[test]
+fn a_filter_on_top_keeps_its_projections_columns() {
+    let store = two_sided();
+    let wide = Plan::Project {
+        input: Box::new(cross("Tiny", "User")),
+        items: vec![("p0".into(), Expr::Slot(0)), ("p1".into(), Expr::Slot(1))],
+    };
+    let keep_k = cmp(CompareOp::Gt, prop(1, "k"), Expr::Lit(n(15.0)));
+    let filtered = Plan::Filter {
+        input: Box::new(wide.clone()),
+        pred: keep_k.clone(),
+    };
+    let rows = run(&filtered, &store);
+    assert_eq!(rows.names, vec!["p0".to_string(), "p1".to_string()]);
+    assert!(
+        rows.rows.iter().all(|r| r.len() == 2),
+        "every row keeps both columns"
+    );
+    assert_eq!(rows.rows.iter().count(), 4, "Tiny x {{User 20, User 30}}");
+    let bare = run(
+        &Plan::Filter {
+            input: Box::new(Plan::Scan {
+                label: Some("User".to_string()),
+            }),
+            pred: cmp(CompareOp::Gt, prop(0, "k"), Expr::Lit(n(15.0))),
+        },
+        &store,
+    );
+    assert_eq!(
+        bare.names.len(),
+        1,
+        "a bare filtered frontier still has one implicit column"
+    );
+}
