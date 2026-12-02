@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { matches, specializePredicate } from '../predicates.js';
 import { type ChainCsr, chainCsrFor, collectVertexFilters } from './count-shortcut.js';
 import { projectBysFusable, projectRow, valueMapRow } from './element-rows.js';
 import type { HopValues } from './hop-values.js';
@@ -961,6 +962,35 @@ const projectionOf = (
       consumed: 1,
       row: (far) => valueMapRow(far as Vertex, keys, tokens),
     };
+  }
+
+  // `choose(has(k, pred), constant(a), constant(b))` (item 2912): `chooseStep` runs `thenPlan` when the
+  // test yields anything, and a one-`has` test yields exactly when `matches(pred, props[k])` (the generic
+  // `has` step's own test, specialized the same way). Both branches must be a lone `constant` and the
+  // `else` must exist: without it the traverser itself (the VERTEX) is emitted, which is not a scalar.
+  // `drops: false`, because the generic step emits a constant even when it is `undefined`.
+  if (proj.kind === 'choose') {
+    const [test] = proj.test.steps;
+    const [thenStep] = proj.thenPlan.steps;
+    const elseStep = proj.elsePlan?.steps[0];
+
+    if (
+      proj.test.steps.length !== 1 ||
+      test.kind !== 'has' ||
+      proj.thenPlan.steps.length !== 1 ||
+      thenStep.kind !== 'constant' ||
+      proj.elsePlan?.steps.length !== 1 ||
+      elseStep?.kind !== 'constant'
+    ) {
+      return undefined;
+    }
+
+    const { key, pred } = test;
+    const yes = thenStep.value;
+    const no = elseStep.value;
+    const passes = specializePredicate(pred) ?? ((v: unknown): boolean => matches(pred, v));
+
+    return { pick: (far) => (passes(far.properties[key]) ? yes : no), drops: false, consumed: 1 };
   }
 
   // `coalesce(values(a), values(b), …)` (item 2911), every option exactly ONE single-key `values`: the

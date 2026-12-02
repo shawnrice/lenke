@@ -134151,13 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2912: SHIPPED (55x) — `choose(has(k, pred), constant(a), constant(b))` is a hop-chain projection: 3-hop `choose(has(k, gt(50)), constant(1), constant(0)).sum()` 1778-1876 -> 32-33 ms, `.groupCount()` with string constants 1739-1836 -> 40, two-hop rows 465-469 -> 10-11. A missing `else` declines
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+
+`projectionOf` gains `choose` when all of these hold:
+
+- the test plan is exactly one `has(key, pred)`;
+- both `thenPlan` and `elsePlan` are exactly one `constant`;
+- the `else` EXISTS. Without it `chooseStep` yields the traverser itself (the vertex), which is not a scalar.
+
+`chooseStep` runs `then` when the test yields anything. A one-`has` test yields exactly when the generic `has` step's
+own predicate passes: `matches(pred, props[key])`, specialized via `specializePredicate` the same way. So `pick` is
+`passes ? a : b`.
+
+`drops: false`. The generic step emits a constant even when it is `undefined`, and a test pins that the fusion does
+not drop it.
+
+### MEASURED (TS Gremlin, 50,000 nodes, 1 in 6 lacking `k`, fanout 4, median of 3, 2 alternated rounds; answers identical)
+
+```text
+                                              PRE               POST
+    x3 choose(has gt50, 1, 0).sum             1777.8 / 1876.4   32.1 / 33.0
+    x3 choose(has eq 3, 'a', 'b').groupCount  1738.8 / 1835.6   40.0 / 40.3
+    x2 choose rows                             464.5 /  469.1    9.7 / 11.0
+    x2 choose with no else  (DECLINES)         387.9 /  389.8  407.1 / 405.8   (+4.5%, see below)
+    x3 values(k).sum  (ctl)                     31.2 /   32.3   31.3 /  31.5
+```
+
+The declining row reads ~4.5% higher in both rounds. Its route is unchanged: the new arm returns `undefined` before
+any per-row work, and the generic path runs exactly as before. That is under this repo's ~10% noise floor for a
+400 ms generic row, and consistent with item 762-style layout perturbation, so it is recorded rather than chased.
+
+### TEETH (`executor/hop-chain-choose.test.ts`, new)
+
+The oracle is `identity()` before the `choose`. At 2-3 hops it compares rows (multiset, with `undefined` kept
+distinct) and `count`. The fixture has vertices without `k`, with a stored `null`, and numeric. The cases:
+
+- `gt`, `lt`, `within` and `eq` predicates;
+- constants `1 / 0`, `'a' / null` and `{o: 1} / undefined`;
+- both branches taken, and an `undefined` constant emitted;
+- the route declining a missing `else`, a non-constant branch, a `hasLabel` test and a two-step test.
+
+Mutants against the whole gremlin suite, under the 16G cap, all caught:
+
+```text
+    branches swapped                          8 fail
+    drops: true (an undefined constant lost)  3 fail
+    missing `else` admitted                   1 fail
+    multi-step test admitted                  1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (after replacing a nested ternary in the test fixture that the lint
+refused); gremlin `bun test` 3148 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust
+change.
+
 ## Item 2911: SHIPPED (60x) — `coalesce(values(a), values(b), …)` with every option one single-key `values` is a hop-chain projection: the first PRESENT key's value per far vertex. 3-hop `coalesce(values(zz), values(k)).sum()` 1915-1924 -> 32-33 ms, `.groupCount()` 2018-2039 -> 38-39, two-hop rows 495-502 -> 10-12. A non-`values` option declines (flat)
 
 ### THE THIRD CENSUS (TS Gremlin, 3 hops, 50,000 nodes, fanout 4; `sum` floor 33.8 ms)
 
 ```text
     coalesce(values(zz), values(k)).sum              1964.5   <- this item
-    choose(has(k,gt50), constant(1), constant(0)).sum 1768.5   (open)
+    ~~choose(has(k,gt50), constant(1), constant(0)).sum 1768.5~~ (2912: 32)
     elementMap().count                               1541.8   (open; rides item 2909's mapWalk)
     optional(values(zz)).count                       1490.3   (open; emits a value OR the vertex)
     where(values(k)).count                           1438.0   (open; a presence filter)
