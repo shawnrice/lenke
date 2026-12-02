@@ -3863,6 +3863,48 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                     true,
                 )
             }
+            // …and a MIXED conjunction over a Join (item 2773): each conjunct that reads only one side goes to that
+            // side, the rest stays above. The two arms above move only a WHOLE predicate, so the comma pattern's
+            // `MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8` — one conjunct per side — kept its Filter above the
+            // product and enumerated |P|^2 rows (the wasm engine ran out of memory at 20,000), while the inline
+            // spelling `(a:P {n: 7}), (b:P {n: 8})` seeks both sides: two spellings, one meaning, 10^4x apart. The
+            // same `pushable` / `right_pushable` gates apply per conjunct (neither moves a raising predicate), and AND
+            // is symmetric for the keep-TRUE filter, so the regrouping is exact. The guard declines unless at least
+            // one conjunct moves, so the fixpoint cannot spin on an unchanged plan.
+            Plan::Join { left, right, on } if any_join_side_pushable(&pred, width(&left)) => {
+                let lw = width(&left);
+                let mut conj = Vec::new();
+                flatten_and(pred, &mut conj);
+                let (mut to_left, mut to_right, mut above) = (Vec::new(), Vec::new(), Vec::new());
+                for c in conj {
+                    if pushable(&c, lw) {
+                        to_left.push(c);
+                    } else if let Some(rc) = right_pushable(&c, lw) {
+                        to_right.push(rc);
+                    } else {
+                        above.push(c);
+                    }
+                }
+                let side = |input: Box<Plan>, conj: Vec<Expr>| match and_all(conj) {
+                    Some(pred) => Box::new(Plan::Filter { input, pred }),
+                    None => input,
+                };
+                let join = Plan::Join {
+                    left: side(left, to_left),
+                    right: side(right, to_right),
+                    on,
+                };
+                match and_all(above) {
+                    None => (join, true),
+                    Some(pred) => (
+                        Plan::Filter {
+                            input: Box::new(join),
+                            pred,
+                        },
+                        true,
+                    ),
+                }
+            }
             // index seed: `Filter(prop <op> literal) over Scan(label)` -> a seek.
             // `=` seeds an IndexSeek, a range op a RangeSeek; both are semantic
             // no-ops (the seek yields exactly Scan+Filter rows) and both spellings
@@ -4231,6 +4273,17 @@ fn any_pushable(e: &Expr, bound: usize) -> bool {
     match e {
         Expr::And(a, b) => any_pushable(a, bound) || any_pushable(b, bound),
         other => pushable(other, bound),
+    }
+}
+
+/// Does ANY top-level conjunct of `pred` move into one side of a Join whose left input is `left_width` wide —
+/// `pushable` on the left, or `right_pushable` on the right? The match guard of item 2773's split arm.
+fn any_join_side_pushable(e: &Expr, left_width: usize) -> bool {
+    match e {
+        Expr::And(a, b) => {
+            any_join_side_pushable(a, left_width) || any_join_side_pushable(b, left_width)
+        }
+        other => pushable(other, left_width) || right_pushable(other, left_width).is_some(),
     }
 }
 

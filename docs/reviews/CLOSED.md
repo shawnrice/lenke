@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2773: SHIPPED — a SPELLING CLIFF closed: a mixed conjunction over a Join now SPLITS, each one-sided conjunct going to its side, so `MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8` optimizes to the same plan as `MATCH (a:P {n: 7}), (b:P {n: 8})` — it ran the wasm engine OUT OF MEMORY at 20,000 nodes (11.9 ms at 2,000) and now costs 0.06-0.08 ms, the inline spelling's cost
+
+### FOUND (item 2772's harness row)
+
+The clause-`WHERE` spelling of a comma pattern optimized to `Filter(And(a.n = 7, b.n = 8)) over Join{Scan P, Scan P,
+on: []}` — the whole |P|^2 product, filtered after — while the inline spelling became `Join{IndexSeek, IndexSeek}`.
+Two spellings of one query, the CLAUDE.md "equivalent spellings must cost the same" failure in its purest form, and
+returning the right answer whenever it returned at all. The cause: the two existing `Filter over Join` arms in
+`apply_local` push a WHOLE predicate, left (`pushable`) or right (`right_pushable`, remapped), and a conjunction with
+one conjunct per side satisfies neither. `Expand`, `VarExpand` and the shortest-path arm already split conjunctions
+(`split_pushable`); `Join` was the one operator without the split.
+
+### THE CHANGE (opt.rs)
+
+A third `Filter over Join` arm, after the two whole-predicate arms: flatten the conjunction, send each conjunct that
+is `pushable` on the left to the left input, each that is `right_pushable` to the right input (remapped into its own
+slot space), and keep the rest — the cross-side and the raising conjuncts — in a Filter above. The per-conjunct gates
+are the existing ones, so a raising conjunct never moves (it could fault on rows the join would have dropped). AND is
+symmetric for the keep-TRUE filter, so the regrouping is exact. The guard (`any_join_side_pushable`) declines unless
+at least one conjunct moves, so the fixpoint cannot spin on an unchanged plan. Once split, the existing seed arms turn
+each side's `Filter over Scan` into an `IndexSeek` — which is why the plans come out IDENTICAL, not merely close.
+
+### MEASURED
+
+```text
+    wasm, FANOUT=6, foldtime-2639.mjs rows (q23*)                HEAD                 POST r1 / r2
+    q23commai   inline (a:P {n: 7}), (b:P {n: 8}) count(*)      0.08 / 0.07 ms       0.07 / 0.08
+    q23commaw   WHERE a.n = 7 AND b.n = 8, count(*), N=20,000   OUT OF MEMORY        0.07 / 0.08
+    q23commaws  the same, RETURN a.k, b.k                        OUT OF MEMORY        0.06 / 0.07
+    q23commaw   NODES=2,000                                       11.90 ms             0.06
+
+    native spelling_probe, SPELL_N=20000, new group "comma pattern: clause WHERE vs inline props"
+      WHERE a-then-b 0.000497 ms, WHERE b-then-a 0.000505, inline 0.000530 — "identical optimized plan"
+```
+
+The pure-TS engine does NOT have the quadratic: probed at N=1,000 / 4,000 its WHERE spelling costs 0.10 / 0.30 ms
+against an inline 0.06 / 0.09 — LINEAR, a residual ~3.3x at 4,000 (it filters each side's scan but does not seed it).
+OPEN, unpriced beyond this, and a separate implementation.
+
+### TEETH
+
+Four new tests in `opt/tests.rs`: a mixed `And(right-only, cross-side, left-only)` over `Tiny x User` splits three
+ways with rows preserved and EXACTLY the cross-side conjunct left above; a raising right-only conjunct stays above
+an EMPTY left input while its safe sibling moves; the mirror (a raising LEFT conjunct over an EMPTY right input); and
+the spelling claim itself — the WHERE and inline spellings, in both conjunct orders and with a projection, optimize
+to the same plan (`Debug`-equal). All four fail on HEAD's opt.rs.
+
+Four mutants: `right-unremapped` (12 tests fail), `drop-residual` (7), `right-to-left` (10) caught by the suite;
+`left-ignores-raise` (gate the left side on `refs_below` instead of `pushable`) SURVIVED the first draft — the only
+raising case was on the right — and the mirror test was added and catches it. The default-seed rewrite fuzzer did not
+catch that one alone: it is a fault-vs-empty difference on an empty side, which a generated plan rarely builds.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1572 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 102.8 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0. The spelling probe's one remaining flag is the pre-existing GQL-vs-Gremlin
+"1-hop projection" group (1.62x), which this change does not reach.
+
 ## Item 2772: SHIPPED, and a WRONG-ANSWER FIX — the cardinality re-check reads only the nodes a write can have moved (one-edge INSERT under a cardinality rule 0.13-0.14 -> 0.05 ms, the unconstrained cost), and a node DELETE now forces the full pass: before this, DETACH DELETE was never re-checked, so deleting a vertex's only neighbour broke its MIN silently, where the TS engine rejects it
 
 ### THE BUG (found while pricing)

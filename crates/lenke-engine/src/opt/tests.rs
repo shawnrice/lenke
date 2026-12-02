@@ -5716,3 +5716,132 @@ fn the_pushdown_split_never_returns_two_nones() {
         }
     }
 }
+
+/// Item 2773: a MIXED conjunction over a Join splits — a left-only conjunct goes left, a right-only one goes right
+/// (remapped), and a conjunct reading both sides stays above. Rows are preserved (raw vs optimized), and the
+/// residual is exactly the cross-side conjunct.
+#[test]
+fn a_mixed_conjunction_splits_across_both_join_sides() {
+    let store = two_sided();
+    let left_only = cmp(CompareOp::Gt, prop(0, "k"), Expr::Lit(n(1.0))); // Tiny.k > 1
+    let right_only = cmp(CompareOp::Lt, prop(1, "k"), Expr::Lit(n(25.0))); // User.k < 25
+    let both = cmp(CompareOp::Lt, prop(0, "k"), prop(1, "k")); // Tiny.k < User.k
+    let plan = Plan::Filter {
+        input: Box::new(cross("Tiny", "User")),
+        pred: Expr::And(
+            Box::new(Expr::And(Box::new(right_only), Box::new(both.clone()))),
+            Box::new(left_only),
+        ),
+    };
+
+    let opt = assert_rows_preserved_indexed(&plan, &store);
+    assert_eq!(
+        bag(&run(&opt, &store)).len(),
+        2,
+        "Tiny{{k:2}} x User{{10, 20}}"
+    );
+
+    fn find_join(p: &Plan) -> Option<&Plan> {
+        match p {
+            Plan::Join { .. } => Some(p),
+            Plan::Filter { input, .. } | Plan::Project { input, .. } => find_join(input),
+            _ => None,
+        }
+    }
+    let Some(Plan::Join { left, right, .. }) = find_join(&opt) else {
+        panic!("no join in {opt:?}");
+    };
+    assert!(
+        !matches!(left.as_ref(), Plan::Scan { .. }),
+        "the left-only conjunct should have moved into the left input, got {opt:?}"
+    );
+    assert!(
+        !matches!(right.as_ref(), Plan::Scan { .. }),
+        "the right-only conjunct should have moved into the right input, got {opt:?}"
+    );
+    match &opt {
+        Plan::Filter { pred, input } if matches!(input.as_ref(), Plan::Join { .. }) => {
+            assert_eq!(
+                format!("{pred:?}"),
+                format!("{both:?}"),
+                "only the cross-side conjunct stays above"
+            );
+        }
+        other => panic!("the cross-side conjunct must stay above the join, got {other:?}"),
+    }
+}
+
+/// Item 2773: a RAISING conjunct is not split out of the mixed conjunction — it stays above the join, so an empty
+/// left input still means no fault — while its safe right-only sibling does move.
+#[test]
+fn a_raising_conjunct_stays_above_when_a_mixed_conjunction_splits() {
+    let store = two_sided();
+    let raising = cmp(
+        CompareOp::Gt,
+        Expr::Arith {
+            op: crate::ir::ArithOp::Div,
+            left: Box::new(prop(1, "k")),
+            right: Box::new(Expr::Lit(n(0.0))),
+        },
+        Expr::Lit(n(1.0)),
+    );
+    let safe = cmp(CompareOp::Gt, prop(1, "k"), Expr::Lit(n(15.0)));
+    let plan = Plan::Filter {
+        input: Box::new(cross("Ghost", "User")),
+        pred: Expr::And(Box::new(safe), Box::new(raising)),
+    };
+    let opt = optimize_indexed(plan.clone(), &store);
+    assert!(
+        right_is_filtered(&opt),
+        "the safe right-only conjunct should move, got {opt:?}"
+    );
+    assert!(
+        filter_above_join(&opt),
+        "the raising conjunct must stay above, got {opt:?}"
+    );
+    assert_eq!(bag(&run(&plan, &store)), Vec::<String>::new());
+    assert_eq!(bag(&run(&opt, &store)), Vec::<String>::new());
+}
+
+/// Item 2773, the spelling claim itself: the comma pattern with a clause WHERE optimizes to the SAME plan as the
+/// inline-property spelling. Before the split it kept a Filter over the |P|^2 product.
+#[test]
+fn comma_pattern_where_and_inline_props_optimize_to_one_plan() {
+    let opt = |q: &str| format!("{:?}", crate::opt::optimize(crate::gql::parse(q).unwrap()));
+    assert_eq!(
+        opt("MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8 RETURN count(*) AS c"),
+        opt("MATCH (a:P {n: 7}), (b:P {n: 8}) RETURN count(*) AS c"),
+    );
+    assert_eq!(
+        opt("MATCH (a:P), (b:Q) WHERE b.n = 8 AND a.n = 7 RETURN a.k AS x, b.k AS y"),
+        opt("MATCH (a:P {n: 7}), (b:Q {n: 8}) RETURN a.k AS x, b.k AS y"),
+    );
+}
+
+/// Item 2773, the mirror of the test above: a RAISING conjunct reading only the LEFT side stays above too when the
+/// RIGHT input is empty — pushed left it would run on every left row and fault where the query does not.
+#[test]
+fn a_raising_left_conjunct_stays_above_when_a_mixed_conjunction_splits() {
+    let store = two_sided();
+    let raising = cmp(
+        CompareOp::Gt,
+        Expr::Arith {
+            op: crate::ir::ArithOp::Div,
+            left: Box::new(prop(0, "k")),
+            right: Box::new(Expr::Lit(n(0.0))),
+        },
+        Expr::Lit(n(1.0)),
+    );
+    let safe_right = cmp(CompareOp::Gt, prop(1, "k"), Expr::Lit(n(15.0)));
+    let plan = Plan::Filter {
+        input: Box::new(cross("User", "Ghost")),
+        pred: Expr::And(Box::new(raising), Box::new(safe_right)),
+    };
+    let opt = optimize_indexed(plan.clone(), &store);
+    assert!(
+        filter_above_join(&opt),
+        "the raising conjunct must stay above, got {opt:?}"
+    );
+    assert_eq!(bag(&run(&plan, &store)), Vec::<String>::new());
+    assert_eq!(bag(&run(&opt, &store)), Vec::<String>::new());
+}

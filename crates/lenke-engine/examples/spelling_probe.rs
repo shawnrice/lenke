@@ -740,6 +740,16 @@ fn main() {
             ],
         ),
         (
+            // Item 2773: one conjunct per side of a comma pattern. The clause-WHERE spelling kept its Filter above
+            // the |Person|^2 product (out of memory on wasm at 20,000) while the inline spelling seeked both sides.
+            "comma pattern: clause WHERE vs inline props, one conjunct per side",
+            &[
+                (Gql, "MATCH (a:Person), (b:Person) WHERE a.name = 'name12' AND b.name = 'name34' RETURN count(*) AS c"),
+                (Gql, "MATCH (a:Person), (b:Person) WHERE b.name = 'name34' AND a.name = 'name12' RETURN count(*) AS c"),
+                (Gql, "MATCH (a:Person {name: 'name12'}), (b:Person {name: 'name34'}) RETURN count(*) AS c"),
+            ],
+        ),
+        (
             "ordered top-k: GQL LIMIT vs Gremlin range",
             &[
                 (Gql, "MATCH (n:Person) RETURN n.name AS name, n.age AS age ORDER BY age DESC LIMIT 2"),
