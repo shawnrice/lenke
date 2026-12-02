@@ -134150,6 +134150,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2770: SHIPPED — EDGE required and EDGE type constraints check only the TOUCHED edges: a write to one node's six `E` edges on a 20,000-node / 120,000-edge graph 4.41-4.78 -> 0.07 ms (~60x), the unconstrained cost
+
+### THE CHANGE (store.rs)
+
+The edge half of items 2768-2769, and the costliest: `check_edge_required_for_type` and
+`check_type_for_target(etype, true)` both walked `edges_of_type`, which filters `all_edges()` — a sorted `Vec` of EVERY
+edge id in the store, built and type-named one edge at a time — for every touched edge type on every write statement.
+Both constraints are PER-EDGE predicates on the edge's own property, and every write to an edge is in the change list
+(`EdgeAdded` / `EdgeProp`), so `run_deferred_checks` now collects the touched edges and
+`check_edge_required_for_touched` / `check_type_for_touched_edges` evaluate the same predicate, with the same error, on
+the touched live edges of that type only. The two full scans are now `#[cfg(test)]`, kept as the test oracle.
+
+Still scanning, not touched here: the edge UNIQUE check (same `all_edges` walk — the next lever, needing item 2768's
+index shape or an edge equivalent) and the cardinality re-check (every member of every constrained label on any edge
+change).
+
+### MEASURED (wasm, N=20,000, FANOUT=6; rows added to `foldtime-2639.mjs`, `PRE` gives every `E` edge `w = 1`)
+
+```text
+    row                                                       HEAD r1 / r2      POST r1 / r2
+    q22eonebare  SET e.w on one node's E edges, no constraint 0.07 / 0.07  ->   0.08 / 0.07
+    q22eonereq   the same, edge required(E.w)                 4.41 / 4.48  ->   0.07 / 0.07
+    q22eonetype  the same, edge type(E.w, number)             4.78 / 4.62  ->   0.07 / 0.07
+```
+
+### TEETH
+
+`edge_required_and_type_checks_on_touched_edges_match_the_scan`: thirteen scenarios over `R` edges (constrained) and
+`S` edges (no `w`): set NULL, REMOVE, a string, a fine set; INSERT without `w`, with it, with a string; a string on an
+`S` edge; deleting an `R` edge; a violation fixed before COMMIT and one left until COMMIT; and `S` edges touched in the
+same commit as an `R` edge, once with a string `w` and once with none. Every accepted run is checked against the
+ORACLE, the full scans this replaced.
+
+Five mutants. `req-never`, `type-no-type-filter`, `touched-edges-empty`, `type-skips-all` caught;
+`req-no-type-filter` SURVIVED the first draft (the only `S` edge touched beside an `R` edge had a non-NULL `w`) and the
+keyless-`S` scenario was added to catch it. (The first mutant script did not parse — an unquoted heredoc turned a
+`\\n` escape into a newline — and the harness reported APPLY-FAILED for all five, nothing mutated; it was rewritten
+with the Write tool and re-run.)
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1566 + 4 + 13 + 727 + 0,
+`bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2769: SHIPPED — REQUIRED and node TYPE constraints check only the TOUCHED nodes instead of the whole label: a one-row `SET` on a 20,000-node label 0.23 -> 0.07-0.08 ms (required) and 0.28-0.32 -> 0.07 ms (type), the unconstrained cost; no index needed
 
 ### THE CHANGE (store.rs)

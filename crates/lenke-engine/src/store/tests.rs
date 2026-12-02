@@ -3759,3 +3759,141 @@ fn required_and_type_checks_on_touched_nodes_match_the_label_scan() {
         }
     }
 }
+
+/// Item 2770: edge required and edge type constraints are checked on the TOUCHED edges only. Each scenario checks its
+/// outcome and, after every accepted run, the ORACLE: the full edge-type scans this replaced must still pass on the
+/// whole store. Edges of a second type `S` carry no `w`, so a check that forgot to filter by type would trip on them.
+#[test]
+fn edge_required_and_type_checks_on_touched_edges_match_the_scan() {
+    let go = |q: &str, st: &mut Store| -> Result<(), String> {
+        crate::exec::run_query(crate::gql::parse(q).unwrap(), st).map(|_| ())
+    };
+    let build = || {
+        let mut b = Builder::default();
+        for i in 0..10 {
+            b.node(&["N"], &[("name", s(&format!("a{i}")))]);
+        }
+        for i in 0..9 {
+            b.edge(i, i + 1, "R");
+            b.edge(i + 1, i, "S");
+        }
+        let mut st = b.build();
+        go("MATCH ()-[e:R]->() SET e.w = 1", &mut st).unwrap();
+        st.create_edge_required_constraint("R", "w").unwrap();
+        st.create_type_constraint("R", "w", "number", true).unwrap();
+        st
+    };
+    let r1 = "MATCH ({name: 'a1'})-[e:R]->() ";
+    let s1 = "MATCH ({name: 'a2'})-[e:S]->() ";
+    let scenarios: Vec<(&str, Vec<String>, Option<&str>)> = vec![
+        (
+            "set null",
+            vec![format!("{r1}SET e.w = null")],
+            Some("E_REQUIRED"),
+        ),
+        (
+            "remove",
+            vec![format!("{r1}REMOVE e.w")],
+            Some("E_REQUIRED"),
+        ),
+        (
+            "set string",
+            vec![format!("{r1}SET e.w = 'x'")],
+            Some("E_TYPE"),
+        ),
+        ("set fine", vec![format!("{r1}SET e.w = 7")], None),
+        (
+            "insert without w",
+            vec!["MATCH (a {name: 'a0'}), (b {name: 'a5'}) INSERT (a)-[:R]->(b)".to_string()],
+            Some("E_REQUIRED"),
+        ),
+        (
+            "insert with w",
+            vec![
+                "MATCH (a {name: 'a0'}), (b {name: 'a5'}) INSERT (a)-[:R {w: 5}]->(b)".to_string(),
+            ],
+            None,
+        ),
+        (
+            "insert string w",
+            vec![
+                "MATCH (a {name: 'a0'}), (b {name: 'a5'}) INSERT (a)-[:R {w: 'no'}]->(b)"
+                    .to_string(),
+            ],
+            Some("E_TYPE"),
+        ),
+        (
+            "other type, string w",
+            vec![format!("{s1}SET e.w = 'x'")],
+            None,
+        ),
+        ("delete an R edge", vec![format!("{r1}DELETE e")], None),
+        (
+            "fixed before commit",
+            vec![
+                "START TRANSACTION".to_string(),
+                format!("{r1}SET e.w = null"),
+                format!("{r1}SET e.w = 3"),
+                "COMMIT".to_string(),
+            ],
+            None,
+        ),
+        (
+            "left until commit",
+            vec![
+                "START TRANSACTION".to_string(),
+                format!("{r1}SET e.w = 'late'"),
+                "COMMIT".to_string(),
+            ],
+            Some("E_TYPE"),
+        ),
+        (
+            // An `S` edge with NO `w` at all touched beside an `R` edge: the required check must skip it too.
+            "keyless other type beside R",
+            vec![
+                "START TRANSACTION".to_string(),
+                format!("{s1}SET e.v = 1"),
+                format!("{r1}SET e.w = 9"),
+                "COMMIT".to_string(),
+            ],
+            None,
+        ),
+        (
+            // An `S` edge without a valid `w` is touched in the same commit as an `R` edge, so `R`'s checks run
+            // with it in the touched set — and must skip it.
+            "other type touched beside R",
+            vec![
+                "START TRANSACTION".to_string(),
+                format!("{s1}SET e.w = 'x'"),
+                format!("{s1}SET e.v = 1"),
+                format!("{r1}SET e.w = 9"),
+                "COMMIT".to_string(),
+            ],
+            None,
+        ),
+    ];
+    for (name, stmts, want) in scenarios {
+        let mut st = build();
+        let mut result = Ok(());
+        for q in &stmts {
+            result = go(q, &mut st);
+            if result.is_err() {
+                break;
+            }
+        }
+        match (want, &result) {
+            (None, Ok(())) => {
+                assert!(
+                    st.check_edge_required_for_type("R").is_ok(),
+                    "{name}: a required violation slipped through"
+                );
+                assert!(
+                    st.check_type_for_target("R", true).is_ok(),
+                    "{name}: a type violation slipped through"
+                );
+            }
+            (Some(code), Err(e)) => assert!(e.contains(code), "{name}: want {code}, got {e}"),
+            _ => panic!("{name}: want {want:?}, got {result:?}"),
+        }
+    }
+}

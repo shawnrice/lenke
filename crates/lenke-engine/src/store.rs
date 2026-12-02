@@ -3472,6 +3472,8 @@ impl Store {
         let mut edge_changed = false;
         // The touched nodes themselves, for the index-backed unique check (item 2768).
         let mut touched: Vec<u32> = Vec::new();
+        // ... and the touched edges, for the per-edge required / type checks (item 2770).
+        let mut touched_edges: Vec<u32> = Vec::new();
         for c in changes {
             match c {
                 Change::NodeAdded(n) | Change::NodeProp { node: n, .. } | Change::NodeLabel(n) => {
@@ -3486,6 +3488,7 @@ impl Store {
                 }
                 Change::EdgeAdded(eid) | Change::EdgeProp { eid, .. } => {
                     edge_changed = true;
+                    touched_edges.push(*eid);
                     if let Some(t) = self.edge_type_name(*eid) {
                         if !etypes.contains(&t) {
                             etypes.push(t);
@@ -3508,8 +3511,8 @@ impl Store {
         // Edge constraints on every touched edge type.
         for t in &etypes {
             self.check_edge_unique_for_type(t)?;
-            self.check_edge_required_for_type(t)?;
-            self.check_type_for_target(t, true)?;
+            self.check_edge_required_for_touched(t, &touched_edges)?;
+            self.check_type_for_touched_edges(t, &touched_edges)?;
         }
         // Cardinality: an edge add/delete shifts degrees, and a new node of a
         // constrained label can break a MIN. Re-check every rule when either applies.
@@ -3598,6 +3601,54 @@ impl Store {
         Ok(())
     }
 
+    /// The edge required constraints on `etype`, checked on the TOUCHED edges only (item 2770). Per-edge, like the
+    /// node case (item 2769): an edge's own property is the only input, and every write to one is in the change list.
+    /// The scan it replaces walked EVERY edge in the store (`edges_of_type` filters `all_edges`), for every statement.
+    fn check_edge_required_for_touched(&self, etype: &str, touched: &[u32]) -> Result<(), String> {
+        for (t, key) in &self.e_required {
+            if t != etype {
+                continue;
+            }
+            for &eid in touched {
+                if self.edge_is_live(eid)
+                    && self.edge_type_name(eid).as_deref() == Some(etype)
+                    && self.edge_prop(eid, key).is_null()
+                {
+                    return Err(format!(
+                        "E_REQUIRED: edge required constraint on {etype}({key}) violated"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The edge type constraints on `etype`, on the TOUCHED edges only (item 2770). Same predicate and error as
+    /// `check_target_type`'s write-time edge arm.
+    fn check_type_for_touched_edges(&self, etype: &str, touched: &[u32]) -> Result<(), String> {
+        for rule in &self.e_type {
+            if rule.target != etype {
+                continue;
+            }
+            for &eid in touched {
+                if !self.edge_is_live(eid) || self.edge_type_name(eid).as_deref() != Some(etype) {
+                    continue;
+                }
+                let v = self.edge_prop(eid, &rule.key);
+                let ok =
+                    !(rule.not_null && matches!(v, Value::Null)) && value_matches(&v, &rule.ty);
+                if !ok {
+                    return Err(
+                        "E_TYPE: write violates a type constraint (a value is not of the declared type)"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)] // the full scan, kept as the test ORACLE for the touched-element check (items 2769-2770)
     fn check_edge_required_for_type(&self, etype: &str) -> Result<(), String> {
         for (t, key) in &self.e_required {
             if t == etype {
@@ -3675,6 +3726,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)] // the full scan, kept as the test ORACLE for the touched-element check (items 2769-2770)
     fn check_type_for_target(&self, target: &str, edge: bool) -> Result<(), String> {
         let rules = if edge { &self.e_type } else { &self.v_type };
         for r in rules {
