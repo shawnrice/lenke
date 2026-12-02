@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2891: AUDIT (TS MEMORY) — the last two open shapes of item 2887's TS audit are NOT retention: `WHERE a <> z RETURN DISTINCT z.k` and `WHERE a.k < z.k RETURN count(*)` read as growing peaks (n^1.48, n^1.81) on the high-water mechanism, but the minimum-heap bisection says they need 4-6 MiB above the graph. Closed, nothing to fix. (Also recorded: TS ingest, the census's largest TS absolute, stays closed)
+
+### WHY THE HIGH-WATER READING WAS NOT ENOUGH
+
+`peakmem-2419.mjs`'s `MECH=highwater` reads the live heap at each collection inside the query window. It counts
+garbage that is still alive between collections, so a shape that CHURNS hard reads a peak that scales with its churn
+even when it RETAINS nothing. Item 2887 read these two shapes on it:
+
+```text
+    WHERE a <> z RETURN DISTINCT z.k     10.46 -> 29.11 MiB   n^1.48
+    WHERE a.k < z.k RETURN count(*)       2.53 ->  8.88 MiB   n^1.81
+```
+
+The route was confirmed by profile for `a <> z`: the GENERAL projection, whose DISTINCT keeps a `Set` of row keys,
+97 of them here. Nothing on that path should hold rows. The instrument's own header prescribes the check:
+`MECH=cap`, the smallest heap the shape completes in, differenced against a graph-only arm.
+
+### THE BISECTION (`MECH=cap CAP_STEP=2`, fanout 4)
+
+```text
+                                    N=25,000                    N=50,000
+    count(*) (control)              61 / 61 MiB  -> 0 MiB       113 / 113 MiB -> 0 MiB
+    a <> z RETURN DISTINCT z.k      61 / 65      -> 4 MiB       113 / 119     -> 6 MiB
+    a.k < z.k RETURN count(*)       61 / 63      -> 2 MiB       113 / 119     -> 6 MiB
+```
+
+The query's own requirement is a few MiB, at the bisection's 2 MiB resolution. It is not the materialization the
+other audit rows showed (items 2887 and 2888 measured 260-400 MiB peaks that the cap agreed were real). CLOSED.
+
+### AND TS INGEST STAYS CLOSED
+
+The item 2879 census's largest TS absolutes are the decoders at 5 edges per node (pg-text 3417 ms, csv 3336, ndjson
+2913, against ffi 364-479). Audit item 140 and the memory note `ts-ingest-is-constant-factor` settled that as a
+CONSTANT FACTOR (`JSON.parse`, one object per element, `Object.freeze`, three map inserts per edge), with the
+redundancies already removed. It was not re-priced here.
+
+GATES. No code change.
+
 ## Item 2890: SHIPPED (CORRECTION OF ITEM 2887) — the mixed-process re-check item 2889 called for found item 2887's per-source check in `sweepBlock` costing an UNORDERED 3-hop sweep run after ordered queries +5-9%. The check is gone from the hot loop: a compacting sweep now uses SMALLER blocks and compacts in the runner between them. The control is back to its pre-2887 time, and the top-K stays bounded
 
 ### THE RE-CHECK (TS, 50,000 nodes, fanout 4, median of 9)
@@ -134331,8 +134369,8 @@ fanout 4 and N = 25,000 / 50,000:
 ```text
     ORDER BY z.k LIMIT 10                        79 -> 264 MiB   n^1.73   <- this item
     RETURN a.k AS g, sum(z.k) (grouped)         365 -> 399 MiB            DONE item 2888 (-> 101 MiB)
-    WHERE a <> z RETURN DISTINCT z.k             10 ->  29 MiB   n^1.48   OPEN
-    WHERE a.k < z.k RETURN count(*)             2.5 -> 8.9 MiB   n^1.81   OPEN (small)
+    WHERE a <> z RETURN DISTINCT z.k             10 ->  29 MiB   n^1.48   CLOSED item 2891 (churn; cap says 4-6 MiB)
+    WHERE a.k < z.k RETURN count(*)             2.5 -> 8.9 MiB   n^1.81   CLOSED item 2891 (churn; cap says 2-6 MiB)
     DISTINCT / count(DISTINCT) / LIMIT / collect behind an empty filter       flat
     2-hop ORDER BY … LIMIT 10                    24 ->  57 MiB   n^1.26   OPEN (another rung: hop2-projection)
     1-hop ORDER BY … LIMIT 10                   0.7 -> 1.9 MiB            bounded (item 2459's boundedTopK)
