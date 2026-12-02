@@ -70,12 +70,17 @@ describe('far-driven DISTINCT agrees with a brute-force oracle on repeated asks 
           .filter((k): k is number => typeof k === 'number')
           .sort((x, y) => x - y);
         const arrow = forward ? '-[:T]->' : '<-[:T]-';
+        // The SAME question keyed on the pattern's START (item 2802's `walkStartSide` branch): f is the
+        // edge's target for `(f)<-[:T]-(a)` and its source for `(f)-[:T]->(a)`.
+        const mirrored = forward ? '<-[:T]-' : '-[:T]->';
+        const rows = [...(reached.size > values.length ? [null] : []), ...values].map((x) => ({
+          x,
+        }));
         const cases: [string, unknown[]][] = [
-          [
-            `MATCH (a:P)${arrow}(f) RETURN DISTINCT f.k AS x ORDER BY x`,
-            [...(reached.size > values.length ? [null] : []), ...values].map((x) => ({ x })),
-          ],
+          [`MATCH (a:P)${arrow}(f) RETURN DISTINCT f.k AS x ORDER BY x`, rows],
           [`MATCH (a:P)${arrow}(f) RETURN count(DISTINCT f.k) AS n`, [{ n: values.length }]],
+          [`MATCH (f)${mirrored}(a:P) RETURN DISTINCT f.k AS x ORDER BY x`, rows],
+          [`MATCH (f)${mirrored}(a:P) RETURN count(DISTINCT f.k) AS n`, [{ n: values.length }]],
         ];
 
         for (const [q, want] of cases) {
@@ -95,7 +100,7 @@ describe('far-driven DISTINCT agrees with a brute-force oracle on repeated asks 
       }
     }
 
-    expect(compared).toBe(480);
+    expect(compared).toBe(960);
     expect(nonEmpty).toBeGreaterThan(50);
   });
 });

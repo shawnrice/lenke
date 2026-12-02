@@ -5948,6 +5948,37 @@ const walkFarSideResolvingStart = (
 const walkStartSide = (graph: Graph, plan: WalkPlan, take: (el: Vertex) => void): void => {
   const { startLabel, farLabel, adjacency, direct, needsFar, onStart } = plan;
 
+  // THE START-KEYED TWIN OF `walkFarSide`'s CSR reach test (item 2802). Keyed on the START with no far
+  // test to run (`!needsFar`), this walk asks only "does v have an edge of the type in the written
+  // direction" — through a string-keyed `edgesFromByLabel.get(v.id)` per start, ~200 ns a vertex. The
+  // CSR's degree answers it in two int reads, under the same ask-history gate and the same key as
+  // `walkFarSide` and `csrHopRoute` use for these tables. Only with no start label (or a vacuous one):
+  // a selective label's bucket may be far smaller than the whole vertex order.
+  if (
+    direct !== undefined &&
+    onStart &&
+    !needsFar &&
+    (startLabel === undefined || vacuousLabel(graph, startLabel))
+  ) {
+    const inward = !direct.forward;
+    const types = [direct.type];
+
+    if (
+      csrIsBuilt(graph, inward, types) ||
+      csrAskedBefore(graph, `hop:${inward ? '<' : '>'}${direct.type}`)
+    ) {
+      const { off, order } = csrFor(graph, inward, types);
+
+      for (let v = 0; v < order.length; v += 1) {
+        if (off[v + 1] !== off[v]) {
+          take(order[v]);
+        }
+      }
+
+      return;
+    }
+  }
+
   // `candidateVertexSource`, not `candidateVertices`: the latter is a GENERATOR whose body is
   // `yield* graph.verticesById.values()`, so a whole-graph scan pays a generator frame and a
   // `.next()` per vertex to hand back the elements of an iterator it already had. The far-driven

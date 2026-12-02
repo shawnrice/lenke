@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2802: SHIPPED — the start-keyed DISTINCT walk gets item 2801's CSR reach test: `query: distinct over a reversed hop` 54.9-55.5 -> 3.3-3.4 ms, closing the 16x spelling gap item 2801 opened (both spellings now 3.3)
+
+### THE GAP
+
+`MATCH (a:Person)-[:KNOWS]->(f) RETURN DISTINCT f.age` and `MATCH (f)<-[:KNOWS]-(a:Person) RETURN DISTINCT f.age` are
+one question. After item 2801 the first read 3.3 ms and the second 55 — the reversed spelling keys the dedup on the
+pattern's START, which `farDrivenFits` refuses, so it took `walkStartSide`. With the far label vacuous, `needsFar` is
+false and that walk asks only "does v have an edge of the type in the written direction" — through a string-keyed
+`edgesFromByLabel.get(v.id)` per start, the same ~200 ns a vertex item 2801 removed on the far side.
+
+### THE CHANGE
+
+At the top of `walkStartSide`: when the hop is direct, keyed on the start, needs no far endpoint, and the start label is
+absent or vacuous, the test is `off[v + 1] !== off[v]` over `csrFor(graph, !direct.forward, [type])`, under the same
+ask-history gate and the same `hop:` key as `walkFarSide` and `csrHopRoute`. A selective start label keeps the bucket
+walk. A first ask on a fresh graph is unchanged (no build), exactly as at item 2801.
+
+### MEASURED (TS, best of 7, two alternated rounds, each arm asserted to be its code and rebuilt)
+
+```text
+    row                                       HEAD          POST
+    distinct over a reversed hop              55.5 / 54.9    3.4 / 3.3
+    distinct over a hop          (control)     3.4 / 3.3     3.3 / 3.3   (item 2801's branch, untouched)
+    count distinct               (control)     2.9 / 3.0     3.0 / 2.9
+```
+
+### TEETH
+
+`distinct-far-csr.test.ts` (item 2801's brute-force oracle) gains both start-keyed spellings, `(f)<-[:T]-(a:P)` and
+`(f)-[:T]->(a:P)`, projection and `count(DISTINCT)`, three asks each — 960 comparisons. The branch was confirmed REACHED
+before mutating (480 hits counted with a temporary trace, not assumed — item 2801's first oracle never reached its
+code). Three mutants applied INSIDE this block only, all caught: `take-all`, `wrong-orientation`, `ignore-type`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5839 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2801: SHIPPED — TS's far-driven DISTINCT walk tests "has a qualifying in-edge" from the cached CSR's degree once the shape's ask history says a build amortizes: `query: distinct over a hop` 42.3 -> 3.3-3.4 ms warm (12.8x, now ahead of native's 8.0); a first ask is unchanged
 
 ### THE COST
@@ -134180,7 +134216,8 @@ A far label keeps the old walk (its candidate source is the label bucket, which 
 ```
 
 The REVERSED spelling (`(f)<-[:KNOWS]-(a:Person)`, keyed on the pattern's START) takes `walkStartSide` and is not
-reached; it is now the slower of the two spellings by 16x, a spelling gap worth its own item.
+reached; ~~it is now the slower of the two spellings by 16x, a spelling gap worth its own item.~~ **TAKEN at item 2802**:
+55 -> 3.3 ms, both spellings now equal.
 
 ### TEETH, AND A FIRST ORACLE THAT HAD NONE
 
