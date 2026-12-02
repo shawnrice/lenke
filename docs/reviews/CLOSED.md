@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2814: SHIPPED — `walkLevelCount` takes the CSR's own `order` when the start label is vacuous, instead of copying the label bucket and resolving every source's index through a `Map`: `count var-length 1-2 hops + end filter` 15.2-15.7 -> 10.8 ms, `count var-length 1-2 hops` 9.8-10.0 -> 6.4, `count 3-hop quantified [TRAIL]` 17.7-17.9 -> 14.0-14.2
+
+### THE COST
+
+`walkLevelCount` (`var-length-count.ts`, the level recurrence behind every quantified count) already works over typed CSR
+arrays — the profile was spread thin (`walkLevelCount` 8.5%, `satisfies` 4.5%, `buildTrailMasks` 3.8%). But its source
+list for `(a:Person)` was `[...graph.verticesByLabel.get('Person')]` — a 200,000-element copy — and `srcIdx` then
+resolved each of those through `idx.get(vertex)`, a `Map` lookup per source, even though `Person` is on every vertex.
+
+### THE CHANGE
+
+When the start label is absent OR VACUOUS and nothing is seeked, `unfiltered` is the CSR's own `order`; and when `src`
+is still that same array (no seed filter), `srcIdx[i] = i` instead of `idx.get(src[i])`. Every reader — the depth-2/3/4
+trail corrections, `perSourceAdmissible` — sees the same set as before.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by its comment line and rebuilt)
+
+```text
+    row                                         HEAD          POST
+    count var-length 1-2 hops + end filter      15.2 / 15.7   10.8 / 10.8
+    count var-length 1-2 hops                    10.0 / 9.8    6.4 / 6.4
+    count 3-hop quantified [TRAIL, default]     17.7 / 17.9   14.2 / 14.0
+```
+
+All three reach the change (each has a vacuous `Person` start), so there is no untouched control in this set; the
+2,933,036 answer on the probe is unchanged.
+
+### TEETH
+
+`everyVertex` forced true (take `order` even when the label filters) fails 6 tests across the var-length / trail
+files. The identity index is guarded too — `srcIdx[i] = 0` fails 20 — but a cyclic SHIFT, `(i + 1) % n`, passes the
+whole gql suite (5,849), and correctly: when `src` is every vertex, `srcIdx` is only ever SUMMED over, and a
+permutation of the full set sums the same. An equivalent mutant, recorded rather than chased.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5849 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2813: SHIPPED — the START-keyed OPTIONAL grouped count reads each anchor's degree from the CSR: `query: OPTIONAL + GROUP BY [item 2123]` 10.5-10.6 -> 6.7-6.8 ms (1.6x)
 
 ### THE COST

@@ -678,8 +678,12 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
    * and the count does strictly LESS work than the projection it loses to.**
    */
   const seeked = spec.seeds?.();
+  // A VACUOUS start label is every vertex (item 2814): use the CSR's own `order` rather than copying the label
+  // bucket, which also lets `srcIdx` below be the identity instead of a `Map.get` per source.
+  const everyVertex =
+    startName === undefined || vacuousLabel(graph, { kind: 'label', name: startName });
   const unfiltered =
-    seeked ?? (startName === undefined ? order : [...(graph.verticesByLabel.get(startName) ?? [])]);
+    seeked ?? (everyVertex ? order : [...(graph.verticesByLabel.get(startName) ?? [])]);
   // FILTERED ONCE, HERE, so every later reader — the depth-3 correction's `for (const s of src)`
   // and `srcIdx`, which `trailCorrectionAt` and `trailsAt4From` index by — sees the same set.
   const src = seedPasses === undefined ? unfiltered : unfiltered.filter((v) => seedPasses(v));
@@ -726,8 +730,15 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
   // absent that is one map lookup per vertex per level — the same cost this route exists to remove.
   const srcIdx = new Int32Array(src.length);
 
-  for (let i = 0; i < src.length; i += 1) {
-    srcIdx[i] = idx.get(src[i]) ?? 0;
+  // `src` IS `order` when nothing seeked or filtered it, so slot `i` is vertex `i` (item 2814).
+  if (src === order) {
+    for (let i = 0; i < src.length; i += 1) {
+      srcIdx[i] = i;
+    }
+  } else {
+    for (let i = 0; i < src.length; i += 1) {
+      srcIdx[i] = idx.get(src[i]) ?? 0;
+    }
   }
 
   let total = 0;
