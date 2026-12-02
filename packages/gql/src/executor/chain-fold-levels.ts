@@ -9,7 +9,9 @@ import { freePredicateVars } from './expr-analysis.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
-import { columnName, resolveCount, valueKey } from './rows.js';
+import type { SortPlan } from './ordered-rows.js';
+import { sortRowsByColumns } from './ordered-rows.js';
+import { columnName, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { propOf } from './values.js';
@@ -1463,5 +1465,123 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
     return from === 0 && take === undefined
       ? sorted
       : sorted.slice(from, take === undefined ? undefined : from + take);
+  };
+};
+
+/**
+ * `MATCH <chain> [WHERE <far only>] RETURN <far only> ORDER BY … LIMIT n` from the LEVEL WALK (item 2920):
+ * every path ending at the same far vertex yields the SAME row when the projection reads only that
+ * vertex, so the page is the far vertices' rows in sort order, each repeated up to its path multiplicity
+ * `u_v`, until `skip + limit` rows exist. The row-per-path sweep built ALL of them (3.2M rows at three hops
+ * for a five-row page, 1806 ms).
+ *
+ * The vertex rows are ranked by the engine's own `sortRowsByColumns` on the plan's own sorts, keeping the
+ * top `cap` vertices: the top `cap` rows always come from them, since every vertex contributes at least
+ * one row. Ties between DIFFERENT vertices with equal keys may resolve either way, which the walk-order
+ * contract leaves unspecified. Repeats are fresh shallow copies, so no two output rows alias. The caller
+ * pages the result with the same `sortedRows` as the path sweep.
+ */
+export const orderedLevelRows = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+  plan: SortPlan,
+  cap: number,
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const proj = cret.projection;
+
+  if (ret.projection.distinct || proj.star || proj.aggregating || proj.items.length === 0) {
+    return null;
+  }
+
+  // THREE SEGMENTS OR MORE, the floor of the path sweep this replaces: shorter chains belong to
+  // `hop2OrderedProjection` and the one-hop rungs, whose precedence this must not change.
+  const shape = chainShapeOf(withoutWhere(m), 3);
+
+  if (shape === null) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (farVar === undefined) {
+    return null;
+  }
+
+  for (const item of ret.projection.items) {
+    for (const name of freePredicateVars(item.expr)) {
+      if (name !== farVar) {
+        return null;
+      }
+    }
+  }
+
+  // EVERY OUTPUT COLUMN MUST BE A SORT KEY. Then rows tied on the keys are IDENTICAL, so which tied
+  // vertices fill a page cut inside a tie is unobservable, and the page equals the path sweep's row for
+  // row. Without it a projected non-key column (`RETURN k, y ORDER BY k LIMIT 5`) would expose a different
+  // but equally valid choice of tie members; the walk-order contract allows that, but nothing is won by
+  // leaving it open, and `windowed-sort-answers.test.ts` pins the sweep's sequence on exactly that shape.
+  const keyed = new Set(plan.sorts.map((sort) => sort.col));
+
+  if (!proj.items.every((item) => keyed.has(item.name))) {
+    return null;
+  }
+
+  const gate = farGateOf(m, farVar);
+
+  if (gate === null) {
+    return null;
+  }
+
+  const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: cap };
+
+  return (graph: Graph, params: Params) => {
+    const { u, order } = levelWalk(graph, levels, startLabel);
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const vertexRows: Row[] = [];
+    const mult = new Map<Row, number>();
+
+    for (let v = 0; v < order.length; v += 1) {
+      const paths = u[v];
+
+      if (paths === 0) {
+        continue;
+      }
+
+      binding.set(farVar, order[v]);
+
+      if (gate !== undefined && asTruth(gate(env)) !== true) {
+        continue;
+      }
+
+      const row = projectRow(proj, binding, params, graph);
+
+      vertexRows.push(row);
+      mult.set(row, paths);
+    }
+
+    const out: Row[] = [];
+
+    for (const row of sortRowsByColumns(vertexRows, window, params)) {
+      const times = mult.get(row) ?? 1;
+
+      for (let k = 0; k < times && out.length < cap; k += 1) {
+        out.push(k === 0 ? row : { ...row });
+      }
+
+      if (out.length >= cap) {
+        break;
+      }
+    }
+
+    return out;
   };
 };

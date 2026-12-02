@@ -2,6 +2,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr, LabelExpr, NodePattern, RelPattern } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
+import { orderedLevelRows } from './chain-fold-levels.js';
 import { onePatternMatchReturn, twoClauseReturn } from './clause-shape.js';
 import type { OneColumnKeys } from './clauses.js';
 import { addOneColumnKey, distinctRows, newOneColumnKeys } from './clauses.js';
@@ -1316,6 +1317,15 @@ export const detectChainOrderedProjection = (
   // a key that does not name an output column cannot be answered by sorting the rung's rows.
   if (plan === undefined || plan === null) {
     return null;
+  }
+
+  // A literal page over a FAR-ONLY projection comes from the level walk, one row per far vertex (item 2920).
+  if (plan.limit !== undefined && plan.page === undefined) {
+    const levelRows = orderedLevelRows(clauses, compiled, plan, plan.skip + plan.limit);
+
+    if (levelRows !== null) {
+      return sortedRows(levelRows, plan);
+    }
   }
 
   const rows = detectChainProjection(

@@ -134151,6 +134151,85 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2920: SHIPPED (55-85x, TS GQL) — a literal `ORDER BY … LIMIT` page over a FAR-ONLY projection of a 3+-segment chain comes from the LEVEL WALK, one row per far vertex repeated up to its path multiplicity, instead of the path sweep's row per path: 3-hop `RETURN z.n AS n ORDER BY n DESC LIMIT 5` 663 -> 12 ms, `SKIP 3 LIMIT 4` 680 -> 9.2, a two-key page 797 -> 9.3, behind a far `WHERE` 715 -> 8.2. And the census row's own UNALIASED spelling (`RETURN z.n ORDER BY z.n`) reaches NO rung at all: next item
+
+### THE EQUIVALENCE, AND THE ONE CONDITION THAT MAKES IT EXACT
+
+When the projection (and any `WHERE`) reads only the far variable, every path ending at a vertex yields the SAME
+row. So the page is the far vertices' rows in sort order, each repeated up to `u_v` times, until `skip + limit`
+rows exist. The vertex rows are ranked by the engine's own `sortRowsByColumns` on the plan's own sorts, keeping
+the top `cap` vertices: every vertex contributes at least one row, so the top `cap` rows come from them. The
+caller pages the result with the same `sortedRows` as the path sweep.
+
+THE CONDITION: EVERY OUTPUT COLUMN IS A SORT KEY. Then rows tied on the keys are identical, so which tied vertices
+fill a page cut inside a tie is unobservable, and the page equals the sweep's row for row. Without it,
+`RETURN k, y ORDER BY k LIMIT 5` would pick a different but equally valid set of tie members. The walk-order
+contract allows that, but `windowed-sort-answers.test.ts` pins the sweep's sequence on exactly that shape and
+FAILED on the first version, and nothing is won by leaving it open. So that shape declines (752 -> 798 ms,
+unchanged route).
+
+Also: THREE SEGMENTS OR MORE, the floor of the path sweep this replaces. The first version admitted one hop and up,
+and took 2-hop pages from `hop2OrderedProjection`, failing that rung's own route test.
+
+### THE CHANGE (`packages/gql/src/executor`)
+
+- `chain-fold-levels.ts`: `orderedLevelRows(clauses, compiled, plan, cap)` reuses `chainShapeOf`, `withoutWhere`,
+  `farGateOf` (item 2918), `levelWalk` and `projectRow` (the row builder `emitRow` uses, so the row format is
+  identical). Repeated rows are fresh shallow copies, so no two output rows alias.
+- `chain-projection.ts`: `detectChainOrderedProjection` tries it first for a literal page (`plan.limit` set,
+  no parameterized `page`).
+
+### MEASURED (TS GQL, 50,000 nodes, 1 in 7 lacking `n`, fanout 4, median of 3; answers identical)
+
+```text
+                                                          PRE      POST
+    RETURN z.n AS n ORDER BY n DESC LIMIT 5               663.1    12.0
+    RETURN z.n AS n ORDER BY n ASC SKIP 3 LIMIT 4         680.0     9.2
+    RETURN z.k AS k, z.n AS n ORDER BY k DESC, n LIMIT 6  797.0     9.3
+    WHERE z.k > 50 RETURN z.n AS n ORDER BY n LIMIT 3     715.0     8.2
+    RETURN z.k AS k, z.n AS n ORDER BY n LIMIT 4          752.4   797.8   DECLINES (k is not a key)
+    RETURN a.n AS an, z.n AS n … (reads a)  751.0 / 754.7 -> 732.5 / 748.7   DECLINES
+```
+
+THE CENSUS ROW ITSELF, `RETURN z.n ORDER BY z.n DESC LIMIT 5`, stays at ~1.77 s. With the sort key spelled as the
+EXPRESSION rather than the alias, `compileLinear` builds NO rung (the route probe lists `[]`), while
+`RETURN z.n AS n ORDER BY n` gets `chainOrderedProjection`. That is a spelling gap of CLAUDE.md's class:
+`outputColumnSorts` maps an `ORDER BY` key to an output column by ALIAS only. Next item.
+
+### TEETH
+
+`chain-ordered-level-rows.test.ts` (new) uses item 2918's general-path oracle (`AND (a.n IS NULL OR a.n IS NOT
+NULL)`) and compares POSITIONALLY. Its cases are pages that are functions of the key: a sort on `n`, unique per
+vertex, or a projection of the sort key only. It covers:
+
+- DESC / ASC, SKIP, a page larger than the result, `LIMIT 0`, nulls;
+- far `WHERE` gates;
+- non-vacuity: a page spans several copies of one vertex, nulls are in play, and each selective gate changes its
+  page;
+- fresh row objects.
+
+THE GATE MUTANT SURVIVED TWICE BEFORE THE TEST WAS RIGHT. The first gated case's natural page leaders all passed the
+gate. The second pair did too, because on this fixture `k = i % 5` and `n = 3i` correlate. The cases now gate OUT
+the page's natural leader (`z.k = 1` DESC, `z.k <> 1` ASC), and a non-vacuity test asserts each gate changes its
+page.
+
+`chain-ordered-page-bounded.test.ts` (item 2887): its two FAR-ONLY cases left the compaction list. They have no
+path buffer to compact now, so its counter could not move. The cases reading `a` still test compaction.
+
+Mutants against the whole gql suite, under the 16G cap, on a CLEAN baseline (the first run's counts included 4
+baseline failures and were discarded):
+
+```text
+    repeat count ignored (one row per vertex)   9 fail
+    far gate ignored                            3 fail (after the test fix above; 0 before)
+    repeated rows alias one object              1 fail
+    far-only projection check removed           1 fail
+    sort-key-coverage gate removed              1 fail (the windowed-sort test)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5899 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2919: RECORDED (CORRECTNESS, TS GQL; owner question) — the 12th open divergence (an unaliased item is `expr` in TS, `col<i>` in native) has a WORSE consequence than its record said: TWO unaliased items in one `RETURN` both get the name `expr` in TS, so ONE COLUMN IS SILENTLY DROPPED. Native keeps both (`col0`, `col1`). No code change: fixing it means choosing the naming contract
 
 ### FOUND BY item 2918's census row `RETURN labels(z), count(*)`, whose TS output had ONE column

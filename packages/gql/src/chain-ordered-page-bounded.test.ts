@@ -53,13 +53,14 @@ afterEach(() => {
 });
 
 describe('the ordered chain rung bounds its buffer (item 2887)', () => {
+  // FAR-ONLY projections (`z.k AS k`, `z.n AS m` alone) LEFT THIS LIST AT ITEM 2920: they are answered from
+  // the level walk now, one row per far vertex, so no path buffer exists to compact and the counter cannot
+  // move. `chain-ordered-level-rows.test.ts` pins their answers; every case here reads `a` as well.
   it.each([
-    `${H3} RETURN z.k AS k ORDER BY k LIMIT 10`,
     // TIE ORDER IS OBSERVABLE ONLY HERE: `s` is projected but not a sort key, so rows tied on `k` differ.
     // Every other case's tied rows are IDENTICAL, which is why a tie-reversing compaction passed them.
     `${H3} RETURN z.k AS k, a.n AS s ORDER BY k LIMIT 10`,
     `${H3} RETURN z.k AS k, a.n AS s ORDER BY k DESC, s SKIP 3 LIMIT 7`,
-    `${H3} RETURN z.n AS m ORDER BY m LIMIT 25`,
     `${H3} RETURN DISTINCT z.n AS m ORDER BY m DESC LIMIT 4`,
   ])('compaction changes nothing, row for row: %s', (q) => {
     const g = fixture();
