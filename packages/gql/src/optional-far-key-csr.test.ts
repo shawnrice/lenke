@@ -4,6 +4,8 @@
  * qualifying edge. The route needs a warm CSR, so every query is asked THREE times, against a BRUTE-FORCE oracle
  * built from the edge list (item 2801: an engine spelling assumed to decline can take the route under test).
  *
+ * Item 2813 adds the START-keyed spellings (`RETURN a.k, count(…)`), whose anchor degree now comes from the CSR too.
+ *
  * Covered: one type, a union, no type; both directions; MULTI-TYPED edges (matched once); self-loops and
  * parallel edges; anchors with no edge; and far vertices with NO key, whose NULL group must MERGE with the
  * unmatched anchors' rows (item 2124's rule). `count(*)` and `count(b)` both.
@@ -33,14 +35,16 @@ describe('the OPTIONAL far-keyed grouped count agrees with brute force on repeat
       const g = new Graph();
       const nv = 2 + rnd(12);
       const ks: (number | undefined)[] = [];
+      const fs: boolean[] = [];
       const vs = Array.from({ length: nv }, (_, i) => {
         const k = rnd(4) === 0 ? undefined : rnd(4);
 
         ks.push(k);
+        fs.push(rnd(2) === 0);
 
         return g.addVertex({
           id: `v${i}`,
-          labels: ['P'],
+          labels: fs[i] ? ['P', 'F'] : ['P'],
           properties: k === undefined ? {} : { k },
         });
       });
@@ -76,10 +80,32 @@ describe('the OPTIONAL far-keyed grouped count agrees with brute force on repeat
             nonNull.set(id, b);
           };
 
+          // Item 2813: the START-keyed twin — an anchor's rows all land in ITS OWN group: max(1, matched) under
+          // `count(*)`, `matched` under `count(b)` (which still OPENS the group at 0).
+          const startStar = new Map<string, { g: unknown; c: number }>();
+          const startB = new Map<string, { g: unknown; c: number }>();
+          const startFar = new Map<string, { g: unknown; c: number }>();
+
           for (let a = 0; a < nv; a += 1) {
             const mine = edges.filter(
               (e) => (forward ? e.from : e.to) === a && e.types.some((t) => wanted.includes(t)),
             );
+            const key = ks[a] ?? null;
+            const id = JSON.stringify(key);
+            const st = startStar.get(id) ?? { g: key, c: 0 };
+            const sb = startB.get(id) ?? { g: key, c: 0 };
+
+            st.c += Math.max(1, mine.length);
+            sb.c += mine.length;
+            startStar.set(id, st);
+            startB.set(id, sb);
+
+            // A far LABEL keeps the anchor's group but counts only edges landing on an `F` (item 2813's guard).
+            const onF = mine.filter((e) => fs[forward ? e.to : e.from]).length;
+            const fl = startFar.get(id) ?? { g: key, c: 0 };
+
+            fl.c += Math.max(1, onF);
+            startFar.set(id, fl);
 
             if (mine.length === 0) {
               bump(null, true);
@@ -94,6 +120,12 @@ describe('the OPTIONAL far-keyed grouped count agrees with brute force on repeat
           const cases: [string, Map<string, { g: unknown; c: number }>][] = [
             [`MATCH (a:P) OPTIONAL MATCH (a)${arrow}(b) RETURN b.k AS g, count(*) AS c`, star],
             [`MATCH (a:P) OPTIONAL MATCH (a)${arrow}(b) RETURN b.k AS g, count(b) AS c`, nonNull],
+            [`MATCH (a:P) OPTIONAL MATCH (a)${arrow}(b) RETURN a.k AS g, count(*) AS c`, startStar],
+            [`MATCH (a:P) OPTIONAL MATCH (a)${arrow}(b) RETURN a.k AS g, count(b) AS c`, startB],
+            [
+              `MATCH (a:P) OPTIONAL MATCH (a)${arrow}(b:F) RETURN a.k AS g, count(*) AS c`,
+              startFar,
+            ],
           ];
 
           for (const [q, want] of cases) {
@@ -112,7 +144,7 @@ describe('the OPTIONAL far-keyed grouped count agrees with brute force on repeat
       }
     }
 
-    expect(compared).toBe(1800);
+    expect(compared).toBe(4500);
     expect(withNull).toBeGreaterThan(100);
   });
 });

@@ -24,7 +24,7 @@ import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { Params, Row } from './core.js';
-import { csrIfWarm } from './csr-cache.js';
+import { csrDegree, csrIfWarm } from './csr-cache.js';
 import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import { valueKey } from './rows.js';
@@ -448,6 +448,11 @@ export const detectOptionalGroupedHopCount = (
       }
     }
 
+    // START-KEYED, no chain and no far label (item 2813): the anchor's degree from the CSR when warm, instead of
+    // its adjacency box (`bucketSize` + the `adjFrom` getter were 37% of the profile). `csrDegree` declines where
+    // a multi-typed edge could make it differ from `sideOfVertex`.
+    const startDeg =
+      !onFar && walk === null && far === undefined ? csrDegree(graph, !out, types) : null;
     let at = -1;
     // ONE binding map for the whole scan, as the ungrouped rung does.
     const binding = new Map<string, unknown>();
@@ -486,7 +491,7 @@ export const detectOptionalGroupedHopCount = (
        * five, not two groups. Keying both through `valueKey(… ?? null)` is what makes that automatic.
        */
       if (!onFar) {
-        const d = sideOfVertex(vertex, out, types, far);
+        const d = startDeg?.(vertex) ?? sideOfVertex(vertex, out, types, far);
         // THE `max(1, …)`: an unmatched anchor still contributes its null-filled row, to ITS group. Under
         // `count(b)` (item 2785) that row's `b` is NULL and is not counted, so the anchor adds its degree —
         // possibly 0, which still OPENS its group, as the general path's null-filled row does.

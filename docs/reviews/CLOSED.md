@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2813: SHIPPED — the START-keyed OPTIONAL grouped count reads each anchor's degree from the CSR: `query: OPTIONAL + GROUP BY [item 2123]` 10.5-10.6 -> 6.7-6.8 ms (1.6x)
+
+### THE COST
+
+`MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b) RETURN a.k AS g, count(*) AS c` adds `max(1, degree)` to the
+anchor's own group per anchor (`optional-hop.ts`, item 2124's start-keyed arm). The degree came from `sideOfVertex` —
+`bucketSize` 28% + the `adjFrom` getter 9% of the profile.
+
+### THE CHANGE
+
+With no chain walk and no far label, `startDeg = csrDegree(graph, !out, types)` once per execution and
+`startDeg?.(vertex) ?? sideOfVertex(…)` per anchor. `csrDegree` (item 2805) is ask-gated and declines where a
+multi-typed edge could make it differ from `sideOfVertex` (item 2806). The far-keyed arm is item 2807's, unchanged.
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by `const startDeg` and rebuilt)
+
+```text
+    row                                       HEAD          POST
+    OPTIONAL + GROUP BY [item 2123]           10.5 / 10.6   6.8 / 6.7
+    OPTIONAL + GROUP BY, far key  (control)    3.1 / 3.1    3.0 / 3.2
+    OPTIONAL plain count          (control)    1.6 / 2.3    1.6 / 1.6
+```
+
+The first A/B run aborted itself: its arm check grepped `const startDeg = `, which the formatter had wrapped onto two
+lines, so the POST arm read 0 matches and the script refused to measure it. The guard did its job; the pattern was
+loosened to `const startDeg` and the run repeated.
+
+### TEETH
+
+`optional-far-key-csr.test.ts` (item 2807's brute-force oracle) gains three START-keyed spellings — `count(*)`,
+`count(b)` and `(b:F)` with a far label — over graphs where some vertices now carry `F`; 4,500 comparisons, each asked
+three times; the CSR degree read 6,036 times. Four mutants, all caught — but `ignore-far-label-guard` SURVIVED until
+the `(b:F)` spelling was added: no far label existed in the fixture, so the guard was untested.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5849 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2812: CENSUS + REGRESSION PASS after items 2805-2811 — every win holds in the full sweep; six rows read slower in-sweep (up to 3.3x) and all isolate to baseline
 
 ### THE SWEEP (`BENCH_ENGINES=ts,ffi,wasm bun run bench`, 90 rows; scratchpad `bench2812.log`), against item 2804's
