@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2826: CENSUS + REGRESSION PASS after items 2813-2825 — the wins hold; the one large in-sweep slowdown (`UNION ALL of two hops` 21.1 -> 37.5 ms) isolates to no change against the pre-stretch code
+
+### THE SWEEP (`BENCH_ENGINES=ts,ffi,wasm bun run bench`, 90 rows; scratchpad `bench2826.log`), against item 2812's
+
+```text
+    ts 2812 -> 2826     row
+     11.9 ->  6.6       OPTIONAL + GROUP BY [item 2123]       (2813)
+      9.6 ->  5.5       count var-length 1-2 hops             (2814)
+     15.1 -> 10.6       count var-length 1-2 hops + end filter (2814)
+     11.1 ->  7.5       ANY SHORTEST 1-6 hops [2149]          (2815)
+     10.2 ->  2.8       group, no aggregate                    (2812's in-sweep outlier, back at baseline)
+```
+
+### `UNION ALL of two hops` 21.1 -> 37.5 IN-SWEEP — AND NOTHING IN ISOLATION
+
+Against `packages/gql/src` checked out at `5310b170` (before items 2799-2825; later-added files removed; HEAD arm asserted
+by `reversibleQuantified`), best of 9, three alternated rounds:
+
+```text
+    UNION ALL of two hops        old 24.3 / 20.6 / 22.5    HEAD 23.0 / 22.1 / 22.2      (level)
+    UNION of two hops  (ctl)     old 18.0 / 18.3 / 17.5    HEAD  7.9 /  7.9 /  7.9      (item 2811's win)
+```
+
+In-sweep inflation (item 1130's shape) on a row under 40 ms. The other in-sweep "worse" rows were all under 9 ms
+(0.80-0.89x, inside the >10% band).
+
+### WHAT REMAINS TS-BEHIND (> 3x native, > 5 ms, decoders excluded)
+
+Item 2308's fixture (`traverse 1-hop project + order by`), item 2148's near-full sort (`ORDER BY + deep SKIP`), item
+2358/2808's subquery rows (now 21.2 / 13.1 against 5.2 / 3.6), the hop min+max family (item 2815: at its comparison
+floor), and the scan-floor rows (item 311: `count + filter, N exclusions`, `sum over a scan`, `percentile_*`). The
+CSR-degree pattern of items 2801-2824 has no obvious remaining target on this board.
+
+No code change. GATES: `bun run fmt:check` 0.
+
 ## Item 2825: REGRESSION PASS, NO CHANGE — every `bench:usage` row, TS before this stretch (`5310b170`) against HEAD after items 2799-2824: 18 of 20 rows level, and the two that read ~10% slower in the sweep do not separate from their own noise in isolation; a plausible fix was built, measured flat, and reverted
 
 ### THE PASS (`usage2825.sh`, gql/src checked out at `5310b170` with later-added files removed, each arm asserted, two rounds)
