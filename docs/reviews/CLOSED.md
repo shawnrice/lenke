@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2874: SHIPPED (MEMORY + SPEED) — an EMPTY streamed DISTINCT declined, so the materialized path re-ran the whole fan-out it had just streamed, in one piece. It now answers with an empty block's batch, whose shape equals the materialized empty answer, `Debug` for `Debug`. `out()x3.where(out('E').count().is(0)).values('k').dedup().count()`: 182.06 / 490.25 -> 0.00 / 4.06 MiB at fanout 6 / 8, and 2.0x faster
+
+### HOW IT WAS FOUND: by tracing the route, per item 2871's lesson, not by guessing
+
+Item 2872's discovery batch priced this shape at 490.25 MiB (fanout 8). A probe test over the optimized plan
+`Aggregate{Distinct{Project{Filter{And(PropertyExists, CountSubquery = 0)}}}}`, piece by piece:
+
+```text
+    refs_only_slot(pred, endpoint)       false   a count-subquery is not an endpoint-only predicate
+    frontier_walkable(chain)             false   so item 2871's guard declines the frontier DISTINCT, as intended
+    streaming_chain(input)               Some    the general streamed DISTINCT is eligible...
+    try_streamed_distinct (forced 7)     None    ...and DECLINED
+```
+
+The decline was `if parts.is_empty() { return None }`, with "the materialized path builds the right empty shape"
+as its only justification. No vertex in the fixture lacks out-edges, so no row survives. The driver streamed the
+whole fan-out, found nothing, declined, and the materialized path pulled it ALL again. An empty answer is the normal
+case behind a selective filter, and it paid both costs.
+
+### THE CHANGE (`exec/distinct.rs`, `try_streamed_distinct`)
+
+- It keeps the first empty block's output (`pull_body` of the same body).
+- When no block keeps a row it returns that, instead of declining. A non-empty block always opens a group, so
+  "no parts" means every block was empty.
+
+### MEASURED (wasm, N=20,000; time best of 3; answers identical in both arms)
+
+```text
+                                              memory F=6 / F=8 (MiB)            time F=6 / F=8 (ms)
+    where(out.count.is(0)).values.dedup.count  182.06 / 490.25 -> 0.00 / 4.06   262.3 / 613.0 -> 128.0 / 304.5
+    cyclicPath.values.dedup.count (non-empty)    8.50 /  22.13 -> unchanged     166.8 / 395.4 -> 168.8 / 398.0
+    GQL empty DISTINCT z.k + 1 (other route)     0.00 /   0.00 -> unchanged       1.0 /   1.1 ->   1.0 /   1.1
+    out()x3.values.dedup.count (control)         0.00 /   0.00 -> unchanged       1.1 /   1.2 ->   1.2 /   1.3
+```
+
+The 2.0x is the second walk removed. That is a speed win from a memory fix, and the two halves are the same defect.
+
+### TEETH
+
+New `an_empty_streamed_distinct_answers_with_the_materialized_shape`:
+
+- four EMPTY shapes:
+  - the Gremlin `where` shape on `cyclic_fixture`;
+  - GQL one-column, two-column (with an expression) and node-column DISTINCT behind an unsatisfiable `WHERE` on
+    `distinct_fixture`;
+- at forced blocks 1 and 7, each must stream (not decline);
+- each must equal `distinct_batch(pull(input))` under `format!("{:?}")`, so every slot's column REPRESENTATION has to
+  match, not only the row count.
+
+Two mutants, both caught:
+
+- the decline restored;
+- a shapeless empty `Batch::of(vec![])` returned instead.
+
+GATES. `cargo fmt --check` 0; `cargo clippy --all-targets -D warnings` 0; `cargo test --release` 2331 / 0 (capped);
+`.so` rebuilt with `capi`; `bun run fmt:check` / `lint` / `check` 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No TS change.
+
 ## Item 2873: SHIPPED (MEMORY) — `fold()` / a plain `collect` behind a SELECTIVE filter streams instead of materializing the unfiltered frontier: `out()x3.cyclicPath().values('k').fold()` 330.38 / 803.69 -> 8.50 / 22.13 MiB at fanout 6 / 8. Admitted only when the PROBE block shows the filter is selective, because admitted unconditionally it was a 1.57x regression on a filter that keeps everything
 
 ### THE CAUSE
@@ -134287,7 +134345,7 @@ Three mutants, all caught:
 ### STILL OPEN (priced here, not taken)
 
 - ~~`cyclicPath().values('k').fold()`: 330 / 804 MiB at fanout 6 / 8 to fold the few survivors.~~ DONE item 2873.
-- `where(out('E').count().is(0)).values('k').dedup().count()`: 490 MiB at fanout 8. The `where` sub-traversal is not
+- ~~`where(out('E').count().is(0)).values('k').dedup().count()`: 490 MiB at fanout 8.~~ DONE item 2874 (the cause was an EMPTY streamed DISTINCT declining). The `where` sub-traversal is not
   walkable, so a frontier route probably pulls it whole. Find its route first; item 2871's lesson is that the general
   driver may not be the one taking it.
 

@@ -432,6 +432,8 @@ pub(super) fn try_streamed_distinct(input: &Plan, store: &Store) -> Option<Batch
     let mut group_ix = super::aggregation::GroupIx::Unset;
     let (mut n_groups, mut group_of, mut opened) = (0usize, Vec::new(), Vec::new());
     let mut parts: Vec<Batch> = Vec::new();
+    // The first EMPTY block's output, kept as the answer's shape if no block keeps a row (item 2874).
+    let mut empty: Option<Batch> = None;
     let sized = super::SizedBody::new(&body);
     let (mut start, mut block, mut rows) = (0usize, first, 0usize);
     while start < ids.len() {
@@ -447,6 +449,9 @@ pub(super) fn try_streamed_distinct(input: &Plan, store: &Store) -> Option<Batch
             (TARGET_ROWS.saturating_mul(start) / rows.max(1)).clamp(1, MAX_BLOCK)
         });
         if n == 0 {
+            if empty.is_none() {
+                empty = Some(b);
+            }
             continue; // an empty block opens nothing and must not fix the index's kind
         }
         group_of.clear();
@@ -459,7 +464,13 @@ pub(super) fn try_streamed_distinct(input: &Plan, store: &Store) -> Option<Batch
     #[cfg(test)]
     super::aggregation::DISTINCT_STREAMED.with(|c| c.set(c.get() + 1));
     if parts.is_empty() {
-        return None; // nothing kept: the materialized path builds the right empty shape
+        // NOTHING KEPT: every block was empty (a non-empty block always opens a group). This used to
+        // DECLINE, so the materialized path re-ran the whole fan-out it had just streamed, in one
+        // piece: `out()x3.where(out().count().is(0)).values('k').dedup().count()` (no vertex without
+        // out-edges, so no row survives) grew 490.25 MiB at fanout 8 (item 2874). An empty block's
+        // output comes from the same body through `pull_body`, and the test compares its full shape,
+        // column representations included, with the materialized path's empty answer.
+        return empty;
     }
     Some(concat_batches(&parts, store))
 }

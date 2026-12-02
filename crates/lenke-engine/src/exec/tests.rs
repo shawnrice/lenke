@@ -46199,3 +46199,47 @@ fn a_plain_collect_streams_only_behind_a_selective_filter() {
         "the selective shape must stream at both block sizes"
     );
 }
+
+// ---- item 2874: an EMPTY streamed DISTINCT answers instead of declining into a full materialization ----
+
+/// When no row survives, `try_streamed_distinct` used to decline, so the materialized path re-ran the
+/// fan-out it had just streamed, in one piece (490.25 MiB at fanout 8 for a ONE-row `count`). It now
+/// returns an empty block's batch, and that batch must be the materialized empty answer's exact shape:
+/// compared through `Debug`, so every slot's column REPRESENTATION has to match, not just the row
+/// count. Gremlin and GQL, one column, two columns and a node column.
+#[test]
+fn an_empty_streamed_distinct_answers_with_the_materialized_shape() {
+    let gremlin = cyclic_fixture();
+    let gql = distinct_fixture();
+    let mut cases: Vec<(String, Plan, &Store)> = Vec::new();
+    let q = "g.V().out().out().out().where(out().count().is(0)).values('k').dedup().count()";
+    cases.push((
+        q.to_string(),
+        crate::opt::optimize_indexed(
+            crate::gremlin::parse(q).unwrap(),
+            &gremlin as &dyn crate::opt::IndexOracle,
+        ),
+        &gremlin,
+    ));
+    for ret in ["z.k AS k", "z.k AS k, z.k % 5 AS m", "z AS z"] {
+        let q = format!("MATCH (a)-[:E]->(x)-[:E]->(z) WHERE z.k > 1000000 RETURN DISTINCT {ret}");
+        let plan = optimized(&q, &gql);
+        cases.push((q, plan, &gql));
+    }
+    for (q, plan, st) in &cases {
+        let input = distinct_input(plan);
+        let want = distinct_batch(pull(input, st, false).unwrap());
+        assert_eq!(want.rows(), 0, "the case must be EMPTY: {q}");
+        for block in [1usize, 7] {
+            let before = distinct_streamed();
+            let got = with_fold_block(block, || super::distinct::try_streamed_distinct(input, st))
+                .unwrap_or_else(|| panic!("declined at block {block}: {q}"));
+            assert_eq!(distinct_streamed(), before + 1, "{q}");
+            assert_eq!(
+                format!("{got:?}"),
+                format!("{want:?}"),
+                "{q} at block {block}"
+            );
+        }
+    }
+}
