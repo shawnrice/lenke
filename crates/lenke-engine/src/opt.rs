@@ -3287,6 +3287,52 @@ fn apply_local(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 true,
             )
         }
+        // A keyless aggregate that IGNORES the null rows an OPTIONAL hop's misses land is the aggregate over the
+        // plain hop (item 2782). `MATCH (a)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(z) RETURN count(z)` counts only the
+        // non-null `z` — exactly the complete two-hop paths — yet it materialized every optional row (a miss row per
+        // source with no neighbour) and declined every count route, which all expect `Expand`. See
+        // `optional_misses_are_ignored` for what qualifies.
+        Plan::Aggregate { input, keys, aggs }
+            if keys.is_empty() && optional_misses_are_ignored(&input, &aggs) =>
+        {
+            let Plan::OptionalExpand {
+                input: oin,
+                from,
+                dir,
+                edge_label,
+                bind_edge,
+                landing_pred,
+                ..
+            } = *input
+            else {
+                unreachable!("optional_misses_are_ignored matched an OptionalExpand")
+            };
+            let hop = Plan::Expand {
+                input: oin,
+                from,
+                dir,
+                edge_label,
+                bind_edge,
+                double_loops: false, // the optional walk visits a self-loop once (`for_each_nbr(.., false)`)
+            };
+            let hop = match landing_pred {
+                // The landing predicate is evaluated over the SAME slot layout the hop emits, with the filter's
+                // own rules, so it is a Filter over the plain hop with the miss rows removed.
+                Some(pred) => Plan::Filter {
+                    input: Box::new(hop),
+                    pred: *pred,
+                },
+                None => hop,
+            };
+            (
+                Plan::Aggregate {
+                    input: Box::new(hop),
+                    keys,
+                    aggs,
+                },
+                true,
+            )
+        }
         // `sample(n)` under a bare `count(*)` is a keyless `limit(n)` (item 2713).
         Plan::Aggregate { input, keys, aggs }
             if keys.is_empty()
@@ -4503,6 +4549,37 @@ fn dedup_blind(e: &Expr) -> bool {
         Expr::In { needle, haystack } => dedup_blind(needle) && dedup_blind(haystack),
         _ => false,
     }
+}
+
+/// Item 2782: is `input` a GQL `OptionalExpand` (a miss lands NULL, not the source) under aggregates that all
+/// IGNORE the rows a miss produces? A miss row differs from a real one only in its APPENDED slots (the landed node,
+/// and the edge when bound), which hold the NULL sentinel; so an aggregate qualifies when it skips NULL inputs
+/// (`count(expr)`, `sum`, `avg`, `min`, `max`, DISTINCT or not — never `count(*)`, which counts the row) and its
+/// argument reads ONLY an appended slot, directly or as a property, which a NULL element turns into NULL. Every
+/// such aggregate then sees exactly the non-miss rows, which are the plain hop's rows in the same order — so even a
+/// float `sum` folds the same values in the same sequence. KEYLESS only (checked by the caller): a keyed
+/// aggregate would lose the groups whose rows were all misses.
+fn optional_misses_are_ignored(input: &Plan, aggs: &[Agg]) -> bool {
+    let Plan::OptionalExpand {
+        input: oin,
+        keep_source: false,
+        ..
+    } = input
+    else {
+        return false;
+    };
+    let w = width(oin);
+    !aggs.is_empty()
+        && aggs.iter().all(|a| {
+            matches!(
+                a.func,
+                AggFn::Count | AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max
+            ) && a.frac.is_none()
+                && match &a.arg {
+                    Some(Expr::Slot(s) | Expr::Prop { slot: s, .. }) => *s >= w,
+                    _ => false,
+                }
+        })
 }
 
 /// Item 2777: the group-key conjuncts of `pred` that move below a KEYED `Aggregate`, and the rest.

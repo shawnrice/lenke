@@ -6252,3 +6252,55 @@ fn literal_arithmetic_folds_to_the_runtime_value() {
         assert!(format!("{opt:?}").contains("IndexSeek"), "{q}: got {opt:?}");
     }
 }
+
+/// Item 2782: a keyless aggregate that ignores an OPTIONAL hop's miss rows runs over the plain hop. Raw against
+/// optimized (same rows; float `sum` / `avg` too, since only NULL rows are dropped and the order is kept) over a graph
+/// with misses (every fourth node has no outgoing `E`), a self-loop, and `k` stored NULL / absent on some nodes. `plain`
+/// says whether the optimized plan must have lost its `OptionalExpand`.
+#[test]
+fn a_miss_ignoring_aggregate_over_an_optional_hop_uses_the_plain_hop() {
+    let mut b = Builder::default();
+    for i in 0..24 {
+        let k = match i % 5 {
+            0 => Value::Null,
+            1 => n(0.1 * f64::from(i)),
+            _ => n(f64::from(i) + 0.3),
+        };
+        if i % 7 == 3 {
+            b.node(&["P"], &[("n", n(f64::from(i)))]); // `k` absent
+        } else {
+            b.node(&["P"], &[("n", n(f64::from(i))), ("k", k)]);
+        }
+    }
+    for i in 0..24 {
+        if i % 4 != 0 {
+            b.edge(i, (i * 5 + 1) % 24, "E");
+            b.edge(i, (i * 7 + 3) % 24, "E");
+        }
+    }
+    b.edge(5, 5, "E"); // a self-loop
+    let store = b.build();
+    let cases: &[(&str, bool)] = &[
+        ("MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN count(z) AS c", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z) AS c", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z.k) AS c, sum(z.k) AS s", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN avg(z.k) AS v, min(z.n) AS lo, max(z.n) AS hi", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(DISTINCT z) AS c", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[f:E]->(z:P) RETURN count(f) AS c", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]-(z:P) RETURN count(z) AS c", true),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P WHERE z.n > 10) RETURN count(z) AS c", true),
+        ("MATCH (a:P) WHERE a.n > 100 OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z) AS c, sum(z.k) AS s", true),
+        // Must STAY optional: a miss row counts, or a group of misses would vanish, or the argument reads the source.
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(*) AS c", false),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.n AS g, count(z) AS c", false),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN sum(a.n) AS s", false),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(coalesce(z.k, 0)) AS c", false),
+        ("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN collect(z.n) AS l", false),
+    ];
+    for (q, plain) in cases {
+        let plan = crate::gql::parse(q).unwrap();
+        let opt = assert_rows_preserved_indexed(&plan, &store);
+        let still_optional = format!("{opt:?}").contains("OptionalExpand");
+        assert_eq!(!still_optional, *plain, "{q}: got {opt:?}");
+    }
+}

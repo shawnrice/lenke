@@ -44724,7 +44724,8 @@ fn a_keyed_collect_unwound_under_count_is_the_stream() {
 
 /// A non-DISTINCT `count(e)` / `count(x)` of an edge or node bound by a chain of scans, filters and plain hops is
 /// `count(*)`: raw against optimized as multisets, keyed and keyless, through a property filter, and the
-/// argument is gone from the optimized plan. It STAYS under OPTIONAL MATCH (an unmatched row's element is NULL),
+/// argument is gone from the optimized plan. It STAYS under a KEYED OPTIONAL MATCH (an unmatched row's element is
+/// NULL; a keyless one is made a plain hop first, item 2782),
 /// for `count(DISTINCT e)`, and through a var-length hop (item 2712's budget).
 #[test]
 fn count_of_a_bound_element_is_count_star() {
@@ -44750,11 +44751,14 @@ fn count_of_a_bound_element_is_count_star() {
         "MATCH (a:P)-[e:E]->(x:P)-[f:E]->(z:P) RETURN count(f) AS c, count(x) AS d",
         "MATCH (a:P)-[e:E]->(z:P) WHERE z.k > 10 RETURN a.k AS g, count(e) AS c",
         "MATCH (a:P)-[:E]->(x)-[:E]->(z) RETURN count(z) AS c",
+        // Under a KEYLESS count the OPTIONAL hop is first made plain (item 2782: the miss rows' NULL `e` is
+        // exactly what `count(e)` skips), and then this rule applies. A keyed one stays below.
+        "MATCH (a:P) OPTIONAL MATCH (a)-[e:E]->(z:Q) RETURN count(e) AS c",
     ] {
         check(q, true);
     }
     for q in [
-        "MATCH (a:P) OPTIONAL MATCH (a)-[e:E]->(z:Q) RETURN count(e) AS c",
+        "MATCH (a:P) OPTIONAL MATCH (a)-[e:E]->(z:Q) RETURN a.k AS g, count(e) AS c",
         "MATCH (a:P)-[e:E]->(z:P) RETURN count(DISTINCT e) AS c",
         "MATCH (a:P)-[:E]->{1,2}(z:P) RETURN count(z) AS c",
     ] {

@@ -134150,6 +134150,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2782: SHIPPED — a keyless aggregate that ignores an OPTIONAL hop's miss rows runs over the plain hop: `MATCH (a)-[:E]->(x) OPTIONAL MATCH (x)-[:E]->(z) RETURN count(z)` 9.70-9.73 -> 0.46-0.48 ms (~21x) and 21.81 -> 0.00 MiB; the one-hop form 1.25-1.26 -> 0.32-0.33 ms
+
+### FOUND (round 25: a memory census of every `wasmmem-2425.mjs` shape at fanout 6)
+
+260 shapes on a fresh instance each: 246 grow 0.00 MiB. Of the 14 that grow, the large ones are output-proportional
+(`hop3` returns 10.8M rows; `hop3collect` / `q12collectgrp` build those values into lists; `g3pathby` builds every
+path and runs out; `q12varpath` is the var-length guard) or already priced (edge `SET` is the new property's storage,
+item 2745 — its 64.9 MiB today is 300,000 edges at this fixture's N=50,000, ~216 B/edge against 2745's ~330 at
+N=20,000 F=8, so no regression; `q13unwind`'s `sum(v)` is item 2728's deliberate exclusion, a float re-association
+that waits on the owner's float-sum decision; `g3asselect` dedups pairs, the set IS the answer). One was unpriced:
+`q6opt2`, 21.81 MiB for ONE row.
+
+### THE MECHANISM AND THE CHANGE (opt.rs)
+
+A GQL `OptionalExpand` lands a miss row per source with no neighbour, its appended slots (node, and edge when bound)
+holding the NULL sentinel. `count(z)` skips those rows, so it counts exactly the complete paths — yet the plan kept
+the optional hop, materialized every row, and missed every count route (they all expect `Expand`). Item 2729's own
+test pinned the hazard from the other side: `count(e)` could not become `count(*)` under OPTIONAL, because of those
+NULL rows.
+
+New arm: a KEYLESS `Aggregate` over an `OptionalExpand { keep_source: false }` whose aggregates all IGNORE NULL inputs
+(`count(expr)`, `sum`, `avg`, `min`, `max`; DISTINCT or not; never `count(*)`) with an argument that reads ONLY an
+appended slot, directly or as a property (a NULL element reads NULL), becomes the same aggregate over `Expand {
+double_loops: false }` — the optional walk's own self-loop policy (`for_each_nbr(.., false)`) — with a landing
+predicate, if any, as a `Filter` over it: `optional_expand` evaluates it over the same slot layout with the same
+filter rules. The non-miss rows are the plain hop's rows in the same order, so even a float `sum` / `avg` folds the same
+values in the same sequence (no re-association). Keyed aggregates are left alone: a group whose rows were all misses
+would vanish. Gremlin's `optional()` (`keep_source: true`, a miss lands the source) is left alone.
+
+### MEASURED (wasm, N=20,000, FANOUT=6; rows in `foldtime-2639.mjs`; memory `wasmmem-2425.mjs`, N=50,000)
+
+```text
+    row                                                                            HEAD r1 / r2    POST r1 / r2
+    q29hop2c  MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN count(z) (the twin)       0.45 / 0.44 -> 0.44 / 0.42
+    q29opt2   MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN count(z)  9.73 / 9.70 -> 0.48 / 0.46
+    q29opt1   MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z)            1.25 / 1.26 -> 0.32 / 0.33
+    q6opt2 memory                                                                  21.81 MiB   -> 0.00 MiB
+```
+
+The optional spelling now costs what the plain two-hop count does.
+
+### TEETH
+
+`a_miss_ignoring_aggregate_over_an_optional_hop_uses_the_plain_hop`, over a graph with misses (every fourth node has
+no outgoing `E`), a self-loop, and `k` stored NULL or absent on some nodes: nine queries rewritten — `count(z)` over
+one and two hops, `count(z.k)` + `sum(z.k)`, `avg` / `min` / `max`, `count(DISTINCT z)`, `count(f)` of a bound edge,
+an undirected hop (the self-loop policy), an inline landing `WHERE`, and an empty input — and five that must STAY
+optional: `count(*)`, a keyed count, `sum(a.n)` reading the source, `count(coalesce(z.k, 0))` (not NULL on a miss),
+and `collect`. Every one raw against optimized, same rows.
+
+Item 2729's `count_of_a_bound_element_is_count_star` pinned `count(e)` under a KEYLESS OPTIONAL as "stays"; that query
+now goes plain first and then takes 2729's rule (rows still asserted equal), so it moved to the rewritten list, and a
+KEYED optional count took its place as the "stays" case.
+
+Six mutants, all caught: `keyed-ok`, `source-arg-ok`, `count-star-ok`, `collect-ok`, `double-loops`, `landing-dropped`.
+
+GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1579 + 4 + 13 + 727 + 0,
+`LENKE_OPT_FUZZ_SEEDS=500000` rewrite_fuzz 11 / 0 in 103.3 s, `bun run fuzz` 57 / 0, native `bun test` 1478 / 0,
+`bun run check` / `fmt:check` / `lint` 0.
+
 ## Item 2781: CHECKED, NO REGRESSION — the six optimizer rules of items 2773-2778 add nothing measurable to planning: parse+optimize 0.704-0.715 us/op at HEAD against 0.726-0.765 with `opt.rs` as it stood before item 2773; the optimize share is 0.045-0.068 us on both arms
 
 ### WHY CHECK
