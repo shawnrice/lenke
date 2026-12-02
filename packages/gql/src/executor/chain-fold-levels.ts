@@ -145,6 +145,20 @@ export const levelWalk = (
   u: Float64Array;
   order: readonly Vertex[];
 } => {
+  // ONE unlabelled level from EVERY vertex (item 2811): the walk count into each vertex is its in-degree over
+  // the level's type, read off the in-adjacency in O(V) instead of scattering over all E edges — and with no
+  // start-label test per vertex. `u` is indexed by the `order` returned beside it, as every caller reads it.
+  if (levels.length === 1 && levels[0].label === undefined && vacuousOrAbsent(graph, startLabel)) {
+    const { off, order } = csrFor(graph, levels[0].forward, [levels[0].type]);
+    const u = new Float64Array(order.length);
+
+    for (let v = 0; v < order.length; v += 1) {
+      u[v] = off[v + 1] - off[v];
+    }
+
+    return { u, order };
+  }
+
   // Every level shares one vertex ordering: `csrFor` builds `order` from `graph.verticesById` for
   // EVERY direction and type set, so slot `i` is the same vertex in all of them.
   const first = csrFor(graph, !levels[0].forward, [levels[0].type]);

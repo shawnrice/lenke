@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2811: SHIPPED — `levelWalk` answers ONE unlabelled level from every vertex as the in-degree off the CSR, O(V) instead of a scatter over all E edges: `UNION of two hops` 18.0-18.7 -> 7.3-7.9 ms (2.4x), `max over a hop` 9.7-9.9 -> 4.0-4.2 (2.4x), `hop min+max over a string` 19.9-20.0 -> 14.3-14.9 (1.4x)
+
+### THE FIND
+
+`query: UNION of two hops` (TS 18-20 isolated against native's 4.2) profiled as `levelWalk` 25% + `distinctLevelOneRaw`
+19%: each arm is a `RETURN DISTINCT b.k` that `chainDistinctLevels` answers from `levelWalk`'s multiplicity vector —
+9.8 ms an arm, where item 2801's far-side CSR walk answers the same DISTINCT in 3.3. `levelWalk` filled a start vector
+(a label test per vertex), then SCATTERED one add per out-CSR slot — O(V + E) with ~1,000,000 float adds — to compute
+what, for one level from every vertex, is simply each vertex's in-degree.
+
+### THE CHANGE (`chain-fold-levels.ts`)
+
+When `levels.length === 1`, the level carries no label, and the start label is absent or vacuous (`vacuousOrAbsent`,
+already in the file), `u[v] = off[v + 1] - off[v]` over `csrFor(graph, forward, [type])` — the IN-adjacency for an
+outward level — and the function returns that `u` with its own `order`. Every caller reads `u[i]` against the `order[i]`
+returned beside it, so it serves `chainDistinctLevels`, `chainFoldLevels`, the grouped levels, the OPTIONAL chain
+anchor and item 2799's extremum fold alike. It is EXACTLY the old answer: with every vertex a start, the scatter adds 1
+per out-slot, and the per-vertex sum of those is the in-slot count over the same single type (a self-loop is one slot
+each way; a multi-typed edge is one slot in a one-type table).
+
+### MEASURED (TS, best of 7, two alternated rounds; each arm asserted by its comment line and rebuilt)
+
+```text
+    row                                         HEAD          POST
+    UNION of two hops [2147]                    18.0 / 18.7   7.9 / 7.3
+    max over a hop                              9.9 / 9.7     4.0 / 4.2
+    hop min+max over a string                   20.0 / 19.9  14.9 / 14.3
+    distinct over a hop        (control)        3.2 / 3.3     3.3 / 3.4   (walkFarSide, item 2801)
+```
+
+### TEETH
+
+New `level-walk-one-level.test.ts` asserts the CONTRACT every caller relies on — `u[slot]` equals the brute-force walk
+count into `order[slot]` — over 60 random multigraphs (self-loops, multi-typed edges), both directions, for the fast
+path (no start label, a vacuous one) AND the cases it must not take (a filtering start label, a level label); >1,500
+checks. Four mutants, all caught: wrong orientation, admitting a labelled level, admitting a filtering start label,
+and reporting reach (0/1) instead of the multiplicity.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5849 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2810: SHIPPED — the MIDDLE-gated two-hop count reads both degrees from the CSR: `count 2-hop + mid filter` 27.9-28.0 -> 6.2-6.4 ms (4.4x), now level with the start- and end-filtered rows
 
 ### THE COST
