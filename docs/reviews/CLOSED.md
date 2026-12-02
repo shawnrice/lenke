@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2899: MEASURED, OPEN (REGRESSION FROM ITEMS 2892-2898, TS GREMLIN) — the hop-chain walks' `forEach(sink)` consumers cost a ONE-TIME WARM-UP PENALTY in a mixed process: once three distinct consumers have run, the next ~3x slower for its first ~9 runs (~1.4 s at 3.2M values) while JavaScriptCore re-optimizes the walk. Steady state is a win everywhere. A chunked sink did NOT remove it. The bare `values(k).dedupe()` fusion (2.3-2.7x alone) is HELD until this is fixed
+
+### HOW IT WAS FOUND
+
+Shipping a bare-`dedupe()` residual (another `forEach` consumer), item 2895's `dedupe().count()` control read +8% in a
+mixed probe and flat alone. Memory note `mixed-process-ab-for-walk-edits` says believe the mixed one for anything
+that serves. A probe warmed with `sum` / `min` / `groupCount` / `fold` first then showed late-running shapes at
+135-165 ms. The three-arm A/B swapped the whole `packages/gremlin/src`, asserted each arm by symbol counts, and
+restored by trap. The arms were base (`906ae5fa`, before 2892), committed (2898), and committed + the dedupe fusion.
+
+### BISECTED: it is a COUNT of consumers, and it is TRANSIENT
+
+`fold()` (the drain), run after N other projected-walk folds in one process, median of 11:
+
+```text
+    fold alone 55.5; after any ONE other fold 54-57; after sum,min 54.0
+    after sum,min,groupCount           150.2   <- the third distinct consumer
+    after sum,min,groupCount,gc.by(k)  150.8
+    + dedupe as well                    60.2 for fold, 136.3 for dedupe   <- the LATEST consumer pays
+```
+
+Per-run series for `sum, min, groupCount, fold`, 40 runs each:
+
+```text
+    base       fold  53 53 54 52 52 52 52 52 52 52 52 ...                      no warm-up at all
+    committed  fold  152 155 154 153 144 157 152 153 137 69 66 62 69 54 52 53 ...   ~9 runs at ~3x, then 52
+    steady state, committed vs base:  sum 32 vs 55,  min 38 vs 59,  groupCount 52 vs 107,  fold 52 vs 52
+```
+
+In base every consumer reached the walk through `drain`, one sink literal. Items 2892-2898 gave the walk a sink per
+fold. After the third distinct one, the next arrival invalidates the optimized walk, and it runs in a lower tier
+for several 3.2M-value calls before re-optimizing. Bun is JavaScriptCore, so V8's thresholds are not the model.
+
+### TRIED AND REFUTED: deliver values in 4096-value CHUNKS
+
+The walk stored each value into a reused buffer and called `flush(buf, n)` once per chunk. That leaves no per-value
+call, and each consumer looped over the chunk in its own code. The warm-up window was UNCHANGED (`fold` 149-157 when
+late), and steady state got WORSE (`sum` 32.5 -> 35, `min` 38.6 -> 42). So the trigger is the walk calling consumer
+code at all, not how often. Reverted.
+
+### OPEN — the next item
+
+Invert control. The walk becomes a resumable cursor, `next(buf) -> n`, holding `s`, `d`, `cur` and `end` between
+calls. It never calls consumer code, and each consumer runs its own `while ((n = cursor.next(buf)) > 0)` loop. Then
+the walk's optimized code sees no consumer at all, and every fold is monomorphic at its own site. Re-run THIS probe
+(kept at `crates/lenke-engine/target/2899/mix-probe.ts`, with `ONLY=` and `SERIES=1`) before and after.
+
+GATES. No change shipped. The tree is restored to `e702e40b` (verified by `diff -rq` against `git archive HEAD`).
+
 ## Item 2898: SHIPPED — Gremlin `values(k).groupCount()` (identity-keyed) over a projected walk was unfused, while its twin `groupCount().by(k)` had been fused since item 1834: 3 hops 107-108 -> 44.4 ms (2.4x), 2 hops 24 -> 8.2, 1 hop 8.5 -> 4.5, a scan 1.6 -> 0.7. The shared tally now reads `forEach`, which ALSO took `groupCount().by(k)` 74.5 -> 44 ms
 
 ### FOUND BY item 2896's census row (`groupCount 108` against `sum 32` after a 3-hop `values(k)`)
@@ -134521,7 +134570,7 @@ text. They were re-run scoped to the min/max function body, and only those runs 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2956 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2892: SHIPPED (TS GREMLIN MEMORY + SPEED) — `values(k).sum()` / `mean()` over a hop chain drained EVERY value into an array before folding them to one number: 36 MiB of numbers at 50,000 nodes / fanout 4. The chain walks now offer `forEach(sink)`, their eager loop without the array: the query needs 2 MiB, and it is 1.75x FASTER (56.4-58.0 -> 32.5-33.0 ms)
+## Item 2892: SHIPPED (TS GREMLIN MEMORY + SPEED) — **steady-state win; a mixed-process WARM-UP regression across 2892-2898 is OPEN at item 2899** — `values(k).sum()` / `mean()` over a hop chain drained EVERY value into an array before folding them to one number: 36 MiB of numbers at 50,000 nodes / fanout 4. The chain walks now offer `forEach(sink)`, their eager loop without the array: the query needs 2 MiB, and it is 1.75x FASTER (56.4-58.0 -> 32.5-33.0 ms)
 
 ### HOW IT WAS FOUND: the TS GREMLIN twin of item 2887's memory audit
 
