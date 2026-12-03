@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3027: SHIPPED (~14x at scale, TS GQL) — a two-hop `count(*)` whose WHERE ORDERS a start value against a far value (`z.n > a.n`), counted per MIDDLE by sorted merge instead of per (start, far) pair: 2910-2975 -> 207-221 ms at 200,000 nodes / fanout 8. The scale census's last outlier; every row of it is now under ~220 ms
+
+### THE CHANGE (`compileOrderedPairCount` / `twoHopOrderedPairCount`, new `packages/gql/src/executor/two-hop-order-pairs.ts`)
+
+Every two-hop walk passes one middle `b`. So the count is Σ over `b` of #{(start, end) value pairs of `b` with `x OP
+y`}. Sort `b`'s start values and its end values, and count with two pointers, O(d log d) per middle instead of d².
+Multiplicity is per EDGE, as the walks are. `<start> OP <far>` in either written order is admitted, flipping the
+operator for the far-first spelling.
+
+ONLY PLAIN NUMBERS. A null side is never TRUE and drops; a non-NaN number orders as JS numbers do (one f64). ANY OTHER
+value answers `null` at run time, and item 2991's per-pair rung (unchanged, right below) evaluates the engine's own
+compiled comparison. Values are evaluated only for vertices a walk binds (item 3022), and labels read item 3023's
+masks. Hooked into `detectChainPairPredicateCount`'s run ahead of its pair loop; `chain-fold-levels.ts` gains three
+lines, and item 3022's `twoKeyRow` moved to `two-hop-key-pairs.ts` to keep that file under its line cap.
+
+### MEASURED (TS GQL, `gql-census-3022.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                       PRE              POST
+    2h count(*) WHERE z.n > a.n        2909.6 / 2975.0  220.8 / 206.6     6399936 both
+    3h max(z.n)  (ctl)                   34.5 / 31.4     32.8 / 32.4
+```
+
+### TEETH, AND A FIXTURE THAT HID THE DECLINE
+
+`two-hop-order-pairs.test.ts` covers four chains (labelled ends, a `Q` MIDDLE, `in`-`F`, out-`in`) × seven
+comparisons (all four operators in both written orders, computed sides) × two fixtures. Values include ties,
+negatives, halves, nulls and absent values, and the second fixture has STRINGS. Each is compared by OUTCOME against
+the same comparison AND a middle-reading conjunct (three variables, so no pair rung admits it). The file also covers
+non-vacuity: strict differs from non-strict, so ties exist. 57 pass.
+
+THE DECLINE'S MUTANT SURVIVED FIRST. A string against a NUMBER compares FALSE (`cross-type-comparison-no-error`),
+exactly as a null does, so reading a string as null was invisible. Only a string against a STRING (lexical, and TRUE
+for 'x' < 'y') tells declining apart from dropping. The fixture gained two strings joined by a walk.
+
+Mutants, 16G cap:
+
+```text
+    strictness swapped           13 fail     flip table identity          18 fail
+    null read as zero            36 fail     far mask ignored             14 fail
+    string read as null           0 fail  -> 12 fail after the string-to-string walk
+    middle with no start counted  0 fail  -> EQUIVALENT here (an empty start list contributes 0 pairs); the check
+                                             stays as the raise-visibility guard (no far value evaluated unbound)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3026: SHIPPED (~41x at scale, TS GQL) — the equivalent-spelling gap item 3025 found: `RETURN count(DISTINCT [e1, …, en])` normalizes to `WITH DISTINCT e1, …, en RETURN count(*)`, so both spellings are ONE plan: `count(DISTINCT [a.k, z.k])` over two hops 6005-6153 -> 146-151 ms at 200,000 nodes / fanout 8
 
 ### THE CHANGE (`normalizeDistinctListCount`, a new pass in `packages/gql/src/executor/rewrites.ts`)
@@ -134330,7 +134378,7 @@ walk the same per-middle neighbour lists with the same per-neighbour `labels.has
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8075 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3022: SHIPPED (3.7x at scale, 2.5x at 50k, TS GQL) — a SCALE census (200,000 nodes, fanout 8) found the (start, far) PAIR rungs blow up, and item 3007's two-key count now runs per MIDDLE at two hops: 2909-3092 -> 789-815 ms at 200k, 125-133 -> 45-58 at 50k. The two other pair rungs are open; ~~this one's remaining 0.8 s~~ item 3023 (label masks, 156 ms)
+## Item 3022: SHIPPED (3.7x at scale, 2.5x at 50k, TS GQL) — a SCALE census (200,000 nodes, fanout 8) found the (start, far) PAIR rungs blow up, and item 3007's two-key count now runs per MIDDLE at two hops: 2909-3092 -> 789-815 ms at 200k, 125-133 -> 45-58 at 50k. ~~The two other pair rungs are open~~ (items 3025-3027); ~~this one's remaining 0.8 s~~ item 3023 (label masks, 156 ms)
 
 ### FOUND BY a scale census (`packages/native/gql-census-3022.ts`: the census fixture at 200,000 nodes and FANOUT 8, 1.6M edges)
 
@@ -134345,7 +134393,7 @@ The shapes items 3007-3020 took, re-run at 4x the nodes and 2x the fanout (two-h
     2h z.k, count(DISTINCT b)              359.9
     2h count(*) WHERE b.k <> z.k           500.2   (item 3018, one predicate per weighted edge)
     1h a.k, max(b.n)                       155.2
-    2h count(*) WHERE z.n > a.n (pair)    3201.8   open (item 2991, one predicate per (start, far) PAIR)
+    2h count(*) WHERE z.n > a.n (pair)    3201.8   TAKEN by item 3027 (214 ms)
     2h DISTINCT key pairs                 6153.6   TAKEN by items 3025 + 3026 (149 ms)
     3h max(z.n)  (ctl)                      54.5
 ```

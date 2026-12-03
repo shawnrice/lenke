@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Level } from './chain-shape.js';
+import type { Row } from './core.js';
 import { csrFor } from './csr-cache.js';
 
 export type KeyIds = {
@@ -202,4 +203,23 @@ export const twoHopKeyPairCounts = (
   }
 
   return out;
+};
+
+/** One output row of item 3007's two-key count: `id` packs (start key id, far key id) as `a · 2^26 + z`. */
+export const twoKeyRow = (
+  id: number,
+  n: number,
+  names: readonly string[],
+  roles: readonly (string | undefined)[],
+  values: readonly unknown[],
+): Row => {
+  const a = Math.floor(id / 2 ** 26);
+  const z = id - a * 2 ** 26;
+  const row: Row = {};
+
+  for (const [i, name] of names.entries()) {
+    row[name] = roles[i] === 'count' ? n : values[roles[i] === 'start' ? a : z];
+  }
+
+  return row;
 };

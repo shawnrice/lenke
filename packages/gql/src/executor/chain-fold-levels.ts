@@ -17,7 +17,8 @@ import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } fro
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { labelMask } from './two-hop-key-pairs.js';
-import { twoHopKeyPairCounts } from './two-hop-key-pairs.js';
+import { twoHopKeyPairCounts, twoKeyRow } from './two-hop-key-pairs.js';
+import { compileOrderedPairCount } from './two-hop-order-pairs.js';
 import { propOf } from './values.js';
 
 /**
@@ -3922,8 +3923,19 @@ export const detectChainPairPredicateCount = (
 
   const test = compileExpr(where);
   const [{ name: outName }] = cret.projection.items;
+  // Item 3027: an ORDERING of a start value against a far value, over two hops, per middle vertex.
+  const ordered =
+    levels.length === 2
+      ? compileOrderedPairCount(where, startVar, farVar, levels, startLabel)
+      : null;
 
   return (graph: Graph, params: Params) => {
+    const count = ordered?.(graph, params) ?? null;
+
+    if (count !== null) {
+      return [{ [outName]: count }];
+    }
+
     const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
     const [{ order }] = tables;
     const n = order.length;
@@ -4686,25 +4698,6 @@ export const detectChainDistinctKeyPairCount = (
  * by `valueKey` (the general path's grouping equivalence), the group's key values its first-seen members. One hop and
  * up. The general path built a row per walk (two hops 728 ms, one hop 155). Group order is unspecified.
  */
-/** One output row of item 3007's two-key count: `id` packs (start key id, far key id) as `a · 2^26 + z`. */
-const twoKeyRow = (
-  id: number,
-  n: number,
-  names: readonly string[],
-  roles: readonly (string | undefined)[],
-  values: readonly unknown[],
-): Row => {
-  const a = Math.floor(id / 2 ** 26);
-  const z = id - a * 2 ** 26;
-  const row: Row = {};
-
-  for (const [i, name] of names.entries()) {
-    row[name] = roles[i] === 'count' ? n : values[roles[i] === 'start' ? a : z];
-  }
-
-  return row;
-};
-
 export const detectChainTwoKeyGroupCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
