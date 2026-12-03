@@ -74,8 +74,12 @@ const without = (rows: Record<string, unknown>[]): Record<string, unknown>[] =>
  * one: item 2933 taught the start-keyed fold to take a `WHERE` on either (it read `a`, the KEY, for one item and
  * the rung took it). On `b` every level rung declines, so the queries reach the code this file is about.
  */
+//
+// ITEM 3012 MOVED IT AGAIN: middle-node conjuncts became per-level gates at item 2999, and item 3012's multi-item far
+// fold then took the ungrouped `sum(z.x), avg(z.x)` case through a `b`-only conjunct. ONE conjunct reading TWO middle
+// nodes (`b` and `c`) is no per-level gate and no endpoint compare, so every level rung still declines.
 const CHAIN =
-  'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE (b.g IS NULL OR b.g IS NOT NULL) ';
+  'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE (b.g IS NULL OR b.g IS NOT NULL OR c.g IS NULL) ';
 
 describe('grouped sum / avg fold a buffer of values (item 2888)', () => {
   it.each([

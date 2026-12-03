@@ -187,6 +187,13 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 3012: several far-node aggregates in one RETURN.
+  queries.push(
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi, avg(z.n) AS m',
+    'MATCH (a:Q)<-[:E]-(b)-[:E]->(z) WHERE z.k = 1 RETURN count(z.f) AS c, sum(z.f) AS s',
+    'MATCH (a)-[:E]->(b)-[:E]->(z) WHERE a <> z RETURN sum(DISTINCT z.k) AS s, count(DISTINCT z.n) AS d',
+  );
+
   // Item 3009: a depth-3 quantified hop grouped by the far node (trail and walk).
   for (const mode of ['', 'WALK ']) {
     queries.push(

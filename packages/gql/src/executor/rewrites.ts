@@ -39,6 +39,7 @@ import {
   detectChainDistinctLevels,
   detectChainEdgeFold,
   detectChainFoldLevels,
+  detectChainMultiFarFold,
   detectChainGroupedFoldLevels,
   detectChainGroupedEdgeFold,
   detectChainStartGroupedEdgeCount,
@@ -3290,7 +3291,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     detectChainFoldLevels(fast, clauses) ??
     detectChainEdgeFold(fast, clauses) ??
     // Item 2997: one aggregate over a MIDDLE node, weighted by the walks through it.
-    detectChainMiddleFold(fast, clauses);
+    detectChainMiddleFold(fast, clauses) ??
+    // Item 3012: several far-node aggregates in one RETURN, over one walk.
+    detectChainMultiFarFold(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   const groupedHopAggregate = detectGroupedHopAggregate(fast, clauses);
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires

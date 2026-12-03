@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3012: SHIPPED (~90x, TS GQL) — SEVERAL far-node aggregates in one `RETURN` (`RETURN min(z.n), max(z.n), avg(z.n)`) over ONE walk, each item `detectChainFoldLevels`' single fold: two hops 495-511 -> 5.5-5.8 ms. Found by a seventh GQL census
+
+### FOUND BY a seventh TS GQL census (`packages/native/gql-census-3012.ts`, 50,000 nodes, fanout 4)
+
+```text
+    2h min, max, avg of z.n                520.6   <- THIS ITEM
+    1h WITH group WHERE c > 4 count         61.7
+    2h sum(r.w) over the last edge          45.4
+    1h sum(r.w) grouped by a.k             132.5   open
+    2h z.k IN list count                     2.1
+    2h count(*) a.k = z.k                   87.4   open
+    undirected 1h count by a.k              29.4
+    2h ORDER BY z.n LIMIT 10 rows           14.3
+    NOT EXISTS 2-hop count                   2.5
+    2h grouped z, top 5 by count            13.3
+    3h max(z.n)  (ctl)                       3.5
+```
+
+### THE CHANGE (`detectChainMultiFarFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+`detectChainFoldLevels` folds ONE far-node aggregate from per-vertex walk counts, so the same query with three
+items built a row per path (800,000). The new detector admits two or more items, each of which IS a `min` / `max` /
+`count` / `sum` / `avg` (DISTINCT for `count` / `sum` / `avg`, as the single rung allows) over an argument reading
+ONLY the far node. It takes the same `chainGatesOf` plan: start / far gates, middle-node level keeps, and the
+`a <> z` / `a = z` endpoint adjustment. It walks once and runs `foldLevel` per item, emitting columns in projection
+order. A weighted item that meets a non-number hands the WHOLE query back (`WEIGHTED_BAIL`), as the single rung does,
+so the general path raises.
+
+Two or more hops only: a one-hop multi-aggregate stays with `hopAggregate`, which `rewrites.ts` gates on this slot
+being null, and which has index seeks. Wired last in the `chainFoldLevels` slot.
+
+### MEASURED (TS GQL, `gql-census-3012.ts`, each row ALONE, arms alternated)
+
+```text
+                                PRE            POST
+    2h min, max, avg of z.n     510.6 / 495.1  5.5 / 5.8      identical row
+    3h max(z.n)  (ctl)            4.8 / 5.4    6.0 / 5.9      (untouched path; recorded as observed, the module grew)
+```
+
+### TEETH
+
+`multi-far-fold.test.ts` covers three chains (two and three hops, an `in` hop with an `F` segment) × four `WHERE`s
+(none, far-only, `a <> z`, a start + far conjunction) × four returns (min / max / avg; count / sum; DISTINCT sum and
+count with a computed max; avg / min). Each runs on two fixtures, one with a STRING `n` so `sum` / `avg` raise. Each
+is compared by OUTCOME against ONE conjunct reading both ends (item 3005's independent oracle). The file also covers
+non-vacuity with a raise, and the route: taken, and declined for one hop, a non-far argument, a wrapped aggregate and
+`count(*)`. 98 pass.
+
+Mutants, 16G cap:
+
+```text
+    bail ignored (null column)   10 fail     far gate dropped      23 fail
+    endpoint adjust ignored       3 fail     DISTINCT dropped      22 fail
+    start gate dropped           21 fail
+```
+
+A TEST'S ESCAPE MOVED, AS ITS OWN HEADER PREDICTED. `grouped-sum-buffered-fold.test.ts` (item 2888) compares the
+general projection's buffered fold to the array path BIT FOR BIT, and keeps the level rungs out with an always-true
+conjunct on a middle node. Middle conjuncts became per-level gates at item 2999, and this item's rung then took its
+ungrouped `sum(z.x), avg(z.x)` case. That answer is within item 2401's precision contract and not bit-identical. The
+escape is now ONE conjunct reading TWO middle nodes (`b` and `c`), which no level rung admits.
+
+THE PARITY MATRIX gains three multi-aggregate rows: native `bun test` 3040 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7701 / 0; gremlin 4588 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 3011: SHIPPED (~3x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.groupCount()`, a histogram keyed by the REACHED VERTEX itself, from per-level walk weights in the generic first-seen order: `V().out('E').out('E').groupCount()` 275-281 -> 89-95 ms. Census-3010's last open row; that census is DONE
 
 ### THE CHANGE (`elementGroupCount`, `packages/gremlin/src/executor/element-group-count.ts`)

@@ -1278,6 +1278,130 @@ export const detectChainFoldLevels = (
 };
 
 /**
+ * Item 3012: SEVERAL far-node aggregates in one `RETURN` (`RETURN min(z.n), max(z.n), avg(z.n)`), each exactly
+ * `detectChainFoldLevels`' single item: every item IS a `min` / `max` / `count` / `sum` / `avg` over an argument that
+ * reads ONLY the far node. The walk counts are computed ONCE and `foldLevel` runs per item over them; a weighted
+ * item's bail (a non-number) hands the WHOLE query back, as the single-item rung does. The general path built a row
+ * per path (two hops, 800,000 rows, 521 ms) where each of the three items alone folds in ~3 ms.
+ *
+ * TWO OR MORE HOPS: a one-hop multi-aggregate stays with `hopAggregate`, which this slot being set would hand away
+ * (`rewrites.ts`), along with its index seeks.
+ */
+export const detectChainMultiFarFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const shape = chainShapeOf(withoutWhere(m), 2);
+  const { projection } = ret;
+
+  if (
+    shape === null ||
+    projection.items.length < 2 ||
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    projection.having !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined
+  ) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (farVar === undefined) {
+    return null;
+  }
+
+  const folds: { name: FoldPass['name']; distinct: boolean; argFn: CompiledExpr; out: string }[] =
+    [];
+
+  for (const [i, item] of projection.items.entries()) {
+    const agg = item.expr;
+
+    if (
+      agg.kind !== 'func' ||
+      agg.star ||
+      agg.args.length !== 1 ||
+      (agg.name !== 'min' &&
+        agg.name !== 'max' &&
+        agg.name !== 'count' &&
+        agg.name !== 'sum' &&
+        agg.name !== 'avg')
+    ) {
+      return null;
+    }
+
+    const distinct = Boolean(agg.distinct);
+    const reads = freePredicateVars(agg);
+
+    if (
+      (distinct && agg.name !== 'count' && agg.name !== 'sum' && agg.name !== 'avg') ||
+      reads.size !== 1 ||
+      !reads.has(farVar)
+    ) {
+      return null;
+    }
+
+    folds.push({
+      name: agg.name,
+      distinct,
+      argFn: compileExpr(agg.args[0]),
+      out: cret.projection.items[i].name,
+    });
+  }
+
+  const plan = chainGatesOf(m, pattern, farVar, levels.length);
+
+  if (plan === null) {
+    return null;
+  }
+
+  const { endpoint, middleKeeps, gates } = plan;
+  const { startGate, farGate: gate } = gates;
+
+  return (graph: Graph, params: Params) => {
+    const walked = levelWalk(
+      graph,
+      levels,
+      startLabel,
+      startKeepOf(startGate, pattern.start.variable, params, graph),
+      middleKeeps?.(params, graph),
+    );
+    const { order } = walked;
+    const u =
+      endpoint === 'eq' || endpoint === 'neq'
+        ? endpointAdjust(graph, levels, startLabel, walked.u, order, endpoint)
+        : walked.u;
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const row: Row = {};
+
+    // Columns in PROJECTION order: column order is observable.
+    for (const { name, distinct, argFn, out } of folds) {
+      const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar, gate });
+
+      if (value === WEIGHTED_BAIL) {
+        return null;
+      }
+
+      row[out] = value;
+    }
+
+    return [row];
+  };
+};
+
+/**
  * The weighted fold met something it may not multiply — see the header's last paragraph.
  *
  * A UNIQUE OBJECT, NOT A VALUE. `null`, `NaN` and `undefined` are all legitimate answers from
