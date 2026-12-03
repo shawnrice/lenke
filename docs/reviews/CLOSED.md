@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2987: FIXED, TWO WRONG ANSWERS — an UNLABELLED / UNTYPED hop over a TWO-TYPE edge was counted once PER TYPE, in Gremlin (`g.V().hasLabel('PERSON').in().count()` 4 against 3) and in GQL (`MATCH (a:P)-[]-(b) RETURN count(*)` 10 against 7, and 8 against native's 8 on the regression fixture). Both predate this session (2026-10-17 / 2026-10-27, and the GQL arm older)
+
+### FOUND BY
+
+The TS-vs-Rust Gremlin differential fuzzer at `FUZZ_SEED=1174695584`, during item 2986's gates:
+`g.V().hasLabel('PERSON').as('t').in().select('t').count()` gave TS 4 and native 3. Item 2967's `select` removal
+had sent it to the fused count, but it is not at fault: `hasLabel('PERSON').in().count()` is wrong on its own.
+
+On the fuzzer's own graph, an `identity()` probe of 20 count shapes isolated SIX wrong ones. All six are a `hasLabel`
+start, then ONE UNLABELLED hop, with or without a far filter:
+
+- `out`, `in` and `both`;
+- `in().hasLabel(P)`;
+- `in().has(age, gt 30)`;
+- `both().has(age, gt 30)`.
+
+### THE GREMLIN DEFECT (`packages/gremlin/src/executor/count-shortcut.ts`)
+
+`startFilteredHopCount` and `bothFilteredHopCount` sum `degreeOfTypes(byType, hop.labels)` per vertex. With ZERO
+labels that sums EVERY type's bucket, so a two-type edge counts once per type. Their guards read
+`hop.labels.length > 1 && multiTypeEdgeCount !== 0`, which an unlabelled hop passes. Both now read `!== 1`, item
+2951's rule (and `bucketSumsAreSound`'s): a hop sums buckets only when it names exactly one type or no edge carries
+two. The other `degreeOfTypes` callers were already guarded with `!== 1` or `=== 1 || === 0`, and the probe found
+them right.
+
+### THE GQL SIBLING (`undirectedHopCount`, `packages/gql/src/executor/shortcuts.ts`), found auditing the siblings
+
+An untyped undirected hop's pass read `[...graph.edgesByLabel.values()]`, one bucket per type, with no dedup `Set`.
+`seen` is skipped for `types === undefined`. So a two-type edge was met once per type, and an edge with no label at
+all was never met. It now reads `graph.edges`, every edge once. The probe found the directed, typed-alternation and
+two-hop GQL forms right. Native gives 8 on the regression fixture, the same as the fixed TS.
+
+### TEETH
+
+`packages/gremlin/src/executor/unlabelled-hop-multitype.test.ts` covers nine shapes on the fuzzer's graph against
+`identity()`, plus the walk's absolute 3. Reverting either guard to `> 1` fails 4 / 3.
+
+`packages/gql/src/untyped-hop-multitype.test.ts` covers seven patterns against a vacuous two-variable `WHERE`,
+plus the absolute 8. The fixture has two-type edges between an S and a P and between two Ps, and a two-type
+self-loop. With the fix reverted, 5 fail.
+
+The seed replays clean after the fix.
+
+### COST
+
+Neither is a speed change on a graph with no two-type edge. Where one exists, an unlabelled hop under a `hasLabel`
+start now takes the general walk instead of a wrong sum.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremlin 4038 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2979 / 0.
+
+The GQL differential fuzzer logged one divergence and passed on its retry. Seed 2429440716 is a one-hop
+`OPTIONAL MATCH` with an inline `WHERE`: native raises `E_INVALID_VALUE`, and TS never evaluates the raising
+operand. It is the SAME CLASS as item 2980's seed 2345448147, and still awaits the owner's registry decision.
+
 ## Item 2986: SHIPPED (~7.5x, TS GQL) — item 2985's EXISTS-chain rung admits ONE hop: a one-hop `EXISTS` with a LABELLED far end (`(a)-[:E]->(:Q)`), which item 2163's closed form declines, 15.5-16.4 -> 2.0-2.3 ms. Item 2985's heading lead is taken
 
 ### THE CHANGE

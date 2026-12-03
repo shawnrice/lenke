@@ -132,10 +132,15 @@ const undirectedHopCount = (
 
   // One pass over the candidate edges. `edgesByLabel` is per type, so a multi-type edge is
   // deduped through a `Set` exactly as the directed tally does it.
+  //
+  // AN UNTYPED HOP READS `graph.edges`, every edge ONCE (item 2987). It read every `edgesByLabel` bucket
+  // with no `Set`, so a two-type edge was met once PER TYPE: `MATCH (a:P)-[]-(b) RETURN count(*)` answered
+  // 10 where the walk answers 7 on a graph with two such edges. Found auditing the siblings of item 2987's
+  // gremlin fix, which was the same defect.
   const seen = perType || types === undefined ? undefined : new Set<Edge>();
   const buckets =
     types === undefined
-      ? [...graph.edgesByLabel.values()]
+      ? [graph.edges]
       : types.map((t) => graph.edgesByLabel.get(t)).filter((x): x is Set<Edge> => x !== undefined);
   let n = 0;
 

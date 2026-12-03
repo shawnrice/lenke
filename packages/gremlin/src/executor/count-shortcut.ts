@@ -3401,7 +3401,10 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
     return undefined;
   }
 
-  if (hop.labels.length > 1 && graph.multiTypeEdgeCount !== 0) {
+  // `!== 1`, NOT `> 1` (item 2987): an UNLABELLED hop is every type, and `degreeOfTypes(byType, [])` sums every
+  // type's bucket, so a two-type edge counts once per type. `> 1` let it through: `hasLabel(PERSON).in().count()`
+  // answered 4 where the walk (and native) answer 3, found by the TS-vs-Rust gremlin fuzzer at seed 1174695584.
+  if (hop.labels.length !== 1 && graph.multiTypeEdgeCount !== 0) {
     return undefined;
   }
 
@@ -3691,7 +3694,10 @@ const bothFilteredHopCount = (mid: readonly Step[], graph: Graph): number | unde
 
   // Several named types AND an edge carrying two of them would be visited once per type by the
   // per-bucket walk below, counting it twice. Same guard as `startFilteredHopCount`.
-  if (hop.labels.length > 1 && graph.multiTypeEdgeCount !== 0) {
+  // `!== 1`, NOT `> 1` (item 2987): an UNLABELLED hop is every type, and `degreeOfTypes(byType, [])` sums every
+  // type's bucket, so a two-type edge counts once per type. `> 1` let it through: `hasLabel(PERSON).in().count()`
+  // answered 4 where the walk (and native) answer 3, found by the TS-vs-Rust gremlin fuzzer at seed 1174695584.
+  if (hop.labels.length !== 1 && graph.multiTypeEdgeCount !== 0) {
     return undefined;
   }
 
