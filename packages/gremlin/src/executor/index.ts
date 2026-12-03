@@ -71,6 +71,7 @@ import { hopValuesDedupe } from './hop-values-dedupe.js';
 import type { HopValues } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
+import { localRangeCount } from './local-range-count.js';
 import { matchStep } from './match.js';
 import type { NodeValues } from './node-values.js';
 import {
@@ -3296,6 +3297,13 @@ const fusedHopChainGroupCount = (
 
   if (emitted !== undefined) {
     return emitted;
+  }
+
+  // Item 2995: `local(<hop>.range(a, b)).count()` as Σ clamp(degree − a, 0, b − a).
+  const sliced = localRangeCount(plan, graph);
+
+  if (sliced !== undefined) {
+    return sliced;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {

@@ -134151,7 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2994: SHIPPED (~32x, TS Gremlin) — `repeat(<one hop>).times(k).emit().count()` as Σ over lengths 1..k of forward walk totals: `hasLabel(Q)` x2 79-80 -> 2.4-2.6 ms. ALSO FOUND by a ninth Gremlin census, not yet taken: `outE().groupCount().by(w)` 34 ms, `local(out().limit(2)).count()` 29, `hasLabel(Q).outE().values(w).max()` 19
+## Item 2995: SHIPPED (~8.5x, TS Gremlin) — `V()[.hasLabel(L)].local(<one hop>.limit(n) | .range(a, b)).count()` as Σ clamp(degree − a, 0, b − a) from item 2989's bucket degree: `local(out('E').limit(2)).count()` 29.8-30.2 -> 3.4-3.6 ms. Census-2994 row
+
+### THE CHANGE (`packages/gremlin/src/executor/local-range-count.ts`, new; wired after item 2994)
+
+Per start, the local slice keeps `clamp(degree − a, 0, b − a)` of its neighbours (`max(degree − a, 0)` for an open
+`b < 0`), so the count is that sum. Each degree comes from `vertexDegreeOf` (item 2989), which carries the
+multi-type guard: it declines a hop naming other than one type when an edge carries two.
+
+THE RUNG FIRST NEVER FIRED, AND ONLY ITS ROUTE TEST SAW IT. `limit(n)` arrives as `{ kind: 'take', n }` (the plan
+builder's own step), not as `range(0, n)`. So the first version declined every `limit`, and 140 answer tests passed
+on the GENERAL path. The direct "the rung admits this" assertion failed, and a printed normalized plan showed the
+`take`. The rung now reads both (`sliceBounds`).
+
+Declined: a LOCAL-scope slice, a body other than one bare hop, a negative or inverted range, and anything after
+the `count()`.
+
+### MEASURED (TS Gremlin, `gremlin-census-2994.ts`, row ALONE, arms alternated)
+
+```text
+                                  PRE           POST
+    local(out.limit(2)).count()   29.8 / 30.2   3.4 / 3.6     100000 both
+    x3 values(n).sum() (ctl)      33.2 / 32.8  33.1 / 35.4
+```
+
+### TEETH
+
+`local-range-count.test.ts` covers five hops (out, in and both of E; unlabelled out and both) × seven slices × two
+starts × two graphs (one with a two-type edge), each against `identity()` before `count()`. The slices are
+`limit` 0-3, `range(1, 3)`, open `range(2, -1)`, and `range(9, 12)`, which lies beyond every degree. The file also
+asks the rung directly what it admits (it takes a bare hop with a global slice and refuses a local slice and a
+longer body) and checks non-vacuity: the slice binds. 142 pass.
+
+Mutants, 16G cap:
+
+```text
+    slice ignored (degree)   109 fail     start offset ignored     48 fail
+    open end treated as 0     16 fail     start label ignored      40 fail
+    local-scope take admitted  1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremlin 4445 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2995 / 0. No Rust change.
+
+## Item 2994: SHIPPED (~32x, TS Gremlin) — `repeat(<one hop>).times(k).emit().count()` as Σ over lengths 1..k of forward walk totals: `hasLabel(Q)` x2 79-80 -> 2.4-2.6 ms. ALSO FOUND by a ninth Gremlin census, not yet taken: `outE().groupCount().by(w)` 34 ms, ~~`local(out().limit(2)).count()` 29~~ item 2995 (3.5 ms), `hasLabel(Q).outE().values(w).max()` 19
 
 ### FOUND BY a ninth TS Gremlin census (`packages/native/gremlin-census-2994.ts`, 50,000 nodes, fanout 4)
 
@@ -134164,7 +134207,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     repeat(out).emit().times(2).count()           73.5   <- THIS ITEM
     optional(out).count()                          3.7
     choose(has(k), out, in).count()                3.4
-    local(out.limit(2)).count()                   29.0   open (Σ min(degree, 2))
+    local(out.limit(2)).count()                   29.0   TAKEN by item 2995 (3.5 ms)
     has(k, within).out().count()                   1.1
     as(a).out.as(b) select(a,b).by(n) limit 5      0.1
     x2 groupCount().by(k)                          7.2
