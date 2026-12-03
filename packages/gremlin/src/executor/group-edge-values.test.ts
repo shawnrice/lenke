@@ -22,6 +22,9 @@ import {
   mean,
   min,
   outE,
+  out,
+  in_,
+  both,
   sum,
   toArray,
   traversal,
@@ -37,6 +40,16 @@ const build = (stringWeight: boolean): Graph => {
 
     if (i % 5 !== 2) {
       properties.k = i % 4 === 0 ? null : i % 3;
+    }
+
+    // Item 3062: the VERTICES carry a `w` in the edges' mix (sum-order-sensitive floats, a null, an absent key, and a
+    // string in the second build), for the vertex-hop rows.
+    if (i % 7 !== 3) {
+      properties.w = i % 5 === 4 ? null : 0.1 * i + 1e15 * ((i % 3) - 1);
+    }
+
+    if (stringWeight && i === 13) {
+      properties.w = 'x';
     }
 
     g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
@@ -86,6 +99,12 @@ const hops: [string, () => Step][] = [
   ['bothE(E)', () => bothE('E')],
   ['outE()', () => outE()],
   ['outE(E,F)', () => outE('E', 'F')],
+  // Item 3062: VERTEX hops, reading the neighbour's `w`.
+  ['out(E)', () => out('E')],
+  ['in(E)', () => in_('E')],
+  ['both(E)', () => both('E')],
+  ['out()', () => out()],
+  ['out(E,F)', () => out('E', 'F')],
 ];
 
 const reducers: [string, () => Step][] = [
@@ -181,5 +200,44 @@ describe('group().by(key).by(<edge step>.values(w).<reducer>()) over the starts 
     ]) {
       expect(groupEdgeValues(t, g, {} as never)).toBeUndefined();
     }
+  });
+});
+
+describe('group().by(key).by(<hop>.count()), a bare count of adjacent edges (item 3062)', () => {
+  const g = build(false);
+
+  for (const [hn, hop] of hops) {
+    for (const [kn, head, key] of [
+      ['V().by(k)', () => [V()], 'k'],
+      ['V().hasLabel(Q).by(n)', () => [V(), hasLabel('Q')], 'n'],
+    ] as const) {
+      test(`${kn} ${hn}.count()`, () => {
+        const fast = traversal(...head(), group().by(key).by(traversal(hop(), count())));
+        const slow = traversal(
+          ...head(),
+          group()
+            .by(key)
+            .by(traversal(hop(), identity(), count())),
+        );
+
+        expect(groupEdgeValues(fast, new Graph(), {} as never)).toBeDefined();
+        expect(entries(g, fast)).toEqual(entries(g, slow));
+      });
+    }
+  }
+
+  test('a bare hop under any OTHER reducer is not admitted (it would reduce elements, not values)', () => {
+    expect(
+      groupEdgeValues(
+        traversal(
+          V(),
+          group()
+            .by('k')
+            .by(traversal(out('E'), sum())),
+        ),
+        new Graph(),
+        {} as never,
+      ),
+    ).toBeUndefined();
   });
 });

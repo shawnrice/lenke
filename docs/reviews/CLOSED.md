@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3062: SHIPPED (1.5-3.3x, TS Gremlin) — item 3015's `group().by(<key>).by(<edge step>.values(w).<reducer>())` fold takes VERTEX hops (reading the neighbour's property) and a bare `<hop>.count()`: `group().by(k).by(out().count())` 272-274 -> 82-84 ms, `.by(out().values(n).max())` 542 -> 354-361, `.by(in().values(n).sum())` 587 -> 392, at 200,000 vertices / fanout 8; identical answers. A first draft REGRESSED item 3015's own row and was restructured
+
+### THE CHANGE (`valueFoldOf` / `foldAdjacent`, `packages/gremlin/src/executor/group-edge-values.ts`)
+
+- `valueFoldOf` admits `out` / `in` / `both` beside the edge steps, plus a bare `[hop, count]`. A bare hop under any
+  other reducer is refused: `out().sum()` would reduce VERTICES.
+- A vertex hop reads `otherEndpoint(kind, edge, v).properties[k]`, item 3061's argument: the same edges in the same
+  order, so a float `sum` keeps its bits.
+- A bare count steps the reducer once per adjacent edge, with no property read and no neighbour lookup.
+
+### THE REGRESSION, AND THE FIX
+
+The first draft routed every edge through a `valueOf(kind, key, edge, v)` helper with a branch inside. Item 3015's own
+row, `.by(outE().values(w).sum())`, went 210 -> 326 ms: a per-edge call and branch in the hot loop. `foldAdjacent`
+now picks ONE loop per mode, once per member, and the edge mode keeps item 3015's loop verbatim. Re-measured over two
+alternated rounds: 201 / 199 -> 205 / 220 ms, inside the noise floor.
+
+### MEASURED (median of 7 after 2 warm reps, two alternated rounds; first draft's five-rep fingerprints all equal)
+
+```text
+                                                      PRE (r1 / r2)    POST (r1 / r2)
+    group().by(k).by(out().count())                   273.9 / 272.3     81.6 / 83.9
+    group().by(k).by(out().values(n).max())           542.5 / 541.9    353.9 / 361.2
+    group().by(k).by(outE().values(w).sum())  (ctl)   201.0 / 198.9    205.2 / 220.0
+```
+
+(First draft, one round, same answers: `in().values(n).sum()` 587 -> 392, `both().values(n).mean()` 1,165 -> 853.)
+
+### TEETH (`group-edge-values.test.ts`)
+
+Item 3015's matrix gains five vertex hops. The fixture's VERTICES carry a `w` in the edges' mix: sum-order-sensitive
+floats, a null, an absent key, and a string in the second build, which must RAISE. A new describe covers the bare
+count over all ten hops × two key-bys, plus the refusal of a bare hop under `sum`. 323 pass.
+
+Mutants, 16G cap:
+
+| Mutant                                   | Failures                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| the vertex hop reads the EDGE's property | 128                                                                 |
+| a bare hop admitted under any reducer    | 1                                                                   |
+| the bare count never steps the reducer   | 20                                                                  |
+| `undefined` handed to the count reducer  | 0: EQUIVALENT, since the count reducer counts whatever it is handed |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3061: SHIPPED (1.2-1.4x, TS Gremlin) — item 3021's `local(<edge step>.values(w).<reducer>())` read takes VERTEX hops too, reading the neighbour's property: `local(out().values(n).max()).sum()` 525 -> 402 ms, `local(in().values(k).sum()).max()` 517 -> 422, `local(out().values(k).count()).sum()` 488 -> 343, at 200,000 vertices / fanout 8; `both()` flat (1017 -> 1011). Identical answers, float sums bit-identical
 
 ### THE CHANGE (`localEdgeShapeOf` / `localEdgeReduceOf`, `packages/gremlin/src/executor/iteration.ts`)
@@ -134305,10 +134351,10 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 ```text
     out()x2.where(values(k).is(gt(50))).count()    6785 ms   <- THIS ITEM (has(k, 1) twin: 11)
     out().inE().count()                            1682      (in().out().count() is ~0)  TAKEN item 3059 (~0)
-    group().by(k).by(out().values(n).max())         566
+    group().by(k).by(out().values(n).max())         566      (item 3062: 1.5x)
     local(out().values(n).max()).sum()              499      (item 3061: 1.3x; the CSR neighbour read is priced)
     outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)
-    group().by(k).by(out().count())                 292
+    group().by(k).by(out().count())                 292      TAKEN item 3062 (83)
     out()x2.order().by(n,desc).limit(10)            200
     where(out().has(k,1)).count()                   190      not(...) twin 177
 ```

@@ -13,8 +13,13 @@
  * Admitted: a property-key or token key-by (no traversal key, which could read a path), the edge step with any labels,
  * ONE `values` key, a `GROUP_REDUCERS` reducer with no scope. Declined: the legacy `keyBy` / `valueBy` spelling, and
  * every other step.
+ *
+ * Item 3062: VERTEX hops (`out` / `in` / `both`) too, reading the NEIGHBOUR's property through `otherEndpoint` exactly
+ * as `traverseToVertex` reaches it (item 3061's argument: same edges, same order, so a float `sum` keeps its bits), and
+ * a bare `<hop>.count()`, which counts one per adjacent edge with no property read and no neighbour lookup.
+ * `group().by(k).by(out().count())` read 292 ms and `.by(out().values(n).max())` 566 at 200,000 vertices / fanout 8.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import {
@@ -24,12 +29,97 @@ import {
   newGroupReducerAcc,
   stepGroupReducer,
 } from './aggregation.js';
-import { adjacentEdges } from './movement.js';
+import { adjacentEdges, otherEndpoint } from './movement.js';
 import { groupKey } from './projection.js';
 import { evalBy, NO_VALUE, type RunContext } from './runtime.js';
 import { headOf } from './walk-count-reduce.js';
 
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'max', 'min', 'mean', 'count']);
+
+type HopKind = 'outE' | 'inE' | 'bothE' | 'out' | 'in' | 'both';
+
+const HOPS: ReadonlySet<string> = new Set(['outE', 'inE', 'bothE', 'out', 'in', 'both']);
+
+/** The value-by's hop, the property it reads (`undefined` for a bare count), and its reducer; or `undefined`. */
+const valueFoldOf = (
+  steps: Plan['steps'],
+):
+  | {
+      hop: { kind: HopKind; labels: readonly string[] };
+      valueKey: string | undefined;
+      reducer: GroupReducerKind;
+    }
+  | undefined => {
+  const [hop, ...tail] = steps;
+
+  if (hop === undefined || !HOPS.has(hop.kind) || !('labels' in hop)) {
+    return undefined;
+  }
+
+  const read = tail.length === 2 ? tail[0] : undefined;
+  const reduce = tail.at(-1);
+
+  if (
+    (tail.length !== 1 && tail.length !== 2) ||
+    (read !== undefined && (read.kind !== 'values' || read.keys.length !== 1)) ||
+    reduce === undefined ||
+    !REDUCERS.has(reduce.kind) ||
+    (reduce as { scope?: unknown }).scope !== undefined ||
+    // Without a `values` read only a COUNT is meaningful here: `out().sum()` sums vertices (it raises), not values.
+    (read === undefined && reduce.kind !== 'count')
+  ) {
+    return undefined;
+  }
+
+  return {
+    hop: { kind: hop.kind as HopKind, labels: hop.labels as readonly string[] },
+    valueKey: read?.kind === 'values' ? read.keys[0] : undefined,
+    reducer: reduce.kind as GroupReducerKind,
+  };
+};
+
+/**
+ * Fold one member's adjacent values into its bucket. ONE LOOP PER MODE, chosen once per member: a per-edge branch or
+ * helper call in item 3015's edge-property loop measured that row 210 -> 326 ms, so the edge mode keeps its loop as
+ * it was.
+ */
+const foldAdjacent = (
+  fold: NonNullable<ReturnType<typeof valueFoldOf>>,
+  graph: Graph,
+  v: Vertex,
+  acc: GroupReducerAcc,
+): void => {
+  const { hop, valueKey, reducer } = fold;
+  const { kind, labels } = hop;
+
+  if (valueKey === undefined) {
+    for (const _edge of adjacentEdges(kind, graph, v, labels)) {
+      stepGroupReducer(reducer, acc, true);
+    }
+
+    return;
+  }
+
+  if (kind === 'outE' || kind === 'inE' || kind === 'bothE') {
+    for (const edge of adjacentEdges(kind, graph, v, labels)) {
+      const x = edge.properties[valueKey];
+
+      if (x !== undefined) {
+        stepGroupReducer(reducer, acc, x);
+      }
+    }
+
+    return;
+  }
+
+  for (const edge of adjacentEdges(kind, graph, v, labels)) {
+    const x = otherEndpoint(kind, edge, v).properties[valueKey];
+
+    if (x !== undefined) {
+      stepGroupReducer(reducer, acc, x);
+    }
+  }
+};
 
 export const groupEdgeValues = (
   plan: Plan,
@@ -55,22 +145,13 @@ export const groupEdgeValues = (
     return undefined;
   }
 
-  const [hop, read, reduce, ...rest] = valueBy.plan.steps;
+  const fold = valueFoldOf(valueBy.plan.steps);
 
-  if (
-    rest.length > 0 ||
-    (hop?.kind !== 'outE' && hop?.kind !== 'inE' && hop?.kind !== 'bothE') ||
-    read?.kind !== 'values' ||
-    read.keys.length !== 1 ||
-    reduce === undefined ||
-    !REDUCERS.has(reduce.kind) ||
-    (reduce as { scope?: unknown }).scope !== undefined
-  ) {
+  if (fold === undefined) {
     return undefined;
   }
 
-  const [valueKey] = read.keys;
-  const reducer = reduce.kind as GroupReducerKind;
+  const { reducer } = fold;
   const buckets = new Map<unknown, { key: unknown; acc: GroupReducerAcc }>();
 
   for (const v of head.label === undefined
@@ -90,13 +171,7 @@ export const groupEdgeValues = (
       buckets.set(gk, bucket);
     }
 
-    for (const edge of adjacentEdges(hop.kind, graph, v, hop.labels)) {
-      const x = edge.properties[valueKey];
-
-      if (x !== undefined) {
-        stepGroupReducer(reducer, bucket.acc, x);
-      }
-    }
+    foldAdjacent(fold, graph, v, bucket.acc);
   }
 
   const result = new Map<unknown, unknown>();
