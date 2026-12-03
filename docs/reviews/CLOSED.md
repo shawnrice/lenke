@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2999: SHIPPED (~9x, TS GQL) — `levelWalk` takes per-LEVEL keeps, so the far-keyed grouped chain fold admits a `WHERE` on MIDDLE nodes (each conjunct gating its own level): 2-hop `WHERE b.k = 3 RETURN z.k, count(*)` 46-56 -> 5.6 ms. Census-2997 row
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`levelWalk` gains an optional `keeps` (index `i` gates the vertex level `i` lands on). It is applied right where
+the level's label mask is, and the single-level fast path is skipped when it is present.
+
+`splitMiddleConjuncts` splits the `WHERE`:
+
+- conjuncts reading exactly ONE middle node go to that node's level;
+- the rest stays on a copy of the clause, for the existing start / far gate split.
+
+It declines outright when a conjunct reads a middle node AND anything else. `middleKeepsOf` compiles one
+conjunction per gated level, using one reused binding. Wired into `detectChainGroupedFoldLevels` only.
+
+A RAISE ASYMMETRY, OF THE ACCEPTED KIND. A level gate is evaluated on every vertex some walk REACHES at that level,
+including walks that die later, while the general path evaluates the `WHERE` per complete walk. So a predicate that
+raises on such a vertex raises here and not there. That is the conjunct-order raise asymmetry the owner has accepted
+(`conjunct-order-chosen-for-speed`); it is not a wrong answer.
+
+ITEM 2925'S DECLINE PIN, UPDATED. Its list held "one on a MIDDLE node is not [admitted]", a statement of item 2936's
+scope rather than a correctness guard. It now holds a CROSS-node conjunct (`b.n > z.n`), which is what must still
+decline, with a comment naming this item.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, row ALONE, arms alternated)
+
+```text
+                                    PRE           POST
+    2h WHERE b.k = 3 grouped z.k    46.1 / 55.7   5.6 / 5.6     same groups (order unspecified)
+    3h max(z.n)  (ctl, levelWalk)    4.8 / 4.9    4.9 / 5.8
+```
+
+### TEETH
+
+`chain-middle-gate.test.ts` covers six chains / `WHERE`s × two grouped returns: a middle `=`, `>`, `IS NULL`; a
+middle conjunct beside a start or a far one; two middles in one chain; and an `in` hop. Each is compared as a
+multiset against the general path. The oracle adds a conjunct reading a middle node AND `z`, which is vacuous UNDER
+NULLS (item 2997's lesson) and which the split refuses. The file also checks non-vacuity and the route (a middle
+conjunct is admitted; a cross-node one declines). 14 pass.
+
+Mutants, 16G cap:
+
+```text
+    keeps not applied in levelWalk   13 fail     keeps not passed by the fold   13 fail
+    gate on the wrong level          12 fail     cross-node conjunct admitted    1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7391 / 0 (one scope pin updated); gremlin 4459 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3021 / 0. No Rust change.
+
 ## Item 2998: SHIPPED (~1.4x on the census, more where pairs repeat; TS GQL) — one aggregate whose argument reads BOTH chain ends (`sum(a.n % 7 + z.n % 5)`, `max(z.n - a.n)`, `count(DISTINCT a.k + z.k)`), folded over distinct (start, far) pairs weighted by their walks: 2-hop `sum(...)` 281-311 -> 193-221 ms. In the `chainFoldedAggregate` slot, not `chainFoldLevels`, and why
 
 ### THE CHANGE (`detectChainPairAggregate` and `pairWalks`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134208,13 +134258,13 @@ THE PARITY MATRIX gains sixteen two-end aggregate rows: native `bun test` 3021 /
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin changed); gremlin 4459 / 0;
 `bun run fuzz` 57 / 0 (no divergence logged). No Rust change.
 
-## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, a middle-node `WHERE` grouped by the far key 51, `EXISTS` as a value 42
+## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, ~~a middle-node `WHERE` grouped by the far key 51~~ item 2999 (5.6 ms), `EXISTS` as a value 42
 
 ### FOUND BY a fifth TS GQL census (`packages/native/gql-census-2997.ts`, 50,000 nodes, fanout 4)
 
 ```text
     2h WHERE b.n > 25000 count               2.2
-    2h WHERE b.k = 3 grouped z.k            50.6   open
+    2h WHERE b.k = 3 grouped z.k            50.6   TAKEN by item 2999 (5.6 ms)
     two MATCH join count                     2.3
     2h WITH DISTINCT a.k, z.k count        936.4   open (distinct KEY pairs: item 2982 counts element pairs)
     2h count(DISTINCT b)                   245.0   <- THIS ITEM

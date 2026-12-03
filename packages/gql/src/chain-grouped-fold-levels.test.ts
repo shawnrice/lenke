@@ -176,8 +176,9 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
       `${H3}RETURN z.k AS g, sum(a.n) AS s`,
       `${H3}RETURN z.k AS g, z.s AS h, count(*) AS c`,
       `${H3}RETURN z.k AS g, sum(z.n) + 1 AS s`,
-      // A start-only WHERE is admitted since item 2936; one on a MIDDLE node is not.
-      `${H3}WHERE b.n > 1 RETURN z.k AS g, sum(z.n) AS s`,
+      // A start-only WHERE is admitted since item 2936, and one on a MIDDLE node since item 2999 (it gates its level;
+      // `chain-middle-gate.test.ts` pins the answers). A conjunct reading a middle node AND another is not.
+      `${H3}WHERE b.n > z.n RETURN z.k AS g, sum(z.n) AS s`,
       'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
     ]) {
       expect(routes(text)).not.toContain('chainGroupedFoldLevels');

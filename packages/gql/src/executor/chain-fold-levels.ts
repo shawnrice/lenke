@@ -1,6 +1,6 @@
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Expr, Projection } from '../ast.js';
+import type { Clause, Expr, PathPattern, Projection } from '../ast.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
 import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
@@ -114,6 +114,8 @@ export const levelWalk = (
   startLabel: string | undefined,
   // Item 2936: a start-only `WHERE` as a per-start keep. A start it drops seeds 0, so none of its walks count.
   startKeep?: (v: Vertex) => boolean,
+  // Item 2999: a per-LEVEL keep (index i gates the vertex level i lands on): a middle node's `WHERE`.
+  keeps?: readonly (((v: Vertex) => boolean) | undefined)[],
 ): {
   u: Float64Array;
   order: readonly Vertex[];
@@ -123,6 +125,7 @@ export const levelWalk = (
   // start-label test per vertex. `u` is indexed by the `order` returned beside it, as every caller reads it.
   if (
     startKeep === undefined &&
+    keeps === undefined &&
     levels.length === 1 &&
     levels[0].label === undefined &&
     vacuousOrAbsent(graph, startLabel)
@@ -150,7 +153,7 @@ export const levelWalk = (
       (startLabel === undefined || v.labels.has(startLabel)) && (startKeep?.(v) ?? true) ? 1 : 0;
   }
 
-  for (const level of levels) {
+  for (const [li, level] of levels.entries()) {
     const { off, nbr, order } = csrFor(graph, !level.forward, [level.type]);
 
     next.fill(0);
@@ -174,6 +177,16 @@ export const levelWalk = (
 
       for (let v = 0; v < order.length; v += 1) {
         if (next[v] !== 0 && !order[v].labels.has(want)) {
+          next[v] = 0;
+        }
+      }
+    }
+
+    const keep = keeps?.[li];
+
+    if (keep !== undefined) {
+      for (let v = 0; v < order.length; v += 1) {
+        if (next[v] !== 0 && !keep(order[v])) {
           next[v] = 0;
         }
       }
@@ -914,6 +927,97 @@ const farGateOf = (m: Clause, farVar: string): CompiledExpr | undefined | null =
  * start in the key's place: every walk from a start shares a start conjunct's value, so a start it drops seeds 0
  * in `levelWalk`. A pattern whose start IS its far variable (or has no start variable) keeps the far-only rule.
  */
+/**
+ * Item 2999: split a chain `WHERE` into conjuncts reading exactly ONE MIDDLE node (by level index: the node level `i`
+ * lands on, `0 <= i < k-1`) and the rest, which stays on a copy of the clause for the start / far gate split. `null`
+ * when a conjunct reads a middle node AND anything else (a cross-node conjunct no per-vertex gate can apply).
+ */
+const splitMiddleConjuncts = (
+  m: Clause,
+  pattern: PathPattern,
+): { rest: Clause; middle: ReadonlyMap<number, { name: string; exprs: Expr[] }> } | null => {
+  const where = m.kind === 'match' ? m.where : undefined;
+  const middle = new Map<number, { name: string; exprs: Expr[] }>();
+  const levelOfName = new Map<string, number>();
+
+  for (const [i, seg] of pattern.segments.entries()) {
+    const name = seg.node.variable;
+
+    if (name !== undefined && i < pattern.segments.length - 1) {
+      levelOfName.set(name, i);
+    }
+  }
+
+  if (where === undefined || levelOfName.size === 0) {
+    return { rest: m, middle };
+  }
+
+  const rest: Expr[] = [];
+
+  for (const conjunct of where.kind === 'and' ? where.items : [where]) {
+    const reads = freePredicateVars(conjunct);
+    const onMiddle = [...reads].filter((v) => levelOfName.has(v));
+
+    if (onMiddle.length === 0) {
+      rest.push(conjunct);
+      continue;
+    }
+
+    if (reads.size !== 1) {
+      return null;
+    }
+
+    const [name] = onMiddle;
+    const at = levelOfName.get(name)!;
+    const entry = middle.get(at) ?? { name, exprs: [] };
+
+    entry.exprs.push(conjunct);
+    middle.set(at, entry);
+  }
+
+  let restWhere: Expr | undefined;
+
+  if (rest.length === 1) {
+    [restWhere] = rest;
+  } else if (rest.length > 1) {
+    restWhere = { kind: 'and', items: rest };
+  }
+
+  return { rest: { ...m, where: restWhere } as Clause, middle };
+};
+
+/** The per-level keeps `levelWalk` takes, one compiled conjunction per gated middle level. */
+const middleKeepsOf = (
+  middle: ReadonlyMap<number, { name: string; exprs: Expr[] }>,
+  levelCount: number,
+): ((params: Params, graph: Graph) => (((v: Vertex) => boolean) | undefined)[]) | undefined => {
+  if (middle.size === 0) {
+    return undefined;
+  }
+
+  const compiledAt = [...middle].map(([at, { name, exprs }]) => ({
+    at,
+    name,
+    test: compileExpr(exprs.length === 1 ? exprs[0] : { kind: 'and', items: exprs }),
+  }));
+
+  return (params, graph) => {
+    const keeps: (((v: Vertex) => boolean) | undefined)[] = Array.from({ length: levelCount });
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+
+    for (const { at, name, test } of compiledAt) {
+      keeps[at] = (v) => {
+        binding.set(name, v);
+
+        return asTruth(test(env)) === true;
+      };
+    }
+
+    return keeps;
+  };
+};
+
 const startAndFarGates = (
   m: Clause,
   startVar: string | undefined,
@@ -1658,10 +1762,18 @@ export const detectChainGroupedFoldLevels = (
 
   // Item 2975: `WHERE start <> far` / `start = far` adjusts the walk counts (item 2972's `endpointAdjust`).
   const endpoint = endpointCompareOf(m, pattern.start.variable, farVar);
+  // Item 2999: middle-node conjuncts gate their own level; the rest keeps the start / far split.
+  const split = endpoint === 'eq' || endpoint === 'neq' ? null : splitMiddleConjuncts(m, pattern);
+
+  if (endpoint !== 'eq' && endpoint !== 'neq' && split === null) {
+    return null;
+  }
+
+  const middleKeeps = split === null ? undefined : middleKeepsOf(split.middle, levels.length);
   const gates =
-    endpoint === 'eq' || endpoint === 'neq'
+    split === null
       ? { startGate: undefined, farGate: undefined }
-      : startAndFarGates(m, pattern.start.variable, farVar);
+      : startAndFarGates(split.rest, pattern.start.variable, farVar);
 
   if (gates === null) {
     return null;
@@ -1678,6 +1790,7 @@ export const detectChainGroupedFoldLevels = (
       levels,
       startLabel,
       startKeepOf(startGate, pattern.start.variable, params, graph),
+      middleKeeps?.(params, graph),
     );
     const { order } = walked;
     const u =
