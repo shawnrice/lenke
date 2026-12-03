@@ -134151,7 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2939: SHIPPED (spelling gap, ~36x, TS Gremlin) — `group().by(k).by(count())` is `groupCount().by(k)` and now costs the same: three hops 1356-1387 -> 37.5-37.9 ms (`groupCount().by(k)`: 37.8-38.3). OPEN, from the same census: `group().by(k).by(values(n).sum())` 1533-1613 ms and `.by(values(n).max())` 1461-1501, against 33-38 for the ungrouped `values(n).sum()` / `.max()`
+## Item 2940: SHIPPED (4.3-4.8x, TS Gremlin) — `<hop chain>.group().by(<key>).by(values(<v>).<reducer>())` buckets the FUSED hop walk's far elements instead of the generic pipeline: three hops `.by(values(n).sum())` 1492-1550 -> 350-378 ms, `.max()` 1443-1493 -> 298-319. OPEN: the remaining ~300 ms is a traverser per value and the generic reducer per bucket; a direct numeric fold would take it toward the ungrouped ~33 ms but must reproduce `aggregateNumber` / `aggregateComparable` exactly
+
+### WHERE THE 1.5 s WAS (measured before the change)
+
+```text
+    x3 groupCount().by(k), fused                      37.8
+    x3 identity() + groupCount().by(k)  (generic)   1140.3
+    x3 identity() + count()  (the generic walk alone) 853.6
+    x3 group().by(k).by(values(n).sum())            1551.5
+```
+
+About 850 ms is the generic hop walk, and ~700 is `groupStep` buffering 3.2M traversers to run `values(n).sum()`
+over each bucket. Only a fused walk removes the first. The fused chain already emits the far ELEMENTS for a bare
+hop prefix (`projectionOf`'s no-projection case).
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `projection.ts`, `groupOverWalk`: `groupStep`'s own bucketing over the walk. The key goes through `evalBy` (an
+  absent key drops the element, a stored null is a bucket), with `groupKey` equality and first-seen order. Each
+  element contributes what `values(<v>)` emits: its property unless ABSENT, and a stored null IS emitted, as the
+  generic `count` shows. The REDUCER then runs through `groupValueOf` over exactly those values, so an empty bucket
+  (`max` null, `count` 0), a null, a string `sum`'s raise and the result's type are the generic path's, not a
+  re-implementation.
+- `index.ts`, `fusedHopChainGroup` (exported for its gate test) admits exactly two modulators, no legacy config,
+  and a value-by of ONE-key `values` then ONE reducer from `sum` / `max` / `min` / `mean` / `count` with no scope.
+  It requires a non-path-tracking run and a walk that takes the whole prefix. It is reached from
+  `fusedHopChainGroupCount`'s decline, because `run`'s loop is at its complexity budget (a new branch there read
+  36 against 35).
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 3, two alternated rounds)
+
+```text
+                                               PRE              POST
+    x3 group().by(k).by(values(n).sum())       1549.8 / 1491.5  377.8 / 350.4
+    x3 group().by(k).by(values(n).max())       1492.5 / 1442.9  319.4 / 298.3
+    x3 group().by(k).by(count())  (ctl, 2939)    38.0 /   36.8   37.4 /  36.9
+    x3 values(n).sum()  (ctl)                    33.2 /   32.6   33.0 /  32.8
+```
+
+### TEETH
+
+`fused-hop-chain-group.test.ts` (new): all five reducers at two and three hops, with and without a string value,
+each compared as an ARRAY of the Map's entries (its order is part of the answer) against the generic pipeline
+(`identity()` between the hops), raises included. The fixture holds a stored null value, an absent value, an
+absent key, a null key, a valueless bucket, and two DISTINCT `[1, 2]` key arrays. Also tested: non-vacuity, the
+gate's admissions, and five refusals (a scoped reducer, two keys, a step between, a single `by`, a path-tracking
+run).
+
+Mutants, whole gremlin suite, 16G cap, clean baseline (3231 / 0):
+
+```text
+    absent values pushed                       3 fail
+    groupKey bypassed (raw key)               10 fail (after the two list keys were added)
+    absent-key check removed                  16 fail
+    full value plan run on the values         21 fail
+    scope check removed                        1 fail (gate)
+    path-tracking guard removed                1 fail (gate)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3231 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0. No Rust change.
+
+## Item 2939: SHIPPED (spelling gap, ~36x, TS Gremlin) — `group().by(k).by(count())` is `groupCount().by(k)` and now costs the same: three hops 1356-1387 -> 37.5-37.9 ms (`groupCount().by(k)`: 37.8-38.3). ~~OPEN, from the same census: `group().by(k).by(values(n).sum())` 1533-1613 ms and `.by(values(n).max())` 1461-1501~~ 300-380 ms since item 2940 (fused walk; a direct numeric fold remains open)
 
 ### FOUND BY the first TS Gremlin census of the chain questions GQL's level folds answer (items 2918-2938)
 

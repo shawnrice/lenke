@@ -21,7 +21,7 @@ import {
   stepReadsPath,
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
-import type { Plan, Step } from '../ast.js';
+import type { By, Plan, Step } from '../ast.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -92,6 +92,7 @@ import { pathHopValues } from './path-hop-values.js';
 import {
   fusableProjectedGroupCount,
   groupCountShortcut,
+  groupOverWalk,
   tallyProjectedGroupCount,
 } from './projection.js';
 import type { RunContext } from './runtime.js';
@@ -2705,6 +2706,61 @@ const seededNodeCount = (plan: Plan, graph: Graph, ctx: RunContext): unknown[] |
   return n === undefined ? undefined : [n];
 };
 
+const GROUP_REDUCERS: ReadonlySet<string> = new Set(['sum', 'max', 'min', 'mean', 'count']);
+
+/**
+ * `<hop chain>.group().by(<key>).by(values(<v>).<reducer>())` from the fused hop walk (item 2940): 1.5 s at three
+ * hops through the generic pipeline, against ~35 ms for the ungrouped `values(<v>).<reducer>()`. Admitted: exactly
+ * two modulators (no legacy `keyBy` / `valueBy`), the value-by a traversal of `values` with ONE key then ONE
+ * reducer from `GROUP_REDUCERS` with no scope. The walk must take the whole prefix (`rest` empty), so it yields the
+ * far ELEMENTS. `groupOverWalk` keeps `groupStep`'s rules.
+ */
+/** EXPORTED FOR ITS OWN TEST: a route choice is answer-equivalent, so only a gate test can see a mutant in it. */
+export const fusedHopChainGroup = (
+  plan: Plan,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] | undefined => {
+  const last = plan.steps.at(-1);
+
+  if (ctx.tracksPath || plan.steps.length < 3 || last?.kind !== 'group') {
+    return undefined;
+  }
+
+  const bys = last.bys ?? [];
+
+  if (last.keyBy !== undefined || last.valueBy !== undefined || bys.length !== 2) {
+    return undefined;
+  }
+
+  const [keyBy, valueBy] = bys;
+
+  if (valueBy.kind !== 'traversal' || valueBy.plan.steps.length !== 2) {
+    return undefined;
+  }
+
+  const [read, reduce] = valueBy.plan.steps;
+
+  if (
+    read.kind !== 'values' ||
+    read.keys.length !== 1 ||
+    !GROUP_REDUCERS.has(reduce.kind) ||
+    (reduce as { scope?: unknown }).scope !== undefined
+  ) {
+    return undefined;
+  }
+
+  const walked = fusedProjectedValues(withSteps(plan, plan.steps.slice(0, -1)), graph, false, ctx);
+
+  if (walked === undefined || walked.rest.length > 0) {
+    return undefined;
+  }
+
+  const reducer: By = { kind: 'traversal', plan: { ...valueBy.plan, steps: [reduce] } };
+
+  return [groupOverWalk(walked.values, keyBy, read.keys[0], reducer, graph, ctx)];
+};
+
 const fusedHopChainGroupCount = (
   plan: Plan,
   graph: Graph,
@@ -2725,8 +2781,10 @@ const fusedHopChainGroupCount = (
 
   const byKey = asGroupCountByKey(plan);
 
+  // Not a group COUNT: item 2940's grouped reducer over the same fused walk, if it is one. Handed on from here
+  // rather than given its own branch in `run`'s loop, which is at its complexity budget.
   if (byKey === undefined) {
-    return undefined;
+    return fusedHopChainGroup(plan, graph, ctx);
   }
 
   /**
