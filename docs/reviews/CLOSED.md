@@ -134151,7 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3022: SHIPPED (3.7x at scale, 2.5x at 50k, TS GQL) — a SCALE census (200,000 nodes, fanout 8) found the (start, far) PAIR rungs blow up, and item 3007's two-key count now runs per MIDDLE at two hops: 2909-3092 -> 789-815 ms at 200k, 125-133 -> 45-58 at 50k. The two other pair rungs, and this one's remaining 0.8 s, are open
+## Item 3023: SHIPPED (~5x more at scale, TS GQL) — item 3022's two-hop two-key count resolves each LABEL once per vertex into a mask instead of a `Set.has` per NEIGHBOUR: 780-817 -> 153-160 ms at 200,000 nodes / fanout 8 (from 2909-3092 before item 3022, ~19x overall); 45-58 -> 23 ms at 50k. Its open "0.8 s, not yet explained" is explained and taken
+
+### PRICED BY A PROFILE, as item 3022's entry said it must be
+
+`bun --cpu-prof` over the one row (`ONLY='2h two keys' gql-census-3022.ts`), top self time. The graph build is in this
+profile too; the query's own frames are these:
+
+```text
+    tally      16.6%     farOk      14.6%     internOf    2.2%
+    internPass  2.0%     startOk     1.1%     twoHopKeyPairCounts 1.1%
+```
+
+`farOk` / `startOk` are `order[v].labels.has(label)`, called for EVERY NEIGHBOUR in BOTH passes: about 6.4M `Set`
+lookups at fanout 8. `tally` is the per-neighbour loop that calls them. The outer product itself was not the cost.
+
+### THE CHANGE (`labelMask`, `packages/gql/src/executor/two-hop-key-pairs.ts`)
+
+The start, middle and far labels are each resolved ONCE per vertex into a `Uint8Array` (`undefined` for no label),
+and `startOk` / `farOk` / `midOk` read the mask: O(V) `Set` lookups instead of O(E) per pass. The answer is the
+same function of the same labels.
+
+### MEASURED (TS GQL, each row ALONE, alternated)
+
+```text
+                                       PRE (item 3022)   POST
+    200k/f8  2h two keys a.k, z.k      816.6 / 779.9     152.8 / 159.7
+    50k/f4   2h two keys a.k, z.k      45-58 (3022)      23.4
+```
+
+### TEETH
+
+`two-key-group-count.test.ts` (24, unchanged; it already carries the middle-labelled chain and the sparse case).
+Mutants, 16G cap:
+
+```text
+    far mask built from the middle label   3 fail     start mask ignored   4 fail
+    mask inverted                          15 fail
+```
+
+SIBLINGS, NOT YET AUDITED. Items 3013 (`detectChainKeyEqualityCount`) and 3017 (`detectMiddleDistinctGroupedCount`)
+walk the same per-middle neighbour lists with the same per-neighbour `labels.has`. At scale they read 578 and 360 ms
+(item 3022's census). `audit-the-siblings-of-a-fix`: the next item.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8075 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3022: SHIPPED (3.7x at scale, 2.5x at 50k, TS GQL) — a SCALE census (200,000 nodes, fanout 8) found the (start, far) PAIR rungs blow up, and item 3007's two-key count now runs per MIDDLE at two hops: 2909-3092 -> 789-815 ms at 200k, 125-133 -> 45-58 at 50k. The two other pair rungs are open; ~~this one's remaining 0.8 s~~ item 3023 (label masks, 156 ms)
 
 ### FOUND BY a scale census (`packages/native/gql-census-3022.ts`: the census fixture at 200,000 nodes and FANOUT 8, 1.6M edges)
 

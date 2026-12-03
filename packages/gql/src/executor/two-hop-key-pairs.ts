@@ -106,6 +106,21 @@ const tally = (
   }
 };
 
+/** `1` where `order[v]` carries `label`; `undefined` for no label (every vertex passes). */
+const labelMask = (order: readonly Vertex[], label: string | undefined): Uint8Array | undefined => {
+  if (label === undefined) {
+    return undefined;
+  }
+
+  const mask = new Uint8Array(order.length);
+
+  for (let v = 0; v < order.length; v += 1) {
+    mask[v] = order[v].labels.has(label) ? 1 : 0;
+  }
+
+  return mask;
+};
+
 export const twoHopKeyPairCounts = (
   graph: Graph,
   levels: readonly Level[],
@@ -116,13 +131,18 @@ export const twoHopKeyPairCounts = (
   const back = csrFor(graph, first.forward, [first.type]);
   const ahead = csrFor(graph, !second.forward, [second.type]);
   const { order } = back;
+  // Item 3023: each label resolved ONCE per vertex into a mask — a `Set.has` per NEIGHBOUR in both passes was most of
+  // this rung's time at scale (`farOk` + `tally` ~60% of the profile, 200,000 nodes, fanout 8).
+  const sMask = labelMask(order, startLabel);
+  const zMask = labelMask(order, second.label);
+  const bMask = labelMask(order, first.label);
   const t: Tables = {
     back,
     ahead,
     order,
-    startOk: (s) => startLabel === undefined || order[s].labels.has(startLabel),
-    farOk: (z) => second.label === undefined || order[z].labels.has(second.label),
-    midOk: (b) => first.label === undefined || order[b].labels.has(first.label),
+    startOk: (s) => sMask === undefined || sMask[s] === 1,
+    farOk: (z) => zMask === undefined || zMask[z] === 1,
+    midOk: (b) => bMask === undefined || bMask[b] === 1,
   };
   const { live, sid, zid } = internPass(t, ids);
   const K = ids.keyCount();
