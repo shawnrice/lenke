@@ -134151,12 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3029: SHIPPED (~11x at BOTH scales, TS Gremlin) — item 3011's vertex-keyed `groupCount()` walks `chainCsrFor`'s flat tables with a dense array and a first-seen slot list per level, not a `Map` and an `adjacentEdges` generator per vertex: `out()x2.groupCount()` 806-808 -> 70-75 ms at 200,000 vertices / fanout 8, and 90-100 -> 8.6-9.4 ms at item 3011's own 50k row. CORRECTS item 3011's note
+
+### CORRECTION: ITEM 3011 BLAMED THE TALLY, AND IT WAS NOT THE TALLY
+
+Item 3011's entry said "what remains is the tally over 50,000 element keys and the output Map, not the walk". This
+item changed ONLY the walk and took the 50k row from 90-100 to 9 ms. So the walk was ~90% of it. That note is
+corrected here, and `verify-a-heading-against-the-source` applies to remainders as much as to headlines.
+
+### THE CHANGE (`denseOrderedWeights`, `packages/gremlin/src/executor/element-group-count.ts`)
+
+The order argument is item 3011's induction, unchanged: expand each level's DISTINCT vertices in first-seen order.
+The flat tables replay each vertex's bucket in set order (their own header's ordering argument), so walking a
+level's first-seen SLOT list over them meets the next level in the generic first-seen order. The output is a
+generator over the last level's slot list, fed to the same `tallyWeightedGroupCount`.
+
+SOUND ONLY where the tables are: `out` / `in` hops, and one named type or no two-type edge. Otherwise it answers
+`undefined` and the caller keeps `walkWeights`. `walkWeights` itself is unchanged, because item 3016's
+degree-filtered count still takes its order-free dense path from `degreeWhereCount`.
+
+### MEASURED (TS Gremlin, each row ALONE, arms asserted, alternated)
+
+```text
+                                              PRE            POST
+    200k/f8  out()x2.groupCount() element     808.1 / 806.3  69.9 / 74.8     200000 keys
+    50k/f4   out()x2.groupCount() element      89.9 / 100.3   8.6 / 9.4      50000 keys
+    200k/f8  Q both().both().dedup()  (ctl)    13.9 / 12.9   12.7 / 14.2
+```
+
+### TEETH
+
+`element-group-count.test.ts`'s matrix (eight chains × two heads, compared IN ORDER) now runs on TWO fixtures. Without
+the two-type edges, the untyped and two-type hop chains take the DENSE path; with them, they fall back. Before this,
+the fixture always had two-type edges, so those chains never reached the new code. 34 pass.
+
+Mutants, 16G cap (run against this file plus `degree-where-count.test.ts`):
+
+```text
+    entries emitted in SLOT order, not first-seen   19 fail     dense weight dropped          15 fail
+    multi-type guard dropped                         4 fail     start label ignored           10 fail
+```
+
+A MUTANT SCRIPT LEFT A MUTANT IN THE TREE: it had no final restore line, and the `cmp` after it caught the last
+mutant still in place. It was restored from the saved copy before anything was built on it
+(`ab-scripts-need-a-restore-trap`).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremlin 5484 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3028: SHIPPED (~13x at scale, TS Gremlin) — a SCALE census for Gremlin (200,000 vertices, fanout 8) found item 3010's per-traverser existence test at 2.3 s over a 1.6M stream; item 3016's walk-weight count now takes the EXISTENCE sub-plans too: `V().out('E').where(out('E').has('k', 1)).count()` 2282-2320 -> 175-187 ms
 
 ### FOUND BY a Gremlin scale census (`packages/native/gremlin-census-3028.ts`, 200,000 vertices, 1.6M edges)
 
 ```text
-    out()x2.groupCount()  element                 785.5   open (item 3011's order-preserving Map levels)
+    out()x2.groupCount()  element                 785.5   TAKEN by item 3029 (72 ms)
     out().where(in().count().is(gt(9))).count()    57.4
     group().by(k).by(outE().values(w).sum())      211.7
     out().where(out().has(k,1)).count()          2339.1   <- THIS ITEM
@@ -135103,7 +135151,7 @@ census script's mistake, kept so the A/B rows match.)
     x3 values(n).sum()  (ctl)          32.8 / 32.8   32.9 / 32.9
 ```
 
-What remains is the tally over 50,000 element keys and the output Map, not the walk.
+~~What remains is the tally over 50,000 element keys and the output Map, not the walk.~~ WRONG: it WAS the walk; item 3029 changed only the walk, 90-100 -> 9 ms.
 
 ### TEETH
 

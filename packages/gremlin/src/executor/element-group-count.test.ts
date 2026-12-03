@@ -10,7 +10,7 @@ import { Graph } from '@lenke/core';
 import { V, both, groupCount, hasLabel, identity, in_, out, toArray, traversal } from '../index.js';
 import { elementGroupCount } from './element-group-count.js';
 
-const build = (): Graph => {
+const build = (twoType = true): Graph => {
   const g = new Graph();
 
   // Ids inserted in a SHUFFLED order, so candidate order is not id order.
@@ -41,8 +41,12 @@ const build = (): Graph => {
   edge(5, 5, ['E']);
   edge(6, 9, ['E']);
   edge(6, 9, ['E']);
-  edge(10, 14, ['E', 'F']);
-  edge(12, 12, ['E', 'F']);
+
+  // Item 3029: WITHOUT these two-type edges, untyped and multi-label hops take the dense path too.
+  if (twoType) {
+    edge(10, 14, ['E', 'F']);
+    edge(12, 12, ['E', 'F']);
+  }
 
   return g;
 };
@@ -66,18 +70,23 @@ const entries = (rows: readonly unknown[]): [string, unknown][] =>
 describe('a vertex-keyed groupCount over vertex hops (item 3011)', () => {
   const g = build();
 
-  for (const [name, chain] of chains) {
-    for (const [hn, head] of [
-      ['V()', () => [V()]],
-      ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
-    ] as const) {
-      test(`${hn}.${name}.groupCount()`, () => {
-        const fast = traversal(...head(), ...chain(), groupCount());
-        const slow = traversal(...head(), ...chain(), identity(), groupCount());
+  for (const [gn, graph] of [
+    ['', g],
+    ['[no two-type] ', build(false)],
+  ] as const) {
+    for (const [name, chain] of chains) {
+      for (const [hn, head] of [
+        ['V()', () => [V()]],
+        ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+      ] as const) {
+        test(`${gn}${hn}.${name}.groupCount()`, () => {
+          const fast = traversal(...head(), ...chain(), groupCount());
+          const slow = traversal(...head(), ...chain(), identity(), groupCount());
 
-        expect(elementGroupCount(fast, g)).toBeDefined();
-        expect(entries(toArray(fast, g))).toEqual(entries(toArray(slow, g)));
-      });
+          expect(elementGroupCount(fast, graph)).toBeDefined();
+          expect(entries(toArray(fast, graph))).toEqual(entries(toArray(slow, graph)));
+        });
+      }
     }
   }
 

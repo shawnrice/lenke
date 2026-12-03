@@ -18,6 +18,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
+import { chainCsrFor } from './count-shortcut.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { tallyWeightedGroupCount } from './projection.js';
 import { bare, headOf } from './walk-count-reduce.js';
@@ -81,6 +82,71 @@ export const walkWeights = (
   return level;
 };
 
+/**
+ * Item 3029: `walkWeights` over `chainCsrFor`'s flat tables — a dense array per level plus each level's FIRST-SEEN slot
+ * list, instead of a `Map` and an `adjacentEdges` generator per vertex (786 ms at 200,000 vertices / fanout 8). The
+ * tables replay each vertex's bucket in set order (their header's ordering argument), so expanding the previous
+ * level's slots in first-seen order meets the next level in the generic first-seen order: the same induction as
+ * `walkWeights`. SOUND only where those tables are — `out` / `in` hops, and one named type or no two-type edge — so
+ * anything else answers `undefined` and the caller keeps `walkWeights`.
+ */
+const denseOrderedWeights = (
+  graph: Graph,
+  label: string | undefined,
+  hops: readonly VertexHop[],
+): Iterable<[Vertex, number]> | undefined => {
+  if (
+    hops.some((h) => h.kind === 'both' || (h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0))
+  ) {
+    return undefined;
+  }
+
+  const tables = hops.map((h) => chainCsrFor(graph, h.kind === 'out', h.labels));
+  const [{ vtx, slotOf }] = tables;
+  let ways = new Float64Array(vtx.length);
+  let seen: number[] = [];
+
+  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
+    const slot = slotOf.get(v);
+
+    if (slot !== undefined && ways[slot] === 0) {
+      ways[slot] = 1;
+      seen.push(slot);
+    }
+  }
+
+  for (const { memo } of tables) {
+    const { flat, off, len } = memo;
+    const next = new Float64Array(vtx.length);
+    const nextSeen: number[] = [];
+
+    for (const slot of seen) {
+      const m = ways[slot];
+
+      for (let i = off[slot], end = off[slot] + len[slot]; i < end; i += 1) {
+        const to = flat[i];
+
+        if (next[to] === 0) {
+          nextSeen.push(to);
+        }
+
+        next[to] += m;
+      }
+    }
+
+    ways = next;
+    seen = nextSeen;
+  }
+
+  const finalWays = ways;
+
+  return (function* () {
+    for (const slot of seen) {
+      yield [vtx[slot], finalWays[slot]] as [Vertex, number];
+    }
+  })();
+};
+
 export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const head = headOf(plan.steps);
   const last = plan.steps[plan.steps.length - 1];
@@ -101,5 +167,9 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
     return undefined;
   }
 
-  return [tallyWeightedGroupCount(walkWeights(graph, head.label, hops))];
+  return [
+    tallyWeightedGroupCount(
+      denseOrderedWeights(graph, head.label, hops) ?? walkWeights(graph, head.label, hops),
+    ),
+  ];
 };
