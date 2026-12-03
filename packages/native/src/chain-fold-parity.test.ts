@@ -62,7 +62,8 @@ const edgeLines = (): string[] => {
           labels: ['E'],
           from: `v${i}`,
           to: `v${(i * m + c) % NODES}`,
-          properties: {},
+          // Item 2973's edge weight (no existing shape reads an edge): integers, a stored null on some.
+          properties: { w: (i * m) % 13 === 4 ? null : ((i * m) % 5) - 1 },
         }),
       );
     }
@@ -184,6 +185,29 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     // Projection pages over the far node (item 2920 / 2922), sorted on every output column.
     queries.push(`${match} RETURN z.n AS n ORDER BY n DESC LIMIT 6`);
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
+  }
+
+  // Item 2973: chains whose RELATIONSHIP variables are read — aggregates over the last edge, and edge filters.
+  for (const match of [
+    'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P)',
+    'MATCH (a:P)-[r1:E]->(b:Q)-[r2:E]->(z:P)',
+    'MATCH (a:P)<-[r1:E]-(b:P)-[r2:E]->(z:P)',
+    'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(c:P)-[r3:E]->(z:P)',
+  ]) {
+    const lastRel = match.includes('r3') ? 'r3' : 'r2';
+
+    for (const where of [undefined, 'r1.w > 1', 'r1.w IS NOT NULL AND r2.w < 3']) {
+      for (const ret of [
+        'count(*) AS c',
+        `sum(${lastRel}.w) AS s`,
+        `min(${lastRel}.w) AS lo`,
+        `max(${lastRel}.w) AS hi`,
+        `avg(${lastRel}.w) AS m`,
+        `count(DISTINCT ${lastRel}.w) AS d`,
+      ]) {
+        queries.push(`${match}${where === undefined ? '' : ` WHERE ${where}`} RETURN ${ret}`);
+      }
+    }
   }
 
   for (const q of queries) {

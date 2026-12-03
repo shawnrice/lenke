@@ -134151,7 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2972: SHIPPED (~11x, TS GQL) — a chain's `WHERE a <> z` / `a = z` (start against far) under `count(*)` or one far-node aggregate, read off the walk counts by subtracting CLOSED walks: 3-hop `WHERE a <> z RETURN count(*)` 1541-1575 -> 135-137 ms, 2-hop `… sum(z.n)` 497 -> 36-42. ALSO FOUND by the first GQL census since items 2918-2938, not yet taken: an EDGE variable's `sum(r.w)` 511 ms and an edge-filtered `count(*)` 563 (the Gremlin twins of items 2954 / 2963)
+## Item 2973: SHIPPED (5-7x, TS GQL) — a chain whose RELATIONSHIP variables are read (edge filters in the `WHERE`, `count(*)` or one aggregate over the LAST relationship), from forward walk counts: 2-hop `sum(r.w)` 515-517 -> 75-76 ms, two edge filters under `count(*)` 530-540 -> 105-108. Census row two of the GQL census (item 2972). Headroom recorded: the Gremlin twin (item 2963) reaches 31 ms
+
+### THE MECHANISM (`detectChainEdgeFold` in `packages/gql/src/executor/chain-fold-levels.ts`)
+
+`edgeChainOf` reads two or more `[r:E]` segments, each one named type, `out` or `in`, and plain nodes. A `WHERE`
+is admitted only if each conjunct reads exactly ONE relationship variable, and that conjunct filters that segment's
+edges. A repeated variable declines.
+
+Each kept edge adds its source's walk count to its far end, over the vertex adjacency (`stepEdgeSegment`). Every
+segment names one type and reads one bucket, so an edge carrying two labels is seen once. `count(*)` sums the last
+counts. An aggregate over the LAST relationship goes through `foldLevel` itself, with the edges as its `order`,
+their source counts as `u`, and the relationship variable bound where it binds the far node. That gives the SAME
+null, DISTINCT and weighted-bail rules the vertex folds use. The walk recurrence is exact for the reason this
+module's header measured: a chain pattern counts WALKS.
+
+It SHARES the `chainFoldLevels` slot (`detectChainFoldLevels(...) ?? detectChainEdgeFold(...)`), and both fall
+through on `null`. TWO OR MORE SEGMENTS ONLY: the slot's being set disables `hopAggregate`, and the one-hop edge
+aggregates stay with it.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, `gql-census-2972.ts`, each row ALONE, arms alternated)
+
+```text
+                              PRE            POST
+    2h edge sum(r.w)          514.8 / 517.2  76.1 / 74.9      answers identical
+    2h edge filter count      529.7 / 539.6  105.2 / 107.5
+    3h max(z.n)  (ctl)          4.8 /   4.6    4.7 / 4.9
+```
+
+The rest of the cost is an `idx` Map lookup and a compiled-filter evaluation per edge. An unfiltered segment could
+ride the CSR tables as item 2969 did for Gremlin; not taken here.
+
+### TEETH
+
+`chain-edge-fold.test.ts` covers 16 shapes: every aggregate (including DISTINCT) over the last edge; one- and
+two-edge filters; an `F` segment; an `in` hop; start, middle and FAR labels under an aggregate; three segments. The
+fixture has integer, null and absent weights, a self-loop, a parallel pair and a TWO-LABEL edge. Each must equal
+the general path, reached by a vacuous node-variable conjunct the rung refuses. Also tested: non-vacuity, a route
+check through `compileLinear`, and five declines.
+
+Mutants, 16G cap:
+
+```text
+    edge filter ignored        6 fail     edge weight dropped         6 fail
+    cross-edge conjunct        1 fail     one segment admitted        1 fail
+    far label ignored          0 -> 2 fail (a labelled middle and far under an AGGREGATE were added: `count(*)`
+                                 alone is answered by `countShortcut` before this rung is reached)
+    repeated variable admitted 0: EQUIVALENT TODAY (an upstream lowering already declines the shape). KEPT, because
+                                 dropping it would be a silent wrong answer the moment that lowering changed.
+```
+
+THE PARITY MATRIX (item 2937) gains edge weights (integers and nulls; no existing shape reads an edge) and 72
+edge-variable shapes: four chains, three edge filters, six returns. It runs 1426 TS-vs-native shapes, all equal.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6500 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2910 / 0. No Rust change.
+
+## Item 2972: SHIPPED (~11x, TS GQL) — a chain's `WHERE a <> z` / `a = z` (start against far) under `count(*)` or one far-node aggregate, read off the walk counts by subtracting CLOSED walks: 3-hop `WHERE a <> z RETURN count(*)` 1541-1575 -> 135-137 ms, 2-hop `… sum(z.n)` 497 -> 36-42. ALSO FOUND by the first GQL census since items 2918-2938, ~~not yet taken: an EDGE variable's `sum(r.w)` 511 ms and an edge-filtered `count(*)` 563~~ item 2973 (75 / 105 ms)
 
 ### FOUND BY a TS GQL census (`packages/native/gql-census-2972.ts`, 50,000 nodes, fanout 4)
 

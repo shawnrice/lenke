@@ -2765,3 +2765,267 @@ export const orderedLevelRows = (
     return out;
   };
 };
+
+/** One segment of an edge-variable chain (item 2973): its type, direction, far label, variable and edge filter. */
+type EdgeSegment = {
+  readonly type: string;
+  readonly forward: boolean;
+  readonly label: string | undefined;
+  readonly relVar: string | undefined;
+  readonly filter: CompiledExpr | undefined;
+};
+
+/** The `WHERE`'s conjuncts. */
+const conjunctsOf = (where: Expr | undefined): readonly Expr[] => {
+  if (where === undefined) {
+    return [];
+  }
+
+  return where.kind === 'and' ? where.items : [where];
+};
+
+/**
+ * A two-or-more-segment chain whose RELATIONSHIP VARIABLES are read (item 2973) — `[r:E]` segments, a `WHERE` whose
+ * conjuncts each read ONE relationship variable (an edge filter), and `RETURN count(*)` or one aggregate over the
+ * LAST relationship's properties — or `null`. Item 2012's `chainShapeOf` refuses any relationship variable, so these
+ * fell to the path matcher: `sum(r.w)` over two hops 511 ms, two edge filters under `count(*)` 563.
+ */
+const edgeChainOf = (
+  m: Clause,
+): {
+  startLabel: string | undefined;
+  segments: EdgeSegment[];
+  lastRel: string | undefined;
+} | null => {
+  if (m.kind !== 'match' || m.optional || m.patterns.length !== 1) {
+    return null;
+  }
+
+  const [pattern] = m.patterns;
+  const { label: startLabel } = pattern.start;
+
+  if (
+    pattern.segments.length < 2 ||
+    pattern.pathVar !== undefined ||
+    (pattern.selector ?? 'walk') !== 'walk' ||
+    !plainNode(pattern.start) ||
+    (startLabel !== undefined && startLabel.kind !== 'label')
+  ) {
+    return null;
+  }
+
+  // A REPEATED variable is an equality constraint a walk count cannot see: decline. Its mutant SURVIVES today because
+  // an upstream lowering already declines the shape; the check stays, since dropping it would be a silent wrong answer
+  // the moment that lowering changes (item 2973).
+  const names = [pattern.start.variable];
+  const shapes: Omit<EdgeSegment, 'filter'>[] = [];
+
+  for (const { rel, node } of pattern.segments) {
+    const { label: type } = rel;
+    const { label } = node;
+
+    if (
+      !plainRel(rel) ||
+      !plainNode(node) ||
+      (rel.direction !== 'out' && rel.direction !== 'in') ||
+      type?.kind !== 'label' ||
+      (label !== undefined && label.kind !== 'label')
+    ) {
+      return null;
+    }
+
+    names.push(node.variable, rel.variable);
+    shapes.push({
+      type: type.name,
+      forward: rel.direction === 'out',
+      label: label?.name,
+      relVar: rel.variable,
+    });
+  }
+
+  const named = names.filter((n): n is string => n !== undefined);
+
+  if (new Set(named).size !== named.length || shapes.every((g) => g.relVar === undefined)) {
+    return null;
+  }
+
+  // Each conjunct must read exactly one relationship variable; it filters that segment's edges.
+  const filters = new Map<string, Expr[]>();
+
+  for (const conjunct of conjunctsOf(m.where)) {
+    const reads = freePredicateVars(conjunct);
+    const [only] = reads;
+
+    if (reads.size !== 1 || !shapes.some((g) => g.relVar === only)) {
+      return null;
+    }
+
+    filters.set(only, [...(filters.get(only) ?? []), conjunct]);
+  }
+
+  const segments = shapes.map((g) => {
+    const own = g.relVar === undefined ? [] : (filters.get(g.relVar) ?? []);
+    const filter =
+      own.length === 0
+        ? undefined
+        : compileExpr(own.length === 1 ? own[0] : { kind: 'and', items: own });
+
+    return { ...g, filter };
+  });
+
+  return { startLabel: startLabel?.name, segments, lastRel: shapes.at(-1)?.relVar };
+};
+
+/** One edge segment's forward step over the vertex adjacency: kept edges add their source's walks to their far end. */
+const stepEdgeSegment = (
+  order: readonly Vertex[],
+  idx: ReadonlyMap<Vertex, number>,
+  u: Float64Array,
+  segment: EdgeSegment,
+  env: FoldEnv,
+  visit?: (edge: { from: Vertex; to: Vertex }, w: number) => void,
+): Float64Array => {
+  const { type, forward, label, relVar, filter } = segment;
+  const next = new Float64Array(order.length);
+
+  for (let v = 0; v < order.length; v += 1) {
+    const w = u[v];
+    const bucket = w === 0 ? undefined : (forward ? order[v].adjFrom : order[v].adjTo)?.get(type);
+
+    if (bucket === undefined) {
+      continue;
+    }
+
+    for (const edge of bucket) {
+      const far = forward ? edge.to : edge.from;
+
+      if (label !== undefined && !far.labels.has(label)) {
+        continue;
+      }
+
+      if (filter !== undefined && relVar !== undefined) {
+        env.binding.set(relVar, edge);
+
+        if (asTruth(filter(env)) !== true) {
+          continue;
+        }
+      }
+
+      next[idx.get(far) ?? 0] += w;
+      visit?.(edge, w);
+    }
+  }
+
+  return next;
+};
+
+/**
+ * `count(*)` or one aggregate over the LAST relationship variable, over a chain of edge segments (item 2973), from
+ * forward walk counts: a kept edge adds its source's count to its far end, and the aggregate folds each kept
+ * LAST-segment edge with its source's count through `foldLevel` — the same fold, and so the same null, DISTINCT and
+ * weighted-bail rules, the vertex folds use, with the relationship variable bound where they bind the far node.
+ * A walk recurrence is exact here for the reason this module's header measured: a chain pattern counts WALKS.
+ * Only TWO OR MORE segments: the one-hop edge aggregates keep `hopAggregate`, which this slot's being set disables.
+ */
+export const detectChainEdgeFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const shape = edgeChainOf(m);
+  const proj = cret.projection;
+
+  if (
+    shape === null ||
+    !proj.aggregating ||
+    proj.items.length !== 1 ||
+    ret.projection.items.length !== 1 ||
+    (proj.groupKeys?.length ?? 0) > 0 ||
+    proj.skip !== undefined ||
+    proj.limit !== undefined ||
+    (proj.orderBy?.length ?? 0) > 0
+  ) {
+    return null;
+  }
+
+  const node = ret.projection.items[0].expr;
+  const star = node.kind === 'func' && node.name === 'count' && node.star && !node.distinct;
+  const agg =
+    node.kind === 'func' &&
+    !node.star &&
+    node.args.length === 1 &&
+    (node.name === 'sum' ||
+      node.name === 'avg' ||
+      node.name === 'min' ||
+      node.name === 'max' ||
+      node.name === 'count')
+      ? node
+      : undefined;
+
+  if (!star && (agg === undefined || shape.lastRel === undefined)) {
+    return null;
+  }
+
+  if (agg !== undefined) {
+    const reads = freePredicateVars(agg);
+
+    if (reads.size !== 1 || !reads.has(shape.lastRel ?? '')) {
+      return null;
+    }
+  }
+
+  const outName = proj.items[0].name;
+  const argFn = agg === undefined ? undefined : compileExpr(agg.args[0]);
+  const { startLabel, segments } = shape;
+
+  return (graph: Graph, params: Params) => {
+    const { order, idx } = csrFor(graph, false, [segments[0].type]);
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    let u: Float64Array = new Float64Array(order.length);
+
+    for (let v = 0; v < order.length; v += 1) {
+      u[v] = startLabel === undefined || order[v].labels.has(startLabel) ? 1 : 0;
+    }
+
+    for (const segment of segments.slice(0, -1)) {
+      u = stepEdgeSegment(order, idx, u, segment, env);
+    }
+
+    const edges: unknown[] = [];
+    const weights: number[] = [];
+    const last = stepEdgeSegment(order, idx, u, segments[segments.length - 1], env, (edge, w) => {
+      edges.push(edge);
+      weights.push(w);
+    });
+
+    if (argFn === undefined) {
+      let total = 0;
+
+      for (const w of last) {
+        total += w;
+      }
+
+      return [{ [outName]: total }];
+    }
+
+    const value = foldLevel({
+      u: Float64Array.from(weights),
+      order: edges as Vertex[],
+      name: agg!.name as FoldPass['name'],
+      distinct: Boolean(agg!.distinct),
+      argFn,
+      env,
+      binding,
+      farVar: shape.lastRel!,
+    });
+
+    return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
+  };
+};

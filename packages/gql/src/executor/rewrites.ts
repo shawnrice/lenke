@@ -36,6 +36,7 @@ import type {
 import { isSyntheticParam } from '../auto-param.js';
 import {
   detectChainDistinctLevels,
+  detectChainEdgeFold,
   detectChainFoldLevels,
   detectChainGroupedFoldLevels,
   detectChainStartGroupedFold,
@@ -3156,7 +3157,10 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    * `hopAggregate`. Moving that branch would put it ahead of a hot dispatch, which is the 1.12x
    * item 418 measured and the reason the decision above is taken at compile time too.
    */
-  const chainFoldLevels = detectChainFoldLevels(fast, clauses);
+  // Item 2973: the edge-variable chain shares this slot (both fall through on `null`); it needs two segments or more,
+  // so the one-hop edge aggregates this slot's being set would hand away from `hopAggregate` are not admitted.
+  const chainFoldLevels =
+    detectChainFoldLevels(fast, clauses) ?? detectChainEdgeFold(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   const groupedHopAggregate = detectGroupedHopAggregate(fast, clauses);
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
