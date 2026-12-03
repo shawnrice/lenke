@@ -2219,6 +2219,15 @@ const deepWidthReductions = (linear: CLinear, graph: Graph, params: Params): Row
     }
   }
 
+  // Item 2928: the start-keyed grouped fold. Falls through on `null` (a non-number reached `sum` / `avg`).
+  if (linear.chainStartGroupedFold) {
+    const rows = linear.chainStartGroupedFold(graph, params);
+
+    if (rows !== null) {
+      return rows;
+    }
+  }
+
   // Falls through on `null` — the composed walk's execution-time decline (item 2105).
   if (linear.chainGroupedCount) {
     const rows = linear.chainGroupedCount(graph, params);

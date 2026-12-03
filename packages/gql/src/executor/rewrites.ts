@@ -38,6 +38,7 @@ import {
   detectChainDistinctLevels,
   detectChainFoldLevels,
   detectChainGroupedFoldLevels,
+  detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
 } from './chain-fold-levels.js';
@@ -3162,6 +3163,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Only when `chainGroupedLevels` declines, so the shapes it takes keep exactly their route (item 2925).
     chainGroupedFoldLevels:
       chainGroupedLevels === null ? detectChainGroupedFoldLevels(fast, clauses) : null,
+    // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
+    chainStartGroupedFold:
+      chainGroupedLevels === null ? detectChainStartGroupedFold(fast, clauses) : null,
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
     hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),
     chainOrderedProjection: detectChainOrderedProjection(fast, clauses),

@@ -410,9 +410,15 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.n + d.n AS k, count(*) AS c',
       ['chainGroupedCount'],
     ],
+    // Item 2928: a START-keyed grouped sum of the far node takes the seeded-recurrence fold.
     [
-      'a grouped SUM over a START key stays off (chain)',
+      'a grouped SUM over a START key takes the start fold (chain)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, sum(d.n) AS s',
+      ['chainStartGroupedFold'],
+    ],
+    [
+      'a grouped MIN over a START key stays off (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, min(d.n) AS s',
       [],
     ],
     [
@@ -811,7 +817,7 @@ describe('every fast-path detector fires for its own shape', () => {
 
   // Every one is covered by the table above. Asserted rather than claimed, so a
   // detector added later without a route case fails HERE instead of going unguarded.
-  it('covers all forty detectors', () => {
+  it('covers all forty-one detectors', () => {
     const covered = new Set(CASES.flatMap(([, , want]) => want));
     const all = new Set(
       Object.keys(
@@ -830,7 +836,8 @@ describe('every fast-path detector fires for its own shape', () => {
     // 37 -> 38 at item 2151 (`shortestEndpointCount`).
     // 38 -> 39 at item 2803 (`varLengthProjection`).
     // 39 -> 40 at item 2925 (`chainGroupedFoldLevels`).
-    expect(all.size).toBe(40);
+    // 40 -> 41 at item 2928 (`chainStartGroupedFold`).
+    expect(all.size).toBe(41);
   });
 });
 

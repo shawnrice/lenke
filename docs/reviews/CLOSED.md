@@ -134151,7 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms; it works there too, but sits beside `groupedHopAggregate`), and START- or middle-keyed sums (`a.k AS g, sum(z.n)`, ~490 ms, any length)
+## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed `min` / `max` / DISTINCT (1884-2123, not a sum over walks), a middle-node key, and WHERE / ORDER BY / window forms
+
+### THE MECHANISM
+
+`walksFromStart` runs `f_i(v) = Σ over v -> w of f_{i+1}(w)` back from a far level seeded with 1, and answers the
+walk count from each start. Seeded with `x(z)` it answers `Σ over the walks from v of x(end)`; seeded with
+`[x(z) non-null]`, the number of those walks with a value. A start-keyed group's `sum` is the sum of its starts'
+first vector, `count(x)` the second, `count(*)` the unseeded one, and `avg` the ratio. This is exact, because the
+key reads only the start (so all of a start's walks land in its group) and the argument reads only the far node.
+Floats re-associate within item 2401's contract.
+
+### THE CHANGE (`packages/gql/src/executor`)
+
+- `chain-fold-levels.ts`: `walksFromStart` takes an optional seed vector (other callers unchanged). New
+  `detectChainStartGroupedFold`, which:
+  - requires one start-only key (computed allowed) and one or more of `count(*)` / `count(x)` / `sum(x)` /
+    `avg(x)` with `x` reading only the far node, over 2+ segments, with no WHERE;
+  - at run time runs a forward `levelWalk` first and evaluates `x` ONLY on far vertices a walk reaches, and the
+    key only on starts with a walk. An unreachable vertex whose `x` would raise therefore raises on neither path.
+  - A non-number reaching `sum` / `avg` returns `null`, so the general path raises its own error.
+- `rewrites.ts` / `core.ts` / `clauses.ts`: built only when `chainGroupedLevels` declines (start-keyed
+  `count(*)` alone stays there), and dispatched after `chainGroupedFoldLevels`.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; group counts identical)
+
+```text
+                                                PRE               POST
+    x2 RETURN a.k AS g, sum(z.n)                 469.8 /  478.4    20.5 / 21.3
+    x3 RETURN a.k AS g, sum(z.n)                1970.1 / 1956.1    15.7 / 20.8
+    x3 RETURN a.k AS g, count(z.k)              1917.1 / 1922.7    16.3 / 12.8
+    x3 RETURN a.n % 10 AS g, avg(z.n), count(*) 2115.5 / 2097.6    23.7 / 28.1
+    x3 RETURN a.k AS g, min(z.n)  (declines)    2123.3 / 2085.9  1909.6 / 1884.4
+    x3 RETURN a.k AS g, count(*)  (ctl)            6.0 /    5.4     5.8 /  5.1
+```
+
+### TEETH
+
+`chain-start-grouped-fold.test.ts` (new): seven `RETURN`s at 2 and 3 hops, each asserting the route and comparing
+as a multiset against the general path. The `RETURN`s cover multiple aggregates in one row, computed keys and
+arguments, and the key placed after the aggregate. The fixture holds stored nulls, absent keys, item 2790's
+look-alike start keys, an isolated chain whose every walk ends on a null value (`sum` 0, `avg` null), a dead-end
+start (no walks, so no group), and an UNREACHED vertex whose `z.s * 2` raises. Also tested: a `sum` over strings
+raising the general path's own error, and the declines.
+
+`routes-fired.test.ts`: the START-key `sum` case (item 2925's "stays off") now names this rung, joined by a
+start-key `min` that stays off. The detector count went 40 -> 41.
+
+Mutants, whole gql suite, 16G cap, on a clean baseline:
+
+```text
+    x evaluated on UNREACHED vertices           1 fail
+    starts with no walk admitted                0 -> 12 (after the dead-end start was added)
+    sum seed is 1, not x                       12 fail
+    avg of an all-null group answers 0          0 -> 5  (after the isolated null chain was added)
+    key reading a non-start variable admitted   3 fail  (the first attempt's anchor missed; re-run)
+    non-number bail removed                     1 fail
+    count(x) reads the walk count              4 fail
+    seed ignored in walksFromStart             15 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6188 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms; it works there too, but sits beside `groupedHopAggregate`), and ~~START-~~ or middle-keyed sums (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
 
 ### PRICED, THEN ONE FLOOR CHOSEN
 

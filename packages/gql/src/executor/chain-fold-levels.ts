@@ -1247,6 +1247,9 @@ const walksFromStart = (
   graph: Graph,
   levels: readonly Level[],
   startLabel: string | undefined,
+  // Item 2928: a per-far-vertex WEIGHT in place of 1, indexed by the same `order`. Seeded with `x(z)` the
+  // recurrence answers `Σ over the walks from v of x(end)`, not just their count.
+  seed?: Float64Array,
 ): { f: Float64Array; order: readonly Vertex[] } => {
   const first = csrFor(graph, !levels[0].forward, [levels[0].type]);
   const n = first.order.length;
@@ -1255,7 +1258,7 @@ const walksFromStart = (
   let prev = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    f[v] = last === undefined || first.order[v].labels.has(last) ? 1 : 0;
+    f[v] = last === undefined || first.order[v].labels.has(last) ? (seed?.[v] ?? 1) : 0;
   }
 
   for (let i = levels.length - 1; i >= 0; i -= 1) {
@@ -1677,6 +1680,239 @@ export const detectChainGroupedFoldLevels = (
         }
 
         row[names[i]] = value;
+      }
+
+      rows.push(row);
+    }
+
+    return rows;
+  };
+};
+
+type StartFoldAgg = {
+  readonly name: 'count' | 'sum' | 'avg';
+  readonly argFn?: (env: FoldEnv) => unknown;
+};
+
+/** An aggregate this rung folds from seeded walk counts, or `null`: `count(*)`, `count(x)`, `sum(x)`, `avg(x)`. */
+const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
+  if (expr.kind !== 'func' || expr.distinct) {
+    return null;
+  }
+
+  if (expr.star) {
+    return expr.name === 'count' ? { name: 'count' } : null;
+  }
+
+  const { name, args } = expr;
+
+  if ((name !== 'count' && name !== 'sum' && name !== 'avg') || args.length !== 1) {
+    return null;
+  }
+
+  const reads = freePredicateVars(expr);
+
+  return reads.size === 1 && reads.has(farVar) ? { name, argFn: compileExpr(args[0]) } : null;
+};
+
+/**
+ * `MATCH <chain of 2+ segments> RETURN <start-only key> AS g, <count / sum / avg of the far node>` GROUPED, from
+ * SEEDED backward recurrences (item 2928): `walksFromStart` seeded with `x(z)` gives each start `v` the sum of
+ * `x` over its walks, seeded with `[x(z) non-null]` the number of those walks with a value, and unseeded the walk
+ * count. A group's `sum` is the sum of its starts' first vector, `count(x)` of the second, `count(*)` of the third,
+ * and `avg` the ratio, so no path is materialized.
+ *
+ * WHY IT IS THE SAME ANSWER: the key reads only the start, so a start's walks all land in its group; an aggregate
+ * reads only the far node, so a walk contributes `x(end)`. The general path's group is the multiset of `x(end)`
+ * over the group's walks, and these are its sum, its non-null count and its row count. Floats re-associate,
+ * within item 2401's contract. Keys compare under `valueKey`'s equivalence (`objectKeyInterner`).
+ *
+ * EVALUATION IS CONFINED TO WHAT THE GENERAL PATH EVALUATES: `x` only on far vertices some walk REACHES (a forward
+ * `levelWalk` first), and the key only on starts with at least one walk. An unreachable vertex whose `x` would
+ * raise therefore cannot raise here either. A non-number reaching `sum` / `avg` hands the query back (`null`), so
+ * the general path raises its own error.
+ *
+ * NOT min / max / DISTINCT (not sums over walks), not a WHERE, ORDER BY, window, HAVING or explicit GROUP BY yet.
+ * `count(*)` ALONE is `chainGroupedLevels`', which `compileLinear` builds first.
+ */
+export const detectChainStartGroupedFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const { projection } = ret;
+
+  if (
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    !cret.projection.aggregating
+  ) {
+    return null;
+  }
+
+  const shape = chainShapeOf(m, 2);
+
+  if (shape === null) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const startVar = pattern.start.variable;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (startVar === undefined || farVar === undefined || startVar === farVar) {
+    return null;
+  }
+
+  let keyAt = -1;
+  const aggs: (StartFoldAgg | undefined)[] = [];
+
+  for (const [i, item] of projection.items.entries()) {
+    const agg = startFoldAggOf(item.expr, farVar);
+
+    if (agg !== null) {
+      aggs.push(agg);
+      continue;
+    }
+
+    const reads = freePredicateVars(item.expr);
+
+    if (
+      keyAt !== -1 ||
+      cret.projection.items[i].isAgg ||
+      reads.size !== 1 ||
+      !reads.has(startVar)
+    ) {
+      return null;
+    }
+
+    keyAt = i;
+    aggs.push(undefined);
+  }
+
+  if (keyAt === -1 || aggs.length < 2) {
+    return null;
+  }
+
+  const keyFn = compileExpr(projection.items[keyAt].expr);
+  const names = cret.projection.items.map((it) => it.name);
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const { u: reach, order } = levelWalk(graph, levels, startLabel);
+    const n = order.length;
+    // Per aggregate: the seed vectors its group values are built from (`count(*)` needs none).
+    const seeds = aggs.map((agg) => {
+      if (agg?.argFn === undefined) {
+        return undefined;
+      }
+
+      return { sum: new Float64Array(n), have: new Float64Array(n) };
+    });
+
+    for (let v = 0; v < n; v += 1) {
+      if (reach[v] === 0) {
+        continue;
+      }
+
+      binding.set(farVar, order[v]);
+
+      for (const [i, agg] of aggs.entries()) {
+        const seed = seeds[i];
+
+        if (agg?.argFn === undefined || seed === undefined) {
+          continue;
+        }
+
+        const x = agg.argFn(env);
+
+        if (x === null || x === undefined) {
+          continue;
+        }
+
+        if (agg.name !== 'count') {
+          if (typeof x !== 'number') {
+            return null;
+          }
+
+          seed.sum[v] = x;
+        }
+
+        seed.have[v] = 1;
+      }
+    }
+
+    const walks = walksFromStart(graph, levels, startLabel).f;
+    const folded = seeds.map((seed, i) =>
+      seed === undefined
+        ? undefined
+        : {
+            sum:
+              aggs[i]!.name === 'count'
+                ? undefined
+                : walksFromStart(graph, levels, startLabel, seed.sum).f,
+            have: walksFromStart(graph, levels, startLabel, seed.have).f,
+          },
+    );
+    const groupId = objectKeyInterner();
+    const groups = new Map<unknown, { key: unknown; acc: Float64Array }>();
+    // Per item: [walks, Σ x, non-null count]; only the slots an item reads are used.
+    const width = aggs.length * 3;
+
+    for (let v = 0; v < n; v += 1) {
+      if (walks[v] === 0) {
+        continue;
+      }
+
+      binding.set(startVar, order[v]);
+
+      const key = keyFn(env);
+      const id = groupId(key);
+      let group = groups.get(id);
+
+      if (group === undefined) {
+        group = { key, acc: new Float64Array(width) };
+        groups.set(id, group);
+      }
+
+      for (const [i, f] of folded.entries()) {
+        group.acc[i * 3] += walks[v];
+
+        if (f !== undefined) {
+          group.acc[i * 3 + 1] += f.sum?.[v] ?? 0;
+          group.acc[i * 3 + 2] += f.have[v];
+        }
+      }
+    }
+
+    const rows: Row[] = [];
+
+    for (const { key, acc } of groups.values()) {
+      const row: Row = {};
+
+      for (const [i, agg] of aggs.entries()) {
+        if (agg === undefined) {
+          row[names[i]] = key;
+        } else if (agg.argFn === undefined) {
+          row[names[i]] = acc[i * 3];
+        } else if (agg.name === 'count') {
+          row[names[i]] = acc[i * 3 + 2];
+        } else if (agg.name === 'sum') {
+          row[names[i]] = acc[i * 3 + 2] === 0 ? 0 : acc[i * 3 + 1];
+        } else {
+          row[names[i]] = acc[i * 3 + 2] === 0 ? null : acc[i * 3 + 1] / acc[i * 3 + 2];
+        }
       }
 
       rows.push(row);
