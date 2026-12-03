@@ -19,8 +19,11 @@ import {
   groupCount,
   hasLabel,
   identity,
+  dedupe,
   in_ as inV,
+  max,
   mean,
+  min,
   out,
   Scope,
   select,
@@ -298,6 +301,98 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     );
 
     expect(taggedStartGroupCount(plan, g)).toEqual(toArray(generic, g));
+  });
+
+  // Item 2949: `values(n).min()` / `.max()` and `dedup().count()` after the select, start and middle tags.
+  for (const tail of [
+    ['values(n).min()', () => [values('n'), min()]],
+    ['values(n).max()', () => [values('n'), max()]],
+    ['dedup().count()', () => [dedupe(), count()]],
+  ] as const) {
+    for (const pre of [0, 1]) {
+      for (const post of [1, 2]) {
+        test(`${tail[0]}: ${pre} x out(E) as(t) ${post} x out(E) select(t)`, () => {
+          const before = Array.from({ length: pre }, () => out('E'));
+          const after = Array.from({ length: post }, () => out('E'));
+          const fused = traversal(V(), ...before, as_('t'), ...after, select('t'), ...tail[1]());
+          const generic = traversal(
+            V(),
+            identity(),
+            ...before,
+            as_('t'),
+            ...after,
+            select('t'),
+            ...tail[1](),
+          );
+          const got = taggedStartGroupCount(fused, g);
+
+          expect(got).not.toBeUndefined();
+          expect(got).toEqual(toArray(generic, g));
+        });
+      }
+    }
+  }
+
+  test('min/max: strings under the total order, and a -0 / 0 tie keeps the first-seen value', () => {
+    const t = new Graph();
+
+    for (const [id, n] of [
+      ['a', 0],
+      ['b', -0],
+      ['c', 'zeta'],
+      ['d', 'alpha'],
+    ] as const) {
+      t.addVertex({ id, labels: ['P'], properties: { n, m: typeof n === 'number' ? n : 1 } });
+    }
+
+    for (const [i, from] of ['a', 'b', 'c', 'd'].entries()) {
+      t.addEdge({
+        id: `e${i}`,
+        from: t.getVertexById(from)!,
+        to: t.getVertexById('a')!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+
+    for (const [key, reducer] of [
+      ['n', min],
+      ['n', max],
+      ['m', min],
+      ['m', max],
+    ] as const) {
+      const fused = traversal(V(), as_('t'), out('E'), select('t'), values(key), reducer());
+      const generic = traversal(
+        V(),
+        identity(),
+        as_('t'),
+        out('E'),
+        select('t'),
+        values(key),
+        reducer(),
+      );
+      const [got] = taggedStartGroupCount(fused, t) ?? [];
+      const [want] = toArray(generic, t);
+
+      expect(Object.is(got, want)).toBe(true);
+    }
+  });
+
+  test('min/max decline a list value (values(k) of a list is not one value); the pipeline still answers', () => {
+    const fused = traversal(V(), as_('t'), out('E'), select('t'), values('k'), min());
+    const generic = traversal(V(), identity(), as_('t'), out('E'), select('t'), values('k'), min());
+
+    expect(taggedStartGroupCount(fused, g)).toBeUndefined();
+    expect(JSON.stringify(toArray(fused, g))).toBe(JSON.stringify(toArray(generic, g)));
+  });
+
+  test('dedup().count() declines a dedup with a by or labels, and a local count', () => {
+    for (const plan of [
+      traversal(V(), as_('t'), out('E'), select('t'), dedupe().by('k'), count()),
+      traversal(V(), as_('t'), out('E'), select('t'), dedupe(), count(Scope.local)),
+    ]) {
+      expect(taggedStartGroupCount(plan, g)).toBeUndefined();
+    }
   });
 
   // Item 2944: `group().by(k).by(count())` is `groupCount().by(k)` (item 2939), and takes this rung too.

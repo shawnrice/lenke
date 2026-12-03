@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: start-tag `group().by(k).by(values(n).sum())` 1217 ms, `both().both().values(n).sum()` 859 ms (its `count()` is 0.0), `fold().unfold().count()` 997 ms, and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
+
+### FOUND BY a fourth TS Gremlin chain census (`packages/native/gremlin-census-2949.ts`, 50,000 nodes, fanout 4)
+
+```text
+    as(a) x3 select(a).values(n).max()                    907.4   <- THIS ITEM
+    as(a) x3 select(a).values(n).min()                    908.2   <- THIS ITEM
+    as(a) x3 select(a).dedup().count()                    933.2   <- THIS ITEM
+    as(a) x3 select(a).group().by(k).by(values(n).sum()) 1216.6   open
+    x1 as(b) x2 select(b).values(n).mean()                  9.6   (item 2948)
+    x3 dedup().count()                                     73.8
+    x3 groupCount().by(k)                                  38.0
+    x3 values(n).dedup().count()                           67.3
+    repeat(out).times(3).dedup().count()                   79.6
+    repeat(out).emit().times(3).count()                  RAISES   open (item 574's emit divergence)
+    both x2 count()                                         0.0
+    both x2 values(n).sum()                               859.0   open
+    x3 fold().unfold().count()                            996.6   open (tests use it as an ORACLE: switch first)
+```
+
+### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+
+- `min` / `max` (`firstSeenExtreme`): a walk count only repeats a value, and repeating a value cannot move an
+  extreme. So the rung reduces each SELECTED vertex once, with `aggregateComparable`'s rules: nulls and absent
+  keys skipped, `compareTotal`, and the first-seen value kept on a tie. The pairs arrive in the generic
+  pipeline's first-seen order (items 2943 and 2947), so a `-0` / `0` tie resolves the same way. A non-primitive
+  value DECLINES, since `values(k)` of a list property is not one value.
+- `dedup().count()` (no `by`, no labels, global count) is the number of selected vertices.
+
+### MEASURED (TS Gremlin, arms alternated, markers asserted)
+
+```text
+                                          PRE              POST
+    as(a) x3 select(a).values(n).max()    956.8 / 940.3    3.4 / 4.3
+    as(a) x3 select(a).values(n).min()    955.3 / 952.3    2.4 / 2.4
+    as(a) x3 select(a).dedup().count()    958.3 / 950.7    1.9 / 2.3
+```
+
+THE CONTROL READ 37.7 -> 46 ms IN-SWEEP, and it was process state, not cost. In the pre arm, three seconds of
+generic work ran before the control row; in the post arm it did not. Measured alone in its own process (`ONLY=`),
+three rounds per arm: post 38.7 / 37.0 / 37.1, pre 36.6 / 37.8 / 37.0.
+
+### TEETH
+
+`tagged-start-group-count.test.ts`: the three tails at start and middle tags, one or two hops after, must take the
+rung and equal the generic pipeline. Also tested:
+
+- strings and a `-0` / `0` tie, compared with `Object.is`;
+- a list-valued key declines, and the pipeline still answers;
+- `dedup().by(k)` and `count(local)` decline.
+
+Mutants, 16G cap, all caught:
+
+```text
+    the tie keeps the LAST value          1 fail
+    lists admitted                        1 fail
+    min/max null not skipped              8 fail
+    numeric compare, not total order      1 fail
+    dedup counts walks                    4 fail
+    dedup by admitted                     1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3383 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2948: SHIPPED (~310x, TS Gremlin) — a tagged `…as(t).<hops>.select(t).values(k).sum()` / `.mean()` (start or middle tag) from WALK COUNTS, BIT-identical by an exactness argument rather than item 2401's precision contract: `as(a).out()x3.select(a).values(n).sum()` 967-977 -> 3.1 ms
 
 ### THE MECHANISM

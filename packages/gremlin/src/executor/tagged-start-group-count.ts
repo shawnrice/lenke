@@ -1,6 +1,7 @@
 import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { compareTotal } from '../predicates.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { tallyWeightedGroupCount } from './projection.js';
 import { NO_VALUE } from './runtime.js';
@@ -42,7 +43,7 @@ type Shape = {
   readonly pre: number;
   readonly hops: readonly HopStep[];
   readonly key: string;
-  readonly reduce?: 'sum' | 'mean';
+  readonly reduce?: 'sum' | 'mean' | 'min' | 'max' | 'dedupeCount';
 };
 
 const isHop = (step: Step | undefined): step is HopStep =>
@@ -75,9 +76,22 @@ const tailOf = (
 
   if (first.kind === 'values') {
     return first.keys.length === 1 &&
-      (reducer?.kind === 'sum' || reducer?.kind === 'mean') &&
+      (reducer?.kind === 'sum' ||
+        reducer?.kind === 'mean' ||
+        reducer?.kind === 'min' ||
+        reducer?.kind === 'max') &&
       reducer.scope !== 'local'
       ? { key: first.keys[0], reduce: reducer.kind }
+      : undefined;
+  }
+
+  // Item 2949: `dedup().count()` of the selected vertex is how many distinct vertices are selected at all.
+  if (first.kind === 'dedupe') {
+    return (first.labels ?? []).length === 0 &&
+      (first.bys ?? []).length === 0 &&
+      reducer?.kind === 'count' &&
+      reducer.scope !== 'local'
+      ? { key: '', reduce: 'dedupeCount' }
       : undefined;
   }
 
@@ -240,8 +254,22 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
   const pairs =
     pre === 0 ? startPairs() : middlePairs({ flat, off, len }, n, pre, f, isStart, keyOf);
 
-  return reduce === undefined
-    ? [tallyWeightedGroupCount(pairs)]
+  if (reduce === undefined) {
+    return [tallyWeightedGroupCount(pairs)];
+  }
+
+  if (reduce === 'dedupeCount') {
+    let distinct = 0;
+
+    for (const _ of pairs) {
+      distinct += 1;
+    }
+
+    return [distinct];
+  }
+
+  return reduce === 'min' || reduce === 'max'
+    ? firstSeenExtreme(pairs, reduce)
     : exactWeightedReduce(pairs, reduce);
 };
 
@@ -368,4 +396,45 @@ const exactWeightedReduce = (
   }
 
   return [reduce === 'sum' ? total : total / count];
+};
+
+/**
+ * `values(k).min()` / `.max()` over the selected vertices (item 2949): a weight only repeats a value, and repeating
+ * a value cannot move an extreme, so the walk counts reduce to "selected at all". The rules are
+ * `aggregateComparable`'s: nulls and absent keys skipped, the engine's total order, and the FIRST-SEEN value kept
+ * on a tie (`-0` against `0`). The pairs arrive in the generic pipeline's first-seen order, so the tie goes the
+ * same way.
+ *
+ * A non-primitive value DECLINES: `values(k)` of a list property is not one value, and a stored `undefined` is
+ * owner question 2916's.
+ */
+const firstSeenExtreme = (
+  pairs: Iterable<readonly [unknown, number]>,
+  kind: 'min' | 'max',
+): unknown[] | undefined => {
+  let best: unknown = null;
+  let seen = false;
+
+  for (const [x, w] of pairs) {
+    if (x === NO_VALUE || x === null || w === 0) {
+      continue;
+    }
+
+    if (x === undefined || typeof x === 'object' || typeof x === 'function') {
+      return undefined;
+    }
+
+    if (!seen) {
+      best = x;
+      seen = true;
+    } else {
+      const c = compareTotal(x, best);
+
+      if (kind === 'min' ? c < 0 : c > 0) {
+        best = x;
+      }
+    }
+  }
+
+  return [best];
 };
