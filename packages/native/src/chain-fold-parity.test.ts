@@ -1,0 +1,209 @@
+// TS-vs-native parity for the CHAIN FOLD FAMILY (items 2918-2936), which no fuzzer generates (item 2937).
+//
+// WHY THIS FILE EXISTS. Items 2918-2936 added or widened ten level-walk rungs in the TS engine: grouped and
+// ungrouped folds keyed on the start, a middle or the far node, with DISTINCT, WHERE gates, ORDER BY and windows.
+// Item 2935 then found a WRONG ANSWER that item 2926 had shipped — `RETURN sum(z.n) AS s, count(*) AS c` answered
+// as a GROUP BY on `s` — while `bun run fuzz` stayed green throughout: no generator pairs a second aggregate with
+// `count(*)` over a chain, or puts a key on a middle node, or gates a fold with a start conjunct. A green sweep
+// over shapes nobody generates says nothing (`fuzzer-blind-to-one-column-group`).
+//
+// So the family gets an explicit MATRIX, enumerated rather than sampled: chain length x key position x aggregate
+// set x WHERE gate x order / window. Native is the oracle the TS rungs must agree with, whatever rung answers.
+// Rows compare as MULTISETS (row order is unspecified), floats to item 2401's precision contract (1e-9 relative),
+// COLUMN order and ROW COUNT exactly. Every RETURN item is aliased: unaliased names are item 2919's open question.
+import { describe, expect, test } from 'bun:test';
+
+import { Graph } from '@lenke/core';
+import { query as tsQuery } from '@lenke/gql';
+import { deserialize as tsDeserialize } from '@lenke/serialization';
+
+import { columnOrderOf, nativeBackend, nativeReady } from './conformance-harness.js';
+import { graphFromNdjson } from './graph.js';
+
+// ---- the fixture: deterministic, branching, with every value a fold might treat differently ----
+
+const NODES = 41;
+const KS: unknown[] = [0, 1, 2, 3, '2', [1, 2], '[n1,n2,]', true, null];
+
+const nodeLine = (i: number): string => {
+  const properties: Record<string, unknown> = { n: (i * 13) % 17, f: ((i * 7) % 11) / 4 };
+  const k = KS[i % KS.length];
+
+  // 1 in 6 has no `k` at all (ABSENT), distinct from the stored null in KS.
+  if (i % 6 !== 5) {
+    properties.k = k;
+  }
+
+  if (i % 10 === 3) {
+    properties.n = null;
+  }
+
+  return JSON.stringify({
+    type: 'node',
+    id: `v${i}`,
+    labels: i % 4 === 0 ? ['P', 'Q'] : ['P'],
+    properties,
+  });
+};
+
+const edgeLines = (): string[] => {
+  const out: string[] = [];
+
+  for (let i = 0; i < NODES; i += 1) {
+    // 5 and 11 are coprime with 41, so the targets spread (CLAUDE.md: count the distinct endpoints).
+    for (const [m, c] of [
+      [5, 3],
+      [11, 7],
+    ]) {
+      out.push(
+        JSON.stringify({
+          type: 'edge',
+          id: `e${i}-${m}`,
+          labels: ['E'],
+          from: `v${i}`,
+          to: `v${(i * m + c) % NODES}`,
+          properties: {},
+        }),
+      );
+    }
+  }
+
+  return out;
+};
+
+const NDJSON = [...Array.from({ length: NODES }, (_, i) => nodeLine(i)), ...edgeLines()].join('\n');
+
+// ---- the matrix ----
+
+const CHAINS: [name: string, match: string, middles: string[]][] = [
+  ['1 hop', 'MATCH (a:P)-[:E]->(z:P)', []],
+  ['2 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)', ['b']],
+  ['3 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P)', ['b', 'c']],
+  ['3 hops, labelled middle', 'MATCH (a:P)-[:E]->(b:Q)-[:E]->(c:P)-[:E]->(z:P)', ['b', 'c']],
+];
+
+const keysFor = (middles: string[]): (string | undefined)[] => [
+  undefined,
+  'a.k',
+  'z.k',
+  'a.n % 3',
+  'z.n % 4',
+  ...middles.slice(0, 1).map((m) => `${m}.k`),
+];
+
+const AGGS = [
+  'count(*) AS c',
+  'sum(z.n) AS s',
+  'sum(z.n) AS s, count(*) AS c',
+  'count(z.k) AS ck, avg(z.f) AS m',
+  'min(z.n) AS lo, max(z.f) AS hi',
+  'count(DISTINCT z.k) AS d',
+  'sum(DISTINCT z.n) AS sd, avg(DISTINCT z.f) AS ad',
+  'max(a.n) AS m, count(*) AS c',
+];
+
+const WHERES = [undefined, 'a.n > 5', 'z.n > 3', 'a.n > 5 AND z.k IS NOT NULL', 'z.f < 2'];
+
+type Row = Record<string, unknown>;
+
+/** Numbers to 9 significant digits (item 2401's contract), `-0` as `0`, so floats compare to precision. */
+const canon = (rows: readonly Row[]): string[] =>
+  rows
+    .map((r) =>
+      JSON.stringify(r, (_k, v: unknown) => {
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          return v;
+        }
+
+        return v === 0 ? 0 : Number(v.toPrecision(9));
+      }),
+    )
+    .sort();
+
+const outcome = (run: () => unknown): { rows?: Row[]; error?: true } => {
+  try {
+    return { rows: run() as Row[] };
+  } catch {
+    return { error: true };
+  }
+};
+
+const suite = nativeReady ? describe : describe.skip;
+
+suite('chain fold family: TS vs native (item 2937)', () => {
+  const nativeGraph = graphFromNdjson(nativeBackend(), NDJSON);
+  const tsGraph = tsDeserialize(NDJSON, 'ndjson', new Graph());
+
+  test('the fixture branches: most vertices have an in-edge, and 3-hop chains are plentiful', () => {
+    const [{ t }] = tsQuery(
+      tsGraph,
+      'MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT z) AS t',
+    ) as Row[];
+    const [{ c }] = tsQuery(
+      tsGraph,
+      'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN count(*) AS c',
+    ) as Row[];
+
+    expect(t).toBeGreaterThan(30);
+    expect(c).toBeGreaterThan(200);
+  });
+
+  const queries: string[] = [];
+
+  for (const [, match, middles] of CHAINS) {
+    for (const key of keysFor(middles)) {
+      for (const aggs of AGGS) {
+        for (const where of WHERES) {
+          const ret = key === undefined ? aggs : `${key} AS g, ${aggs}`;
+
+          queries.push(`${match}${where === undefined ? '' : ` WHERE ${where}`} RETURN ${ret}`);
+        }
+      }
+
+      // Ordered and windowed forms, once per key: sorted on the key (unique per group) so the page is total.
+      if (key !== undefined) {
+        queries.push(`${match} RETURN ${key} AS g, sum(z.n) AS s ORDER BY g`);
+        queries.push(
+          `${match} RETURN ${key} AS g, count(*) AS c, max(z.n) AS m ORDER BY g DESC LIMIT 3`,
+        );
+        queries.push(
+          `${match} WHERE z.n > 2 RETURN ${key} AS g, sum(z.n) AS s ORDER BY g SKIP 1 LIMIT 2`,
+        );
+      }
+    }
+
+    // Projection pages over the far node (item 2920 / 2922), sorted on every output column.
+    queries.push(`${match} RETURN z.n AS n ORDER BY n DESC LIMIT 6`);
+    queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
+  }
+
+  for (const q of queries) {
+    test(q, () => {
+      const ts = outcome(() => tsQuery(tsGraph, q));
+      const nat = outcome(() => nativeGraph.query(q));
+
+      // Both raise, or neither does.
+      expect(ts.error === true).toBe(nat.error === true);
+
+      if (ts.rows === undefined || nat.rows === undefined) {
+        return;
+      }
+
+      expect(ts.rows.length).toBe(nat.rows.length);
+
+      if (ts.rows.length > 0) {
+        expect(columnOrderOf(JSON.stringify(ts.rows))).toEqual(
+          columnOrderOf(JSON.stringify(nat.rows)),
+        );
+      }
+
+      // An ORDER BY that covers the group key makes the order total: compare positionally then.
+      if (q.includes('ORDER BY g') || q.includes('ORDER BY n')) {
+        expect(canon(ts.rows).length).toBe(canon(nat.rows).length);
+        expect(ts.rows.map((r) => canon([r])[0])).toEqual(nat.rows.map((r) => canon([r])[0]));
+      } else {
+        expect(canon(ts.rows)).toEqual(canon(nat.rows));
+      }
+    });
+  }
+});

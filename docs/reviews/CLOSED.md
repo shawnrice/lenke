@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2937: COVERAGE (TS vs native) — an enumerated parity MATRIX for the chain fold family of items 2918-2936, which no fuzzer generates: 986 queries, 0.3 s, all agree. Re-introducing five real defects from those items fails it every time, INCLUDING item 2935's wrong answer that `bun run fuzz` passed over
+
+### WHY
+
+Items 2918-2936 added or widened ten level-walk rungs in TS. Item 2935 then found that item 2926 had shipped a
+WRONG ANSWER (`RETURN sum(z.n) AS s, count(*) AS c` answered as a GROUP BY on `s`) while every fuzzer stayed
+green: none pairs a second aggregate with `count(*)` over a chain, keys a middle node, or gates a fold with a start
+conjunct. This is `fuzzer-blind-to-one-column-group`'s lesson arriving at a whole family of shapes: a green sweep
+over shapes nobody generates says nothing.
+
+### THE MATRIX (`packages/native/src/chain-fold-parity.test.ts`)
+
+Enumerated, not sampled, so its coverage is a list anyone can read:
+
+- four chains: 1, 2 and 3 hops, and a labelled middle;
+- key positions: none, start, far, computed start, computed far, middle;
+- eight aggregate sets, including item 2935's aggregate beside `count(*)`, DISTINCT count / sum / avg, extrema,
+  and an aggregate of the START;
+- five `WHERE` gates: none, start, far, both, a float;
+- three ordered / windowed forms per key, and the far-node projection pages of items 2920 and 2922.
+
+The fixture is deterministic and branching. Its 41 vertices take coprime multipliers 5 and 11, and a test asserts
+more than 30 have an in-edge and more than 200 three-hop chains exist. It holds a stored null, ABSENT keys, item
+2790's look-alike keys, a second label, and floats.
+
+Native is the oracle. The comparison:
+
+- rows are a MULTISET with numbers at 9 significant digits (item 2401's contract);
+- COLUMN order and ROW COUNT are exact;
+- a sort covering the key is compared POSITIONALLY;
+- both engines must raise, or neither.
+
+Every item is aliased, since unaliased names are item 2919's open question.
+
+### TEETH: FIVE REAL DEFECTS, EACH RE-INTRODUCED ALONE
+
+```text
+    item 2935's fix reverted (an aggregate as the key)    6 fail
+    item 2936's start gate ignored in levelWalk          72 fail
+    item 2933's far gate ignored                         166 fail
+    item 2931's middle-key prefix weight ignored          42 fail
+    item 2930's DISTINCT sweep ignoring labels            20 fail
+```
+
+### RESULT ON THE SHIPPED CODE
+
+986 / 0. No divergence between the TS rungs and native on any enumerated shape. It runs in native's `bun test` (the
+regular gate), in 0.3 s.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; native `bun test` 2464 / 0. No engine change.
+
 ## Item 2936: SHIPPED (70-340x, TS GQL) — the far-variable level folds take a `WHERE` conjunct on the START node, as a per-start seed in `levelWalk`: 3-hop `WHERE a.n > 25000 RETURN z.k AS g, sum(z.n)` 1102-1126 -> 7.9-8.8 ms, ungrouped `sum` 1031-1072 -> 3.8-4.3, a start and a far conjunct together 1467-1514 -> 4.3-4.7, item 2920's ordered page 1005-1007 -> 12.7-14.4. A conjunct on a MIDDLE node still declines (782-804, unchanged)
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
