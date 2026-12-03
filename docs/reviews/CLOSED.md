@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2994: SHIPPED (~32x, TS Gremlin) — `repeat(<one hop>).times(k).emit().count()` as Σ over lengths 1..k of forward walk totals: `hasLabel(Q)` x2 79-80 -> 2.4-2.6 ms. ALSO FOUND by a ninth Gremlin census, not yet taken: `outE().groupCount().by(w)` 34 ms, `local(out().limit(2)).count()` 29, `hasLabel(Q).outE().values(w).max()` 19
+
+### FOUND BY a ninth TS Gremlin census (`packages/native/gremlin-census-2994.ts`, 50,000 nodes, fanout 4)
+
+```text
+    E().values(w).sum()                            9.5
+    E().hasLabel(E).values(w).mean()              10.2
+    outE().groupCount().by(w)                     34.4   open (an edge-property histogram)
+    hasLabel(Q).outE().values(w).max()            18.6   open
+    out().dedup().by(k).count()                    4.0
+    repeat(out).emit().times(2).count()           73.5   <- THIS ITEM
+    optional(out).count()                          3.7
+    choose(has(k), out, in).count()                3.4
+    local(out.limit(2)).count()                   29.0   open (Σ min(degree, 2))
+    has(k, within).out().count()                   1.1
+    as(a).out.as(b) select(a,b).by(n) limit 5      0.1
+    x2 groupCount().by(k)                          7.2
+    x3 values(n).sum() (ctl)                      33.5
+```
+
+### THE CHANGE (`packages/gremlin/src/executor/repeat-emit-count.ts`, new; wired after item 2990)
+
+The post-form `emit()` (bare, stored as an empty plan) emits each body application's output ONCE. That is
+TinkerPop's emit AFTER each iteration, and the final iteration's traversers are emitted, not doubled: the census's
+333,340 is 66,668 + 266,672. `repeat` applies no uniqueness (item 2946), so a length-l emission is one per walk. One
+forward recurrence over the cached chain tables sums each length's total; `both` uses both tables.
+
+Declined:
+
+- a pre-form `emitBefore`, which also emits the starts;
+- an `emit(<filter>)` and an `until`;
+- any body but one bare hop, and `times` outside 1..16;
+- a hop naming other than ONE type when an edge carries two (item 2987's rule).
+
+A NOTE ON THE BUDGET. A deep `times(k).emit().count()` that RAISED the TS traversal budget now answers. Item 2946
+established that native answers reducer tails (its guard is per source), so this converges the engines; the same
+reasoning item 2946 recorded.
+
+### MEASURED (TS Gremlin, `gremlin-census-2994.ts`, row ALONE, arms alternated)
+
+```text
+                                         PRE          POST
+    repeat(out).emit().times(2).count()  80.1 / 79.2  2.4 / 2.6     333340 both
+    x3 values(n).sum() (ctl)             32.9 / 33.3  32.6 / 32.8
+```
+
+### TEETH
+
+`repeat-emit-count.test.ts` covers:
+
+- five hops (out, in and both of E; F; unlabelled) × `times` 1-4 × two starts × two graphs (one with a two-type
+  edge), each against `identity()` before `count()`;
+- the pre-form, filtered emit and `until`, all answering equal to the general path. The `until` must terminate: a
+  label test cycled into the budget on both arms, so the case uses `until(has('n'))`;
+- rung admission asked directly, and non-vacuity (emitting every level counts more than the last level).
+
+83 pass.
+
+Mutants, 16G cap:
+
+```text
+    only the last level counted   49 fail     start level counted too      72 fail
+    both = out only               16 fail     start label ignored          36 fail
+    multi-type guard dropped       5 fail     emitBefore admitted           2 fail
+    filtered emit admitted         1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremlin 4303 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2995 / 0. No Rust change.
+
 ## Item 2993: SHIPPED (~4.4x, TS GQL) — item 2123's optional grouped hop count takes an EDGE filter (`OPTIONAL MATCH (a)-[r:E]->(b) WHERE <reads only r>`): `RETURN a.k, count(b)` 54-55 -> 12.3-12.6 ms. The last census-2991 row; that census is DONE
 
 ### THE CHANGE (`detectOptionalGroupedHopCount`, `packages/gql/src/executor/optional-hop.ts`)

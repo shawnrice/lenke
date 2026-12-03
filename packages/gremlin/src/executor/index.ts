@@ -100,6 +100,7 @@ import {
   tallyProjectedGroupCount,
 } from './projection.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
+import { repeatEmitCount } from './repeat-emit-count.js';
 import type { RunContext } from './runtime.js';
 import {
   keyToBy,
@@ -3288,6 +3289,13 @@ const fusedHopChainGroupCount = (
 
   if (coalesced !== undefined) {
     return coalesced;
+  }
+
+  // Item 2994: `repeat(<hop>).times(k).emit().count()` from per-length walk totals.
+  const emitted = repeatEmitCount(plan, graph);
+
+  if (emitted !== undefined) {
+    return emitted;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {
