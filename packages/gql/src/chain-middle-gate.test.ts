@@ -76,6 +76,10 @@ describe('a far-keyed grouped fold with middle-node gates (item 2999)', () => {
     'max(z.n) AS m',
     'count(DISTINCT z) AS d',
     'avg(z.k) AS v',
+    // Item 3001: START-keyed, through the reversed chain's far-keyed fold.
+    'a.k AS g, count(*) AS c',
+    'a.k AS g, max(a.n) AS m, sum(a.n) AS s',
+    'count(*) AS c, a AS g',
   ];
 
   for (const [chain, where, mid] of cases) {
@@ -89,6 +93,23 @@ describe('a far-keyed grouped fold with middle-node gates (item 2999)', () => {
       });
     }
   }
+
+  // Item 3001 with NO WHERE: a start key over start values, through the reversed chain (the start-keyed fold's own
+  // scope excludes it).
+  test('a start key over start values, no WHERE', () => {
+    for (const ret of ['a.k AS g, sum(a.n) AS s', 'a.k AS g, max(a.n) AS m, count(*) AS c']) {
+      const chain = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:Q)-[:E]->(z:P)';
+
+      expect(bag([...query(g, `${chain} RETURN ${ret}`)])).toEqual(
+        bag([
+          ...query(
+            g,
+            `${chain} WHERE (b.n IS NULL OR b.n IS NOT NULL OR z.n IS NULL) RETURN ${ret}`,
+          ),
+        ]),
+      );
+    }
+  });
 
   test('not vacuous: the middle gate changes the groups', () => {
     const run = (where: string) =>

@@ -4117,3 +4117,20 @@ export const detectChainPairAggregate = (
     return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
   };
 };
+
+/**
+ * Item 3001: a START-keyed group (`RETURN a.k, count(*)`, or aggregates over the start) is the FAR-keyed grouped fold
+ * of the REVERSED chain (item 2983's bijection), and that fold takes middle-node `WHERE` gates (item 2999) and a
+ * start / far split. So `MATCH (a)-->(b)-->(z) WHERE b.k = 3 RETURN a.k, count(*)`, which the start-keyed fold
+ * declines (it has no middle gates), rides it. 47 ms on the general path.
+ */
+export const detectReversedFarGroupedFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const reversed = clauses.length === 2 ? reversedChainMatch(clauses[0]) : null;
+
+  return reversed === null
+    ? null
+    : detectChainGroupedFoldLevels([reversed, clauses[1]], compiled, 2);
+};

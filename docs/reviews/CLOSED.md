@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3001: SHIPPED (~9x, TS GQL) — a START-keyed group the start-keyed fold declines (a middle-node `WHERE`; a start key over start values) rides the FAR-keyed grouped fold of the REVERSED chain: 2-hop `WHERE b.k = 3 RETURN a.k, count(*)` 44-48 -> 4.6-5.3 ms
+
+### THE CHANGE (`detectReversedFarGroupedFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Item 2983's reversal bijection again, the other way round. A start-keyed group over start values IS the far-keyed
+grouped fold of the reversed chain. That fold takes item 2999's middle-node level gates and the start / far gate
+split, so `WHERE b.k = 3 RETURN a.k, count(*)` and the like ride it.
+
+The start-keyed fold (items 2928-2934) has no middle gates. Giving it some would need per-position gates in its
+suffix recurrence (`walksFromStart`); the reversal reaches the same answers with no new recurrence code. It is wired
+into the `chainStartGroupedFold` slot right after item 2983's reversal, through `groupedSortedOrPaged`, so the
+start-keyed fold keeps every shape it already takes.
+
+ITEM 2928'S DECLINE PIN, UPDATED. Its list held `a.k AS g, sum(a.n) AS s` (a start key over START values), which was
+that fold's scope statement. The reversal answers it correctly: reversed, it is a far key over far values. The line
+is now a comment naming this item, and the answers are pinned in `chain-middle-gate.test.ts`. The pin's other
+declines are unchanged and verified one by one: `collect(DISTINCT z.n)`; a far key; a middle `WHERE` with `sum(z.n)`,
+which reversed aggregates over the reversed start and so still declines.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, row ALONE, arms alternated)
+
+```text
+                                    PRE           POST
+    2h WHERE b.k = 3 a.k grouped    47.8 / 44.4   4.6 / 5.3     same groups (order unspecified)
+    3h max(z.n)  (ctl)               6.0 / 4.8    4.9 / 5.1
+```
+
+### TEETH
+
+`chain-middle-gate.test.ts` adds three start-keyed returns × its six chains / `WHERE`s, against the null-safe
+oracle. The returns are a start key with `count(*)`, a start key with `max` and `sum` of the start, and the element
+with the count first. A route probe confirmed all 18 reach the slot. The file also adds start key over start values
+with no `WHERE` (two returns). 56 + 1 cases, and the far-fold and reversal suites pass with them.
+
+Mutants, 16G cap: the reversal skipped, 4 fail; the reversal's nodes not reversed, 4 fail. Most cases DECLINE under
+either mutant, since the unreversed or mangled pattern no longer fits, and fall to the general path. The 4 that fail
+are where the mutant answers wrongly.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7434 / 0 (one scope pin updated); gremlin 4459 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3021 / 0. No Rust change.
+
 ## Item 3000: SHIPPED (~9-125x, TS GQL) — item 2999's middle-node level gates reach the UNGROUPED far fold (`detectChainFoldLevels`): 3-hop `WHERE b.n > 25000 RETURN max(z.n)` 788-814 -> 6.4-6.7 ms, 2-hop `WHERE b.k = 3 RETURN sum(z.n)` 42-46 -> 4.8-5.2. Both far folds now share one gate plan
 
 ### PRICED FIRST (the census graph, rows alone)

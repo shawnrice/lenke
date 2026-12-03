@@ -286,7 +286,8 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     for (const ret of [
       'a.k AS g, collect(DISTINCT z.n) AS x',
       'z.k AS g, sum(z.n) AS s',
-      'a.k AS g, sum(a.n) AS s',
+      // (`a.k AS g, sum(a.n)` — a START key over START values — rides the slot since item 3001: the reversed chain's
+      // far-keyed fold. Its answers are pinned in `chain-middle-gate.test.ts`.)
     ]) {
       expect(routes(`${chain}RETURN ${ret}`)).not.toContain('chainStartGroupedFold');
     }

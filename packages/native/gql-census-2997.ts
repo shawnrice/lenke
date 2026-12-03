@@ -48,6 +48,7 @@ const shapes: [string, string][] = [
     '3h WHERE b.n > 25000 max(z.n)',
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE b.n > 25000 RETURN max(z.n) AS m',
   ],
+  ['2h WHERE b.k = 3 a.k grouped', `${H2}WHERE b.k = 3 RETURN a.k AS k, count(*) AS c`],
   ['3h z.n max (ctl)', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN max(z.n) AS m'],
 ];
 
