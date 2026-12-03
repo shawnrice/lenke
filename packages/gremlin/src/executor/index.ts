@@ -1479,6 +1479,40 @@ const valueTestSteps = (key: string, pred: Predicate): Step[] =>
         { kind: 'has', key, pred },
       ];
 
+/**
+ * Item 3059: a TRAILING edge step under `count()` counts the same as its vertex step. `outE(L)` / `inE(L)` / `bothE(L)`
+ * emits one element per qualifying edge and `out(L)` / `in(L)` / `both(L)` one per qualifying edge's far vertex, so
+ * the two counts agree edge for edge, including parallel edges and self-loops (a self-loop counts twice under
+ * `bothE` and `both` alike, checked). The vertex form reaches the chain count rungs: `out().inE().count()` read 1682
+ * ms against `in().out().count()`'s ~0 at 200,000 vertices / fanout 8. ONLY directly before a final `count`: any step
+ * between could read the EDGE (`values('w')`, `has` on an edge property, `otherV`).
+ */
+const EDGE_TO_VERTEX = { outE: 'out', inE: 'in', bothE: 'both' } as const;
+
+export const fuseEdgeTailCount = (plan: Plan): Plan => {
+  if ((plan.kinds & (KIND_BITS.outE | KIND_BITS.inE | KIND_BITS.bothE)) === 0) {
+    return plan;
+  }
+
+  const { steps } = plan;
+  const n = steps.length;
+  const edge = steps[n - 2];
+
+  if (
+    n < 2 ||
+    steps[n - 1].kind !== 'count' ||
+    (edge?.kind !== 'outE' && edge?.kind !== 'inE' && edge?.kind !== 'bothE')
+  ) {
+    return plan;
+  }
+
+  const next = [...steps];
+
+  next[n - 2] = { kind: EDGE_TO_VERTEX[edge.kind], labels: edge.labels };
+
+  return rewritten(plan, next);
+};
+
 export const fuseValuesIsCount = (plan: Plan): Plan => {
   // THE GATE (item 1505): this pass can only fire on a plan that CONTAINS the kind it fuses, and
   // the mask answers that in one test instead of a walk. `effectivePlan`'s six passes were 32.2% of
@@ -1795,7 +1829,9 @@ const graphFreePrefix = (plan: Plan): Plan => {
   }
 
   const prefix = fuseUnionBoth(
-    fuseEdgeHop(flattenFilterWrappers(fuseValuesIsCount(seedSingleHasId(fuseLocal(plan))))),
+    fuseEdgeHop(
+      flattenFilterWrappers(fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(fuseLocal(plan))))),
+    ),
   );
 
   plan[EFF_PREFIX] = prefix;

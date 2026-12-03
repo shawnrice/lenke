@@ -134151,13 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3059: SHIPPED (TS Gremlin) — a trailing `outE(L)` / `inE(L)` / `bothE(L)` directly before `count()` counts as `out(L)` / `in(L)` / `both(L)`, which the chain count rungs answer in closed form: `out().inE().count()` 1,670 ms -> ~0, a labelled three-step `out().out().outE().count()` 4,431 -> 21, `in().bothE().count()` 2,810 -> ~0, at 200,000 vertices / fanout 8; identical counts. Item 3058's census row
+
+### THE EQUIVALENCE
+
+An edge step emits one element per qualifying edge, and its vertex step emits one per qualifying edge's far vertex. So
+with `count()` immediately after, the two counts agree edge for edge: parallel edges count once each, and a self-loop
+counts TWICE under `bothE` and under `both` alike (checked on a fixture). The vertex form is what the chain count
+rungs recognize, which is why `in().out().count()` already read ~0 while `out().inE().count()` read 1,670 ms.
+
+ONLY DIRECTLY before a FINAL `count`. A step between, or an edge step ENDING the plan, could read the EDGE
+(`values('w')`, `has` on an edge property, `otherV`), which a vertex does not carry.
+
+### THE CHANGE (`fuseEdgeTailCount`, `packages/gremlin/src/executor/index.ts`)
+
+A pass gated on the `outE` / `inE` / `bothE` kind bits, wired into `effectivePlan` after `fuseValuesIsCount`. It
+rewrites the step before a final `count` to its vertex form with the SAME labels.
+
+### MEASURED (median of 5 warm reps, both arms in their own process)
+
+```text
+                                                    PRE       POST     count
+    out().inE().count()                          1669.9       0.0    12,800,000
+    hasLabel(Q).out().out().outE().count()       4431.2      21.1    34,133,504
+    in().bothE().count()                         2809.8       0.0    25,600,000
+    in().out().count()   (control)                  0.0       0.0    12,800,000
+```
+
+### TEETH (`edge-tail-count.test.ts`, new, 26 tests)
+
+Four heads (the source, a hop, a labelled reversed hop, a hop plus a property filter) × six edge steps (each
+direction, labelled and not, the second type). Each is compared against an oracle with an `identity()` between the
+edge step and the count, which the fold does not match. The fixture has self-loops, parallel edges and two edge types,
+and a not-vacuous test pins `bothE()`'s count with its self-loops. The plan test covers the rewrite, the steps that
+must keep the edge (`values('w')`, `has('w', …)`), and an edge step ENDING the plan.
+
+Mutants, 16G cap:
+
+| Mutant                          | Failures                                                                                        |
+| ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| labels dropped                  | 17                                                                                              |
+| `in` / `out` swapped            | 10                                                                                              |
+| the pass unwired                | 1                                                                                               |
+| the final-`count` guard removed | 0 at first: every test plan ended in `count`. A plan ending `outE('E'), values('w')` made it 1. |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5578 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3058: SHIPPED (~444x, TS Gremlin) + A WRONG ANSWER FIXED — `where(values(k).is(p))` / `filter(…)` on elements folds to `has(k, p)`: `out()x2.where(values(k).is(gt(50))).count()` 6,621 -> 14.9 ms at 200,000 vertices / fanout 8. And item 1314's `values(k).is(p).count()` -> `has(k, p).count()` fold COUNTED ELEMENTS LACKING `k` under `neq` / `without`: 198,233 where the unfused path says 169,661 (the 28,572 vertices with no `k`). Also FOUND, not acted on: a TS/Rust divergence on `is(neq)` over a stored NULL
 
 ### THE CENSUS (`packages/native/gremlin-census-3058.ts`, 24 neighbour shapes)
 
 ```text
     out()x2.where(values(k).is(gt(50))).count()    6785 ms   <- THIS ITEM (has(k, 1) twin: 11)
-    out().inE().count()                            1682      (in().out().count() is ~0)
+    out().inE().count()                            1682      (in().out().count() is ~0)  TAKEN item 3059 (~0)
     group().by(k).by(out().values(n).max())         566
     local(out().values(n).max()).sum()              499
     outE().values(w).groupCount()                   315
