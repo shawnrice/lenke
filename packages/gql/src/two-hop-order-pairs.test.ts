@@ -113,4 +113,39 @@ describe('a two-hop count ordering a start value against a far value (item 3027)
     expect(c('WHERE a.n <= z.n')).toBeLessThan(c(''));
     expect(c('WHERE a.n < z.n')).toBeGreaterThan(0);
   });
+
+  // Item 3035: the per-middle value lists live in SCRATCH arrays that start at 64 and grow; a HUB middle with 150 starts
+  // and 150 ends forces two growths on each side.
+  test('a hub middle past the scratch size (150 in, 150 out) agrees with the general path', () => {
+    const g = new Graph();
+
+    g.addVertex({ id: 'hub', labels: ['M'], properties: {} });
+
+    for (let i = 0; i < 150; i += 1) {
+      g.addVertex({ id: `s${i}`, labels: ['P'], properties: { n: (i * 7) % 23 } });
+      g.addVertex({ id: `z${i}`, labels: ['P'], properties: { n: (i * 11) % 29 } });
+      g.addEdge({
+        id: `in${i}`,
+        from: g.getVertexById(`s${i}`)!,
+        to: g.getVertexById('hub')!,
+        labels: ['E'],
+        properties: {},
+      });
+      g.addEdge({
+        id: `out${i}`,
+        from: g.getVertexById('hub')!,
+        to: g.getVertexById(`z${i}`)!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+
+    const text = 'MATCH (a:P)-[:E]->(b:M)-[:E]->(z:P) WHERE a.n < z.n RETURN count(*) AS c';
+    const got = outcome(g, text) as { c: number }[];
+
+    expect(got[0].c).toBeGreaterThan(0);
+    expect(got as unknown).toEqual(
+      outcome(g, text.replace(' RETURN', ' AND (b IS NULL OR b IS NOT NULL) RETURN')),
+    );
+  });
 });

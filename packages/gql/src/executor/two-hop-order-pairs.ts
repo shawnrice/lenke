@@ -52,6 +52,14 @@ const pairsSatisfying = (xs: Float64Array, ys: Float64Array, op: OrderOp): numbe
   }
 };
 
+const grow = (a: Float64Array): Float64Array => {
+  const b = new Float64Array(a.length * 2);
+
+  b.set(a);
+
+  return b;
+};
+
 const NOT_YET = 0;
 const NUMBER = 1;
 const NULLISH = 2;
@@ -61,10 +69,12 @@ const numberOf = (
   state: Uint8Array,
   vals: Float64Array,
   v: number,
-  read: () => unknown,
+  read: (v: Vertex) => unknown,
+  vertex: Vertex,
 ): number | null | undefined => {
   if (state[v] === NOT_YET) {
-    const x = read();
+    // The reader and its vertex are PASSED, not closed over: a closure per lookup was ~3.2M allocations at scale.
+    const x = read(vertex);
 
     if (x === null || x === undefined) {
       state[v] = NULLISH;
@@ -98,8 +108,10 @@ export const twoHopOrderedPairCount = (
   const zState = new Uint8Array(n);
   const sVals = new Float64Array(n);
   const zVals = new Float64Array(n);
-  const xs: number[] = [];
-  const ys: number[] = [];
+  // Item 3035: SCRATCH typed arrays, grown on demand and sorted in place over their used prefix — two
+  // `Float64Array.from(...)` per middle (400,000 at 200,000 nodes) were most of this rung's +455 MiB peak.
+  let xs: Float64Array = new Float64Array(64);
+  let ys: Float64Array = new Float64Array(64);
   let total = 0;
 
   for (let b = 0; b < n; b += 1) {
@@ -107,8 +119,8 @@ export const twoHopOrderedPairCount = (
       continue;
     }
 
-    xs.length = 0;
-    ys.length = 0;
+    let nx = 0;
+    let ny = 0;
 
     let starts = 0;
     let ends = 0;
@@ -129,14 +141,19 @@ export const twoHopOrderedPairCount = (
       const s = back.nbr[k];
 
       if (sMask?.[s] !== 0) {
-        const x = numberOf(sState, sVals, s, () => values.start(order[s]));
+        const x = numberOf(sState, sVals, s, values.start, order[s]);
 
         if (x === undefined) {
           return null;
         }
 
         if (x !== null) {
-          xs.push(x);
+          if (nx === xs.length) {
+            xs = grow(xs);
+          }
+
+          xs[nx] = x;
+          nx += 1;
         }
       }
     }
@@ -145,19 +162,24 @@ export const twoHopOrderedPairCount = (
       const z = ahead.nbr[k];
 
       if (zMask?.[z] !== 0) {
-        const y = numberOf(zState, zVals, z, () => values.far(order[z]));
+        const y = numberOf(zState, zVals, z, values.far, order[z]);
 
         if (y === undefined) {
           return null;
         }
 
         if (y !== null) {
-          ys.push(y);
+          if (ny === ys.length) {
+            ys = grow(ys);
+          }
+
+          ys[ny] = y;
+          ny += 1;
         }
       }
     }
 
-    total += pairsSatisfying(Float64Array.from(xs).sort(), Float64Array.from(ys).sort(), op);
+    total += pairsSatisfying(xs.subarray(0, nx).sort(), ys.subarray(0, ny).sort(), op);
   }
 
   return total;

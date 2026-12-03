@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3035: SHIPPED (MEMORY + ~2x SPEED, TS GQL) — a MEMORY census at scale; item 3027's ordered-pair count stops allocating two typed arrays and ~3.2M closures per query: worst-case query peak 447-452 -> <= 144 MiB, and 517-560 -> 262-302 ms, at 200,000 nodes / fanout 8
+
+### A MEMORY CENSUS, AND HOW TO MEASURE A QUERY'S PEAK HERE (`packages/native/gql-memcensus-3035.ts`)
+
+`/usr/bin/time` is not installed, and a process's `memory.peak` after building the graph is dominated by the BUILD's
+own transient peak (~2 GiB). So every query first read "+0". The census therefore runs each row in its own
+`systemd-run --user --scope`, opens its own cgroup's `memory.peak`, and WRITES to that fd. On Linux 6.12+ that resets
+the peak for reads of the same fd, so the reading is the query's own peak above the resident graph:
+
+```text
+    2h two keys a.k, z.k count       +87.1      2h count(*) a.k = z.k        +236.7   open (item 3013)
+    2h z.k, count(DISTINCT b)        +73.2      2h WHERE z.n > a.n           +454.8   <- THIS ITEM
+    2h DISTINCT key pairs            +85.9      1h sum(r.w) grouped by a.k   +65.5
+    3h z.k grouped count             +59.9      3h WHERE a <> z              +72.9
+    3h z.k, count(DISTINCT a)       +184.7      3h a.k, sum(z.n)            +114.0
+```
+
+### THE CHANGE (`packages/gql/src/executor/two-hop-order-pairs.ts`)
+
+Two per-middle allocations, across 200,000 middles:
+
+- `Float64Array.from(xs).sort()` for each side, twice per middle. Now there are two SCRATCH `Float64Array`s, grown by
+  doubling and sorted in place over their used prefix (`subarray(0, n).sort()`, a view rather than a copy).
+- A fresh `() => values.start(order[s])` closure per value lookup, ~3.2M per query. Now the reader and its vertex
+  are passed to `numberOf`.
+
+### MEASURED (each read ALONE, in its own cgroup scope, arms alternated)
+
+```text
+    query peak (MiB)   PRE  446.8  122.8  140.7  115.4  452.1      POST  124.8  135.0  122.3  135.0  144.3
+    time (ms)          PRE  559.6  516.9                           POST  301.6  261.7
+```
+
+THE PEAK WAS BIMODAL, AND THAT IS THE HONEST CLAIM. PRE spiked to ~450 MiB in two of five reads and sat at ~115-141
+in the rest. The difference is whether the GC ran before the garbage piled up. POST never exceeded 144 in five
+reads. So this removes the SPIKE, not the typical peak; a single read of each would have reported either 3.6x or
+nothing. (Both arms' times read slower than item 3027's 207-221 ms that day; they were measured against each other,
+alternated.)
+
+### TEETH
+
+`two-hop-order-pairs.test.ts` gains a HUB middle with 150 starts and 150 ends, which forces two scratch growths per
+side; the fixture's middles never exceeded 64. 58 pass. Mutants, 16G cap: `grow` dropping the old values, 1 fail (the
+hub); sorting the whole scratch array instead of its used prefix, 30 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8248 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3034: SHIPPED (~22x at scale, TS GQL) — the start-keyed fold's `count(DISTINCT …)` sweeps ALL groups at once with a membership bitset per vertex, not one reachability sweep per group: three-hop `z.k, count(DISTINCT a)` 5442-5867 -> 225-284 ms at 200,000 nodes / fanout 8. The three-hop census's last outlier; every row is now under ~285 ms
 
 ### THE CHANGE (`groupReach`, new `packages/gql/src/executor/group-reach.ts`; `distinctCounts`)
