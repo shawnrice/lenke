@@ -2279,15 +2279,17 @@ const distinctVectors = (
   aggs: readonly (StartFoldAgg | undefined)[],
   n: number,
 ): {
-  keysAt: Map<number, (string | undefined)[]>;
+  keysAt: Map<number, Int32Array>;
   valuesAt: Map<number, Float64Array>;
 } => {
-  const keysAt = new Map<number, (string | undefined)[]>();
+  // Item 3041: each far vertex's DISTINCT key as an interned INTEGER id (`-1` for none), not a `valueKey` string per
+  // vertex (item 3038's change, measurable once item 3040 made this row's peak deterministic).
+  const keysAt = new Map<number, Int32Array>();
   const valuesAt = new Map<number, Float64Array>();
 
   for (const [i, agg] of aggs.entries()) {
     if (agg !== undefined && isSweptDistinct(agg.name)) {
-      keysAt.set(i, new Array<string | undefined>(n));
+      keysAt.set(i, new Int32Array(n).fill(-1));
     }
 
     if (agg?.name === 'sumDistinct' || agg?.name === 'avgDistinct') {
@@ -2325,40 +2327,48 @@ const distinctValueOk = (values: Float64Array | undefined, x: unknown, v: number
  * (588-604 ms against 110-126 at two hops, item 2930's first cut). `valueKey` stays the equivalence: two values
  * share an id exactly when they share a key.
  */
+/**
+ * Item 3041 (item 3038's interner): `valueKey`'s equivalence as integer ids. `valueKey` writes ANY object carrying an
+ * `id` (an element, or a map with an `id` field) as `@<String(id)>`, so those intern on `String(id)` in their own table,
+ * which allocates nothing for a string id; every other value interns on its `valueKey`. No other value's `valueKey`
+ * begins with `@`, so the two tables cannot collide (`chain-start-grouped-fold.test.ts` pins the `bT` case).
+ */
+const keyIdInterner = (): { idOf: (x: unknown) => number; count: () => number } => {
+  const byId = new Map<string, number>();
+  const byKey = new Map<string, number>();
+  let next = 0;
+
+  return {
+    idOf: (x) => {
+      const asId = typeof x === 'object' && x !== null && 'id' in x;
+      const table = asId ? byId : byKey;
+      const k = asId ? String(x.id) : valueKey(x);
+      let id = table.get(k);
+
+      if (id === undefined) {
+        id = next;
+        next += 1;
+        table.set(k, id);
+      }
+
+      return id;
+    },
+    count: () => next,
+  };
+};
+
 const distinctCounts = (
   graph: Graph,
   levels: readonly Level[],
   groups: Iterable<{ acc: Float64Array; starts: number[] }>,
-  keysAt: ReadonlyMap<number, readonly (string | undefined)[]>,
+  idsAt: ReadonlyMap<number, Int32Array>,
   valuesAt: ReadonlyMap<number, Float64Array>,
-  n: number,
+  idCount: number,
 ): void => {
-  const ids = new Map<string, number>();
-  const idsAt = new Map<number, Int32Array>();
-
-  for (const [i, keys] of keysAt) {
-    const at = new Int32Array(n).fill(-1);
-
-    for (let v = 0; v < n; v += 1) {
-      const key = keys[v];
-
-      if (key !== undefined) {
-        let id = ids.get(key);
-
-        if (id === undefined) {
-          id = ids.size;
-          ids.set(key, id);
-        }
-
-        at[v] = id;
-      }
-    }
-
-    idsAt.set(i, at);
-  }
-
+  // Every id array has one slot per vertex, and this runs only when there is at least one.
+  const n = idsAt.values().next().value?.length ?? 0;
   const stamp = new Uint32Array(n);
-  const seen = new Uint32Array(ids.size);
+  const seen = new Uint32Array(idCount);
   let generation = 0;
   let mark = 0;
   const list = [...groups];
@@ -2622,6 +2632,7 @@ export const detectChainStartGroupedFold = (
 
     // `count(DISTINCT x)`: each REACHED far vertex's `valueKey(x)` (the general fold's own equivalence), once.
     const { keysAt, valuesAt } = distinctVectors(aggs, n);
+    const distinctIds = keyIdInterner();
 
     // A far-only `WHERE` (item 2933) keeps a far vertex when it is TRUE; `farOK` then seeds the walk count, so
     // `count(*)` and group membership count only the walks that end at a vertex the filter keeps.
@@ -2650,7 +2661,7 @@ export const detectChainStartGroupedFold = (
         const keys = keyArrays[e];
         const x = aggs[i]!.argFn!(env);
 
-        keys[v] = x === null || x === undefined ? undefined : valueKey(x);
+        keys[v] = x === null || x === undefined ? -1 : distinctIds.idOf(x);
 
         if (!distinctValueOk(valuesAt.get(i), x, v)) {
           return null;
@@ -2748,7 +2759,7 @@ export const detectChainStartGroupedFold = (
     }
 
     if (keysAt.size > 0) {
-      distinctCounts(graph, sufLevels, groups.values(), keysAt, valuesAt, n);
+      distinctCounts(graph, sufLevels, groups.values(), keysAt, valuesAt, distinctIds.count());
     }
 
     const rows: Row[] = [];

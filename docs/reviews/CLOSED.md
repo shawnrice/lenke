@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3041: SHIPPED (MEMORY, ~15%, TS GQL) — item 3038's integer interning of DISTINCT keys, re-applied now that item 3040 made the row it needs DETERMINISTIC: three-hop `z.k, count(DISTINCT a.k)` warm peak 34.8-40.4 -> 31.3-34.1 MiB. Item 3040 had already taken this row from 105-113; the 171,543 strings left are NOT the DISTINCT keys
+
+### WHAT CHANGED SINCE ITEM 3038 SAID "NOT DEMONSTRATED"
+
+Item 3038 measured on `count(DISTINCT a)`, whose peak is GC-bimodal (6-131 MiB), and could not see the change. Item
+3040 then removed the per-vertex iterator garbage from the same fold. After that, this row's twin `count(DISTINCT a.k)`
+reads ~37 MiB on every read (it read 105-113 before item 3040). On a deterministic row the same change IS measurable.
+
+### THE CHANGE (`keyIdInterner`, `distinctVectors`, `distinctCounts`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Item 3038's design, unchanged. The far pass stores an interned INTEGER id per far vertex (an `Int32Array`, `-1` for
+none) instead of a `valueKey` string per vertex. The interner has two tables, mirroring `valueKey` exactly:
+
+- `String(id)` for any object `valueKey` writes as `@<id>`, so no string is allocated for a string id;
+- `valueKey` for every other value.
+
+`distinctCounts` takes the ids and their count directly, and its string-to-id pass is gone.
+
+### MEASURED (warm, each read ALONE in its own cgroup scope, five per arm)
+
+```text
+    query peak (MiB)   PRE  35.9 40.1 34.8 40.4 37.3       POST  32.0 31.4 34.1 31.8 31.3
+    heapStats diff     PRE  string 171,543                  POST  string 171,543   <- unchanged
+```
+
+THE STRINGS ARE NOT THESE KEYS. The JSC object count still shows 171,543 strings per query after the change, so they
+come from elsewhere, most likely the per-START group key (`objectKeyInterner`, `valueKey` per start, 200,000 starts).
+The gain here is the id array's width (4-byte ints against 8-byte string pointers), not the strings. Next lever,
+priced by this item, not built: intern the start-key group ids without a string per start.
+
+### TEETH
+
+The four start-keyed fold files, 384 tests, including item 3038's `bT` collision test. Mutants, 16G cap: ids never
+advancing, 45 fail; the two tables merged, 1 (the `bT` test, as intended); null read as a key, 37.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8249 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3040: SHIPPED (MEMORY, TS GQL) — the start-keyed fold's per-VERTEX and per-START loops stop allocating an iterator and an entry array per pass: three-hop `a.k, sum(z.n)` warm peak 70.0-71.5 -> 18.4-19.2 MiB (3.7x) at 200,000 nodes / fanout 8, time 167-173 -> 155-157 ms. JSC does NOT optimize away `for…of` over `.entries()` or a `Map` in a hot loop
 
 ### PRICED BY OBJECT COUNT, NOT GUESSED
@@ -134246,7 +134284,7 @@ declined, 7 fail; `avg` dividing the wrong way, 5; `count` answering 0, 8.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8249 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3038: NOT DEMONSTRATED, REVERTED (MEMORY, TS GQL) — interning the start-keyed fold's DISTINCT keys to integers in the far pass (no `valueKey` string array) showed NO measurable peak change: the row's warm peak is BIMODAL, 6-131 MiB in both arms. Also CORRECTS item 3037's "stable" reading of this row. A collision test is kept
+## Item 3038: NOT DEMONSTRATED, REVERTED (MEMORY, TS GQL) — ~~not demonstrated~~ RE-APPLIED AND MEASURED at item 3041 on a deterministic row (~15%) — interning the start-keyed fold's DISTINCT keys to integers in the far pass (no `valueKey` string array) showed NO measurable peak change: the row's warm peak is BIMODAL, 6-131 MiB in both arms. Also CORRECTS item 3037's "stable" reading of this row. A collision test is kept
 
 ### WHAT WAS TRIED
 
@@ -134313,7 +134351,7 @@ run. Set `COLD=1` for the old behaviour. Three warm reads per row now agree to w
     3h WHERE a <> z                    6.7   6.6   6.2
     3h z.k, count(DISTINCT a)        128.6 130.6 128.4     ~~open, the largest~~ BIMODAL 6-131 over 13 more reads (item 3038): not a stable target
     3h a.k, sum(z.n)                  70.7  71.7  72.6     TAKEN by item 3040 (19)
-    3h z.k, count(DISTINCT a.k)      109.4 105.2 105.3     open
+    3h z.k, count(DISTINCT a.k)      109.4 105.2 105.3     TAKEN by items 3040 + 3041 (~32)
 ```
 
 ### WHAT THIS DOES TO ITEMS 3035 AND 3036
