@@ -368,6 +368,16 @@ const anyPassingEnd = (
   return false;
 };
 
+/** Item 3028: the per-vertex form of `hopHasExistenceStep`'s test — does `v` have an adjacent vertex passing every filter? */
+export const hasPassingNeighbour = (v: Vertex, check: HopHasExistence): boolean => {
+  const { kind, labels } = check.hop;
+
+  return (
+    (kind !== 'in' && anyPassingEnd(v.adjFrom, labels, true, check)) ||
+    (kind !== 'out' && anyPassingEnd(v.adjTo, labels, false, check))
+  );
+};
+
 export const hopHasExistenceStep = function* (
   stream: Iterable<Traverser<unknown>>,
   check: HopHasExistence,

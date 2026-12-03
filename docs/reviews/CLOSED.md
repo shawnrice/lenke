@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3028: SHIPPED (~13x at scale, TS Gremlin) — a SCALE census for Gremlin (200,000 vertices, fanout 8) found item 3010's per-traverser existence test at 2.3 s over a 1.6M stream; item 3016's walk-weight count now takes the EXISTENCE sub-plans too: `V().out('E').where(out('E').has('k', 1)).count()` 2282-2320 -> 175-187 ms
+
+### FOUND BY a Gremlin scale census (`packages/native/gremlin-census-3028.ts`, 200,000 vertices, 1.6M edges)
+
+```text
+    out()x2.groupCount()  element                 785.5   open (item 3011's order-preserving Map levels)
+    out().where(in().count().is(gt(9))).count()    57.4
+    group().by(k).by(outE().values(w).sum())      211.7
+    out().where(out().has(k,1)).count()          2339.1   <- THIS ITEM
+    local(outE().values(w).sum()).max()           254.7   open (item 3021: a traverser per vertex)
+    out()x2.groupCount().by(k)                    116.6
+    as(a).out()x2.where(neq(a)).count()            16.4
+    Q both().both().dedup().count()                14.7
+    repeat(out()).times(3).count()                 17.6
+    outE().groupCount().by(w)                     144.8
+    x3 values(n).sum()  (ctl)                     831.3   open (the fused values walk over 12.8M three-hop walks)
+```
+
+### THE CHANGE (`vertexTestOf` in `degree-where-count.ts`; `hasPassingNeighbour` in `sub-plan-existence.ts`)
+
+Item 3016 counts `<hops>.where|filter(<sub-plan>).count()` as Σ over reached vertices of walks · [test], but took only
+item 2989's DEGREE test. It now also takes item 1915's adjacency EXISTENCE (`where(out(T))`, via `hasAdjacency`) and
+item 3010's existence with `has` filters (`where(out(T).has(k, p))`). For the latter, `hasPassingNeighbour` is the
+per-vertex form of `hopHasExistenceStep`'s own test. Each is the same test those steps apply per traverser, so the
+weighted count is the generic count.
+
+### MEASURED (TS Gremlin, `gremlin-census-3028.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                          PRE              POST
+    out().where(out().has(k,1)).count()   2319.6 / 2281.9  186.9 / 174.6    113088 both
+    Q both().both().dedup().count()  ctl    12.7 / 12.4     12.1 / 14.8
+```
+
+### TEETH
+
+`degree-where-count.test.ts` gains six existence sub-plans (`out` / `in` / `both` / `outE`, and `out` / `in` with a
+`has`) × six chains × `where` / `filter` × two fixtures (one with a two-type edge). Each is compared against the same
+sub-plan with an `identity()` that defeats every per-vertex test, and the gate's admission is asserted. 626 pass.
+Mutants, 16G cap: existence negated 96 fail; has-existence branch dropped 48 (the gate assertion); the in side of
+`hasPassingNeighbour` skipped 24.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremlin 5468 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3027: SHIPPED (~14x at scale, TS GQL) — a two-hop `count(*)` whose WHERE ORDERS a start value against a far value (`z.n > a.n`), counted per MIDDLE by sorted merge instead of per (start, far) pair: 2910-2975 -> 207-221 ms at 200,000 nodes / fanout 8. The scale census's last outlier; every row of it is now under ~220 ms
 
 ### THE CHANGE (`compileOrderedPairCount` / `twoHopOrderedPairCount`, new `packages/gql/src/executor/two-hop-order-pairs.ts`)

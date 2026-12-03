@@ -14,6 +14,7 @@ import {
   filter,
   gt,
   gte,
+  has,
   hasLabel,
   identity,
   in_,
@@ -21,6 +22,7 @@ import {
   lt,
   neq,
   out,
+  outE,
   toArray,
   traversal,
   where,
@@ -179,4 +181,43 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
       ),
     ).toBeUndefined();
   });
+
+  // Item 3028: the EXISTENCE sub-plans (items 1915 / 3010) weight the walk count too.
+  const exists: [string, () => ReturnType<typeof out>[], () => ReturnType<typeof out>[]][] = [
+    ['out(E)', () => [out('E')], () => [out('E'), identity()]],
+    ['in(E)', () => [in_('E')], () => [in_('E'), identity()]],
+    ['both(E)', () => [both('E')], () => [both('E'), identity()]],
+    ['outE(E)', () => [outE('E')], () => [outE('E'), identity()]],
+    [
+      'out(E).has(n, gt(15))',
+      () => [out('E'), has('n', gt(15))],
+      () => [out('E'), identity(), has('n', gt(15))],
+    ],
+    [
+      'in(E).has(n, lt(4))',
+      () => [in_('E'), has('n', lt(4))],
+      () => [in_('E'), identity(), has('n', lt(4))],
+    ],
+  ];
+
+  for (const twoType of [false, true]) {
+    const g = build(twoType);
+
+    for (const [cn, chain] of chains) {
+      for (const [xn, sub, subSlow] of exists) {
+        for (const [wn, wrap] of [
+          ['where', where],
+          ['filter', filter],
+        ] as const) {
+          test(`${twoType ? '[two-type] ' : ''}V().${cn}.${wn}(${xn}).count()`, () => {
+            const fast = traversal(V(), ...chain(), wrap(traversal(...sub())), count());
+            const slow = traversal(V(), ...chain(), wrap(traversal(...subSlow())), count());
+
+            expect(degreeWhereCount(fast, g)).toBeDefined();
+            expect(toArray(fast, g)).toEqual(toArray(slow, g));
+          });
+        }
+      }
+    }
+  }
 });

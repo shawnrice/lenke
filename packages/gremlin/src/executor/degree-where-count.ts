@@ -14,6 +14,12 @@ import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
 import { vertexDegreeTestOf } from './runtime.js';
+import {
+  hasAdjacency,
+  hasPassingNeighbour,
+  hopThenHasExistence,
+  singleHopExistence,
+} from './sub-plan-existence.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 type Hops = NonNullable<ReturnType<typeof hopsOf>>;
@@ -66,6 +72,33 @@ const denseWeights = (
   return { vtx, ways };
 };
 
+/**
+ * Item 3028: the per-vertex test a `where` / `filter` sub-plan stands for — item 2989's DEGREE test, item 1915's
+ * adjacency EXISTENCE (`where(out(T))`), or item 3010's existence with `has` filters (`where(out(T).has(k, p))`). Each is
+ * the same test those steps apply per traverser, so a walk count weighted by it is the generic count. At 200,000
+ * vertices / fanout 8, `out().where(out().has(k, 1)).count()` ran item 3010's test over 1.6M traversers (2339 ms).
+ */
+const vertexTestOf = (
+  plan: Plan,
+  graph: Graph,
+): ((v: Vertex) => boolean | undefined) | undefined => {
+  const degree = vertexDegreeTestOf(plan, graph);
+
+  if (degree !== undefined) {
+    return degree;
+  }
+
+  const exists = singleHopExistence(plan);
+
+  if (exists !== undefined) {
+    return (v) => hasAdjacency(v, exists);
+  }
+
+  const passing = hopThenHasExistence(plan);
+
+  return passing === undefined ? undefined : (v) => hasPassingNeighbour(v, passing);
+};
+
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
@@ -84,7 +117,7 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
   }
 
   const hops = hopsOf(plan, head.next, steps.length - 2);
-  const test = hops === undefined ? undefined : vertexDegreeTestOf(filter.plan, graph);
+  const test = hops === undefined ? undefined : vertexTestOf(filter.plan, graph);
 
   if (hops === undefined || test === undefined) {
     return undefined;
