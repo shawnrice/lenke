@@ -4250,3 +4250,141 @@ export const detectChainDistinctKeyPairCount = (
     return [{ [outName]: pairs.size }];
   };
 };
+
+/**
+ * Item 3007: `MATCH <plain chain> RETURN <key on the start>, <key on the far node>, count(*)` (any item order) — a
+ * count GROUPED BY BOTH ENDS. Every walk between one (start, far) pair lands in that pair's two keys, so a group's
+ * count is the sum of its pairs' walk multiplicities (`pairWalks`); each key is computed ONCE per vertex and interned
+ * by `valueKey` (the general path's grouping equivalence), the group's key values its first-seen members. One hop and
+ * up. The general path built a row per walk (two hops 728 ms, one hop 155). Group order is unspecified.
+ */
+export const detectChainTwoKeyGroupCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const { projection } = ret;
+  const shape = m.kind === 'match' && m.where === undefined ? chainShapeOf(m, 1) : null;
+
+  if (
+    shape === null ||
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length !== 3
+  ) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const startVar = pattern.start.variable;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (startVar === undefined || farVar === undefined || startVar === farVar) {
+    return null;
+  }
+
+  const roles = projection.items.map((item, i) => {
+    const { expr } = item;
+
+    if (expr.kind === 'func' && expr.name === 'count' && expr.star && !expr.distinct) {
+      return 'count';
+    }
+
+    const reads = freePredicateVars(expr);
+
+    if (cret.projection.items[i].isAgg || reads.size !== 1) {
+      return undefined;
+    }
+
+    const [only] = reads;
+
+    if (only === startVar) {
+      return 'start';
+    }
+
+    return only === farVar ? 'far' : undefined;
+  });
+
+  if (!roles.includes('count') || !roles.includes('start') || !roles.includes('far')) {
+    return null;
+  }
+
+  const startFn = compileExpr(projection.items[roles.indexOf('start')].expr);
+  const farFn = compileExpr(projection.items[roles.indexOf('far')].expr);
+  const names = cret.projection.items.map((it) => it.name);
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const intern = new Map<string, number>();
+    const values: unknown[] = [];
+    const internOf = (value: unknown): number => {
+      const key = valueKey(value);
+      let id = intern.get(key);
+
+      if (id === undefined) {
+        id = values.length;
+        intern.set(key, id);
+        values.push(value);
+      }
+
+      return id;
+    };
+    const startIds = new Map<number, number>();
+    const farIds = new Map<number, number>();
+    const groups = new Map<number, number>();
+    const SHIFT = 2 ** 26;
+
+    pairWalks(graph, levels, startLabel, (s, v, walks, order) => {
+      let a = startIds.get(s);
+
+      if (a === undefined) {
+        binding.set(startVar, order[s]);
+        a = internOf(startFn(env));
+        startIds.set(s, a);
+      }
+
+      let z = farIds.get(v);
+
+      if (z === undefined) {
+        binding.set(farVar, order[v]);
+        z = internOf(farFn(env));
+        farIds.set(v, z);
+      }
+
+      const id = a * SHIFT + z;
+
+      groups.set(id, (groups.get(id) ?? 0) + walks);
+    });
+
+    const rows: Row[] = [];
+
+    for (const [id, n] of groups) {
+      const a = Math.floor(id / SHIFT);
+      const z = id - a * SHIFT;
+      const row: Row = {};
+
+      for (const [i, name] of names.entries()) {
+        if (roles[i] === 'count') {
+          row[name] = n;
+        } else {
+          row[name] = values[roles[i] === 'start' ? a : z];
+        }
+      }
+
+      rows.push(row);
+    }
+
+    return rows;
+  };
+};

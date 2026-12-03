@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3007: SHIPPED (3.7-5.7x, TS GQL) — a chain count GROUPED BY a start key AND a far key (`RETURN a.k, z.k, count(*)`), from per-pair walk multiplicities with interned per-vertex keys: two hops 725-739 -> 126-131 ms, one hop 156-158 -> 42. ALSO FOUND by a sixth GQL census, not yet taken: a `{1,3}` var-length group 823 ms, an OPTIONAL two-hop count with a far filter 169
+
+### FOUND BY a sixth TS GQL census (`packages/native/gql-census-3007.ts`, 50,000 nodes, fanout 4)
+
+```text
+    1h two keys a.k, b.k count             155.4   <- THIS ITEM
+    2h two keys a.k, z.k count             727.7   <- THIS ITEM
+    2h z.k count HAVING c > 7000         RAISES   (the census's own spelling, not an engine defect)
+    2h RETURN DISTINCT z.k                   4.0
+    2h a.k, count(DISTINCT z.k)             79.8
+    2h z.k, collect(a.n) size               16.9
+    var-length 1..3 grouped z.k            822.5   open (depth 3: item 2984 stops at 2; trail needs item 600's correction)
+    ANY SHORTEST count from Q                8.9
+    OPTIONAL 2h count(z) far filter        168.8   open
+    2h ORDER BY sum desc limit              18.1
+```
+
+### THE CHANGE (`detectChainTwoKeyGroupCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Every walk between one (start, far) pair lands in that pair's two keys, so a group's count is the sum of its pairs'
+walk multiplicities from `pairWalks` (item 2998). Each key is computed ONCE per vertex and interned by `valueKey`
+(item 3003's scheme), and a group's output key values are its first-seen members.
+
+Admitted: one hop and up, no `WHERE`, exactly a start key, a far key and `count(*)` in any order. It is wired last
+in the `chainGroupedFoldLevels` slot, through `groupedSortedOrPaged`, so `ORDER BY` / `LIMIT` on its columns ride
+it.
+
+A KEY THAT RAISES RAISES ON BOTH SIDES. `a.n + 1` over the fixture's string `'1'` raises "arithmetic requires a
+number". The rung evaluates each key for every start or far vertex that some walk reaches, and the general path
+evaluates it on those same walks' rows. So the tests compare OUTCOMES (rows or the raised error), not rows alone.
+
+### MEASURED (TS GQL, `gql-census-3007.ts`, each row ALONE, arms alternated)
+
+```text
+                              PRE            POST
+    2h two keys a.k, z.k      739.1 / 725.3  130.6 / 125.8    same groups (order unspecified)
+    1h two keys a.k, b.k      156.3 / 158.0   41.8 / 41.9
+    3h max(z.n)  (ctl)          5.4 / 4.7      6.7 / 6.1      (its path is untouched; the module grew, which has
+                                                               moved JIT-sensitive rows before, items 2974 / 2988.
+                                                               Recorded as observed, not called flat.)
+```
+
+### TEETH
+
+`two-key-group-count.test.ts` covers four chains (one, two and three hops, an `in` hop, an `F` segment) × four
+returns (property keys with null, absent and string values; an element key; computed keys; varied item order). Each
+is compared by OUTCOME as a multiset against ONE conjunct reading both ends (item 3005's independent oracle). The
+file also covers an ordered and paged case, non-vacuity, and the route (two end keys are taken; a middle key is
+not). 19 pass.
+
+Mutants, 16G cap:
+
+```text
+    multiplicity dropped   10 fail     far key ignored          15 fail
+    keys swapped           15 fail
+```
+
+THE PARITY MATRIX gains six two-key rows: native `bun test` 3033 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7556 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 3006: SHIPPED (~7x, TS GQL) — the grouped TALLIES (`groupHopShortcut`, the node-scan grouped count) sort by a property of their ELEMENT key through hidden columns in `sortGroupRows`: census-2997's `MATCH (a)<-[:E]-(x) WITH a, count(x) AS d ORDER BY d DESC, a.n LIMIT 5 MATCH (a)-[:E]->(z) RETURN count(*)` 210-222 -> 29-32 ms. The last census-2997 row; that census is DONE
 
 ### THE CHANGE (`packages/gql/src/executor/ordered-rows.ts`, `shortcuts.ts`)
