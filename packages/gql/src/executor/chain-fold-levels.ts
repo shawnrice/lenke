@@ -144,6 +144,8 @@ export const levelWalk = (
   graph: Graph,
   levels: readonly Level[],
   startLabel: string | undefined,
+  // Item 2936: a start-only `WHERE` as a per-start keep. A start it drops seeds 0, so none of its walks count.
+  startKeep?: (v: Vertex) => boolean,
 ): {
   u: Float64Array;
   order: readonly Vertex[];
@@ -151,7 +153,12 @@ export const levelWalk = (
   // ONE unlabelled level from EVERY vertex (item 2811): the walk count into each vertex is its in-degree over
   // the level's type, read off the in-adjacency in O(V) instead of scattering over all E edges — and with no
   // start-label test per vertex. `u` is indexed by the `order` returned beside it, as every caller reads it.
-  if (levels.length === 1 && levels[0].label === undefined && vacuousOrAbsent(graph, startLabel)) {
+  if (
+    startKeep === undefined &&
+    levels.length === 1 &&
+    levels[0].label === undefined &&
+    vacuousOrAbsent(graph, startLabel)
+  ) {
     const { off, order } = csrFor(graph, levels[0].forward, [levels[0].type]);
     const u = new Float64Array(order.length);
 
@@ -169,7 +176,10 @@ export const levelWalk = (
   let next = new Float64Array(first.order.length);
 
   for (let i = 0; i < first.order.length; i += 1) {
-    u[i] = startLabel === undefined || first.order[i].labels.has(startLabel) ? 1 : 0;
+    const v = first.order[i];
+
+    u[i] =
+      (startLabel === undefined || v.labels.has(startLabel)) && (startKeep?.(v) ?? true) ? 1 : 0;
   }
 
   for (const level of levels) {
@@ -896,6 +906,48 @@ const farGateOf = (m: Clause, farVar: string): CompiledExpr | undefined | null =
  * infer ORDER-INSENSITIVITY from foldability, and a weighted sum is not order-insensitive in its
  * bits. Widening `foldFor` would hand this fold to every one of them unexamined.
  */
+/**
+ * The match's `WHERE` as a START gate and a FAR gate (item 2936): `null` declines. Item 2933's split, with the
+ * start in the key's place: every walk from a start shares a start conjunct's value, so a start it drops seeds 0
+ * in `levelWalk`. A pattern whose start IS its far variable (or has no start variable) keeps the far-only rule.
+ */
+const startAndFarGates = (
+  m: Clause,
+  startVar: string | undefined,
+  farVar: string,
+): { startGate: CompiledExpr | undefined; farGate: CompiledExpr | undefined } | null => {
+  if (startVar === undefined || startVar === farVar) {
+    const farGate = farGateOf(m, farVar);
+
+    return farGate === null ? null : { startGate: undefined, farGate };
+  }
+
+  const gates = keyAndFarGates(m, startVar, farVar);
+
+  return gates === null ? null : { startGate: gates.keyGate, farGate: gates.farGate };
+};
+
+/** The start gate as `levelWalk`'s per-start keep, binding the start variable in one reused binding. */
+const startKeepOf = (
+  gate: CompiledExpr | undefined,
+  startVar: string | undefined,
+  params: Params,
+  graph: Graph,
+): ((v: Vertex) => boolean) | undefined => {
+  if (gate === undefined || startVar === undefined) {
+    return undefined;
+  }
+
+  const binding = new Map<string, unknown>();
+  const env: FoldEnv = { binding, params, graph };
+
+  return (v) => {
+    binding.set(startVar, v);
+
+    return passes(gate, env);
+  };
+};
+
 const WEIGHTED: ReadonlySet<string> = new Set(['sum', 'avg']);
 
 /**
@@ -1035,11 +1087,13 @@ export const detectChainFoldLevels = (
     return null;
   }
 
-  const gate = farGateOf(m, farVar);
+  const gates = startAndFarGates(m, pattern.start.variable, farVar);
 
-  if (gate === null) {
+  if (gates === null) {
     return null;
   }
+
+  const { startGate, farGate: gate } = gates;
 
   const outName = proj.items[0].name;
   /*
@@ -1051,7 +1105,12 @@ export const detectChainFoldLevels = (
   const argFn = folded?.argFn ?? compileExpr(agg.args[0]);
 
   return (graph: Graph, params: Params) => {
-    const { u, order } = levelWalk(graph, levels, startLabel);
+    const { u, order } = levelWalk(
+      graph,
+      levels,
+      startLabel,
+      startKeepOf(startGate, pattern.start.variable, params, graph),
+    );
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar, gate });
@@ -1648,17 +1707,24 @@ export const detectChainGroupedFoldLevels = (
     return null;
   }
 
-  const gate = farGateOf(m, farVar);
+  const gates = startAndFarGates(m, pattern.start.variable, farVar);
 
-  if (gate === null) {
+  if (gates === null) {
     return null;
   }
+
+  const { startGate, farGate: gate } = gates;
 
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const names = cret.projection.items.map((it) => it.name);
 
   return (graph: Graph, params: Params) => {
-    const { u, order } = levelWalk(graph, levels, startLabel);
+    const { u, order } = levelWalk(
+      graph,
+      levels,
+      startLabel,
+      startKeepOf(startGate, pattern.start.variable, params, graph),
+    );
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const groupId = objectKeyInterner();
@@ -2500,16 +2566,23 @@ export const orderedLevelRows = (
     return null;
   }
 
-  const gate = farGateOf(m, farVar);
+  const gates = startAndFarGates(m, pattern.start.variable, farVar);
 
-  if (gate === null) {
+  if (gates === null) {
     return null;
   }
+
+  const { startGate, farGate: gate } = gates;
 
   const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: cap };
 
   return (graph: Graph, params: Params) => {
-    const { u, order } = levelWalk(graph, levels, startLabel);
+    const { u, order } = levelWalk(
+      graph,
+      levels,
+      startLabel,
+      startKeepOf(startGate, pattern.start.variable, params, graph),
+    );
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const vertexRows: Row[] = [];

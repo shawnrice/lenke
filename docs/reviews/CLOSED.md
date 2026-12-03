@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2936: SHIPPED (70-340x, TS GQL) — the far-variable level folds take a `WHERE` conjunct on the START node, as a per-start seed in `levelWalk`: 3-hop `WHERE a.n > 25000 RETURN z.k AS g, sum(z.n)` 1102-1126 -> 7.9-8.8 ms, ungrouped `sum` 1031-1072 -> 3.8-4.3, a start and a far conjunct together 1467-1514 -> 4.3-4.7, item 2920's ordered page 1005-1007 -> 12.7-14.4. A conjunct on a MIDDLE node still declines (782-804, unchanged)
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+- `levelWalk` takes an optional `startKeep`. A start it rejects seeds 0, so none of its walks count. The one-level
+  in-degree shortcut is skipped when a keep is present, since it never tests the start.
+- `startAndFarGates` is item 2933's `keyAndFarGates` with the START in the key's place. Every walk from a start
+  shares a start conjunct's value, so the conjunct drops a whole start. A pattern whose start IS its far variable
+  keeps the far-only `farGateOf`.
+- All three far-variable folds use it: `chainFoldLevels` (ungrouped), `chainGroupedFoldLevels` (far-keyed) and
+  `orderedLevelRows` (item 2920's ordered page). `startKeepOf` binds the start in one reused binding.
+
+Built on item 2935's fix. This work was written first, set aside when its own non-vacuity test exposed item 2926's
+wrong answer, and RE-APPLIED onto the fixed code (the saved file predated the fix, so the patch was re-run rather
+than the file copied).
+
+### FIVE TESTS USED A START CONJUNCT TO FORCE A LOWER RUNG
+
+Item 2628's `WITH_WHERE` (`b.n > 3 AND a.n > 0`), the distinct-count route test (`a.n > 2`) and item 2925's decline
+list each used a start conjunct to make the level fold decline. A start conjunct is now foldable. Each moved to an
+equivalent conjunct that reads TWO variables:
+
+- `a.n > 0` became `a.n + b.n > b.n`, which is `a.n > 0` wherever `b.n > 3` holds, so the answers are unchanged;
+- `a.n > 2` became `a.n > b.n`;
+- item 2925's decline case moved to a middle node.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; output bytes identical)
+
+```text
+                                                       PRE              POST
+    WHERE a.n > 25000: z.k AS g, sum(z.n)              1101.5 / 1126.2   8.8 /  7.9
+    WHERE a.n > 25000: sum(z.n)                        1030.7 / 1071.5   4.3 /  3.8
+    WHERE a.k = 3 AND z.n > 100: max(z.n)              1513.9 / 1467.1   4.7 /  4.3
+    WHERE a.n > 25000: z.n AS n ORDER BY n DESC LIMIT 5 1005.4 / 1007.2  14.4 / 12.7
+    WHERE b.n > 25000: sum(z.n)  (declines)             788.0 /  781.8  803.9 / 796.6
+    sum(z.n)  (ctl)                                       5.9 /    4.5   4.9 /  4.4
+```
+
+### TEETH
+
+`far-fold-start-where.test.ts` (new): nine cases over the three rungs (start-only, start + far, DISTINCT, avg, a
+far-keyed group, the ordered page, one hop with a labelled and an UNLABELLED far node). Each asserts the route and
+compares against the general path, forced by a conjunct reading TWO variables. Also tested: non-vacuity (the gate
+changes the count and can empty the answer: `sum` 0, `max` null) and two declines.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6373 / 0):
+
+```text
+    start keep ignored in levelWalk           10 fail
+    start conjuncts admitted but dropped      10 fail
+    one-level shortcut kept under a keep       0 -> 1 (after the unlabelled one-hop case was added)
+    UNKNOWN kept by passes                     9 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6374 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2935: FIXED (CORRECTNESS, TS GQL; a WRONG ANSWER item 2926 shipped) — `chainGroupedLevels` took an AGGREGATE as its group key: `MATCH (a)-…->(z) RETURN sum(z.n) AS s, count(*) AS c`, with no grouping at all, answered ONE ROW PER VALUE of `z.n` with its walk count, where the general path answers one row. Fixed by refusing a key that contains an aggregate (`hasAggregate`)
 
 ### FOUND BY item 2936's non-vacuity test, not by any existing test or fuzzer

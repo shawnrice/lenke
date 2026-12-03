@@ -82,12 +82,13 @@ const fixture = (): Graph => {
  *
  * THE `WHERE` READS THE START VARIABLE TOO, SINCE ITEM 2918. A far-only `WHERE` (`b.n > 3`) used to
  * make the upper rung decline; item 2918 taught that rung to apply one as a per-far-vertex gate, so it
- * no longer reaches this rung. Reading `a` as well still declines it (the gate must read the far
- * variable ONLY). `a.n` is at least 1 on this fixture, so `a.n > 0` keeps exactly the rows `b.n > 3`
+ * no longer reaches this rung. Item 2936 then taught it a START-only conjunct too (`a.n > 0` alone is
+ * now a per-start gate), so the extra conjunct reads BOTH ends: `a.n + b.n > b.n`, which is `a.n > 0`
+ * wherever `b.n > 3` holds. `a.n` is at least 1 on this fixture, so it keeps exactly the rows `b.n > 3`
  * alone kept.
  */
 const WITH_WHERE = (name: string): string =>
-  `MATCH (a:L)-[:R]->(b:L) WHERE b.n > 3 AND a.n > 0 RETURN ${name}(b.n) AS r`;
+  `MATCH (a:L)-[:R]->(b:L) WHERE b.n > 3 AND a.n + b.n > b.n RETURN ${name}(b.n) AS r`;
 
 const PLAIN = (name: string): string => `MATCH (a:L)-[:R]->(b:L) RETURN ${name}(b.n) AS r`;
 

@@ -90,7 +90,9 @@ describe('the DISTINCT gate is a no-op on every other hop aggregate', () => {
     // `distinctShape` requires `whereReadsOnly(where, keyedVar)`; this WHERE reads the OTHER end.
     // These are exactly the shapes where `hopAggregate`'s execution-time decline can hand the
     // query to an index seek, which is why the gate must not fire here.
-    const rungs = rungsOf('MATCH (a:P)-[:E]->(b) WHERE a.n > 2 RETURN count(DISTINCT b.k) AS c');
+    // ITEM 2936: a START-only conjunct is now the level fold's per-start gate, so it no longer stays off the
+    // level rung; reading BOTH ends keeps the cross-end shape this test is about.
+    const rungs = rungsOf('MATCH (a:P)-[:E]->(b) WHERE a.n > b.n RETURN count(DISTINCT b.k) AS c');
 
     expect(rungs).toContain('hopAggregate');
     expect(rungs).not.toContain('distinctCount');
