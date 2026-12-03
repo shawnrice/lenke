@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2974: SHIPPED (1.7x, TS GQL) — item 2973's edge-variable chain walks an UNFILTERED segment over the cached `csrFor` tables: 2-hop `sum(r.w)` 74-80 -> 43-45 ms. The two-filter `count(*)` it does not touch measured BIMODAL afterwards, with equal medians — recorded, not called flat
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`stepTableSegment` is `levelWalk`'s own step and label mask over `csrFor(graph, !forward, [type])`. A segment with
+no edge filter takes it whenever it needs no edge object: every non-last segment, and the last one under
+`count(*)`. Filtered segments, and the last segment of an aggregate (which binds each edge), keep item 2973's
+bucket walk. The slot numbering is the one that walk's `idx` uses, since every `csrFor` table shares it.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, `gql-census-2972.ts`, each row ALONE, arms alternated)
+
+```text
+                              PRE                                    POST
+    2h edge sum(r.w)          79.9 / 73.6                            43.4 / 44.8      answers identical
+    2h edge filter count      105.0 / 101.1 / 104.9 / 105.5 / 103.2   137.4 / 101.4 / 91.8 / 127.1 / 103.9
+```
+
+THE FILTER ROW TAKES NO NEW CODE (both its segments are filtered), yet the post arm spread from 91.8 to 137.4
+where the pre arm held 101-105. Medians are equal at ~104. This is CLAUDE.md's bimodal per-process shape, most
+plausibly from the module's added function shifting what the JIT inlines. It is recorded as a wider spread at an
+equal median, not as "flat". If a later sweep shows that row's median moving, this item is the first suspect.
+
+### TEETH
+
+`chain-edge-fold.test.ts` (item 2973's 19 shapes) all pass on the new path. Mutants: the table direction flipped, 7
+fail; the table label mask off, 1 fail; the unfiltered-last `count(*)` shortcut off, 0 (EQUIVALENT: cost only,
+since the bucket walk gives the same count). The parity matrix (1426 TS-vs-native shapes, 72 of them
+edge-variable) is green.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6500 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2910 / 0. No Rust change.
+
 ## Item 2973: SHIPPED (5-7x, TS GQL) — a chain whose RELATIONSHIP variables are read (edge filters in the `WHERE`, `count(*)` or one aggregate over the LAST relationship), from forward walk counts: 2-hop `sum(r.w)` 515-517 -> 75-76 ms, two edge filters under `count(*)` 530-540 -> 105-108. Census row two of the GQL census (item 2972). Headroom recorded: the Gremlin twin (item 2963) reaches 31 ms
 
 ### THE MECHANISM (`detectChainEdgeFold` in `packages/gql/src/executor/chain-fold-levels.ts`)

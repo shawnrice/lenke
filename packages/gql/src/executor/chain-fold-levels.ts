@@ -2876,6 +2876,37 @@ const edgeChainOf = (
   return { startLabel: startLabel?.name, segments, lastRel: shapes.at(-1)?.relVar };
 };
 
+/**
+ * An UNFILTERED segment's forward step over the cached `csrFor` tables (item 2974) — `levelWalk`'s own step and
+ * label mask — where `stepEdgeSegment` reads every edge object and looks its far end up in a Map. The slot numbering
+ * is the one `stepEdgeSegment`'s `idx` uses: every `csrFor` table shares it.
+ */
+const stepTableSegment = (graph: Graph, u: Float64Array, segment: EdgeSegment): Float64Array => {
+  const { off, nbr, order } = csrFor(graph, !segment.forward, [segment.type]);
+  const next = new Float64Array(order.length);
+  const want = segment.label;
+
+  for (let v = 0; v < order.length; v += 1) {
+    const m = u[v];
+
+    if (m !== 0) {
+      for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+        next[nbr[k]] += m;
+      }
+    }
+  }
+
+  if (want !== undefined) {
+    for (let v = 0; v < order.length; v += 1) {
+      if (next[v] !== 0 && !order[v].labels.has(want)) {
+        next[v] = 0;
+      }
+    }
+  }
+
+  return next;
+};
+
 /** One edge segment's forward step over the vertex adjacency: kept edges add their source's walks to their far end. */
 const stepEdgeSegment = (
   order: readonly Vertex[],
@@ -2995,7 +3026,23 @@ export const detectChainEdgeFold = (
     }
 
     for (const segment of segments.slice(0, -1)) {
-      u = stepEdgeSegment(order, idx, u, segment, env);
+      u =
+        segment.filter === undefined
+          ? stepTableSegment(graph, u, segment)
+          : stepEdgeSegment(order, idx, u, segment, env);
+    }
+
+    const lastSegment = segments[segments.length - 1];
+
+    // An unfiltered LAST segment under `count(*)` needs no edge either.
+    if (argFn === undefined && lastSegment.filter === undefined) {
+      let total = 0;
+
+      for (const w of stepTableSegment(graph, u, lastSegment)) {
+        total += w;
+      }
+
+      return [{ [outName]: total }];
     }
 
     const edges: unknown[] = [];
