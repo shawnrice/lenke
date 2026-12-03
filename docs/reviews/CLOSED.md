@@ -134151,6 +134151,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3051: SHIPPED (24-92x, TS GQL) — a two-hop aggregate over the MIDDLE node grouped by a far key, weighted per middle: `RETURN z.k, avg(b.n)` 8,023 -> 87 ms, `sum` 7,917 -> 87, `max` 7,636 -> 136, a labelled `count(b.k)` 2,478 -> 102, at 200,000 nodes / fanout 8; identical answers. Item 3050's census's largest row
+
+### THE ARITHMETIC
+
+Every walk `a -> b -> z` contributes `b`'s value once. Through one edge `b -> z` there are `in(b)` walks, where `in(b)` is
+the number of qualifying start edges into `b` (the start label, the first hop's type and direction). So one pass over
+the middles credits each qualifying out-edge's far-key group with weight `in(b)`:
+
+| Aggregate     | Fold                                      |
+| ------------- | ----------------------------------------- |
+| `count(x)`    | adds the weight when `x` is non-null      |
+| `sum(x)`      | adds `weight · x`                         |
+| `avg`         | the quotient (null for an all-null group) |
+| `min` / `max` | need only a weight above zero             |
+
+No walk is enumerated; a far vertex's group is resolved once. No rung took this shape before (it took the general path,
+8.5 s in the census).
+
+### EXACTNESS AND THE RUN-TIME DECLINE
+
+- A `sum` is exact for integers. Otherwise it is within item 2401's precision contract, since a weighted sum
+  reassociates the per-walk fold.
+- A value that is not a plain number, or a `NaN` or `-0` under `min` / `max` (whose ordering rules live in
+  `extremumFold`), DECLINES THE WHOLE QUERY at run time, so the general path answers or raises exactly as before.
+- Declined at compile time: DISTINCT, a `WHERE`, a key on anything but the far node, two aggregates, an aggregate over an
+  end, and three hops.
+
+### THE CHANGE
+
+New module `executor/middle-aggregate-grouped.ts`, wired at the end of the far-keyed grouped slot through
+`groupedSortedOrPaged`, so a sorted or paged form rides it.
+
+A column-order bug was CAUGHT BY ITS OWN TEST before commit: with the aggregate as the FIRST item, the first draft
+emitted the key column first. Column order is observable, so rows are now built in projection order.
+
+### MEASURED (POST median of 5 warm reps; PRE one rep, at ~8 s a row; answer fingerprints compared)
+
+```text
+                                                           PRE       POST
+    2h RETURN z.k, avg(b.n)                              8023.0      87.0   equal
+    2h RETURN z.k, sum(b.n)                              7917.3      86.7   equal
+    2h RETURN z.k, max(b.n)                              7636.0     136.0   equal
+    (a:Q)-[:E]->(b)-[:E]->(z:P) RETURN z.k, count(b.k)   2477.6     101.7   equal
+    2h RETURN z.k, max(z.n)  (control, another rung)      198.4      63.8   (PRE is one COLD rep: a CSR build)
+```
+
+### TEETH (`middle-aggregate-grouped.test.ts`, new, 27 tests)
+
+- Four heads (labels on either side, two edge types, reversed hops) × six aggregates, including a computed
+  `sum(b.m * 2 + b.n)`. Each is asserted to take `chainGroupedFoldLevels` and compared as a multiset against an
+  always-true three-node conjunct, which this rung declines.
+- The fixture has self-loops, PARALLEL edges (weights above one), middles with no value, and far keys splitting `1` /
+  `'1'` and `0` / `-0`.
+- Two more tests: the aggregate as the first column, and a sorted page compared positionally as JSON (a `0` / `-0`
+  group key's representative is first-seen, which is unspecified).
+- The run-time declines (a string under `sum` and `max`, `NaN` under `max` and `sum`, `-0` under `min`) compare the
+  OUTCOME, answer or raise, against the general path.
+- Declines are pinned.
+
+Mutants, 16G cap:
+
+| Mutant                       | Failures                                                                                                                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| weight 1 instead of `in(b)`  | 8                                                                                                                                                                          |
+| `sum` unweighted             | 14                                                                                                                                                                         |
+| start label ignored          | 6                                                                                                                                                                          |
+| far label ignored            | 6                                                                                                                                                                          |
+| middle label ignored         | 6                                                                                                                                                                          |
+| NaN not declined under `max` | 1                                                                                                                                                                          |
+| a non-number folded          | 1                                                                                                                                                                          |
+| an empty `avg` as 0          | 2                                                                                                                                                                          |
+| the `-0` decline removed     | 0: EQUIVALENT, because it only chooses between `0` and `-0` for a tied extremum, which JSON cannot show and the contract leaves unspecified. The guard stays as defensive. |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8310 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3050: SHIPPED (50-87x, TS GQL) — a two-hop `RETURN DISTINCT <expr on the MIDDLE>` from two degree tests per middle vertex, ahead of `hop2Projection`'s per-walk enumeration: `RETURN DISTINCT b.k` 2,182 -> 25 ms, a labelled `b.n % 1000` 1,223 -> 24, at 200,000 nodes / fanout 8; identical answers. Also: a fresh census of the neighbours of fast shapes, priced below
 
 ### THE CENSUS (`packages/native/gql-census-3050.ts`, 30 rows, one warm run each)
@@ -134159,7 +134235,7 @@ The question: which shapes sit NEXT TO a fast rung (another spelling, a projecti
 per-walk path? The rows over ~300 ms:
 
 ```text
-    2h RETURN z.k, avg(b.n)                  8468 ms   (a MIDDLE aggregate grouped by the far key)
+    2h RETURN z.k, avg(b.n)                  8468 ms   (a MIDDLE aggregate grouped by the far key)  TAKEN item 3051 (87)
     2h WHERE a.k <> z.k RETURN count(*)      3191      (the `=` twin, item 3013, is ~32)
     2h RETURN DISTINCT b.k                   2615      <- THIS ITEM (its count twin `b.k, count(*)` is 46)
     2h RETURN DISTINCT a.n, z.n              2514      (11.4M rows: the output itself; not a lever)
