@@ -894,6 +894,17 @@ const walkCountChain = (r: () => number): Plan => {
     return traversal(...(head as never[]), ...(segments as never[]), dedupe(), count());
   }
 
+  // THE OPTIONAL CHAIN COUNT (item 2969): segments of a plain hop or `optional(<hop>)`, then `count()`.
+  if (r() < 0.06) {
+    const one = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));
+    const plainHop = (): unknown => make(pick(r, ['out', 'in', 'both'] as const), one());
+    const segments = Array.from({ length: 1 + Math.floor(r() * 2) }, () =>
+      r() < 0.6 ? optional(traversal(plainHop() as never)) : plainHop(),
+    );
+
+    return traversal(...(head as never[]), ...(segments as never[]), count());
+  }
+
   // THE EDGE-FILTERED CHAIN COUNT (item 2963): two segments, at least one `<edge hop>.has(weight, p).<move>`.
   if (r() < 0.06) {
     const one = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));

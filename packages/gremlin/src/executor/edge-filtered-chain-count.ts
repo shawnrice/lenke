@@ -11,6 +11,8 @@ type Segment = {
   readonly direction: Direction;
   readonly labels: readonly string[];
   readonly test: ((edge: Edge) => boolean) | undefined;
+  /** Item 2969: `optional(<hop>)` — a vertex the hop leaves empty-handed passes through as itself. */
+  readonly optional?: boolean;
 };
 
 /** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */
@@ -45,8 +47,21 @@ const segmentsOf = (steps: readonly Step[], from: number): Segment[] | undefined
   while (i < steps.length - 1) {
     const s = steps[i];
 
+    const inner = s.kind === 'optional' && s.plan.steps.length === 1 ? s.plan.steps[0] : undefined;
+
     if ((s.kind === 'out' || s.kind === 'in' || s.kind === 'both') && bare(s, ['labels'])) {
       segments.push({ direction: s.kind, labels: s.labels, test: undefined });
+      i += 1;
+    } else if (
+      (inner?.kind === 'out' || inner?.kind === 'in' || inner?.kind === 'both') &&
+      bare(inner, ['labels'])
+    ) {
+      segments.push({
+        direction: inner.kind,
+        labels: inner.labels,
+        test: undefined,
+        optional: true,
+      });
       i += 1;
     } else if (
       (s.kind === 'outE' || s.kind === 'inE' || s.kind === 'bothE') &&
@@ -78,7 +93,11 @@ const segmentsOf = (steps: readonly Step[], from: number): Segment[] | undefined
     }
   }
 
-  return segments.length >= 2 && segments.some((g) => g.test !== undefined) ? segments : undefined;
+  // A FILTER needs two segments (one is item 1956's); an `optional` needs none other, since no rung takes it.
+  const optional = segments.some((g) => g.optional === true);
+  const filtered = segments.length >= 2 && segments.some((g) => g.test !== undefined);
+
+  return optional || filtered ? segments : undefined;
 };
 
 /**
@@ -129,7 +148,10 @@ export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | un
   }
 
   for (const segment of segments) {
-    c = stepSegment(vtx, slotOf, c, segment);
+    c =
+      segment.test === undefined
+        ? stepUnfiltered(graph, vtx.length, c, segment)
+        : stepSegment(vtx, slotOf, c, segment);
   }
 
   let total = 0;
@@ -141,12 +163,54 @@ export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | un
   return [total];
 };
 
+/**
+ * An UNFILTERED segment's forward step over `chainCsrFor`'s cached slot tables (item 2969): the per-vertex bucket
+ * maps cost ~18x the table walk on `optional(out())` at 50,000 vertices. `len[v]` is the kept-edge count the
+ * `optional` pass-through needs. Same slot numbering as `stepSegment`'s `slotOf` (every chain table shares it).
+ */
+const stepUnfiltered = (
+  graph: Graph,
+  n: number,
+  c: Float64Array,
+  { direction, labels, optional }: Segment,
+): Float64Array => {
+  const next = new Float64Array(n);
+  const tables =
+    direction === 'both'
+      ? [chainCsrFor(graph, true, labels).memo, chainCsrFor(graph, false, labels).memo]
+      : [chainCsrFor(graph, direction === 'out', labels).memo];
+
+  for (let v = 0; v < n; v += 1) {
+    const w = c[v];
+
+    if (w === 0) {
+      continue;
+    }
+
+    let kept = 0;
+
+    for (const { flat, off, len } of tables) {
+      kept += len[v];
+
+      for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+        next[flat[j]] += w;
+      }
+    }
+
+    if (optional === true && kept === 0) {
+      next[v] += w;
+    }
+  }
+
+  return next;
+};
+
 /** One segment's forward step: every kept edge adds its source's count to its far end. */
 const stepSegment = (
   vtx: readonly Vertex[],
   slotOf: ReadonlyMap<Vertex, number>,
   c: Float64Array,
-  { direction, labels, test }: Segment,
+  { direction, labels, test, optional }: Segment,
 ): Float64Array => {
   const next = new Float64Array(vtx.length);
   const sides = direction === 'both' ? [true, false] : [direction === 'out'];
@@ -158,14 +222,21 @@ const stepSegment = (
       continue;
     }
 
+    let kept = 0;
+
     for (const forward of sides) {
       const byType = forward ? vtx[v].adjFrom : vtx[v].adjTo;
 
       if (byType !== undefined) {
         for (const bucket of labels.length === 0 ? byType.values() : bucketsOf(byType, labels)) {
-          addKept(bucket, forward, test, slotOf, next, w);
+          kept += addKept(bucket, forward, test, slotOf, next, w);
         }
       }
+    }
+
+    // `optional(<hop>)`: a vertex the hop leaves empty-handed passes through as itself (item 2969).
+    if (optional === true && kept === 0) {
+      next[v] += w;
     }
   }
 
@@ -198,10 +269,15 @@ const addKept = (
   slotOf: ReadonlyMap<Vertex, number>,
   next: Float64Array,
   w: number,
-): void => {
+): number => {
+  let kept = 0;
+
   for (const edge of bucket) {
     if (test === undefined || test(edge)) {
       next[slotOf.get(forward ? edge.to : edge.from) ?? 0] += w;
+      kept += 1;
     }
   }
+
+  return kept;
 };

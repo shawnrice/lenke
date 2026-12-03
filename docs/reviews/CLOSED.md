@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2969: SHIPPED (~230x, TS Gremlin) — `optional(<single hop>)` segments under `count()` ride item 2963's forward walk count, and an UNFILTERED segment walks the cached slot tables: `out()x2.optional(out()).count()` 729-737 -> 3.2 ms
+
+### THE MECHANISM (`packages/gremlin/src/executor/edge-filtered-chain-count.ts`)
+
+`optional(hop)` passes a traverser through UNCHANGED when the hop yields nothing. So in the forward recurrence
+each kept edge adds `C(v)` to its far end, and a vertex with NO kept edge adds `C(v)` to ITSELF. An `optional`
+segment (a body of exactly one bare hop) is admitted on its own, since no rung takes it. A filter still needs two
+segments (one is item 1956's).
+
+THE FIRST VERSION WALKED THE PER-VERTEX BUCKET MAPS, at 40 ms. An unfiltered segment (no edge test) now walks
+`chainCsrFor`'s cached tables (`stepUnfiltered`), where `len[v]` is the kept-edge count the pass-through needs:
+3.2 ms. The slot numbering is the one `stepSegment`'s `slotOf` uses, since every chain table shares it. Item
+2963's FILTERED segments keep the bucket walk: the tables carry no edge to test. Its row is unchanged (31.6-34.1
+against 33.2-34.1). The multi-type guard covers both paths.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                   PRE            BUCKET WALK    TABLE WALK (shipped)
+    x2 optional(out()).count()     736.7 / 728.7  40.5 / 39.9    3.2 / 3.2       answers identical
+    outE.has.inV x2 count() (2963)                34.1 / 33.2    33.5 / 31.6     (filtered: unchanged)
+    x3 values(n).sum()  (ctl)       33.0 /  32.8  33.1 / 33.4
+```
+
+### TEETH
+
+`edge-filtered-chain-count.test.ts` adds seven optional chains: alone, after and before a hop, with `both`, with
+two labels, beside a filtered segment, and two in a row. Each runs with and without a start label on a fixture
+with dead ends, and must equal the generic pipeline. Also tested:
+
+- non-vacuity: dead ends pass through, so the count exceeds the plain hop count;
+- on the two-label graph, a multi-label optional declines and the answer agrees;
+- a two-step body declines.
+
+Mutants, 16G cap, all caught. Bucket path: no pass-through 8, pass-through always 15, kept never counted 15,
+multi-step body admitted 1. Table path: kept never counted 15, `both` reads only out 6, direction ignored 3.
+
+The Gremlin fuzzer has an optional-chain branch (one or two segments, each plain or `optional`, mostly
+single-label). The fixed code passes six seeds; the no-pass-through mutant fails 3 of 6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3972 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2968: SHIPPED (~50x, TS Gremlin) — `by(traversal(label()))` / `by(traversal(id()))` in a key position become the TOKEN `by`, AND the fused groupCount takes a token `by`: `out()x2.groupCount().by(traversal(label()))` 413-436 -> 8 ms. The rewrite ALONE measured nothing (391-417 against 391-417): its target had no fused route
 
 ### TWO CHANGES, AND WHY THE FIRST ALONE WAS NOT ENOUGH
@@ -134192,7 +134235,7 @@ agree over six seeds.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3955 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: `optional(out()).count()` 713 ms, `order().by(n,desc).range(10,20)` 460, ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), `coalesce(values(k), constant(-1)).sum()` 404
+## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: ~~`optional(out()).count()` 713 ms~~ item 2969 (3.2), `order().by(n,desc).range(10,20)` 460, ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), `coalesce(values(k), constant(-1)).sum()` 404
 
 ### FOUND BY a seventh TS Gremlin census (`packages/native/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
 

@@ -19,10 +19,12 @@ import {
   has,
   hasLabel,
   identity,
+  in_ as inHop,
   inE,
   inV,
   lt,
   neq,
+  optional,
   otherV,
   out,
   outE,
@@ -120,6 +122,64 @@ describe('edge-filtered hop chains under count() from walk counts (item 2963)', 
       });
     }
   }
+
+  // Item 2969: `optional(<single hop>)` segments — a vertex the hop leaves empty-handed passes through.
+  const optionals = [
+    ['optional(out) alone', () => [[optional(traversal(out('E')))]]],
+    ['out, optional(out)', () => [[out('E')], [optional(traversal(out('E')))]]],
+    ['optional(in), out', () => [[optional(traversal(inHop('E')))], [out('E')]]],
+    ['both, optional(both)', () => [[both('E')], [optional(traversal(both('E')))]]],
+    ['out, optional(out(E,F))', () => [[out('E')], [optional(traversal(out('E', 'F')))]]],
+    [
+      'filtered, optional(out)',
+      () => [[outE('E'), has('w', gt(1)), inV()], [optional(traversal(out('F')))]],
+    ],
+    ['optional x2', () => [[optional(traversal(out('F')))], [optional(traversal(out('F')))]]],
+  ] as const;
+
+  for (const [name, chain] of optionals) {
+    for (const label of [undefined, 'Q']) {
+      test(`${label === undefined ? '' : `hasLabel(${label}) `}${name}.count()`, () => {
+        const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+        const segments = chain();
+        const fused = traversal(...head, ...segments.flat(), count());
+        const generic = traversal(...head, identity(), ...segments.flat(), count());
+        const got = edgeFilteredChainCount(fused, g);
+
+        expect(got).not.toBeUndefined();
+        expect(got).toEqual(toArray(generic, g));
+      });
+    }
+  }
+
+  test('optional is not vacuous: dead ends pass through (the count exceeds the plain hop count)', () => {
+    const [withOptional] = toArray(
+      traversal(V(), optional(traversal(out('F'))), count()),
+      g,
+    ) as number[];
+    const [plain] = toArray(traversal(V(), out('F'), count()), g) as number[];
+
+    expect(withOptional).toBeGreaterThan(plain);
+  });
+
+  test('optional on the two-label graph: a multi-label optional declines; answers agree', () => {
+    for (const [name, chain] of optionals) {
+      const segments = chain();
+      const fused = traversal(V(), ...segments.flat(), count());
+      const generic = traversal(V(), identity(), ...segments.flat(), count());
+
+      expect(`${name} ${edgeFilteredChainCount(fused, multi) === undefined}`).toBe(
+        `${name} ${name.includes('E,F')}`,
+      );
+      expect(toArray(fused, multi)).toEqual(toArray(generic, multi));
+    }
+  });
+
+  test('optional declines a two-step body', () => {
+    expect(
+      edgeFilteredChainCount(traversal(V(), optional(traversal(out('E'), out('E'))), count()), g),
+    ).toBeUndefined();
+  });
 
   test('not vacuous: the filter changes the count, and null / absent weights are dropped by it', () => {
     const [filtered] = toArray(
