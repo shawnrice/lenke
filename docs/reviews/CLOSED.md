@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2993: SHIPPED (~4.4x, TS GQL) — item 2123's optional grouped hop count takes an EDGE filter (`OPTIONAL MATCH (a)-[r:E]->(b) WHERE <reads only r>`): `RETURN a.k, count(b)` 54-55 -> 12.3-12.6 ms. The last census-2991 row; that census is DONE
+
+### THE CHANGE (`detectOptionalGroupedHopCount`, `packages/gql/src/executor/optional-hop.ts`)
+
+An optional clause `WHERE` reading ONLY the relationship variable filters that hop's edges, and a start whose every
+edge fails keeps its one null-padded row. That is the rule the rung already applies to a start with no edge, so the
+filter only narrows which edges count:
+
+- the start-keyed degree becomes `passingEdges`;
+- the far-keyed walk skips a failing edge;
+- `optionalEdgeFilterOf` compiles the `WHERE` once.
+
+Declined: a `WHERE` reading anything else, a relationship variable with no such `WHERE` (nothing else may read
+it), and a relationship named like an end.
+
+A WRONG ANSWER THE RUNG'S OWN TESTS CAUGHT BEFORE COMMIT. Item 2807's far-keyed CSR route (in-degrees, O(V)) fires
+when the anchor label is vacuous and the CSR is warm. It cannot apply an edge filter, so it answered the UNFILTERED
+counts. Only on the THIRD query of a run did it show: the first two warmed the CSR. Single tests passed; the file run
+failed 14. It now also requires `edgeOk === undefined`, and dropping that fails 14.
+
+### MEASURED (TS GQL, `gql-census-2991.ts`, each row ALONE, arms alternated)
+
+```text
+                                    PRE          POST
+    OPTIONAL MATCH WHERE grouped    55.4 / 54.1  12.6 / 12.3    answers identical
+    OPTIONAL unfiltered b.k (ctl)    6.5 / 7.0    7.1 / 7.0
+    OPTIONAL unfiltered a.k (ctl)   0.7-1.0      0.7-0.9        (nine reps per arm: the `degreeOf` closure costs
+                                                                 nothing measurable)
+    3h max(z.n)  (ctl)               4.8 / 5.5    6.9 / 4.6
+```
+
+### TEETH
+
+`optional-edge-filter.test.ts` covers three anchors × four hops × three edge filters × four returns: start key with
+`count(b)` / `count(*)`, the element with the count first, and a far key. The hops are out, in, a far label and an
+`F` type; the filters are `>`, `IS NULL` and `OR`. Each is compared as a multiset against an optional `WHERE` that
+also reads `b`. The file also covers non-vacuity (the filter changes the counts; some starts keep only the null row)
+and the route. 146 pass.
+
+Mutants, 16G cap:
+
+```text
+    CSR route guard dropped   14 fail     filter ignored (start-keyed)   63 fail
+    filter ignored (far)      36 fail     rel named like an end            1 fail
+    WHERE reading b admitted   1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremlin 4220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2995 / 0. No Rust change.
+
 ## Item 2992: SHIPPED (~6x, TS GQL) — a one-hop count GROUPED by the RELATIONSHIP (`MATCH (a)-[r:E]->(b) RETURN r.w, count(*)`) from one pass over the type's edge bucket: 103-104 -> 14.5-17.9 ms. Census-2991's edge-histogram row
 
 ### THE CHANGE (`packages/gql/src/executor/edge-key-grouped.ts`, new)
@@ -134207,7 +134257,7 @@ THE PARITY MATRIX gains six relationship-keyed rows: native `bun test` 2995 / 0.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7085 / 0; gremlin 4220 / 0; `bun run fuzz` 57 / 0
 (no divergence logged). No Rust change.
 
-## Item 2991: SHIPPED (~6x, TS GQL) — a chain `count(*)` whose `WHERE` reads ONLY its start and far nodes (`WHERE z.n > a.n`), as Σ over distinct (start, far) pairs of walks · [predicate TRUE]: 2-hop 448-449 -> 67-77 ms. ALSO FOUND by a fourth GQL census, not yet taken: ~~a one-hop EDGE-property histogram `RETURN r.w, count(*)` 116 ms~~ item 2992 (16 ms), an `OPTIONAL MATCH … WHERE r.w > 2` grouped count 56
+## Item 2991: SHIPPED (~6x, TS GQL) — a chain `count(*)` whose `WHERE` reads ONLY its start and far nodes (`WHERE z.n > a.n`), as Σ over distinct (start, far) pairs of walks · [predicate TRUE]: 2-hop 448-449 -> 67-77 ms. ALSO FOUND by a fourth GQL census, not yet taken: ~~a one-hop EDGE-property histogram `RETURN r.w, count(*)` 116 ms~~ item 2992 (16 ms), ~~an `OPTIONAL MATCH … WHERE r.w > 2` grouped count 56~~ item 2993 (12.5 ms)
 
 ### FOUND BY a fourth TS GQL census (`packages/native/gql-census-2991.ts`, 50,000 nodes, fanout 4)
 
@@ -134216,7 +134266,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7085 / 0; gremli
     COUNT{} degree histogram            23.0
     COUNT{} 2-hop per a, top 5          23.4
     WHERE COUNT{} > 4 count              3.1
-    OPTIONAL MATCH WHERE grouped        56.2   open
+    OPTIONAL MATCH WHERE grouped        56.2   TAKEN by item 2993 (12.5 ms)
     grouped count ORDER BY LIMIT         7.1
     CASE inside sum, 2h                  5.2
     CASE key grouped, 2h                 6.4

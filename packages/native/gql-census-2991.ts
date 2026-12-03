@@ -53,6 +53,14 @@ const shapes: [string, string][] = [
   ['2h count(*) WHERE z.n > a.n', `${H2}WHERE z.n > a.n RETURN count(*) AS c`],
   ['2h collect(DISTINCT z.k) size', `${H2}RETURN size(collect(DISTINCT z.k)) AS s`],
   ['1h edge w histogram', 'MATCH (a:P)-[r:E]->(b:P) RETURN r.w AS w, count(*) AS c'],
+  [
+    'OPTIONAL unfiltered a.k (ctl)',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, count(b) AS c',
+  ],
+  [
+    'OPTIONAL unfiltered b.k (ctl)',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN b.k AS k, count(*) AS c',
+  ],
   ['3h z.n max (ctl)', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN max(z.n) AS m'],
 ];
 

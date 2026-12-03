@@ -19,16 +19,19 @@
 
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Projection } from '../ast.js';
+import type { Clause, Expr, LabelExpr, Projection } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { CClause, CNode, Params, Row } from './core.js';
+import { compileExpr } from './core.js';
 import { csrDegree, csrIfWarm } from './csr-cache.js';
+import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import { seekedSeeds } from './matching.js';
 import { valueKey } from './rows.js';
+import { asTruth } from './scalars.js';
 import { anchorFilterGate, countStarColumn, pageOneRow } from './shortcuts.js';
 
 export const detectOptionalHopCount = (
@@ -296,6 +299,73 @@ const closedFormFits = (
  * null-filled row still opening its group at 0. `count(b)` of the FAR variable only — `count(b.k)` would
  * also skip a NULL property, which the degree does not see.
  */
+/**
+ * Item 2993: the edge test of an OPTIONAL hop's clause `WHERE` that reads ONLY the relationship variable: `undefined`
+ * for no `WHERE` and no relationship variable, `null` (decline) for anything else.
+ */
+const optionalEdgeFilterOf = (
+  where: Expr | undefined,
+  relVar: string | undefined,
+  ends: readonly (string | undefined)[],
+): EdgeTest | undefined | null => {
+  if (where === undefined && relVar === undefined) {
+    return undefined;
+  }
+
+  if (where === undefined || relVar === undefined || ends.includes(relVar)) {
+    return null;
+  }
+
+  const reads = freePredicateVars(where);
+
+  if (reads.size !== 1 || !reads.has(relVar)) {
+    return null;
+  }
+
+  const test = compileExpr(where);
+
+  return (edge, binding, params, graph) => {
+    binding.set(relVar, edge);
+
+    return asTruth(test({ binding, params, graph })) === true;
+  };
+};
+
+type EdgeTest = (
+  edge: Edge,
+  binding: Map<string, unknown>,
+  params: Params,
+  graph: Graph,
+) => boolean;
+
+/** The per-edge test bound to one scan's binding map; every edge passes without a filter. */
+const edgePredicate = (
+  edgeOk: EdgeTest | undefined,
+  binding: Map<string, unknown>,
+  params: Params,
+  graph: Graph,
+): ((edge: Edge) => boolean) =>
+  edgeOk === undefined ? () => true : (edge) => edgeOk(edge, binding, params, graph);
+
+/** A start's edges of the hop's types whose far end fits `far` and which pass `ok`. */
+const passingEdges = (
+  vertex: Vertex,
+  out: boolean,
+  types: string[] | undefined,
+  far: LabelExpr | undefined,
+  ok: (edge: Edge) => boolean,
+): number => {
+  let d = 0;
+
+  for (const edge of edgesOfTypes(out ? vertex.adjFrom : vertex.adjTo, types)) {
+    if ((far === undefined || matchesLabel(out ? edge.to : edge.from, far)) && ok(edge)) {
+      d += 1;
+    }
+  }
+
+  return d;
+};
+
 export const detectOptionalGroupedHopCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[] = [],
@@ -320,7 +390,6 @@ export const detectOptionalGroupedHopCount = (
     m.patterns.length !== 1 ||
     om.kind !== 'match' ||
     !om.optional ||
-    om.where !== undefined ||
     om.patterns.length !== 1 ||
     ret.kind !== 'return'
   ) {
@@ -388,7 +457,6 @@ export const detectOptionalGroupedHopCount = (
 
   if (
     !plainRel(rel) ||
-    rel.variable !== undefined ||
     rel.direction === 'both' ||
     /*
      * `plainNode` ALREADY COVERS THE PROPERTIES, and a second operand repeating its
@@ -405,6 +473,15 @@ export const detectOptionalGroupedHopCount = (
   const types = relTypeNames(rel.label);
 
   if (types === null) {
+    return null;
+  }
+
+  // Item 2993: an OPTIONAL clause `WHERE` reading ONLY its relationship variable filters that hop's edges, and a
+  // start whose every edge fails keeps its one null-padded row: the same rule as having none. Anything else declines,
+  // and so does a relationship variable without such a `WHERE` (nothing else may read it) or named like an end.
+  const edgeOk = optionalEdgeFilterOf(om.where, rel.variable, [v, node.variable]);
+
+  if (edgeOk === null) {
     return null;
   }
 
@@ -437,6 +514,9 @@ export const detectOptionalGroupedHopCount = (
       walk === null &&
       anchorGate === undefined &&
       far === undefined &&
+      // Item 2993: the CSR route reads in-degrees and cannot apply an edge filter. Caught by the rung's tests:
+      // it fired once a vacuous anchor label and a warm CSR met, and answered the UNFILTERED counts.
+      edgeOk === undefined &&
       (label === undefined || vacuousLabel(graph, label))
     ) {
       const rows = farKeyedFromCsr(graph, { out, types, keyProp, countsFar, keyCol, countCol });
@@ -451,12 +531,18 @@ export const detectOptionalGroupedHopCount = (
     // a multi-typed edge could make it differ from `sideOfVertex`.
     // Not for a SEEKED handful: the CSR's fixed per-query cost exceeds the box reads it saves (item 2818's lesson).
     const startDeg =
-      !onFar && walk === null && far === undefined && !seeded
+      !onFar && walk === null && far === undefined && !seeded && edgeOk === undefined
         ? csrDegree(graph, !out, types)
         : null;
     let at = -1;
     // ONE binding map for the whole scan, as the ungrouped rung does.
     const binding = new Map<string, unknown>();
+    // Item 2993: the edge filter, and the degree it narrows; both identity-cheap without one.
+    const edgePasses = edgePredicate(edgeOk, binding, params, graph);
+    const degreeOf =
+      edgeOk === undefined
+        ? (vertex: Vertex): number => startDeg?.(vertex) ?? sideOfVertex(vertex, out, types, far)
+        : (vertex: Vertex): number => passingEdges(vertex, out, types, far, edgePasses);
     /*
      * INSERTION-ORDERED, and the bucket holds the KEY VALUE as well as the tally: `valueKey` is not
      * reversible, so the representative has to be kept. That is `detectGroupedHopCount`'s own rule.
@@ -492,7 +578,7 @@ export const detectOptionalGroupedHopCount = (
        * five, not two groups. Keying both through `valueKey(… ?? null)` is what makes that automatic.
        */
       if (!onFar) {
-        const d = startDeg?.(vertex) ?? sideOfVertex(vertex, out, types, far);
+        const d = degreeOf(vertex);
         // THE `max(1, …)`: an unmatched anchor still contributes its null-filled row, to ITS group. Under
         // `count(b)` (item 2785) that row's `b` is NULL and is not counted, so the anchor adds its degree —
         // possibly 0, which still OPENS its group, as the general path's null-filled row does.
@@ -515,6 +601,10 @@ export const detectOptionalGroupedHopCount = (
 
       for (const edge of edgesOfTypes(out ? vertex.adjFrom : vertex.adjTo, types)) {
         const other = out ? edge.to : edge.from;
+
+        if (!edgePasses(edge)) {
+          continue;
+        }
 
         // The far label is tested here exactly as `sideOfVertex` tests it, so both walks agree on WHICH
         // edges qualify.
