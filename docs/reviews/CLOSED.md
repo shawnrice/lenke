@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3017: SHIPPED (~60x, TS GQL) — `MATCH (a)-[]->(b)-[]->(z) RETURN <far key>, count(DISTINCT b)`, the distinct MIDDLE vertices per far-key group over two hops, from one pass over the middles: 738-744 -> 12-13 ms. Found by an eighth GQL census
+
+### FOUND BY an eighth TS GQL census (`packages/native/gql-census-3017.ts`, 50,000 nodes, fanout 4)
+
+```text
+    1h count + sum(b.n)                     13.1
+    1h count WHERE b.n > a.n                 9.3
+    2h a.k, count(DISTINCT z)               84.6
+    2h z.k, count(DISTINCT b)              745.5   <- THIS ITEM
+    2h WITH z, count WHERE c > 20           16.7
+    1h WITH a, collect(b.n) size sum       186.8   open
+    two MATCH start IN filter count          2.2
+    1h a.k, max(b.n) ORDER BY k            120.5   open
+    2h b.k, count(*) (middle key)            7.4
+    2h count(*) WHERE b.k <> z.k           494.9   open (a middle-far inequality; item 3013 is a start-far EQUALITY)
+    3h max(z.n)  (ctl)                       3.9
+```
+
+### THE CHANGE (`detectMiddleDistinctGroupedCount`, `packages/gql/src/executor/middle-distinct-grouped.ts`)
+
+A middle `b` is in group K exactly when some walk passes it and ends at a `z` keyed K. That needs `b` to have at
+least one admitted start behind it (the first hop's reverse table and the start label) and at least one admitted end
+ahead of it keyed K. Each group's distinct count is the number of such `b`, so one pass over the middles suffices:
+each `b` adds 1 to every DISTINCT key among its ends, and a per-group stamp dedupes a key reached twice from one `b`.
+
+Keys use the engine's grouping equivalence (`objectKeyInterner`). Each is evaluated once per END vertex that some
+walk binds (only `b`s with a start reach their ends), and a group's output key is its first-seen member.
+
+Admitted: exactly two hops, no `WHERE`, `count(DISTINCT <middle var>)` and a key reading only the far node. Wired
+last in the grouped slot through `groupedSortedOrPaged`.
+
+### MEASURED (TS GQL, `gql-census-3017.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                 PRE            POST
+    2h z.k, count(DISTINCT b)    737.8 / 744.3  12.0 / 13.1     same groups (order unspecified)
+    3h max(z.n)  (ctl)             4.8 / 5.1     5.0 / 4.8
+```
+
+### TEETH
+
+`middle-distinct-grouped.test.ts` covers five chains (unlabelled; all labelled; `in`-`F`; an `R` start whose middles
+mostly have NO admitted start; `F`-`F`) × three returns (property key with null, absent and a string `'1'`; element
+key; computed key). The fixture has parallel edges, a self-loop and a two-type edge. Each is compared by OUTCOME as a
+multiset against one always-true two-end `WHERE`, which this rung refuses. The file also covers an ordered and paged
+case, non-vacuity (distinct differs from walk counts) and the route (taken; three hops and a middle key decline). 18
+pass.
+
+Mutants, 16G cap:
+
+```text
+    per-middle dedupe dropped   10 fail     start existence ignored   14 fail
+    start label ignored         11 fail     far label ignored          5 fail
+    middle label ignored         3 fail
+```
+
+THE PARITY MATRIX gains two rows: native `bun test` 3048 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7824 / 0; gremlin 5222 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 3016: SHIPPED (~13x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` as Σ over reached vertices of walks · [degree passes], over the flat chain tables: `V().out('E').where(in('E').count().is(gt(5))).count()` 72-74 -> 5.2-5.9 ms. Census-3015's last open row; that census is DONE
 
 ### THE CHANGE (`degreeWhereCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
