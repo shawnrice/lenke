@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2964: SHIPPED (~250x, TS Gremlin) — `V()[.hasLabel].<hops or unions of single hops>.dedup().count()` from a REACHABLE SET: `union(out(E), in(E)).dedup().count()` 101-104 -> 0.4 ms. FOUND, not taken: `out()x3.dedup().count()` (72-77 ms) is answered by an EARLIER rung before this one is reached, though a reachable set would be far cheaper — a precedence item
+
+### THE MECHANISM (`packages/gremlin/src/executor/reachable-dedup-count.ts`)
+
+`dedup()` over vertices keeps each reached vertex once, so the answer is the size of the last frontier, and a
+frontier is a SET: `next[w] = 1` for every `w` that one alternative reaches from a member. A segment is one hop,
+or a `union` whose every branch is exactly one hop, read as alternatives. `both` reads both tables. Walk
+multiplicities never matter, so the multi-type guard does NOT apply: an edge seen twice marks the same slot. The
+tests admit the two-label graph on purpose and still agree.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                     PRE            POST
+    union(out,in).dedup().count()    100.9 / 104.4  0.4 / 0.4      answers identical
+    x3 dedup().count()  (census 4)    72.4 /  77.3  76.8 / 76.1    taken by an earlier rung: OPEN
+    x3 values(n).sum()  (ctl)         32.7 /  32.5  32.8 / 33.4
+```
+
+### TEETH
+
+`reachable-dedup-count.test.ts` runs seven chains (unions of `out` / `in`, `out(E)` / `out(F)`, overlapping
+`both` / `out`; `out` x3; `both` x2; a union then a hop; unlabeled `out.in`), with and without a start label, on
+BOTH graphs (with and without a two-label edge). Each must take the rung and equal the generic pipeline (an
+`identity()` before the `dedup()`). Also tested: non-vacuity (a proper non-empty subset, and the dedup count
+differs from the walk count), and five declines.
+
+Mutants, 16G cap, all caught: only the first union branch 7, `both` reads only out 8, start label ignored 14, keyed
+dedup admitted 1, multi-step union branch admitted 1, no hop admitted 1.
+
+The Gremlin fuzzer's reachable-set branch takes one to three segments (each a hop, or a union of two) with any
+labels. The fixed code passes six seeds; the first-branch-only mutant fails 3 of 6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3890 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2963: SHIPPED (~6x, TS Gremlin) — an EDGE-FILTERED hop chain under `count()`, `V()[.hasLabel].<segments>.count()` where a segment is `<edge hop>.has(k, p)*.<move>` or a vertex hop and at least one segment filters: `outE.has(w,gt).inV` x2 `count()` 175-184 -> 30-31 ms. Item 1956 had fused only the ONE-hop form
 
 ### THE MECHANISM (`packages/gremlin/src/executor/edge-filtered-chain-count.ts`)
@@ -134241,7 +134277,7 @@ unit tests are the guard.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3843 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; `.groupCount().by(k)` 330 open), ~~`outE.has(w,gt).inV` x2 `count()` 168~~ item 2963 (31), `union(out,in).dedup().count()` 89
+## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; `.groupCount().by(k)` 330 open), ~~`outE.has(w,gt).inV` x2 `count()` 168~~ item 2963 (31), ~~`union(out,in).dedup().count()` 89~~ item 2964 (0.4)
 
 ### FOUND BY a sixth TS Gremlin census (`packages/native/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
 

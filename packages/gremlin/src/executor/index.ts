@@ -98,6 +98,7 @@ import {
   groupOverWalk,
   tallyProjectedGroupCount,
 } from './projection.js';
+import { reachableDedupCount } from './reachable-dedup-count.js';
 import type { RunContext } from './runtime.js';
 import {
   keyToBy,
@@ -3120,6 +3121,13 @@ const fusedHopChainGroupCount = (
 
   if (neqCount !== undefined) {
     return neqCount;
+  }
+
+  // Item 2964: `<hops or unions of hops>.dedup().count()` from a reachable set.
+  const reachable = reachableDedupCount(plan, graph);
+
+  if (reachable !== undefined) {
+    return reachable;
   }
 
   // Item 2963: a chain whose edges are FILTERED (`outE(T).has(k, p).inV()`, two segments or more) under `count()`.

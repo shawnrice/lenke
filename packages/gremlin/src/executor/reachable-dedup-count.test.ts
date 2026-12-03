@@ -1,0 +1,118 @@
+import { describe, expect, test } from 'bun:test';
+
+/**
+ * Item 2964: `V()[.hasLabel].<hops or unions of single hops>.dedup().count()` from a reachable set.
+ *
+ * ORACLE: the same traversal with an `identity()` before the `dedup()`, which the shape refuses, so the generic
+ * pipeline runs.
+ */
+import { Graph } from '@lenke/core';
+
+import {
+  Scope,
+  V,
+  both,
+  count,
+  dedupe,
+  hasLabel,
+  identity,
+  in_ as inV,
+  out,
+  toArray,
+  traversal,
+  union,
+} from '../index.js';
+import { reachableDedupCount } from './reachable-dedup-count.js';
+
+const build = (twoLabelEdge: boolean): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 30; i += 1) {
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+  }
+
+  let e = 0;
+  const edge = (from: number, to: number, labels: string[]): void => {
+    e += 1;
+    g.addEdge({
+      id: `e${e}`,
+      from: g.getVertexById(`v${from}`)!,
+      to: g.getVertexById(`v${to}`)!,
+      labels,
+      properties: {},
+    });
+  };
+
+  // Vertices 24-29 are isolated; sparse enough that the reachable sets are proper subsets.
+  for (let i = 0; i < 24; i += 2) {
+    edge(i, (i * 5 + 3) % 24, ['E']);
+    edge(i + 1, (i * 3 + 7) % 24, ['F']);
+  }
+
+  edge(4, 4, ['E']);
+  edge(6, 9, ['E']);
+  edge(6, 9, ['E']);
+
+  if (twoLabelEdge) {
+    edge(10, 11, ['E', 'F']);
+  }
+
+  return g;
+};
+
+describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
+  const chains = [
+    ['union(out, in)', () => [union(traversal(out('E')), traversal(inV('E')))]],
+    ['union(out(E), out(F))', () => [union(traversal(out('E')), traversal(out('F')))]],
+    ['union(both, out) overlapping', () => [union(traversal(both('E')), traversal(out('E')))]],
+    ['out x3', () => [out('E'), out('E'), out('E')]],
+    ['both x2', () => [both('E'), both('E')]],
+    ['union then out', () => [union(traversal(out('E')), traversal(inV('F'))), out()]],
+    ['unlabeled out.in', () => [out(), inV()]],
+  ] as const;
+
+  for (const twoLabel of [false, true]) {
+    const g = build(twoLabel);
+
+    for (const [name, chain] of chains) {
+      for (const label of [undefined, 'Q']) {
+        test(`${twoLabel ? '(two-label edge) ' : ''}${label === undefined ? '' : `hasLabel(${label}) `}${name}.dedup().count()`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const fused = traversal(...head, ...chain(), dedupe(), count());
+          const generic = traversal(...head, ...chain(), identity(), dedupe(), count());
+          const got = reachableDedupCount(fused, g);
+
+          expect(got).not.toBeUndefined();
+          expect(got).toEqual(toArray(generic, g));
+        });
+      }
+    }
+  }
+
+  test('not vacuous: the reachable set is a proper, non-empty subset, and dedup changes the count', () => {
+    const g = build(false);
+    const [distinct] = toArray(
+      traversal(V(), both('E'), both('E'), dedupe(), count()),
+      g,
+    ) as number[];
+    const [walks] = toArray(traversal(V(), both('E'), both('E'), count()), g) as number[];
+
+    expect(distinct).toBeGreaterThan(0);
+    expect(distinct).toBeLessThan(30);
+    expect(distinct).not.toBe(walks);
+  });
+
+  test('declines: a keyed dedup, a two-step union branch, a local count, V(id), no hop', () => {
+    const g = build(false);
+
+    for (const [i, plan] of [
+      traversal(V(), out('E'), dedupe().by('n'), count()),
+      traversal(V(), union(traversal(out('E'), out('E')), traversal(inV('E'))), dedupe(), count()),
+      traversal(V(), out('E'), dedupe(), count(Scope.local)),
+      traversal(V('v1'), out('E'), dedupe(), count()),
+      traversal(V(), dedupe(), count()),
+    ].entries()) {
+      expect(`${i} ${reachableDedupCount(plan, g) === undefined}`).toBe(`${i} true`);
+    }
+  });
+});

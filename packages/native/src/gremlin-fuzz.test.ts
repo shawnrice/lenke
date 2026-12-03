@@ -881,6 +881,17 @@ const walkCountChain = (r: () => number): Plan => {
   // other than ONE label, and its `weight`s are fractions, so only `min` / `max` pass the exactness gate. A branch
   // that met those by chance reached the rung about once a run, and a `bothE`-reads-one-side mutant survived six
   // seeds; this one meets them on purpose.
+  // THE REACHABLE-SET DEDUP COUNT (item 2964): segments of a hop or a `union` of single hops, then
+  // `dedup().count()`. Any labels: a set cannot double-count, so the multi-type edge is no decline here.
+  if (r() < 0.06) {
+    const hop = (): unknown => make(pick(r, ['out', 'in', 'both'] as const), etypes(r));
+    const segments = Array.from({ length: 1 + Math.floor(r() * 3) }, () =>
+      r() < 0.5 ? hop() : union(traversal(hop() as never), traversal(hop() as never)),
+    );
+
+    return traversal(...(head as never[]), ...(segments as never[]), dedupe(), count());
+  }
+
   // THE EDGE-FILTERED CHAIN COUNT (item 2963): two segments, at least one `<edge hop>.has(weight, p).<move>`.
   if (r() < 0.06) {
     const one = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));
