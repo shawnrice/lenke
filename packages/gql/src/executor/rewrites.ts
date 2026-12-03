@@ -44,6 +44,7 @@ import {
   detectOptionalChainGroupedCount,
   detectChainDistinctPairCount,
   detectReversedStartGroupedFold,
+  detectChainPairPredicateCount,
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
@@ -3206,7 +3207,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     chainFoldLevels,
     // `count(*)` over the same chain, off the same recurrence (item 2087). Its neighbour REFUSES the
     // star, so the two partition cleanly and neither can shadow the other.
-    chainStarCount: detectChainStarCount(fast, clauses),
+    // Item 2991: a chain `count(*)` whose WHERE reads only the start and far nodes, per distinct pair.
+    chainStarCount:
+      detectChainStarCount(fast, clauses) ?? detectChainPairPredicateCount(fast, clauses),
     chainFoldedAggregate: detectChainFoldedAggregate(fast, clauses),
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),
     hopDistinctProjection: detectHopDistinctProjection(fast, clauses),

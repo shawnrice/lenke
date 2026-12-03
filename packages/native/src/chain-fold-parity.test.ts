@@ -187,6 +187,19 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 2991: a chain count whose WHERE reads only its two ends.
+  for (const chain of ['MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)', 'MATCH (a:Q)<-[:E]-(b)-[:E]->(z)']) {
+    for (const where of [
+      'z.n > a.n',
+      'a.n <= z.n',
+      'a.k = z.k',
+      'a.f + z.f > 3',
+      'z.k IS NULL OR a.n < z.n',
+    ]) {
+      queries.push(`${chain} WHERE ${where} RETURN count(*) AS c`);
+    }
+  }
+
   // Item 2984: a quantified hop of depth <= 2 grouped by the far node, under TRAIL and WALK. The self-loop
   // correction itself is pinned by the TS suite's own fixture.
   for (const hop of ['(a:P)-[:E]->{1,2}(z)', '(a)<-[:E]-{2}(z:Q)', '(a:Q)-[:E]->{0,2}(z:P)']) {

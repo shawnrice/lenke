@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2991: SHIPPED (~6x, TS GQL) — a chain `count(*)` whose `WHERE` reads ONLY its start and far nodes (`WHERE z.n > a.n`), as Σ over distinct (start, far) pairs of walks · [predicate TRUE]: 2-hop 448-449 -> 67-77 ms. ALSO FOUND by a fourth GQL census, not yet taken: a one-hop EDGE-property histogram `RETURN r.w, count(*)` 116 ms, an `OPTIONAL MATCH … WHERE r.w > 2` grouped count 56
+
+### FOUND BY a fourth TS GQL census (`packages/native/gql-census-2991.ts`, 50,000 nodes, fanout 4)
+
+```text
+    COUNT{} out-degree per a (sum)       3.9
+    COUNT{} degree histogram            23.0
+    COUNT{} 2-hop per a, top 5          23.4
+    WHERE COUNT{} > 4 count              3.1
+    OPTIONAL MATCH WHERE grouped        56.2   open
+    grouped count ORDER BY LIMIT         7.1
+    CASE inside sum, 2h                  5.2
+    CASE key grouped, 2h                 6.4
+    2h count(*) WHERE z.n > a.n        468.2   <- THIS ITEM
+    2h collect(DISTINCT z.k) size        5.6
+    1h edge w histogram                116.4   open (a key on the RELATIONSHIP: no grouped hop rung reads one)
+```
+
+### THE CHANGE (`detectChainPairPredicateCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Every walk between one (start, far) pair binds those same two nodes, so a predicate over them has one value per
+pair. Per start, a level expansion over the cached `csrFor` tables gives each reached far vertex with its walk
+multiplicity, using a dense accumulator plus a touched list, both reset as they are read. The predicate is the
+ENGINE'S OWN compiled `WHERE`, evaluated once per distinct pair, so its null, type and comparison semantics are the
+general path's by construction.
+
+It sits behind `detectChainStarCount` in the `chainStarCount` slot, so `a = z` / `a <> z` keep item 2972's closed
+walks. Declined: a `WHERE` reading any third variable, or not reading both ends.
+
+### MEASURED (TS GQL, `gql-census-2991.ts`, row ALONE, arms alternated)
+
+```text
+                                  PRE            POST
+    2h count(*) WHERE z.n > a.n   448.5 / 448.6  67.5 / 76.6    399968 both
+    3h max(z.n)  (ctl)              4.4 / 5.1     4.9 / 4.1
+```
+
+What is left is one compiled-predicate call per distinct pair, and on the census graph every walk is its own pair.
+Specializing a two-property comparison would cut it further. Not taken: it duplicates the comparison semantics the
+compiled path owns.
+
+### TEETH
+
+`chain-pair-predicate.test.ts` covers three chains × ten predicates, compared against the general path. The
+predicates include `>`, `<=`, `=` and `<>` on integers with nulls and absent values, a cross-TYPE string-vs-number
+comparison, `OR` with arithmetic, `a = z` / `a <> z`, `NOT`, and `IS NULL`. It also checks non-vacuity and the
+route.
+
+Mutants, 16G cap:
+
+```text
+    multiplicity dropped       18 fail     predicate ignored          25 fail
+    level label ignored         7 fail     start label ignored         8 fail
+    accumulator not cleared    22 fail
+    middle-node WHERE admitted  0 -> 1 fail. The answer oracle (a vacuous middle-node conjunct) IS that shape,
+                                so under the mutant both sides took the rung and agreed. A route assertion
+                                guards it.
+```
+
+THE PARITY MATRIX gains ten pair-predicate rows: 1505 TS-vs-native, all equal.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7066 / 0; gremlin 4220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2979 / 0 before the parity rows. No Rust change.
+
 ## Item 2990: SHIPPED (~30x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hops>, …).count()` from per-branch backward walk counts: `hasLabel(Q).coalesce(out.out, in).count()` 76-84 -> 2.6-2.7 ms. The last census-2988 row; that census is DONE
 
 ### THE CHANGE (`packages/gremlin/src/executor/coalesce-hop-count.ts`, new; wired after `walkCountReduce`)

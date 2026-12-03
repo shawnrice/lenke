@@ -3609,3 +3609,117 @@ export const detectReversedStartGroupedFold = (
 
 export { chainShapeOf, walksFromStart };
 export type { ChainShape };
+
+/**
+ * Item 2991: `MATCH <plain chain> WHERE <predicate reading only the START and FAR nodes> RETURN count(*)` — e.g.
+ * `WHERE z.n > a.n`. Every walk between one (start, far) pair binds the same two nodes, so the count is
+ * Σ over DISTINCT pairs of walks(start, far) · [predicate(start, far) is TRUE]. Per start, a level expansion over the
+ * cached tables (a dense accumulator plus a touched list, reset per level) gives each reached far vertex with its
+ * walk multiplicity, and the predicate is the ENGINE'S OWN compiled `WHERE`, evaluated once per distinct pair — so
+ * its null, type and comparison semantics are the general path's by construction. The general path built a binding
+ * per WALK and evaluated the predicate on each (468 ms for 800,000 walks).
+ */
+export const detectChainPairPredicateCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): AlwaysRowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const where = m.kind === 'match' ? m.where : undefined;
+  const shape = where === undefined ? null : chainShapeOf(withoutWhere(m), 2);
+
+  if (shape === null || where === undefined || !isLoneStarCount(ret.projection)) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const startVar = pattern.start.variable;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+  const reads = freePredicateVars(where);
+
+  if (
+    startVar === undefined ||
+    farVar === undefined ||
+    startVar === farVar ||
+    reads.size !== 2 ||
+    !reads.has(startVar) ||
+    !reads.has(farVar)
+  ) {
+    return null;
+  }
+
+  const test = compileExpr(where);
+  const [{ name: outName }] = cret.projection.items;
+
+  return (graph: Graph, params: Params) => {
+    const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
+    const [{ order }] = tables;
+    const n = order.length;
+    let acc = new Float64Array(n);
+    let nextAcc = new Float64Array(n);
+    let touched: number[] = [];
+    let nextTouched: number[] = [];
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    let total = 0;
+
+    for (let s = 0; s < n; s += 1) {
+      if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+        continue;
+      }
+
+      touched.length = 0;
+      touched.push(s);
+      acc[s] = 1;
+
+      for (const [i, { off, nbr }] of tables.entries()) {
+        const want = levels[i].label;
+
+        nextTouched.length = 0;
+
+        for (const v of touched) {
+          const w = acc[v];
+
+          acc[v] = 0;
+
+          for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+            const x = nbr[k];
+
+            if (want !== undefined && !order[x].labels.has(want)) {
+              continue;
+            }
+
+            if (nextAcc[x] === 0) {
+              nextTouched.push(x);
+            }
+
+            nextAcc[x] += w;
+          }
+        }
+
+        [acc, nextAcc] = [nextAcc, acc];
+        [touched, nextTouched] = [nextTouched, touched];
+      }
+
+      binding.set(startVar, order[s]);
+
+      for (const v of touched) {
+        const w = acc[v];
+
+        acc[v] = 0;
+        binding.set(farVar, order[v]);
+
+        if (asTruth(test(env)) === true) {
+          total += w;
+        }
+      }
+    }
+
+    return [{ [outName]: total }];
+  };
+};
