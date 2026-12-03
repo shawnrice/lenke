@@ -938,6 +938,8 @@ const walkCountChain = (r: () => number): Plan => {
         () => [dedupe(), count()],
         () => [values('age'), pick(r, [sum, mean, min, max])()],
         () => [dedupe(), values('age'), sum()],
+        // Item 2966: the ordered groupCount tail (the fuzzer compares the counts; order is the unit tests').
+        () => [groupCount().by(pick(r, KEYS))],
       ])() as never[]),
     );
   }

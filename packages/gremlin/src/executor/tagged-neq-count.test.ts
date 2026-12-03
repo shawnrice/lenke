@@ -16,6 +16,7 @@ import {
   count,
   dedupe,
   eq,
+  groupCount,
   gt,
   hasLabel,
   identity,
@@ -43,6 +44,14 @@ const build = (twoLabelEdge: boolean): Graph => {
     // Item 2962's folded property: integers (negative too), a stored null, some absent.
     const properties: Record<string, unknown> =
       i % 5 === 4 ? {} : { n: i % 6 === 5 ? null : i * 3 - 20 };
+
+    // Item 2966's grouping key: null, a list, a look-alike string, repeats; absent where `i % 7 === 6`.
+    if (i % 7 !== 6) {
+      const ks: unknown[] = [1, 'x', null, [1, 2], '[n1,n2,]', 2, 'x'];
+      const kv = ks[i % ks.length];
+
+      properties.k = Array.isArray(kv) ? [...kv] : kv;
+    }
 
     g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
   }
@@ -193,6 +202,59 @@ describe('tagged two-hop where(neq|eq) count from the adjacency (item 2960)', ()
       }
     }
   }
+
+  // Item 2966: `[dedup().]groupCount().by(k)` after the where, compared as ENTRIES IN ORDER (first-seen keys).
+  const entries = (plan: Parameters<typeof toArray>[0]): string =>
+    JSON.stringify(toArray(plan, g), (_k, v: unknown) => (v instanceof Map ? [...v] : v));
+
+  for (const [hopsName, hops] of [
+    ['out.out', () => [out('E'), out('E')]],
+    ['both.both', () => [both('E'), both('E')]],
+    ['out.in.both', () => [out('E'), inV('E'), both('E')]],
+  ] as const) {
+    for (const [tailName, tail] of [
+      ['groupCount().by(k)', () => [groupCount().by('k')]],
+      ['dedup().groupCount().by(k)', () => [dedupe(), groupCount().by('k')]],
+      ['groupCount({ by: k })', () => [groupCount({ by: 'k' })]],
+    ] as const) {
+      for (const [opName, op] of [
+        ['neq', () => where(neq('a'))],
+        ['eq', () => where(eq('a'))],
+      ] as const) {
+        for (const label of [undefined, 'Q']) {
+          test(`${label === undefined ? '' : `hasLabel(${label}) `}as(a).${hopsName}.where(${opName}(a)).${tailName}`, () => {
+            const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+            const [h1, ...others] = hops();
+            const fused = traversal(...head, as_('a'), h1, ...others, op(), ...tail());
+            const generic = traversal(
+              ...head,
+              as_('a'),
+              h1,
+              identity(),
+              ...others,
+              op(),
+              ...tail(),
+            );
+
+            expect(taggedNeqCount(fused, g)).not.toBeUndefined();
+            expect(entries(fused)).toBe(entries(generic));
+          });
+        }
+      }
+    }
+  }
+
+  test('groupCount tail is not vacuous: null, list and look-alike buckets, counts above one', () => {
+    const [m] = toArray(
+      traversal(V(), as_('a'), both('E'), both('E'), where(neq('a')), groupCount().by('k')),
+      g,
+    ) as Map<unknown, number>[];
+
+    expect(m.has(null)).toBe(true);
+    expect(m.has('[n1,n2,]')).toBe(true);
+    expect([...m.keys()].some((x) => Array.isArray(x))).toBe(true);
+    expect([...m.values()].some((x) => x > 2)).toBe(true);
+  });
 
   test('tails decline a keyed dedup, a dedup before count(local), and two value keys', () => {
     for (const [i, plan] of [

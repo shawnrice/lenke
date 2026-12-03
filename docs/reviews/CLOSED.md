@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2966: SHIPPED (~40x, TS Gremlin) — the friends-of-friends `[dedup().]groupCount().by(k)` after `where(neq|eq(tag))`, keyed in the generic pipeline's FIRST-SEEN order: `fof.groupCount().by(k)` 320-334 -> 7.5-9.3 ms. The last open row of census 6
+
+### THE MECHANISM (`orderedGroupCount` in `packages/gremlin/src/executor/tagged-neq-count.ts`)
+
+The far-vertex weights are item 2962's. They give every key's TOTAL; only the ORDER needs a walk, because a
+groupCount's Map shows first-seen order and the walk-count rungs reproduce it (items 2943, 2947).
+
+A depth-first enumeration in the pipeline's own order (starts by id, each hop's tables in order, out before in for
+`both`) records the first far vertex that passes the `where` for each key. It STOPS once every key with a positive
+total has been seen, which with tens of keys is a few walks, not all of them. Item 2947's revisit skip does NOT
+apply here: whether a far vertex passes depends on its start.
+
+The tally is `tallyWeightedGroupCount`, groupCount's own rules (`groupKey`, now exported from `projection.ts`, and
+NO_VALUE). It is fed those first vertices first and every other weighted vertex after, so insertion fixes the
+order and the totals are exact.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                             PRE            POST
+    fof groupCount().by(k)   334.3 / 320.4  7.5 / 9.3      answers identical
+    x3 values(n).sum()  (ctl) 33.1 /  33.0  32.9 / 32.8
+```
+
+### TEETH
+
+`tagged-neq-count.test.ts` adds 36 shapes: three hop chains, `groupCount().by(k)`, `dedup().groupCount()` and the
+legacy `groupCount({ by })`, with `eq` / `neq` and with and without a start label. Each must equal the generic
+pipeline as the Map's ENTRIES IN ORDER. The fixture's `k` carries null, a list, a look-alike string, repeats and
+absences. Also tested: non-vacuity (null, list and look-alike buckets, and counts above two).
+
+Mutants, 16G cap:
+
+```text
+    no order walk (vertex order)        18 fail     the where ignored in the order walk   15 fail
+    the in table before the out table   12 fail     the early stop removed                 0 (cost only, EQUIVALENT)
+```
+
+The Gremlin fuzzer's tag-compare branch draws a `groupCount().by(<KEYS>)` tail. It compares the counts, since map
+key order is canonicalized for walk shapes; the order is the unit tests'. The fixed code passes six seeds, and an
+every-weight-one mutant fails 1 of 6: Modern seldom reaches a far vertex twice.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3927 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2965: SHIPPED (~60x, TS Gremlin) — item 1855's `out()…out().dedup().count()` set expansion walks `chainCsrFor`'s cached slot tables instead of a `Set<Vertex>` per level: three hops 70-72 -> 1.1-1.2 ms. The precedence item 2964 found, resolved WITHOUT reordering a rung
 
 ### WHAT 2964 FOUND, AND WHY THIS IS NOT A REORDER
@@ -134264,7 +134309,7 @@ mutant 3 of 6.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3860 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2962: SHIPPED (~60x, TS Gremlin) — the friends-of-friends TAILS: `as(a).<2-4 hops>.where(neq(a) | eq(a))` then `dedup().count()` or `[dedup().]values(k).<sum|mean|min|max>()`, from far-vertex weights: `fof.dedup().count()` 280-292 -> 4.7-4.8 ms, `fof.values(n).sum()` 298-326 -> 5.2-5.7. `groupCount().by(k)` after the `where` (312-335) stays open: it needs first-seen key order
+## Item 2962: SHIPPED (~60x, TS Gremlin) — the friends-of-friends TAILS: `as(a).<2-4 hops>.where(neq(a) | eq(a))` then `dedup().count()` or `[dedup().]values(k).<sum|mean|min|max>()`, from far-vertex weights: `fof.dedup().count()` 280-292 -> 4.7-4.8 ms, `fof.values(n).sum()` 298-326 -> 5.2-5.7. ~~`groupCount().by(k)` after the `where` (312-335) stays open~~ item 2966 (8 ms, first-seen order kept)
 
 ### THE MECHANISM (`farTail` in `packages/gremlin/src/executor/tagged-neq-count.ts`)
 
@@ -134310,7 +134355,7 @@ unit tests are the guard.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3843 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; `.groupCount().by(k)` 330 open), ~~`outE.has(w,gt).inV` x2 `count()` 168~~ item 2963 (31), ~~`union(out,in).dedup().count()` 89~~ item 2964 (0.4)
+## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; ~~`.groupCount().by(k)` 330~~ item 2966), ~~`outE.has(w,gt).inV` x2 `count()` 168~~ item 2963 (31), ~~`union(out,in).dedup().count()` 89~~ item 2964 (0.4)
 
 ### FOUND BY a sixth TS Gremlin census (`packages/native/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
 

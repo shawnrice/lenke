@@ -2,6 +2,8 @@ import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { groupKey, tallyWeightedGroupCount } from './projection.js';
+import { NO_VALUE } from './runtime.js';
 import { type Reducer, fold } from './walk-count-reduce.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
@@ -14,6 +16,8 @@ type Csr = { flat: ArrayLike<number>; off: ArrayLike<number>; len: ArrayLike<num
 type Tail =
   | { readonly kind: 'count' }
   | { readonly kind: 'distinctCount' }
+  /** Item 2966: `[dedup().]groupCount().by(k)` over the far vertices. */
+  | { readonly kind: 'groupCount'; readonly key: string; readonly distinct: boolean }
   | {
       readonly kind: 'reduce';
       readonly key: string;
@@ -211,7 +215,96 @@ const farTail = (
     return [distinct];
   }
 
+  if (tail.kind === 'groupCount') {
+    return [orderedGroupCount(tables, vtx, label, op, c, tail.key)];
+  }
+
   return fold(vtx, c, tail.key, tail.reducer);
+};
+
+/**
+ * `groupCount().by(k)` over the far vertices with their weights `c` (item 2966), keyed in the GENERIC pipeline's
+ * first-seen order. The walk-count rungs reproduce that order (items 2943, 2947), and a groupCount's Map shows it.
+ *
+ * The weights give every key's total; only the ORDER needs a walk. A depth-first enumeration in the pipeline's own
+ * order (starts by id, each hop's tables in order, out before in for `both`) records the first far vertex that
+ * passes the `where` for each key, and STOPS once every key with a positive total has been seen — with tens of keys
+ * that is a few walks, not all of them. Item 2947's revisit skip does not apply: whether a far vertex passes
+ * depends on its start. The tally (`tallyWeightedGroupCount`, groupCount's own rules) is fed those first vertices
+ * first and every other weighted vertex after, so insertion fixes the order and the totals are exact.
+ */
+const orderedGroupCount = (
+  tables: readonly (readonly Csr[])[],
+  vtx: readonly { labels: ReadonlySet<string>; properties: Readonly<Record<string, unknown>> }[],
+  label: string | undefined,
+  op: 'eq' | 'neq',
+  c: Float64Array,
+  key: string,
+): Map<unknown, number> => {
+  const n = vtx.length;
+  const keyOf = (z: number): unknown => {
+    const bag = vtx[z].properties;
+
+    return Object.hasOwn(bag, key) ? bag[key] : NO_VALUE;
+  };
+  const wanted = new Set<unknown>();
+
+  for (let z = 0; z < n; z += 1) {
+    const k = c[z] > 0 ? keyOf(z) : NO_VALUE;
+
+    if (k !== NO_VALUE) {
+      wanted.add(groupKey(k));
+    }
+  }
+
+  const seen = new Set<unknown>();
+  const first: number[] = [];
+  const k = tables.length;
+  // Returns true once every wanted key has been seen, which unwinds the whole enumeration.
+  const visit = (v: number, depth: number, s: number): boolean => {
+    if (depth === k) {
+      const kz = (op === 'neq' ? v !== s : v === s) ? keyOf(v) : NO_VALUE;
+      const gk = kz === NO_VALUE ? NO_VALUE : groupKey(kz);
+
+      if (gk !== NO_VALUE && !seen.has(gk)) {
+        seen.add(gk);
+        first.push(v);
+      }
+
+      return seen.size === wanted.size;
+    }
+
+    for (const { flat, off, len } of tables[depth]) {
+      for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+        if (visit(flat[j], depth + 1, s)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  };
+
+  for (let s = 0; s < n && seen.size < wanted.size; s += 1) {
+    if (label === undefined || vtx[s].labels.has(label)) {
+      visit(s, 0, s);
+    }
+  }
+
+  const firstSet = new Set(first);
+  const pairs = function* (): Iterable<readonly [unknown, number]> {
+    for (const z of first) {
+      yield [keyOf(z), c[z]];
+    }
+
+    for (let z = 0; z < n; z += 1) {
+      if (!firstSet.has(z) && c[z] > 0) {
+        yield [keyOf(z), c[z]];
+      }
+    }
+  };
+
+  return tallyWeightedGroupCount(pairs());
 };
 
 /** Item 2960's two-hop count: per start, `deg2(x)` per first-hop neighbour `x`, less the edges back from `x`. */
@@ -278,6 +371,22 @@ const closedWalks = (
 
 const isGlobalCount = (x: Step | undefined): boolean => x?.kind === 'count' && x.scope !== 'local';
 
+/** The key of a `groupCount` keyed by ONE property (a `by(key)` modulator or the legacy `by` config). */
+const groupCountKeyOf = (step: Step): string | undefined => {
+  if (step.kind !== 'groupCount') {
+    return undefined;
+  }
+
+  const bys = step.bys ?? [];
+  const [by] = bys;
+
+  if (bys.length === 1 && by.kind === 'key' && step.by === undefined) {
+    return by.key;
+  }
+
+  return bys.length === 0 && typeof step.by === 'string' ? step.by : undefined;
+};
+
 /** The steps after the `where`, parsed (item 2962). */
 const tailOf = (steps: readonly Step[]): Tail | undefined => {
   const distinct = steps[0]?.kind === 'dedupe' && bare(steps[0]);
@@ -285,6 +394,12 @@ const tailOf = (steps: readonly Step[]): Tail | undefined => {
 
   if (rest.length === 1 && isGlobalCount(rest[0])) {
     return distinct ? { kind: 'distinctCount' } : { kind: 'count' };
+  }
+
+  const groupKeyName = rest.length === 1 ? groupCountKeyOf(rest[0]) : undefined;
+
+  if (groupKeyName !== undefined) {
+    return { kind: 'groupCount', key: groupKeyName, distinct };
   }
 
   const [values, reduce, ...more] = rest;
