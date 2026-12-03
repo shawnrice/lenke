@@ -134151,7 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3033: SHIPPED (~55x at scale, TS GQL) — a THREE-hop census at 200,000 nodes / fanout 8 found item 2972's closed-walk adjustment enumerating every walk; closed walks are now met from the last hop's side: three-hop `WHERE a <> z RETURN count(*)` 9751-10050 -> 163-193 ms. ALSO FOUND, open: `z.k, count(DISTINCT a)` over three hops, 5.5 s
+## Item 3034: SHIPPED (~22x at scale, TS GQL) — the start-keyed fold's `count(DISTINCT …)` sweeps ALL groups at once with a membership bitset per vertex, not one reachability sweep per group: three-hop `z.k, count(DISTINCT a)` 5442-5867 -> 225-284 ms at 200,000 nodes / fanout 8. The three-hop census's last outlier; every row is now under ~285 ms
+
+### THE CHANGE (`groupReach`, new `packages/gql/src/executor/group-reach.ts`; `distinctCounts`)
+
+Item 2930's `distinctCounts` ran `farSetFrom`, a level-by-level reachability sweep, once PER GROUP. Item 2983 routes
+`z.k, count(DISTINCT a)` through that fold on the reversed chain, so with 98 key groups over three hops at fanout 8 it
+did ~470M edge visits. Now, up to `MAX_SWEPT_GROUPS` (256) groups share ONE sweep: each vertex holds a bitset of the
+groups that reach it (`words` 32-bit words), OR-ed along each level's edges, with each level's label applied to the
+vertex landed on (item 3023's masks).
+
+OR-ing a bitset along an edge is the union of the per-group frontiers that edge extends, so reachability is
+unchanged. Each group then reads its far set off its bit with the same interned key ids and generation stamps.
+
+ONE THING MOVES: the ORDER a group's distinct values are summed for `sum` / `avg` DISTINCT (item 2934). It is now
+vertex order rather than frontier order. Those values are numbers only (`distinctValueOk`), and the reassociation is
+within item 2401's precision contract. `count(DISTINCT)` is an exact count either way. More than 256 groups keeps the
+per-group sweep.
+
+### MEASURED (TS GQL, `gql-census-3033.ts`, each row ALONE, arms asserted, PRE without the module, alternated)
+
+```text
+                                   PRE              POST
+    3h z.k, count(DISTINCT a)      5866.6 / 5441.6  284.4 / 224.6    same groups
+    2h max(z.n)  (ctl)               33.7 / 34.2     29.2 / 24.7     (its known noise band)
+```
+
+### TEETH
+
+The four start-keyed fold test files (382 tests, every group count under 256, so all take the NEW sweep) pass
+unchanged. `chain-start-grouped-fold.test.ts` gains a 300-group case (element keys), past the cap, so the per-group
+branch keeps a test. 383 pass. Mutants, 16G cap:
+
+```text
+    level label ignored     2 fail     one level skipped      13 fail
+    group bit misplaced    53 fail     per-key dedupe dropped 43 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8247 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3033: SHIPPED (~55x at scale, TS GQL) — a THREE-hop census at 200,000 nodes / fanout 8 found item 2972's closed-walk adjustment enumerating every walk; closed walks are now met from the last hop's side: three-hop `WHERE a <> z RETURN count(*)` 9751-10050 -> 163-193 ms. ALSO FOUND, ~~open~~ TAKEN at item 3034: `z.k, count(DISTINCT a)` over three hops, 5.5 s
 
 ### FOUND BY a three-hop scale census (`packages/native/gql-census-3033.ts`; EACH ROW ALONE UNDER `timeout 120`)
 
@@ -134164,7 +134204,7 @@ ran in its own process under a timeout and the cgroup cap:
     3h count(DISTINCT z)          78.0     3h min, max of z.n            35.8
     3h sum(b.n) (middle)          49.8     3h a.k, sum(z.n)             180.1
     3h WHERE c.k = 1 count        25.4
-    3h z.k, count(DISTINCT a)   5494.3   open (the reversed start-keyed DISTINCT sweep, item 2983 / 2930)
+    3h z.k, count(DISTINCT a)   5494.3   TAKEN by item 3034 (255 ms)
     2h max(z.n)  (ctl)            25.2
 ```
 

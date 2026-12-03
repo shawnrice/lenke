@@ -298,4 +298,37 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     );
     expect(routes(`${chain}RETURN a.k AS g, count(*) AS c`)).toContain('chainGroupedLevels');
   });
+
+  // Item 3034: up to 256 groups share ONE reachability sweep for `count(DISTINCT …)`; MORE take the per-group sweep.
+  // Element keys over 300 starts put this past the cap, so the per-group branch keeps a test.
+  test('more groups than the shared sweep takes (element keys, 300 starts) agree with the general path', () => {
+    const big = new Graph();
+
+    for (let i = 0; i < 300; i += 1) {
+      big.addVertex({ id: `w${i}`, labels: ['P'], properties: { n: i, k: i % 7 } });
+    }
+
+    for (let i = 0; i < 300; i += 1) {
+      for (const [j, to] of [(i * 7 + 3) % 300, (i * 13 + 5) % 300].entries()) {
+        big.addEdge({
+          id: `f${i}-${j}`,
+          from: big.getVertexById(`w${i}`)!,
+          to: big.getVertexById(`w${to}`)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+    }
+
+    const chain = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
+    const ret = 'RETURN a AS g, count(DISTINCT z.k) AS d, count(DISTINCT z) AS e';
+    const rows = bag([...query(big, `${chain}${ret}`)] as Row[]);
+
+    expect(rows.length).toBe(300);
+    expect(rows).toEqual(
+      bag([
+        ...query(big, `${chain}WHERE a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL ${ret}`),
+      ] as Row[]),
+    );
+  });
 });

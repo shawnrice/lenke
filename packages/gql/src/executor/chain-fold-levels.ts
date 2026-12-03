@@ -9,6 +9,7 @@ import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
 import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
+import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
@@ -2357,8 +2358,48 @@ const distinctCounts = (
   const seen = new Uint32Array(ids.size);
   let generation = 0;
   let mark = 0;
+  const list = [...groups];
 
-  for (const group of groups) {
+  // Item 3034: up to `MAX_SWEPT_GROUPS` groups share ONE reachability sweep (a membership bitset per vertex) instead of
+  // one sweep each; each group then reads its far set off the bits, in vertex order.
+  if (list.length <= MAX_SWEPT_GROUPS) {
+    const { bits, words } = groupReach(
+      graph,
+      levels,
+      list.map((group) => group.starts),
+      n,
+    );
+
+    for (const [g, group] of list.entries()) {
+      const word = g >>> 5;
+      const bit = 1 << (g & 31);
+
+      for (const [i, at] of idsAt) {
+        const values = valuesAt.get(i);
+        let count = 0;
+        let sum = 0;
+
+        mark += 1;
+
+        for (let z = 0; z < n; z += 1) {
+          const id = (bits[z * words + word] & bit) === 0 ? -1 : at[z];
+
+          if (id >= 0 && seen[id] !== mark) {
+            seen[id] = mark;
+            count += 1;
+            sum += values?.[z] ?? 0;
+          }
+        }
+
+        group.acc[i * 3 + 1] = values === undefined ? count : sum;
+        group.acc[i * 3 + 2] = count;
+      }
+    }
+
+    return;
+  }
+
+  for (const group of list) {
     const swept = farSetFrom(graph, levels, group.starts, stamp, generation);
 
     ({ generation } = swept);
