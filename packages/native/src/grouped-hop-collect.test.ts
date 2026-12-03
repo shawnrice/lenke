@@ -83,13 +83,34 @@ suite('the grouped-HOP rung collects them too (item 554)', () => {
     return got;
   };
 
+  /**
+   * Item 3045: a far-keyed one-hop FLOAT aggregate now takes TS's level fold, which sums `walks · value` per far vertex
+   * instead of a left fold per edge, so its last bits may differ from native's. Item 2401's precision contract is the
+   * comparison (a relative 1e-9, as `hop-order-sensitive-aggregates.test.ts`'s `closeEnough`), in KEY order, because
+   * group order is unspecified. Item 3045 measured `15.3` against native's `15.299999999999999` here.
+   */
+  const agreeFloat = (q: string): void => {
+    const byK = (rows: readonly Record<string, unknown>[]) =>
+      [...rows].sort((x, y) => String(x.k).localeCompare(String(y.k)));
+    const ts = byK(tsQuery(tsGraph, q));
+    const nat = byK(nativeGraph.query(q));
+
+    expect(ts.map((r) => r.k)).toEqual(nat.map((r) => r.k));
+    ts.forEach((r, i) => {
+      const a = r.m as number;
+      const b = nat[i].m as number;
+
+      expect(Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))).toBe(true);
+    });
+  };
+
   test('the far end keyed, where the walk order is the thing under test', () => {
     expect(agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, collect(b.age) AS m')).toBe(
       '[{"k":"a","m":[8.5,5.1,1.7]},{"k":"b","m":[3.4,6.8,0,0,3.4]}]',
     );
-    agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, sum(b.age) AS m');
-    agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, avg(b.age) AS m');
-    agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, stddev_pop(b.age) AS m');
+    agreeFloat('MATCH (a)-[:K]->(b) RETURN b.tag AS k, sum(b.age) AS m');
+    agreeFloat('MATCH (a)-[:K]->(b) RETURN b.tag AS k, avg(b.age) AS m');
+    agreeFloat('MATCH (a)-[:K]->(b) RETURN b.tag AS k, stddev_pop(b.age) AS m');
     agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, collect_list(b.age) AS m');
     agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, percentile_cont(b.age, 0.5) AS m');
     agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, count(*) AS c, collect(b.age) AS l');

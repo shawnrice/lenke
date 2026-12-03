@@ -100,8 +100,13 @@ describe('a grouped hop aggregate beyond the count tally (item 476)', () => {
   test('a WHERE on the keyed end carries', () => {
     const g = build();
 
+    // Item 3045: this shape takes the level fold now, whose row order is its own (order is unspecified), so compare
+    // in key order.
     expect(
-      query(g, 'MATCH (:P)-[:T]->(x) WHERE x.n > 15 RETURN x.k AS k, count(*) AS c, max(x.n) AS m'),
+      query(
+        g,
+        'MATCH (:P)-[:T]->(x) WHERE x.n > 15 RETURN x.k AS k, count(*) AS c, max(x.n) AS m ORDER BY k',
+      ),
     ).toEqual([
       { k: 'KY', c: 1, m: 40 },
       { k: 'KZ', c: 1, m: 20 },

@@ -3527,7 +3527,17 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 3012: several far-node aggregates in one RETURN, over one walk.
     detectChainMultiFarFold(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
-  const groupedHopAggregate = detectGroupedHopAggregate(fast, clauses);
+  /*
+   * Item 3045: the far-keyed grouped level fold now takes a ONE-hop shape even where `groupedHopAggregate` would answer
+   * it (item 2938 left those with that rung, an OPEN lever). The fold reads each far vertex once, weighted by its walk
+   * count; `groupedHopAggregate` buffers a value per EDGE. `groupedHopAggregate` keeps what the fold declines.
+   */
+  const farGroupedFold =
+    chainGroupedLevels === null
+      ? groupedSortedOrPaged((c, cc) => detectChainGroupedFoldLevels(c, cc, 1), fast, clauses)
+      : null;
+  const hopAggregateRaw = detectGroupedHopAggregate(fast, clauses);
+  const groupedHopAggregate = farGroupedFold === null ? hopAggregateRaw : null;
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline
   // could hand the query to an index seek on the end it does not drive are exactly the shapes where
@@ -3593,11 +3603,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // shape it answers keeps it. What it declines (a computed key, DISTINCT, a start WHERE, ORDER BY) took no rung.
     chainGroupedFoldLevels:
       chainGroupedLevels === null
-        ? (groupedSortedOrPaged(
-            (c, cc) => detectChainGroupedFoldLevels(c, cc, groupedHopAggregate === null ? 1 : 2),
-            fast,
-            clauses,
-          ) ??
+        ? (farGroupedFold ??
           groupedSortedOrPaged(detectChainGroupedEdgeFold, fast, clauses) ??
           // Item 2981: the START-keyed edge-chain `count(*)`.
           groupedSortedOrPaged(detectChainStartGroupedEdgeCount, fast, clauses) ??
@@ -3624,7 +3630,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
               detectChainStartGroupedFold(
                 c,
                 cc,
-                groupedHopAggregate === null && detectGroupedHopCount(fast) === null ? 1 : 2,
+                hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
               ),
             fast,
             clauses,

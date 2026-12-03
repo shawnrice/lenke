@@ -97,7 +97,8 @@ describe('every fast-path detector fires for its own shape', () => {
     [
       'grouped hop count on the FAR key',
       'MATCH (a:L)-[:R]->(b:L) RETURN b.k AS k, count(*) AS c',
-      ['groupHopShortcut', 'groupedHopAggregate'],
+      // Item 3045: the level fold compiles in groupedHopAggregate's place; groupHopShortcut still runs first.
+      ['chainGroupedFoldLevels', 'groupHopShortcut'],
     ],
     [
       'grouped hop count on the NEAR key',

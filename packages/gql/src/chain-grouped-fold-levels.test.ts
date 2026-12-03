@@ -170,7 +170,7 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
     expect(fusedError).toBe(generalError);
   });
 
-  test('declines: a start-side key or aggregate, two keys, a wrapped aggregate, one hop', () => {
+  test('declines: a start-side key or aggregate, two keys, a wrapped aggregate, a two-node WHERE', () => {
     for (const text of [
       `${H3}RETURN a.k AS g, sum(z.n) AS s`,
       `${H3}RETURN z.k AS g, sum(a.n) AS s`,
@@ -179,7 +179,7 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
       // A start-only WHERE is admitted since item 2936, and one on a MIDDLE node since item 2999 (it gates its level;
       // `chain-middle-gate.test.ts` pins the answers). A conjunct reading a middle node AND another is not.
       `${H3}WHERE b.n > z.n RETURN z.k AS g, sum(z.n) AS s`,
-      'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
+      // (ONE hop is no longer a decline: item 3045 gives the fold every one-hop far-keyed group it admits.)
     ]) {
       expect(routes(text)).not.toContain('chainGroupedFoldLevels');
     }
@@ -220,9 +220,17 @@ describe('one hop, where groupedHopAggregate declines (item 2938)', () => {
     });
   }
 
-  test('a one-hop group groupedHopAggregate answers keeps exactly that route', () => {
+  // Item 3045 REVERSES this row: a one-hop group `groupedHopAggregate` answers now takes the level fold too (it reads
+  // each far vertex once instead of buffering a value per edge: `sum(z.n)` 514 -> 46 ms at 200,000 nodes), and must
+  // give the general path's answer.
+  test('a one-hop group groupedHopAggregate WOULD answer takes the level fold (item 3045)', () => {
     for (const ret of ['z.k AS g, sum(z.n) AS s', 'z.k AS g, avg(z.n) AS m, max(z.n) AS x']) {
-      expect(routes(`${H1}RETURN ${ret}`)).toEqual(['groupedHopAggregate']);
+      const text = `${H1}RETURN ${ret}`;
+
+      expect(routes(text)).toEqual(['chainGroupedFoldLevels']);
+      expect(bag(run(text))).toStrictEqual(
+        bag(run(`${H1}WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) RETURN ${ret}`)),
+      );
     }
   });
 });

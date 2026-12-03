@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3045: SHIPPED (~10x, TS GQL) — takes item 2938's OPEN lever: the far-keyed grouped level fold now answers a ONE-hop group even where `groupedHopAggregate` would. At 200,000 nodes / fanout 8, `RETURN z.k, sum(z.n)` 514 -> 46 ms, `avg` 521 -> 45, `count(z.n)` 470 -> 47, `max` 84 -> 43, a labelled-start `min` 203 -> 43; identical answers
+
+### FOUND BY A STRING CENSUS THAT FOUND SOMETHING BIGGER
+
+A sibling audit for item 3044's per-row `valueKey` pattern timed each shape too. One-hop `RETURN z.k, sum(z.n)` read
+502 ms against the TWO-hop form's 63: a shorter query ten times slower. Item 2938 had recorded this exact lever as OPEN
+("the shapes `groupedHopAggregate` DOES answer … would be ~5x faster on the fold too: a precedence change against its
+pinned admission tests"). No later item had taken it.
+
+### THE CHANGE (`compileLinear`, `packages/gql/src/executor/rewrites.ts`)
+
+`farGroupedFold`, the level fold with `minHops` 1, compiles FIRST. When it admits a shape, `groupedHopAggregate` is
+null, so the fold runs. `groupedHopAggregate` keeps every shape the fold declines; disabling it still fails 2 tests
+(near-key groups, an untyped relationship). Item 3019's start-keyed one-hop gate reads the RAW `groupedHopAggregate`,
+so that slot's behaviour does not move.
+
+### MEASURED (each shape median of 7 warm reps, both arms in their own process, answer fingerprints compared)
+
+```text
+                                              PRE     POST    fingerprint
+    1h RETURN z.k, sum(z.n)                  513.6    46.0    equal
+    1h RETURN z.k, max(z.n)                   83.6    42.9    equal
+    1h RETURN z.k, avg(z.n)                  520.5    44.6    equal
+    1h RETURN z.k, count(z.n)                470.1    46.7    equal
+    1h RETURN z.k, sum(z.n) ORDER BY k LIMIT 5 53.2   44.5    equal
+    (a:Q)-[:E]->(z:P) RETURN z.k, min(z.n)   203.2    42.7    equal   <- a NON-vacuous start label
+    1h RETURN DISTINCT z.k     (control)      26.1    19.3    (another rung; noise)
+```
+
+The labelled-start row answers item 1245's guard ("a non-vacuous start label declines — the fold was 1.07x WORSE"). That
+guard measured `groupedHopAggregate`'s OWN extremum fold, not this level fold, which is 4.7x faster there.
+
+### THE PINS THAT MOVED (ten, every one a route or an ORDER; no value moved)
+
+| Test file                            | Change                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chain-grouped-fold-levels.test.ts`  | Item 2938's "one-hop group keeps groupedHopAggregate" row is REVERSED. It now asserts the level fold AND the general path's answer. "one hop" left the decline list.                                                                                                                                                         |
+| `grouped-hop-extremum.test.ts`       | Four START-side-order assertions, which used order as evidence of the per-edge walk, now compare in key order, with a header saying why: row order is unspecified (2026-11-22).                                                                                                                                              |
+| `grouped-hop-aggregate.test.ts`      | One order pin now carries an `ORDER BY`.                                                                                                                                                                                                                                                                                     |
+| `grouped-rungs-key-by-value.test.ts` | Two rows name the level fold. It must key by value just the same, and the two-key oracle compare is unchanged.                                                                                                                                                                                                               |
+| `routes-fired.test.ts`               | The far-key count row lists `chainGroupedFoldLevels` in place of `groupedHopAggregate`.                                                                                                                                                                                                                                      |
+| native `grouped-hop-collect.test.ts` | `sum` / `avg` / `stddev_pop` against native now compare to item 2401's PRECISION contract (relative 1e-9) in key order. The fold sums `walks · value` per far vertex, so TS reads `15.3` where native's per-edge left fold reads `15.299999999999999`. Both are within contract. `collect` and the rest stay sequence-exact. |
+
+### TEETH
+
+Mutants on the full gql suite, 16G cap:
+
+- the fold's precedence reverted (`minHops` 2): 6+ fail (item 2938's one-hop rows and the reversed row);
+- `groupedHopAggregate` disabled: 2 fail. It is still live for the shapes the fold declines.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+### OTHER ROWS THE SAME CENSUS PRICED, not taken here
+
+```text
+    1h RETURN z.k, count(*)                           226 ms   (groupHopShortcut; the 3h form reads 40)
+    MATCH (a:P) WITH DISTINCT a.k RETURN count(*)     157 ms   (RETURN DISTINCT a.k reads 6: a 26x spelling gap)
+    2h RETURN DISTINCT z.k, a.k                     3,778 ms   (12.8M objects: a row enumeration)
+    count / sum (DISTINCT z.k), 1h and 3h            40-51 ms  (~171,500 valueKey strings each; a sibling of item 3044)
+```
+
 ## Item 3044: SHIPPED (ALLOCATIONS, TS GQL) — `chainGroupedLevels` keys its groups with `objectKeyInterner` instead of a `valueKey` STRING per keyed vertex: a three-hop `RETURN z.k, count(*)` creates 0 strings per query instead of 171,519. Peak memory UNCHANGED (~3 MiB, the strings die young). Time likely ~15% (median ~39 -> ~32 ms in 4 of 5 alternated pairs, one contrary), not claimed as proven
 
 ### LOCATED, NOT GUESSED
@@ -139481,7 +139543,7 @@ Mutants, whole gremlin suite, 16G cap, clean baseline (3208 / 0). Each fails onl
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3208 / 0; `bun run fuzz` 57 / 0
 (its Gremlin fuzzer included); native `bun test` 2464 / 0. No Rust change.
 
-## Item 2938: SHIPPED (5-12x, TS GQL) — the far-keyed grouped level fold takes ONE-hop groups that `groupedHopAggregate` declines: at 200,000 nodes, `RETURN z.n % 10 AS g, sum(z.n)` 491 -> 39 ms, `count(DISTINCT z.n)` 765-785 -> 80-83, `sum(DISTINCT)` 748-800 -> 74-75, behind a start WHERE 294-297 -> 57-60, an ordered top 5 480-498 -> 46-47. OPEN: the shapes `groupedHopAggregate` DOES answer (`z.k AS g, sum(z.n)` 229-250 ms) would be ~5x faster on the fold too: a precedence change against its pinned admission tests
+## Item 2938: SHIPPED (5-12x, TS GQL) — the far-keyed grouped level fold takes ONE-hop groups that `groupedHopAggregate` declines: at 200,000 nodes, `RETURN z.n % 10 AS g, sum(z.n)` 491 -> 39 ms, `count(DISTINCT z.n)` 765-785 -> 80-83, `sum(DISTINCT)` 748-800 -> 74-75, behind a start WHERE 294-297 -> 57-60, an ordered top 5 480-498 -> 46-47. ~~OPEN: the shapes `groupedHopAggregate` DOES answer (`z.k AS g, sum(z.n)` 229-250 ms) would be ~5x faster on the fold too: a precedence change against its pinned admission tests~~ TAKEN at item 3045 (~10x)
 
 ### THE CHANGE
 
@@ -140092,7 +140154,7 @@ Mutants, whole gql suite, 16G cap, on a clean baseline:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6188 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (~~a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms~~ FIXED item 2938 where `groupedHopAggregate` declines; the shapes it answers remain), and ~~START- or middle-keyed sums~~ (START FIXED at item 2928, MIDDLE at item 2931) (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
+## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (~~a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms~~ FIXED item 2938 where `groupedHopAggregate` declines; ~~the shapes it answers remain~~ TAKEN item 3045), and ~~START- or middle-keyed sums~~ (START FIXED at item 2928, MIDDLE at item 2931) (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
 
 ### PRICED, THEN ONE FLOOR CHOSEN
 

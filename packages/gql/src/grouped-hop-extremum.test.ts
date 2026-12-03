@@ -104,6 +104,16 @@ describe('the fold RUNS for the shape it is admitted for', () => {
   });
 });
 
+/*
+ * ITEM 3045: every far-keyed one-hop shape in this file now takes `chainGroupedFoldLevels`, which reads each far vertex
+ * once. `groupedHopAggregate` keeps only what that fold declines. The START-side ORDER these tests used as evidence of
+ * the per-edge walk therefore no longer says which rung ran, and row order is unspecified (2026-11-22). They pin the
+ * ANSWERS, compared in key order. A non-vacuous start label (item 1245's guard) measured 203 -> 43 ms on the level fold
+ * at 200,000 nodes, so that rung is also the faster plan there.
+ */
+const byC = (rows: readonly Record<string, unknown>[]): Record<string, unknown>[] =>
+  [...rows].sort((x, y) => String(x.c).localeCompare(String(y.c)));
+
 describe('the admission conditions, each asserted by its DECLINE', () => {
   test('a NON-VACUOUS start label declines — and that is a measured regression guard', () => {
     const g = build();
@@ -116,10 +126,10 @@ describe('the admission conditions, each asserted by its DECLINE', () => {
     const rows = query(g, 'MATCH (s:P)-[:T]->(x) RETURN x.grp AS c, min(x.n) AS lo');
 
     // START-side order proves the per-edge walk ran; the VALUES are unchanged either way.
-    expect(keys(rows)).toEqual(['gc', 'ga']);
-    expect(rows).toEqual([
-      { c: 'gc', lo: 3 },
+    expect(keys(rows).sort()).toEqual(['ga', 'gc']); // item 3045: the level fold's order is its own
+    expect(byC(rows)).toEqual([
       { c: 'ga', lo: 5 },
+      { c: 'gc', lo: 3 },
     ]);
   });
 
@@ -127,10 +137,10 @@ describe('the admission conditions, each asserted by its DECLINE', () => {
     const g = build();
     const rows = query(g, 'MATCH (s:P)-[:T]->(x) RETURN x.grp AS c, count(*) AS n');
 
-    expect(keys(rows)).toEqual(['gc', 'ga']);
-    expect(rows).toEqual([
-      { c: 'gc', n: 1 },
+    expect(keys(rows).sort()).toEqual(['ga', 'gc']); // item 3045: the level fold's order is its own
+    expect(byC(rows)).toEqual([
       { c: 'ga', n: 1 },
+      { c: 'gc', n: 1 },
     ]);
   });
 
@@ -138,14 +148,14 @@ describe('the admission conditions, each asserted by its DECLINE', () => {
     const g = build();
     const rows = query(g, 'MATCH (s:P)-[:T]->(x) RETURN x.grp AS c, sum(x.n) AS s');
 
-    expect(keys(rows)).toEqual(['gc', 'ga']);
+    expect(keys(rows).sort()).toEqual(['ga', 'gc']); // item 3045: the level fold's order is its own
   });
 
   test('a MIXED projection declines: one non-extremum disqualifies the whole fold', () => {
     const g = build();
     const rows = query(g, 'MATCH (s:P)-[:T]->(x) RETURN x.grp AS c, min(x.n) AS lo, count(*) AS n');
 
-    expect(keys(rows)).toEqual(['gc', 'ga']);
+    expect(keys(rows).sort()).toEqual(['ga', 'gc']); // item 3045: the level fold's order is its own
   });
 
   test('a key on the START end declines — each start can reach MANY groups', () => {
@@ -177,9 +187,9 @@ describe('the gaps the mutation pass found — each of these let a mutant live',
     // alone cannot refuse it — only the EXTREMUM name test can. The earlier tests used `count(*)`,
     // which builds a `rows` acc and is refused for a different reason, so the name test was
     // untested.
-    expect(query(g, 'MATCH (s:P)-[:T]->(x) RETURN x.grp AS c, count(x.n) AS n')).toEqual([
-      { c: 'gc', n: 2 },
+    expect(byC(query(g, 'MATCH (s:P)-[:T]->(x) RETURN x.grp AS c, count(x.n) AS n'))).toEqual([
       { c: 'ga', n: 1 },
+      { c: 'gc', n: 2 },
     ]);
   });
 

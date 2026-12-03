@@ -103,12 +103,14 @@ const CASES: [rung: string, one: string, two: string][] = [
     'MATCH (a:P) RETURN a.k AS g, 1 AS z, count(a.n) AS v, count(*) AS c',
   ],
   [
-    'groupedHopAggregate',
+    // Item 3045: a one-hop far-keyed group takes the level fold first; it must key by value just the same.
+    'chainGroupedFoldLevels',
     'MATCH (s:P)-[:E]->(x:P) RETURN x.k AS g, sum(x.n) AS v',
     'MATCH (s:P)-[:E]->(x:P) RETURN x.k AS g, 1 AS z, sum(x.n) AS v',
   ],
   [
-    'groupedHopAggregate',
+    // Item 3045: a one-hop far-keyed group takes the level fold first; it must key by value just the same.
+    'chainGroupedFoldLevels',
     'MATCH (s:P)-[:E]->(x:P) RETURN x.k AS g, max(x.n) AS v',
     'MATCH (s:P)-[:E]->(x:P) RETURN x.k AS g, 1 AS z, max(x.n) AS v',
   ],
