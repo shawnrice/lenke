@@ -4628,6 +4628,27 @@ export const detectChainDistinctKeyPairCount = (
 
       return id;
     };
+
+    // Item 3025: EXACTLY two hops, per middle (item 3022's outer product): a key pair is reached exactly when its cell
+    // is non-zero, so the distinct count is the number of cells — no (start, far) pair enumeration (2869 ms at 200k).
+    if (levels.length === 2) {
+      const cells = twoHopKeyPairCounts(graph, levels, startLabel, {
+        startKey: (v) => {
+          binding.set(startVar, v);
+
+          return internOf(startFn(env));
+        },
+        farKey: (v) => {
+          binding.set(farVar, v);
+
+          return internOf(farFn(env));
+        },
+        keyCount: () => intern.size,
+      });
+
+      return [{ [outName]: cells.length }];
+    }
+
     const startIds = new Map<number, number>();
     const farIds = new Map<number, number>();
     const pairs = new Set<number>();

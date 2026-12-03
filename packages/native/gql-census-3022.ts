@@ -37,6 +37,7 @@ const shapes: [string, string][] = [
   ['1h a.k, max(b.n)', 'MATCH (a:P)-[:E]->(b:P) RETURN a.k AS k, max(b.n) AS m'],
   ['2h count(*) WHERE z.n > a.n (pair)', `${H2}WHERE z.n > a.n RETURN count(*) AS c`],
   ['2h DISTINCT key pairs', `${H2}RETURN count(DISTINCT [a.k, z.k]) AS c`],
+  ['2h WITH DISTINCT key pairs', `${H2}WITH DISTINCT a.k AS x, z.k AS y RETURN count(*) AS c`],
   ['3h z.n max (ctl)', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN max(z.n) AS m'],
 ];
 

@@ -58,6 +58,8 @@ describe('distinct (start key, far key) value pairs (item 3003)', () => {
   const chains = [
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
     'MATCH (a:Q)<-[:E]-(b)-[:F]->(z)',
+    // Item 3025: two hops run per middle; a MIDDLE label must filter there too.
+    'MATCH (a)-[:E]->(b:Q)-[:E]->(z:P)',
     'MATCH (a)-[:E]->(b:P)-[:E]->(c)-[:E]->(z:Q)',
   ];
   const pairs = [

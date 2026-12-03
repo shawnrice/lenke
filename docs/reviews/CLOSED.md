@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3025: SHIPPED (~20x at scale, TS GQL) — item 3003's distinct (start key, far key) pair count runs per MIDDLE at two hops, as the number of non-zero cells of item 3022's outer product: `WITH DISTINCT a.k, z.k RETURN count(*)` 2816-2911 -> 145-147 ms at 200,000 nodes / fanout 8. AND AN EQUIVALENT-SPELLING GAP, open: `RETURN count(DISTINCT [a.k, z.k])` takes no pair rung (6154 ms)
+
+### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+At EXACTLY two hops, a (start key, far key) pair is reached exactly when its cell in item 3022's per-middle outer
+product (`twoHopKeyPairCounts`) is non-zero. So the distinct count is the number of cells returned, with no
+(start, far) pair enumeration. Keys use item 3003's own interner (`valueKey`, the general path's DISTINCT
+equivalence). One hop and three or more keep `pairWalks`.
+
+### MEASURED (TS GQL, `gql-census-3022.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                      PRE              POST
+    2h WITH DISTINCT a.k, z.k count   2816.2 / 2911.1  145.0 / 147.2    9604 both
+    3h max(z.n)  (ctl)                  33.8 / 32.8     33.7 / 43.5     (one high control read on an untouched path)
+```
+
+(The census gains the `WITH DISTINCT` row; its existing `count(DISTINCT [a.k, z.k])` row is the spelling below.)
+
+### OPEN: THE LIST SPELLING TAKES NO PAIR RUNG (CLAUDE.md's equivalent-spelling class)
+
+`RETURN count(DISTINCT [a.k, z.k])` counts the same thing: a list of two values is never null, and DISTINCT on it
+uses the same `valueKey` equivalence. It routes to `chainFoldedAggregate` / `hop2FoldedAggregate`, the per-walk
+folded path, at 6154 ms against this item's 146. A normalizer to the `WITH DISTINCT` spelling, or this rung
+admitting the list form, is the next item.
+
+### TEETH
+
+`distinct-key-pair-count.test.ts` gains a two-hop chain with a MIDDLE label (`(b:Q)`). It still compares every key
+form (property, computed, list-valued, ELEMENT keys) against its independent oracle. 29 pass. Mutants, 16G cap:
+cells off by one, 21 fail; far key computed from the start expression, 16 fail. The shared outer product's own
+mutants are item 3022's.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8082 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3024: SHIPPED (~5x at scale, TS GQL) — item 3023's per-vertex label masks reach its two SIBLINGS: item 3013's two-hop `a.key = z.key` count 702-715 -> 142-145 ms and item 3017's `z.k, count(DISTINCT b)` 339-352 -> 59-64, at 200,000 nodes / fanout 8
 
 ### THE AUDIT (`audit-the-siblings-of-a-fix`)
@@ -134252,7 +134288,7 @@ The shapes items 3007-3020 took, re-run at 4x the nodes and 2x the fanout (two-h
     2h count(*) WHERE b.k <> z.k           500.2   (item 3018, one predicate per weighted edge)
     1h a.k, max(b.n)                       155.2
     2h count(*) WHERE z.n > a.n (pair)    3201.8   open (item 2991, one predicate per (start, far) PAIR)
-    2h DISTINCT key pairs                 6153.6   open (item 3003, pairWalks)
+    2h DISTINCT key pairs                 6153.6   open: the LIST spelling takes no pair rung (item 3025); the WITH DISTINCT spelling is item 3025's (146 ms)
     3h max(z.n)  (ctl)                      54.5
 ```
 
