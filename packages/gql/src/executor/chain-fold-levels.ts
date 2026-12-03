@@ -12,7 +12,7 @@ import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { sortRowsByColumns } from './ordered-rows.js';
 import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
-import { asTruth } from './scalars.js';
+import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { propOf } from './values.js';
 
@@ -1422,7 +1422,19 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
   const startVar = chain.pattern.start.variable;
   const keyReads = keySource === undefined ? undefined : freePredicateVars(keySource);
 
-  if (keySource === undefined || startVar === undefined || keyReads?.size !== 1) {
+  /*
+   * NOT AN AGGREGATE (item 2935, a WRONG ANSWER item 2926 shipped). `groupedProjection` picks the one
+   * non-`count(*)` item as the key, and before item 2926 the key had to be a PROPERTY READ, which no aggregate
+   * is. Item 2926 admitted any expression reading one chain node, and `sum(z.n)` reads only `z`, so
+   * `RETURN sum(z.n) AS s, count(*) AS c` (no grouping at all) was answered as a GROUP BY on `s`: one row per
+   * value of `z.n`, where the general path answers one row. `hasAggregate` sees a nested one too.
+   */
+  if (
+    keySource === undefined ||
+    startVar === undefined ||
+    keyReads?.size !== 1 ||
+    hasAggregate(keySource)
+  ) {
     return null;
   }
 

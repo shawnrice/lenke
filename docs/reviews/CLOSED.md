@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2935: FIXED (CORRECTNESS, TS GQL; a WRONG ANSWER item 2926 shipped) — `chainGroupedLevels` took an AGGREGATE as its group key: `MATCH (a)-…->(z) RETURN sum(z.n) AS s, count(*) AS c`, with no grouping at all, answered ONE ROW PER VALUE of `z.n` with its walk count, where the general path answers one row. Fixed by refusing a key that contains an aggregate (`hasAggregate`)
+
+### FOUND BY item 2936's non-vacuity test, not by any existing test or fuzzer
+
+Writing the next item's test, an unfiltered `RETURN sum(z.n) AS s, count(*) AS c` came back with `c = 16` against a
+filtered `c = 216`. The route list showed `chainGroupedLevels`, and the answer was 31 rows. The general path answers
+`{s: 5464, c: 368}`.
+
+### THE DEFECT
+
+`groupedProjection` (shared, in `shortcuts.ts`) picks the one non-`count(*)` item as the KEY. Before item 2926,
+`detectChainGroupedLevels` resolved that key to a PROPERTY READ, which no aggregate is. Item 2926 admitted any
+expression reading exactly one chain node, and `sum(z.n)` reads only `z`. Item 2926's mutants tested its key
+reading two variables and binding the wrong node, and its route tests checked computed SCALAR keys. None put an
+aggregate in the key position. `bun run fuzz` passed throughout: no generated shape pairs a second aggregate with
+`count(*)` over a chain.
+
+Items 2925 and 2928 (the other rungs that take a key item) were not affected: both test `cret.projection.items[i].isAgg`
+before admitting a key.
+
+### THE FIX (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`detectChainGroupedLevels` declines when `hasAggregate(keySource)` (`scalars.ts`), which sees a nested aggregate too
+(`sum(z.n) + 1`).
+
+### TEETH
+
+`grouped-levels-aggregate-key.test.ts` (new): four shapes (a far, start and middle aggregate beside `count(*)`, and a
+nested one) at 2 and 3 hops. Each must not take `chainGroupedLevels`, must return exactly one row, and must equal the
+general path. ON THE CODE ITEM 2926 SHIPPED, ALL EIGHT FAIL; with the fix, all eight pass.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6363 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2934: SHIPPED (9-270x, TS GQL) — `sum` / `avg` DISTINCT on all three level folds, and `min` / `max` DISTINCT on the start / middle-keyed one: 3-hop `RETURN sum(DISTINCT z.k)` 1870-1899 -> 6.6-7.0 ms, `avg(DISTINCT z.n)` 2083-2108 -> 9.0-9.8, far-keyed `sum(DISTINCT)` 2702-2793 -> 14.9-15.5, start-keyed `sum(DISTINCT)` 2491-2542 -> 227-269, start-keyed `min(DISTINCT)` 2421-2534 -> 16.0-17.8. ALSO: the census's `labels(z), count(*)` row (1222 ms) was ALREADY 12-15 ms, taken by item 2926's computed-key `chainGroupedLevels`
 
 ### THE MECHANISM
@@ -134608,7 +134642,7 @@ whole gql suite, 16G cap: back to three, 29 fail; down to one, 7 fail.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6168 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2926: SHIPPED (120-330x, TS GQL) — `chainGroupedLevels` groups by a COMPUTED key reading one chain node, not only a property: 3-hop `RETURN a.n % 10 AS g, count(*)` 857-870 -> 7.0-7.1 ms, a middle-node key 869-918 -> 7.9-8.6, the `LET g = a.n % 10 … GROUP BY g` spelling 2153-2165 -> 6.2-6.7, 2-hop 229-234 -> 5.8-6.2. A key reading TWO nodes (`(a.n + z.n) % 10`) still walks the paths (1086-1135, unchanged)
+## Item 2926: SHIPPED (120-330x, TS GQL; ⚠️ IT ADMITTED AN AGGREGATE AS THE KEY, a wrong answer FIXED at item 2935) — `chainGroupedLevels` groups by a COMPUTED key reading one chain node, not only a property: 3-hop `RETURN a.n % 10 AS g, count(*)` 857-870 -> 7.0-7.1 ms, a middle-node key 869-918 -> 7.9-8.6, the `LET g = a.n % 10 … GROUP BY g` spelling 2153-2165 -> 6.2-6.7, 2-hop 229-234 -> 5.8-6.2. A key reading TWO nodes (`(a.n + z.n) % 10`) still walks the paths (1086-1135, unchanged)
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainGroupedLevels`)
 
