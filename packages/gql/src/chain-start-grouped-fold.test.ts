@@ -20,7 +20,17 @@ const g = new Graph();
 const M = 42;
 
 for (let i = 0; i < M; i += 1) {
-  const properties: Record<string, unknown> = { n: (i * 13) % 17 };
+  // `w`: a stored NaN on some vertices and a stored -0 on others (GQL cannot compute either: `0.0 / 0.0`
+  // raises and `toFloat('NaN')` is null), so an extremum meets values that never compare or compare equal.
+  let w: number = (i * 13) % 17;
+
+  if (i % 11 === 4) {
+    w = Number.NaN;
+  } else if (i % 11 === 7) {
+    w = -0;
+  }
+
+  const properties: Record<string, unknown> = { n: (i * 13) % 17, w };
 
   if (i % 5 !== 4) {
     const k = KEYS[i % KEYS.length];
@@ -32,7 +42,8 @@ for (let i = 0; i < M; i += 1) {
     properties.n = null;
   }
 
-  g.addVertex({ id: `v${i}`, labels: ['P'], properties });
+  // A second label on a third of the vertices, so the LABELLED chains below have masks that bite.
+  g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'R'] : ['P'], properties });
 }
 
 // Unreachable (no in-edge) far-eligible vertex: `z.s * 2` raises on it, and on no reached vertex.
@@ -43,7 +54,9 @@ for (let i = 0; i < M; i += 1) {
     g.addEdge({
       id: `e${i}-${d}`,
       from: g.getVertexById(`v${i}`)!,
-      to: g.getVertexById(`v${(i * 7 + d * 11) % M}`)!,
+      // `5i`, coprime with M = 42. It was `7i`: 7 divides 42, so `7i mod 42` took SIX values, only 12 vertices had
+      // an in-edge, every extremum collapsed, and a mutant dropping a middle label mask SURVIVED (item 2929).
+      to: g.getVertexById(`v${(i * 5 + d * 11) % M}`)!,
       labels: ['E'],
       properties: {},
     });
@@ -76,14 +89,35 @@ g.addVertex({ id: 'dead', labels: ['P'], properties: { n: 3, k: 'dead-end' } });
 const CHAINS: [string, string][] = [
   ['2 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) '],
   ['3 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) '],
+  ['labelled start', 'MATCH (a:R)-[:E]->(b:P)-[:E]->(z:P) '],
+  ['labelled middle', 'MATCH (a:P)-[:E]->(b:R)-[:E]->(c:P)-[:E]->(z:P) '],
+  // TWO hops through a labelled middle: each start has only a few valid walks, so the middle's label mask decides
+  // an extremum (at three hops every start's minimum converged on the global one, and a mutant dropping the
+  // mask SURVIVED).
+  ['labelled middle, 2 hops', 'MATCH (a:P)-[:E]->(b:R)-[:E]->(z:P) '],
+  ['labelled far', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:R) '],
 ];
 const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL) ';
 
 type Row = Record<string, unknown>;
 
 const run = (text: string): Row[] => query(g as never, text);
+/** A multiset of rows; NaN and -0 spelled out, which plain JSON writes as `null` and `0`. */
 const bag = (rows: readonly Row[]): string[] =>
-  rows.map((r) => JSON.stringify(Object.entries(r).sort(([a], [b]) => a.localeCompare(b)))).sort();
+  rows
+    .map((r) =>
+      JSON.stringify(
+        Object.entries(r).sort(([a], [b]) => a.localeCompare(b)),
+        (_k, v: unknown) => {
+          if (typeof v === 'number' && Number.isNaN(v)) {
+            return 'NaN';
+          }
+
+          return Object.is(v, -0) ? '-0' : v;
+        },
+      ),
+    )
+    .sort();
 const routes = (src: string): string[] => {
   const q = parse(src) as never as { parts: readonly never[] };
   const cl = compileLinear(q.parts[0]) as unknown as Record<string, unknown>;
@@ -102,6 +136,10 @@ const RETURNS = [
   'sum(z.n * 2) AS s, a.n % 3 AS g',
   'a.n > 8 AS g, avg(z.n + 1) AS m',
   'coalesce(a.k, -1) AS g, sum(z.n) AS s',
+  // Item 2929: extrema, alone and beside sums.
+  'a.k AS g, min(z.n) AS lo',
+  'a.k AS g, max(z.n) AS hi',
+  'a.n % 3 AS g, min(z.n + 1) AS lo, max(z.n * 2) AS hi, sum(z.n) AS s, count(*) AS c',
 ];
 
 describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () => {
@@ -116,6 +154,12 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     }
   }
 
+  test('the fixture branches: most vertices have an in-edge', () => {
+    const [{ t }] = run('MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT z) AS t');
+
+    expect(t).toBeGreaterThan(30);
+  });
+
   test('not vacuous: look-alike start keys stay apart; a group with only null values sums 0 and averages null', () => {
     const rows = run(`${CHAINS[0][1]}RETURN a.k AS g, sum(z.n) AS s, count(*) AS c`);
 
@@ -127,11 +171,16 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
   });
 
   test("not vacuous: the 'iso' group sums 0 and averages null; the dead-end start forms no group", () => {
-    for (const [, chain] of CHAINS) {
+    // The two UNLABELLED chains: the isolated chain carries only `P`, so no labelled chain contains it.
+    for (const [, chain] of CHAINS.slice(0, 2)) {
       const rows = run(`${chain}RETURN a.k AS g, sum(z.n) AS s, avg(z.n) AS m, count(*) AS c`);
       const iso = rows.find((r) => r.g === 'iso');
 
       expect(iso).toStrictEqual({ g: 'iso', s: 0, m: null, c: 1 });
+      // ...and an extremum over no value is null too (item 2929).
+      expect(
+        run(`${chain}RETURN a.k AS g, min(z.n) AS lo`).find((r) => r.g === 'iso')?.lo,
+      ).toBeNull();
       expect(rows.some((r) => r.g === 'dead-end')).toBe(false);
     }
   });
@@ -172,11 +221,35 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     expect(fused).toBe(general);
   });
 
-  test('declines: min / max / DISTINCT, a far key, a middle key, ORDER BY, a WHERE, count(*) alone', () => {
+  // Item 2929: an extremum that meets a STRING, a NaN or a -0 hands the query back (the general fold's own
+  // comparison rules, and its first-seen choice among values that never compare or compare equal).
+  test('min / max over a string, a NaN or a -0 answers exactly as the general path does', () => {
     const [[, chain]] = CHAINS;
 
     for (const ret of [
-      'a.k AS g, min(z.n) AS x',
+      'a.k AS g, min(toString(z.n)) AS lo',
+      'a.k AS g, max(z.w) AS hi',
+      'a.k AS g, min(z.w) AS lo',
+    ]) {
+      const fused = run(`${chain}RETURN ${ret}`);
+      const general = run(`${chain}${GENERAL}RETURN ${ret}`);
+
+      expect(routes(`${chain}RETURN ${ret}`)).toContain('chainStartGroupedFold');
+      expect(bag(fused)).toStrictEqual(bag(general));
+    }
+
+    // not vacuous: the general path really does answer a NaN for some group, and a -0 for another
+    const hi = run(`${chain}${GENERAL}RETURN a.k AS g, max(z.w) AS hi`);
+    const lo = run(`${chain}${GENERAL}RETURN a.k AS g, min(z.w) AS lo`);
+
+    expect(hi.some((r) => Number.isNaN(r.hi))).toBe(true);
+    expect([...hi, ...lo].some((r) => Object.is(r.hi, -0) || Object.is(r.lo, -0))).toBe(true);
+  });
+
+  test('declines: DISTINCT, a far key, a middle key, ORDER BY, a WHERE, count(*) alone', () => {
+    const [[, chain]] = CHAINS;
+
+    for (const ret of [
       'a.k AS g, count(DISTINCT z.n) AS x',
       'z.k AS g, sum(z.n) AS s',
       'b.k AS g, sum(z.n) AS s',

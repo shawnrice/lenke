@@ -1690,8 +1690,65 @@ export const detectChainGroupedFoldLevels = (
 };
 
 type StartFoldAgg = {
-  readonly name: 'count' | 'sum' | 'avg';
+  readonly name: 'count' | 'sum' | 'avg' | 'min' | 'max';
   readonly argFn?: (env: FoldEnv) => unknown;
+};
+
+/** The identity of an extremum's fold: no value yet. */
+const identityOf = (name: StartFoldAgg['name']): number =>
+  name === 'min' ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+
+/**
+ * `walksFromStart` with an EXTREMUM in place of the sum (item 2929): `g_i(v) = min over v -> w of g_{i+1}(w)`
+ * back from the far level seeded with `x(z)` (the identity where there is none), so `g_0(s)` is the extremum of
+ * `x(end)` over the walks from `s`. Exact for min / max, because an extremum over a multiset is the extremum over
+ * its support. A separate function rather than a mode of `walksFromStart`, whose loop is hot for every caller.
+ */
+const extremaFromStart = (
+  graph: Graph,
+  levels: readonly Level[],
+  startLabel: string | undefined,
+  seed: Float64Array,
+  isMin: boolean,
+): Float64Array => {
+  const first = csrFor(graph, !levels[0].forward, [levels[0].type]);
+  const n = first.order.length;
+  const none = isMin ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  // NO far-label mask, unlike `walksFromStart`: the caller seeds only vertices a label-masked forward walk
+  // REACHES and leaves every other at the identity, so a far vertex with the wrong label already contributes
+  // nothing (a mutant dropping the mask here was EQUIVALENT, item 2929). The middle and start masks below are not.
+  let f = Float64Array.from(seed);
+  let prev = new Float64Array(n);
+
+  for (let i = levels.length - 1; i >= 0; i -= 1) {
+    const level = levels[i];
+    const { off, nbr, order } = csrFor(graph, !level.forward, [level.type]);
+    const hereLabel = i === 0 ? startLabel : levels[i - 1].label;
+    const swap = prev;
+
+    prev = f;
+    f = swap;
+
+    for (let v = 0; v < n; v += 1) {
+      let acc = none;
+
+      if (hereLabel === undefined || order[v].labels.has(hereLabel)) {
+        const end = off[v + 1];
+
+        for (let k = off[v]; k < end; k += 1) {
+          const x = prev[nbr[k]];
+
+          if (isMin ? x < acc : x > acc) {
+            acc = x;
+          }
+        }
+      }
+
+      f[v] = acc;
+    }
+  }
+
+  return f;
 };
 
 /** An aggregate this rung folds from seeded walk counts, or `null`: `count(*)`, `count(x)`, `sum(x)`, `avg(x)`. */
@@ -1706,13 +1763,88 @@ const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
 
   const { name, args } = expr;
 
-  if ((name !== 'count' && name !== 'sum' && name !== 'avg') || args.length !== 1) {
+  if (
+    (name !== 'count' && name !== 'sum' && name !== 'avg' && name !== 'min' && name !== 'max') ||
+    args.length !== 1
+  ) {
     return null;
   }
 
   const reads = freePredicateVars(expr);
 
   return reads.size === 1 && reads.has(farVar) ? { name, argFn: compileExpr(args[0]) } : null;
+};
+
+/**
+ * Seeds one far vertex's value for one aggregate; `false` hands the whole query back. A NON-NUMBER does (`sum`
+ * raises there; a string min / max follows the general fold's comparison rules), and so do NaN and -0 for an
+ * extremum (item 2929): the general fold keeps whichever it meets FIRST (NaN never compares, -0 equals 0), which
+ * is walk order, not a value this recurrence can reproduce.
+ */
+const seedOne = (
+  name: StartFoldAgg['name'],
+  x: unknown,
+  seed: { sum: Float64Array; have: Float64Array },
+  v: number,
+): boolean => {
+  if (x === null || x === undefined) {
+    return true;
+  }
+
+  if (name !== 'count') {
+    if (
+      typeof x !== 'number' ||
+      ((name === 'min' || name === 'max') && (Number.isNaN(x) || Object.is(x, -0)))
+    ) {
+      return false;
+    }
+
+    seed.sum[v] = x;
+  }
+
+  seed.have[v] = 1;
+
+  return true;
+};
+
+/** Folds one start's per-aggregate value into its group's slot: an extremum, or a sum. */
+const combineInto = (
+  acc: Float64Array,
+  at: number,
+  name: StartFoldAgg['name'],
+  x: number,
+): void => {
+  if (name === 'min') {
+    acc[at] = Math.min(acc[at], x);
+  } else if (name === 'max') {
+    acc[at] = Math.max(acc[at], x);
+  } else {
+    acc[at] += x;
+  }
+};
+
+/** A group's output cell from its `[walks, value, non-null count]` slots at `at`. */
+const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknown => {
+  const [walks, value, have] = [acc[at], acc[at + 1], acc[at + 2]];
+
+  if (agg.argFn === undefined) {
+    return walks;
+  }
+
+  if (agg.name === 'count') {
+    return have;
+  }
+
+  if (agg.name === 'sum') {
+    return have === 0 ? 0 : value;
+  }
+
+  // `null` for a group with no value: an empty extremum, and `avg`'s 0/0.
+  if (have === 0) {
+    return null;
+  }
+
+  return agg.name === 'avg' ? value / have : value;
 };
 
 /**
@@ -1732,7 +1864,7 @@ const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
  * raise therefore cannot raise here either. A non-number reaching `sum` / `avg` hands the query back (`null`), so
  * the general path raises its own error.
  *
- * NOT min / max / DISTINCT (not sums over walks), not a WHERE, ORDER BY, window, HAVING or explicit GROUP BY yet.
+ * `min` / `max` since item 2929, through `extremaFromStart`. NOT DISTINCT, not a WHERE, ORDER BY, window, HAVING or explicit GROUP BY yet.
  * `count(*)` ALONE is `chainGroupedLevels`', which `compileLinear` builds first.
  */
 export const detectChainStartGroupedFold = (
@@ -1818,7 +1950,14 @@ export const detectChainStartGroupedFold = (
         return undefined;
       }
 
-      return { sum: new Float64Array(n), have: new Float64Array(n) };
+      const sum = new Float64Array(n);
+
+      // An extremum's seed starts at its identity, so a vertex with no value cannot win (item 2929).
+      if (agg.name === 'min' || agg.name === 'max') {
+        sum.fill(identityOf(agg.name));
+      }
+
+      return { sum, have: new Float64Array(n) };
     });
 
     for (let v = 0; v < n; v += 1) {
@@ -1835,33 +1974,27 @@ export const detectChainStartGroupedFold = (
           continue;
         }
 
-        const x = agg.argFn(env);
-
-        if (x === null || x === undefined) {
-          continue;
+        if (!seedOne(agg.name, agg.argFn(env), seed, v)) {
+          return null;
         }
-
-        if (agg.name !== 'count') {
-          if (typeof x !== 'number') {
-            return null;
-          }
-
-          seed.sum[v] = x;
-        }
-
-        seed.have[v] = 1;
       }
     }
 
     const walks = walksFromStart(graph, levels, startLabel).f;
+    const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
+      if (name === 'count') {
+        return undefined;
+      }
+
+      return name === 'min' || name === 'max'
+        ? extremaFromStart(graph, levels, startLabel, seed, name === 'min')
+        : walksFromStart(graph, levels, startLabel, seed).f;
+    };
     const folded = seeds.map((seed, i) =>
       seed === undefined
         ? undefined
         : {
-            sum:
-              aggs[i]!.name === 'count'
-                ? undefined
-                : walksFromStart(graph, levels, startLabel, seed.sum).f,
+            sum: foldSeed(aggs[i]!.name, seed.sum),
             have: walksFromStart(graph, levels, startLabel, seed.have).f,
           },
     );
@@ -1883,6 +2016,13 @@ export const detectChainStartGroupedFold = (
 
       if (group === undefined) {
         group = { key, acc: new Float64Array(width) };
+
+        for (const [i, agg] of aggs.entries()) {
+          if (agg?.name === 'min' || agg?.name === 'max') {
+            group.acc[i * 3 + 1] = identityOf(agg.name);
+          }
+        }
+
         groups.set(id, group);
       }
 
@@ -1890,7 +2030,7 @@ export const detectChainStartGroupedFold = (
         group.acc[i * 3] += walks[v];
 
         if (f !== undefined) {
-          group.acc[i * 3 + 1] += f.sum?.[v] ?? 0;
+          combineInto(group.acc, i * 3 + 1, aggs[i]!.name, f.sum?.[v] ?? 0);
           group.acc[i * 3 + 2] += f.have[v];
         }
       }
@@ -1902,17 +2042,7 @@ export const detectChainStartGroupedFold = (
       const row: Row = {};
 
       for (const [i, agg] of aggs.entries()) {
-        if (agg === undefined) {
-          row[names[i]] = key;
-        } else if (agg.argFn === undefined) {
-          row[names[i]] = acc[i * 3];
-        } else if (agg.name === 'count') {
-          row[names[i]] = acc[i * 3 + 2];
-        } else if (agg.name === 'sum') {
-          row[names[i]] = acc[i * 3 + 2] === 0 ? 0 : acc[i * 3 + 1];
-        } else {
-          row[names[i]] = acc[i * 3 + 2] === 0 ? null : acc[i * 3 + 1] / acc[i * 3 + 2];
-        }
+        row[names[i]] = agg === undefined ? key : startFoldCell(agg, acc, i * 3);
       }
 
       rows.push(row);

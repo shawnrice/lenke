@@ -134151,7 +134151,81 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed `min` / `max` / DISTINCT (1884-2123, not a sum over walks), a middle-node key, and WHERE / ORDER BY / window forms
+## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left), a middle-node key, WHERE / ORDER BY forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
+
+### THE MECHANISM
+
+An extremum over a multiset is the extremum over its support, so item 2928's backward recurrence works with
+`min` / `max` in place of `+`: `g_i(v) = min over v -> w of g_{i+1}(w)`, seeded with `x(z)` on far vertices a
+forward walk REACHES and with the identity (±Infinity) everywhere else. A group's value is the extremum over its
+starts; a group with no non-null value answers `null`, as the general path does.
+
+ONLY PLAIN NUMBERS ARE FOLDED. A string, a NaN or a `-0` hands the whole query back (the rung returns `null`):
+
+- strings follow the general fold's `compareValues` rules;
+- NaN has its own place in that order (the general `max` answers NaN), and `<` cannot reproduce it;
+- `-0` against `0` is first-seen in the general fold, which is walk order.
+
+GQL cannot COMPUTE a NaN (`0.0 / 0.0` raises, `toFloat('NaN')` is null), so only a stored value meets this.
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+- `extremaFromStart`: a separate function, so `walksFromStart`'s hot loop is untouched. It has NO far-label mask:
+  seeds exist only on reached vertices, so a mutant dropping that mask was EQUIVALENT, and the mask was removed
+  with the reason in a comment.
+- `startFoldAggOf` admits `min` / `max`.
+- The seed step, the group combine and the output cell became three module helpers (`seedOne`, `combineInto`,
+  `startFoldCell`). The run-time closure had reached complexity 40 against lint's 35.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; group counts identical)
+
+```text
+                                                   PRE              POST
+    x3 RETURN a.k AS g, min(z.n)                  1901.8 / 1877.5   21.1 / 20.1
+    x3 RETURN a.k AS g, max(z.n)                  1902.3 / 1874.4   24.0 / 19.8
+    x2 RETURN a.n % 10 AS g, min, max, sum         542.3 /  537.2   27.8 / 32.3
+    x3 RETURN a.k AS g, sum(z.n)  (ctl: 2928)        21.2 /   22.7   24.0 / 13.6
+    x3 RETURN a.k AS g, count(DISTINCT z.n)       3331.3 / 3293.8  3178.5 / 3094.4  (declines; open)
+```
+
+### ITEM 2928'S FIXTURE DID NOT BRANCH, AND A MUTANT FOUND IT
+
+`chain-start-grouped-fold.test.ts` wired `v_i -> v_{(7i + 11d) % 42}`. 7 DIVIDES 42, so `7i mod 42` takes SIX
+values and only 12 of 42 vertices had an in-edge. This is CLAUDE.md's "count the distinct endpoints" rule,
+unapplied. Item 2928's sums still discriminated, so its mutants were caught. But an extremum over so few far
+values converged for every start, and a mutant dropping a MIDDLE label mask survived until the multiplier became
+5 (coprime). A test now asserts more than 30 vertices have an in-edge. All of item 2928's and this item's mutants
+were re-run on the new fixture: every one caught.
+
+### TEETH
+
+`chain-start-grouped-fold.test.ts`:
+
+- three extremum `RETURN`s across five chains (plain at 2 and 3 hops; a labelled start, labelled middles at 2 and
+  3 hops, a labelled far end, on a second label carried by a third of the vertices);
+- a stored property `w` holding NaN on some vertices and `-0` on others, and a bag that spells NaN and `-0` out
+  (plain JSON writes them `null` and `0`, so the first version of the NaN case could not see them). Non-vacuity
+  asserts the general path really answers a NaN and a `-0`;
+- an empty extremum answering null.
+
+`routes-fired.test.ts`: the start-key `min` case now names this rung; `count(DISTINCT)` stays off.
+
+Mutants (whole gql suite under the 16G cap, then re-run on the corrected fixture against the file):
+
+```text
+    NaN / -0 bail removed                   0 -> 1  (after the NaN-aware bag)
+    extremum comparison inverted            18 fail
+    group combine min <-> max               12 fail
+    seed identity not filled                10 fail
+    middle / start label mask dropped        0 -> 6  (after the coprime fixture)
+    far label mask dropped                   EQUIVALENT, so the mask was removed
+    group identity not initialized          12 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6237 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed ~~`min` / `max`~~ (FIXED at item 2929, 20 ms) / DISTINCT (1884-2123, not a sum over walks). ITS TEST FIXTURE DID NOT BRANCH (`7i mod 42`): fixed at item 2929, a middle-node key, and WHERE / ORDER BY / window forms
 
 ### THE MECHANISM
 

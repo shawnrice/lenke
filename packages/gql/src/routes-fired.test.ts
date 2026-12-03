@@ -417,8 +417,13 @@ describe('every fast-path detector fires for its own shape', () => {
       ['chainStartGroupedFold'],
     ],
     [
-      'a grouped MIN over a START key stays off (chain)',
+      'a grouped MIN over a START key takes the start fold (chain, item 2929)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, min(d.n) AS s',
+      ['chainStartGroupedFold'],
+    ],
+    [
+      'a grouped count(DISTINCT) over a START key stays off (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, count(DISTINCT d.n) AS s',
       [],
     ],
     [
