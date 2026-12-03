@@ -89,6 +89,10 @@ describe('chainGroupedLevels keyed on any chain position (item 2786)', () => {
     'MATCH (a)<-[:R]-(b:L)-[:R]->(c)<-[:R]-(d:L) RETURN d.k AS g, %AGG% AS c',
     // the start key still works
     'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN a.k AS g, %AGG% AS c',
+    // Item 3044: a LIST and a MAP key, which must merge by VALUE. The rung keys its groups by `objectKeyInterner`,
+    // not a `valueKey` string per vertex; keyed by the raw value, every vertex's fresh list would be its own group.
+    'MATCH (a:L)-[:R]->(x:L)-[:R]->(z:L) RETURN [z.k] AS g, %AGG% AS c',
+    'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN {k: c.k} AS g, %AGG% AS c',
   ];
 
   for (const shape of shapes) {

@@ -1710,9 +1710,10 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
 
   return (graph: Graph, params: Params) => {
     const { f, order } = keyedWalkCounts(graph, chain.levels, chain.startLabel, at);
-    const groups = new Map<string, { key: unknown; n: number }>();
+    const groups = new Map<unknown, { key: unknown; n: number }>();
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
+    const groupId = objectKeyInterner();
 
     for (let v = 0; v < order.length; v += 1) {
       // A ZERO COUNT IS NOT A GROUP: a start with no matching chain contributes no row on the
@@ -1730,7 +1731,9 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
         kv = keyFn(env);
       }
 
-      const kk = valueKey(kv);
+      // Item 3044: `groupId`, not `valueKey`: a primitive key IS its own Map key (SameValueZero merges `0` / `-0`
+      // and `NaN`, as `valueKey` does), so the ~200,000 per-vertex key STRINGS of a three-hop keyed count are gone.
+      const kk = groupId(kv);
       const seen = groups.get(kk);
 
       if (seen === undefined) {

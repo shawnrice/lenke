@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3044: SHIPPED (ALLOCATIONS, TS GQL) — `chainGroupedLevels` keys its groups with `objectKeyInterner` instead of a `valueKey` STRING per keyed vertex: a three-hop `RETURN z.k, count(*)` creates 0 strings per query instead of 171,519. Peak memory UNCHANGED (~3 MiB, the strings die young). Time likely ~15% (median ~39 -> ~32 ms in 4 of 5 alternated pairs, one contrary), not claimed as proven
+
+### LOCATED, NOT GUESSED
+
+Items 3040 and 3041 left ~171,500 strings in every three-hop keyed `count(*)`, with the source unlocated (they are not
+`objectKeyInterner`: numeric keys pass through it). A temporary call counter in `valueKey`, plus one stack trace, run
+against the built bundle, counted **200,000 calls per query** from one site: the per-vertex loop of
+`detectChainGroupedLevels`' runner (item 2786's any-position key), `const kk = valueKey(kv)`. That is one string per
+keyed vertex, used only as a Map key. The start key (`a.k`) takes the same rung, which is why both rows showed the
+count.
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`kk = groupId(kv)`, with `groupId = objectKeyInterner()`, the equivalence every sibling rung in this file already
+uses:
+
+- a primitive is its own Map key: SameValueZero merges `0` / `-0` and `NaN`, as `valueKey` does, and keeps `1` / `'1'`
+  apart;
+- `undefined` stays apart from `null` (`valueKey` writes `jundefined` against `N`);
+- a list or map interns by its `valueKey` once per distinct VALUE.
+
+### MEASURED (200,000 nodes / fanout 8)
+
+```text
+    heapStats objectTypeCounts, one warm query   PRE  string 171,519      POST  (nothing over 1,000)
+    query peak MiB, 5 warm reads each             PRE  3.0 3.1 3.0 2.9 3.4  POST  3.9 3.9 3.7 3.5 3.1   (flat)
+    time, median of 11 warm reps, alternated      PRE  38.8 39.2 40.3 50.4 38.9
+                                                  POST 33.3 32.3 31.5 32.4 41.1
+    control 1h b.k count (another rung)           PRE  178.4 182.3          POST 180.8 177.5
+```
+
+The control is flat. Four of the five target pairs favour the change and one is contrary, so the time gain is LIKELY,
+not demonstrated. The `a.k` start-key row could not serve as a control, because it rides this same rung.
+
+### TEETH
+
+`chain-grouped-any-position.test.ts` gains a LIST key (`[z.k]`, two hops) and a MAP key (`{k: c.k}`, three hops). Each
+asserts the route and is checked against the `sum(1)` general-path oracle. A mutant keying by the raw value (`kk = kv`)
+survived the six files covering this rung before these were added (174 pass), and fails 2 after.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3043: SHIPPED (SPEED, TS GQL) — restores what item 3042's wrong-answer fix cost: arithmetic over an own form is null on a null-filled row, so `unoptionalizeForAggregate` admits it again. `OPTIONAL … RETURN sum(y.n * 2)` 245 -> 12 ms at 200,000 vertices (it read 11 before item 3042)
 
 ### THE REGRESSION, measured on the item that caused it
@@ -134289,7 +134332,7 @@ none) instead of a `valueKey` string per vertex. The interner has two tables, mi
 THE STRINGS ARE NOT THESE KEYS. The JSC object count still shows 171,543 strings per query after the change, so they
 come from elsewhere, most likely the per-START group key (`objectKeyInterner`, `valueKey` per start, 200,000 starts).
 The gain here is the id array's width (4-byte ints against 8-byte string pointers), not the strings. Next lever,
-priced by this item, not built: intern the start-key group ids without a string per start.
+priced by this item, not built: ~~intern the start-key group ids without a string per start~~ LOCATED AND TAKEN at item 3044 (it was `chainGroupedLevels`' per-vertex `valueKey`, not the start-keyed fold).
 
 ### TEETH
 
