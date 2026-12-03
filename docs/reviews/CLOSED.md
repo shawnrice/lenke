@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2942: SHIPPED (spelling gaps, ~22x, TS Gremlin) — `order().by(k[, dir]).limit(n).values(k)` and `dedupe().by(k).count()` are rewritten to the value spellings the fused walks serve: three hops 1311 -> 58 ms and 1147 -> 52. OPEN from the same census: start-keyed `as('a')…select('a').groupCount().by(k)` 948 ms
+
+### FOUND BY a second TS Gremlin chain census (`packages/native/gremlin-census-2942.ts`)
+
+```text
+    x3 values(n).order().by(desc).limit(5)          59.6
+    x3 order().by(n, desc).limit(5).values(n)     1348.8   <- this item (the same answer)
+    x3 dedupe().count()                             73.5
+    x3 dedupe().by(k).count()                     1169.5   <- this item (= values(k).dedupe().count())
+    as(a) x3 select(a).groupCount().by(k)          947.9   open
+    x3 has(n, gt) ... count / sum / groupCount / group   4.8-93.5   fine
+    x3 group().by(k).by(values(n).mean() / min())  131-138   (items 2940-2941)
+```
+
+### THE EQUIVALENCES, MEASURED BEFORE THE REWRITE WAS WRITTEN
+
+On a fixture with ABSENT values, a stored null, a string among numbers, ties, a list and its look-alike string, both
+directions and a limit inside and beyond the stream gave identical sequences. `order().by(k)` drops an element whose
+`k` is absent (`evalBy`'s NO_VALUE), exactly as `values(k)` emits nothing for it. A stored null is kept by both.
+The order is `compareTotal` either way. Ties between ELEMENTS cannot show, because the answer is their equal
+VALUES. `dedupe().by(k)` keeps one element per `valueKey` class, which is one value per class, so its count is
+`values(k).dedupe().count()`.
+
+### THE CHANGE (`packages/gremlin/src/executor/index.ts`)
+
+`normalizeKeyedOrderAndDedupe` joins the plan-normalization chain in `run`, ahead of `normalizeCoalesceIdentity`.
+It matches each window only when every step carries nothing else (`onlyFields`): no scope, no legacy config, no
+dedupe labels, one property-key `by`, and the same key on both sides. It emits exactly the steps the value
+spellings' builders produce.
+
+THE FIRST VERSION NEVER FIRED, AND MEASURED FLAT. The `order` builder spreads `scope` (and its legacy config) in as
+keys holding `undefined`. JSON hides them, but `Object.keys` saw them, so `onlyFields` refused every real `order`
+step. A field holding `undefined` now counts as absent.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 3)
+
+```text
+                                                 BEFORE    AFTER
+    x3 order().by(n, desc).limit(5).values(n)    1348.8    58.0
+    x3 dedupe().by(k).count()                    1169.5    52.5
+    x3 values(n).order().by(desc).limit(5) (ctl)   59.6    59.8
+```
+
+### TEETH
+
+`keyed-order-dedupe-normalize.test.ts` (new):
+
+- 27 order cases (one to three hops x three directions x limits 1, 4 and 100) and three dedupe cases, each against
+  the traversal kept as written by an `identity()` INSIDE the window, compared as sequences;
+- non-vacuity (absent values drop, a null survives, the dedupe collapses);
+- the exact emitted steps, and five refusals (another key, a local order, dedupe labels, `count(local)`, two
+  `by`s);
+- a COST test for the wiring, which no answer can show. The fixture is three dense layers of 250 (15.6M paths)
+  under a 450 ms budget. AT 150 PER LAYER THE BUDGET COULD NOT TELL THE ARMS APART (rewritten 35-40 ms, as written
+  118-207); at 250 the unwired arm takes 961 and 602 ms and fails.
+
+Mutants, whole gremlin suite, 16G cap, clean baseline (3266 / 0):
+
+```text
+    the same-key check removed              3 fail
+    the direction dropped                  11 fail
+    onlyFields always true                  1 fail
+    the pass unwired                        2 fail (the cost tests)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3266 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0. No Rust change.
+
 ## Item 2941: SHIPPED (2.4-3.2x on item 2940, TS Gremlin) — the fused hop-chain `group().by(k).by(values(v).<reducer>())` folds each group's values DIRECTLY and pulls the walk through its CURSOR: three hops `sum` 355-393 -> 124-125 ms, `max` 292-301 -> 121-122 (item 2939's start: 1.5 s). A bag-read-once change measured 5% and was NOT kept
 
 ### TWO LEVERS, EACH MEASURED ALONE

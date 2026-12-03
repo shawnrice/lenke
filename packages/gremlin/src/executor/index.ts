@@ -2119,6 +2119,87 @@ const EDGE_TO_FAR: Readonly<Record<string, 'inV' | 'outV'>> = { outE: 'inV', inE
  * so there is no other step that could bind or read a tag. Nothing downstream observes it.
  */
 /**
+ * Does `step` carry exactly these fields (and `kind`)? A scope, a legacy config or labels make it another step. A
+ * field holding `undefined` says nothing: builders spread optional config in (`order` always carries `scope`), and
+ * the first version of this check read those as present, so the rewrite never fired.
+ */
+const onlyFields = (step: object, fields: readonly string[]): boolean =>
+  Object.entries(step).every(([f, v]) => v === undefined || f === 'kind' || fields.includes(f));
+
+/**
+ * Two element-keyed spellings rewritten to the VALUE spellings the fused walks already serve (item 2942):
+ *
+ * ```text
+ *   order().by(k[, dir]).limit(n).values(k)   ->   values(k).order()[.by(dir)].limit(n)   1349 -> ~60 ms (3 hops)
+ *   dedupe().by(k).count()                    ->   values(k).dedupe().count()             1170 -> ~40 ms
+ * ```
+ *
+ * EXACT, and MEASURED before it was written, on a fixture with ABSENT values, a stored null, a string among
+ * numbers, ties, a list and its look-alike string: identical answers in both directions and at a limit inside and
+ * beyond the stream. An element whose key is absent is dropped by `order().by(k)` / `dedupe().by(k)` exactly as
+ * `values(k)` drops it (`evalBy`'s NO_VALUE); a stored null is kept by both. The ORDER of the sort is
+ * `compareTotal` either way. Ties between ELEMENTS cannot show, because the answer is their equal VALUES, and
+ * `dedupe().by(k)` keeps one element per `valueKey` class, which is one value per class.
+ *
+ * Only when each step carries nothing else: no scope, no legacy config, no dedupe labels, the same key on both
+ * sides, and the order's single `by` a property key.
+ */
+export const normalizeKeyedOrderAndDedupe = (plan: Plan): Plan => {
+  const out: Step[] = [];
+  const { steps } = plan;
+  let changed = false;
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const [a, b, c] = [steps[i], steps[i + 1], steps[i + 2]];
+    const bys = a.kind === 'order' || a.kind === 'dedupe' ? (a.bys ?? []) : [];
+    const [keyBy] = bys;
+    const key = bys.length === 1 && keyBy.kind === 'key' ? keyBy.key : undefined;
+
+    if (
+      a.kind === 'order' &&
+      key !== undefined &&
+      onlyFields(a, ['bys']) &&
+      b?.kind === 'take' &&
+      onlyFields(b, ['n']) &&
+      c?.kind === 'values' &&
+      onlyFields(c, ['keys']) &&
+      c.keys.length === 1 &&
+      c.keys[0] === key
+    ) {
+      const direction = keyBy?.kind === 'key' ? keyBy.direction : undefined;
+
+      out.push(
+        c,
+        direction === undefined
+          ? { kind: 'order' }
+          : { kind: 'order', bys: [{ kind: 'identity', direction }] },
+        b,
+      );
+      i += 2;
+      changed = true;
+      continue;
+    }
+
+    if (
+      a.kind === 'dedupe' &&
+      key !== undefined &&
+      onlyFields(a, ['bys']) &&
+      b?.kind === 'count' &&
+      onlyFields(b, [])
+    ) {
+      out.push({ kind: 'values', keys: [key] }, { kind: 'dedupe' }, b);
+      i += 1;
+      changed = true;
+      continue;
+    }
+
+    out.push(a);
+  }
+
+  return changed ? rewritten(plan, out) : plan;
+};
+
+/**
  * `coalesce(X, identity())` IS `optional(X)` — the same rows in the same order (item 1990).
  *
  * The AST's own comments say so: `coalesce` "yields the first non-empty plan's results per
@@ -3312,7 +3393,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // a `coalesce` wrapping one — the two-arm form IS `optional` (item 1990), and normalising it early
   // is what lets it reach `optional`'s own fused rungs at all.
   const planned = normalizeDepth1SimplePath(
-    normalizeDirectedOtherV(normalizeCoalesceIdentity(plan)),
+    normalizeDirectedOtherV(normalizeCoalesceIdentity(normalizeKeyedOrderAndDedupe(plan))),
   );
 
   /*
