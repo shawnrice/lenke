@@ -134151,7 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2991: SHIPPED (~6x, TS GQL) — a chain `count(*)` whose `WHERE` reads ONLY its start and far nodes (`WHERE z.n > a.n`), as Σ over distinct (start, far) pairs of walks · [predicate TRUE]: 2-hop 448-449 -> 67-77 ms. ALSO FOUND by a fourth GQL census, not yet taken: a one-hop EDGE-property histogram `RETURN r.w, count(*)` 116 ms, an `OPTIONAL MATCH … WHERE r.w > 2` grouped count 56
+## Item 2992: SHIPPED (~6x, TS GQL) — a one-hop count GROUPED by the RELATIONSHIP (`MATCH (a)-[r:E]->(b) RETURN r.w, count(*)`) from one pass over the type's edge bucket: 103-104 -> 14.5-17.9 ms. Census-2991's edge-histogram row
+
+### THE CHANGE (`packages/gql/src/executor/edge-key-grouped.ts`, new)
+
+Every match of a directed one-hop pattern of ONE named type is exactly one edge of that type whose ends fit the
+labels, so each such edge is one row, keyed by `r`. `edgesByLabel.get(T)` holds each edge of type `T` once, a
+two-type edge included. The grouped hop rungs key on an END and decline a READ relationship variable, so this shape
+had no rung.
+
+It is wired after item 2984 in the `chainGroupedFoldLevels` slot, through `groupedSortedOrPaged`. Declined:
+
+- an undirected hop, where an edge between two fitting ends is two rows;
+- a type alternation, a `WHERE`, or inline properties;
+- a key reading an end, and any aggregate but `count(*)`;
+- a RELATIONSHIP NAMED LIKE AN END.
+
+THE LAST DECLINE WAS FOUND BY AN EXISTING TEST, NOT WRITTEN FIRST. Item 488's `grouped-hop-rel-variable.test.ts`
+("a name COLLIDING with an end matches nothing and must not be ignored") failed on the first full-suite run:
+`MATCH (:P)-[y:T]->(y) RETURN y.k, count(*)` names the relationship and the far node alike. The rung read the
+key as "the relationship" and counted rows the general path (correctly) does not produce. The rung's own tests now
+carry both collision spellings, and dropping the guard fails 1.
+
+### MEASURED (TS GQL, `gql-census-2991.ts`, row ALONE, arms alternated)
+
+```text
+                          PRE            POST
+    1h edge w histogram   103.8 / 103.4  17.9 / 14.5     5 groups x 40000 both
+    3h max(z.n)  (ctl)      5.9 / 5.0     5.5 / 4.8
+```
+
+### TEETH
+
+`edge-key-grouped.test.ts` covers:
+
+- five patterns (start, far and both labels; an `in` hop; an `F` type) × three returns (`r.w`, a computed key with
+  the count first, the element `r`), compared as multisets against the general path;
+- the collision spellings, an ordered and paged case, and non-vacuity (several groups, a null key, differing
+  counts);
+- a route test with four declines.
+
+The fixture has stored-null and absent weights, a self-loop, a parallel pair and two TWO-TYPE edges, one of them a
+self-loop.
+
+Mutants, 16G cap:
+
+```text
+    direction ignored        3 fail     far label ignored         3 fail
+    start label ignored      6 fail     undirected admitted       1 fail
+    first edge not counted  16 fail     collision guard dropped   1 fail
+```
+
+THE PARITY MATRIX gains six relationship-keyed rows: native `bun test` 2995 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7085 / 0; gremlin 4220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
+## Item 2991: SHIPPED (~6x, TS GQL) — a chain `count(*)` whose `WHERE` reads ONLY its start and far nodes (`WHERE z.n > a.n`), as Σ over distinct (start, far) pairs of walks · [predicate TRUE]: 2-hop 448-449 -> 67-77 ms. ALSO FOUND by a fourth GQL census, not yet taken: ~~a one-hop EDGE-property histogram `RETURN r.w, count(*)` 116 ms~~ item 2992 (16 ms), an `OPTIONAL MATCH … WHERE r.w > 2` grouped count 56
 
 ### FOUND BY a fourth TS GQL census (`packages/native/gql-census-2991.ts`, 50,000 nodes, fanout 4)
 
@@ -134166,7 +134222,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     CASE key grouped, 2h                 6.4
     2h count(*) WHERE z.n > a.n        468.2   <- THIS ITEM
     2h collect(DISTINCT z.k) size        5.6
-    1h edge w histogram                116.4   open (a key on the RELATIONSHIP: no grouped hop rung reads one)
+    1h edge w histogram                116.4   TAKEN by item 2992 (16 ms)
 ```
 
 ### THE CHANGE (`detectChainPairPredicateCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
