@@ -24,11 +24,16 @@ import { bare, headOf } from './walk-count-reduce.js';
 
 type VertexHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
 
-const hopsOf = (plan: Plan, from: number): readonly VertexHop[] | undefined => {
+/** The bare vertex hops at `steps[from, to)`, or `undefined` if any step there is something else. */
+export const hopsOf = (
+  plan: Plan,
+  from: number,
+  to = plan.steps.length - 1,
+): readonly VertexHop[] | undefined => {
   const { steps } = plan;
   const hops: VertexHop[] = [];
 
-  for (let i = from; i < steps.length - 1; i += 1) {
+  for (let i = from; i < to; i += 1) {
     const step = steps[i];
 
     if (
@@ -42,6 +47,38 @@ const hopsOf = (plan: Plan, from: number): readonly VertexHop[] | undefined => {
   }
 
   return hops.length === 0 ? undefined : hops;
+};
+
+/**
+ * Per reached vertex, the number of walks of `hops` from the candidate starts reaching it, in the generic first-seen
+ * order (the header's induction). Shared with item 3016's degree-filtered count.
+ */
+export const walkWeights = (
+  graph: Graph,
+  label: string | undefined,
+  hops: readonly VertexHop[],
+): Map<Vertex, number> => {
+  let level = new Map<Vertex, number>();
+
+  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
+    level.set(v, 1);
+  }
+
+  for (const { kind, labels } of hops) {
+    const next = new Map<Vertex, number>();
+
+    for (const [u, w] of level) {
+      for (const e of adjacentEdges(kind, graph, u, labels)) {
+        const z = otherEndpoint(kind, e, u);
+
+        next.set(z, (next.get(z) ?? 0) + w);
+      }
+    }
+
+    level = next;
+  }
+
+  return level;
 };
 
 export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
@@ -64,27 +101,5 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
     return undefined;
   }
 
-  let level = new Map<Vertex, number>();
-
-  for (const v of head.label === undefined
-    ? graph.vertices
-    : (graph.verticesByLabel.get(head.label) ?? [])) {
-    level.set(v, 1);
-  }
-
-  for (const { kind, labels } of hops) {
-    const next = new Map<Vertex, number>();
-
-    for (const [u, w] of level) {
-      for (const e of adjacentEdges(kind, graph, u, labels)) {
-        const z = otherEndpoint(kind, e, u);
-
-        next.set(z, (next.get(z) ?? 0) + w);
-      }
-    }
-
-    level = next;
-  }
-
-  return [tallyWeightedGroupCount(level)];
+  return [tallyWeightedGroupCount(walkWeights(graph, head.label, hops))];
 };

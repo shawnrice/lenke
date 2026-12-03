@@ -1,0 +1,115 @@
+/**
+ * Item 3016: `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` — a walk count filtered by
+ * the REACHED vertex's degree — as Σ over reached vertices of (walks reaching it) · [its degree passes], without a
+ * traverser per walk. `walkWeights` (item 3011) gives the per-vertex walk counts; the test is item 2989's
+ * `vertexDegreeTestOf`, the same per-vertex degree read `whereSubPlanStep` uses, so its multi-type guard and
+ * predicate semantics are that route's. A count is order-free, so nothing about first-seen order matters here.
+ *
+ * Declined: no hop before the filter, a sub-plan that is not `[hop, count(), is(pred)]`, an unsound degree (the test
+ * builder returns `undefined`), and any other step.
+ */
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { Plan } from '../ast.js';
+import { chainCsrFor } from './count-shortcut.js';
+import { hopsOf, walkWeights } from './element-group-count.js';
+import { vertexDegreeTestOf } from './runtime.js';
+import { bare, headOf } from './walk-count-reduce.js';
+
+type Hops = NonNullable<ReturnType<typeof hopsOf>>;
+
+/**
+ * The walk weights over `chainCsrFor`'s flat tables — a dense array per level instead of a `Map` and a generator per
+ * vertex (the order-preserving `walkWeights` measured 45 ms here). SOUND only where those tables are: `out` / `in`
+ * hops, and one named type or no two-type edge (the tables sum per-type buckets). `undefined` otherwise.
+ */
+const denseWeights = (
+  graph: Graph,
+  label: string | undefined,
+  hops: Hops,
+): { vtx: readonly Vertex[]; ways: Float64Array } | undefined => {
+  if (
+    hops.some((h) => h.kind === 'both' || (h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0))
+  ) {
+    return undefined;
+  }
+
+  const tables = hops.map((h) => chainCsrFor(graph, h.kind === 'out', h.labels));
+  const [{ vtx, slotOf }] = tables;
+  let ways = new Float64Array(vtx.length);
+
+  for (const v of label === undefined ? vtx : (graph.verticesByLabel.get(label) ?? [])) {
+    const slot = slotOf.get(v);
+
+    if (slot !== undefined) {
+      ways[slot] += 1;
+    }
+  }
+
+  for (const { memo } of tables) {
+    const { flat, off, len } = memo;
+    const next = new Float64Array(vtx.length);
+
+    for (let slot = 0; slot < vtx.length; slot += 1) {
+      const m = ways[slot];
+
+      if (m !== 0) {
+        for (let i = off[slot], end = off[slot] + len[slot]; i < end; i += 1) {
+          next[flat[i]] += m;
+        }
+      }
+    }
+
+    ways = next;
+  }
+
+  return { vtx, ways };
+};
+
+export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const filter = steps.at(-2);
+  const last = steps.at(-1);
+
+  if (
+    head === undefined ||
+    steps.length < head.next + 3 ||
+    last?.kind !== 'count' ||
+    !bare(last) ||
+    (filter?.kind !== 'where' && filter?.kind !== 'filter') ||
+    !('plan' in filter)
+  ) {
+    return undefined;
+  }
+
+  const hops = hopsOf(plan, head.next, steps.length - 2);
+  const test = hops === undefined ? undefined : vertexDegreeTestOf(filter.plan, graph);
+
+  if (hops === undefined || test === undefined) {
+    return undefined;
+  }
+
+  let total = 0;
+  const dense = denseWeights(graph, head.label, hops);
+
+  if (dense !== undefined) {
+    const { vtx, ways } = dense;
+
+    for (let slot = 0; slot < vtx.length; slot += 1) {
+      if (ways[slot] !== 0 && test(vtx[slot]) === true) {
+        total += ways[slot];
+      }
+    }
+
+    return [total];
+  }
+
+  for (const [v, w] of walkWeights(graph, head.label, hops)) {
+    if (test(v) === true) {
+      total += w;
+    }
+  }
+
+  return [total];
+};

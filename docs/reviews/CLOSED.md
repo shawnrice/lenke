@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3016: SHIPPED (~13x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` as Σ over reached vertices of walks · [degree passes], over the flat chain tables: `V().out('E').where(in('E').count().is(gt(5))).count()` 72-74 -> 5.2-5.9 ms. Census-3015's last open row; that census is DONE
+
+### THE CHANGE (`degreeWhereCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
+
+Item 2989 made the `where` test itself a degree read, but the stream feeding it was still a traverser per walk
+(200,000 here). A count is order-free, so the answer is Σ over reached vertices of (walks reaching it) ·
+[`vertexDegreeTestOf` passes]. That is the same per-vertex degree read `whereSubPlanStep` uses, with its multi-type
+guard and predicate semantics.
+
+The weights come from `chainCsrFor`'s flat tables, a dense array per level (`denseWeights`). Those tables are sound
+only for `out` / `in` hops with one named type, or with no two-type edge in the graph. Otherwise the rung uses item
+3011's order-preserving `walkWeights`, which this item extracted from `elementGroupCount` along with a ranged
+`hopsOf`.
+
+MEASURED IN TWO STEPS. On `walkWeights` alone (a `Map` and an `adjacentEdges` generator per vertex) the row read 45-46
+ms against 68-74, only 1.5x. The dense tables are what reach 5 ms.
+
+### MEASURED (TS Gremlin, `gremlin-census-3015.ts`, each row ALONE, arms asserted, PRE without the module)
+
+```text
+                                                  PRE           POST
+    out().where(in().count().is(gt(5))).count()   74.1 / 71.6   5.2 / 5.9      0 both (no in-degree > 5 at fanout 4)
+    x3 values(n).sum()  (ctl)                     32.4 / 33.3   32.3 / 32.6
+```
+
+(The census answer is 0: every vertex's in-degree is about 4. The tests use a fixture with uneven in-degrees, so
+the filter both keeps and drops.)
+
+### TEETH
+
+`degree-where-count.test.ts` covers six chains (one and two hops, `in`-`out`, `both`, untyped, a two-type hop) ×
+four degree hops (`in` / `out` / `both` / two-type) × five predicates × `where` / `filter` × two fixtures, one with a
+TWO-TYPE edge. Each is compared against an `identity()` INSIDE the sub-plan, which the degree read declines, so the
+generic per-traverser sub-pipeline answers. The file also covers a start label with non-vacuity, and the gate (taken;
+no hop, another step and an unsound multi-type degree decline). 482 pass.
+
+Mutants, 16G cap:
+
+```text
+    dense weight dropped      120 fail     dense label ignored        1 fail
+    dense test ignored        193 fail     walk weight dropped      233 fail
+    test inverted             281 fail     last hop dropped         120 fail
+    multi-type guard dropped    0 fail  -> 32 fail after the matrix gained untyped and two-type hop chains
+```
+
+THE GUARD'S MUTANT SURVIVED FIRST: every chain hopped over ONE named type, so the dense path's multi-type guard was
+never exercised. On the two-type fixture, `out()` and `out(E,F)` hops now make the flat tables count the `E|F` edge
+twice if the guard is dropped.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7806 / 0; gremlin 5222 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3046 / 0. No Rust change.
+
 ## Item 3015: SHIPPED (~2.3x, TS Gremlin) — `V()[.hasLabel(L)].group().by(<key>).by(outE|inE|bothE(T…).values(w).<reducer>())` folded from each start's adjacency, in the generic member-then-edge order (a float `sum` is BIT-identical): 64-67 -> 29-30 ms. Found by an eleventh Gremlin census
 
 ### FOUND BY an eleventh TS Gremlin census (`packages/native/gremlin-census-3015.ts`, 50,000 vertices, 200,000 edges)
@@ -134158,7 +134210,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     out().out().has(n, gt(25000)).count()        2.8
     repeat(out()).times(3).count()               2.3
-    out().where(in().count().is(gt(5))).count() 60.4   open (an in-degree test per traverser over a 200,000 stream)
+    out().where(in().count().is(gt(5))).count() 60.4   TAKEN by item 3016 (5.5 ms)
     out().out().values(k).dedup().count()        8.7
     union(out(), in()).count()                   0.0
     group().by(k).by(outE().values(w).sum())    65.1   <- THIS ITEM

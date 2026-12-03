@@ -1,0 +1,182 @@
+import { describe, expect, test } from 'bun:test';
+
+/**
+ * Item 3016: `<vertex hops>.where|filter(<hop>.count().is(pred)).count()` from walk weights and a degree test. ORACLE:
+ * an `identity()` inside the sub-plan (`[hop, identity(), count(), is(pred)]`), which neither the degree read nor this
+ * rung admits, so the generic per-traverser sub-pipeline answers — independent of both.
+ */
+import { Graph } from '@lenke/core';
+
+import {
+  V,
+  both,
+  count,
+  filter,
+  gt,
+  gte,
+  hasLabel,
+  identity,
+  in_,
+  is,
+  lt,
+  neq,
+  out,
+  toArray,
+  traversal,
+  where,
+  within,
+} from '../index.js';
+import { degreeWhereCount } from './degree-where-count.js';
+
+const build = (twoType: boolean): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 30; i += 1) {
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+  }
+
+  let e = 0;
+  const edge = (from: number, to: number, labels: string[]): void => {
+    e += 1;
+    g.addEdge({
+      id: `e${e}`,
+      from: g.getVertexById(`v${from}`)!,
+      to: g.getVertexById(`v${to}`)!,
+      labels,
+      properties: {},
+    });
+  };
+
+  // Uneven in-degrees: (i * i + 5) piles several sources onto a few targets.
+  for (let i = 0; i < 26; i += 1) {
+    edge(i, (i * 7 + 3) % 26, ['E']);
+    edge(i, (i * i + 5) % 26, i % 4 === 0 ? ['F'] : ['E']);
+    edge(i, (i * i + 1) % 13, ['E']);
+  }
+
+  edge(5, 5, ['E']);
+  edge(6, 9, ['E']);
+  edge(6, 9, ['E']);
+
+  if (twoType) {
+    edge(10, 14, ['E', 'F']);
+  }
+
+  return g;
+};
+
+type Hop = ReturnType<typeof out>;
+
+const chains: [string, () => Hop[]][] = [
+  ['out(E)', () => [out('E')]],
+  ['out(E)x2', () => [out('E'), out('E')]],
+  ['in(E).out(E)', () => [in_('E'), out('E')]],
+  ['both(E)', () => [both('E')]],
+  // An untyped and a two-type hop: on the two-type fixture the flat tables would count the `E|F` edge twice, so the
+  // dense path must decline to the order-preserving walk (its guard's mutant survived until these rows).
+  ['out()', () => [out()]],
+  ['out(E,F).out(E)', () => [out('E', 'F'), out('E')]],
+];
+
+const degrees: [string, () => Hop][] = [
+  ['in(E)', () => in_('E')],
+  ['out(E)', () => out('E')],
+  ['both(E)', () => both('E')],
+  ['out(E,F)', () => out('E', 'F')],
+];
+
+const preds: [string, () => ReturnType<typeof gt>][] = [
+  ['gt(3)', () => gt(3)],
+  ['lt(2)', () => lt(2)],
+  ['neq(2)', () => neq(2)],
+  ['within(0,4)', () => within(0, 4)],
+  ['gte(5)', () => gte(5)],
+];
+
+describe('a hop chain count filtered by the reached vertex degree (item 3016)', () => {
+  for (const twoType of [false, true]) {
+    const g = build(twoType);
+
+    for (const [cn, chain] of chains) {
+      for (const [dn, degree] of degrees) {
+        for (const [pn, pred] of preds) {
+          for (const [wn, wrap] of [
+            ['where', where],
+            ['filter', filter],
+          ] as const) {
+            test(`${twoType ? '[two-type] ' : ''}V().${cn}.${wn}(${dn}.count().is(${pn})).count()`, () => {
+              const fast = traversal(
+                V(),
+                ...chain(),
+                wrap(traversal(degree(), count(), is(pred()))),
+                count(),
+              );
+              const slow = traversal(
+                V(),
+                ...chain(),
+                wrap(traversal(degree(), identity(), count(), is(pred()))),
+                count(),
+              );
+
+              expect(toArray(fast, g)).toEqual(toArray(slow, g));
+            });
+          }
+        }
+      }
+    }
+  }
+
+  test('with a start label, and not vacuous (some pass, some do not)', () => {
+    const g = build(false);
+    const run = (p: ReturnType<typeof gt>) =>
+      toArray(
+        traversal(
+          V(),
+          hasLabel('Q'),
+          out('E'),
+          where(traversal(in_('E'), count(), is(p))),
+          count(),
+        ),
+        g,
+      )[0];
+    const all = toArray(traversal(V(), hasLabel('Q'), out('E'), count()), g)[0] as number;
+
+    expect(run(gt(3))).toEqual(
+      toArray(
+        traversal(
+          V(),
+          hasLabel('Q'),
+          out('E'),
+          where(traversal(in_('E'), identity(), count(), is(gt(3)))),
+          count(),
+        ),
+        g,
+      )[0],
+    );
+    expect(run(gt(3)) as number).toBeGreaterThan(0);
+    expect(run(gt(3)) as number).toBeLessThan(all);
+  });
+
+  test('the gate: taken for the shape; declined with no hop, another step, and an unsound multi-type degree', () => {
+    const g = build(false);
+    const g2 = build(true);
+    const shape = (...hops: Hop[]) =>
+      traversal(V(), ...hops, where(traversal(in_('E', 'F'), count(), is(gt(1)))), count());
+
+    expect(degreeWhereCount(shape(out('E')), g)).toBeDefined();
+    expect(degreeWhereCount(shape(), g)).toBeUndefined();
+    expect(degreeWhereCount(shape(out('E')), g2)).toBeUndefined();
+    expect(
+      degreeWhereCount(
+        traversal(
+          V(),
+          out('E'),
+          where(traversal(in_('E'), count(), is(gt(1)))),
+          identity(),
+          count(),
+        ),
+        g,
+      ),
+    ).toBeUndefined();
+  });
+});

@@ -62,6 +62,7 @@ import { coalesceHopCount } from './coalesce-hop-count.js';
 import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
+import { degreeWhereCount } from './degree-where-count.js';
 import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
@@ -3328,6 +3329,13 @@ const fusedHopChainGroupCount = (
 
   if (edgeValued !== undefined) {
     return edgeValued;
+  }
+
+  // Item 3016: `<vertex hops>.where(<hop>.count().is(pred)).count()` from walk weights and a degree test.
+  const degreeFiltered = degreeWhereCount(plan, graph);
+
+  if (degreeFiltered !== undefined) {
+    return degreeFiltered;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {
