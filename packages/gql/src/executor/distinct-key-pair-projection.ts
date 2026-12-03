@@ -15,14 +15,63 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause } from '../ast.js';
 import { chainShapeOf } from './chain-shape.js';
+import type { Level } from './chain-shape.js';
 import type { CClause, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
+import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { objectKeyInterner } from './rows.js';
-import { twoHopKeyPairCounts } from './two-hop-key-pairs.js';
+import { type KeyIds, labelMask, twoHopKeyPairCounts } from './two-hop-key-pairs.js';
 
 const SHIFT = 2 ** 26;
+
+/**
+ * Item 3056: the distinct (start key, far key) cells of ONE hop, as `[a · 2^26 + z, 1]` (the two-hop cells' shape). Each
+ * key is computed once per vertex; a pair is one number in a `Set`.
+ */
+const oneHopKeyPairs = (
+  graph: Graph,
+  level: Level,
+  startLabel: string | undefined,
+  ids: KeyIds,
+): [number, number][] => {
+  const ahead = csrFor(graph, !level.forward, [level.type]);
+  const { order } = ahead;
+  const sMask = labelMask(order, startLabel);
+  const zMask = labelMask(order, level.label);
+  const farId = new Int32Array(order.length).fill(-1);
+  const pairs = new Set<number>();
+
+  for (let s = 0; s < order.length; s += 1) {
+    if (sMask?.[s] === 0 || ahead.off[s] === ahead.off[s + 1]) {
+      continue;
+    }
+
+    let a = -1;
+
+    for (let k = ahead.off[s], end = ahead.off[s + 1]; k < end; k += 1) {
+      const z = ahead.nbr[k];
+
+      if (zMask?.[z] === 0) {
+        continue;
+      }
+
+      // The start's key only once it has a qualifying edge: a start with none is bound by no walk.
+      if (a === -1) {
+        a = ids.startKey(order[s]);
+      }
+
+      if (farId[z] === -1) {
+        farId[z] = ids.farKey(order[z]);
+      }
+
+      pairs.add(a * SHIFT + farId[z]);
+    }
+  }
+
+  return [...pairs].map((cell) => [cell, 1]);
+};
 
 /** Interns a value to a dense id, keeping the first value seen for each id. */
 const valueIds = (): { idOf: (x: unknown) => number; values: unknown[] } => {
@@ -64,11 +113,13 @@ export const detectDistinctKeyPairProjection = (
   }
 
   const p = ret.projection;
-  const shape = chainShapeOf(m, 2);
+  // Item 3056: ONE hop as well — each qualifying edge IS a (start, far) pair, so the cells come straight off the edges.
+  const shape = chainShapeOf(m, 1);
 
   if (
     cret?.kind !== 'return' ||
-    shape?.levels.length !== 2 ||
+    shape === null ||
+    shape.levels.length > 2 ||
     !p.distinct ||
     p.star ||
     p.items.length !== 2 ||
@@ -117,11 +168,15 @@ export const detectDistinctKeyPairProjection = (
 
         return ids.idOf(fn(env));
       };
-    const cells = twoHopKeyPairCounts(graph, levels, startLabel, {
+    const keyIds = {
       startKey: keyOf(startVar, startFn),
       farKey: keyOf(farVar, farFn),
       keyCount: () => ids.values.length,
-    });
+    };
+    const cells =
+      levels.length === 2
+        ? twoHopKeyPairCounts(graph, levels, startLabel, keyIds)
+        : oneHopKeyPairs(graph, levels[0], startLabel, keyIds);
     const rows: Row[] = [];
 
     for (const [cell] of cells) {

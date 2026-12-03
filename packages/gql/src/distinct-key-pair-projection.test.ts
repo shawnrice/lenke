@@ -79,12 +79,18 @@ describe('two-hop RETURN DISTINCT <start key>, <far key> from the per-middle pai
     ['MATCH (a:P)-[:E]->(b)-[:E]->(z:P)', 'RETURN DISTINCT z.k AS k, a.k AS j'],
     ['MATCH (a:Q)-[:E]->(b:P)-[:F]->(z)', 'RETURN DISTINCT a.k AS j, z.n % 3 AS m'],
     ['MATCH (a)<-[:E]-(b)-[:F]->(z:Q)', 'RETURN DISTINCT a.k AS j, z.k AS k'],
+    // Item 3056: ONE hop, the pairs straight off the edges (both column orders, labels, a reversed arrow, a self-loop
+    // in the fixture's edges).
+    ['MATCH (a:P)-[:E]->(z:P)', 'RETURN DISTINCT a.k AS j, z.k AS k'],
+    ['MATCH (a:Q)-[:F]->(z)', 'RETURN DISTINCT z.k AS k, a.n % 4 AS j'],
+    ['MATCH (a)<-[:E]-(z:Q)', 'RETURN DISTINCT a.k AS j, z.k AS k'],
   ] as const) {
     const text = `${head} ${ret}`;
 
     test(text, () => {
       expect(routes(text)).toContain('chainStartGroupedFold');
       expect(routes(text)).not.toContain('hop2Projection');
+      expect(routes(text)).not.toContain('hopDistinctProjection');
       expect(bag(query(g, text))).toStrictEqual(bag(query(g, `${head} WHERE ${ALWAYS} ${ret}`)));
     });
   }

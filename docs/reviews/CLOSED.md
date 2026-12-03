@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3056: SHIPPED (4-6x, TS GQL) — item 3049's DISTINCT start-key / far-key pair projection takes ONE hop: each qualifying edge IS a pair, so a key is computed once per vertex and a pair is one number in a `Set`. `MATCH (a:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k` 350 -> 59 ms, a labelled one with a computed key 206 -> 51, at 200,000 nodes / fanout 8; identical answers. Item 3050's census row
+
+### THE GAP
+
+The one-hop form took `hopDistinctProjection`, which builds a row per EDGE (1.6M) and dedups the rows. That made it
+349 ms against the TWO-hop form's 134 since item 3049: the shorter query was slower.
+
+### THE CHANGE (`executor/distinct-key-pair-projection.ts`, `compileLinear`)
+
+`oneHopKeyPairs` runs, per start vertex that passes its label mask, over its qualifying edges:
+
+- the start's key is interned at its FIRST qualifying edge, since a start with none is bound by no walk;
+- each far vertex's key is interned once, cached per vertex;
+- the result is item 3049's cell format, `[a · 2^26 + z, 1]`.
+
+The detector admits one or two levels (`chainShapeOf(m, 1)`), and `hopDistinctProjection` is null when it admits: items
+3049/3050's precedence pattern.
+
+### MEASURED (median of 7 warm reps, both arms in their own process, answer fingerprints)
+
+```text
+                                                                PRE      POST    rows
+    (a:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k                 349.6     59.0    5239   equal
+    (a:Q)-[:E]->(z)   RETURN DISTINCT z.k, a.n % 100           206.1     50.6    9800   equal
+    (a:P)-[:E]->(z:P) RETURN DISTINCT z.k   (control)           25.3     19.4      98   equal
+```
+
+### TEETH (`distinct-key-pair-projection.test.ts`)
+
+The file gains three one-hop shapes: both column orders, a computed key, labels on either side, and a reversed arrow.
+The fixture's edges include a self-loop (`3 -> 3`). Every shape is now also asserted NOT to take
+`hopDistinctProjection`. 8 pass.
+
+Mutants, 16G cap:
+
+- the far label ignored: 1 fail;
+- the start label ignored: 1;
+- the hop read in the wrong direction: 3.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3055: SHIPPED (1.6-5.6x + ALLOCATIONS, TS GQL) — item 3054's fix applied to its two siblings, item 2991's pair-predicate count and the shared `pairWalks`: label masks, indexed level loops, temporary swaps. Three-hop `WITH DISTINCT a.k, z.k RETURN count(*)` 18.5 -> 3.3 s, `RETURN a.k, z.k, count(*)` 19.1 -> 4.4 s, `WHERE z.n > a.n RETURN count(*)` 20.4 -> 12.4 s, `sum(a.n % 7 + z.n % 5)` 29.4 -> 18.0 s; 1.8M arrays per query -> 13. Plus a fixture TRIANGLE that gives the aliasing mutant teeth
 
 ### THE AUDIT
@@ -134423,7 +134465,7 @@ per-walk path? The rows over ~300 ms:
     2h WITH DISTINCT a, z RETURN count(*)    1984      (item 2982's shape; it read ~27x faster once)  TAKEN item 3054 (70)
     1h RETURN z.k, stddev_pop(a.n)           1364
     1h RETURN z.k, count(DISTINCT a.k)       1062      (the TWO-hop form reads 216)  TAKEN item 3053 (182)
-    1h RETURN DISTINCT a.k, z.k               349      (the two-hop form, item 3049, reads 134)
+    1h RETURN DISTINCT a.k, z.k               349      (the two-hop form, item 3049, reads 134)  TAKEN item 3056 (59)
     1h ORDER BY z.n DESC LIMIT 10             325
     COUNT { } summed per group                306
 ```

@@ -3608,7 +3608,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       detectChainFoldedAggregate(fast, clauses),
     ),
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),
-    hopDistinctProjection: detectHopDistinctProjection(fast, clauses),
+    // Item 3056: a one-hop DISTINCT start-key / far-key pair projection takes the pair cells (`keyPairProjection`).
+    hopDistinctProjection:
+      keyPairProjection === null ? detectHopDistinctProjection(fast, clauses) : null,
     hop2GroupedCount: detectHop2GroupedCount(fast, clauses),
     chainGroupedLevels,
     // Only when `chainGroupedLevels` declines, so the shapes it takes keep exactly their route (item 2925).
