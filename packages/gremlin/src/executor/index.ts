@@ -2344,6 +2344,36 @@ const valuesTraversalKey = (by: By | undefined): string | undefined => {
 };
 
 /**
+ * The token of a `by(traversal(label()))` / `by(traversal(id()))` with exactly that one step, else `undefined`
+ * (item 2968). Over an ELEMENT the `label` step answers `labelOf(v) ?? null` — the cached sole label, else the first
+ * in insertion order — and the token `by(T.label)` answers `firstLabel(labels) ?? null`; the cache exists only for a
+ * single-label element, where the two are the same label. `id` is `v.id` either way. Over a NON-element they differ
+ * (`label()` of a property object is its key), which `ELEMENT_STEPS` excludes as for item 2958.
+ */
+const tokenTraversal = (by: By | undefined): 'label' | 'id' | undefined => {
+  if (by?.kind !== 'traversal' || by.plan.steps.length !== 1) {
+    return undefined;
+  }
+
+  const [only] = by.plan.steps;
+
+  return only.kind === 'label' || only.kind === 'id' ? only.kind : undefined;
+};
+
+/** The plain `by` a single-step key-position traversal `by` is over elements, else `undefined` (items 2958, 2968). */
+const keyPositionBy = (by: By | undefined): By | undefined => {
+  const key = valuesTraversalKey(by);
+
+  if (key !== undefined) {
+    return { kind: 'key', key };
+  }
+
+  const token = tokenTraversal(by);
+
+  return token === undefined ? undefined : { kind: 'token', token };
+};
+
+/**
  * `by(traversal(values(k)))` IN A KEY POSITION IS `by(k)` OVER ELEMENTS (item 2958): `groupCount().by(...)` and
  * `group().by(...)`'s first `by`. Both go through `evalBy`: a traversal `by` takes the FIRST output of `values(k)`,
  * which over an element is the stored value whole (a list is NOT unfolded, a stored null IS emitted) or nothing
@@ -2368,15 +2398,15 @@ export const normalizeValuesKeyBy = (plan: Plan): Plan => {
     }
 
     const bys = step.bys ?? [];
-    const key = valuesTraversalKey(bys[0]);
+    const by = keyPositionBy(bys[0]);
 
-    if (key === undefined || (step.kind === 'groupCount' && bys.length !== 1)) {
+    if (by === undefined || (step.kind === 'groupCount' && bys.length !== 1)) {
       return step;
     }
 
     changed = true;
 
-    return { ...step, bys: [{ kind: 'key', key }, ...bys.slice(1)] };
+    return { ...step, bys: [by, ...bys.slice(1)] };
   });
 
   return changed ? withSteps(plan, next) : plan;
@@ -3072,6 +3102,18 @@ export const asGroupCountByKey = (plan: Plan): { plan: Plan } | undefined => {
    */
   const by = bys[0] ?? keyToBy(last.by);
   const key = by.kind === 'key' ? by.key : undefined;
+
+  /*
+   * A TOKEN `by(T.label)` / `by(T.id)` (item 2968) rides the same fused walk with a `label()` / `id()` projection:
+   * over an element the step and the token give the same value (`labelOf` is the cached sole label, else the first;
+   * `v.id` either way), and neither yields NO_VALUE, so the tally matches. Item 2968's rewrite turns
+   * `by(traversal(label()))` into this token, which alone left `x2.groupCount().by(traversal(label()))` at ~400 ms.
+   */
+  if (key === undefined && by.kind === 'token' && (by.token === 'label' || by.token === 'id')) {
+    return {
+      plan: withSteps(plan, [...plan.steps.slice(0, -1), { kind: by.token }]),
+    };
+  }
 
   if (key === undefined) {
     return undefined;

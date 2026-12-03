@@ -964,6 +964,9 @@ const walkCountChain = (r: () => number): Plan => {
           group()
             .by(traversal(values(key)))
             .by(count()),
+        // Item 2968: the token spellings (`label()` / `id()` as a key traversal).
+        () => groupCount().by(traversal(label())),
+        () => groupCount().by(traversal(id())),
       ])(),
     );
   }

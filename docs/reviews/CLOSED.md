@@ -134151,7 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: `optional(out()).count()` 713 ms, `order().by(n,desc).range(10,20)` 460, `groupCount().by(traversal(label()))` 433, `coalesce(values(k), constant(-1)).sum()` 404
+## Item 2968: SHIPPED (~50x, TS Gremlin) — `by(traversal(label()))` / `by(traversal(id()))` in a key position become the TOKEN `by`, AND the fused groupCount takes a token `by`: `out()x2.groupCount().by(traversal(label()))` 413-436 -> 8 ms. The rewrite ALONE measured nothing (391-417 against 391-417): its target had no fused route
+
+### TWO CHANGES, AND WHY THE FIRST ALONE WAS NOT ENOUGH
+
+1. **The rewrite** (`tokenTraversal` / `keyPositionBy`, inside item 2958's `normalizeValuesKeyBy`). Over an ELEMENT
+   the two forms agree. The `label` step answers `labelOf(v) ?? null` (the cached sole label, else the first in
+   insertion order), and the token answers `firstLabel(labels) ?? null`; the cache exists only for a single-label
+   element, where they are the same label. `id` is `v.id` either way. Over a NON-element they differ (`label()` of
+   a property object is its key), and item 2958's `ELEMENT_STEPS` precondition excludes that.
+2. **The fused groupCount** (`asGroupCountByKey`). It admitted only a property-KEY `by`, so the rewritten token
+   still ran the generic groupCount, which is the null A/B above. A token `by(T.label)` / `by(T.id)` now builds the
+   synthetic walk `[...prefix, label()]` / `[..., id()]`. Item 2906 fused that projection, and neither form yields
+   NO_VALUE over an element, so `tallyProjectedGroupCount` matches.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                          PRE            REWRITE ONLY   + FUSED TOKEN (shipped)
+    x2 groupCount().by(traversal(label())) 416.7 / 391.4  405.0 / 400.6  8.0 / 8.2      answers identical
+    x3 values(n).sum()  (ctl)              33.2 /  33.2   32.6 /  38.1
+```
+
+### TEETH
+
+`values-key-by.test.ts` adds 18 shapes: six element heads with three tails (`groupCount` by `label()` and by
+`id()`, and `group` by `label()` with `count()`). Each must rewrite to the token and equal the un-rewritten plan.
+The fixture gains vertices with two labels in BOTH insertion orders, and one with none. Also tested:
+
+- non-vacuity (a `Q` group and a null group);
+- two declines (a non-element input, a second step);
+- a GATE test that `asGroupCountByKey` builds the `label()` / `id()` walk, since a route choice is
+  answer-equivalent.
+
+Mutants, 16G cap, all caught: `id` mapped to the label token 6, a longer label traversal admitted 1, the token
+rewrite off 18, the fused token admission removed 1, the token projection always `label` 2. The Gremlin fuzzer's
+traversal-key branch draws `groupCount().by(traversal(label()))` and `…(id())`; they emit, build on native, and
+agree over six seeds.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3955 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
+## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: `optional(out()).count()` 713 ms, `order().by(n,desc).range(10,20)` 460, ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), `coalesce(values(k), constant(-1)).sum()` 404
 
 ### FOUND BY a seventh TS Gremlin census (`packages/native/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
 

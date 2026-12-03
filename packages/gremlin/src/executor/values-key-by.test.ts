@@ -14,9 +14,11 @@ import {
   count,
   group,
   groupCount,
+  id,
   gt,
   identity,
   inE,
+  label,
   is,
   out,
   outE,
@@ -25,7 +27,7 @@ import {
   traversal,
   values,
 } from '../index.js';
-import { normalizePlanForRun, normalizeValuesKeyBy } from './index.js';
+import { asGroupCountByKey, normalizePlanForRun, normalizeValuesKeyBy } from './index.js';
 
 const KEYS: unknown[] = [1, 2, null, 'x', [1, 2], '[n1,n2,]', 2, true];
 
@@ -40,7 +42,11 @@ const build = (): Graph => {
       properties.k = Array.isArray(k) ? [...k] : k;
     }
 
-    g.addVertex({ id: `v${i}`, labels: ['P'], properties });
+    // Item 2968: two labels in BOTH insertion orders, and one vertex with none.
+    const byRemainder: Record<number, string[]> = { 1: ['P', 'Q'], 3: ['Q', 'P'] };
+    const labels = i === 24 ? [] : (byRemainder[i % 6] ?? ['P']);
+
+    g.addVertex({ id: `v${i}`, labels, properties });
   }
 
   for (let i = 0; i < 25; i += 1) {
@@ -102,6 +108,56 @@ describe('by(traversal(values(k))) in a key position is by(k) over elements (ite
       });
     }
   }
+
+  // Item 2968: `by(traversal(label()))` / `by(traversal(id()))` in a key position are the TOKEN bys.
+  for (const [headName, head] of heads) {
+    for (const [tailName, tail] of [
+      ['groupCount.by(label())', () => groupCount().by(traversal(label()))],
+      ['groupCount.by(id())', () => groupCount().by(traversal(id()))],
+      ['group.by(label()).by(count())', () => group().by(traversal(label())).by(count())],
+    ] as const) {
+      test(`${headName}.${tailName}`, () => {
+        const plan = traversal(...head(), tail());
+        const oracle = traversal(...head(), identity(), tail());
+        const last = normalizeValuesKeyBy(plan).steps.at(-1) as {
+          bys?: readonly { kind: string }[];
+        };
+
+        expect(last.bys?.[0].kind).toBe('token');
+        expect(json(g, plan)).toBe(json(g, oracle));
+      });
+    }
+  }
+
+  test('the fused groupCount takes a token by: its synthetic walk ends in label() / id() (item 2968)', () => {
+    for (const [token, tail] of [
+      ['label', () => groupCount().by(traversal(label()))],
+      ['id', () => groupCount().by(traversal(id()))],
+    ] as const) {
+      const fused = asGroupCountByKey(normalizeValuesKeyBy(traversal(V(), out('E'), tail())));
+
+      expect(fused?.plan.steps.map((s) => s.kind)).toEqual(['V', 'out', token]);
+    }
+  });
+
+  test('label() is not vacuous: both label orders and the unlabeled vertex reach the groups', () => {
+    const [m] = toArray(traversal(V(), groupCount().by(traversal(label()))), g) as Map<
+      unknown,
+      number
+    >[];
+
+    expect(m.has('Q')).toBe(true);
+    expect(m.has(null)).toBe(true);
+  });
+
+  test('label() / id() decline over a non-element input and with a second step', () => {
+    for (const [i, plan] of [
+      traversal(V(), values('k'), groupCount().by(traversal(label()))),
+      traversal(V(), groupCount().by(traversal(label(), count()))),
+    ].entries()) {
+      expect(`${i} ${normalizeValuesKeyBy(plan) === plan}`).toBe(`${i} true`);
+    }
+  });
 
   test('not vacuous: the null, list and look-alike keys are all buckets, and absent keys drop', () => {
     const [m] = toArray(traversal(V(), groupCount().by(traversal(values('k')))), g) as Map<
