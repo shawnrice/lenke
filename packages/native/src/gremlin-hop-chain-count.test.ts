@@ -31,8 +31,10 @@ import {
   out,
   planToGremlin,
   repeat,
+  sum,
   toArray,
   traversal,
+  values,
 } from '@lenke/gremlin';
 import type { Plan } from '@lenke/gremlin';
 import { deserialize } from '@lenke/serialization';
@@ -387,3 +389,41 @@ describe('a two-hop count from every vertex is a degree inner product (item 590)
     agree(63, traversal(V(), out('T'), out('T'), out('T'), count()));
   });
 });
+
+// Item 2946: past TS Gremlin's GLOBAL repeat budget (1M traversers) a reducer over `repeat(hop).times(3)` RAISED in
+// TS while native (a PER-SOURCE guard) answered. 17,000 starts x 4^3 = 1,088,000 traversers at the third level.
+suite(
+  'repeat(hop).times(k) under a reducer answers in both engines past the TS budget (item 2946)',
+  () => {
+    test('sum over three repeated hops: both engines, equal to the written-out hops', () => {
+      const n = 17_000;
+      const lines: string[] = [];
+
+      for (let i = 0; i < n; i++) {
+        lines.push(
+          JSON.stringify({ type: 'node', id: `v${i}`, labels: ['P'], properties: { n: i % 101 } }),
+        );
+      }
+
+      for (let e = 0; e < n * 4; e++) {
+        const i = e % n;
+        const to = (i * 7 + 3 + Math.floor(e / n) * 2_654_435_761) % n;
+
+        lines.push(
+          JSON.stringify({ type: 'edge', id: `e${e}`, labels: ['E'], from: `v${i}`, to: `v${to}` }),
+        );
+      }
+
+      const nd = lines.join('\n');
+      const tsG = deserialize(nd, 'ndjson', new Graph());
+      const natG = graphFromNdjson(nativeBackend(), nd);
+      const viaRepeat = traversal(V(), repeat(traversal(out('E'))).times(3), values('n'), sum());
+      const written = traversal(V(), out('E'), out('E'), out('E'), values('n'), sum());
+      const want = JSON.stringify(toArray(written, tsG));
+
+      expect(want).not.toBe('[]');
+      expect(JSON.stringify(toArray(viaRepeat, tsG))).toBe(want);
+      expect(JSON.stringify(natG.gremlin(planToGremlin(viaRepeat)))).toBe(want);
+    });
+  },
+);

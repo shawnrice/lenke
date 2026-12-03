@@ -58,7 +58,7 @@ import { branchValueHop } from './branch-value-hop.js';
 import { chooseHopValues } from './choose-hop-values.js';
 import { chooseTestValues } from './choose-test-values.js';
 import { coalesceHopValues } from './coalesce-hop-values.js';
-import { countShortcut } from './count-shortcut.js';
+import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
 import { applyStep } from './dispatch.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
@@ -2119,6 +2119,61 @@ const EDGE_TO_FAR: Readonly<Record<string, 'inV' | 'outV'>> = { outE: 'inV', inE
  * THE SYNTHETIC TAG CANNOT COLLIDE, and the gate is why: the plan is exactly three or four steps,
  * so there is no other step that could bind or read a tag. Nothing downstream observes it.
  */
+/** A global reducer: its answer is one value however many traversers reach it. */
+const isGlobalReducer = (step: Step): boolean => {
+  if (step.kind === 'groupCount') {
+    // A key-spelled `by` only. A traversal `by` could read traverser state the expansion changes.
+    return (step.bys ?? []).every((b) => b.kind === 'key');
+  }
+
+  return (
+    (step.kind === 'sum' || step.kind === 'mean' || step.kind === 'min' || step.kind === 'max') &&
+    step.scope !== 'local'
+  );
+};
+
+/**
+ * `repeat(<one hop>).times(k)` UNDER A REDUCER IS ITS `k` WRITTEN-OUT HOPS (item 2946), which item 574's
+ * `expandRepeats` already established for `count()`: TinkerPop's `repeat` applies no uniqueness, so it IS the
+ * k-fold chain. The same eligibility rules apply (one `out`/`in` body, `times` 1-16, no `emit`/`until`).
+ *
+ * WHY: it was a CROSS-ENGINE DIVERGENCE, error against answer. `REPEAT_BUDGET` counts traversers GLOBALLY across
+ * all sources, so at 50,000 vertices of out-degree 4 `repeat(out()).times(3).values(n).sum()` RAISED here while
+ * native answered 159,984,640 (its var-length guard is per SOURCE), and `out().out().out()` answered the same in
+ * both. Measured with a 1.7M-walk hub too (`packages/native/repeat-budget-2946.ts`): native answers every
+ * reducer tail, so this converges the engines and opens no reverse divergence (item 2698's concern).
+ *
+ * ONLY UNDER A REDUCER, with at most a `values(k)` between. A ROW tail stays on the budget: on the hub, native
+ * refuses 225M rows at its row cap, and the expansion would trade that clean raise for an out-of-memory crash.
+ */
+export const normalizeRepeatUnderReducer = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const last = steps.at(-1);
+
+  if (last === undefined || !isGlobalReducer(last) || !steps.some((s) => s.kind === 'repeat')) {
+    return plan;
+  }
+
+  // Between the LAST repeat and the reducer: nothing, or one `values(k)`. `expandRepeats` passes every other
+  // step through, so this is the only place the rule is enforced (a mutant dropping it survived the first tests).
+  const lastRepeat = steps.findLastIndex((s) => s.kind === 'repeat');
+  const between = steps.slice(lastRepeat + 1, -1);
+
+  if (
+    lastRepeat < 1 ||
+    between.length > 1 ||
+    (between.length === 1 && between[0].kind !== 'values')
+  ) {
+    return plan;
+  }
+
+  const expanded = expandRepeats(steps.slice(0, lastRepeat + 1));
+
+  return expanded === undefined
+    ? plan
+    : withSteps(plan, [...expanded, ...steps.slice(lastRepeat + 1)]);
+};
+
 /**
  * THE PLAN-NORMALIZATION CHAIN `run` APPLIES, in order, exported so a test can see what `run` will route on (item
  * 2945). Item 2942 first pinned its own pass's wiring with a WALL-CLOCK budget, which failed CI twice: the shared
@@ -2127,7 +2182,9 @@ const EDGE_TO_FAR: Readonly<Record<string, 'inV' | 'outV'>> = { outE: 'inV', inE
  */
 export const normalizePlanForRun = (plan: Plan): Plan =>
   normalizeDepth1SimplePath(
-    normalizeDirectedOtherV(normalizeCoalesceIdentity(normalizeKeyedOrderAndDedupe(plan))),
+    normalizeDirectedOtherV(
+      normalizeCoalesceIdentity(normalizeKeyedOrderAndDedupe(normalizeRepeatUnderReducer(plan))),
+    ),
   );
 
 /**

@@ -49,7 +49,7 @@ import { asStringId } from './sources.js';
  *   2^53 and would stop being. The engine's numeric model is float64, so the cap keeps this rung
  *   inside exact-integer range instead of silently rounding where the general path does not.
  */
-const expandRepeats = (mid: readonly Step[]): readonly Step[] | undefined => {
+export const expandRepeats = (mid: readonly Step[]): readonly Step[] | undefined => {
   let changed = false;
   const out: Step[] = [];
 

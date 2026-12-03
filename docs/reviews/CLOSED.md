@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2946: FIXED (cross-engine DIVERGENCE + speed, TS Gremlin) — `repeat(<one hop>).times(k)` under a global reducer runs as its `k` written-out hops: `repeat(out()).times(3).values(n).sum()` RAISED "repeat() exceeded the traversal budget" where native answered, now 33 ms (`groupCount().by(k)`: raised -> 38 ms). STILL OPEN: a ROW tail past 1M traversers still raises in TS where native answers up to its row cap
+
+### THE DIVERGENCE
+
+`REPEAT_BUDGET` (`iteration.ts`, 1,000,000) counts traversers GLOBALLY across every source. Native's var-length
+guard counts hops PER SOURCE (it mirrors the TS GQL matcher, not TS Gremlin's `repeat`). Measured by
+`packages/native/repeat-budget-2946.ts` (50,000 vertices, out-degree 4; `HUB=1` adds a 120-vertex clique whose
+sources reach 1.7M walks at k=3):
+
+```text
+                                 TS before          native             TS after
+    times(3).values(n).sum()     RAISES             159984640          159984640
+    times(3).values(n) ROWS      RAISES             3200000 rows       RAISES      <- open
+    HUB times(2).values(n).sum() RAISES             120493360          120493360
+    HUB times(3).values(n).sum() RAISES             9863076040         9863076040
+    HUB times(3).values(n) ROWS  RAISES             RAISES (row cap)   RAISES
+```
+
+Native answers every reducer tail, including from the hub. So the expansion converges the engines and opens
+no reverse divergence, which was item 2698's objection to doing the same rewrite on the native side.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+`normalizeRepeatUnderReducer` is the first pass of `normalizePlanForRun`. It admits a plan whose last step is a
+global `sum` / `mean` / `min` / `max`, or a `groupCount` with only key `by`s. Nothing may sit between the last
+`repeat` and that reducer except one `values(k)`. It reuses item 574's `expandRepeats` (now exported) and its
+eligibility rules: one `out`/`in` body, `times` 1-16, no `emit` / `until`. `count()` keeps item 574's closed form.
+
+A ROW tail is deliberately NOT expanded. On the hub, native refuses 225M rows at its row cap, and the expansion
+would trade TS's clean raise for an out-of-memory crash. Closing the remaining row-tail divergence needs a
+per-source TS budget, which is a change to the guard's semantics and not taken here.
+
+### TEETH
+
+- `repeat-under-reducer.test.ts`: 36 shapes (`out`/`in`, `times` 1-3, six tails) must lose the `repeat` and equal
+  the written-out hops. The plan `run` routes on must carry the hops. A 1,088,000-traverser sum must answer, and
+  nine declines must return the plan unchanged.
+- `gremlin-hop-chain-count.test.ts`: the same sum past the budget, TS and native, equal to the written-out hops.
+- Mutants:
+
+  ```text
+      the pass unwired from normalizePlanForRun     2 fail
+      a traversal by admitted                       1 fail
+      any last step admitted                        2 fail
+      the between-rule dropped                      0 -> 1 fail
+  ```
+
+  The between-rule mutant SURVIVED the first version, and it was a real gap rather than a missing test.
+  `expandRepeats` passes every non-repeat step through, so the `values` split did nothing and any step between
+  the repeat and the reducer was admitted. The rule is now enforced and tested.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3327 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2945: FIXED (CI) — the WALL-CLOCK wiring tests of items 2922 and 2942 are replaced by machine-independent ones: item 2942's failed CI twice (the shared runners took 545-1244 ms for a rewritten walk a workstation answers in ~150, against a 350 ms budget)
 
 ### WHY A CLOCK WAS THE WRONG INSTRUMENT
@@ -134173,7 +134227,7 @@ so the test was a coin toss on CI.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3287 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2464 / 0.
 
-## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: `repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms, and a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms
+## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: ~~`repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms~~ item 2946 (reducer tails; row tails open), and a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms
 
 ### FOUND BY a third TS Gremlin chain census (`packages/native/gremlin-census-2944.ts`)
 
