@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: `optional(out()).count()` 713 ms, `order().by(n,desc).range(10,20)` 460, `groupCount().by(traversal(label()))` 433, `coalesce(values(k), constant(-1)).sum()` 404
+
+### FOUND BY a seventh TS Gremlin census (`packages/native/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
+
+```text
+    project(d).by(out().count()) all, select, sum     45.6
+    x2 coalesce(values(k),constant(-1)).sum()         403.8   open
+    x2 optional(out()).count()                        712.7   open (a count: deg, or 1 where there is none)
+    x2 path().by(n).limit(5)                            0.0
+    x2 order().by(n,desc).range(10,20)                460.1   open (a range after order; bounded selection?)
+    x1 has(n,lt(1000)) x2 count()                      60.8
+    x2 has(k,gt(50)).values(n).mean()                  12.8
+    x2 valueMap(n) limit 5                              0.6
+    x2 elementMap().count()                            10.7
+    x2 groupCount().by(traversal(label()))            432.7   open (a token by, item 2958's pattern)
+    both x2 dedup().values(n).max()                     1.8
+    as(a) x2 as(b) select(a,b).count()                407.2   <- THIS ITEM
+    hasLabel(Q).out.hasLabel(Q).out.count()            17.9
+```
+
+### THE REWRITE (`normalizeSelectBeforeCount`, in `normalizePlanForRun`)
+
+With every tag present, `select` emits exactly one row per traverser, so a count of rows is a count of traversers.
+Every traverser HAS the tag when:
+
+- each selected label is bound by a TOP-LEVEL `as` earlier in the plan; and
+- every step from there to the `select` keeps tags (`TAG_KEEPING_STEPS`: sources, hops, `has*`, `identity`, `as`).
+
+A barrier such as `fold` starts new traversers that carry none, and `select` would then DROP them. An unbound tag
+drops every traverser, where the answer is 0, not the walk count. A `by` modulator projects and could filter.
+Each of those three declines.
+
+`readsPath` IS NOT RECOMPUTED, unlike item 2955: neither `select` nor `as` sets it. A recompute was written,
+survived its mutant, and was removed as redundant.
+
+### MEASURED (TS Gremlin, each row ALONE in its own process, arms alternated)
+
+```text
+                                         PRE            POST
+    as(a) x2 as(b) select(a,b).count()   369.8 / 355.7  0.0 / 0.0      answers identical
+    x3 values(n).sum()  (ctl)             32.6 /  33.0  32.1 / 33.2
+```
+
+### TEETH
+
+`select-before-count.test.ts` covers four plans: two tags, one tag, a tag re-bound, and a start label with an
+`in` hop and a `has` between. Each must drop the `select` and equal the non-adjacent `select, identity, count`
+oracle. Also tested: the plan `run` routes on; five declines; the unbound tag really counts 0.
+
+Mutants, 16G cap: unwired 1, unbound tag admitted 2, barrier between admitted 1, `by` admitted 1; the `readsPath`
+recompute 0, REDUNDANT, removed. The Gremlin fuzzer's tagged branch draws a `select(t).count()` tail; the fixed
+code passes six seeds.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3934 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2966: SHIPPED (~40x, TS Gremlin) — the friends-of-friends `[dedup().]groupCount().by(k)` after `where(neq|eq(tag))`, keyed in the generic pipeline's FIRST-SEEN order: `fof.groupCount().by(k)` 320-334 -> 7.5-9.3 ms. The last open row of census 6
 
 ### THE MECHANISM (`orderedGroupCount` in `packages/gremlin/src/executor/tagged-neq-count.ts`)

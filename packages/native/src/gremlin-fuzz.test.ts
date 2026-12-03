@@ -863,6 +863,8 @@ const walkCountChain = (r: () => number): Plan => {
   const head = r() < 0.3 ? [V(), hasLabel(pick(r, ['PERSON', 'SOFTWARE']))] : [V()];
   const k = pick(r, KEYS);
   const tail = pick(r, [
+    // Item 2967: `select(t).count()` drops the select (every traverser carries `t`).
+    () => [count()],
     () => [groupCount().by(k)],
     () => [group().by(k).by(count())],
     () => [values(k), sum()],

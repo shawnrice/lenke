@@ -2213,6 +2213,70 @@ export const normalizeFoldUnfold = (plan: Plan): Plan => {
   return withSteps(plan, [...steps.slice(0, at), ...steps.slice(at + 2)]);
 };
 
+/** Steps that keep every traverser's tags: hops, value-blind filters, and `as` itself (item 2967). */
+const TAG_KEEPING_STEPS: ReadonlySet<string> = new Set([
+  'V',
+  'as',
+  'out',
+  'in',
+  'both',
+  'outE',
+  'inE',
+  'bothE',
+  'outV',
+  'inV',
+  'bothV',
+  'otherV',
+  'has',
+  'hasLabel',
+  'hasId',
+  'hasKey',
+  'hasNot',
+  'identity',
+]);
+
+/**
+ * A `select(<tags>)` RIGHT BEFORE a global `count()` is removed when every traverser carries every selected tag
+ * (item 2967): `select` then emits exactly one row per traverser, so the count of rows IS the count of traversers.
+ * `as(a).out().out().as(b).select(a, b).count()` built 800,000 row objects to return one number (407 ms).
+ *
+ * EVERY TRAVERSER HAS THE TAG when each selected label is bound by a TOP-LEVEL `as` earlier in the plan and every
+ * step from there to the `select` keeps tags (`TAG_KEEPING_STEPS`: a barrier such as `fold` starts new traversers
+ * that carry none, and `select` would then DROP them). A `by` modulator projects, and could filter, so it keeps its
+ * step.
+ */
+export const normalizeSelectBeforeCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex((s, i) => {
+    const next = steps[i + 1];
+
+    return (
+      s.kind === 'select' &&
+      'labels' in s &&
+      (s.bys ?? []).length === 0 &&
+      next?.kind === 'count' &&
+      next.scope !== 'local'
+    );
+  });
+
+  if (at < 1 || !steps.slice(0, at).every((s) => TAG_KEEPING_STEPS.has(s.kind))) {
+    return plan;
+  }
+
+  const select = steps[at] as Extract<Step, { kind: 'select'; labels: readonly string[] }>;
+  const bound = new Set(steps.slice(0, at).flatMap((s) => (s.kind === 'as' ? [s.label] : [])));
+
+  if (select.labels.length === 0 || !select.labels.every((l) => bound.has(l))) {
+    return plan;
+  }
+
+  const rewrittenSteps = [...steps.slice(0, at), ...steps.slice(at + 1)];
+
+  // `rewritten` inherits `readsPath`, and that is right here: neither `select` nor `as` sets it (a recompute was a
+  // surviving mutant, i.e. redundant — unlike `normalizePathBeforeCount`, whose `path()` does set it).
+  return rewritten(plan, rewrittenSteps);
+};
+
 /**
  * A bare `path()` RIGHT BEFORE a global `count()` is removed (item 2955): `path()` maps each traverser to exactly one
  * path, so the count of paths IS the count of traversers. `out()x3.path().count()` built 3.2M path objects to
@@ -2385,7 +2449,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
       normalizeCoalesceIdentity(
         normalizeKeyedOrderAndDedupe(
           normalizeRepeatUnderReducer(
-            normalizePathBeforeCount(normalizeFoldUnfold(normalizeValuesKeyBy(plan))),
+            normalizePathBeforeCount(
+              normalizeSelectBeforeCount(normalizeFoldUnfold(normalizeValuesKeyBy(plan))),
+            ),
           ),
         ),
       ),
