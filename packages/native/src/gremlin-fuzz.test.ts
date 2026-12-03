@@ -35,6 +35,7 @@ import {
   elementMap,
   eq,
   fold,
+  group,
   groupCount,
   gt,
   gte,
@@ -55,7 +56,9 @@ import {
   lt,
   lte,
   match,
+  max,
   mean,
+  min,
   none,
   optional,
   or,
@@ -812,7 +815,74 @@ const pureVertexChain = (r: () => number): Plan => {
   return traversal(V(), ...(steps as never[]), filter, ...(tail as never[]));
 };
 
+/**
+ * THE WALK-COUNT RUNGS' SHAPES (item 2952). Items 2943-2951 answer these from walk counts over a shared adjacency
+ * table, and item 2951 found that table double-counting an edge carrying two labels: this fuzzer's fixture HAS
+ * such an edge (`6 -[KNOWS,CREATED]-> 1`), yet it stayed green, because no arm generated a tagged
+ * `as(t)…select(t)` or a `both` chain under a values reducer. Generation is coverage; a fixture is not.
+ *
+ * The hops share ONE direction and label set four times in five, because the tagged rung only engages on a
+ * uniform run; the rest mix, which must decline and still agree.
+ */
+const walkCountChain = (r: () => number): Plan => {
+  const labels = r() < 0.4 ? [] : etypes(r);
+  const kind = pick(r, ['out', 'in', 'both'] as const);
+  const make = (k: 'out' | 'in' | 'both', ls: string[]) => {
+    if (k === 'out') {
+      return out(...ls);
+    }
+
+    return k === 'in' ? in_(...ls) : both(...ls);
+  };
+  const hop = () =>
+    r() < 0.8 ? make(kind, labels) : make(pick(r, ['out', 'in', 'both'] as const), etypes(r));
+  const head = r() < 0.3 ? [V(), hasLabel(pick(r, ['PERSON', 'SOFTWARE']))] : [V()];
+  const k = pick(r, KEYS);
+  const tail = pick(r, [
+    () => [groupCount().by(k)],
+    () => [group().by(k).by(count())],
+    () => [values(k), sum()],
+    () => [values(k), mean()],
+    () => [values(k), min()],
+    () => [values(k), max()],
+    () => [dedupe(), count()],
+    () => [
+      group()
+        .by(k)
+        .by(traversal(values(pick(r, KEYS)), pick(r, [sum, mean, min, max, count])())),
+    ],
+  ])();
+
+  if (r() < 0.7) {
+    const pre = Array.from({ length: Math.floor(r() * 2) }, hop);
+    const post = Array.from({ length: 1 + Math.floor(r() * 2) }, hop);
+
+    return traversal(
+      ...(head as never[]),
+      ...(pre as never[]),
+      as_('t'),
+      ...(post as never[]),
+      select('t'),
+      ...(tail as never[]),
+    );
+  }
+
+  const hops = Array.from({ length: 2 + Math.floor(r() * 2) }, hop);
+
+  return traversal(
+    ...(head as never[]),
+    ...(hops as never[]),
+    values(k),
+    pick(r, [sum, mean, min, max])(),
+  );
+};
+
 const genPlan = (r: () => number): Plan => {
+  // One plan in six is a walk-count rung's shape (item 2952): see `walkCountChain`.
+  if (r() < 1 / 6) {
+    return walkCountChain(r);
+  }
+
   // One in eight plans is the pure vertex-hop shape, so the path filters get real
   // end-to-end coverage without crowding out everything else.
   if (r() < 0.125) {

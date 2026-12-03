@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2952: FIXED (fuzzer blind spot) — the Gremlin differential fuzzer generates the walk-count rungs' shapes, and now catches item 2951's wrong answer on 6 of 6 seeds, where it passed 57 / 0 on every tick from item 2943 to 2950 while the bug was live
+
+### WHY IT WAS BLIND
+
+The fixture already HAS the edge that triggers the bug: `6 -[KNOWS,CREATED]-> 1`, added years ago to catch
+exactly this class of fault. What the generator lacked was the SHAPE. No arm produced a tagged
+`as(t)…select(t)` chain or a `both` / multi-label chain under a `values(k)` reducer, so the rungs of items
+2943-2951 were never reached. Having the edge in the fixture did not help, because nothing generated a query
+that would reach those rungs over it.
+
+### THE CHANGE (`packages/native/src/gremlin-fuzz.test.ts`)
+
+`walkCountChain` is one plan in six. It has two forms:
+
+- 70%: a tagged chain (zero or one hop before the tag, one or two after) with every tail the rung serves:
+  `groupCount().by(k)`, `group().by(k).by(count())`, `values(k)` with `sum` / `mean` / `min` / `max`,
+  `dedup().count()`, and `group().by(k).by(values(v).<reducer>())`;
+- 30%: an untagged chain of two or three hops under a `values(k)` reducer.
+
+Hops share one direction and label set four times in five, since the tagged rung engages only on a uniform run.
+Labels come from `etypes` (which names both types together) or are left empty. The rest mix, and must decline
+and still agree.
+
+### TEETH (the shipped bug put back, `bun run fuzz gremlin --seed 1..6`, 16G cap)
+
+```text
+    tagged multi-type guard removed (item 2943's shipped bug)    6 / 6 seeds fail
+    walk-count multi-type guard removed (item 2951's rung)       4 / 6 seeds fail
+    the fixed code                                               0 / 6 seeds fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3468 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0.
+
 ## Item 2951: FIXED (WRONG ANSWER in items 2943-2950) + SHIPPED (~560x) — the walk-count rungs double-counted an edge carrying TWO labels under `out()` / `out('E','F')`, now guarded; and a `both` / multi-label hop chain under a global `values(k)` reducer runs from forward walk counts: `both().both().values(n).sum()` 842-852 -> 1.5 ms
 
 ### THE WRONG ANSWER, found while building this item
@@ -134218,8 +134252,8 @@ Mutants, 16G cap, all caught:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3468 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-OPEN: the Gremlin fuzzer generates no multi-label edge on these shapes, which is why it stayed green over a
-wrong answer. Widening its graph generator is a follow-up.
+~~OPEN: the Gremlin fuzzer generates no multi-label edge on these shapes~~ item 2952: the edge was in the fixture;
+the SHAPES were never generated. Now they are, and the fuzzer catches this bug on 6 of 6 seeds.
 
 ## Item 2950: SHIPPED (~330x, TS Gremlin) — a tagged `…select(t).group().by(k).by(values(v).<sum|mean|min|max|count>())` (start or middle tag) takes the walk-count rung: three hops 1248-1272 -> 3.7-3.8 ms
 
