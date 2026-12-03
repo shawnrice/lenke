@@ -18,6 +18,7 @@ import { sortRowsByColumns } from './ordered-rows.js';
 import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
+import { labelMask } from './two-hop-key-pairs.js';
 import { twoHopKeyPairCounts, twoKeyRow } from './two-hop-key-pairs.js';
 import { compileOrderedPairCount } from './two-hop-order-pairs.js';
 import { propOf } from './values.js';
@@ -3802,6 +3803,10 @@ export const detectChainDistinctPairCount = (
     const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
     const [{ order }] = tables;
     const n = order.length;
+    // Item 3054: each level's label resolved ONCE per vertex into a mask (item 3023), not a `Set.has` per neighbour;
+    // the per-start loops index arrays hoisted here, with no `.entries()` iterator or swap array per level (item 3040).
+    const masks = levels.map((level) => labelMask(order, level.label));
+    const startMask = labelMask(order, startLabel);
     const stamp = new Int32Array(n);
     let epoch = 0;
     let frontier: number[] = [];
@@ -3809,15 +3814,16 @@ export const detectChainDistinctPairCount = (
     let total = 0;
 
     for (let s = 0; s < n; s += 1) {
-      if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+      if (startMask?.[s] === 0) {
         continue;
       }
 
       frontier.length = 0;
       frontier.push(s);
 
-      for (const [i, { off, nbr }] of tables.entries()) {
-        const want = levels[i].label;
+      for (let i = 0; i < tables.length; i += 1) {
+        const { off, nbr } = tables[i];
+        const mask = masks[i];
 
         epoch += 1;
         next.length = 0;
@@ -3826,14 +3832,17 @@ export const detectChainDistinctPairCount = (
           for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
             const x = nbr[k];
 
-            if (stamp[x] !== epoch && (want === undefined || order[x].labels.has(want))) {
+            if (stamp[x] !== epoch && (mask === undefined || mask[x] === 1)) {
               stamp[x] = epoch;
               next.push(x);
             }
           }
         }
 
-        [frontier, next] = [next, frontier];
+        const swap = frontier;
+
+        frontier = next;
+        next = swap;
 
         if (frontier.length === 0) {
           break;

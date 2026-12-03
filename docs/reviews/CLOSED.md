@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3054: SHIPPED (9-26x + ALLOCATIONS, TS GQL) — item 2982's distinct (start, far) pair count drops its per-neighbour `Set.has` label test and its per-start allocations: two-hop `WITH DISTINCT a, z RETURN count(*)` 1,733 -> 70 ms, three-hop 12,176 -> 465, a labelled two-hop 306 -> 33, at 200,000 nodes / fanout 8; 800,011 arrays per query -> none. Item 3050's census row
+
+### PRICED BY READING THE RUNNER, CONFIRMED BY OBJECT COUNT
+
+The rung DID take the shape (routes listing); item 2982's 42-44 ms was measured on a sparser fixture. Its per-start
+loop carried three costs that today's other items had removed elsewhere:
+
+| Cost                                                                             | Removed elsewhere by    |
+| -------------------------------------------------------------------------------- | ----------------------- |
+| `order[x].labels.has(want)`, a `Set.has` per NEIGHBOUR                           | item 3023's label masks |
+| `for (const [i, …] of tables.entries())`, an iterator and entry arrays per start | item 3040               |
+| `[frontier, next] = [next, frontier]`, a fresh array per level per start         | —                       |
+
+`heapStats` counted 800,011 arrays per two-hop query (four per start), and 1,200,012 at three hops.
+
+### THE CHANGE (`detectChainDistinctPairCount`, `chain-fold-levels.ts`)
+
+- Each level's label, and the start label, is resolved ONCE per vertex into a `labelMask`.
+- The level loop indexes the hoisted `tables` / `masks`.
+- The frontier swap uses a temporary.
+- The frontier walk stays a plain `for…of` over an array, which the object count confirms allocates nothing.
+
+### MEASURED (median of 7 warm reps, both arms in their own process)
+
+```text
+                                                          PRE       POST     answer         objects/query
+    2h (a:P)…(z:P) WITH DISTINCT a, z count(*)          1733.2      69.7    11,400,000     Array 800,011 -> none
+    2h (a:Q)…(z:Q)                                        306.4      33.4     1,267,613     Array 266,679 -> none
+    3h (a:P)…(z:P)                                      12175.8     464.9    80,000,000     Array 1,200,012 -> none
+```
+
+### TEETH (item 2982's three test files, 153 tests, unchanged and passing)
+
+Mutants, 16G cap:
+
+- a level's label ignored: 4 fail;
+- the start label ignored: 2;
+- the swap dropped, so `frontier` and `next` ALIAS: 12.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8400 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3053: SHIPPED (3-9x, TS GQL) — item 2983's reversed start-keyed fold (a FAR-keyed group over START values) takes ONE hop under item 3019's gate: one-hop `RETURN z.k, count(DISTINCT a.k)` 1,178 -> 182 ms, `sum(a.n)` 1,027 -> 122, `max(a.n)` 1,003 -> 113, a labelled `avg` 375 -> 127, at 200,000 nodes / fanout 8; identical answers. Item 3050's census row
 
 ### THE GAP
@@ -134327,7 +134369,7 @@ per-walk path? The rows over ~300 ms:
     2h WHERE a.k <> z.k RETURN count(*)      3191      (the `=` twin, item 3013, is ~32)  TAKEN item 3052 (290)
     2h RETURN DISTINCT b.k                   2615      <- THIS ITEM (its count twin `b.k, count(*)` is 46)
     2h RETURN DISTINCT a.n, z.n              2514      (11.4M rows: the output itself; not a lever)
-    2h WITH DISTINCT a, z RETURN count(*)    1984      (item 2982's shape; it read ~27x faster once)
+    2h WITH DISTINCT a, z RETURN count(*)    1984      (item 2982's shape; it read ~27x faster once)  TAKEN item 3054 (70)
     1h RETURN z.k, stddev_pop(a.n)           1364
     1h RETURN z.k, count(DISTINCT a.k)       1062      (the TWO-hop form reads 216)  TAKEN item 3053 (182)
     1h RETURN DISTINCT a.k, z.k               349      (the two-hop form, item 3049, reads 134)
