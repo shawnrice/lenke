@@ -37,16 +37,16 @@ import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
-import { columnName, valueKey } from './rows.js';
+import { columnName, objectKeyInterner } from './rows.js';
 import type { ReachFn } from './shortcuts.js';
 import {
   bucketSumsAreSound,
-  groupIndex,
   groupedAccs,
   groupedClauses,
   groupedCountRow,
   groupedProjection,
   groupedSortApplier,
+  groupIndex,
   keepGroups,
   pageGroups,
   pageIsEmpty,
@@ -652,6 +652,7 @@ export const primedGroupedExtremum = (o: {
 
     const slots: { readonly key: unknown; readonly state: unknown[] }[] = [];
     const bySeen = new Map<unknown, (typeof slots)[number]>();
+    const groupId = objectKeyInterner();
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     // An undirected hop reads BOTH sides; a directed one reads the side the far endpoint is on.
@@ -683,7 +684,7 @@ export const primedGroupedExtremum = (o: {
       }
 
       const raw = propOf(x, key);
-      const id = raw === null || typeof raw !== 'object' ? raw : valueKey(raw);
+      const id = groupId(raw);
       let slot = bySeen.get(id);
 
       if (slot === undefined) {
@@ -1006,6 +1007,7 @@ export const detectGroupedHopAggregate = (
 
     const slots: { readonly key: unknown; n: number; readonly state: unknown[] }[] = [];
     const bySeen = new Map<unknown, (typeof slots)[number]>();
+    const groupId = objectKeyInterner();
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const farPb = vacuousLabel(graph, farLabel) ? undefined : farLabel;
@@ -1025,7 +1027,7 @@ export const detectGroupedHopAggregate = (
         }
 
         const raw = propOf(keyedNode, key);
-        const id = raw === null || typeof raw !== 'object' ? raw : valueKey(raw);
+        const id = groupId(raw);
         let slot = bySeen.get(id);
 
         if (slot === undefined) {

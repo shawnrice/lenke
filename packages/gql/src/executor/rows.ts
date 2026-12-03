@@ -352,3 +352,35 @@ export const mapToRow = (b: Binding): Row => {
 
   return row;
 };
+
+/**
+ * A grouping-map key for ONE value under `valueKey`'s equivalence (item 2923): a PRIMITIVE is its own key (a `Map`
+ * compares by SameValueZero, which groups exactly as `valueKey` does on primitives), and an OBJECT is a SYMBOL
+ * interned per distinct `valueKey`, so it can never meet a raw string in the same map. Create one per RUN.
+ *
+ * THE BUG IT FIXES: three grouped rungs (`grouped-hop.ts` x2, `node-scan.ts`) keyed an object by its bare
+ * `valueKey` STRING in the map that holds raw primitives, so the string `'[n1,n2,]'` (exactly `valueKey([1, 2])`)
+ * and the list `[1, 2]` were ONE group: `MATCH (a:P) RETURN a.k AS g, min(a.n)` answered one row too few, with
+ * the merged group's aggregate. Their comments said they made "the same split `groupIndex` makes"; `groupIndex`
+ * keeps a separate container per kind (audit item 193), they did not. Item 2790 fixed the general path the same
+ * way; its test forced the general path, so it never reached these rungs.
+ */
+export const objectKeyInterner = (): ((v: unknown) => unknown) => {
+  const objectKeys = new Map<string, symbol>();
+
+  return (v) => {
+    if (v === null || typeof v !== 'object') {
+      return v;
+    }
+
+    const k = valueKey(v);
+    let sym = objectKeys.get(k);
+
+    if (sym === undefined) {
+      sym = Symbol(k);
+      objectKeys.set(k, sym);
+    }
+
+    return sym;
+  };
+};

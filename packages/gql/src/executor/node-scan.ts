@@ -52,26 +52,26 @@ import {
 } from './ordered-rows.js';
 import type { SortPlan } from './ordered-rows.js';
 import { foldFor } from './projection.js';
-import { columnName, valueKey } from './rows.js';
+import { columnName, objectKeyInterner } from './rows.js';
 import { AGGREGATES, collectAggregates } from './scalars.js';
 import type { ReachFn } from './shortcuts.js';
 import {
-  ROW_LOCAL_KINDS,
-  VALUES_AGGREGATES,
-  groupIndex,
   groupedAccs,
   groupedClauses,
   groupedCountRow,
   groupedProjection,
   groupedSortApplier,
+  groupIndex,
   hopSeekWithKey,
   keepGroups,
   pageGroups,
   pageIsEmpty,
+  ROW_LOCAL_KINDS,
   sameGroupingExpr,
   seedIsExact,
   soleEqualityKey,
   sortGroupRows,
+  VALUES_AGGREGATES,
 } from './shortcuts.js';
 import { compareSort } from './values.js';
 import { isNullish, propOf } from './values.js';
@@ -2677,6 +2677,7 @@ export const detectGroupedNodeAggregate = (
     // First-seen group order, which is the contract both engines keep.
     const slots: { readonly key: unknown; n: number; readonly state: unknown[] }[] = [];
     const bySeen = new Map<unknown, (typeof slots)[number]>();
+    const groupId = objectKeyInterner();
     // ONE binding map for the whole scan, overwritten per vertex — the general path's cost is
     // a fresh `Map` per row, which is what this rung exists to avoid.
     const binding = new Map<string, unknown>();
@@ -2688,9 +2689,9 @@ export const detectGroupedNodeAggregate = (
       }
 
       const raw = propOf(v, key);
-      // `valueKey` for a structural value, the value itself for a primitive: the same split
-      // `groupIndex` makes, and it keeps a `Map` lookup off the string path for the common case.
-      const id = raw === null || typeof raw !== 'object' ? raw : valueKey(raw);
+      // The value itself for a primitive, an interned symbol for a structural value (item 2923: a bare
+      // `valueKey` string here met a raw string key and merged `[1, 2]` with `'[n1,n2,]'`).
+      const id = groupId(raw);
       let slot = bySeen.get(id);
 
       if (slot === undefined) {

@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2923: SHIPPED (CORRECTNESS, TS GQL; a wrong answer through the public API) — three grouped rungs merged a LIST group with its look-alike STRING: `MATCH (a:P) RETURN a.k AS g, min(a.n)` returned one row short when one vertex's `k` is `[1, 2]` and another's is `'[n1,n2,]'`. `groupedNodeAggregate` (`node-scan.ts`), `groupedHopAggregate` and its primed extremum (`grouped-hop.ts`). Fixed with item 2790's symbol interning; neutral on primitive keys
+
+### FOUND BY item 2924
+
+Item 2924's rewrite turned item 2790's test spelling `size(collect(a.n))` into `count(a.n)`, which takes
+`groupedNodeAggregate`. The test then FAILED: one group short. Writing `count(a.n)` or `min(a.n)` directly gave the
+same wrong answer with no rewrite involved, so the defect predates item 2924.
+
+### THE DEFECT
+
+The three sites keyed a group as `raw === null || typeof raw !== 'object' ? raw : valueKey(raw)`. That puts raw
+primitives and objects' `valueKey` STRINGS in ONE `Map`, and the string `'[n1,n2,]'` is exactly `valueKey([1, 2])`.
+Each site's comment said it made "the same split `groupIndex` makes". `groupIndex` keeps a separate container per
+kind (audit item 193); these did not.
+
+Item 2790 fixed this on the GENERAL path and wrote the look-alike test. That test forced the general path
+(`WHERE a.n % 1 = 0`), which no longer forces it, since the grouped node rung takes a gate. So the rungs were never
+tested.
+
+### THE CHANGE
+
+- `rows.ts`: `objectKeyInterner()`, item 2790's rule as a shared helper. A primitive keys as itself; an object keys
+  as a SYMBOL interned per distinct `valueKey`. One is created per RUN, beside each site's `bySeen` map.
+- The three sites call it.
+
+### MEASURED (200,000 nodes, primitive keys, median of 9, two alternated rounds): neutral
+
+```text
+                               PRE            POST
+    node: a.k, min(a.n)        10.31 / 10.67    10.15 /  9.44
+    node: a.s, count(a.n)      12.18 /  9.39     8.65 /  8.44
+    hop:  x.k, sum(x.n)       161.11 / 165.54  170.51 / 158.37
+    hop:  x.k, max(x.n)        66.03 / 66.96    65.33 / 65.53
+```
+
+### TEETH
+
+`grouped-rungs-key-by-value.test.ts` (new) uses item 2790's 15 look-alike keys (`-0`/`0`, NaN, `5`/`'5'`,
+`true`/`'true'`, null/absent, `[1,2]` x2, `[2,1]`, `'[n1,n2,]'`, `'n5'`). Four cases ASSERT their rung fires (two
+`groupedNodeAggregate`, `groupedHopAggregate` with `sum` and with the primed `max`). Each compares as a multiset
+against the two-key general path (`1 AS z`), and a non-vacuity check expects 11 groups. Reverting ONE site at a
+time to string keys fails that site's cases: 1, 1 and 3 failures.
+
+`-0` and `0` are one group, and which member REPRESENTS it is the first the walk meets (the general path itself
+reports `-0` for one grouping and `0` for another). That is walk order, unspecified since 2026-11-22, so the
+comparison reads `-0` as `0`.
+
 ## Item 2922: SHIPPED (25-35x, TS GQL) — item 2920's level-walk ordered page now serves TWO-hop chains too, through `hop2OrderedProjection`: `MATCH (a)-[:E]->(b)-[:E]->(z) RETURN z.n AS n ORDER BY n LIMIT 5` 201 -> 7.9-8.8 ms, the unaliased spelling 202-208 -> 9.0-9.9, a two-key `OFFSET`-style page 229-233 -> 7.3-7.6, behind a far `WHERE` 216-225 -> 6.3-6.5
 
 ### THE CHANGE (`packages/gql/src/executor`)
