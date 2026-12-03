@@ -45,6 +45,7 @@ import {
   detectChainDistinctPairCount,
   detectReversedStartGroupedFold,
   detectChainPairPredicateCount,
+  detectChainMiddleFold,
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
@@ -3168,7 +3169,10 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
   // Item 2973: the edge-variable chain shares this slot (both fall through on `null`); it needs two segments or more,
   // so the one-hop edge aggregates this slot's being set would hand away from `hopAggregate` are not admitted.
   const chainFoldLevels =
-    detectChainFoldLevels(fast, clauses) ?? detectChainEdgeFold(fast, clauses);
+    detectChainFoldLevels(fast, clauses) ??
+    detectChainEdgeFold(fast, clauses) ??
+    // Item 2997: one aggregate over a MIDDLE node, weighted by the walks through it.
+    detectChainMiddleFold(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   const groupedHopAggregate = detectGroupedHopAggregate(fast, clauses);
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires

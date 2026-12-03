@@ -134151,6 +134151,77 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, `sum(a.n % 7 + z.n % 5)` 304, an `ORDER BY … LIMIT` pipeline into a second MATCH 177, a middle-node `WHERE` grouped by the far key 51, `EXISTS` as a value 42
+
+### FOUND BY a fifth TS GQL census (`packages/native/gql-census-2997.ts`, 50,000 nodes, fanout 4)
+
+```text
+    2h WHERE b.n > 25000 count               2.2
+    2h WHERE b.k = 3 grouped z.k            50.6   open
+    two MATCH join count                     2.3
+    2h WITH DISTINCT a.k, z.k count        936.4   open (distinct KEY pairs: item 2982 counts element pairs)
+    2h count(DISTINCT b)                   245.0   <- THIS ITEM
+    1h top-5 then hop count                176.7   open
+    EXISTS as value grouped                 41.6   open
+    UNWIND range count                    RAISES   (the census's own non-ISO spelling: GQL's is `FOR`)
+    string key grouped 1h                    7.3
+    2h sum(a.n % 7 + z.n % 5)              304.4   open (a two-end expression: item 2991's per-pair walk, summed)
+```
+
+### THE CHANGE (`detectChainMiddleFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Every walk binds the middle variable at its position `at`. So the multiset of its values is each vertex there
+weighted by the walks THROUGH it:
+
+- `prefix(v)` is `levelWalk` over the first `at` hops, and it applies `v`'s own position label;
+- `suffix(v)` is `walksFromStart` over the rest.
+
+`foldLevel` folds exactly such a weighted level, with the far folds' null, DISTINCT and weighted-bail rules
+unchanged. Admitted: a plain chain with no `WHERE`, one aggregate reading only one variable that is STRICTLY
+between the ends. It shares the `chainFoldLevels` slot, after the far and edge folds.
+
+ITEM 2410'S ROUTE ROW, UPDATED, WITH ITS RULE INTACT. Item 2410 found the FAR-level fold answering middle and start
+aggregates wrongly, because it binds only the far variable. Its route row pinned "a middle `sum` stays off the level
+fold". This item adds a fold to that SLOT which DOES bind the middle variable, so the row now expects
+`['chainFoldLevels', 'chainFoldedAggregate']`, with the reasoning written beside it. The far fold still declines a
+middle read, and this rung's answer tests and the parity rows pin the middle answers.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, row ALONE, arms alternated)
+
+```text
+                          PRE            POST
+    2h count(DISTINCT b)  247.4 / 238.2  8.3 / 8.0     50000 both
+    3h max(z.n)  (ctl)      4.8 / 4.8    7.6 / 5.0
+```
+
+### TEETH
+
+`chain-middle-fold.test.ts` covers three chains (a labelled middle at position 1; a middle at position 2 of three
+hops; an `in` hop) × eleven aggregates (`count` / `count(DISTINCT)` of the node and of properties, `sum` / `avg` /
+`min` / `max`, and the DISTINCT forms), plus start and far aggregates (other rungs, which must still answer right),
+non-vacuity, and the route. 36 pass.
+
+THE FIRST ORACLE WAS NOT VACUOUS. `a.n IS NULL OR z.n IS NOT NULL OR a.n = z.n` is NULL, so it FILTERS, when only
+`z.n` is null, and this fixture has null and absent values. 13 cases "failed" against the rung's correct answer
+(37 against 27). A probe of Σ prefix · suffix against the general count, together with the three-valued reading,
+showed the oracle was at fault. It is now `(a.n IS NULL OR a.n IS NOT NULL) AND (z.n IS NULL OR z.n IS NOT NULL)`.
+The same spelling elsewhere (items 2977, 2978, 2992) sat on fixtures where every `n` is present, so it was vacuous
+there.
+
+Mutants, 16G cap:
+
+```text
+    suffix ignored            18 fail     prefix ignored             11 fail
+    off-by-one split          27 fail
+    end variable admitted      0 -> 1 fail (the start and far aggregates were added for it)
+    middle label in suffix     0: REDUNDANT, since the prefix already masks position `at`. REMOVED, with a comment.
+```
+
+THE PARITY MATRIX gains ten middle-aggregate rows: native `bun test` 3005 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7267 / 0 (with the route row updated); gremlin
+4459 / 0; `bun run fuzz` 57 / 0 (no divergence logged). No Rust change.
+
 ## Item 2996: SHIPPED (~2x, TS Gremlin) — `V()[.hasLabel(L)].outE(T)|inE(T).groupCount().by(k)`, an EDGE-property histogram, tallied off the adjacency buckets in the generic walk's own order: 36-40 -> 16.5-22 ms. Census-2994 row. A smaller win than its siblings, and why is recorded
 
 ### THE CHANGE (`packages/gremlin/src/executor/edge-key-group-count.ts`, new; wired after item 2995)

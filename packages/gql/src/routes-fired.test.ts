@@ -258,11 +258,14 @@ describe('every fast-path detector fires for its own shape', () => {
       ['chainFoldedAggregate'],
     ],
     [
-      'sum over a MIDDLE variable stays off the level fold (item 2410)',
+      'sum over a MIDDLE variable: the FAR-level fold stays off it (item 2410); the middle fold takes it (2997)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN sum(b.k) AS s',
       // `[]` UNTIL ITEM 2411 WIDENED THE PATH-WALK RUNG — which is the point of the pair: the
       // level fold declines what it cannot bind, and the rung that binds every variable takes it.
-      ['chainFoldedAggregate'],
+      // ITEM 2997 shares the `chainFoldLevels` slot with a fold that DOES bind the middle variable (the middle level
+      // weighted by the walks through it), so that slot now fires here too. Item 2410's rule is unchanged — the FAR
+      // fold still declines a middle read; `chain-middle-fold.test.ts` and the native parity rows pin the answers.
+      ['chainFoldLevels', 'chainFoldedAggregate'],
     ],
     [
       'an argument reading the far variable AND another stays off (item 2410)',

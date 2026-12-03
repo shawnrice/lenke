@@ -3723,3 +3723,88 @@ export const detectChainPairPredicateCount = (
     return [{ [outName]: total }];
   };
 };
+
+/**
+ * Item 2997: `MATCH <plain chain> RETURN <one aggregate reading only a MIDDLE node>` — `count(DISTINCT b)`, `sum(b.n)`,
+ * `min(b.k)`. Every walk binds the middle variable at its position `at`, so the multiset of its values is each vertex
+ * there weighted by the walks THROUGH it: prefix(v), the walks of the first `at` hops ending at `v` (`levelWalk`),
+ * times suffix(v), the walks of the rest leaving `v` (`walksFromStart`, with `v`'s own position label). That weighted
+ * level is exactly what `foldLevel` folds — the far folds' null, DISTINCT and weighted-bail rules, unchanged. The
+ * general path built a row per walk (`count(DISTINCT b)` over two hops 245 ms). No `WHERE`; one aggregate only.
+ */
+export const detectChainMiddleFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const shape = m.kind === 'match' && m.where === undefined ? chainShapeOf(m, 2) : null;
+  const [item] = ret.projection.items;
+  const agg = item?.expr;
+
+  if (
+    shape === null ||
+    ret.projection.items.length !== 1 ||
+    !cret.projection.aggregating ||
+    (ret.projection.orderBy?.length ?? 0) > 0 ||
+    ret.projection.groupBy !== undefined ||
+    agg?.kind !== 'func' ||
+    agg.star ||
+    agg.args.length !== 1
+  ) {
+    return null;
+  }
+
+  const { name } = agg;
+  const distinct = Boolean(agg.distinct);
+
+  if (
+    (name !== 'min' && name !== 'max' && name !== 'count' && name !== 'sum' && name !== 'avg') ||
+    (distinct && name !== 'count' && name !== 'sum' && name !== 'avg')
+  ) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const reads = freePredicateVars(agg);
+  const [only] = reads;
+  // Position 1..k-1: a node strictly between the ends (the ends have their own rungs).
+  const at =
+    pattern.segments.findIndex(
+      (seg, i) => i < pattern.segments.length - 1 && seg.node.variable === only,
+    ) + 1;
+  const named = [
+    pattern.start.variable,
+    ...pattern.segments.map((seg) => seg.node.variable),
+  ].filter((v) => v === only);
+
+  if (reads.size !== 1 || only === undefined || at < 1 || named.length !== 1) {
+    return null;
+  }
+
+  const argFn = compileExpr(agg.args[0]);
+  const outName = cret.projection.items[0].name;
+
+  return (graph: Graph, params: Params) => {
+    const { u: prefix, order } = levelWalk(graph, levels.slice(0, at), startLabel);
+    // No label at the suffix's own start: the PREFIX walk already masks position `at` by its label, so a vertex
+    // failing it has prefix 0 (passing it here too was a surviving mutant, i.e. redundant).
+    const suffix = walksFromStart(graph, levels.slice(at), undefined).f;
+    const u = new Float64Array(order.length);
+
+    for (let v = 0; v < order.length; v += 1) {
+      u[v] = prefix[v] * suffix[v];
+    }
+
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar: only });
+
+    return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
+  };
+};
