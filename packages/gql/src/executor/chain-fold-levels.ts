@@ -2160,7 +2160,11 @@ const accumulateVertex = (
   p: number,
   walks: number,
 ): void => {
-  for (const [i, f] of folded.entries()) {
+  // Indexed, not `for…of folded.entries()`: this runs per START, and the iterator and entry arrays were ~400,000
+  // allocations for one three-hop query at 200,000 nodes (item 3040).
+  for (let i = 0; i < folded.length; i += 1) {
+    const f = folded[i];
+
     acc[i * 3] += p * walks;
 
     if (f !== undefined) {
@@ -2622,6 +2626,11 @@ export const detectChainStartGroupedFold = (
     // A far-only `WHERE` (item 2933) keeps a far vertex when it is TRUE; `farOK` then seeds the walk count, so
     // `count(*)` and group membership count only the walks that end at a vertex the filter keeps.
     const farOK = farGate === undefined ? undefined : new Float64Array(n);
+    // Item 3040: the per-vertex loops below run over HOISTED arrays with indexed reads. `for…of` over a `Map` and over
+    // `.entries()` made an iterator and an entry array per far vertex: ~800,000 arrays and ~400,000 iterators for one
+    // three-hop `a.k, sum(z.n)` at 200,000 nodes (`heapStats`), the bulk of its 71 MiB warm peak.
+    const keyAggs = [...keysAt.keys()];
+    const keyArrays = [...keysAt.values()];
 
     for (let v = 0; v < n; v += 1) {
       if (reach[v] === 0) {
@@ -2636,7 +2645,9 @@ export const detectChainStartGroupedFold = (
 
       farOK?.fill(1, v, v + 1);
 
-      for (const [i, keys] of keysAt) {
+      for (let e = 0; e < keyAggs.length; e += 1) {
+        const i = keyAggs[e];
+        const keys = keyArrays[e];
         const x = aggs[i]!.argFn!(env);
 
         keys[v] = x === null || x === undefined ? undefined : valueKey(x);
@@ -2646,7 +2657,8 @@ export const detectChainStartGroupedFold = (
         }
       }
 
-      for (const [i, agg] of aggs.entries()) {
+      for (let i = 0; i < aggs.length; i += 1) {
+        const agg = aggs[i];
         const seed = seeds[i];
 
         if (agg?.argFn === undefined || seed === undefined) {

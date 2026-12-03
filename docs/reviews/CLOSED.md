@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3040: SHIPPED (MEMORY, TS GQL) — the start-keyed fold's per-VERTEX and per-START loops stop allocating an iterator and an entry array per pass: three-hop `a.k, sum(z.n)` warm peak 70.0-71.5 -> 18.4-19.2 MiB (3.7x) at 200,000 nodes / fanout 8, time 167-173 -> 155-157 ms. JSC does NOT optimize away `for…of` over `.entries()` or a `Map` in a hot loop
+
+### PRICED BY OBJECT COUNT, NOT GUESSED
+
+`heapStats().objectTypeCounts` (from `bun:jsc`) diffed across one WARM query, with a forced GC before and none after,
+lists what the query created:
+
+```text
+    3h a.k, sum(z.n)          Array 800,793   ArrayIterator 200,202   Map Iterator 200,001
+    3h z.k grouped count      string 171,530                                   (a control: no bulk arrays)
+```
+
+That is ~4 arrays and 2 iterators per vertex, from three loops in `detectChainStartGroupedFold` / `accumulateVertex`:
+
+- the far pass, per reached far vertex: `for (const [i, keys] of keysAt)`, which makes a `Map` iterator even when the
+  map is EMPTY, plus an entry array per entry;
+- the far pass: `for (const [i, agg] of aggs.entries())`, which makes an `ArrayIterator` plus an entry array per
+  aggregate;
+- `accumulateVertex`, per START: `for (const [i, f] of folded.entries())`, the same again.
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+Each is now an indexed loop. `keysAt` is hoisted ONCE into two parallel arrays (its keys and its values), because the
+lint's `prefer-destructuring` / `prefer-for-of` forbid a single indexed entry array, and array destructuring would
+reintroduce the iterator. After the change, the same `heapStats` diff lists NO bulk allocation for the query.
+
+### MEASURED (warm, each read ALONE in its own cgroup scope; time each row alone)
+
+```text
+    query peak (MiB)   PRE  71.5 70.0 71.2 71.4 70.9        POST  19.2 18.8 19.2 18.4
+    time (ms)          PRE  173.2 167.2                     POST  154.9 157.0
+```
+
+### TEETH
+
+The four start-keyed fold test files, 384 tests, unchanged. A loop-bound slip here silently DROPS an aggregate, so
+mutants: `accumulateVertex` skipping the last aggregate, 184 fail; far seeds skipping the last aggregate, 183;
+DISTINCT keys skipping the last, 57.
+
+### THE GENERAL LESSON (for the memo)
+
+A destructuring `for…of` over `.entries()` or over a `Map`, inside a loop that runs per vertex, allocates per
+iteration in this runtime: escape analysis did not remove it here. In a per-vertex or per-edge loop, iterate by index
+over arrays hoisted once.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8249 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3039: SHIPPED (MEMORY, TS GQL) — item 3014's one-hop edge aggregate folds `count` / `sum` / `avg` as it goes instead of buffering a value list per group: warm query peak 46.9-47.9 -> 31.3-33.0 MiB at 200,000 nodes / fanout 8, time flat. Chosen from a re-census that kept only DETERMINISTIC rows (item 3038's rule)
 
 ### PICKING A TARGET THE INSTRUMENT CAN SEE
@@ -134264,7 +134312,7 @@ run. Set `COLD=1` for the old behaviour. Three warm reads per row now agree to w
     3h z.k grouped count               3.0   3.5   3.7
     3h WHERE a <> z                    6.7   6.6   6.2
     3h z.k, count(DISTINCT a)        128.6 130.6 128.4     ~~open, the largest~~ BIMODAL 6-131 over 13 more reads (item 3038): not a stable target
-    3h a.k, sum(z.n)                  70.7  71.7  72.6     open
+    3h a.k, sum(z.n)                  70.7  71.7  72.6     TAKEN by item 3040 (19)
     3h z.k, count(DISTINCT a.k)      109.4 105.2 105.3     open
 ```
 
