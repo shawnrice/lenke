@@ -3704,14 +3704,30 @@ const withPrefixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear |
 
   const { projection } = w;
 
-  if (projection.distinct || projection.star || !sortReadsOnlyColumns(projection)) {
+  if (projection.star || !sortReadsOnlyColumns(projection)) {
+    return null;
+  }
+
+  /*
+   * Item 3047: a DISTINCT `WITH` of PROPERTY reads. Its rows are `MATCH … RETURN DISTINCT <the same items>`'s rows,
+   * and the DISTINCT rungs answer that in milliseconds: `MATCH (a:P) WITH DISTINCT a.k AS k RETURN count(*)` was
+   * 122 ms against `RETURN DISTINCT a.k`'s 3, and 1346 ms against 28 over one hop (200,000 nodes). Property reads only:
+   * each binding then holds a plain value, never an element a rung might hand back in another form.
+   */
+  const distinctValues =
+    projection.distinct &&
+    projection.groupBy === undefined &&
+    projection.having === undefined &&
+    projection.items.every((item) => item.expr.kind === 'prop' && !hasAggregate(item.expr));
+
+  if (projection.distinct && !distinctValues) {
     return null;
   }
 
   const prefix = compileLinear({ ...linear, clauses: [m, { kind: 'return', projection }] });
   const [, ret] = prefix.clauses;
 
-  return ret?.kind === 'return' && ret.projection.aggregating ? prefix : null;
+  return ret?.kind === 'return' && (ret.projection.aggregating || distinctValues) ? prefix : null;
 };
 
 // --- write clauses -----------------------------------------------------------

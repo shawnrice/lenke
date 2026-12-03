@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3047: SHIPPED (35-72x, TS GQL) — item 2977's `withPrefix` takes a DISTINCT `WITH` of PROPERTY reads, whose rows are `RETURN DISTINCT`'s: `MATCH (a:P) WITH DISTINCT a.k AS k RETURN count(*)` 126 -> 3.1 ms, over one hop 1402 -> 19.4, and item 3026's single-element `count(DISTINCT [a.k])` (which normalizes to this spelling) 128 -> 3.6, at 200,000 nodes; identical answers
+
+### THE GAP (item 3045's census row)
+
+```text
+    MATCH (a:P) WITH DISTINCT a.k AS k RETURN count(*)     121.5 ms    98
+    MATCH (a:P) RETURN DISTINCT a.k AS k                     3.0       98 rows
+    MATCH (a:P) RETURN count(DISTINCT a.k)                   2.9       97  (skips the null group)
+    1h WITH DISTINCT z.k RETURN count(*)                  1345.7       98
+    1h RETURN count(DISTINCT z.k)                           28.0       97
+```
+
+The `WITH` spelling counts the NULL group, so it is not `count(DISTINCT e)`. A single RETURN with `count(DISTINCT e)`,
+`count(e)` and `count(*)` falls off every rung (82 / 1018 ms). It IS the row count of `RETURN DISTINCT e`, and item
+2977's `withPrefix` already feeds a two-clause `MATCH … RETURN <projection>` prefix's rows into the clauses after the
+`WITH`. It declined `DISTINCT`, with the note "nothing here is measured for them".
+
+ITEM 3026 HAD MADE THIS WORSE FOR ONE ELEMENT: it normalizes `count(DISTINCT [e1, …, en])` to `WITH DISTINCT e1, …, en
+RETURN count(*)`, which took the pair rungs for two elements, but a one-element list landed on this slow spelling
+(128 ms). It now reads 3.6.
+
+### THE CHANGE (`withPrefixOf`, `rewrites.ts`)
+
+A DISTINCT `WITH` is admitted when it has no `GROUP BY` / `HAVING` and every item is a PROPERTY read. Each binding then
+holds a plain value, never an element a rung might hand back in another form. The prefix is compiled with the same
+projection (so `DISTINCT` and the names carry), and `withPrefixBindings` applies the `WITH`'s `WHERE` as before. Sorts
+must read only output columns, as for item 3004.
+
+### MEASURED (median of 7 warm reps, both arms in their own process)
+
+```text
+                                                              PRE      POST
+    MATCH (a:P) WITH DISTINCT a.k AS k RETURN count(*)       126.1      3.1
+    MATCH (a:Q) …  (a selective label)                        48.6      0.8
+    1h WITH DISTINCT z.k AS k RETURN count(*)              1402.3     19.4
+    MATCH (a:P) RETURN count(DISTINCT [a.k])                 128.3      3.6
+    … WITH DISTINCT a.k AS k WHERE k > 50 RETURN count(*)    119.9      3.2
+    … WITH DISTINCT a.k AS k RETURN k ORDER BY k LIMIT 3     120.5      3.6
+    WITH DISTINCT a.k AS k, a.n % 3 AS m  (declined: arithmetic)  142.2  148.5
+```
+
+### TEETH (`with-distinct-prefix.test.ts`, new, 11 tests)
+
+- Nine shapes are each asserted to TAKE the prefix and compared as a multiset against an ORACLE that adds `1 AS one`.
+  The literal is not a property read, so the oracle takes the general path, and the row count is the same. The shapes
+  are a node scan, a selective label, two items, one and two hops, two keys, a plain projection, a `WHERE` after, and a
+  `WHERE` inside the `MATCH`.
+- The fixture splits every DISTINCT equivalence: `1` against `'1'`, `0` with `-0`, `NaN`, a boolean, two EQUAL lists, and
+  an absent key.
+- One test pins the null semantics: `WITH DISTINCT` counts 9, `count(DISTINCT)` 8, `count(DISTINCT [k])` 9.
+- Declines are pinned: arithmetic, an element item, and an AGGREGATING distinct `WITH` (unmeasured, so deliberately
+  general).
+
+Mutants, 16G cap:
+
+- any item admitted: 10 fail;
+- the prefix compiled WITHOUT `DISTINCT`: 8;
+- the distinct gate removed: 0, then 1 after the aggregating-distinct decline was pinned.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8267 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3046: SHIPPED (3-24x, TS GQL) — item 3045's precedence, applied to the grouped one-hop COUNT: a far-keyed `RETURN z.k, count(*)` the level fold admits now takes it ahead of `groupHopShortcut` (`detectGroupedHopCount`). At 200,000 nodes / fanout 8: 181 -> 32 ms, an untyped/unlabelled hop 263 -> 11, a reversed arrow 320 -> 26, an ordered top 3 288 -> 25; identical values
 
 ### PRICED (item 3045's census row)
@@ -134252,7 +134314,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremli
 
 ```text
     1h RETURN z.k, count(*)                           226 ms   (groupHopShortcut; the 3h form reads 40)  TAKEN item 3046 (32)
-    MATCH (a:P) WITH DISTINCT a.k RETURN count(*)     157 ms   (RETURN DISTINCT a.k reads 6: a 26x spelling gap)
+    MATCH (a:P) WITH DISTINCT a.k RETURN count(*)     157 ms   (RETURN DISTINCT a.k reads 6: a 26x spelling gap)  TAKEN item 3047 (3.1)
     2h RETURN DISTINCT z.k, a.k                     3,778 ms   (12.8M objects: a row enumeration)
     count / sum (DISTINCT z.k), 1h and 3h            40-51 ms  (~171,500 valueKey strings each; a sibling of item 3044)
 ```
