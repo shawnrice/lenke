@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2996: SHIPPED (~2x, TS Gremlin) — `V()[.hasLabel(L)].outE(T)|inE(T).groupCount().by(k)`, an EDGE-property histogram, tallied off the adjacency buckets in the generic walk's own order: 36-40 -> 16.5-22 ms. Census-2994 row. A smaller win than its siblings, and why is recorded
+
+### THE CHANGE (`packages/gremlin/src/executor/edge-key-group-count.ts`, new; wired after item 2995)
+
+Starts are taken in candidate order (`graph.vertices`, or the label's bucket), and each start's own bucket for the
+ONE type in insertion order. That is the generic pipeline's order, so first-seen KEY ORDER matches; the tests
+compare entry arrays, not maps. Each edge yields `[k or NO_VALUE, 1]` to `tallyWeightedGroupCount`, which owns the
+general rules: an absent key drops, a stored null is a key, `groupKey` equality, and the original key in the output.
+
+Declined:
+
+- `bothE`;
+- two or more types, since a start's buckets would meet a two-type edge once per type;
+- the legacy `groupCount({ by })` form and a non-key `by`;
+- any step after.
+
+WHY ONLY 2x. What is left is one `edge.properties` read per edge, a getter into the graph's property store,
+200,000 times. Item 2988's degree reads touch no property at all, which is why they won 6x. A cheaper per-edge
+property read is the store's question, not this rung's.
+
+### MEASURED (TS Gremlin, `gremlin-census-2994.ts`, row ALONE, arms alternated)
+
+```text
+                                PRE           POST
+    outE().groupCount().by(w)   36.3 / 40.2   22.0 / 16.5    5 keys, identical maps
+    x3 values(n).sum() (ctl)    33.0 / 34.0   33.2 / 33.4
+```
+
+### TEETH
+
+`edge-key-group-count.test.ts` covers `outE(E)` / `inE(E)` / `outE(F)` × keys `w` and `s` × two starts, each
+compared IN ORDER against `identity()` between the hop and `groupCount`. The fixture's `w` has repeats, a stored
+null, a string and absent values; `s` sits on a few edges. The file also asks the rung directly what it admits
+(`bothE`, two types and the legacy form all refuse) and checks non-vacuity: several keys, a null key, and an absent
+key dropped. 14 pass.
+
+Mutants, 16G cap:
+
+```text
+    direction ignored         2 fail     absent key kept as null   13 fail
+    start label ignored       6 fail     two types admitted         1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2995 / 0. No Rust change.
+
 ## Item 2995: SHIPPED (~8.5x, TS Gremlin) — `V()[.hasLabel(L)].local(<one hop>.limit(n) | .range(a, b)).count()` as Σ clamp(degree − a, 0, b − a) from item 2989's bucket degree: `local(out('E').limit(2)).count()` 29.8-30.2 -> 3.4-3.6 ms. Census-2994 row
 
 ### THE CHANGE (`packages/gremlin/src/executor/local-range-count.ts`, new; wired after item 2994)
@@ -134194,14 +134240,14 @@ Mutants, 16G cap:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremlin 4445 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 2995 / 0. No Rust change.
 
-## Item 2994: SHIPPED (~32x, TS Gremlin) — `repeat(<one hop>).times(k).emit().count()` as Σ over lengths 1..k of forward walk totals: `hasLabel(Q)` x2 79-80 -> 2.4-2.6 ms. ALSO FOUND by a ninth Gremlin census, not yet taken: `outE().groupCount().by(w)` 34 ms, ~~`local(out().limit(2)).count()` 29~~ item 2995 (3.5 ms), `hasLabel(Q).outE().values(w).max()` 19
+## Item 2994: SHIPPED (~32x, TS Gremlin) — `repeat(<one hop>).times(k).emit().count()` as Σ over lengths 1..k of forward walk totals: `hasLabel(Q)` x2 79-80 -> 2.4-2.6 ms. ALSO FOUND by a ninth Gremlin census, not yet taken: ~~`outE().groupCount().by(w)` 34 ms~~ item 2996 (19 ms), ~~`local(out().limit(2)).count()` 29~~ item 2995 (3.5 ms), `hasLabel(Q).outE().values(w).max()` 19
 
 ### FOUND BY a ninth TS Gremlin census (`packages/native/gremlin-census-2994.ts`, 50,000 nodes, fanout 4)
 
 ```text
     E().values(w).sum()                            9.5
     E().hasLabel(E).values(w).mean()              10.2
-    outE().groupCount().by(w)                     34.4   open (an edge-property histogram)
+    outE().groupCount().by(w)                     34.4   TAKEN by item 2996 (19 ms)
     hasLabel(Q).outE().values(w).max()            18.6   open
     out().dedup().by(k).count()                    4.0
     repeat(out).emit().times(2).count()           73.5   <- THIS ITEM

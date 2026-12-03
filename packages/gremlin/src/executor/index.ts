@@ -65,6 +65,7 @@ import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
 import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
+import { edgeKeyGroupCount } from './edge-key-group-count.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopValuesCsr } from './hop-values-csr.js';
 import { hopValuesDedupe } from './hop-values-dedupe.js';
@@ -3304,6 +3305,13 @@ const fusedHopChainGroupCount = (
 
   if (sliced !== undefined) {
     return sliced;
+  }
+
+  // Item 2996: `outE(T)|inE(T).groupCount().by(k)` tallied off the adjacency buckets.
+  const edgeKeyed = edgeKeyGroupCount(plan, graph);
+
+  if (edgeKeyed !== undefined) {
+    return edgeKeyed;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {
