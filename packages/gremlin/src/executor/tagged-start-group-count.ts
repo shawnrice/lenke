@@ -7,7 +7,10 @@ import { chainCsrFor } from './count-shortcut.js';
 import { groupOverWeighted, tallyWeightedGroupCount } from './projection.js';
 import { NO_VALUE } from './runtime.js';
 
-type HopStep = Extract<Step, { kind: 'out' | 'in' }>;
+type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
+
+/** One direction's slot table (`chainCsrFor`'s memo). A `both` hop reads two: its out bucket, then its in bucket. */
+type Csr = { flat: ArrayLike<number>; off: ArrayLike<number>; len: ArrayLike<number> };
 
 /**
  * The property key of a `group().by(<key>).by(count())`, else `undefined` (item 2939). Exactly two modulators: a
@@ -50,7 +53,7 @@ type Shape = {
 };
 
 const isHop = (step: Step | undefined): step is HopStep =>
-  step?.kind === 'out' || step?.kind === 'in';
+  step?.kind === 'out' || step?.kind === 'in' || step?.kind === 'both';
 
 /** The key a `groupCount` is keyed by: one property, as a `by(key)` modulator or the legacy `by` config. */
 const groupCountKey = (step: Extract<Step, { kind: 'groupCount' }>): string | undefined => {
@@ -265,28 +268,38 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     return undefined;
   }
 
-  const { vtx, memo } = chainCsrFor(graph, hops[0].kind === 'out', hops[0].labels);
-  const { flat, off, len } = memo;
+  // Item 2956: a `both` run reads the out table then the in table (a self-loop is in both, so it counts twice, as
+  // `both()` emits it twice); every hop shares the run's direction and labels, so one list serves them all.
+  const [{ kind, labels }] = hops;
+  const { vtx } = chainCsrFor(graph, true, labels);
+  const tables: Csr[] =
+    kind === 'both'
+      ? [chainCsrFor(graph, true, labels).memo, chainCsrFor(graph, false, labels).memo]
+      : [chainCsrFor(graph, kind === 'out', labels).memo];
   const n = vtx.length;
   let f = new Float64Array(n);
 
-  for (let v = 0; v < n; v += 1) {
-    f[v] = len[v];
+  for (const { len } of tables) {
+    for (let v = 0; v < n; v += 1) {
+      f[v] += len[v];
+    }
   }
 
   for (let h = 1; h < hops.length; h += 1) {
     const next = new Float64Array(n);
 
-    for (let v = 0; v < n; v += 1) {
-      const base = off[v];
-      const run = len[v];
-      let acc = 0;
+    for (const { flat, off, len } of tables) {
+      for (let v = 0; v < n; v += 1) {
+        const base = off[v];
+        const run = len[v];
+        let acc = 0;
 
-      for (let j = 0; j < run; j += 1) {
-        acc += f[flat[base + j]];
+        for (let j = 0; j < run; j += 1) {
+          acc += f[flat[base + j]];
+        }
+
+        next[v] += acc;
       }
-
-      next[v] = acc;
     }
 
     f = next;
@@ -313,15 +326,12 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
       }
     }
   };
-  const pairs =
-    pre === 0 ? startPairs() : middlePairs({ flat, off, len }, n, pre, f, isStart, keyOf);
+  const pairs = pre === 0 ? startPairs() : middlePairs(tables, n, pre, f, isStart, keyOf);
 
   if (shape.grouped !== undefined) {
     // The pairs carry the VERTEX (not its key): the fold reads both the key and the value off it.
     const vertexPairs =
-      pre === 0
-        ? startVertexPairs()
-        : middlePairs({ flat, off, len }, n, pre, f, isStart, (v) => vtx[v]);
+      pre === 0 ? startVertexPairs() : middlePairs(tables, n, pre, f, isStart, (v) => vtx[v]);
     const grouped = groupOverWeighted(
       vertexPairs,
       key,
@@ -363,14 +373,13 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
  * reached every `b` this one would. So the sweep is `O(pre · E)`, not the walk count.
  */
 const middlePairs = function* (
-  csr: { flat: ArrayLike<number>; off: ArrayLike<number>; len: ArrayLike<number> },
+  tables: readonly Csr[],
   n: number,
   pre: number,
   suffix: Float64Array,
   isStart: (v: number) => boolean,
   keyOf: (v: number) => unknown,
 ): Iterable<readonly [unknown, number]> {
-  const { flat, off, len } = csr;
   let p = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
@@ -380,12 +389,14 @@ const middlePairs = function* (
   for (let h = 0; h < pre; h += 1) {
     const next = new Float64Array(n);
 
-    for (let v = 0; v < n; v += 1) {
-      const w = p[v];
+    for (const { flat, off, len } of tables) {
+      for (let v = 0; v < n; v += 1) {
+        const w = p[v];
 
-      if (w !== 0) {
-        for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
-          next[flat[j]] += w;
+        if (w !== 0) {
+          for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+            next[flat[j]] += w;
+          }
         }
       }
     }
@@ -412,8 +423,11 @@ const middlePairs = function* (
 
     expanded[depth][v] = 1;
 
-    for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
-      visit(flat[j], depth + 1);
+    // The out table's neighbours, then the in table's: `both()`'s own emission order.
+    for (const { flat, off, len } of tables) {
+      for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+        visit(flat[j], depth + 1);
+      }
     }
   };
 

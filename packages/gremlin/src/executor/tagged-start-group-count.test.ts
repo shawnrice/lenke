@@ -14,6 +14,7 @@ import { Graph } from '@lenke/core';
 import {
   V,
   as_,
+  both,
   count,
   group,
   groupCount,
@@ -95,6 +96,8 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     ['out(E)', () => out('E')],
     ['in(E)', () => inV('E')],
     ['out(E, F)', () => out('E', 'F')],
+    // Item 2956: a `both` run (out table, then in table).
+    ['both(E)', () => both('E')],
   ] as const) {
     for (const hops of [1, 2, 3]) {
       for (const label of [undefined, 'Q']) {
@@ -140,6 +143,8 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     ['out(E)', () => out('E')],
     ['in(E)', () => inV('E')],
     ['out(E, F)', () => out('E', 'F')],
+    // Item 2956: a `both` run (out table, then in table).
+    ['both(E)', () => both('E')],
   ] as const) {
     for (const pre of [1, 2]) {
       for (const post of [1, 2]) {

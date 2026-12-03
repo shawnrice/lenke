@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2956: SHIPPED (~240x, TS Gremlin) — the tagged walk-count rung (items 2943-2950) takes a `both` run: `as(a).both().both().select(a).groupCount().by(k)` 799-802 -> 3.1-3.6 ms, with every tail, at start and middle tags
+
+### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+
+A uniform run of `both(L)` hops reads two slot tables, out then in, through all three walks:
+
+- the suffix recurrence `f`;
+- the prefix sweep `P`;
+- the first-seen DFS.
+
+A self-loop sits in both tables, so it counts twice, as `both()` emits it twice. The DFS visits the out table's
+neighbours before the in table's, which is `both()`'s own emission order, so a middle tag's first-seen KEY ORDER
+matches the generic pipeline's. Both order mutants below fail on key order alone. The multi-type guard applies
+unchanged.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                                 PRE            POST
+    as(a) both x2 select(a).groupCount().by(k)   802.0 / 799.1  3.6 / 3.1     answers identical
+    x3 values(n).max()  (ctl)                     37.2 /  36.6  36.6 / 37.5
+```
+
+### TEETH
+
+`tagged-start-group-count.test.ts`'s two parametric loops take `both(E)`: start tags at one to three hops, and
+middle tags. With and without a start label, each must equal the generic pipeline as an ARRAY, first-seen order
+included.
+
+Mutants, 16G cap, all caught:
+
+```text
+    both reads only the out table     14 fail
+    both reads the in table first      8 fail
+    the DFS visits the in table first  8 fail
+```
+
+The Gremlin fuzzer's `walkCountChain` already generated tagged `both` chains, which declined until now. Over six
+seeds it passes on the fixed code and fails 4 of 6 with the only-out mutant.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3650 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2955: SHIPPED (TS Gremlin) — a bare `path()` right before a global `count()` is removed, the TS twin of native's item 2659: `out()x3.path().count()` 1100-1127 -> 0.0 ms (the count's closed form)
 
 ### THE REWRITE (`normalizePathBeforeCount`, in `normalizePlanForRun`)
@@ -134191,12 +134234,12 @@ recomputed 1, `path()` first admitted 1.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3636 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: `as(a).both().both().select(a).groupCount()` 802 ms (the tagged rung declines `both`), `groupCount().by(traversal(values(k)))` 1550, `dedup().values(n).sum()` 985, ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
+## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), `groupCount().by(traversal(values(k)))` 1550, `dedup().values(n).sum()` 985, ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
 
 ### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
 
 ```text
-    as(a) both x2 select(a).groupCount().by(k)    802.4   open (the tagged rung declines `both`)
+    as(a) both x2 select(a).groupCount().by(k)    802.4   item 2956 (3.4)
     both x3 values(n).max()                          2.2   (item 2951)
     x3 groupCount().by(traversal(values(k)))      1549.7   open
     x1 has(n,gt) x2 values(n).sum()                 25.3
