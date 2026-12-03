@@ -10,6 +10,13 @@ import { Graph } from '@lenke/core';
 import {
   Order,
   Scope,
+  eq,
+  gt,
+  is,
+  local,
+  lt,
+  sum,
+  where,
   V,
   both,
   count,
@@ -119,6 +126,35 @@ for (const twoType of [false, true]) {
       });
     }
 
+    // Item 2989: the same degree behind `where(… .is(pred))` and `local(…)`.
+    for (const [name, hop] of hops) {
+      for (const [pname, pred] of [
+        ['gt(1)', () => gt(1)],
+        ['eq(0)', () => eq(0)],
+        ['lt(3)', () => lt(3)],
+      ] as const) {
+        test(`where(${name}.count().is(${pname}))`, () => {
+          expect(
+            toArray(traversal(V(), where(traversal(hop(), count(), is(pred()))), values('n')), g),
+          ).toEqual(
+            toArray(
+              traversal(V(), where(traversal(hop(), identity(), count(), is(pred()))), values('n')),
+              g,
+            ),
+          );
+        });
+      }
+
+      test(`local(${name}.count()) rows and sum`, () => {
+        expect(toArray(traversal(V(), local(traversal(hop(), count()))), g)).toEqual(
+          toArray(traversal(V(), local(traversal(hop(), identity(), count()))), g),
+        );
+        expect(toArray(traversal(V(), local(traversal(hop(), count())), sum()), g)).toEqual(
+          toArray(traversal(V(), local(traversal(hop(), identity(), count())), sum()), g),
+        );
+      });
+    }
+
     test('over EDGES (not vertices) the sub-plan still runs', () => {
       expect(toArray(traversal(E(), project('d').by(traversal(out(), count()))), g)).toEqual(
         toArray(traversal(E(), project('d').by(traversal(out(), identity(), count()))), g),
@@ -171,5 +207,55 @@ describe('what the degree path must NOT take (item 2988)', () => {
     };
 
     expect(run(traversal(out('E'), count()))).toBe(run(traversal(out('E'), identity(), count())));
+  });
+});
+
+describe('where / local over non-vertex values take the sub-plan (item 2989)', () => {
+  const g = build(false);
+
+  // A step AFTER the `is` (a second `is`) is not the degree test's shape: the whole plan must run.
+  // v6 has out-degree 3 (an E edge and a parallel pair), so `lt(3)` excludes something the first `is` keeps.
+  test('where(out.count().is(gt(1)).is(lt(3)))', () => {
+    expect(
+      toArray(
+        traversal(V(), where(traversal(out('E'), count(), is(gt(1)), is(lt(3)))), values('n')),
+        g,
+      ),
+    ).toEqual(
+      toArray(
+        traversal(
+          V(),
+          where(traversal(out('E'), identity(), count(), is(gt(1)), is(lt(3)))),
+          values('n'),
+        ),
+        g,
+      ),
+    );
+  });
+
+  test('where(out().count().is(eq(0))) and local(out().count()) over numbers', () => {
+    const run = (t: ReturnType<typeof traversal>): string => {
+      try {
+        return JSON.stringify(toArray(t, g));
+      } catch (error) {
+        return `raised: ${String(error)}`;
+      }
+    };
+
+    expect(
+      run(traversal(V(), values('n'), where(traversal(out('E'), count(), is(eq(0)))), count())),
+    ).toBe(
+      run(
+        traversal(
+          V(),
+          values('n'),
+          where(traversal(out('E'), identity(), count(), is(eq(0)))),
+          count(),
+        ),
+      ),
+    );
+    expect(run(traversal(V(), values('n'), local(traversal(out('E'), count())), sum()))).toBe(
+      run(traversal(V(), values('n'), local(traversal(out('E'), identity(), count())), sum())),
+    );
   });
 });

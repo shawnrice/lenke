@@ -134151,16 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2988: SHIPPED (4-7x, TS Gremlin) — `by(out|in|both(labels).count())` over a vertex is its DEGREE, read from the adjacency buckets in `evalBy`: the out-degree histogram `groupCount().by(out('E').count())` 30.7-33.1 -> 4.7 ms, the in-degree one 45-46 -> 9, `order().by(in('E').count(), desc).limit(5)` 49-50 -> 12. ALSO FOUND by an eighth Gremlin census, not yet taken: `where(out('E').count().is(gt(4)))` 31-41 ms, `local(out('E').count()).sum()` 29, `coalesce(out.out, in).count()` 70 — the same degree, behind `where` / `local` rather than `by`
+## Item 2989: SHIPPED (4-6x, TS Gremlin) — item 2988's degree read reaches `where(<hop>.count().is(pred))` and `local(<hop>.count())`: `where(out('E').count().is(gt(4))).count()` 30-33 -> 4.8-5.2 ms, the `in` twin 43-47 -> 8-9, `local(out('E').count()).sum()` 28-30 -> 6-9. Census-2988's `where` / `local` rows
+
+### THE CHANGE (`packages/gremlin/src/executor/runtime.ts`, `filters.ts`, `iteration.ts`)
+
+Two exported helpers sit beside item 2988's `degreeHopOf` / `hopDegree`, behind the same `!== 1` multi-type guard:
+
+- `vertexDegreeOf(plan, graph)` handles a `[hop, count()]` plan;
+- `vertexDegreeTestOf(plan, graph)` handles a `[hop, count(), is(pred)]` plan, memoized per plan.
+
+Each returns a per-value function that answers `undefined` for a NON-vertex value, and the caller then runs the
+sub-plan.
+
+`whereSubPlanStep` tests `fast ?? hasAny(<sub-plan>)`. `localStep` yields `startTraverser(degree)`, the FRESH
+traverser `countStep` itself yields, so tags and path are what the sub-plan would have left.
+
+### MEASURED (TS Gremlin, `gremlin-census-2988.ts`, each row ALONE, arms alternated)
+
+```text
+                                       PRE           POST
+    where(out.count.is(gt 4)).count()  30.1 / 33.0   4.8 / 5.2
+    where(in.count.is(gt 4)).count()   46.5 / 42.8   9.1 / 8.2
+    local(out.count).sum()             29.5 / 27.7   6.1 / 8.5
+    groupCount().by(out.count) (2988)   5.2 / 4.9    4.8 / 5.0
+    x3 values(n).sum() (ctl)           32.6 / 33.1  33.1 / 32.9
+```
+
+The census fixture gives every vertex out-degree 4, so `is(gt(4))` keeps nothing there. These rows measure the
+walk, and the unit fixture's uneven degrees carry the answers.
+
+### TEETH
+
+`degree-by.test.ts` adds:
+
+- across nine hops × two graphs: `where(hop.count().is(gt(1) | eq(0) | lt(3)))`, and `local(hop.count())` both
+  as rows and under `sum()`;
+- a TRAILING step after the `is`, which the degree test must refuse;
+- `where` / `local` over NUMBERS.
+
+151 pass.
+
+Mutants, 16G cap:
+
+```text
+    multi-type guard dropped        6 fail     is(pred) ignored                37 fail
+    local degree off by one        13 fail
+    a longer where plan admitted    0 -> 1 fail (the trailing-`is` case, once its bound excluded a real degree:
+                                    `lt(4)` excluded nothing, since the fixture's maximum out-degree is 3)
+    non-vertex admitted             0: EQUIVALENT, as item 2988 recorded
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremlin 4189 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2979 / 0. No Rust change.
+
+## Item 2988: SHIPPED (4-7x, TS Gremlin) — `by(out|in|both(labels).count())` over a vertex is its DEGREE, read from the adjacency buckets in `evalBy`: the out-degree histogram `groupCount().by(out('E').count())` 30.7-33.1 -> 4.7 ms, the in-degree one 45-46 -> 9, `order().by(in('E').count(), desc).limit(5)` 49-50 -> 12. ALSO FOUND by an eighth Gremlin census, not yet taken: ~~`where(out('E').count().is(gt(4)))` 31-41 ms, `local(out('E').count()).sum()` 29~~ item 2989 (5-9 ms), `coalesce(out.out, in).count()` 70 — the same degree, behind `where` / `local` rather than `by`
 
 ### FOUND BY an eighth TS Gremlin census (`packages/native/gremlin-census-2988.ts`, 50,000 nodes, fanout 4)
 
 ```text
     groupCount().by(out.count) (out-degree hist)     30.6   <- THIS ITEM
     groupCount().by(in.count) (in-degree hist)       42.0   <- THIS ITEM
-    where(out.count.is(gt 4)).count()                33.7   open (degree behind `where`)
-    where(in.count.is(gt 4)).count()                 41.1   open
-    local(out.count).sum()                           29.3   open (degree behind `local`)
+    where(out.count.is(gt 4)).count()                33.7   TAKEN by item 2989 (5 ms)
+    where(in.count.is(gt 4)).count()                 41.1   TAKEN by item 2989 (9 ms)
+    local(out.count).sum()                           29.3   TAKEN by item 2989 (6-9 ms)
     project(o,i).by(out.count).by(in.count) limit 1   0.0
     order().by(in.count, desc).limit(5)              47.1   <- THIS ITEM
     repeat(out).times(3).dedup().count()           RAISES   (the traversal budget, by design: 1M traversers)

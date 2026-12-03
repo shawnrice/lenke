@@ -5,7 +5,15 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import type { By, Plan, Predicate, Step } from '../ast.js';
 import { matches } from '../predicates.js';
 import { applyPlanToStream } from './dispatch.js';
-import { byOr, evalBy, hasAny, recallTag, type RunContext, type Traverser } from './runtime.js';
+import {
+  byOr,
+  evalBy,
+  hasAny,
+  recallTag,
+  vertexDegreeTestOf,
+  type RunContext,
+  type Traverser,
+} from './runtime.js';
 
 // `fail` throws as soon as the first traverser arrives. Useful as an
 // assertion: `traversal(V(), hasLabel('Person'), out('knows'), fail('expected no neighbors'))`.
@@ -27,8 +35,13 @@ export const whereSubPlanStep = function* (
   graph: Graph,
   ctx: RunContext,
 ): Iterable<Traverser<unknown>> {
+  // Item 2989: `where(<hop>.count().is(pred))` over a vertex tests its DEGREE, a bucket size.
+  const test = vertexDegreeTestOf(plan, graph);
+
   for (const t of stream) {
-    if (hasAny(applyPlanToStream(plan, [t], graph, ctx))) {
+    const fast = test?.(t.value);
+
+    if (fast ?? hasAny(applyPlanToStream(plan, [t], graph, ctx))) {
       yield t;
     }
   }

@@ -12,8 +12,10 @@ import {
   isEmptyPlan,
   isVertex,
   type RunContext,
+  startTraverser,
   type Traverser,
   tupleKey,
+  vertexDegreeOf,
 } from './runtime.js';
 
 /**
@@ -312,8 +314,17 @@ export const localStep = function* (
   graph: Graph,
   ctx: RunContext,
 ): Iterable<Traverser<unknown>> {
+  // Item 2989: `local(<hop>.count())` over a vertex is its DEGREE; `count()` emits a FRESH traverser, as here.
+  const degree = vertexDegreeOf(plan, graph);
+
   for (const t of stream) {
-    yield* applyPlanToStream(plan, [t], graph, ctx);
+    const d = degree?.(t.value);
+
+    if (d === undefined) {
+      yield* applyPlanToStream(plan, [t], graph, ctx);
+    } else {
+      yield startTraverser(d);
+    }
   }
 };
 

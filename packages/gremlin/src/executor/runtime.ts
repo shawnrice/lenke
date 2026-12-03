@@ -20,7 +20,8 @@ import {
 import type { TemporalKeyNode } from '@lenke/core';
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
-import type { By, Plan } from '../ast.js';
+import type { By, Plan, Predicate } from '../ast.js';
+import { matches } from '../predicates.js';
 // Cycle: `runtime.ts` ↔ `dispatch.ts`. ESM handles this safely because
 // neither module dereferences the other at init time — `applyPlanToStream`
 // is only called from inside `evalBy`, by which time both modules' exports
@@ -517,6 +518,61 @@ const hopDegree = (v: Vertex, hop: DegreeHop): number => {
   const out = hop.kind === 'in' ? 0 : sideDegree(v.adjFrom, hop.labels);
 
   return hop.kind === 'out' ? out : out + sideDegree(v.adjTo, hop.labels);
+};
+
+/**
+ * Item 2989: a sub-plan's per-vertex DEGREE, for the steps outside `evalBy` (`local`, `where`). `[hop, count()]` gives
+ * a function from a value to its degree, `undefined` for a NON-vertex value (the caller runs the sub-plan then); the
+ * whole answer is `undefined` when the plan is not that shape or the bucket sum is unsound (item 2987's rule).
+ */
+export const vertexDegreeOf = (
+  plan: Plan,
+  graph: Graph,
+): ((value: unknown) => number | undefined) | undefined => {
+  const hop = degreeHopOf(plan);
+
+  if (hop === undefined || (hop.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)) {
+    return undefined;
+  }
+
+  return (value) => (isVertex(value) ? hopDegree(value, hop) : undefined);
+};
+
+const degreeFilters = new WeakMap<Plan, { plan: Plan; pred: Predicate } | null>();
+
+/**
+ * Item 2989: `[hop, count(), is(pred)]` — `where(out('E').count().is(gt(4)))` — as a per-vertex test of the degree:
+ * `true` / `false` for a vertex, `undefined` for a non-vertex value or when the plan is not that shape.
+ */
+export const vertexDegreeTestOf = (
+  plan: Plan,
+  graph: Graph,
+): ((value: unknown) => boolean | undefined) | undefined => {
+  let split = degreeFilters.get(plan);
+
+  if (split === undefined) {
+    const [, , last] = plan.steps;
+
+    split =
+      plan.steps.length === 3 && last.kind === 'is'
+        ? { plan: { ...plan, steps: plan.steps.slice(0, 2) }, pred: last.pred }
+        : null;
+    degreeFilters.set(plan, split);
+  }
+
+  const degree = split === null ? undefined : vertexDegreeOf(split.plan, graph);
+
+  if (split === null || degree === undefined) {
+    return undefined;
+  }
+
+  const { pred } = split;
+
+  return (value) => {
+    const d = degree(value);
+
+    return d === undefined ? undefined : matches(pred, d);
+  };
 };
 
 // Evaluate a `By` modulator against a single value. The traversal form runs
