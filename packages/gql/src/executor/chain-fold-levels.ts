@@ -3987,6 +3987,94 @@ export const detectChainPairPredicateCount = (
 };
 
 /**
+ * Item 3018: `MATCH <plain chain of two or more hops> WHERE <predicate reading only the LAST HOP's two endpoints>
+ * RETURN count(*)` — e.g. `WHERE b.k <> z.k` over `(a)->(b)->(z)`. Every walk's last edge `x -> z` binds both
+ * variables the predicate reads, so the count is Σ over last-hop edges of (walks reaching `x`) · [predicate(x, z) is
+ * TRUE]: the weights from one forward `levelWalk` over the earlier hops, the predicate the ENGINE'S OWN compiled
+ * `WHERE`, evaluated once per weighted EDGE rather than per walk — on exactly the (x, z) pairs some walk binds, so a
+ * raise is the general path's. The general path built a row per walk (495 ms at 800,000 two-hop walks).
+ */
+export const detectLastHopPairCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): AlwaysRowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const where = m.kind === 'match' ? m.where : undefined;
+  const shape = where === undefined ? null : chainShapeOf(withoutWhere(m), 2);
+
+  if (shape === null || where === undefined || !isLoneStarCount(ret.projection)) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const { segments } = pattern;
+  const xVar = segments[segments.length - 2].node.variable;
+  const zVar = segments[segments.length - 1].node.variable;
+  const others = new Set([
+    pattern.start.variable,
+    ...segments.slice(0, -2).map((seg) => seg.node.variable),
+  ]);
+  const reads = freePredicateVars(where);
+
+  if (
+    xVar === undefined ||
+    zVar === undefined ||
+    xVar === zVar ||
+    others.has(xVar) ||
+    others.has(zVar) ||
+    reads.size !== 2 ||
+    !reads.has(xVar) ||
+    !reads.has(zVar)
+  ) {
+    return null;
+  }
+
+  const test = compileExpr(where);
+  const [{ name: outName }] = cret.projection.items;
+  const last = levels[levels.length - 1];
+
+  return (graph: Graph, params: Params) => {
+    const { u, order } = levelWalk(graph, levels.slice(0, -1), startLabel);
+    const { off, nbr } = csrFor(graph, !last.forward, [last.type]);
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    let total = 0;
+
+    for (let x = 0; x < order.length; x += 1) {
+      const w = u[x];
+
+      if (w === 0) {
+        continue;
+      }
+
+      binding.set(xVar, order[x]);
+
+      for (let k = off[x], end = off[x + 1]; k < end; k += 1) {
+        const z = nbr[k];
+
+        if (last.label !== undefined && !order[z].labels.has(last.label)) {
+          continue;
+        }
+
+        binding.set(zVar, order[z]);
+
+        if (asTruth(test(env)) === true) {
+          total += w;
+        }
+      }
+    }
+
+    return [{ [outName]: total }];
+  };
+};
+
+/**
  * Item 3013: `MATCH (a)-[]->(b)-[]->(z) WHERE <start key> = <far key> RETURN count(*)` — an EQUALITY of a start-only
  * and a far-only expression, over EXACTLY two hops — without enumerating (start, far) pairs. Every walk passes ONE
  * middle vertex `b`, so the count is Σ over `b` of Σ over its starts `s` and ends `z` of [key(s) = key(z)]: tally

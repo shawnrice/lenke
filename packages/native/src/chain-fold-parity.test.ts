@@ -187,6 +187,13 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 3018: a chain count whose WHERE reads only the last hop.
+  queries.push(
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE b.k <> z.k RETURN count(*) AS c',
+    'MATCH (a)-[:E]->(b)<-[:E]-(z:Q) WHERE z.f > b.f RETURN count(*) AS c',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)-[:E]->(z) WHERE c.k = z.k RETURN count(*) AS c',
+  );
+
   // Item 3017: distinct middle vertices per far-key group.
   queries.push(
     'MATCH (a:P)-[:E]->(b)-[:E]->(z) RETURN z.k AS k, count(DISTINCT b) AS d',

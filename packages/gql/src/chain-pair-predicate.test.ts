@@ -110,8 +110,14 @@ describe('a chain count whose WHERE reads only its two ends (item 2991)', () => 
       routes('MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE z.n > a.n RETURN count(*) AS c')
         .chainStarCount,
     ).not.toBeNull();
+    // `z.n > b.n` reads the LAST HOP's two endpoints, which item 3018 takes (per weighted last-hop edge) — this pinned
+    // a decline until then. A middle that is NOT the last hop's near end still declines.
     expect(
       routes('MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE z.n > b.n RETURN count(*) AS c')
+        .chainStarCount,
+    ).not.toBeNull();
+    expect(
+      routes('MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE z.n > b.n RETURN count(*) AS c')
         .chainStarCount,
     ).toBeNull();
     // ALSO reading a middle node: the rung binds only the two ends, so it must decline. This is the ORACLE's own

@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3018: SHIPPED (~21x, TS GQL) — a chain `count(*)` whose `WHERE` reads only the LAST HOP's two endpoints (`(a)->(b)->(z) WHERE b.k <> z.k`), per weighted last-hop EDGE instead of per walk: 423-437 -> 20-21 ms. Census-3017's `b.k <> z.k` row
+
+### THE CHANGE (`detectLastHopPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Every walk's last edge `x -> z` binds both variables the predicate reads. So the count is Σ over last-hop edges of
+(walks reaching `x`) · [predicate(x, z) is TRUE]. The weights come from one forward `levelWalk` over the earlier hops.
+The predicate is the ENGINE'S OWN compiled `WHERE`, evaluated once per weighted edge (`u[x] > 0`), which means on
+exactly the (x, z) pairs some walk binds, so a raise is the general path's.
+
+It sits beside item 2991 (`WHERE` reading the start and far nodes, per distinct pair) and item 3013 (a start-far
+equality per middle) in the `chainStarCount` slot. The three admit disjoint read sets. Two or more hops; `x` and `z`
+must be named and appear nowhere earlier in the pattern.
+
+### MEASURED (TS GQL, `gql-census-3017.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                   PRE            POST
+    2h count(*) WHERE b.k <> z.k   436.5 / 423.2  21.4 / 19.8    581688 both
+    3h max(z.n)  (ctl)               4.9 / 5.0     5.0 / 5.0
+```
+
+### TEETH
+
+`last-hop-pair-count.test.ts` covers four chains (out-out; out-`in`; three hops ending `F`; `in`-out) × five
+predicates (inequality with nulls; an ordering comparison; an `OR` with `IS NULL`; arithmetic that raises; element
+`<>`) × two fixtures, one with a STRING `n`. Each is compared by OUTCOME against the same predicate AND a start-reading
+conjunct (three variables, so no pair rung admits it). The file also covers non-vacuity and the route (taken;
+declined for a middle that is not the last hop's near end and for a `WHERE` that also reads the start). 42 pass.
+
+Mutants, 16G cap:
+
+```text
+    weight dropped     18 fail     far label ignored     9 fail
+    test ignored       37 fail     unknown passes       20 fail
+    endpoints swapped  20 fail
+```
+
+A PIN MOVED. `chain-pair-predicate.test.ts` (item 2991) asserted that `(a)->(b)->(z) WHERE z.n > b.n` takes no
+`chainStarCount`. That is a last-hop pair, which this item now takes. The pin now asserts it IS taken, and that a
+middle NOT adjacent to the far node (three hops, `z.n > b.n`) still declines. The item's own oracle-shape guard (`…
+AND b.n > 3`, three variables) is unchanged and still declines.
+
+THE PARITY MATRIX gains three rows: native `bun test` 3051 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7866 / 0; gremlin 5222 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 3017: SHIPPED (~60x, TS GQL) — `MATCH (a)-[]->(b)-[]->(z) RETURN <far key>, count(DISTINCT b)`, the distinct MIDDLE vertices per far-key group over two hops, from one pass over the middles: 738-744 -> 12-13 ms. Found by an eighth GQL census
 
 ### FOUND BY an eighth TS GQL census (`packages/native/gql-census-3017.ts`, 50,000 nodes, fanout 4)
@@ -134165,7 +134212,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     two MATCH start IN filter count          2.2
     1h a.k, max(b.n) ORDER BY k            120.5   open
     2h b.k, count(*) (middle key)            7.4
-    2h count(*) WHERE b.k <> z.k           494.9   open (a middle-far inequality; item 3013 is a start-far EQUALITY)
+    2h count(*) WHERE b.k <> z.k           494.9   TAKEN by item 3018 (~21 ms)
     3h max(z.n)  (ctl)                       3.9
 ```
 

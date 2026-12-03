@@ -50,6 +50,7 @@ import {
   detectChainPairPredicateCount,
   keyEqualityOrPairCount,
   detectChainKeyEqualityCount,
+  detectLastHopPairCount,
   detectChainMiddleFold,
   detectChainPairAggregate,
   detectChainDistinctKeyPairCount,
@@ -3344,7 +3345,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       keyEqualityOrPairCount(
         detectChainKeyEqualityCount(fast, clauses),
         detectChainPairPredicateCount(fast, clauses),
-      ),
+      ) ??
+      // Item 3018: a WHERE reading only the last hop's two endpoints, per weighted last-hop edge.
+      detectLastHopPairCount(fast, clauses),
     // Item 2998: one aggregate over an expression of BOTH ends, per distinct (start, far) pair, AHEAD of the path-walk
     // twin that answered it; a run-time bail (a non-number) falls back to that twin, not past it. In this slot, not
     // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep
