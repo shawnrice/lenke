@@ -380,10 +380,11 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.k AS k, d.s AS s, count(*) AS c',
       [],
     ],
+    // Item 2927: the level fold's floor came down to two segments, so the far-keyed 2-hop sum takes it.
     [
-      'a grouped SUM stays off (hop2)',
+      'a far-keyed grouped SUM takes the level fold (hop2)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN c.k AS k, sum(c.n) AS s',
-      [],
+      ['chainGroupedFoldLevels'],
     ],
     // Item 2925: a grouped aggregate keyed and folded on the FAR node of a 3+-segment chain is no longer off.
     // It takes `chainGroupedFoldLevels`; the 2-hop twin above still takes nothing.

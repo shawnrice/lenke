@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms; it works there too, but sits beside `groupedHopAggregate`), and START- or middle-keyed sums (`a.k AS g, sum(z.n)`, ~490 ms, any length)
+
+### PRICED, THEN ONE FLOOR CHOSEN
+
+No rung folded a far-keyed group at two hops: every shape was ~500 ms against ~8 at three. With the floor at ONE,
+all of them drop to 6.8-11.1 ms, a one-hop computed key 128 -> 7.3 included. But eight tests then fail, six of them
+`groupedHopAggregate`'s admission tests: they pin that rung's EXACT route list, and this rung now sits beside it
+on one-hop shapes (`runLinear` still runs `groupedHopAggregate` first for a property key). That is a precedence
+change with its own pinned tests, so this item takes the floor at TWO, where nothing overlaps, and records one hop
+as open.
+
+### THE CHANGE
+
+`chain-fold-levels.ts`: `detectChainGroupedFoldLevels` reads its shape with `chainShapeOf(…, 2)`.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; group counts identical)
+
+```text
+                                              PRE             POST
+    x2 RETURN z.k AS g, sum(z.n)              498.1 / 497.1   8.3 / 8.1
+    x2 RETURN z.k AS g, count(z.k)            474.3 / 490.8   6.6 / 6.3
+    x2 RETURN z.n % 10 AS g, avg(z.n)         557.5 / 555.0   6.9 / 7.0
+    x2 WHERE z.k > 50 RETURN z.k, max(z.n)    456.2 / 471.4   5.7 / 5.4
+    x2 RETURN a.k AS g, sum(z.n)  (declines)  485.1 / 487.2   481.4 / 493.3
+    x2 RETURN z.k AS g, count(*)  (ctl)         5.5 /   6.6   4.7 / 4.7
+```
+
+### TEETH
+
+`chain-grouped-fold-levels.test.ts` now runs all its cases at 2, 3 and 4 hops (its 2-hop decline became a 1-hop
+one). `routes-fired.test.ts`: `a grouped SUM stays off (hop2)` became a route case for this rung. Floor mutants,
+whole gql suite, 16G cap: back to three, 29 fail; down to one, 7 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6168 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2926: SHIPPED (120-330x, TS GQL) — `chainGroupedLevels` groups by a COMPUTED key reading one chain node, not only a property: 3-hop `RETURN a.n % 10 AS g, count(*)` 857-870 -> 7.0-7.1 ms, a middle-node key 869-918 -> 7.9-8.6, the `LET g = a.n % 10 … GROUP BY g` spelling 2153-2165 -> 6.2-6.7, 2-hop 229-234 -> 5.8-6.2. A key reading TWO nodes (`(a.n + z.n) % 10`) still walks the paths (1086-1135, unchanged)
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainGroupedLevels`)
@@ -134202,7 +134238,7 @@ Mutants, whole gql suite, 16G cap, clean baseline (6138 / 0):
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6138 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2925: SHIPPED (140-280x, TS GQL) — a grouped aggregate keyed AND folded on the FAR node of a 3+-segment chain comes from the level walk (`chainGroupedFoldLevels`): `RETURN z.k AS g, sum(z.n)` 2075-2088 -> 7.3-7.8 ms, `count(z.k)` 1921-1923 -> 8.4-9.9, a COMPUTED key `z.n % 10 AS g, count(*)` 1063-1095 -> 6.6-7.7, `avg` + `max` together 2239-2278 -> 10.7-11.4, behind a far `WHERE` 2059-2095 -> 6.9-7.4. ~~OPEN: a computed START key (`a.n % 10 AS g, count(*)`, 851-894 ms on `chainGroupedCount`'s path walk)~~ FIXED at item 2926 (7 ms); OPEN: the 2-hop twins
+## Item 2925: SHIPPED (140-280x, TS GQL) — a grouped aggregate keyed AND folded on the FAR node of a 3+-segment chain comes from the level walk (`chainGroupedFoldLevels`): `RETURN z.k AS g, sum(z.n)` 2075-2088 -> 7.3-7.8 ms, `count(z.k)` 1921-1923 -> 8.4-9.9, a COMPUTED key `z.n % 10 AS g, count(*)` 1063-1095 -> 6.6-7.7, `avg` + `max` together 2239-2278 -> 10.7-11.4, behind a far `WHERE` 2059-2095 -> 6.9-7.4. ~~OPEN: a computed START key (`a.n % 10 AS g, count(*)`, 851-894 ms on `chainGroupedCount`'s path walk)~~ FIXED at item 2926 (7 ms); ~~OPEN: the 2-hop twins~~ FIXED at item 2927 (500 -> 8 ms)
 
 ### FOUND BY the census of grouped far-keyed shapes after item 2924
 

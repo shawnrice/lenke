@@ -1569,7 +1569,10 @@ export const detectChainGroupedFoldLevels = (
     return null;
   }
 
-  const shape = chainShapeOf(withoutWhere(m), 3);
+  // TWO SEGMENTS AND UP since item 2927 (it was three): no rung folded a far-keyed group at two hops (~500 ms).
+  // NOT ONE: one hop works and wins too (a computed key 128 -> 7 ms), but it puts this rung beside
+  // `groupedHopAggregate`, whose admission tests pin its exact route list; that precedence is its own item.
+  const shape = chainShapeOf(withoutWhere(m), 2);
 
   if (shape === null) {
     return null;

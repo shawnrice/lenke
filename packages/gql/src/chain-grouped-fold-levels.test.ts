@@ -111,6 +111,7 @@ const RETURNS = [
 
 describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => {
   for (const [label, match] of [
+    ['2 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) '],
     ['3 hops', H3],
     ['4 hops', H4],
   ] as const) {
@@ -169,7 +170,7 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
     expect(fusedError).toBe(generalError);
   });
 
-  test('declines: a start-side key or aggregate, two keys, a wrapped aggregate, ORDER BY, two hops', () => {
+  test('declines: a start-side key or aggregate, two keys, a wrapped aggregate, ORDER BY, one hop', () => {
     for (const text of [
       `${H3}RETURN a.k AS g, sum(z.n) AS s`,
       `${H3}RETURN z.k AS g, sum(a.n) AS s`,
@@ -177,7 +178,7 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
       `${H3}RETURN z.k AS g, sum(z.n) + 1 AS s`,
       `${H3}RETURN z.k AS g, sum(z.n) AS s ORDER BY s`,
       `${H3}WHERE a.n > 1 RETURN z.k AS g, sum(z.n) AS s`,
-      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
+      'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
     ]) {
       expect(routes(text)).not.toContain('chainGroupedFoldLevels');
     }
