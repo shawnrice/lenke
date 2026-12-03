@@ -18,6 +18,7 @@ import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { objectKeyInterner } from './rows.js';
+import { numArg } from './scalars.js';
 import { isNullish } from './values.js';
 
 type EdgeHop = {
@@ -197,6 +198,23 @@ const EDGE_AGGS: ReadonlySet<string> = new Set(['count', 'sum', 'avg', 'min', 'm
  * Admitted: `count` / `sum` / `avg` / `min` / `max`, not DISTINCT, not `count(*)` (item 2992's and the grouped hop rungs'
  * shape). Declined: everything `edgeHopOf` declines.
  */
+/** Item 3039: a streamed `count` / `sum` / `avg`'s answer, or `undefined` for the list-buffered reducers. */
+const streamed = (name: string, sum: number, n: number): unknown => {
+  if (name === 'count') {
+    return n;
+  }
+
+  if (name === 'sum') {
+    return sum;
+  }
+
+  if (name === 'avg') {
+    return n === 0 ? null : sum / n;
+  }
+
+  return undefined;
+};
+
 export const detectEndKeyedEdgeAggregate = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -259,8 +277,15 @@ export const detectEndKeyedEdgeAggregate = (
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const groupId = objectKeyInterner();
-    const groups = new Map<unknown, { key: unknown; values: unknown[] }>();
-    const groupOf = new Map<Vertex, { key: unknown; values: unknown[] }>();
+    // Item 3039: `count` / `sum` / `avg` fold AS THEY GO (`sum` / `n`), not into a value list per group (1.6M numbers at
+    // 200,000 nodes / fanout 8). Exact: `aggregateOverValues`' number path is a left fold from `0` adding `numArg(v)`
+    // in list order, and the edges arrive in that same order; `count` counts the non-null values. A `sum` / `avg`
+    // value that is not a plain number (a temporal, a list, a string: the finisher's special or raising cases)
+    // DECLINES the whole query at run time, so the general path answers it. `min` / `max` keep the list.
+    const streaming = name === 'count' || name === 'sum' || name === 'avg';
+    type Group = { key: unknown; values: unknown[]; sum: number; n: number };
+    const groups = new Map<unknown, Group>();
+    const groupOf = new Map<Vertex, Group>();
 
     for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
       const a = hop.out ? edge.from : edge.to;
@@ -285,7 +310,7 @@ export const detectEndKeyedEdgeAggregate = (
         group = groups.get(id);
 
         if (group === undefined) {
-          group = { key, values: [] };
+          group = { key, values: [], sum: 0, n: 0 };
           groups.set(id, group);
         }
 
@@ -297,17 +322,29 @@ export const detectEndKeyedEdgeAggregate = (
       // Nullish values are dropped before the finisher, exactly as the general path's `nonNull` filter drops them.
       const value = argFn(env);
 
-      if (!isNullish(value)) {
+      if (isNullish(value)) {
+        continue;
+      }
+
+      if (!streaming) {
         group.values.push(value);
+      } else if (name === 'count') {
+        group.n += 1;
+      } else if (typeof value === 'number') {
+        group.sum += numArg(value);
+        group.n += 1;
+      } else {
+        return null;
       }
     }
 
     // Columns in PROJECTION order: column order is observable.
-    return [...groups.values()].map(({ key, values }): Row => {
+    return [...groups.values()].map(({ key, values, sum, n }): Row => {
       const row: Row = {};
 
       for (const [i, out] of names.entries()) {
-        row[out] = i === keyAt ? key : aggregateOverValues(name, values, 0);
+        row[out] =
+          i === keyAt ? key : (streamed(name, sum, n) ?? aggregateOverValues(name, values, 0));
       }
 
       return row;

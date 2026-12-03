@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3039: SHIPPED (MEMORY, TS GQL) — item 3014's one-hop edge aggregate folds `count` / `sum` / `avg` as it goes instead of buffering a value list per group: warm query peak 46.9-47.9 -> 31.3-33.0 MiB at 200,000 nodes / fanout 8, time flat. Chosen from a re-census that kept only DETERMINISTIC rows (item 3038's rule)
+
+### PICKING A TARGET THE INSTRUMENT CAN SEE
+
+Item 3038 showed some rows' peaks are GC-bimodal (6-131 MiB), so no change to them is measurable. Five warm reads
+each sorted the candidates:
+
+```text
+    1h sum(r.w) grouped by a.k        47.8 47.3 48.1 47.8 49.7       deterministic  <- THIS ITEM
+    3h a.k, sum(z.n)                  70.0 71.2 71.9 71.9 72.4       deterministic  open
+    3h z.k, count(DISTINCT a.k)      112.5 113.7 112.7 106.1 105.5   deterministic  open
+    3h z.k, count(DISTINCT a)          6 .. 131                      BIMODAL (item 3038)
+```
+
+### THE CHANGE (`detectEndKeyedEdgeAggregate` / `streamed`, `packages/gql/src/executor/edge-key-grouped.ts`)
+
+The rung pushed every non-null edge value into its group's list (1.6M numbers at scale) and finished each list with
+`aggregateOverValues`. For `count` / `sum` / `avg` it now keeps `sum` and `n` per group, and it is EXACT:
+
+- `aggregateOverValues`' number path for `sum` / `avg` is `values.reduce((s, v) => s + numArg(v), 0)`, a left fold
+  from `0` in list order. The edges arrive in that same order, and the running sum adds `numArg(value)`, which
+  collapses `-0` the same way.
+- `count` counts the non-null values.
+- An empty `avg` group is `null`, as before.
+
+A `sum` / `avg` value that is NOT a plain number (a temporal, a list, a string: the finisher's special or raising
+cases) DECLINES THE WHOLE QUERY at run time, so the general path answers and raises as it always did. `min` / `max`
+keep the list, because their tie and NaN rules live in `extremumFold`.
+
+### MEASURED (each read ALONE in its own cgroup scope, warm; time each row alone)
+
+```text
+    query peak (MiB)   PRE  47.9 47.7 46.9 47.0         POST  32.5 31.9 31.3 33.0 31.5
+    time (ms)          PRE  486.1 485.1                 POST  455.5 473.4       (flat)
+```
+
+The remaining ~32 MiB is the per-vertex `groupOf` Map (200,000 entries) and the edge walk itself.
+
+### TEETH
+
+`end-keyed-edge-aggregate.test.ts` (43, unchanged) already covers count / sum / avg / min / max, nulls, and a STRING
+weight that must raise, which now exercises the run-time decline. Mutants, 16G cap: a non-number folded instead of
+declined, 7 fail; `avg` dividing the wrong way, 5; `count` answering 0, 8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8249 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3038: NOT DEMONSTRATED, REVERTED (MEMORY, TS GQL) — interning the start-keyed fold's DISTINCT keys to integers in the far pass (no `valueKey` string array) showed NO measurable peak change: the row's warm peak is BIMODAL, 6-131 MiB in both arms. Also CORRECTS item 3037's "stable" reading of this row. A collision test is kept
 
 ### WHAT WAS TRIED
@@ -134213,7 +134260,7 @@ run. Set `COLD=1` for the old behaviour. Three warm reads per row now agree to w
     2h z.k, count(DISTINCT b)          8.2   2.0   2.3
     2h WHERE z.n > a.n                36.2   6.3   8.0
     2h DISTINCT key pairs             14.7  17.5  13.8
-    1h sum(r.w) grouped by a.k        47.8  49.7  48.4     open (item 3014: a value LIST per group)
+    1h sum(r.w) grouped by a.k        47.8  49.7  48.4     TAKEN by item 3039 (32)
     3h z.k grouped count               3.0   3.5   3.7
     3h WHERE a <> z                    6.7   6.6   6.2
     3h z.k, count(DISTINCT a)        128.6 130.6 128.4     ~~open, the largest~~ BIMODAL 6-131 over 13 more reads (item 3038): not a stable target
