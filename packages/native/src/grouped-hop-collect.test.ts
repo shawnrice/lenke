@@ -158,7 +158,10 @@ suite('the grouped-HOP rung collects them too (item 554)', () => {
     // An aggregate over the NON-keyed end — `refsOnlyVar`, which item 553 widened to cover the
     // collected accumulators and which this item makes load-bearing.
     agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, collect(a.age) AS l');
-    agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, sum(a.age) AS s');
+    // Item 3053: this one-hop sum over the OTHER end now takes the reversed start-keyed fold, which weights each
+    // start's value by its walks, so it meets native under item 2401's precision contract (11.9 against
+    // 11.899999999999999), in key order.
+    agreeFloat('MATCH (a)-[:K]->(b) RETURN b.tag AS k, sum(a.age) AS m');
   });
 });
 

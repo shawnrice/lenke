@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3053: SHIPPED (3-9x, TS GQL) — item 2983's reversed start-keyed fold (a FAR-keyed group over START values) takes ONE hop under item 3019's gate: one-hop `RETURN z.k, count(DISTINCT a.k)` 1,178 -> 182 ms, `sum(a.n)` 1,027 -> 122, `max(a.n)` 1,003 -> 113, a labelled `avg` 375 -> 127, at 200,000 nodes / fanout 8; identical answers. Item 3050's census row
+
+### THE GAP
+
+Item 3019 opened the START-keyed fold to one hop where both one-hop grouped rungs decline (`groupedHopAggregate`,
+`groupHopShortcut`). The REVERSED variant, `detectReversedStartGroupedFold` (item 2983: a far-keyed group over start
+values, as the start-keyed fold of the reversed chain), kept the fold's default floor of two segments. So one-hop
+`RETURN z.k, <agg>(a.x)` compiled NO rung at all (a routes listing showed none) and took the general path, while its
+two-hop twin took `chainStartGroupedFold`.
+
+### THE CHANGE
+
+`detectReversedStartGroupedFold` takes a `minHops`. `compileLinear` passes item 3019's exact gate:
+`hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2`. A one-hop shape either grouped rung answers
+keeps it: a far-keyed `count(*)` stays on the level fold, and a near-keyed aggregate stays `groupedHopAggregate`.
+`stddev_pop` is not a fold aggregate and stays general (the census's 1,364 ms row is NOT taken).
+
+### MEASURED (median of 7 warm reps POST, 3 PRE; both arms in their own process; answer fingerprints)
+
+```text
+                                                              PRE      POST
+    1h RETURN z.k, count(DISTINCT a.k)                     1178.4     181.8   equal
+    1h RETURN z.k, sum(a.n)                                1027.0     122.3   equal
+    1h RETURN z.k, max(a.n)                                1002.9     112.5   equal
+    (a:Q)-[:E]->(z:P) RETURN z.k, avg(a.n)                  374.8     127.1   equal
+    1h RETURN z.k, count(*)   (control, the level fold)      36.3      36.7   equal
+```
+
+### TEETH
+
+- `one-hop-reversed-start-fold.test.ts` (new, 29 tests): four heads (labels on either side, a reversed arrow, a second
+  edge type) × seven aggregates (`sum`, `min`, `max`, `avg`, `count(x)`, `count(DISTINCT)`, `sum(DISTINCT)`). Each is
+  asserted to take `chainStartGroupedFold` and compared as a multiset against an always-true both-ends conjunct, which
+  the fold declines. Another test pins that a shape a one-hop grouped rung answers keeps it. The fixture has a
+  self-loop, parallel edges, absent keys and values, and far keys splitting `1` / `'1'` and `0` / `-0`.
+- Mutants, 16G cap: the gate always 2, 28 fail; always 1, 2 (the kept-route test).
+- native `grouped-hop-collect.test.ts`: `sum(a.age)` grouped by the far tag now takes the fold, so it is compared to item
+  2401's precision contract (`agreeFloat`, key order). It reads `11.9` against native's `11.899999999999999`, as item
+  3045's sibling rows were.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8400 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3052: SHIPPED (24-26x, TS GQL) — item 3013's per-middle key-equality count takes `<>` too, as (walks with BOTH keys non-null) − (equal walks): two-hop `WHERE a.k <> z.k RETURN count(*)` 6,854 -> 290 ms, a computed `z.k <> a.n % 50` 7,230 -> 283, at 200,000 nodes / fanout 8; identical counts. Item 3050's census row
 
 ### THE SEMANTICS, CHECKED IN THE ENGINE FIRST
@@ -134286,7 +134329,7 @@ per-walk path? The rows over ~300 ms:
     2h RETURN DISTINCT a.n, z.n              2514      (11.4M rows: the output itself; not a lever)
     2h WITH DISTINCT a, z RETURN count(*)    1984      (item 2982's shape; it read ~27x faster once)
     1h RETURN z.k, stddev_pop(a.n)           1364
-    1h RETURN z.k, count(DISTINCT a.k)       1062      (the TWO-hop form reads 216)
+    1h RETURN z.k, count(DISTINCT a.k)       1062      (the TWO-hop form reads 216)  TAKEN item 3053 (182)
     1h RETURN DISTINCT a.k, z.k               349      (the two-hop form, item 3049, reads 134)
     1h ORDER BY z.n DESC LIMIT 10             325
     COUNT { } summed per group                306

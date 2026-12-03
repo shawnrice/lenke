@@ -3651,7 +3651,17 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
             clauses,
           ) ??
           // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
-          groupedSortedOrPaged(detectReversedStartGroupedFold, fast, clauses) ??
+          groupedSortedOrPaged(
+            (c, cc) =>
+              detectReversedStartGroupedFold(
+                c,
+                cc,
+                // Item 3053: item 3019's one-hop gate, so a one-hop shape either grouped rung answers keeps it.
+                hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
+              ),
+            fast,
+            clauses,
+          ) ??
           // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of
           // the reversed chain.
           groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??

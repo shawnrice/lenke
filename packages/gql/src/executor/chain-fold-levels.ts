@@ -3908,10 +3908,14 @@ export const reversedChainMatch = (m: Clause): Clause | null => {
 export const detectReversedStartGroupedFold = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  // Item 3053: ONE hop under item 3019's gate (both one-hop grouped rungs decline), as the unreversed fold has it.
+  minHops = 2,
 ): RowsFn | null => {
   const reversed = clauses.length === 2 ? reversedChainMatch(clauses[0]) : null;
 
-  return reversed === null ? null : detectChainStartGroupedFold([reversed, clauses[1]], compiled);
+  return reversed === null
+    ? null
+    : detectChainStartGroupedFold([reversed, clauses[1]], compiled, minHops);
 };
 
 export { chainShapeOf, walksFromStart };
