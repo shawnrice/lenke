@@ -126,7 +126,14 @@ suite('the grouped-HOP rung collects them too (item 554)', () => {
   });
 
   test('the refusals that are not about order', () => {
-    agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, count(DISTINCT b.age) AS d');
+    // As a MULTISET (item 2938): the TS level fold now answers this one-hop DISTINCT group (`groupedHopAggregate`
+    // declines it), and its GROUP order is first-seen in vertex order rather than the walk's. Group order of an
+    // unordered result is unspecified (2026-11-22); the VALUES are what must agree, and they do.
+    const q = 'MATCH (a)-[:K]->(b) RETURN b.tag AS k, count(DISTINCT b.age) AS d';
+    const rows = (r: unknown): string[] =>
+      (r as Record<string, unknown>[]).map((x) => JSON.stringify(x)).sort();
+
+    expect(rows(tsQuery(tsGraph, q))).toEqual(rows(nativeGraph.query(q)));
     // An aggregate over the NON-keyed end — `refsOnlyVar`, which item 553 widened to cover the
     // collected accumulators and which this item makes load-bearing.
     agree('MATCH (a)-[:K]->(b) RETURN b.tag AS k, collect(a.age) AS l');

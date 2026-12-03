@@ -184,3 +184,44 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
     }
   });
 });
+
+/**
+ * Item 2938: ONE HOP, but only where `groupedHopAggregate` declines. Its admission tests pin its exact routes, so a
+ * one-hop group it answers keeps it; what it declines (a computed key, DISTINCT, a start WHERE, ORDER BY) took no
+ * rung at all, and the level fold takes it now. Compared against the general path (a conjunct reading BOTH ends).
+ */
+describe('one hop, where groupedHopAggregate declines (item 2938)', () => {
+  const H1 = 'MATCH (a:P)-[:E]->(z:P) ';
+
+  for (const [where, ret] of [
+    [undefined, 'z.n % 4 AS g, sum(z.n) AS s'],
+    [undefined, 'z.k AS g, count(DISTINCT z.n) AS d'],
+    [undefined, 'z.k AS g, sum(DISTINCT z.n) AS d'],
+    ['a.n > 6', 'z.k AS g, sum(z.n) AS s'],
+    [undefined, 'z.k AS g, sum(z.n) AS s ORDER BY s DESC, g LIMIT 3'],
+  ] as const) {
+    const text = `${H1}${where === undefined ? '' : `WHERE ${where} `}RETURN ${ret}`;
+    const general = `${H1}WHERE ${where === undefined ? '' : `${where} AND `}(a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) RETURN ${ret}`;
+
+    test(`${text.slice(H1.length)}: takes the level fold, the general path's answer`, () => {
+      expect(routes(text)).toEqual(['chainGroupedFoldLevels']);
+
+      if (ret.includes('ORDER BY')) {
+        // Positional, with a `-0` group key read as `0`: `-0` and `0` are one group, and which member REPRESENTS
+        // it is first-seen, which is walk order (unspecified, 2026-11-22).
+        const line = (rows: readonly Row[]): string[] =>
+          rows.map((r) => JSON.stringify(r, (_k, v: unknown) => (Object.is(v, -0) ? 0 : v)));
+
+        expect(line(run(text))).toStrictEqual(line(run(general)));
+      } else {
+        expect(bag(run(text))).toStrictEqual(bag(run(general)));
+      }
+    });
+  }
+
+  test('a one-hop group groupedHopAggregate answers keeps exactly that route', () => {
+    for (const ret of ['z.k AS g, sum(z.n) AS s', 'z.k AS g, avg(z.n) AS m, max(z.n) AS x']) {
+      expect(routes(`${H1}RETURN ${ret}`)).toEqual(['groupedHopAggregate']);
+    }
+  });
+});

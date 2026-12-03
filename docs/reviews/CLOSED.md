@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2938: SHIPPED (5-12x, TS GQL) — the far-keyed grouped level fold takes ONE-hop groups that `groupedHopAggregate` declines: at 200,000 nodes, `RETURN z.n % 10 AS g, sum(z.n)` 491 -> 39 ms, `count(DISTINCT z.n)` 765-785 -> 80-83, `sum(DISTINCT)` 748-800 -> 74-75, behind a start WHERE 294-297 -> 57-60, an ordered top 5 480-498 -> 46-47. OPEN: the shapes `groupedHopAggregate` DOES answer (`z.k AS g, sum(z.n)` 229-250 ms) would be ~5x faster on the fold too: a precedence change against its pinned admission tests
+
+### THE CHANGE
+
+- `chain-fold-levels.ts`: `detectChainGroupedFoldLevels` takes `minSegments` (default 2, item 2927's floor).
+- `rewrites.ts`: `compileLinear` computes `groupedHopAggregate` first and passes ONE only when it is `null`. So the two
+  never both answer a one-hop group, and every shape `groupedHopAggregate` answers keeps exactly its route. Item
+  2927 had refused one hop because six of `groupedHopAggregate`'s admission tests pin its exact route lists; with
+  this condition none of them moves, and the gql suite passed unchanged.
+
+### ONE NATIVE TEST COMPARED GROUP ORDER, AND NOW COMPARES THE MULTISET
+
+`grouped-hop-collect.test.ts` (item 554) compares TS and native as SEQUENCES, because its `collect` cases test
+walk order. Its `count(DISTINCT)` line sits in "the refusals that are not about order". This rung now answers that
+line, in first-seen VERTEX order, and its two groups came back swapped against native with identical values. Group
+order of an unordered result is unspecified (2026-11-22), so that one line compares as a multiset, with the reason
+recorded. Its `collect` cases are untouched.
+
+### MEASURED (TS GQL, 200,000 nodes, fanout 4, median of 3, two alternated rounds; output bytes identical)
+
+```text
+                                                    PRE            POST
+    z.n % 10 AS g, sum(z.n)                         491.1 / 491.0   38.9 / 39.4
+    z.k AS g, count(DISTINCT z.n)                   784.5 / 764.6   80.2 / 82.6
+    z.k AS g, sum(DISTINCT z.n)                     799.5 / 748.0   74.5 / 74.1
+    WHERE a.n > 100000: z.k, sum(z.n)               293.9 / 297.1   57.0 / 60.1
+    z.k, sum ORDER BY s DESC, g LIMIT 5             479.9 / 497.5   46.3 / 46.6
+    z.k AS g, sum(z.n)  (ctl: groupedHopAggregate)  239.4 / 228.7  244.6 / 249.8
+```
+
+### TEETH
+
+`chain-grouped-fold-levels.test.ts` gains a one-hop block. The five newly admitted shapes must take EXACTLY
+`chainGroupedFoldLevels` and match the general path (forced by a conjunct reading both ends). The ordered one
+compares positionally, with a `-0` group key read as `0`, since which of `-0` / `0` represents their group is walk
+order. The two shapes `groupedHopAggregate` answers must keep EXACTLY that route. Item 2937's parity matrix already
+enumerates one-hop chains: 986 / 0.
+
+Mutants, whole gql suite, 16G cap:
+
+```text
+    floor always one (overlap)    9 fail
+    floor always two              5 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0. No Rust change.
+
 ## Item 2937: COVERAGE (TS vs native) — an enumerated parity MATRIX for the chain fold family of items 2918-2936, which no fuzzer generates: 986 queries, 0.3 s, all agree. Re-introducing five real defects from those items fails it every time, INCLUDING item 2935's wrong answer that `bun run fuzz` passed over
 
 ### WHY
@@ -134714,7 +134762,7 @@ Mutants, whole gql suite, 16G cap, on a clean baseline:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6188 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms; it works there too, but sits beside `groupedHopAggregate`), and ~~START- or middle-keyed sums~~ (START FIXED at item 2928, MIDDLE at item 2931) (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
+## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (~~a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms~~ FIXED item 2938 where `groupedHopAggregate` declines; the shapes it answers remain), and ~~START- or middle-keyed sums~~ (START FIXED at item 2928, MIDDLE at item 2931) (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
 
 ### PRICED, THEN ONE FLOOR CHOSEN
 

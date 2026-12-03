@@ -1642,6 +1642,9 @@ const groupedFoldAggOf = (expr: Expr, farVar: string): GroupedFoldAgg | null => 
 export const detectChainGroupedFoldLevels = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  // ONE when `compileLinear` has established that `groupedHopAggregate` declines the shape (item 2938), so the two
+  // never both answer a one-hop group; TWO otherwise (item 2927's floor).
+  minSegments = 2,
 ): RowsFn | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
@@ -1667,7 +1670,7 @@ export const detectChainGroupedFoldLevels = (
   // TWO SEGMENTS AND UP since item 2927 (it was three): no rung folded a far-keyed group at two hops (~500 ms).
   // NOT ONE: one hop works and wins too (a computed key 128 -> 7 ms), but it puts this rung beside
   // `groupedHopAggregate`, whose admission tests pin its exact route list; that precedence is its own item.
-  const shape = chainShapeOf(withoutWhere(m), 2);
+  const shape = chainShapeOf(withoutWhere(m), minSegments);
 
   if (shape === null) {
     return null;

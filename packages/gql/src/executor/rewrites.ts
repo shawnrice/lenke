@@ -3158,6 +3158,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    */
   const chainFoldLevels = detectChainFoldLevels(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
+  const groupedHopAggregate = detectGroupedHopAggregate(fast, clauses);
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline
   // could hand the query to an index seek on the end it does not drive are exactly the shapes where
@@ -3202,9 +3203,15 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     hop2GroupedCount: detectHop2GroupedCount(fast, clauses),
     chainGroupedLevels,
     // Only when `chainGroupedLevels` declines, so the shapes it takes keep exactly their route (item 2925).
+    // ONE HOP only where `groupedHopAggregate` declines (item 2938): its admission tests pin its exact routes, and a
+    // shape it answers keeps it. What it declines (a computed key, DISTINCT, a start WHERE, ORDER BY) took no rung.
     chainGroupedFoldLevels:
       chainGroupedLevels === null
-        ? groupedSortedOrPaged(detectChainGroupedFoldLevels, fast, clauses)
+        ? groupedSortedOrPaged(
+            (c, cc) => detectChainGroupedFoldLevels(c, cc, groupedHopAggregate === null ? 1 : 2),
+            fast,
+            clauses,
+          )
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     chainStartGroupedFold:
@@ -3225,7 +3232,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     nodeAggregate: detectNodeAggregate(fast, clauses),
     multiNodeAggregate: detectMultiNodeAggregate(fast, clauses),
     groupedNodeAggregate: detectGroupedNodeAggregate(fast, clauses),
-    groupedHopAggregate: detectGroupedHopAggregate(fast, clauses),
+    groupedHopAggregate,
     writes: clauses.some((clause) => WRITE_CLAUSES.has(clause.kind)),
   };
 };
