@@ -43,8 +43,25 @@ jobs:
         with:
           workspaces: crates/lenke-engine
 
+      # RETRIED (2026-12-02): on a bad GitHub / registry day `bun install` hangs ~5 min and dies with a
+      # registry error (`No version matching "^4.1.5" found for specifier "vitest"`, `Integrity check failed
+      # for tarball: @nx/devkit`) while the same lockfile installs fine minutes later. Seven of one day's
+      # failed runs were this, not the code. Three attempts with backoff; the cache is cleared between
+      # attempts because an integrity failure means a bad tarball, which a re-download fixes.
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            echo "::warning title=bun install::attempt $attempt failed; clearing the package cache and retrying"
+            bun pm cache rm || true
+            sleep $((attempt * 20))
+          done
+          echo "::error title=bun install::failed after 3 attempts"
+          exit 1
 
       # Build first: each package exports its types from dist/, and the root
       # typecheck has no source-path mapping, so `check`'s tsc only resolves
@@ -85,6 +102,17 @@ jobs:
       # step here. @lenke/node is excluded for the reason given at Build.
       - name: Test
         run: bunx nx run-many -t test --exclude @lenke/node,lenke-engine,lenke-engine-core
+
+      # The differential fuzzer RETRIES a divergent random seed with a fresh one and logs the divergent one
+      # (packages/native/src/differential-fuzz.test.ts). It is also raised as a `::warning` annotation and written
+      # to this job's summary; the full log is kept here so a passing run does not lose it.
+      - name: Upload fuzz divergence log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-divergences
+          path: packages/native/fuzz-divergences.log
+          if-no-files-found: ignore
 
       # FFI canary: prove the cdylib built above loads and round-trips over bun:ffi.
       - name: FFI smoke test
@@ -205,8 +233,25 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/node
+      # RETRIED (2026-12-02), as in the job above: on a bad GitHub / registry day `bun install` hangs ~5 min and dies with a
+      # registry error (`No version matching "^4.1.5" found for specifier "vitest"`, `Integrity check failed
+      # for tarball: @nx/devkit`) while the same lockfile installs fine minutes later. Seven of one day's
+      # failed runs were this, not the code. Three attempts with backoff; the cache is cleared between
+      # attempts because an integrity failure means a bad tarball, which a re-download fixes.
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            echo "::warning title=bun install::attempt $attempt failed; clearing the package cache and retrying"
+            bun pm cache rm || true
+            sleep $((attempt * 20))
+          done
+          echo "::error title=bun install::failed after 3 attempts"
+          exit 1
       # `nx build @lenke/node` runs `napi build --platform --release --esm`
       # and (via ^build) builds the @lenke/native dep the test imports. The
       # RUSTFLAGS override replaces the config's per-target `target-cpu` so a

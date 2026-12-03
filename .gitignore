@@ -210,3 +210,6 @@ research/iso-39075/artifacts/
 # it (target/pristine-exec-*.rs, still tracked; .gitignore does not untrack what is already
 # tracked). Found at item 2370, after four .bak copies of engine sources reached a commit.
 /target/
+
+# The differential fuzzer's log of divergent seeds (CI uploads it as an artifact).
+fuzz-divergences.log
