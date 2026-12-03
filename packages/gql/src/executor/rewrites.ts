@@ -128,6 +128,7 @@ import {
 } from './hop2-projection.js';
 import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equality-count.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
+import { detectMiddleDistinctProjection } from './middle-distinct-projection.js';
 import {
   detectGroupedNodeAggregate,
   detectGroupedNodeCount,
@@ -3539,7 +3540,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       : null;
   const hopAggregateRaw = detectGroupedHopAggregate(fast, clauses);
   const keyPairProjection =
-    chainGroupedLevels === null ? detectDistinctKeyPairProjection(fast, clauses) : null;
+    chainGroupedLevels === null
+      ? (detectDistinctKeyPairProjection(fast, clauses) ??
+        // Item 3050: a two-hop `RETURN DISTINCT <expr on the middle>`, from two degree tests per middle vertex.
+        detectMiddleDistinctProjection(fast, clauses))
+      : null;
   const groupedHopAggregate = farGroupedFold === null ? hopAggregateRaw : null;
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline

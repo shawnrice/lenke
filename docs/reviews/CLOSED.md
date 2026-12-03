@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3050: SHIPPED (50-87x, TS GQL) — a two-hop `RETURN DISTINCT <expr on the MIDDLE>` from two degree tests per middle vertex, ahead of `hop2Projection`'s per-walk enumeration: `RETURN DISTINCT b.k` 2,182 -> 25 ms, a labelled `b.n % 1000` 1,223 -> 24, at 200,000 nodes / fanout 8; identical answers. Also: a fresh census of the neighbours of fast shapes, priced below
+
+### THE CENSUS (`packages/native/gql-census-3050.ts`, 30 rows, one warm run each)
+
+The question: which shapes sit NEXT TO a fast rung (another spelling, a projection instead of a count) and ride a
+per-walk path? The rows over ~300 ms:
+
+```text
+    2h RETURN z.k, avg(b.n)                  8468 ms   (a MIDDLE aggregate grouped by the far key)
+    2h WHERE a.k <> z.k RETURN count(*)      3191      (the `=` twin, item 3013, is ~32)
+    2h RETURN DISTINCT b.k                   2615      <- THIS ITEM (its count twin `b.k, count(*)` is 46)
+    2h RETURN DISTINCT a.n, z.n              2514      (11.4M rows: the output itself; not a lever)
+    2h WITH DISTINCT a, z RETURN count(*)    1984      (item 2982's shape; it read ~27x faster once)
+    1h RETURN z.k, stddev_pop(a.n)           1364
+    1h RETURN z.k, count(DISTINCT a.k)       1062      (the TWO-hop form reads 216)
+    1h RETURN DISTINCT a.k, z.k               349      (the two-hop form, item 3049, reads 134)
+    1h ORDER BY z.n DESC LIMIT 10             325
+    COUNT { } summed per group                306
+```
+
+### THE CHANGE (new module `executor/middle-distinct-projection.ts`; `compileLinear`)
+
+A middle `b` lies on some walk exactly when:
+
+- it carries its label;
+- it has a qualifying edge IN from a start;
+- it has a qualifying edge OUT to a far vertex.
+
+That is one early-exit scan of each adjacency in the cached CSR tables, with label masks resolved once per vertex
+(items 3017 / 3023). The item's value is keyed by `objectKeyInterner`. The rung shares item 3049's precedence slot:
+`hop2Projection` is null when it admits. Scope: exactly two typed hops, ONE projected item reading only the middle,
+and no `WHERE`, sort or page.
+
+### MEASURED (median of 5 warm reps, both arms in their own process, answer fingerprints)
+
+```text
+                                                                 PRE      POST    rows
+    (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN DISTINCT b.k          2181.5     25.1     98   equal
+    (a:Q)-[:E]->(b)-[:E]->(z:Q)   RETURN DISTINCT b.n % 1000   1223.2     24.3   1000   equal
+    ... RETURN b.k, count(*)      (control, another rung)        45.1     37.6     98   equal
+```
+
+### TEETH (`middle-distinct-projection.test.ts`, new, 6 tests)
+
+The fixture has SELF-LOOPS: one middle's only edges are a single loop, so the walk reuses an edge. It also has
+PARALLEL edges, two edge types, labels on a subset, and middle values splitting `1` / `'1'`, `0` / `-0`, `NaN`, equal
+lists, and absent keys. Five shapes are each asserted to take the slot and NOT `hop2Projection`, and are compared as
+multisets against an always-true three-node conjunct (declined). The shapes cover both directions on either side, an
+element-valued item and a computed one. Declines are pinned.
+
+Mutants, 16G cap:
+
+| Mutant               | Failures                                                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| no in-edge test      | 1                                                                                                                                                         |
+| no out-edge test     | 2                                                                                                                                                         |
+| start label ignored  | 1                                                                                                                                                         |
+| raw-value key        | 1                                                                                                                                                         |
+| middle label ignored | 0 at first, because the labelled shape projected `b.n % 4`, whose values the `Q` middles already covered. Projecting `b.n`, unique per vertex, made it 1. |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8283 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3049: SHIPPED (16-28x, TS GQL) — two-hop `RETURN DISTINCT <start key>, <far key>` emits item 3025's per-middle (start key, far key) cells as ROWS, ahead of `hop2Projection`'s per-walk enumeration: 3,766 -> 134 ms at 200,000 nodes / fanout 8 (9,604 rows), a reversed hop 2,526 -> 128, a selective label with a computed key 1,557 -> 96; identical answers
 
 ### THE GAP (item 3045's census row)
