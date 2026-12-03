@@ -6,7 +6,7 @@ import { chainCsrFor } from './count-shortcut.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
 type EdgeHopStep = Extract<Step, { kind: 'outE' | 'inE' | 'bothE' }>;
-type Reducer = 'sum' | 'mean' | 'min' | 'max';
+export type Reducer = 'sum' | 'mean' | 'min' | 'max';
 
 /**
  * `V()[.hasLabel(L)].<hops>.values(k).<sum|mean|min|max>()` from FORWARD WALK COUNTS (item 2951), for the chains
@@ -139,7 +139,8 @@ const edgeFold = (
   return fold(edges, Float64Array.from(weights), key, reducer);
 };
 
-const fold = (
+/** EXPORTED for item 2962's tag-compare tails, which fold far vertices with the same gates. */
+export const fold = (
   vtx: readonly { properties: Readonly<Record<string, unknown>> }[],
   c: Float64Array,
   key: string,

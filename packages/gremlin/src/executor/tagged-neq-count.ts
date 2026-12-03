@@ -2,9 +2,24 @@ import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { type Reducer, fold } from './walk-count-reduce.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
 type Csr = { flat: ArrayLike<number>; off: ArrayLike<number>; len: ArrayLike<number> };
+
+/**
+ * What follows the `where` (item 2962): a bare `count()` (items 2960-2961), or a TAIL over the far vertices —
+ * `dedup().count()`, or `[dedup().]values(k).<sum|mean|min|max>()`.
+ */
+type Tail =
+  | { readonly kind: 'count' }
+  | { readonly kind: 'distinctCount' }
+  | {
+      readonly kind: 'reduce';
+      readonly key: string;
+      readonly reducer: Reducer;
+      readonly distinct: boolean;
+    };
 
 /** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */
 const bare = (step: Step, allowed: readonly string[] = []): boolean =>
@@ -45,7 +60,7 @@ export const taggedNeqCount = (plan: Plan, graph: Graph): unknown[] | undefined 
     return undefined;
   }
 
-  const { label, hops, op } = shape;
+  const { label, hops, op, tail } = shape;
 
   if (graph.multiTypeEdgeCount !== 0 && hops.some((h) => h.labels.length !== 1)) {
     return undefined;
@@ -56,6 +71,10 @@ export const taggedNeqCount = (plan: Plan, graph: Graph): unknown[] | undefined 
   const n = vtx.length;
   const k = hops.length;
   const isStart = (v: number): boolean => label === undefined || vtx[v].labels.has(label);
+
+  if (tail.kind !== 'count') {
+    return farTail(tables, vtx, label, op, tail);
+  }
 
   // TWO hops keep item 2960's direct loop: the general recurrence below measured 1.8 -> 4.2 ms on it (item 2961).
   if (k === 2) {
@@ -109,6 +128,90 @@ const edgesBack = (second: readonly Csr[], x: number, s: number): number => {
   }
 
   return back;
+};
+
+/** The k-walks INTO each vertex from the starts: a forward sweep over every hop's tables. */
+const forwardWalks = (
+  tables: readonly (readonly Csr[])[],
+  n: number,
+  isStart: (v: number) => boolean,
+): Float64Array => {
+  let p = new Float64Array(n);
+
+  for (let v = 0; v < n; v += 1) {
+    p[v] = isStart(v) ? 1 : 0;
+  }
+
+  for (const hop of tables) {
+    const next = new Float64Array(n);
+
+    for (const { flat, off, len } of hop) {
+      for (let v = 0; v < n; v += 1) {
+        const w = p[v];
+
+        for (let j = off[v], end = off[v] + len[v]; w !== 0 && j < end; j += 1) {
+          next[flat[j]] += w;
+        }
+      }
+    }
+
+    p = next;
+  }
+
+  return p;
+};
+
+/**
+ * THE FAR-VERTEX TAILS (item 2962): `…where(neq(t) | eq(t))` then `dedup().count()` or `[dedup().]values(k).<reducer>()`.
+ * A far vertex `z` is reached by `C(z)` traversers that pass the `where`:
+ *
+ * - `neq`: every k-walk INTO `z` from a start (a forward sweep), less the closed walks at `z` when `z` is itself a
+ *   start (those are exactly the walks whose far end equals their tag);
+ * - `eq`: the closed walks at `z`, and only for a start.
+ *
+ * `dedup()` keeps each `z` with `C(z) > 0` once. The fold is item 2951's (`fold`), so `sum` / `mean` keep item
+ * 2948's exactness gate and `min` / `max` refuse `-0`.
+ */
+const farTail = (
+  tables: readonly (readonly Csr[])[],
+  vtx: readonly { labels: ReadonlySet<string>; properties: Readonly<Record<string, unknown>> }[],
+  label: string | undefined,
+  op: 'eq' | 'neq',
+  tail: Exclude<Tail, { kind: 'count' }>,
+): unknown[] | undefined => {
+  const n = vtx.length;
+  const isStart = (v: number): boolean => label === undefined || vtx[v].labels.has(label);
+  const c = new Float64Array(n);
+
+  if (op === 'neq') {
+    c.set(forwardWalks(tables, n, isStart));
+  }
+
+  for (let z = 0; z < n; z += 1) {
+    if (isStart(z)) {
+      const closed = closedWalks(tables, z, z, 0);
+
+      c[z] = op === 'neq' ? c[z] - closed : closed;
+    }
+  }
+
+  if (tail.kind === 'distinctCount' || tail.distinct) {
+    for (let z = 0; z < n; z += 1) {
+      c[z] = c[z] === 0 ? 0 : 1;
+    }
+  }
+
+  if (tail.kind === 'distinctCount') {
+    let distinct = 0;
+
+    for (let z = 0; z < n; z += 1) {
+      distinct += c[z];
+    }
+
+    return [distinct];
+  }
+
+  return fold(vtx, c, tail.key, tail.reducer);
 };
 
 /** Item 2960's two-hop count: per start, `deg2(x)` per first-hop neighbour `x`, less the edges back from `x`. */
@@ -173,9 +276,40 @@ const closedWalks = (
   return back;
 };
 
+const isGlobalCount = (x: Step | undefined): boolean => x?.kind === 'count' && x.scope !== 'local';
+
+/** The steps after the `where`, parsed (item 2962). */
+const tailOf = (steps: readonly Step[]): Tail | undefined => {
+  const distinct = steps[0]?.kind === 'dedupe' && bare(steps[0]);
+  const rest = distinct ? steps.slice(1) : steps;
+
+  if (rest.length === 1 && isGlobalCount(rest[0])) {
+    return distinct ? { kind: 'distinctCount' } : { kind: 'count' };
+  }
+
+  const [values, reduce, ...more] = rest;
+
+  if (
+    more.length > 0 ||
+    values?.kind !== 'values' ||
+    values.keys.length !== 1 ||
+    (reduce?.kind !== 'sum' &&
+      reduce?.kind !== 'mean' &&
+      reduce?.kind !== 'min' &&
+      reduce?.kind !== 'max') ||
+    reduce.scope === 'local'
+  ) {
+    return undefined;
+  }
+
+  return { kind: 'reduce', key: values.keys[0], reducer: reduce.kind, distinct };
+};
+
 const shapeOf = (
   plan: Plan,
-): { label: string | undefined; hops: readonly HopStep[]; op: 'eq' | 'neq' } | undefined => {
+):
+  | { label: string | undefined; hops: readonly HopStep[]; op: 'eq' | 'neq'; tail: Tail }
+  | undefined => {
   const { steps } = plan;
 
   if (steps[0]?.kind !== 'V' || !bare(steps[0])) {
@@ -206,7 +340,8 @@ const shapeOf = (
 
   // TWO TO FOUR hops (item 2961 lifted item 2960's two): the closed-walk enumeration costs d^(k-1) per start, the
   // generic pipeline d^k plus a traverser per row, so the bound is only there to keep the recursion shallow.
-  const [where, terminal, ...rest] = steps.slice(i + 1 + hops.length);
+  const [where, ...after] = steps.slice(i + 1 + hops.length);
+  const tail = tailOf(after);
 
   if (
     tag?.kind !== 'as' ||
@@ -217,12 +352,10 @@ const shapeOf = (
     'startKey' in where ||
     (where.pred.op !== 'eq' && where.pred.op !== 'neq') ||
     where.pred.value !== tag.label ||
-    terminal?.kind !== 'count' ||
-    terminal.scope === 'local' ||
-    rest.length > 0
+    tail === undefined
   ) {
     return undefined;
   }
 
-  return { label, hops, op: where.pred.op };
+  return { label, hops, op: where.pred.op, tail };
 };

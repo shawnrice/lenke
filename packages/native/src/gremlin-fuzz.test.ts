@@ -897,7 +897,13 @@ const walkCountChain = (r: () => number): Plan => {
       as_('t'),
       ...(two as never[]),
       where(pick(r, [neq, eq])('t')),
-      count(),
+      // Item 2962: the far-vertex TAILS (`age` is an integer, so `sum` / `mean` pass the exactness gate).
+      ...(pick(r, [
+        () => [count()],
+        () => [dedupe(), count()],
+        () => [values('age'), pick(r, [sum, mean, min, max])()],
+        () => [dedupe(), values('age'), sum()],
+      ])() as never[]),
     );
   }
 

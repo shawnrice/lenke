@@ -134151,7 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (`fof.dedup().count()` 289 ms, `.values(n).sum()` 309, `.groupCount().by(k)` 330), `outE.has(w,gt).inV` x2 `count()` 168, `union(out,in).dedup().count()` 89
+## Item 2962: SHIPPED (~60x, TS Gremlin) — the friends-of-friends TAILS: `as(a).<2-4 hops>.where(neq(a) | eq(a))` then `dedup().count()` or `[dedup().]values(k).<sum|mean|min|max>()`, from far-vertex weights: `fof.dedup().count()` 280-292 -> 4.7-4.8 ms, `fof.values(n).sum()` 298-326 -> 5.2-5.7. `groupCount().by(k)` after the `where` (312-335) stays open: it needs first-seen key order
+
+### THE MECHANISM (`farTail` in `packages/gremlin/src/executor/tagged-neq-count.ts`)
+
+A far vertex `z` is reached by `C(z)` traversers that pass the `where`:
+
+- **`neq`:** every k-walk INTO `z` from a start (`forwardWalks`, a forward sweep), less the closed walks at `z`
+  when `z` is itself a start. Those are exactly the walks whose far end equals their tag.
+- **`eq`:** the closed walks at `z` (`closedWalks`, from item 2961), and only for a start.
+
+`dedup()` keeps each `z` with `C(z) > 0` once. The fold is item 2951's `fold` (now exported from
+`walk-count-reduce.ts`), so `sum` / `mean` keep item 2948's exactness gate and `min` / `max` refuse `-0`. The
+plain `count()` tail keeps items 2960-2961's paths untouched.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                              PRE            POST
+    fof dedup().count()       291.9 / 279.6  4.7 / 4.8      answers identical
+    fof values(n).sum()       326.4 / 298.0  5.2 / 5.7
+    fof groupCount().by(k)    312.5 / 326.1  334.6 / 312.6  (not admitted: unchanged)
+    x3 values(n).sum()  (ctl)  33.4 /  33.5  33.1 / 32.6
+```
+
+### TEETH
+
+`tagged-neq-count.test.ts` adds 72 tail shapes: three hop chains (`out.out`, `both.both`, `out.in.both`), six
+tails, `eq` and `neq`, with and without a start label. The fixture gains an integer `n` with nulls and absences.
+Each must take the rung and equal the generic pipeline as the exact values. Also tested: non-vacuity (`dedup`
+changes the sum; `neq` differs from no `where`) and three declines.
+
+Mutants, 16G cap:
+
+```text
+    neq does not subtract closed walks    11 fail     eq keeps the forward count        30 fail
+    closed walks applied to non-starts    23 fail     dedup before values not flattened 10 fail
+    a keyed dedup admitted                 0 -> 1 fail (a `dedup().by('n')` decline was added)
+```
+
+The fuzzer's tag-compare branch draws the tails over the integer `age`. The fixed code passes six seeds; the
+neq-not-subtracted mutant fails 2 of 6, since Modern has few closed two-walks (only `both()` gives them). The
+unit tests are the guard.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3843 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
+## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; `.groupCount().by(k)` 330 open), `outE.has(w,gt).inV` x2 `count()` 168, `union(out,in).dedup().count()` 89
 
 ### FOUND BY a sixth TS Gremlin census (`packages/native/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
 
