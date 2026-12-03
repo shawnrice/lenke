@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3013: SHIPPED (~2.5x, TS GQL) — a two-hop `count(*)` WHERE `<start key> = <far key>` counted per MIDDLE vertex, not per (start, far) pair: `MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*)` 74-92 -> 30-36 ms. Census-3012's `a.k = z.k` row
+
+### PRICED FIRST, ON THE SAME ROUTE
+
+Item 2991's per-pair rung already answered this shape (87 ms; the general path was 468). A FLOOR ARM (its predicate
+replaced by a constant, so the same route) read 54.6 / 55.0 ms against 74-92 real. So specializing the predicate could
+win at most ~1.5x, because enumerating PAIRS dominates. The lever has to avoid the pairs.
+
+### THE CHANGE (`detectChainKeyEqualityCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Every two-hop walk passes ONE middle vertex `b`. So the count is Σ over `b` of Σ over its starts `s` and ends `z` of
+`[key(s) = key(z)]`: tally `b`'s starts by key, then add the tally entry of each end's key. That is O(E) with a
+per-middle map of a few entries. Edge multiplicity counts, as the CSR tables carry it.
+
+WHEN INTERNING IS GQL `=`. For a STRING, a BOOLEAN or a non-NaN NUMBER, `x = y` is TRUE exactly when `x === y`. The
+numeric model is one f64, and a cross-type pair is FALSE, not an error (`cross-type-comparison-no-error`). A null or
+absent key is never TRUE. ANY OTHER value (NaN, a list, a map, a temporal, an element) makes the rung DECLINE AT RUN
+TIME to item 2991's per-pair rung, which evaluates the engine's own compiled `=`. The slot composes the two
+(`keyEqualityOrPairCount`), so the decline falls back to the per-pair rung, not past it.
+
+Keys are evaluated lazily, only for vertices a counted walk binds. They are cached in dense per-vertex arrays: a
+`Map` cache measured 43-49 ms, the dense one 30-36.
+
+Admitted: exactly two hops, `WHERE` a lone `=` with one side reading only the start and the other only the far node
+(either order), `RETURN count(*)`.
+
+### MEASURED (TS GQL, `gql-census-3012.ts`, each row ALONE; three rounds of three arms, each arm asserted)
+
+```text
+                         round 1   round 2   round 3
+    dense (shipped)        35.7      29.7      31.5
+    Map caches             49.3      45.9      42.6
+    PRE (item 2991)        73.9      91.6      91.9      6049 all arms
+    3h max(z.n)  (ctl)    5.0-6.0 throughout
+```
+
+### TEETH
+
+`key-equality-count.test.ts` covers four chains (out-out, untyped with a far label, `in`-`F`, out-`in` meeting at
+`b`) × five equalities (both orders, computed keys on either side, a raising `a.n + 1`) × three fixtures:
+
+- plain keys: numbers, strings `'1'` beside `1`, booleans, nulls, absent, `0` / `-0`, `1.5`;
+- one LIST key, which must decline at run time;
+- one STRING `n`, which makes `a.n + 1` raise.
+
+Each is compared by OUTCOME against the same `=` AND an always-true two-end conjunct, which this rung refuses and the
+per-pair rung answers. The file also covers non-vacuity and the slot. 62 pass.
+
+Mutants, 16G cap:
+
+```text
+    cross-type keys equal (String(x))   14 fail     edge multiplicity dropped   19 fail
+    far label ignored                     8 fail     start label ignored          8 fail
+    middle label ignored                  8 fail     a list key read as null      4 fail
+```
+
+THE PARITY MATRIX gains three rows: native `bun test` 3043 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7763 / 0; gremlin 4588 / 0.
+
+A FUZZ RED THAT WAS NOT A DIVERGENCE. The first `bun run fuzz` failed 1, on the differential fuzzer's COVERAGE
+assertion: `hopUntypedGenerated` fell below its floor on that random seed. That is a generator-mix threshold, not an
+engine mismatch, and nothing here touches the generator. Two standalone `bun run fuzz differential` runs then passed,
+and the final full sweep passed 57 / 0. Recorded here because a seed-dependent coverage floor can flake the gate.
+
 ## Item 3012: SHIPPED (~90x, TS GQL) — SEVERAL far-node aggregates in one `RETURN` (`RETURN min(z.n), max(z.n), avg(z.n)`) over ONE walk, each item `detectChainFoldLevels`' single fold: two hops 495-511 -> 5.5-5.8 ms. Found by a seventh GQL census
 
 ### FOUND BY a seventh TS GQL census (`packages/native/gql-census-3012.ts`, 50,000 nodes, fanout 4)
@@ -134161,7 +134226,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     2h sum(r.w) over the last edge          45.4
     1h sum(r.w) grouped by a.k             132.5   open
     2h z.k IN list count                     2.1
-    2h count(*) a.k = z.k                   87.4   open
+    2h count(*) a.k = z.k                   87.4   TAKEN by item 3013 (~32 ms)
     undirected 1h count by a.k              29.4
     2h ORDER BY z.n LIMIT 10 rows           14.3
     NOT EXISTS 2-hop count                   2.5

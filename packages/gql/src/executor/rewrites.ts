@@ -48,6 +48,8 @@ import {
   detectReversedStartGroupedFold,
   detectReversedFarGroupedFold,
   detectChainPairPredicateCount,
+  keyEqualityOrPairCount,
+  detectChainKeyEqualityCount,
   detectChainMiddleFold,
   detectChainPairAggregate,
   detectChainDistinctKeyPairCount,
@@ -3334,8 +3336,14 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // `count(*)` over the same chain, off the same recurrence (item 2087). Its neighbour REFUSES the
     // star, so the two partition cleanly and neither can shadow the other.
     // Item 2991: a chain `count(*)` whose WHERE reads only the start and far nodes, per distinct pair.
+    // Item 3013: an equality of a start key and a far key over two hops, per middle vertex; a run-time decline (a key
+    // that is not a plain scalar) falls back to the per-pair rung, not past it.
     chainStarCount:
-      detectChainStarCount(fast, clauses) ?? detectChainPairPredicateCount(fast, clauses),
+      detectChainStarCount(fast, clauses) ??
+      keyEqualityOrPairCount(
+        detectChainKeyEqualityCount(fast, clauses),
+        detectChainPairPredicateCount(fast, clauses),
+      ),
     // Item 2998: one aggregate over an expression of BOTH ends, per distinct (start, far) pair, AHEAD of the path-walk
     // twin that answered it; a run-time bail (a non-number) falls back to that twin, not past it. In this slot, not
     // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep

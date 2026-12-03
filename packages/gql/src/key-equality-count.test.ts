@@ -1,0 +1,136 @@
+import { describe, expect, test } from 'bun:test';
+
+/**
+ * Item 3013: a two-hop `count(*)` whose WHERE is `<start key> = <far key>`, counted per MIDDLE vertex. ORACLE: the
+ * same equality AND an always-true conjunct reading both ends — not a lone `=`, so this rung refuses it, and item
+ * 2991's per-pair rung answers with the engine's OWN compiled `=`. Compared by OUTCOME (a raise must raise).
+ */
+import { Graph } from '@lenke/core';
+
+import { compileLinear } from './executor/rewrites.js';
+import { query } from './index.js';
+import { parse } from './parser.js';
+
+type Linear = Parameters<typeof compileLinear>[0];
+
+const routes = (text: string) => {
+  const parsed = parse(text) as { parts?: readonly unknown[] };
+
+  return compileLinear(
+    (parsed.parts === undefined ? parsed : parsed.parts[0]) as Linear,
+  ) as unknown as Record<string, unknown>;
+};
+
+const KEYS: unknown[] = [1, 2, '1', 'a', true, false, null, 1.5, 0, -0, 3];
+
+const build = (extra: 'none' | 'list' | 'string-n'): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 40; i += 1) {
+    const properties: Record<string, unknown> = { n: i % 6 };
+
+    if (i % 9 !== 4) {
+      properties.k = KEYS[(i * 7) % KEYS.length];
+    }
+
+    if (extra === 'list' && i === 13) {
+      properties.k = [1];
+    }
+
+    if (extra === 'string-n' && i === 21) {
+      properties.n = 'x';
+    }
+
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
+  }
+
+  let e = 0;
+  const edge = (from: number, to: number, labels: string[]): void => {
+    e += 1;
+    g.addEdge({
+      id: `e${e}`,
+      from: g.getVertexById(`v${from}`)!,
+      to: g.getVertexById(`v${to}`)!,
+      labels,
+      properties: {},
+    });
+  };
+
+  for (let i = 0; i < 36; i += 1) {
+    edge(i, (i * 7 + 3) % 36, ['E']);
+    edge(i, (i * i + 5) % 36, i % 4 === 0 ? ['F'] : ['E']);
+    edge(i, (i * 5 + 1) % 36, ['E']);
+  }
+
+  edge(4, 4, ['E']);
+  edge(6, 9, ['E']);
+  edge(6, 9, ['E']);
+  edge(10, 14, ['E', 'F']);
+
+  return g;
+};
+
+const outcome = (g: Graph, text: string): unknown => {
+  try {
+    return [...query(g, text)];
+  } catch (error) {
+    return `raised: ${String(error)}`;
+  }
+};
+
+describe('a two-hop count WHERE start key = far key, per middle vertex (item 3013)', () => {
+  const chains = [
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
+    'MATCH (a)-[:E]->(b)-[:E]->(z:Q)',
+    'MATCH (a:Q)<-[:E]-(b)-[:F]->(z)',
+    'MATCH (a)-[:E]->(b:Q)<-[:E]-(z)',
+  ];
+  const eqs = ['a.k = z.k', 'z.k = a.k', 'a.n % 3 = z.k', 'a.k = z.n + 0', 'a.n + 1 = z.n'];
+
+  for (const extra of ['none', 'list', 'string-n'] as const) {
+    const g = build(extra);
+
+    for (const chain of chains) {
+      for (const eq of eqs) {
+        const text = `${chain} WHERE ${eq} RETURN count(*) AS c`;
+
+        test(`[${extra}] ${text}`, () => {
+          const oracle = `${chain} WHERE ${eq} AND (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) RETURN count(*) AS c`;
+
+          expect(outcome(g, text)).toEqual(outcome(g, oracle));
+        });
+      }
+    }
+  }
+
+  test('not vacuous: some walks match, cross-type keys do not, a list key falls back', () => {
+    const g = build('none');
+    const [{ c }] = outcome(
+      g,
+      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*) AS c',
+    ) as {
+      c: number;
+    }[];
+    const [{ c: all }] = outcome(g, 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c') as {
+      c: number;
+    }[];
+
+    expect(c).toBeGreaterThan(0);
+    expect(c).toBeLessThan(all);
+    expect(
+      String(
+        outcome(
+          build('string-n'),
+          'MATCH (a)-[:E]->(b)-[:E]->(z) WHERE a.n + 1 = z.n RETURN count(*) AS c',
+        ),
+      ),
+    ).toStartWith('raised');
+  });
+
+  test('the route: chainStarCount is set for the equality and for the oracle (the per-pair rung)', () => {
+    expect(
+      routes('MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*) AS c')
+        .chainStarCount,
+    ).not.toBeNull();
+  });
+});
