@@ -2,8 +2,14 @@ import type { Graph } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { Plan, Step } from '../ast.js';
+import {
+  finishGroupReducer,
+  type GroupReducerKind,
+  newGroupReducerAcc,
+  stepGroupReducer,
+} from './aggregation.js';
 import { applyPlanToStream } from './dispatch.js';
-import { soleTypeBucket } from './movement.js';
+import { adjacentEdges, soleTypeBucket } from './movement.js';
 import { optionalSingleHop } from './optional-hop.js';
 import {
   extend,
@@ -308,6 +314,92 @@ export const repeatStep = function* (
 // `local` runs the sub-plan against each traverser independently, so steps
 // like `count()` or `fold()` operate per-traverser instead of over the whole
 // stream.
+/**
+ * Item 3021: `local(outE|inE|bothE(T…).values(w).<reducer>())` over a vertex — one vertex's own edge reduction — read
+ * straight from its adjacency instead of running the sub-plan per traverser (a one-element array, the dispatch walk,
+ * a generator per step). The edges are `adjacentEdges`' (the iterator the edge step walks), in its order, and each
+ * PRESENT `w` goes through the group reducers (`stepGroupReducer`, kept beside the generic reducers it must match),
+ * so a float `sum` is the same sum and a string's raise is theirs.
+ *
+ * AN EMPTY OR ALL-NULL VERTEX IS ANSWERED HERE TOO, and that was MEASURED rather than assumed: a draft declined
+ * there (running the sub-plan), and its mutant SURVIVED because the generic reducers emit exactly what
+ * `finishGroupReducer` gives — `null` for `sum` / `mean` / `min` / `max`, `0` / the emitted count for `count`.
+ * `local-edge-reduce.test.ts` pins those generic values directly, so a change to either side fails there.
+ *
+ * Admitted: one edge step (any labels), ONE `values` key, a `sum` / `mean` / `min` / `max` / `count` reducer with no
+ * scope. A non-vertex value declines too.
+ */
+const LOCAL_REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max', 'count']);
+
+const localEdgeShapes = new WeakMap<
+  Plan,
+  {
+    kind: 'outE' | 'inE' | 'bothE';
+    labels: readonly string[];
+    key: string;
+    reducer: GroupReducerKind;
+  } | null
+>();
+
+const localEdgeShapeOf = (plan: Plan) => {
+  let shape = localEdgeShapes.get(plan);
+
+  if (shape === undefined) {
+    const [hop, read, reduce, ...rest] = plan.steps;
+
+    shape =
+      rest.length === 0 &&
+      (hop?.kind === 'outE' || hop?.kind === 'inE' || hop?.kind === 'bothE') &&
+      read?.kind === 'values' &&
+      read.keys.length === 1 &&
+      reduce !== undefined &&
+      LOCAL_REDUCERS.has(reduce.kind) &&
+      (reduce as { scope?: unknown }).scope === undefined
+        ? {
+            kind: hop.kind,
+            labels: hop.labels,
+            key: read.keys[0],
+            reducer: reduce.kind as GroupReducerKind,
+          }
+        : null;
+    localEdgeShapes.set(plan, shape);
+  }
+
+  return shape;
+};
+
+/** The per-value reduction, or `undefined` when the plan is not the shape; the function declines (`undefined`) on a non-vertex. */
+const localEdgeReduceOf = (
+  plan: Plan,
+  graph: Graph,
+): ((value: unknown) => { value: unknown } | undefined) | undefined => {
+  const shape = localEdgeShapeOf(plan);
+
+  if (shape === null) {
+    return undefined;
+  }
+
+  const { kind, labels, key, reducer } = shape;
+
+  return (value) => {
+    if (!isVertex(value)) {
+      return undefined;
+    }
+
+    const acc = newGroupReducerAcc();
+
+    for (const edge of adjacentEdges(kind, graph, value, labels)) {
+      const x = edge.properties[key];
+
+      if (x !== undefined) {
+        stepGroupReducer(reducer, acc, x);
+      }
+    }
+
+    return { value: finishGroupReducer(reducer, acc) };
+  };
+};
+
 export const localStep = function* (
   stream: Iterable<Traverser<unknown>>,
   plan: Plan,
@@ -316,14 +408,19 @@ export const localStep = function* (
 ): Iterable<Traverser<unknown>> {
   // Item 2989: `local(<hop>.count())` over a vertex is its DEGREE; `count()` emits a FRESH traverser, as here.
   const degree = vertexDegreeOf(plan, graph);
+  // Item 3021: `local(<edge step>.values(w).<reducer>())` from the vertex's own adjacency; it declines per traverser.
+  const reduced = degree === undefined ? localEdgeReduceOf(plan, graph) : undefined;
 
   for (const t of stream) {
     const d = degree?.(t.value);
+    const r = d === undefined ? reduced?.(t.value) : undefined;
 
-    if (d === undefined) {
+    if (d !== undefined) {
+      yield startTraverser(d);
+    } else if (r === undefined) {
       yield* applyPlanToStream(plan, [t], graph, ctx);
     } else {
-      yield startTraverser(d);
+      yield startTraverser(r.value);
     }
   }
 };

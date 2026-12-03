@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3021: SHIPPED (~1.4x, TS Gremlin) — `local(outE|inE|bothE(T…).values(w).<reducer>())` reads one vertex's edge reduction from its adjacency instead of running the sub-plan per traverser: `V().local(outE('E').values('w').sum()).max()` 50.0-50.7 -> 35.5-35.8 ms. Found by a twelfth Gremlin census; a modest win, and what is left is named below
+
+### FOUND BY a twelfth TS Gremlin census (`packages/native/gremlin-census-3021.ts`, 50,000 vertices, 200,000 edges)
+
+```text
+    local(outE().values(w).sum()).max()                 43.3   <- THIS ITEM
+    local(out().values(n).max()).sum()                  21.4
+    outE().has(w,gt(2)).inV().has(k,1).count()          43.7
+    both().both().dedup().count()                        2.2
+    out().out().order().by(n,desc).limit(3)             10.1
+    out().choose(has(k), values(k), constant(0)).sum()  74.2   open (a per-traverser choose over a 200,000 stream)
+    out().inE().values(w).sum()                         17.7
+    has(k,within(1,2)).out().values(n).mean()            2.1
+    x3 values(n).sum()  (ctl)                           32.9
+```
+
+EVERY ROW IS UNDER 75 ms. The TS Gremlin surface is flat at this scale, and the next census should go after a
+different axis (scale, fanout, or the wasm engine) rather than more shapes.
+
+### THE CHANGE (`localEdgeReduceOf` in `packages/gremlin/src/executor/iteration.ts`, wired in `localStep`)
+
+Item 2989 gave `local(<hop>.count())` a degree read. Now `local(<edge step>.values(w).<reducer>())` walks the edges
+`adjacentEdges` yields (the edge step's own iterator) in its order, and folds each PRESENT `w` through
+`stepGroupReducer`, the reducers kept beside the generic ones they must match. A float `sum` is therefore
+bit-identical, and a string raises the same error.
+
+IN `iteration.ts`, NOT ITS OWN MODULE: a separate module importing `aggregation.ts` and `movement.ts` closed an
+`import/no-cycle` loop through `runtime.ts` -> `dispatch.ts`. `iteration.ts` already sits in that loop by design.
+
+AN EMPTY OR ALL-NULL VERTEX IS ANSWERED HERE, AND THAT WAS MEASURED. The first draft declined there (running the
+sub-plan) and its mutant SURVIVED. Asked directly, the generic reducers emit `null` for `sum` / `mean` / `min` /
+`max` over an empty or all-null stream, and `count` emits 0 / the emitted count. That is exactly
+`finishGroupReducer`'s output, so the decline was pure cost (a sub-plan per edgeless vertex) and is gone. A test now
+pins those GENERIC values and the rung's against the same literal, so a change on either side fails.
+
+### MEASURED (TS Gremlin, `gremlin-census-3021.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                          PRE           POST
+    local(outE().values(w).sum()).max()   50.7 / 50.0   35.8 / 35.5    16 both
+    x3 values(n).sum()  (ctl)             32.8 / 32.9   34.3 / 33.1
+```
+
+WHAT IS LEFT is the generic `local` stream and the outer `max()` over 50,000 traversers, plus an `adjacentEdges`
+generator per vertex. Fusing `V().local(<edge reduction>).<reducer>()` whole would remove both; not built.
+
+### TEETH
+
+`local-edge-reduce.test.ts` covers five edge steps (`outE` / `inE` / `bothE` with a self-loop, untyped, two-type) ×
+five reducers × two heads × two fixtures (one with a STRING weight). Weights are order-sensitive floats, with nulls,
+absent weights, edgeless vertices and an all-null vertex. Each is compared IN ORDER, bit for bit, against an
+`identity()` inside `local`, which the shape check refuses. The file also covers an outer reducer, and pins the
+empty / all-null semantics described above. 102 pass.
+
+Mutants, 16G cap:
+
+```text
+    edge order reversed     4 fail   (only the float bits see it)
+    absent read as null    18 fail     edge step forced outE   36 fail
+    reducer forced sum     73 fail
+    empty fallback dropped  0 fail   -> EQUIVALENT, measured; the fallback was removed
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8070 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3020: SHIPPED (2.6-4x, TS GQL) — item 2923's `size(collect(x))` → `count(x)` across a `WITH`: `WITH …, collect([DISTINCT] x) AS xs RETURN … size(xs) …` folds when the list's LENGTH is its only use: `WITH a, collect(b.n) AS xs RETURN sum(size(xs))` 164-177 -> 43-63 ms. Census-3017's last open row; that census is DONE
 
 ### THE CHANGE (`foldWithCollectSize` inside `normalizeSizeOfCollect`, `packages/gql/src/executor/rewrites.ts`)
