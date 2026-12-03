@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3024: SHIPPED (~5x at scale, TS GQL) — item 3023's per-vertex label masks reach its two SIBLINGS: item 3013's two-hop `a.key = z.key` count 702-715 -> 142-145 ms and item 3017's `z.k, count(DISTINCT b)` 339-352 -> 59-64, at 200,000 nodes / fanout 8
+
+### THE AUDIT (`audit-the-siblings-of-a-fix`)
+
+Item 3023 found the two-key count spending most of its time on `order[v].labels.has(label)`, once per NEIGHBOUR. Two
+other rungs walk the same per-middle neighbour lists with the same per-neighbour test:
+
+- `detectChainKeyEqualityCount` (item 3013), in `chain-fold-levels.ts`: four sites (middle, end, start, and the
+  start-existence scan);
+- `detectMiddleDistinctGroupedCount` (item 3017), in `middle-distinct-grouped.ts`: three sites.
+
+Each now builds `labelMask` (exported from `two-hop-key-pairs.ts`) once per query for the start, middle and far
+labels, and reads the mask. The answers are the same function of the same labels. A test like
+`mask !== undefined && mask[i] === 0` is written `mask?.[i] === 0`, which is the same test; the lint asks for that
+form.
+
+### MEASURED (TS GQL, `gql-census-3022.ts`, each row ALONE, alternated)
+
+```text
+                                    PRE            POST
+    2h count(*) a.k = z.k           701.6 / 714.8  141.6 / 145.3     96943 both
+    2h z.k, count(DISTINCT b)       352.1 / 339.2   58.6 / 63.7      same groups
+    3h max(z.n)  (ctl)               31.0 / 32.7    31.6 / 32.8
+```
+
+### TEETH
+
+The existing `key-equality-count.test.ts` (62) and `middle-distinct-grouped.test.ts` (18) carry labelled starts,
+middles and ends. Mutants, 16G cap:
+
+```text
+    3013 far mask inverted     25 fail     3013 start mask inverted    20 fail
+    3013 middle mask ignored    8 fail     3017 far mask inverted       6 fail
+    3017 start mask inverted   11 fail     3017 middle mask ignored     3 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8075 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3023: SHIPPED (~5x more at scale, TS GQL) — item 3022's two-hop two-key count resolves each LABEL once per vertex into a mask instead of a `Set.has` per NEIGHBOUR: 780-817 -> 153-160 ms at 200,000 nodes / fanout 8 (from 2909-3092 before item 3022, ~19x overall); 45-58 -> 23 ms at 50k. Its open "0.8 s, not yet explained" is explained and taken
 
 ### PRICED BY A PROFILE, as item 3022's entry said it must be
@@ -134190,7 +134229,7 @@ Mutants, 16G cap:
     mask inverted                          15 fail
 ```
 
-SIBLINGS, NOT YET AUDITED. Items 3013 (`detectChainKeyEqualityCount`) and 3017 (`detectMiddleDistinctGroupedCount`)
+SIBLINGS, ~~NOT YET AUDITED~~ TAKEN at item 3024 (both ~5x). Items 3013 (`detectChainKeyEqualityCount`) and 3017 (`detectMiddleDistinctGroupedCount`)
 walk the same per-middle neighbour lists with the same per-neighbour `labels.has`. At scale they read 578 and 360 ms
 (item 3022's census). `audit-the-siblings-of-a-fix`: the next item.
 

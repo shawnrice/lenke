@@ -16,6 +16,7 @@ import { sortRowsByColumns } from './ordered-rows.js';
 import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
+import { labelMask } from './two-hop-key-pairs.js';
 import { twoHopKeyPairCounts } from './two-hop-key-pairs.js';
 import { propOf } from './values.js';
 
@@ -4169,6 +4170,10 @@ export const detectChainKeyEqualityCount = (
     const in1 = csrFor(graph, first.forward, [first.type]);
     const out2 = csrFor(graph, !second.forward, [second.type]);
     const { order } = out1;
+    // Item 3024: labels resolved once per vertex (item 3023's masks), not a `Set.has` per neighbour.
+    const sMask = labelMask(order, startLabel);
+    const bMask = labelMask(order, first.label);
+    const zMask = labelMask(order, second.label);
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     // Dense per-vertex caches, `NOT_YET` until first read.
@@ -4195,7 +4200,7 @@ export const detectChainKeyEqualityCount = (
     let total = 0;
 
     for (let b = 0; b < order.length; b += 1) {
-      if (first.label !== undefined && !order[b].labels.has(first.label)) {
+      if (bMask?.[b] === 0) {
         continue;
       }
 
@@ -4204,7 +4209,7 @@ export const detectChainKeyEqualityCount = (
       for (let k = out2.off[b], end = out2.off[b + 1]; k < end; k += 1) {
         const z = out2.nbr[k];
 
-        if (second.label === undefined || order[z].labels.has(second.label)) {
+        if (zMask === undefined || zMask[z] === 1) {
           ends.push(z);
         }
       }
@@ -4218,7 +4223,7 @@ export const detectChainKeyEqualityCount = (
       for (let k = in1.off[b], end = in1.off[b + 1]; k < end; k += 1) {
         const s = in1.nbr[k];
 
-        if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+        if (sMask?.[s] === 0) {
           continue;
         }
 
@@ -4239,7 +4244,7 @@ export const detectChainKeyEqualityCount = (
         let anyStart = false;
 
         for (let k = in1.off[b], end = in1.off[b + 1]; k < end && !anyStart; k += 1) {
-          anyStart = startLabel === undefined || order[in1.nbr[k]].labels.has(startLabel);
+          anyStart = sMask === undefined || sMask[in1.nbr[k]] === 1;
         }
 
         if (!anyStart) {

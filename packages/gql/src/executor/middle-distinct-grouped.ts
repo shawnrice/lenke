@@ -24,6 +24,7 @@ import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { objectKeyInterner } from './rows.js';
+import { labelMask } from './two-hop-key-pairs.js';
 
 export const detectMiddleDistinctGroupedCount = (
   clauses: readonly Clause[],
@@ -91,6 +92,10 @@ export const detectMiddleDistinctGroupedCount = (
     const back = csrFor(graph, first.forward, [first.type]);
     const ahead = csrFor(graph, !second.forward, [second.type]);
     const { order } = back;
+    // Item 3024: labels resolved once per vertex (item 3023's masks), not a `Set.has` per neighbour.
+    const sMask = labelMask(order, startLabel);
+    const bMask = labelMask(order, first.label);
+    const zMask = labelMask(order, second.label);
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const groupId = objectKeyInterner();
@@ -101,14 +106,14 @@ export const detectMiddleDistinctGroupedCount = (
     const farId = new Int32Array(order.length).fill(-1);
 
     for (let b = 0; b < order.length; b += 1) {
-      if (first.label !== undefined && !order[b].labels.has(first.label)) {
+      if (bMask?.[b] === 0) {
         continue;
       }
 
       let hasStart = false;
 
       for (let k = back.off[b], end = back.off[b + 1]; k < end && !hasStart; k += 1) {
-        hasStart = startLabel === undefined || order[back.nbr[k]].labels.has(startLabel);
+        hasStart = sMask === undefined || sMask[back.nbr[k]] === 1;
       }
 
       if (!hasStart) {
@@ -118,7 +123,7 @@ export const detectMiddleDistinctGroupedCount = (
       for (let k = ahead.off[b], end = ahead.off[b + 1]; k < end; k += 1) {
         const z = ahead.nbr[k];
 
-        if (second.label !== undefined && !order[z].labels.has(second.label)) {
+        if (zMask?.[z] === 0) {
           continue;
         }
 

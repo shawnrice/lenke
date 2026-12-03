@@ -107,7 +107,10 @@ const tally = (
 };
 
 /** `1` where `order[v]` carries `label`; `undefined` for no label (every vertex passes). */
-const labelMask = (order: readonly Vertex[], label: string | undefined): Uint8Array | undefined => {
+export const labelMask = (
+  order: readonly Vertex[],
+  label: string | undefined,
+): Uint8Array | undefined => {
   if (label === undefined) {
     return undefined;
   }
