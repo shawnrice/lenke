@@ -96,6 +96,11 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
     ['both(E,F) x2', () => [both('E', 'F'), both('E', 'F')]],
     ['out(E,F).out(E,F)', () => [out('E', 'F'), out('E', 'F')]],
     ['both() unlabeled x2', () => [both(), both()]],
+    // Item 3030: PLAIN vertex chains, which the fused values walk used to own exclusively.
+    ['out x2', () => [out('E'), out('E')]],
+    ['out x3', () => [out('E'), out('E'), out('E')]],
+    ['out.in', () => [out('E'), inV('E')]],
+    ['in.out(F)', () => [inV('E'), out('F')]],
   ] as const;
   const reducers = [
     ['sum', () => sum()],
@@ -250,10 +255,10 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
     }
   });
 
-  test('declines: the chains the fused walk takes, one hop, a filter between hops, V(id), local scope', () => {
+  test('declines: one hop, a filter between hops, V(id), local scope, two keys', () => {
+    // (Plain two-hop chains such as `out('E').out('E')` were declined here until item 3030 admitted them: its exactness
+    // gate makes the weighted fold equal to the fused walk wherever it answers. They are in the matrix above now.)
     for (const plan of [
-      traversal(V(), out('E'), out('E'), values('n'), sum()),
-      traversal(V(), out('E'), inV('E'), values('n'), sum()),
       traversal(V(), both('E'), values('n'), sum()),
       traversal(V(), both('E'), hasLabel('Q'), both('E'), values('n'), sum()),
       traversal(V('v1'), both('E'), both('E'), values('n'), sum()),

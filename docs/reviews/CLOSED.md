@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3030: SHIPPED (~90x at scale, ~18x at 50k, TS Gremlin) — item 2951's weighted walk-count reducer takes PLAIN vertex chains too, not only those the fused values walk declines: `out()x3.values(n).sum()` 794-840 -> 8.8-9.0 ms at 200,000 vertices / fanout 8, 33 -> 1.8 at 50k. AND THE GREMLIN CENSUSES' CONTROL ROW IS RETIRED: this was it
+
+### THE CHANGE (`afterHops`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
+
+Item 2951's rung answers `<hops>.values(k).<sum|mean|min|max>()` from forward walk counts, folding `x(z)` with weight
+`C(z)`. It admitted only the chains `hop-chain-values.ts` DECLINES (a `both`, or a hop not naming one label). That
+was an OWNERSHIP rule, not a correctness one. Its exactness gate already makes the weighted fold equal to the walk
+wherever it answers:
+
+- `sum` / `mean`: safe integers and `Σ|x|·C ≤ 2^53`, so every partial sum in any order is exact (item 2948);
+- `min` / `max`: primitives without `-0`.
+
+Anything else declines, and because the rung runs BEFORE the fused walk, the walk then answers as it always did.
+So any chain of two hops or more is now admitted. The fused walk paid per WALK (12.8M at three hops at scale) for
+what the counts give in O(V + E) per hop.
+
+### MEASURED (TS Gremlin, each row ALONE, arms asserted, alternated)
+
+```text
+                                        PRE            POST
+    200k/f8  out()x3.values(n).sum()    793.9 / 839.6  9.0 / 8.8      10239948800000 both
+    50k/f4   out()x3.values(n).sum()     32.8 / 33.1   1.8 / 1.8      79998400000 both
+    200k/f8  Q both().both().dedup() ctl 12.2 / 12.9   15.4 / 12.4
+```
+
+THE CONTROL IS RETIRED, AND THAT NEEDS SAYING. `x3 values(n).sum()` has been the CONTROL row of every Gremlin census
+since round 8 (items 2988-3029), chosen because nothing touched it. It now takes this rung, so every earlier census's
+control readings (~33 ms at 50k, ~830 at 200k) describe the fused walk, not today's route. A new Gremlin census
+needs a different control. The censuses themselves are left as committed.
+
+### TEETH
+
+`walk-count-reduce.test.ts`'s matrix gains four PLAIN chains (`out` ×2, `out` ×3, `out`-`in`, `in`-`out(F)`) × four
+reducers × two heads. Each asserts the rung ANSWERS and matches the generic route bit for bit. The decline pin loses
+its plain-chain rows, with a comment saying why; its other declines (one hop, a filter between hops, `V(id)`, local
+scope, two keys) are unchanged. 216 pass.
+
+Mutants, 16G cap:
+
+```text
+    plain two-hop chains declined again   33 fail
+    safe-integer gate dropped              1 fail     magnitude gate dropped   1 fail
+```
+
+The gate checks hang on ONE test each, as before this item. The gate now guards many more routes (every plain
+chain), so a wider gate fixture (fractions and large totals on PLAIN chains) is the obvious follow-up.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremlin 5516 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3029: SHIPPED (~11x at BOTH scales, TS Gremlin) — item 3011's vertex-keyed `groupCount()` walks `chainCsrFor`'s flat tables with a dense array and a first-seen slot list per level, not a `Map` and an `adjacentEdges` generator per vertex: `out()x2.groupCount()` 806-808 -> 70-75 ms at 200,000 vertices / fanout 8, and 90-100 -> 8.6-9.4 ms at item 3011's own 50k row. CORRECTS item 3011's note
 
 ### CORRECTION: ITEM 3011 BLAMED THE TALLY, AND IT WAS NOT THE TALLY
@@ -134214,7 +134264,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremli
     Q both().both().dedup().count()                14.7
     repeat(out()).times(3).count()                 17.6
     outE().groupCount().by(w)                     144.8
-    x3 values(n).sum()  (ctl)                     831.3   open (the fused values walk over 12.8M three-hop walks)
+    x3 values(n).sum()  (ctl)                     831.3   TAKEN by item 3030 (9 ms) — and RETIRED as a control
 ```
 
 ### THE CHANGE (`vertexTestOf` in `degree-where-count.ts`; `hasPassingNeighbour` in `sub-plan-existence.ts`)

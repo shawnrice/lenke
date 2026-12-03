@@ -259,9 +259,12 @@ const afterHops = (
       : undefined;
   }
 
-  // ONLY THE VERTEX CHAINS THE FUSED VALUES WALK DECLINES (`hop-chain-values.ts`: any `both`, or a hop naming other
-  // than one edge label), and two hops or more. So this rung, tried before that walk, takes nothing it answers.
-  if (hops.length < 2 || !hops.some((h) => h.kind === 'both' || h.labels.length !== 1)) {
+  // TWO HOPS OR MORE, any vertex chain (item 3030). Until then only the chains the fused values walk DECLINES were
+  // admitted, an ownership rule rather than a correctness one: this rung's exactness gate (safe integers, `Σ|x|·C ≤
+  // 2^53`; primitives without `-0` for min / max) declines whatever it cannot answer EXACTLY, and the fused walk below
+  // it then answers as before. Where it admits, its answer is the walk's. At 200,000 vertices / fanout 8 the fused walk
+  // paid per WALK (12.8M at three hops, 831 ms) for what the counts give in O(V + E) per hop.
+  if (hops.length < 2) {
     return undefined;
   }
 
