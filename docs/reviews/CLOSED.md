@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3003: SHIPPED (~7.4x, TS GQL) — `MATCH <chain> WITH DISTINCT <start expr>, <far expr> RETURN count(*)`, distinct (start key, far key) VALUE pairs, from `pairWalks` with each key computed once per vertex and interned: 2-hop `WITH DISTINCT a.k, z.k` 896-910 -> 121-122 ms. Census-2997 row
+
+### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Every reached (start, far) pair comes from `pairWalks` (item 2998). Each key is computed ONCE per vertex, cached per
+slot, and interned to a small integer by `valueKey`, the general path's DISTINCT equivalence. A pair is then one
+number (`a * 2^26 + z`) in a `Set`: no per-walk binding, row or string.
+
+Admitted: a plain chain with no `WHERE` on either clause, and exactly two `WITH DISTINCT` items, one reading only the
+start and one reading only the far node, in either order and aliased or not. It sits after item 2982's element-pair
+count in the three-clause slot.
+
+What is left is the per-pair `Set` insert, over 800,000 walks. That is the floor for exact distinct counting
+without a per-start bound.
+
+ITEM 2982'S ROUTE PIN, UPDATED. Its decline list held `WITH DISTINCT a AS x, z` (aliased element pair), item 2982's
+scope (bare variables only). This rung answers it: element keys distinguish vertices under `valueKey` exactly as the
+general path's DISTINCT does, which is pinned by two element-key answer cases. The line is now a comment naming this
+item; the other declines are unchanged.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, row ALONE, arms alternated)
+
+```text
+                                       PRE            POST
+    2h RETURN DISTINCT a.k, z.k count  895.8 / 910.0  121.4 / 121.8    9604 both
+    3h max(z.n)  (ctl)                   4.8 / 5.3      5.4 / 5.1
+```
+
+### TEETH
+
+`distinct-key-pair-count.test.ts` covers three chains × seven key pairs, compared against the general path. The
+oracle is a vacuous middle-node `WHERE`. The key pairs include property keys with null and absent values, a STRING
+`'1'` beside the number `1`, computed and list keys, ELEMENT keys, and both orders. The file also checks
+non-vacuity: key pairs are fewer than element pairs, and more than one. 22 pass.
+
+Mutants, 16G cap:
+
+```text
+    far key ignored            11 fail     keys by element not value   11 fail
+    far cache keyed by start   10 fail     start label ignored          5 fail
+```
+
+THE PARITY MATRIX gains six distinct-key-pair rows: native `bun test` 3027 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7521 / 0 (one scope pin updated); gremlin 4459 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged). No Rust change.
+
 ## Item 3002: SHIPPED (~20x, TS GQL) — `MATCH (a[:L]) RETURN [NOT] EXISTS { <chain from a> } AS e, count(*)`, the EXISTS as a GROUP KEY, as two tallies from the chain's backward walk counts: 47-48 -> 2.1-2.5 ms. Census-2997 row
 
 ### THE CHANGE (`detectExistsKeyGroupCount`, `packages/gql/src/executor/exists-chain-count.ts`)
@@ -134391,7 +134438,7 @@ THE PARITY MATRIX gains sixteen two-end aggregate rows: native `bun test` 3021 /
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin changed); gremlin 4459 / 0;
 `bun run fuzz` 57 / 0 (no divergence logged). No Rust change.
 
-## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, ~~a middle-node `WHERE` grouped by the far key 51~~ item 2999 (5.6 ms), ~~`EXISTS` as a value 42~~ item 3002 (2.3 ms)
+## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: ~~`WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms~~ item 3003 (122 ms), ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, ~~a middle-node `WHERE` grouped by the far key 51~~ item 2999 (5.6 ms), ~~`EXISTS` as a value 42~~ item 3002 (2.3 ms)
 
 ### FOUND BY a fifth TS GQL census (`packages/native/gql-census-2997.ts`, 50,000 nodes, fanout 4)
 
@@ -134399,7 +134446,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin
     2h WHERE b.n > 25000 count               2.2
     2h WHERE b.k = 3 grouped z.k            50.6   TAKEN by item 2999 (5.6 ms)
     two MATCH join count                     2.3
-    2h WITH DISTINCT a.k, z.k count        936.4   open (distinct KEY pairs: item 2982 counts element pairs)
+    2h WITH DISTINCT a.k, z.k count        936.4   TAKEN by item 3003 (122 ms)
     2h count(DISTINCT b)                   245.0   <- THIS ITEM
     1h top-5 then hop count                176.7   open
     EXISTS as value grouped                 41.6   TAKEN by item 3002 (2.3 ms)

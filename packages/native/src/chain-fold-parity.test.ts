@@ -187,6 +187,13 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 3003: distinct (start key, far key) value pairs.
+  for (const chain of ['MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)', 'MATCH (a:Q)<-[:E]-(b)-[:E]->(z)']) {
+    for (const pair of ['a.k AS x, z.k AS y', 'z.n AS y, a.f AS x', 'a.n % 3 AS x, z.k AS y']) {
+      queries.push(`${chain} WITH DISTINCT ${pair} RETURN count(*) AS c`);
+    }
+  }
+
   // Item 2998: one aggregate over an expression of BOTH ends.
   for (const chain of ['MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)', 'MATCH (a:Q)<-[:E]-(b)-[:E]->(z)']) {
     for (const ret of [

@@ -4134,3 +4134,119 @@ export const detectReversedFarGroupedFold = (
     ? null
     : detectChainGroupedFoldLevels([reversed, clauses[1]], compiled, 2);
 };
+
+/**
+ * Item 3003: `MATCH <plain chain> WITH DISTINCT <expr on the start>, <expr on the far node> RETURN count(*)` — the
+ * number of distinct (start key, far key) VALUE pairs over the walks (item 2982 counts element pairs). Every reached
+ * (start, far) pair comes from `pairWalks`; each key is computed ONCE per vertex and interned to a small integer by
+ * `valueKey` (the general path's DISTINCT equivalence), so a pair is one number in a `Set` — no per-walk binding, row
+ * or string. The general path deduped a row per walk (936 ms for 800,000 walks). Declined: a `WHERE` on either clause,
+ * a sort or page on the `WITH`, and an item reading both ends, neither end, or a middle node.
+ */
+export const detectChainDistinctKeyPairCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const [m, w, ret] = clauses;
+  const [, , cret] = compiled;
+
+  if (
+    clauses.length !== 3 ||
+    m?.kind !== 'match' ||
+    m.where !== undefined ||
+    w?.kind !== 'with' ||
+    w.where !== undefined ||
+    ret?.kind !== 'return' ||
+    cret?.kind !== 'return' ||
+    !isLoneStarCount(ret.projection)
+  ) {
+    return null;
+  }
+
+  const wp = w.projection;
+  const shape = chainShapeOf(m, 2);
+
+  if (
+    shape === null ||
+    !wp.distinct ||
+    wp.star ||
+    wp.items.length !== 2 ||
+    (wp.orderBy?.length ?? 0) > 0 ||
+    wp.skip !== undefined ||
+    wp.limit !== undefined
+  ) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const startVar = pattern.start.variable;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (startVar === undefined || farVar === undefined || startVar === farVar) {
+    return null;
+  }
+
+  const sides = wp.items.map((item) => {
+    const reads = freePredicateVars(item.expr);
+
+    if (reads.size !== 1) {
+      return undefined;
+    }
+
+    const [only] = reads;
+
+    return only === startVar || only === farVar ? only : undefined;
+  });
+
+  if (!sides.includes(startVar) || !sides.includes(farVar)) {
+    return null;
+  }
+
+  const startFn = compileExpr(wp.items[sides.indexOf(startVar)].expr);
+  const farFn = compileExpr(wp.items[sides.indexOf(farVar)].expr);
+  const [{ name: outName }] = cret.projection.items;
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const intern = new Map<string, number>();
+    const internOf = (value: unknown): number => {
+      const key = valueKey(value);
+      let id = intern.get(key);
+
+      if (id === undefined) {
+        id = intern.size;
+        intern.set(key, id);
+      }
+
+      return id;
+    };
+    const startIds = new Map<number, number>();
+    const farIds = new Map<number, number>();
+    const pairs = new Set<number>();
+    // Interned ids stay well under 2^26 on any graph that fits in memory, so `a * 2^26 + z` is an exact pair id.
+    const SHIFT = 2 ** 26;
+
+    pairWalks(graph, levels, startLabel, (s, v, _walks, order) => {
+      let a = startIds.get(s);
+
+      if (a === undefined) {
+        binding.set(startVar, order[s]);
+        a = internOf(startFn(env));
+        startIds.set(s, a);
+      }
+
+      let z = farIds.get(v);
+
+      if (z === undefined) {
+        binding.set(farVar, order[v]);
+        z = internOf(farFn(env));
+        farIds.set(v, z);
+      }
+
+      pairs.add(a * SHIFT + z);
+    });
+
+    return [{ [outName]: pairs.size }];
+  };
+};
