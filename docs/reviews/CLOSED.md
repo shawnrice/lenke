@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3057: PRICED, NOT TAKEN (TS GQL) — item 3050's census is exhausted. Its last three rows are each closed or below a lever: a one-hop ORDER BY ... LIMIT 10 (325 ms) is items 424-426 / 1063's territory, `stddev_pop` is not a fold aggregate, and a summed `COUNT { }` (306 ms) already has its degree path
+
+### THE THREE ROWS (200,000 nodes / fanout 8)
+
+**1h `RETURN a.n, z.n ORDER BY z.n DESC LIMIT 10`, 325 ms.**
+
+- It takes `hopProjection`'s deferred order (item 1063): one keyed row per EDGE (1.6M), then `sortRowsByColumns`' bounded
+  heap.
+- Item 1063 measured the same plan at 12.4 ms for 50,000 edges, and 325 ms for 1.6M is that rate (~200 ns per edge).
+- Item 424 REFUTED removing the per-row allocation at 2.4%. Item 159 measured a branch added to these walks costing the
+  hot shape 1.6x.
+- What is left is a numeric streaming top-k fused INTO the walk, which item 159's cost rules out for one rung. NOT a
+  target.
+
+**1h `RETURN z.k, stddev_pop(a.n)`, 1364 ms.** Item 3053 gave one-hop far-keyed START aggregates the reversed fold, but
+the fold's aggregates are `count` / `sum` / `avg` / `min` / `max` and the DISTINCT forms. A `stddev` there needs a sum of
+squares and its own precision argument (item 2401's contract covers the fold's `sum`, not a variance), so it is a
+separate design question and not taken here.
+
+**`MATCH (a:P) RETURN a.k, sum(COUNT { (a)-[:E]->(:Q) })`, 306 ms.**
+
+- `compileCountSubquery` already answers the subquery as a DEGREE (`degreeCountSubquery`, items 211 / 594), at about
+  1.5 µs an outer row in total.
+- The remainder is the general grouped aggregation over a per-row VALUE, which no rung takes.
+- The equivalent `MATCH (a:P)-[:E]->(:Q) RETURN a.k, count(*)` differs by the zero-degree groups, so it is not a
+  spelling of the same question.
+- Priced, not built.
+
+### WHAT THE CENSUS GAVE
+
+Items 3050-3056 took seven of its rows: a middle DISTINCT, a middle aggregate grouped by a far key, `<>`, one-hop START
+aggregates, distinct element pairs, the three-hop pair walkers, and the one-hop DISTINCT key pairs. Each was 3-92x. The
+pattern worth carrying forward is that a fast rung's NEIGHBOUR rode a per-walk path: another spelling, a projection
+instead of a count, one hop instead of two, or an earlier rung starving a better one.
+
+No engine code changed. `bun run fmt:check` 0.
+
 ## Item 3056: SHIPPED (4-6x, TS GQL) — item 3049's DISTINCT start-key / far-key pair projection takes ONE hop: each qualifying edge IS a pair, so a key is computed once per vertex and a pair is one number in a `Set`. `MATCH (a:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k` 350 -> 59 ms, a labelled one with a computed key 206 -> 51, at 200,000 nodes / fanout 8; identical answers. Item 3050's census row
 
 ### THE GAP
