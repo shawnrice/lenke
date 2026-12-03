@@ -8,21 +8,24 @@
  * Declined: an undirected hop (an edge between two fitting ends is two rows), a type alternation, any `WHERE`,
  * inline properties, a key reading an end, and any aggregate but `count(*)`.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Segment } from '../ast.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CClause, Params, Row } from './core.js';
-import { compileExpr } from './core.js';
+import { aggregateOverValues, compileExpr } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { objectKeyInterner } from './rows.js';
+import { isNullish } from './values.js';
 
 type EdgeHop = {
   readonly type: string;
   readonly out: boolean;
   readonly relVar: string;
+  readonly startVar: string | undefined;
+  readonly farVar: string | undefined;
   readonly startLabel: string | undefined;
   readonly farLabel: string | undefined;
 };
@@ -85,6 +88,8 @@ const edgeHopOf = (m: Clause): EdgeHop | null => {
     type: rel.label.name,
     out: rel.direction === 'out',
     relVar: rel.variable,
+    startVar: start.variable,
+    farVar: far.variable,
     startLabel: startLabel?.name,
     farLabel: farLabel?.name,
   };
@@ -171,6 +176,138 @@ export const detectEdgeKeyGroupedCount = (
 
       for (const [i, name] of names.entries()) {
         row[name] = i === keyAt ? key : n;
+      }
+
+      return row;
+    });
+  };
+};
+
+const EDGE_AGGS: ReadonlySet<string> = new Set(['count', 'sum', 'avg', 'min', 'max']);
+
+/**
+ * Item 3014: `MATCH (a[:L])-[r:T]->(b[:M]) RETURN <key reading only ONE END>, <agg>(<expr reading only r>)` — an
+ * edge-property aggregate grouped by an END — from the same one pass over the type's edge bucket. The key is computed
+ * once per end vertex (it is a function of that vertex alone); each edge adds its argument to its group's value list,
+ * and each group finishes through `aggregateOverValues`, the general path's own ARRAY-path finisher — so null skipping,
+ * the temporal faults and `avg` are its rules by construction. A float `sum` / `avg` adds in edge-bucket order, which is
+ * within item 2401's precision contract, not bit-identical to the general path's row order. The general path built a
+ * binding per edge (133 ms at 200,000 edges).
+ *
+ * Admitted: `count` / `sum` / `avg` / `min` / `max`, not DISTINCT, not `count(*)` (item 2992's and the grouped hop rungs'
+ * shape). Declined: everything `edgeHopOf` declines.
+ */
+export const detectEndKeyedEdgeAggregate = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const hop = edgeHopOf(m);
+  const { projection } = ret;
+
+  if (
+    hop === null ||
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length !== 2
+  ) {
+    return null;
+  }
+
+  const aggAt = projection.items.findIndex(
+    ({ expr }) => expr.kind === 'func' && EDGE_AGGS.has(expr.name),
+  );
+  const keyAt = 1 - aggAt;
+  const agg = aggAt === -1 ? undefined : projection.items[aggAt].expr;
+
+  if (agg?.kind !== 'func' || agg.star || Boolean(agg.distinct) || agg.args.length !== 1) {
+    return null;
+  }
+
+  const argReads = freePredicateVars(agg.args[0]);
+  const keyReads = freePredicateVars(projection.items[keyAt].expr);
+  const [keyVar] = keyReads;
+  const onStart = keyVar !== undefined && keyVar === hop.startVar;
+
+  if (
+    argReads.size !== 1 ||
+    !argReads.has(hop.relVar) ||
+    cret.projection.items[keyAt].isAgg ||
+    keyReads.size !== 1 ||
+    keyVar === undefined ||
+    (keyVar !== hop.startVar && keyVar !== hop.farVar)
+  ) {
+    return null;
+  }
+
+  const keyFn = compileExpr(projection.items[keyAt].expr);
+  const argFn = compileExpr(agg.args[0]);
+  const { name } = agg;
+  const names = cret.projection.items.map((it) => it.name);
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env = { binding, params, graph };
+    const groupId = objectKeyInterner();
+    const groups = new Map<unknown, { key: unknown; values: unknown[] }>();
+    const groupOf = new Map<Vertex, { key: unknown; values: unknown[] }>();
+
+    for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
+      const a = hop.out ? edge.from : edge.to;
+      const b = hop.out ? edge.to : edge.from;
+
+      if (
+        (hop.startLabel !== undefined && !a.labels.has(hop.startLabel)) ||
+        (hop.farLabel !== undefined && !b.labels.has(hop.farLabel))
+      ) {
+        continue;
+      }
+
+      const end = onStart ? a : b;
+      let group = groupOf.get(end);
+
+      if (group === undefined) {
+        binding.set(keyVar, end);
+
+        const key = keyFn(env);
+        const id = groupId(key);
+
+        group = groups.get(id);
+
+        if (group === undefined) {
+          group = { key, values: [] };
+          groups.set(id, group);
+        }
+
+        groupOf.set(end, group);
+      }
+
+      binding.set(hop.relVar, edge);
+
+      // Nullish values are dropped before the finisher, exactly as the general path's `nonNull` filter drops them.
+      const value = argFn(env);
+
+      if (!isNullish(value)) {
+        group.values.push(value);
+      }
+    }
+
+    // Columns in PROJECTION order: column order is observable.
+    return [...groups.values()].map(({ key, values }): Row => {
+      const row: Row = {};
+
+      for (const [i, out] of names.entries()) {
+        row[out] = i === keyAt ? key : aggregateOverValues(name, values, 0);
       }
 
       return row;

@@ -93,7 +93,7 @@ import {
   withPin,
 } from './core.js';
 import { detectCountShortcut } from './count-shortcut.js';
-import { detectEdgeKeyGroupedCount } from './edge-key-grouped.js';
+import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import {
   andExprOf,
@@ -3373,6 +3373,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
           groupedSortedOrPaged(detectVarLengthGroupedCount, fast, clauses) ??
           // Item 2992: a one-hop count grouped by the RELATIONSHIP.
           groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses) ??
+          // Item 3014: a one-hop edge-property aggregate grouped by an END.
+          groupedSortedOrPaged(detectEndKeyedEdgeAggregate, fast, clauses) ??
           // Item 3002: `[NOT] EXISTS { <chain> }` as the group key, from backward walk counts.
           groupedSortedOrPaged(detectExistsKeyGroupCount, fast, clauses) ??
           // Item 3007: a count grouped by a start key AND a far key, from per-pair walk counts.

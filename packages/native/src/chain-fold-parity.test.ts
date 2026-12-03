@@ -187,6 +187,13 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 3014: a one-hop edge-property aggregate grouped by an end.
+  queries.push(
+    'MATCH (a:P)-[r:E]->(b:P) RETURN a.k AS k, count(r.w) AS s',
+    'MATCH (a)-[r:E]->(b:Q) RETURN max(r.w) AS s, b.k AS k',
+    'MATCH (a:Q)<-[r:E]-(b) RETURN a.f AS k, min(r.w) AS s',
+  );
+
   // Item 3013: a two-hop count WHERE start key = far key.
   queries.push(
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*) AS c',

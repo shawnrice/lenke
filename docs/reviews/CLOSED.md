@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3014: SHIPPED (~4.4x, TS GQL) — a one-hop EDGE-property aggregate grouped by an END (`MATCH (a:P)-[r:E]->(b:P) RETURN a.k, sum(r.w)`), from one pass over the type's edge bucket, finished through the general path's own `aggregateOverValues`: 121-123 -> 26-29 ms. Census-3012's last open row; that census is DONE
+
+### THE CHANGE (`detectEndKeyedEdgeAggregate`, `packages/gql/src/executor/edge-key-grouped.ts`)
+
+Item 2992's rung walks `edgesByLabel.get(T)` once and groups by a key on the RELATIONSHIP, with `count(*)` only. This
+rung is the same walk, grouped by an expression of ONE END. Each end vertex's key is computed once, since it is a
+function of that vertex alone. Each edge adds its argument to its group's value list, and each group finishes
+through `aggregateOverValues`, the array path's own finisher. So the temporal faults, the array raise and `avg` are
+the general path's rules by construction.
+
+NULLISH VALUES ARE DROPPED BEFORE THE FINISHER, as the general path's `nonNull` filter drops them (the
+`hopAggregate` caller in `core.ts` says so). The first draft pushed them, and `count(r.w)` over-counted every group.
+The test file caught that on its first run: 32 of 43 failed.
+
+A float `sum` / `avg` adds in edge-bucket order, which is within item 2401's precision contract and not
+bit-identical to the general path's row order.
+
+Admitted: `count` / `sum` / `avg` / `min` / `max` over an argument reading only `r`, not DISTINCT, not `count(*)`;
+`edgeHopOf`'s pattern (one directed hop of one named type, no `WHERE`). Wired after item 2992 in the grouped slot,
+through `groupedSortedOrPaged`.
+
+### MEASURED (TS GQL, `gql-census-3012.ts`, each row ALONE, arms asserted by symbol count, alternated)
+
+```text
+                                 PRE            POST
+    1h sum(r.w) grouped by a.k   122.5 / 121.5  28.8 / 26.1     same groups
+    3h max(z.n)  (ctl)             4.9 / 5.3     5.0 / 5.0
+```
+
+### TEETH
+
+`end-keyed-edge-aggregate.test.ts` covers four hops (out with both labels, a far label only, an `in` hop, an `F`
+type with a two-type edge) × five returns (`sum` / `avg` / `max` / `min` of a computed argument / `count`; start key,
+far key, element key, computed key). Each runs on two fixtures. Weights are integers and halves, so every sum is
+exact in any order; there are null and absent weights; and one fixture has a STRING weight, so `sum` / `avg` raise.
+Each is compared by OUTCOME as a multiset against one always-true two-end `WHERE`, which this rung refuses. The file
+also covers an ordered and paged case, non-vacuity, and the route (taken; DISTINCT, a `WHERE` and an argument
+reading an end decline). 43 pass.
+
+Mutants, 16G cap:
+
+```text
+    nullish values kept      32 fail     wrong end keyed       32 fail
+    far label ignored         7 fail     aggregate forced sum  26 fail
+    direction ignored         8 fail
+```
+
+THE PARITY MATRIX gains three rows: native `bun test` 3046 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7806 / 0; gremlin 4588 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 3013: SHIPPED (~2.5x, TS GQL) — a two-hop `count(*)` WHERE `<start key> = <far key>` counted per MIDDLE vertex, not per (start, far) pair: `MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.k = z.k RETURN count(*)` 74-92 -> 30-36 ms. Census-3012's `a.k = z.k` row
 
 ### PRICED FIRST, ON THE SAME ROUTE
@@ -134224,7 +134276,7 @@ and the final full sweep passed 57 / 0. Recorded here because a seed-dependent c
     2h min, max, avg of z.n                520.6   <- THIS ITEM
     1h WITH group WHERE c > 4 count         61.7
     2h sum(r.w) over the last edge          45.4
-    1h sum(r.w) grouped by a.k             132.5   open
+    1h sum(r.w) grouped by a.k             132.5   TAKEN by item 3014 (~27 ms)
     2h z.k IN list count                     2.1
     2h count(*) a.k = z.k                   87.4   TAKEN by item 3013 (~32 ms)
     undirected 1h count by a.k              29.4
