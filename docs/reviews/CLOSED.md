@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2970: SHIPPED (~45x, TS Gremlin) — an ordered PAGE, `order()…range(a, b)`, is a top-`b` sort, with the off-by-one item 1574 declined it over PINNED by a boundary test: `out()x2.order().by(n, desc).range(10, 20).values(n)` 436-448 -> 9.7 ms
+
+### THREE STEPS, EACH MEASURED, BECAUSE THE FIRST TWO WERE NOT ENOUGH
+
+```text
+                                              PRE            SHIPPED
+    1. fuseOrderTake caps at the range end    423-447   ->   334-335    the sort is bounded; 800,000 traversers still stream
+    2. + item 2942's keyed rewrite takes range          ->    68-71     values(k).order().range rides the projected walk
+    3. + the projected top-k takes a range page         ->   9.7 / 9.8  (shipped)
+    x3 values(n).sum()  (ctl)                  32.6-33.0      32.9
+```
+
+1. **`capAfterOrder`** (`fuseOrderTake`, item 1574). A global `range(a, b)` caps the order at `b`, because rows
+   `[a, b)` of the full order are among its first `b`. An open-ended range (`end < 0`) or a negative start
+   declines. The range step is kept.
+2. **`normalizeKeyedOrderAndDedupe`** (item 2942). `order().by(k).range(a, b).values(k)` becomes
+   `values(k).order().range(a, b)`, as it already did for `take`. Item 2942's argument holds unchanged: ties
+   between ELEMENTS cannot show, because the answer is their equal VALUES.
+3. **`fusableProjectedTopK`** (item 2902). A trailing `range(a, b)` returns `cap = min(order cap, b)` and
+   `skip = a`; the caller slices the top-`b` values from `a`.
+
+### TEETH (the off-by-one is a TEST, not an argument)
+
+`order-range-cap.test.ts` runs eleven pages, including `[0, 0]`, `[3, 3]`, `[15, 16]`, past-the-end `[70, 80]`
+and `[79, 81]`, and `[0, 200]`. Every page is checked in both directions, on elements (then `values`) and on bare
+values, over a fixture with five sort values among 80 rows, so every boundary falls inside a run of TIES. Each
+must equal the uncapped sort's page (an `identity()` between `order` and `range`). Also tested: a gate that the
+cap is the range END and that an open range is uncapped; non-vacuity.
+
+Mutants, 16G cap, all caught:
+
+```text
+    cap = end - 1 (THE off-by-one)     31 fail     cap = end - start (the page size)   25 fail
+    open-ended range admitted           1 fail     the range's start not skipped       14 fail
+    skip one short                      14 fail     fused cap = page size               12 fail
+```
+
+The Gremlin fuzzer has an ordered-page branch: zero to two hops, then `order().by(key[, desc]).range(a, b).values(key)`
+with empty, one-row and past-the-end pages. The fixed code passes six seeds; the no-skip mutant fails 5 of 6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 4018 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2969: SHIPPED (~230x, TS Gremlin) — `optional(<single hop>)` segments under `count()` ride item 2963's forward walk count, and an UNFILTERED segment walks the cached slot tables: `out()x2.optional(out()).count()` 729-737 -> 3.2 ms
 
 ### THE MECHANISM (`packages/gremlin/src/executor/edge-filtered-chain-count.ts`)
@@ -134235,7 +134278,7 @@ agree over six seeds.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3955 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: ~~`optional(out()).count()` 713 ms~~ item 2969 (3.2), `order().by(n,desc).range(10,20)` 460, ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), `coalesce(values(k), constant(-1)).sum()` 404
+## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: ~~`optional(out()).count()` 713 ms~~ item 2969 (3.2), ~~`order().by(n,desc).range(10,20)` 460~~ item 2970 (9.7), ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), `coalesce(values(k), constant(-1)).sum()` 404
 
 ### FOUND BY a seventh TS Gremlin census (`packages/native/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
 

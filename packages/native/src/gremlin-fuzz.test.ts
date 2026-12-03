@@ -894,6 +894,25 @@ const walkCountChain = (r: () => number): Plan => {
     return traversal(...(head as never[]), ...(segments as never[]), dedupe(), count());
   }
 
+  // THE ORDERED PAGE (item 2970): `order().by(k[, desc]).range(a, b).values(k)` after hops, which rides the capped
+  // and fused top-k. The page bounds include empty, one-row and past-the-end pages.
+  if (r() < 0.05) {
+    const key = pick(r, ['age', 'name', 'lang']);
+    const vHops = Array.from({ length: Math.floor(r() * 3) }, () =>
+      make(pick(r, ['out', 'in', 'both'] as const), etypes(r)),
+    );
+    const a = Math.floor(r() * 4);
+    const b = a + Math.floor(r() * 5);
+
+    return traversal(
+      V(),
+      ...(vHops as never[]),
+      r() < 0.5 ? order().by(key) : order().by(key, Order.desc),
+      range(a, b),
+      values(key),
+    );
+  }
+
   // THE OPTIONAL CHAIN COUNT (item 2969): segments of a plain hop or `optional(<hop>)`, then `count()`.
   if (r() < 0.06) {
     const one = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));

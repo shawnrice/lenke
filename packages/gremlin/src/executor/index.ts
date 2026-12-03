@@ -2529,8 +2529,12 @@ export const normalizeKeyedOrderAndDedupe = (plan: Plan): Plan => {
       a.kind === 'order' &&
       key !== undefined &&
       onlyFields(a, ['bys']) &&
-      b?.kind === 'take' &&
-      onlyFields(b, ['n']) &&
+      // Item 2970: a global `range(a, b)` pages the same sorted stream a `take` does.
+      ((b?.kind === 'take' && onlyFields(b, ['n'])) ||
+        (b?.kind === 'range' &&
+          onlyFields(b, ['start', 'end']) &&
+          b.start >= 0 &&
+          b.end >= b.start)) &&
       c?.kind === 'values' &&
       onlyFields(c, ['keys']) &&
       c.keys.length === 1 &&
@@ -2816,6 +2820,25 @@ export const fuseEdgeHop = (plan: Plan): Plan => {
   return fused ? rewritten(plan, steps) : plan;
 };
 
+/** The top-k bound the step after an `order` licenses: a global `take(n)` caps at `n`, a global `range(a, b)` at `b`. */
+const capAfterOrder = (next: Step | undefined): number | undefined => {
+  if (next?.kind === 'take' && next.scope !== 'local' && next.n >= 0) {
+    return next.n;
+  }
+
+  // An open-ended range (`end < 0`) has no bound; a negative start is not a page.
+  if (
+    next?.kind === 'range' &&
+    next.scope !== 'local' &&
+    next.start >= 0 &&
+    next.end >= next.start
+  ) {
+    return next.end;
+  }
+
+  return undefined;
+};
+
 /**
  * `order()` immediately followed by `take(n)` becomes a BOUNDED top-k (item 1574).
  *
@@ -2836,8 +2859,13 @@ export const fuseEdgeHop = (plan: Plan): Plan => {
  * DELIBERATELY NARROW: only a `take` IMMEDIATELY after the order, both global scope. A
  * `skip(a).take(b)` between them would need `cap = a + b` and an `order().range(a, b)` likewise;
  * neither fires here rather than risk an off-by-one in a bound that silently drops rows.
+ *
+ * ~~and an `order().range(a, b)` likewise~~ ITEM 2970 TAKES `range`, with the off-by-one PINNED by a test rather
+ * than argued: rows `[a, b)` of the full order are among its first `b`, so `cap = b` (`capAfterOrder`). The range
+ * stays, and the boundary test checks `range(a, b)` against the full sort at `b`, `b - 1` and `b + 1` around ties.
+ * `x2.order().by(n, desc).range(10, 20)` measured 460 ms sorting 800,000 rows for ten.
  */
-const fuseOrderTake = (plan: Plan): Plan => {
+export const fuseOrderTake = (plan: Plan): Plan => {
   const { steps } = plan;
   let changed = false;
   const out: Step[] = [];
@@ -2846,16 +2874,16 @@ const fuseOrderTake = (plan: Plan): Plan => {
     const step = steps[i];
     const next = steps[i + 1];
 
+    const cap = capAfterOrder(next);
+
     if (
       step.kind === 'order' &&
       step.scope !== 'local' &&
       step.cap === undefined &&
-      next?.kind === 'take' &&
-      next.scope !== 'local' &&
-      next.n >= 0
+      cap !== undefined
     ) {
       changed = true;
-      out.push({ ...step, cap: next.n });
+      out.push({ ...step, cap });
       continue;
     }
 
@@ -3548,7 +3576,10 @@ const fusedProjectedResidual = (
   }
 
   if (topK !== undefined) {
-    return topKProjectedWalk(projected.values, topK);
+    const top = topKProjectedWalk(projected.values, topK);
+
+    // Item 2970: a `range(a, b)` page is the top `b` less its first `a`.
+    return topK.skip === undefined ? top : top.slice(topK.skip);
   }
 
   const sortable = fusableProjectedOrder(projected.rest, effective.steps[consumed - 1]);

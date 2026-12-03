@@ -1428,14 +1428,20 @@ export const fusableProjectedOrder = (
 export const fusableProjectedTopK = (
   rest: readonly Step[],
   consumedLast: Step | undefined,
-): { readonly desc: boolean; readonly cap: number } | undefined => {
+): { readonly desc: boolean; readonly cap: number; readonly skip?: number } | undefined => {
   // `[order{cap}]` or, as the planner actually emits it, `[order{cap}, take{n}]`: the `limit` is kept as
-  // a global `take` after the cap is folded in. A local take, or anything else, declines.
+  // a global `take` after the cap is folded in. Item 2970: or `[order{cap}, range(a, b)]`, the top `b` less the
+  // first `a`. A local take or range, or anything else, declines.
   const [next, after] = rest;
+  const isRange =
+    after?.kind === 'range' &&
+    after.scope !== 'local' &&
+    after.start >= 0 &&
+    after.end >= after.start;
 
   if (
     rest.length > 2 ||
-    (rest.length === 2 && (after.kind !== 'take' || after.scope === 'local'))
+    (rest.length === 2 && !isRange && (after.kind !== 'take' || after.scope === 'local'))
   ) {
     return undefined;
   }
@@ -1460,6 +1466,10 @@ export const fusableProjectedTopK = (
   }
 
   // The trailing `take` can only shorten the capped order's output, never lengthen it.
+  if (after?.kind === 'range' && isRange) {
+    return { desc, cap: Math.min(next.cap, after.end), skip: after.start };
+  }
+
   const cap = after?.kind === 'take' ? Math.min(next.cap, after.n) : next.cap;
 
   return { desc, cap };
