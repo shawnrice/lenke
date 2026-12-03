@@ -2209,6 +2209,16 @@ const deepWidthReductions = (linear: CLinear, graph: Graph, params: Params): Row
     return linear.chainGroupedLevels(graph, params);
   }
 
+  // Item 2925: the far-keyed grouped fold, which `chainGroupedLevels` declined. Falls through on `null`, the
+  // weighted fold's bail on a non-number.
+  if (linear.chainGroupedFoldLevels) {
+    const rows = linear.chainGroupedFoldLevels(graph, params);
+
+    if (rows !== null) {
+      return rows;
+    }
+  }
+
   // Falls through on `null` — the composed walk's execution-time decline (item 2105).
   if (linear.chainGroupedCount) {
     const rows = linear.chainGroupedCount(graph, params);

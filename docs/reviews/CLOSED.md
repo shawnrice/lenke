@@ -134151,7 +134151,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2924: SHIPPED (~350x, TS GQL) — `size(collect([DISTINCT] x))` / `cardinality(...)` is `count([DISTINCT] x)` (`normalizeSizeOfCollect`, the TS half of native's item 2690): 3-hop `RETURN size(collect(z.k))` 1784-1803 -> 4.9-5.5 ms, `size(collect(DISTINCT z.k))` 1880-1915 -> 5.4-5.7, one-hop `size(collect(z))` 82-117 -> ~0. OPEN: the grouped `z.n % 10 AS g, cardinality(collect(z.k))` 2592-2601 -> 2001-2008, now as slow as its own `count` route (a computed group key over three hops)
+## Item 2925: SHIPPED (140-280x, TS GQL) — a grouped aggregate keyed AND folded on the FAR node of a 3+-segment chain comes from the level walk (`chainGroupedFoldLevels`): `RETURN z.k AS g, sum(z.n)` 2075-2088 -> 7.3-7.8 ms, `count(z.k)` 1921-1923 -> 8.4-9.9, a COMPUTED key `z.n % 10 AS g, count(*)` 1063-1095 -> 6.6-7.7, `avg` + `max` together 2239-2278 -> 10.7-11.4, behind a far `WHERE` 2059-2095 -> 6.9-7.4. OPEN: a computed START key (`a.n % 10 AS g, count(*)`, 851-894 ms on `chainGroupedCount`'s path walk) and the 2-hop twins
+
+### FOUND BY the census of grouped far-keyed shapes after item 2924
+
+```text
+    z.k AS g, count(*)            8.4   chainGroupedCount + chainGroupedLevels
+    z.k AS g, count(z.k)       1991.8   NO RUNG
+    z.k AS g, sum(z.n)         2117.5   NO RUNG
+    z.n % 10 AS g, count(*)    1123.6   chainGroupedCount (a path walk)
+    z.n % 10 AS g, count(z.k)  2109.2   NO RUNG
+    a.n % 10 AS g, count(*)     834.4   chainGroupedCount
+```
+
+Only a property key with `count(*)` alone had a level rung (`chainGroupedLevels`, item 2013).
+
+### THE CHANGE (`packages/gql/src/executor`)
+
+- `chain-fold-levels.ts`: `detectChainGroupedFoldLevels`. It requires ONE key item and one or more aggregates,
+  each reading only the far variable, over 3+ segments, with an optional far-only `WHERE` (item 2918's
+  `farGateOf`). At run time it does one `levelWalk`, then partitions the reached vertices by key with
+  `objectKeyInterner` (item 2923, so keys compare as on the general path), then runs `foldLevel` per group per
+  aggregate on the group's sub-arrays. That is the ungrouped rung's own fold: `Σ u_v · x_v` for `sum`, `u_v` per
+  non-null for `count`, the support for min / max / `count(DISTINCT)`. `count(*)` folds a constant present cell.
+  A `sum` / `avg` meeting a non-number returns `null` (`WEIGHTED_BAIL`), so the query falls through and raises
+  where the general path does.
+- `rewrites.ts`: built only when `chainGroupedLevels` declines, so every shape that rung takes keeps its route.
+- `clauses.ts`: dispatched right after `chainGroupedLevels`, before `chainGroupedCount`.
+- DECLINED for now: `ORDER BY`, a window, `HAVING`, `DISTINCT`, an explicit `GROUP BY`, two key items, a
+  wrapped aggregate, and anything reading another variable.
+
+### MEASURED (TS GQL, 50,000 nodes, 1 in 7 lacking `k`, fanout 4, median of 3, two alternated rounds; group counts identical)
+
+```text
+                                              PRE              POST
+    z.k AS g, count(z.k)                      1921.4 / 1923.3   8.4 /  9.9
+    z.k AS g, sum(z.n)                        2087.8 / 2075.0   7.8 /  7.3
+    z.n % 10 AS g, count(*)                   1063.2 / 1095.0   7.7 /  6.6
+    z.n % 10 AS g, avg(z.n), max(z.n)         2238.7 / 2277.9  11.4 / 10.7
+    WHERE z.k > 50 RETURN z.k AS g, sum(z.n)  2059.3 / 2095.2   7.4 /  6.9
+    z.k AS g, count(*)  (ctl: levels)            6.9 /    6.1   5.7 /  5.2
+    a.n % 10 AS g, count(*)  (declines)        851.3 /  861.6  894.4 / 886.3
+```
+
+### TEETH
+
+`chain-grouped-fold-levels.test.ts` (new): ten `RETURN`s x three gates (none, `z.n > 5`, `z.k IS NOT NULL`) x three
+and four hops. Each asserts the rung fires (or `chainGroupedLevels`, for the property `count(*)` shapes it keeps) and
+compares as a multiset against the general path (forced by a `WHERE` reading `a`). The fixture holds stored null,
+absent, stored `undefined`, item 2790's look-alike keys and strings for min / max. Also tested: non-vacuity,
+`sum` over strings raising the general path's own error, and seven decline shapes.
+
+`routes-fired.test.ts`: `a grouped SUM stays off (chain)` became a route case for this rung, joined by the
+computed-key `count(*)` case and a START-key `sum` that stays off. The detector count went 39 -> 40.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6078 / 0):
+
+```text
+    group keys by raw value (no interner)     0 fail -> 35 (after the fixture fix below)
+    multiplicity ignored (u_v = 1)            32 fail
+    far gate ignored                          36 fail
+    key reading another variable admitted      4 fail
+    weighted bail ignored                      1 fail
+    aggregate reading another var admitted     1 fail
+    built even when chainGroupedLevels takes   2 fail (route tests)
+```
+
+THE INTERNER MUTANT SURVIVED THE FIRST FIXTURE: every vertex shared ONE `[1, 2]` array instance, so keying by
+identity grouped the lists correctly by accident. Each vertex now gets a fresh copy, and a check asserts the fixture
+holds several distinct list objects.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6078 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2924: SHIPPED (~350x, TS GQL) — `size(collect([DISTINCT] x))` / `cardinality(...)` is `count([DISTINCT] x)` (`normalizeSizeOfCollect`, the TS half of native's item 2690): 3-hop `RETURN size(collect(z.k))` 1784-1803 -> 4.9-5.5 ms, `size(collect(DISTINCT z.k))` 1880-1915 -> 5.4-5.7, one-hop `size(collect(z))` 82-117 -> ~0. ~~OPEN: the grouped `z.n % 10 AS g, cardinality(collect(z.k))` 2592-2601 -> 2001-2008, now as slow as its own `count` route (a computed group key over three hops)~~ FIXED at item 2925 (far-keyed grouped folds, ~8 ms)
 
 ### THE MECHANISM
 

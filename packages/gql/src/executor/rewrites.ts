@@ -37,6 +37,7 @@ import { isSyntheticParam } from '../auto-param.js';
 import {
   detectChainDistinctLevels,
   detectChainFoldLevels,
+  detectChainGroupedFoldLevels,
   detectChainGroupedLevels,
   detectChainStarCount,
 } from './chain-fold-levels.js';
@@ -3114,6 +3115,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    * item 418 measured and the reason the decision above is taken at compile time too.
    */
   const chainFoldLevels = detectChainFoldLevels(fast, clauses);
+  const chainGroupedLevels = detectChainGroupedLevels(fast);
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline
   // could hand the query to an index seek on the end it does not drive are exactly the shapes where
@@ -3156,7 +3158,10 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),
     hopDistinctProjection: detectHopDistinctProjection(fast, clauses),
     hop2GroupedCount: detectHop2GroupedCount(fast, clauses),
-    chainGroupedLevels: detectChainGroupedLevels(fast),
+    chainGroupedLevels,
+    // Only when `chainGroupedLevels` declines, so the shapes it takes keep exactly their route (item 2925).
+    chainGroupedFoldLevels:
+      chainGroupedLevels === null ? detectChainGroupedFoldLevels(fast, clauses) : null,
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
     hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),
     chainOrderedProjection: detectChainOrderedProjection(fast, clauses),

@@ -11,7 +11,7 @@ import { plainNode, plainRel } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { sortRowsByColumns } from './ordered-rows.js';
-import { columnName, projectRow, resolveCount, valueKey } from './rows.js';
+import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { propOf } from './values.js';
@@ -1465,6 +1465,201 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
     return from === 0 && take === undefined
       ? sorted
       : sorted.slice(from, take === undefined ? undefined : from + take);
+  };
+};
+
+type GroupedFoldAgg = {
+  readonly name: FoldPass['name'];
+  readonly distinct: boolean;
+  readonly argFn: (env: FoldEnv) => unknown;
+};
+
+/** `count(*)` counts every reached path: a constant non-null cell, weighted by the multiplicity. */
+const PRESENT = (): unknown => true;
+
+/** The aggregate an item IS (not one it wraps), in the shape `foldLevel` folds, or `null` to decline. */
+const groupedFoldAggOf = (expr: Expr, farVar: string): GroupedFoldAgg | null => {
+  if (expr.kind !== 'func') {
+    return null;
+  }
+
+  const { name, distinct, star, args } = expr;
+
+  if (star) {
+    return name === 'count' && !distinct ? { name, distinct: false, argFn: PRESENT } : null;
+  }
+
+  if (
+    (name !== 'count' && name !== 'sum' && name !== 'avg' && name !== 'min' && name !== 'max') ||
+    args.length !== 1 ||
+    (distinct && name !== 'count')
+  ) {
+    return null;
+  }
+
+  const reads = freePredicateVars(expr);
+
+  return reads.size === 1 && reads.has(farVar)
+    ? { name, distinct, argFn: compileExpr(args[0]) }
+    : null;
+};
+
+/**
+ * `MATCH <chain of 3+ segments> [WHERE <far only>] RETURN <far-only key> AS g, <aggregates of the far node>`
+ * GROUPED, from the level walk (item 2925): each reached far vertex's path count `u_v`, partitioned by its key,
+ * each group folded by `foldLevel` exactly as the ungrouped rung folds the whole level.
+ *
+ * WHY IT IS THE SAME ANSWER: the key and every aggregate read ONLY the far variable, so every path ending at `v`
+ * lands in `v`'s group with `v`'s values. A group is therefore the multiset of its vertices' values, each `u_v`
+ * times, which is what `foldLevel` folds (`Σ u_v · x_v` for `sum`, `u_v` per non-null for `count`, the support
+ * for min / max / DISTINCT). Keys compare under `valueKey`'s equivalence by `objectKeyInterner` (item 2923's
+ * rule, the general path's since item 2790); a group's key is its first-seen member, and group order is
+ * first-seen in vertex order: both walk order, unspecified since 2026-11-22.
+ *
+ * WHAT IT REPLACES: `RETURN z.k AS g, sum(z.n)` over three hops reached NO rung (2.1 s, a row per path), and a
+ * COMPUTED key with `count(*)` took `chainGroupedCount`'s path walk (1.1 s). `chainGroupedLevels` keeps the
+ * shapes it already takes: `compileLinear` builds this rung only when that one declines.
+ *
+ * DECLINED: `ORDER BY` / a window / `HAVING` / `DISTINCT` / an explicit `GROUP BY` (the first cut keeps to the
+ * plain grouped form), more than one key item, a key or aggregate reading any other variable, and an aggregate
+ * WRAPPED in an expression. A `sum` / `avg` meeting a non-number hands the whole query back (`WEIGHTED_BAIL`).
+ */
+export const detectChainGroupedFoldLevels = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const { projection } = ret;
+
+  if (
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    !cret.projection.aggregating
+  ) {
+    return null;
+  }
+
+  const shape = chainShapeOf(withoutWhere(m), 3);
+
+  if (shape === null) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (farVar === undefined) {
+    return null;
+  }
+
+  let keyAt = -1;
+  const aggs: (GroupedFoldAgg | undefined)[] = [];
+
+  for (const [i, item] of projection.items.entries()) {
+    const agg = groupedFoldAggOf(item.expr, farVar);
+
+    if (agg !== null) {
+      aggs.push(agg);
+      continue;
+    }
+
+    // Not an aggregate this rung folds: it must be THE key — one only, reading the far node alone (and no
+    // aggregate inside it, which `cret`'s `isAgg` reports).
+    const reads = freePredicateVars(item.expr);
+
+    if (keyAt !== -1 || cret.projection.items[i].isAgg || reads.size !== 1 || !reads.has(farVar)) {
+      return null;
+    }
+
+    keyAt = i;
+    aggs.push(undefined);
+  }
+
+  if (keyAt === -1 || aggs.length < 2) {
+    return null;
+  }
+
+  const gate = farGateOf(m, farVar);
+
+  if (gate === null) {
+    return null;
+  }
+
+  const keyFn = compileExpr(projection.items[keyAt].expr);
+  const names = cret.projection.items.map((it) => it.name);
+
+  return (graph: Graph, params: Params) => {
+    const { u, order } = levelWalk(graph, levels, startLabel);
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const groupId = objectKeyInterner();
+    const groups = new Map<unknown, { key: unknown; at: number[] }>();
+
+    for (let v = 0; v < order.length; v += 1) {
+      if (u[v] === 0) {
+        continue;
+      }
+
+      binding.set(farVar, order[v]);
+
+      if (gate !== undefined && asTruth(gate(env)) !== true) {
+        continue;
+      }
+
+      const key = keyFn(env);
+      const id = groupId(key);
+      let group = groups.get(id);
+
+      if (group === undefined) {
+        group = { key, at: [] };
+        groups.set(id, group);
+      }
+
+      group.at.push(v);
+    }
+
+    const rows: Row[] = [];
+
+    for (const { key, at } of groups.values()) {
+      const subU = new Float64Array(at.length);
+      const subOrder: Vertex[] = [];
+
+      for (const [j, v] of at.entries()) {
+        subU[j] = u[v];
+        subOrder.push(order[v]);
+      }
+
+      const row: Row = {};
+
+      for (const [i, agg] of aggs.entries()) {
+        if (agg === undefined) {
+          row[names[i]] = key;
+          continue;
+        }
+
+        const value = foldLevel({ u: subU, order: subOrder, ...agg, env, binding, farVar });
+
+        if (value === WEIGHTED_BAIL) {
+          return null;
+        }
+
+        row[names[i]] = value;
+      }
+
+      rows.push(row);
+    }
+
+    return rows;
   };
 };
 

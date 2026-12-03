@@ -385,9 +385,21 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L) RETURN c.k AS k, sum(c.n) AS s',
       [],
     ],
+    // Item 2925: a grouped aggregate keyed and folded on the FAR node of a 3+-segment chain is no longer off.
+    // It takes `chainGroupedFoldLevels`; the 2-hop twin above still takes nothing.
     [
-      'a grouped SUM stays off (chain)',
+      'a far-keyed grouped SUM takes the level fold (chain)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.k AS k, sum(d.n) AS s',
+      ['chainGroupedFoldLevels'],
+    ],
+    [
+      'a COMPUTED far key with count(*) takes the level fold, beside the path walk (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.n % 3 AS k, count(*) AS c',
+      ['chainGroupedCount', 'chainGroupedFoldLevels'],
+    ],
+    [
+      'a grouped SUM over a START key stays off (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, sum(d.n) AS s',
       [],
     ],
     [
@@ -786,7 +798,7 @@ describe('every fast-path detector fires for its own shape', () => {
 
   // Every one is covered by the table above. Asserted rather than claimed, so a
   // detector added later without a route case fails HERE instead of going unguarded.
-  it('covers all thirty-nine detectors', () => {
+  it('covers all forty detectors', () => {
     const covered = new Set(CASES.flatMap(([, , want]) => want));
     const all = new Set(
       Object.keys(
@@ -804,7 +816,8 @@ describe('every fast-path detector fires for its own shape', () => {
     // 36 -> 37 at item 2123 (`optionalGroupedHopCount`).
     // 37 -> 38 at item 2151 (`shortestEndpointCount`).
     // 38 -> 39 at item 2803 (`varLengthProjection`).
-    expect(all.size).toBe(39);
+    // 39 -> 40 at item 2925 (`chainGroupedFoldLevels`).
+    expect(all.size).toBe(40);
   });
 });
 

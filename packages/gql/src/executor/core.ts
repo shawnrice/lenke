@@ -5889,6 +5889,8 @@ export type CLinear = {
    * `LET … GROUP BY` spelling outright on a clause count.
    */
   chainGroupedLevels: AlwaysRowsFn | null;
+  /** Item 2925: far-keyed grouped aggregates from the level walk; built only when `chainGroupedLevels` declines. */
+  chainGroupedFoldLevels: RowsFn | null;
   /*
    * `RowsFn` (item 2105): declines at EXECUTION time when the far node carries a genuine index
    * seek — a property of the GRAPH, not the query. Measured 934x; the consumer must fall through.
