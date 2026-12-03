@@ -66,15 +66,16 @@ const without = (rows: Record<string, unknown>[]): Record<string, unknown>[] =>
   rows.map(({ c: _c, ...rest }) => rest);
 
 /**
- * THE CHAIN READS `a` IN AN ALWAYS-TRUE `WHERE`, AND THAT IS LOAD-BEARING (item 2932). This file tests the GENERAL
+ * THE CHAIN READS `b` IN AN ALWAYS-TRUE `WHERE`, AND THAT IS LOAD-BEARING (items 2932, 2933). This file tests the GENERAL
  * projection's buffered fold, and the grouped level-fold rungs (items 2925-2932) now answer a far-folded group keyed
  * on `a` — ORDER BY included — before the general projection ever runs. Their weighted sum is within item 2401's
  * precision contract but not BIT-identical to the array path, and three cases here failed on exactly that, which
- * was the rung answering, not this fold. Every level rung refuses a `WHERE` that reads the start, so the queries
- * below reach the code this file is about.
+ * was the rung answering, not this fold. The conjunct must read a node that is NEITHER the group key's nor the far
+ * one: item 2933 taught the start-keyed fold to take a `WHERE` on either (it read `a`, the KEY, for one item and
+ * the rung took it). On `b` every level rung declines, so the queries reach the code this file is about.
  */
 const CHAIN =
-  'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE (a.g IS NULL OR a.g IS NOT NULL) ';
+  'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE (b.g IS NULL OR b.g IS NOT NULL) ';
 
 describe('grouped sum / avg fold a buffer of values (item 2888)', () => {
   it.each([

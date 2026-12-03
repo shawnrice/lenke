@@ -1993,6 +1993,59 @@ const distinctCounts = (
   }
 };
 
+/** The conjunction of `items`, compiled, or `undefined` for none. */
+const conjunction = (items: Expr[]): CompiledExpr | undefined => {
+  if (items.length === 0) {
+    return undefined;
+  }
+
+  return compileExpr(items.length === 1 ? items[0] : { kind: 'and', items });
+};
+
+/** A gate keeps the bound vertex when there is none, or when it is TRUE (UNKNOWN and FALSE drop, as `WHERE`). */
+const passes = (gate: CompiledExpr | undefined, env: FoldEnv): boolean =>
+  gate === undefined || asTruth(gate(env)) === true;
+
+/**
+ * The match's `WHERE` split into the conjuncts on the KEY's node and those on the FAR node (item 2933), each
+ * compiled as one predicate (`undefined` when there are none), or `null` when any conjunct reads another variable,
+ * two of them, or none: every walk through a key vertex shares its conjunct's value, and every walk ending at a far
+ * vertex shares that one's, which is what lets each drop a whole vertex. A filter on another node changes WHICH walks
+ * exist between them, which no per-vertex gate expresses.
+ */
+const keyAndFarGates = (
+  m: Clause,
+  keyVar: string,
+  farVar: string,
+): { keyGate: CompiledExpr | undefined; farGate: CompiledExpr | undefined } | null => {
+  const where = m.kind === 'match' ? m.where : undefined;
+
+  if (where === undefined) {
+    return { keyGate: undefined, farGate: undefined };
+  }
+
+  const onKey: Expr[] = [];
+  const onFar: Expr[] = [];
+
+  for (const conjunct of where.kind === 'and' ? where.items : [where]) {
+    const reads = freePredicateVars(conjunct);
+
+    if (reads.size !== 1) {
+      return null;
+    }
+
+    if (reads.has(keyVar)) {
+      onKey.push(conjunct);
+    } else if (reads.has(farVar)) {
+      onFar.push(conjunct);
+    } else {
+      return null;
+    }
+  }
+
+  return { keyGate: conjunction(onKey), farGate: conjunction(onFar) };
+};
+
 /**
  * `MATCH <chain of 2+ segments> RETURN <start-only key> AS g, <count / sum / avg of the far node>` GROUPED, from
  * SEEDED backward recurrences (item 2928): `walksFromStart` seeded with `x(z)` gives each start `v` the sum of
@@ -2011,7 +2064,8 @@ const distinctCounts = (
  * the general path raises its own error.
  *
  * `min` / `max` since item 2929, through `extremaFromStart`; `count(DISTINCT x)` since item 2930, through a
- * per-group reachability sweep (`distinctCounts`). Not other DISTINCT aggregates, not a WHERE, ORDER BY, window, HAVING or explicit GROUP BY yet.
+ * per-group reachability sweep (`distinctCounts`); a `WHERE` on the key's node and / or the far node since item
+ * 2933 (`keyAndFarGates`). Not other DISTINCT aggregates, not a WHERE on another node, ORDER BY, window, HAVING or explicit GROUP BY yet.
  * `count(*)` ALONE is `chainGroupedLevels`', which `compileLinear` builds first.
  */
 export const detectChainStartGroupedFold = (
@@ -2039,7 +2093,7 @@ export const detectChainStartGroupedFold = (
     return null;
   }
 
-  const shape = chainShapeOf(m, 2);
+  const shape = chainShapeOf(withoutWhere(m), 2);
 
   if (shape === null) {
     return null;
@@ -2094,6 +2148,13 @@ export const detectChainStartGroupedFold = (
     return null;
   }
 
+  const gates = keyAndFarGates(m, keyVar, farVar);
+
+  if (gates === null) {
+    return null;
+  }
+
+  const { keyGate, farGate } = gates;
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const names = cret.projection.items.map((it) => it.name);
 
@@ -2127,12 +2188,22 @@ export const detectChainStartGroupedFold = (
       }
     }
 
+    // A far-only `WHERE` (item 2933) keeps a far vertex when it is TRUE; `farOK` then seeds the walk count, so
+    // `count(*)` and group membership count only the walks that end at a vertex the filter keeps.
+    const farOK = farGate === undefined ? undefined : new Float64Array(n);
+
     for (let v = 0; v < n; v += 1) {
       if (reach[v] === 0) {
         continue;
       }
 
       binding.set(farVar, order[v]);
+
+      if (!passes(farGate, env)) {
+        continue;
+      }
+
+      farOK?.fill(1, v, v + 1);
 
       for (const [i, keys] of keysAt) {
         const x = aggs[i]!.argFn!(env);
@@ -2160,7 +2231,7 @@ export const detectChainStartGroupedFold = (
     const sufLevels = levels.slice(at);
     const sufLabel = at === 0 ? startLabel : levels[at - 1].label;
     const prefix = at === 0 ? undefined : levelWalk(graph, levels.slice(0, at), startLabel).u;
-    const walks = walksFromStart(graph, sufLevels, sufLabel).f;
+    const walks = walksFromStart(graph, sufLevels, sufLabel, farOK).f;
     const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
       if (name === 'count' || name === 'countDistinct') {
         return undefined;
@@ -2191,6 +2262,11 @@ export const detectChainStartGroupedFold = (
       }
 
       binding.set(keyVar, order[v]);
+
+      // A `WHERE` on the KEY's node alone (item 2933) drops the vertex, and with it every walk through it.
+      if (!passes(keyGate, env)) {
+        continue;
+      }
 
       const key = keyFn(env);
       const id = groupId(key);

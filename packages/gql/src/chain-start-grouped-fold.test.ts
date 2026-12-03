@@ -291,7 +291,8 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
       expect(routes(`${chain}RETURN ${ret}`)).not.toContain('chainStartGroupedFold');
     }
 
-    expect(routes(`${chain}WHERE z.n > 1 RETURN a.k AS g, sum(z.n) AS s`)).not.toContain(
+    // A WHERE on the key's or the far node is taken since item 2933; one on ANOTHER node is not.
+    expect(routes(`${chain}WHERE b.n > 1 RETURN a.k AS g, sum(z.n) AS s`)).not.toContain(
       'chainStartGroupedFold',
     );
     expect(routes(`${chain}RETURN a.k AS g, count(*) AS c`)).toContain('chainGroupedLevels');

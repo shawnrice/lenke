@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2933: SHIPPED (45-100x, TS GQL) — the start / middle-keyed grouped fold takes a `WHERE` whose conjuncts each read the KEY's node or the FAR node: 3-hop `WHERE z.n > 25000 RETURN a.k AS g, sum(z.n)` 2047-2064 -> 16.2-20.1 ms, `WHERE a.n > 25000` 1041-1054 -> 21.9-23.4, both kinds at once 1943-1953 -> 22.6-23.4, a middle key filtered on itself 1375-1403 -> 16.6-17.0, `count(*)` behind a start filter 812-821 -> 8.2-10.7. A conjunct on ANOTHER node still declines (1828-1958, unchanged). AND item 2932's routing trick in item 2888's tests had to move (below)
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
+
+`keyAndFarGates` splits the match's `WHERE` into AND-conjuncts by the ONE variable each reads. Every walk through a
+key vertex shares a key conjunct's value, and every walk ending at a far vertex shares a far conjunct's, so each can
+drop a whole vertex. A conjunct on another node, on two nodes, or on none (a bare `$p`) declines: it changes WHICH
+walks exist, which no per-vertex gate expresses.
+
+- FAR conjuncts are evaluated on reached far vertices. A vertex that fails is not seeded, and the pass indicator
+  `farOK` SEEDS the walk-count recurrence, so `count(*)` and group membership count only passing walks.
+- KEY conjuncts drop a key vertex before it joins a group.
+- `passes` applies the general path's filter rule: kept only when TRUE, so UNKNOWN drops like FALSE.
+
+A start-keyed `count(*)` alone with a `WHERE` lands here too, since `chainGroupedLevels` refuses any WHERE.
+
+### ITEM 2888'S TESTS MOVED THEIR ALWAYS-TRUE CONJUNCT FROM `a` TO `b`
+
+Item 2932 routed `grouped-sum-buffered-fold.test.ts` around the grouped fold with `WHERE (a.g IS NULL OR a.g IS NOT
+NULL)`. That conjunct reads `a`, the KEY, so this item's rung took it, and four bit-identity cases failed again. The
+conjunct now reads `b`, a middle node that is neither the key nor the far node, which every level rung declines.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; output bytes identical)
+
+```text
+                                                         PRE              POST
+    WHERE z.n > 25000: a.k, sum(z.n)                     2064.0 / 2047.1  20.1 / 16.2
+    WHERE a.n > 25000: a.k, sum(z.n)                     1040.5 / 1054.3  23.4 / 21.9
+    WHERE a.n > 25000 AND z.k IS NOT NULL: count, max    1953.3 / 1942.8  22.6 / 23.4
+    WHERE b.k = 3: b.k, sum(z.n)                         1375.3 / 1402.8  17.0 / 16.6
+    WHERE a.n > 25000: a.k, count(*)                      812.0 /  820.5  10.7 /  8.2
+    WHERE b.n > 25000: a.k, sum  (declines)              1828.3 / 1958.0  1838.2 / 1872.5
+```
+
+### TEETH
+
+`start-grouped-fold-where.test.ts` (new): ten filtered groupings covering far-only, key-only and both, start and
+middle keys at 2 and 3 hops, extrema, DISTINCT and `count(*)`, and UNKNOWN filters (a comparison with an absent
+`k`). Each asserts the route and compares as a multiset against the general path. The general path is forced by an
+always-true conjunct on a node that is neither key nor far. Also tested: an ordered window over a filtered group
+(positional), non-vacuity (each gate changes the answer; a key gate empties all but one group), and four decline
+shapes (another node, two nodes, a parameter, an OR across nodes).
+
+Mutants, whole gql suite, 16G cap, clean baseline (6342 / 0):
+
+```text
+    far gate ignored                         11 fail
+    walk count not seeded by the far gate     6 fail
+    key gate ignored                          7 fail
+    UNKNOWN kept                              7 fail
+    conjunct on another node admitted         6 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (lint first refused a closure-scoped helper and complexity 36:
+both moved to module scope); gql `bun test` 6342 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0; native `bun test`
+1478 / 0. No Rust change.
+
 ## Item 2932: SHIPPED (13-280x, TS GQL) — the grouped fold rungs of items 2925-2931 take an `ORDER BY` and a window: 3-hop `RETURN z.k AS g, sum(z.n) AS s ORDER BY s DESC, g LIMIT 5` 2019-2058 -> 8.1-9.5 ms, `ORDER BY g` 2024-2071 -> 7.3-8.0, a start-keyed top page 1994-2003 -> 21.6-22.5, a middle-keyed window 1876-1910 -> 16.9-18.9, a start-keyed `count(DISTINCT)` top 3 3295-3317 -> 225-245. AND item 2888's tests had to be re-routed around them (below)
 
 ### THE CHANGE (`packages/gql/src/executor`)
@@ -134319,7 +134376,7 @@ Mutants, whole gql suite, 16G cap, clean baseline (6257 / 0), against the FINAL 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6257 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: ~~start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left)~~ FIXED at item 2930 (~210 ms), a middle-node key (FIXED item 2931), WHERE / ~~ORDER BY~~ (FIXED item 2932) forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
+## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: ~~start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left)~~ FIXED at item 2930 (~210 ms), a middle-node key (FIXED item 2931), ~~WHERE~~ (FIXED item 2933) / ~~ORDER BY~~ (FIXED item 2932) forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
 
 ### THE MECHANISM
 
@@ -134393,7 +134450,7 @@ Mutants (whole gql suite under the 16G cap, then re-run on the corrected fixture
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6237 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed ~~`min` / `max`~~ (FIXED at item 2929, 20 ms) / DISTINCT (1884-2123, not a sum over walks). ITS TEST FIXTURE DID NOT BRANCH (`7i mod 42`): fixed at item 2929, a middle-node key (FIXED item 2931), and WHERE / ~~ORDER BY / window~~ (FIXED item 2932) forms
+## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed ~~`min` / `max`~~ (FIXED at item 2929, 20 ms) / DISTINCT (1884-2123, not a sum over walks). ITS TEST FIXTURE DID NOT BRANCH (`7i mod 42`): fixed at item 2929, a middle-node key (FIXED item 2931), and ~~WHERE~~ (FIXED item 2933) / ~~ORDER BY / window~~ (FIXED item 2932) forms
 
 ### THE MECHANISM
 
