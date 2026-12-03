@@ -134151,7 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3005: SHIPPED (~12-26x, TS GQL) — the grouped chain folds sort by a PROPERTY of a projected node column (`RETURN z, count(*) ORDER BY c DESC, z.n LIMIT 5`) through a hidden sort column: 2-hop far-keyed 820 -> 31 ms, start-keyed 502 -> 42. The ONE-hop grouped count (item 3004's census row) sorts elsewhere and is still open
+## Item 3006: SHIPPED (~7x, TS GQL) — the grouped TALLIES (`groupHopShortcut`, the node-scan grouped count) sort by a property of their ELEMENT key through hidden columns in `sortGroupRows`: census-2997's `MATCH (a)<-[:E]-(x) WITH a, count(x) AS d ORDER BY d DESC, a.n LIMIT 5 MATCH (a)-[:E]->(z) RETURN count(*)` 210-222 -> 29-32 ms. The last census-2997 row; that census is DONE
+
+### THE CHANGE (`packages/gql/src/executor/ordered-rows.ts`, `shortcuts.ts`)
+
+`ColSort` gains an optional `from: {col, prop}`, which the shared comparators NEVER read. `colSortsOf` emits a key
+`<k>.p` as a hidden column `\u0000sort<i>` with `from = {col: keyCol, prop: p}`, when the group key is a BARE
+variable that is not a `LET` name (so it is an element; a `LET` value could be anything). `sortRowsWithHidden` (new,
+in `ordered-rows.ts`) fills each hidden column with `propOf`, the engine's own property read, then sorts with
+`sortRowsByColumns` and deletes the hidden columns. `sortGroupRows`, which every tally sorts through, now calls it.
+
+Kept OUT of the hot comparators on purpose: they serve every sort, and a branch there taxes them all. Kept out of
+`shortcuts.ts`' body because that file is at its 3,000-line cap (`max-lines`): the first draft put the loop in
+`sortGroupRows` and went 13 lines over.
+
+Combined with item 3004 (a `WITH` sort / page over its own columns rides the prefix rung) and item 3005 (the chain
+folds), the census pipeline now runs end to end on rungs.
+
+### MEASURED (TS GQL, `gql-census-2997.ts` / `-2991.ts`, each row ALONE, arms alternated)
+
+```text
+                                    PRE            POST
+    1h top-5 then hop count         222.0 / 210.4  32.4 / 29.2     20 both
+    grouped count ORDER BY LIMIT     10.2 / 8.5     9.9 / 10.3     (a column sort: no hidden column, ctl)
+    3h max(z.n)  (ctl)               8.9 / 8.0      9.1 / 8.1      (the box ran warm for both arms)
+```
+
+### TEETH
+
+`property-of-column-sort.test.ts` adds five one-hop forms, compared IN ORDER against the independent oracle (one
+conjunct reading both ends, item 3005's lesson): start and far keys, `NULLS FIRST`, `SKIP` with `LIMIT`, two
+property keys, and the full census pipeline. It also adds a route check (`groupHopShortcut`). 15 pass.
+
+Mutants, 16G cap:
+
+```text
+    hidden value constant        4 fail     hidden column not removed   4 fail
+    element key not passed       1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7537 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3027 / 0. No Rust change.
+
+## Item 3005: SHIPPED (~12-26x, TS GQL) — the grouped chain folds sort by a PROPERTY of a projected node column (`RETURN z, count(*) ORDER BY c DESC, z.n LIMIT 5`) through a hidden sort column: 2-hop far-keyed 820 -> 31 ms, start-keyed 502 -> 42. ~~The ONE-hop grouped count (item 3004's census row) sorts elsewhere and is still open~~ item 3006
 
 ### THE CHANGE (`propertySortedRows`, `packages/gql/src/executor/rewrites.ts`)
 
@@ -134529,7 +134571,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin
     two MATCH join count                     2.3
     2h WITH DISTINCT a.k, z.k count        936.4   TAKEN by item 3003 (122 ms)
     2h count(DISTINCT b)                   245.0   <- THIS ITEM
-    1h top-5 then hop count                176.7   open (item 3004 takes the column-sort spelling, 19.6 ms; this `a.n` tie-break needs a property-of-column sort)
+    1h top-5 then hop count                176.7   TAKEN by items 3004 + 3006 (31 ms)
     EXISTS as value grouped                 41.6   TAKEN by item 3002 (2.3 ms)
     UNWIND range count                    RAISES   (the census's own non-ISO spelling: GQL's is `FOR`)
     string key grouped 1h                    7.3

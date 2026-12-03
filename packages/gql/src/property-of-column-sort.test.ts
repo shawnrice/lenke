@@ -103,6 +103,31 @@ describe('a sort key that is a property of a node column (item 3005)', () => {
     });
   }
 
+  // Item 3006: the ONE-hop grouped count (`groupHopShortcut`) and the node-scan tally sort through `sortGroupRows`.
+  for (const text of [
+    'MATCH (a:P)<-[:E]-(x) RETURN a, count(x) AS d ORDER BY d DESC, a.n LIMIT 5',
+    'MATCH (a:P)<-[:E]-(x) RETURN a, count(*) AS d ORDER BY a.n NULLS FIRST, d LIMIT 6',
+    'MATCH (a:P)-[:E]->(x) RETURN count(*) AS d, x ORDER BY d DESC, x.n SKIP 2 LIMIT 4',
+    'MATCH (a:P)-[:E]->(x) RETURN x, count(*) AS d ORDER BY x.k, x.n DESC',
+    'MATCH (a:P)<-[:E]-(x) WITH a, count(x) AS d ORDER BY d DESC, a.n LIMIT 5 MATCH (a)-[:E]->(z) RETURN count(*) AS c',
+  ]) {
+    test(text, () => {
+      const oracle = text.replace(
+        /^MATCH \(a:P\)(<-\[:E\]-|-\[:E\]->)\(x\)/,
+        (m) => `${m} WHERE a.n IS NULL OR a.n IS NOT NULL OR x.n IS NULL`,
+      );
+
+      expect(oracle).not.toBe(text);
+      expect(ids([...query(g, text)])).toBe(ids([...query(g, oracle)]));
+    });
+  }
+
+  test('the route: a one-hop property sort takes groupHopShortcut', () => {
+    expect(
+      routes('MATCH (a:P)<-[:E]-(x) RETURN a, count(x) AS d ORDER BY d DESC, a.n LIMIT 5'),
+    ).toContain('groupHopShortcut');
+  });
+
   test('the projected columns are exactly the RETURN items, in order (the hidden sort column is gone)', () => {
     const [row] = [...query(g, `${H1} RETURN x, count(*) AS d ORDER BY d DESC, x.n LIMIT 1`)];
 

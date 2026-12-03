@@ -29,7 +29,7 @@ import type { Clause, CountValue, Expr, SortItem } from '../ast.js';
 import type { CClause, Params, Row } from './core.js';
 import { columnName, resolveCount } from './rows.js';
 import { reducedRowComparator, sortColumnKind } from './sort-column-specialize.js';
-import { compareSort } from './values.js';
+import { compareSort, propOf } from './values.js';
 
 /**
  * Can evaluating this expression FAULT, beyond producing its own value?
@@ -142,7 +142,16 @@ export const pageSlice = (rows: Row[], skip: CountValue, params: Params): Row[] 
   return n > 0 ? rows.slice(n) : rows;
 };
 /** One `ORDER BY` key, resolved to the output column it names. */
-export type ColSort = { col: string; descending: boolean; nullsFirst: boolean | undefined };
+export type ColSort = {
+  col: string;
+  descending: boolean;
+  nullsFirst: boolean | undefined;
+  /**
+   * Item 3006: a HIDDEN sort column `sortGroupRows` fills as `propOf(row[from.col], from.prop)` before sorting and
+   * deletes after — a key that is a property of the group's ELEMENT key. The comparators never read this field.
+   */
+  from?: { col: string; prop: string };
+};
 
 /**
  * A resolved sort, plus the window to apply AFTER it (item 610).
@@ -591,6 +600,35 @@ export const boundedTopKeyed = <T>(
  * window. A caller with no parameterized window may pass `{}`; the resolution below is a no-op for
  * a literal plan, which carries no `page` at all.
  */
+/**
+ * Item 3006: `sortRowsByColumns` with HIDDEN columns — a `ColSort` carrying `from` sorts on `propOf(row[from.col],
+ * from.prop)`, a property of an ELEMENT column, filled before the sort and deleted after, so the shared comparators
+ * never see the field. Without such a sort it is `sortRowsByColumns` exactly.
+ */
+export const sortRowsWithHidden = (rows: Row[], plan: SortPlan, params: Params): Row[] => {
+  const hidden = plan.sorts.filter((s) => s.from !== undefined);
+
+  if (hidden.length === 0) {
+    return sortRowsByColumns(rows, plan, params);
+  }
+
+  for (const row of rows) {
+    for (const { col, from } of hidden) {
+      row[col] = propOf(row[from!.col], from!.prop);
+    }
+  }
+
+  const sorted = sortRowsByColumns(rows, plan, params);
+
+  for (const row of sorted) {
+    for (const { col } of hidden) {
+      delete row[col];
+    }
+  }
+
+  return sorted;
+};
+
 export const sortRowsByColumns = (rows: Row[], plan: SortPlan, params: Params): Row[] => {
   /**
    * THE PARAMETERIZED WINDOW IS RESOLVED AND THE FUNCTION RE-ENTERED, rather than resolved

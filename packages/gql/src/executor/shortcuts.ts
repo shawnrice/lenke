@@ -81,7 +81,7 @@ import { anyEmptyLabel, effectiveLabel, vacuousLabel } from './labels.js';
 import { indexCandidates, seekIsWorthIt } from './matching.js';
 import type { SeedCandidate } from './matching.js';
 import type { ColSort } from './ordered-rows.js';
-import { sortRowsByColumns } from './ordered-rows.js';
+import { sortRowsWithHidden } from './ordered-rows.js';
 import { satisfies } from './predicates.js';
 import { foldFor } from './projection.js';
 import { columnName, resolveCount, valueKey } from './rows.js';
@@ -6505,8 +6505,9 @@ export const groupIndex = (): {
  */
 export const sortGroupRows = (rows: Row[], sort: readonly ColSort[]): Row[] =>
   // The tally's own sort has no window — it pages through its `pageGroups` instead — so there is
-  // nothing for item 1867's per-call resolution to resolve and `{}` is the honest argument.
-  sortRowsByColumns(rows, { sorts: sort, skip: 0, limit: undefined }, {});
+  // nothing for item 1867's per-call resolution to resolve and `{}` is the honest argument. Item 3006's hidden
+  // columns (a property of the ELEMENT key) are filled and removed by `sortRowsWithHidden`.
+  sortRowsWithHidden(rows, { sorts: sort, skip: 0, limit: undefined }, {});
 
 /**
  * Every `ORDER BY` key resolved to one of the tally's two output columns, or `null` to decline.
@@ -6534,6 +6535,8 @@ const colSortsOf = (
   keyCol: string,
   countCol: string,
   keyExpr: Expr,
+  // Item 3006: the group key when it is a bare ELEMENT variable (not a `LET` name): a key `<it>.p` sorts on `p`.
+  elementKey?: string,
 ): ColSort[] | null => {
   // Two items sharing one output name would collapse into a single row key, so which column a
   // name refers to is ambiguous. It cannot be resolved, so it is refused.
@@ -6543,7 +6546,17 @@ const colSortsOf = (
 
   const out: ColSort[] = [];
 
-  for (const k of keys) {
+  for (const [i, k] of keys.entries()) {
+    if (elementKey !== undefined && k.expr.kind === 'prop' && k.expr.variable === elementKey) {
+      out.push({
+        col: `\u0000sort${i}`,
+        descending: k.descending,
+        nullsFirst: k.nullsFirst,
+        from: { col: keyCol, prop: k.expr.key },
+      });
+      continue;
+    }
+
     const byName =
       k.expr.kind === 'var' && (k.expr.name === keyCol || k.expr.name === countCol)
         ? k.expr.name
@@ -6821,6 +6834,9 @@ export const groupedProjection = (
           keyItem.alias ?? columnName(keyItem.expr),
           proj.items[countAt].alias ?? columnName(proj.items[countAt].expr),
           keyItem.expr,
+          keyItem.expr.kind === 'var' && keyItem.expr.name !== letName
+            ? keyItem.expr.name
+            : undefined,
         );
 
   if (sort === null) {
