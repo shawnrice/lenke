@@ -45,7 +45,9 @@ const existsChainOf = (
   }
 
   const match: Clause = { kind: 'match', optional: false, patterns: [pattern] };
-  const chain = chainShapeOf(match, 2);
+  // ONE hop and up since item 2986. `existsHopNodeCount` runs FIRST and keeps every one-hop shape its closed form
+  // answers (an unlabelled far end); what reaches here at one hop is the LABELLED far end it declines (15.9 ms).
+  const chain = chainShapeOf(match, 1);
 
   return chain === null ? undefined : { chain, negated };
 };

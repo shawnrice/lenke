@@ -134151,7 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2985: SHIPPED (~42x, TS GQL) — `MATCH (a[:L]) WHERE [NOT] EXISTS { <plain chain of 2+ hops from a> } RETURN count(*)` from the chain's backward walk counts: 93-94 -> 2.2-2.3 ms. The last census-2982 row; that census is DONE. Lead recorded: the ONE-hop form with a LABELLED far end (`EXISTS { (a)-[:E]->(:Q) }`, 15.9 ms) is not the one-hop closed form's (it needs an unlabelled far end)
+## Item 2986: SHIPPED (~7.5x, TS GQL) — item 2985's EXISTS-chain rung admits ONE hop: a one-hop `EXISTS` with a LABELLED far end (`(a)-[:E]->(:Q)`), which item 2163's closed form declines, 15.5-16.4 -> 2.0-2.3 ms. Item 2985's heading lead is taken
+
+### THE CHANGE
+
+`existsChainOf` asks `chainShapeOf(match, 1)` (it was 2). `existsHopNodeCount` runs FIRST in `bareNodeCount` and
+keeps every one-hop shape its closed form answers (an unlabelled far end), so the only one-hop shapes that reach
+this rung are the ones it declines.
+
+### MEASURED (TS GQL, `gql-census-2982.ts`, each row ALONE, arms alternated)
+
+```text
+                                   PRE          POST
+    EXISTS 1-hop filter count      15.5 / 16.4  2.0 / 2.3     45254 both
+    NOT EXISTS 1-hop grouped (ctl) 17.0 / 17.1  16.6 / 16.3   (a grouped shape; not this rung)
+    EXISTS 2-hop filter count       1.9 / 4.7   2.1 / 2.1
+```
+
+### TEETH
+
+`exists-chain-count.test.ts` adds three one-hop chains (a labelled far end out, a labelled one in, an unlabelled one)
+across the four starts and both polarities: 68 pass.
+
+A ROUTE assertion is added, because a route choice is answer-equivalent: the floor mutated back to 2 passes every
+answer test. `existsChainNodeCount` is asked directly to admit a one-hop labelled shape and a multi-hop one, and to
+refuse a subquery `WHERE`. With the floor back at 2: 1 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7026 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0.
+Native `bun test` 2978 / 1, and the 1 is NOT this item: the Gremlin TS-vs-Rust differential fuzzer (random seed 1174695584) found `g.V().hasLabel('PERSON').as('t').in().select('t').count()` answering TS 4 against native 3. It
+is a WRONG ANSWER in the TS Gremlin count shortcuts (`startFilteredHopCount` / `bothFilteredHopCount`), dating from
+2026-10-17 / 2026-10-27. Diagnosed and fixed in item 2987.
+
+## Item 2985: SHIPPED (~42x, TS GQL) — `MATCH (a[:L]) WHERE [NOT] EXISTS { <plain chain of 2+ hops from a> } RETURN count(*)` from the chain's backward walk counts: 93-94 -> 2.2-2.3 ms. The last census-2982 row; that census is DONE. ~~Lead recorded: the ONE-hop form with a LABELLED far end (15.9 ms)~~ item 2986 (2.2 ms)
 
 ### THE CHANGE
 

@@ -7,7 +7,9 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { existsChainNodeCount } from './executor/exists-chain-count.js';
 import { query } from './index.js';
+import { parse } from './parser.js';
 
 const labelsOf = (i: number): string[] => {
   if (i % 3 === 0) {
@@ -63,6 +65,10 @@ describe('EXISTS over a chain, counted from walk counts (item 2985)', () => {
   const g = build();
   const starts = ['(a)', '(a:P)', '(a:Q)', '(a:R)'];
   const chains = [
+    // Item 2986: ONE hop with a labelled far end (the closed form keeps the unlabelled one), and an unlabelled one.
+    '(a)-[:E]->(z:Q)',
+    '(a)<-[:F]-(z:R)',
+    '(a)-[:E]->(z)',
     '(a)-[:E]->()-[:E]->(z:Q)',
     '(a)-[:E]->(b:P)-[:E]->(z)',
     '(a)<-[:E]-()-[:F]->(z)',
@@ -118,5 +124,36 @@ describe('EXISTS over a chain, counted from walk counts (item 2985)', () => {
 
       expect(one(g, text)).toBe(one(g, oracle));
     }
+  });
+
+  // THE ROUTE (item 2986): a route choice is answer-equivalent, so only a direct ask can pin it. The rung must ACCEPT
+  // a one-hop labelled far end and the multi-hop chains, and refuse a subquery WHERE.
+  test('the rung admits one hop and up, and refuses a subquery WHERE', () => {
+    const admits = (text: string): boolean => {
+      const parsed = parse(text) as unknown as {
+        parts: readonly {
+          clauses: readonly { patterns: readonly { start: never }[]; where: never }[];
+        }[];
+      };
+      const [m] = parsed.parts[0].clauses;
+
+      return (
+        existsChainNodeCount(
+          m.patterns[0].start,
+          m.where,
+          (n) => n,
+          undefined,
+          () => 0,
+        ) !== undefined
+      );
+    };
+
+    expect(admits('MATCH (a:P) WHERE EXISTS { (a)-[:E]->(:Q) } RETURN count(*) AS c')).toBe(true);
+    expect(
+      admits('MATCH (a:P) WHERE NOT EXISTS { (a)-[:E]->()-[:E]->(:Q) } RETURN count(*) AS c'),
+    ).toBe(true);
+    expect(
+      admits('MATCH (a:P) WHERE EXISTS { (a)-[:E]->(z:Q) WHERE z.n > 1 } RETURN count(*) AS c'),
+    ).toBe(false);
   });
 });
