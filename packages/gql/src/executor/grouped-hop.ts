@@ -16,7 +16,7 @@
  * returns the same JSON as one that is right (item 1161's lesson, in the grouped form).
  */
 
-import type { Edge, Graph } from '@lenke/core';
+import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type {
   Clause,
@@ -177,6 +177,15 @@ export const relVarInert = (
  * groups, and which queries raise is part of the cross-engine invariant — the 3.1x that item
  * 139 had to reject. Hence degree first, gate second.
  */
+/** The END a grouped hop count's key reads: a property's node, or the node itself (item 2978); else `undefined`. */
+const hopKeyName = (keySource: Expr | undefined): string | undefined => {
+  if (keySource?.kind === 'prop') {
+    return keySource.variable;
+  }
+
+  return keySource?.kind === 'var' ? keySource.name : undefined;
+};
+
 export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | null => {
   const shape = groupedClauses(clauses);
 
@@ -240,15 +249,20 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     keySource = keyExpr.kind === 'var' && keyExpr.name === letName ? shape.let.expr : undefined;
   }
 
-  if (keySource?.kind !== 'prop') {
+  // Item 2978: the key may be an END ITSELF (`RETURN a, count(*)`), not only a property of one. Element keys group
+  // under the same `groupIndex` (its `valueKey` arm), so the two spellings share one walk. Before this, a node key
+  // reached no rung: the in-degree histogram's `WITH a, count(z)` prefix walked every edge as a row.
+  const keyName = hopKeyName(keySource);
+
+  if (keySource === undefined || keyName === undefined) {
     return null;
   }
 
-  // `keySource.variable` is a real name (a `prop` always has one), so comparing it against an
-  // anonymous end's `undefined` is a mismatch rather than an accidental hit.
-  const onStart = keySource.variable === start.variable;
+  // `keyName` is a real name, so comparing it against an anonymous end's `undefined` is a mismatch rather than an
+  // accidental hit.
+  const onStart = keyName === start.variable;
 
-  if (!onStart && keySource.variable !== far.variable) {
+  if (!onStart && keyName !== far.variable) {
     return null;
   }
 
@@ -317,12 +331,13 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     return null;
   }
 
-  const { key } = keySource;
+  const key = keySource.kind === 'prop' ? keySource.key : undefined;
+  const keyOf = (v: Vertex): unknown => (key === undefined ? v : propOf(v, key));
   const countCol = items[countAt].alias ?? columnName(items[countAt].expr);
   const countFirst = countAt === 0;
   // The variable a `HAVING` reads its representative through: the KEYED end, which is the one
   // this tally groups by and the one whose vertex each slot holds.
-  const repVar = keySource.variable;
+  const repVar = keyName;
   const out = rel.direction === 'out';
   const farLabel = far.label;
   const adjacency: Adjacency = {
@@ -403,7 +418,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
           continue;
         }
 
-        add(propOf(v, key), deg, v);
+        add(keyOf(v), deg, v);
 
         continue;
       }
@@ -458,7 +473,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
             continue;
           }
 
-          add(propOf(keyedNode, key), 1, keyedNode);
+          add(keyOf(keyedNode), 1, keyedNode);
         }
 
         continue;
@@ -477,7 +492,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
           continue;
         }
 
-        add(propOf(keyedNode, key), 1, keyedNode);
+        add(keyOf(keyedNode), 1, keyedNode);
       }
     }
 

@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2978: SHIPPED (~5.3x, TS GQL) — the grouped one-hop count (`detectGroupedHopCount`) takes a NODE as its key (`RETURN a, count(*)`), not only a property of one. With item 2977's WITH prefix this carries the in-degree histogram: `MATCH (a)<-[:E]-(z) WITH a, count(z) AS d RETURN d, count(*)` 155-157 -> 29-31 ms
+
+### THE CHANGE (`packages/gql/src/executor/grouped-hop.ts`)
+
+`hopKeyName` resolves the key's end from a `prop` (as before) or a bare `var` naming an end. `keyOf` reads either
+the property or the vertex itself. Both walks are unchanged: the start-key degree sum and the per-edge far-key
+walk. Element keys group under `groupIndex`'s `valueKey` arm, the same equivalence the general path uses.
+
+Before this, `RETURN a, count(*)` over one hop compiled no rung at all, while `RETURN a.n, count(*)` compiled two.
+That is the repo's named defect class: two spellings of one question.
+
+### MEASURED (TS GQL, `gql-census-2975.ts`, row ALONE, arms alternated)
+
+```text
+                           PRE            POST
+    in-degree histogram    154.9 / 156.9  30.6 / 28.8    answers identical
+    3h max(z.n)  (ctl)       4.6 / 4.8     4.8 / 5.9
+```
+
+Headroom: a per-vertex group pays one `valueKey` string, since each start vertex is its own group. An identity-keyed
+arm for element keys is the next lever, unmeasured.
+
+### TEETH
+
+`grouped-hop-element-key.test.ts` covers 15 checks:
+
+- start and far keys, in either direction, with a far label, `E|F` with a TWO-TYPE edge, and the count first;
+- `ORDER BY` / `LIMIT`, a `LET x = a … GROUP BY x` spelling, and two relationship-variable keys;
+- a `WHERE` on the keyed end;
+- the histogram pipeline, and a route test.
+
+Each is compared against the general path as a MULTISET.
+
+It is NOT compared in order. Under a far label the general path drives from that label's bucket, so its group order
+differs from the rung's. The existing `a.n` key does exactly the same, so this predates the item. Group order is
+unspecified (2026-11-22), and the rung's own "first-seen order is a contract" comment (item 1313) predates that
+ruling.
+
+Mutants, 16G cap:
+
+```text
+    element key replaced by its id   10 fail
+    element key refused              1 fail (the route test)
+    keyed end = "not the far end"    0: EQUIVALENT. A key naming neither end can only be the relationship
+                                        variable, which `relVarInert` refuses upstream, and a `LET` key
+                                        resolves to an end. Both are pinned as cases.
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6625 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2946 / 0. No Rust change.
+
 ## Item 2977: SHIPPED (17-40x, TS GQL) — a `MATCH … WITH <aggregate> …` pipeline reaches the rung ladder through its two-clause prefix: `WITH z, count(*) AS c WHERE c > 3 RETURN count(*)` 855-886 -> 21 ms, `WITH a, count(z) AS c RETURN … ORDER BY c DESC LIMIT 5` 560-572 -> 31-34. The in-degree histogram (163 ms) is NOT helped: no rung answers its one-hop `WITH a, count(z)` prefix
 
 ### THE CHANGE
@@ -134261,7 +134312,7 @@ equal.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6597 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2946 / 0. No Rust change.
 
-## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, an in-degree histogram 163
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, ~~an in-degree histogram 163~~ item 2978 (30 ms)
 
 ### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
@@ -134276,7 +134327,7 @@ native `bun test` 2946 / 0. No Rust change.
     2h a.k, count(*) WHERE a <> z              471.6   open (START-keyed: prefix x suffix counts)
     2h z.k, count(*) WHERE a <> z              510.6   <- THIS ITEM
     2h DISTINCT z WHERE a <> z count            41.3
-    in-degree histogram                        162.9   open
+    in-degree histogram                        162.9   TAKEN by item 2978 (30 ms)
     2h avg(z.n) grouped by b.k                  23.9
 ```
 
