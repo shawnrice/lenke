@@ -187,6 +187,14 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 2984: a quantified hop of depth <= 2 grouped by the far node, under TRAIL and WALK. The self-loop
+  // correction itself is pinned by the TS suite's own fixture.
+  for (const hop of ['(a:P)-[:E]->{1,2}(z)', '(a)<-[:E]-{2}(z:Q)', '(a:Q)-[:E]->{0,2}(z:P)']) {
+    for (const mode of ['', 'WALK ']) {
+      queries.push(`MATCH ${mode}${hop} RETURN z.k AS g, count(*) AS c`);
+    }
+  }
+
   // Item 2983: far-keyed groups over START values (the reversed chain's start-keyed fold).
   for (const chain of [
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',

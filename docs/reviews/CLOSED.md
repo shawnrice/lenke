@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2984: SHIPPED (~40x, TS GQL) — a quantified hop of depth <= 2 GROUPED by the far node, from per-length walk counts with the depth-2 self-loop correction under `trail`: `MATCH (a:Q)-[:E]->{1,2}(z:P) RETURN z.k, count(*)` 202-207 -> 4.7-5.3 ms. Census-2982's var-length row
+
+### THE CHANGE (`packages/gql/src/executor/var-length-grouped.ts`, new)
+
+Per length `1..max`, it steps walk counts forward over the cached `csrFor` table and sums the lengths `>= min` per
+end vertex, masked by the far label. Intermediate nodes of a quantified hop carry no label. `min = 0` counts each
+start once at itself.
+
+WHY WALK COUNTS ARE EXACT HERE. A depth-1 walk is a trail. A depth-2 walk of a DIRECTED hop can use one edge twice
+only as a self-loop taken twice (`x -[e]-> x -[e]-> x`). So under the default `trail` mode each start loses exactly
+its number of self-loops of the type, at itself (`subtractSelfLoops`), and under `WALK` nothing is subtracted.
+
+Declined:
+
+- depth 3 or more, whose corrections are `var-length-count.ts`'s (items 600 / 692);
+- an undirected hop (`x -[e]- y -[e]- x` reuses `e`);
+- `SIMPLE` / `ACYCLIC`;
+- a READ relationship variable, a `WHERE`, any key not reading only the far node, and any aggregate but
+  `count(*)`.
+
+The ungrouped `count(*)` is `varLengthCount`'s (3.1 ms); the grouped form had no rung. It is wired last in the
+`chainGroupedFoldLevels` slot, through `groupedSortedOrPaged`.
+
+### MEASURED (TS GQL, `gql-census-2982.ts`, row ALONE, arms alternated)
+
+```text
+                              PRE            POST
+    var-length 1..2 grouped   207.2 / 201.9  4.7 / 5.3     98 groups both sides, SAME multiset (checked directly)
+    3h max(z.n)  (ctl)          5.1 / 4.8    6.2 / 4.8
+```
+
+### TEETH
+
+`var-length-grouped.test.ts` covers seven hops × three returns × three modes (default, `WALK`, `TRAIL`):
+
+- the hops include `{1,2}`, `{2}`, `{0,2}`, `{0,1}` and `{1}`, out and in, start and far labels, and an `F` type;
+- non-vacuity: trail and walk differ by EXACTLY the self-loop count at v4 (1), v9 (2) and v15 (1, a two-type loop);
+- an unread relationship variable, which an upstream pass drops so it reaches the rung, with the same answer;
+- an ordered and paged case, and a route test with four declines.
+
+Each is compared as a multiset against the general path, reached by a vacuous `WHERE`.
+
+Mutants, 16G cap:
+
+```text
+    trail correction off   33 fail     correction under walk   16 fail
+    correction doubled     33 fail     zero length dropped     18 fail
+    min ignored             9 fail     far label ignored       18 fail
+    depth 3 admitted        1 fail     undirected admitted      1 fail     ACYCLIC admitted   1 fail
+```
+
+THE PARITY MATRIX gains six grouped quantified rows (trail and walk): native `bun test` 2979 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6958 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 2983: SHIPPED (~8-22x, TS GQL) — a FAR-keyed group over START values is the start-keyed fold of the REVERSED chain: `RETURN z.k, min(a.n)` 470-489 -> 21-23 ms, `RETURN z.k, count(DISTINCT a)` 714-730 -> 82-90. Census-2982 rows two and three
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134206,7 +134262,7 @@ THE PARITY MATRIX gains nine far-keyed start-aggregate rows: native `bun test` 2
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6891 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
 (no divergence logged). No Rust change.
 
-## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: ~~a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538~~ item 2983 (86 / 22 ms), a grouped var-length `{1,2}` 198, a 2-hop `EXISTS` filter 93
+## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: ~~a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538~~ item 2983 (86 / 22 ms), ~~a grouped var-length `{1,2}` 198~~ item 2984 (5 ms), a 2-hop `EXISTS` filter 93
 
 ### FOUND BY a third TS GQL census (`packages/native/gql-census-2982.ts`, 50,000 nodes, fanout 4)
 
@@ -134215,7 +134271,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6891 / 0; gremli
     EXISTS 1-hop filter count             16.1
     EXISTS 2-hop filter count             92.6   open
     NOT EXISTS 1-hop grouped              16.2
-    var-length 1..2 grouped              198.4   open
+    var-length 1..2 grouped              198.4   TAKEN by item 2984 (5 ms)
     var-length 1..3 count                  3.1
     collect per start (2h)                34.7
     two-pattern join count                 1.9

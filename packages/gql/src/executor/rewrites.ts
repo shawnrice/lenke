@@ -134,6 +134,7 @@ import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { detectVarLengthCount } from './var-length-count.js';
+import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
 
 /**
@@ -3223,7 +3224,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
           ) ??
           groupedSortedOrPaged(detectChainGroupedEdgeFold, fast, clauses) ??
           // Item 2981: the START-keyed edge-chain `count(*)`.
-          groupedSortedOrPaged(detectChainStartGroupedEdgeCount, fast, clauses))
+          groupedSortedOrPaged(detectChainStartGroupedEdgeCount, fast, clauses) ??
+          // Item 2984: a quantified hop of depth <= 2 grouped by the far node.
+          groupedSortedOrPaged(detectVarLengthGroupedCount, fast, clauses))
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
