@@ -352,49 +352,45 @@ const dedupedHopChainCount = (mid: readonly Step[], graph: Graph): number | unde
     hops.push(step);
   }
 
-  let frontier: Iterable<Vertex> = graph.verticesById.values();
+  /*
+   * OVER THE CACHED SLOT TABLES, NOT A `Set<Vertex>` PER LEVEL (item 2965). The set expansion above is the
+   * algorithm; item 1855 ran it on a fresh `Set` of vertex objects per level, 72-77 ms at three hops over 50,000
+   * vertices, while item 2964's `reachableDedupCount` answered the same frontiers in 0.4 ms off `chainCsrFor`'s
+   * tables. That rung sits behind this one in `run`, so this rung now walks the same tables: a `Uint8Array`
+   * frontier, `next[w] = 1` per reached slot. Still a SET, so the multi-type note above holds unchanged.
+   */
+  const { vtx } = chainCsrFor(graph, true, hops[0].labels);
+  const n = vtx.length;
+  let frontier = new Uint8Array(n).fill(1);
 
   for (const hop of hops) {
-    const next = new Set<Vertex>();
-    const forward = hop.kind === 'out';
-    const { labels } = hop;
+    const { flat, off, len } = chainCsrFor(graph, hop.kind === 'out', hop.labels).memo;
+    const next = new Uint8Array(n);
+    let any = false;
 
-    for (const v of frontier) {
-      const box = forward ? v.adjFrom : v.adjTo;
-
-      if (box === undefined) {
-        continue;
-      }
-
-      if (labels.length === 0) {
-        for (const set of box.values()) {
-          for (const e of set) {
-            next.add(forward ? e.to : e.from);
-          }
-        }
-
-        continue;
-      }
-
-      for (const label of labels) {
-        const set = box.get(label);
-
-        if (set !== undefined) {
-          for (const e of set) {
-            next.add(forward ? e.to : e.from);
-          }
+    for (let v = 0; v < n; v += 1) {
+      if (frontier[v] === 1) {
+        for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+          next[flat[j]] = 1;
+          any = true;
         }
       }
+    }
+
+    if (!any) {
+      return 0;
     }
 
     frontier = next;
-
-    if (next.size === 0) {
-      return 0;
-    }
   }
 
-  return (frontier as Set<Vertex>).size;
+  let reached = 0;
+
+  for (let v = 0; v < n; v += 1) {
+    reached += frontier[v];
+  }
+
+  return reached;
 };
 
 /**

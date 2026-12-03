@@ -134151,7 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2964: SHIPPED (~250x, TS Gremlin) — `V()[.hasLabel].<hops or unions of single hops>.dedup().count()` from a REACHABLE SET: `union(out(E), in(E)).dedup().count()` 101-104 -> 0.4 ms. FOUND, not taken: `out()x3.dedup().count()` (72-77 ms) is answered by an EARLIER rung before this one is reached, though a reachable set would be far cheaper — a precedence item
+## Item 2965: SHIPPED (~60x, TS Gremlin) — item 1855's `out()…out().dedup().count()` set expansion walks `chainCsrFor`'s cached slot tables instead of a `Set<Vertex>` per level: three hops 70-72 -> 1.1-1.2 ms. The precedence item 2964 found, resolved WITHOUT reordering a rung
+
+### WHAT 2964 FOUND, AND WHY THIS IS NOT A REORDER
+
+`out()x3.dedup().count()` (72-77 ms) never reached item 2964's `reachableDedupCount`: `countShortcut` answers it
+first, through item 1855's `dedupedHopChainCount`. That rung already used the right ALGORITHM, a set expansion
+per level. It ran it on a fresh `Set` of vertex objects per level, where 2964 does the same algebra on a
+`Uint8Array` over the cached tables.
+
+Moving 2964 ahead would have changed which rung answers every chain both admit. Calling 2964 from
+`count-shortcut.ts` would have created an import cycle (`reachable-dedup-count.ts` imports `chainCsrFor` from
+there). So item 1855's rung keeps its admission (bare `V()`, `out` / `in` only, a bare `dedupe()`) and its place,
+and only its loop changes: `next[w] = 1` per reached slot. It is still a SET, so 1855's no-multi-type-guard note
+holds unchanged.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                PRE           POST
+    x3 dedup().count()          70.5 / 72.2   1.1 / 1.2      answers identical
+    x3 values(n).sum()  (ctl)   32.6 / 33.1   33.1 / 32.8
+```
+
+### TEETH
+
+Item 1855's own suite (`deduped-hop-chain-count.test.ts`) plus `values-dedupe-count`,
+`trailing-filtered-hop-count` and `reachable-dedup-count`: 67 / 0. Mutants on the new loop, against 1855's suite,
+all caught: the hop direction ignored, 3 fail; only one start, 4 fail; the frontier never advances, 5 fail. The
+Gremlin fuzzer's reachable-set branch (item 2964) generates the plain `out` / `in` chains this rung answers.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3890 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
+## Item 2964: SHIPPED (~250x, TS Gremlin) — `V()[.hasLabel].<hops or unions of single hops>.dedup().count()` from a REACHABLE SET: `union(out(E), in(E)).dedup().count()` 101-104 -> 0.4 ms. FOUND: `out()x3.dedup().count()` (72-77 ms) is answered by an EARLIER rung before this one is reached — ~~a precedence item~~ item 2965 (1.1 ms, that rung's loop rewritten, no reorder)
 
 ### THE MECHANISM (`packages/gremlin/src/executor/reachable-dedup-count.ts`)
 
