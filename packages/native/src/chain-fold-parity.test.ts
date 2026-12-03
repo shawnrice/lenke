@@ -187,6 +187,14 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 3009: a depth-3 quantified hop grouped by the far node (trail and walk).
+  for (const mode of ['', 'WALK ']) {
+    queries.push(
+      `MATCH ${mode}(a:Q)-[:E]->{1,3}(z:P) RETURN z.k AS g, count(*) AS c`,
+      `MATCH ${mode}(a)<-[:E]-{3}(z) RETURN count(*) AS c, z.f AS g`,
+    );
+  }
+
   // Item 3007: a count grouped by a start key and a far key.
   for (const chain of [
     'MATCH (a:P)-[:E]->(z:P)',

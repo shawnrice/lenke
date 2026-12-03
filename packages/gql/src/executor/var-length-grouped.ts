@@ -1,13 +1,14 @@
 /**
  * Item 2984: `MATCH (a[:L])-[:T]->{min,max}(z[:M]) RETURN <key on z>, count(*)` — a quantified hop of depth at most
- * TWO, grouped by the far node, from per-length walk counts.
+ * THREE (item 3009; two at item 2984), grouped by the far node, from per-length walk counts.
  *
  * WALK COUNTS ARE EXACT AT DEPTH 1 AND 2 UP TO ONE CORRECTION. A depth-1 walk is a trail. A depth-2 walk under the
  * default `trail` mode must not use one edge twice, and the only way two consecutive steps of a DIRECTED hop can be
  * the same edge is a SELF-LOOP taken twice (`x -[e]-> x -[e]-> x`). So the depth-2 trail count into `x` is the walk
  * count less, for a start `x`, its number of self-loops of the type. Under `walk` mode nothing is subtracted.
- * `simple` / `acyclic`, an undirected hop (where `x -[e]- y -[e]- x` reuses `e` too), and depth 3 or more decline:
- * their corrections are `var-length-count.ts`'s (items 600 / 692), not this one.
+ * `simple` / `acyclic`, an undirected hop (where `x -[e]- y -[e]- x` reuses `e` too), and depth 4 or more decline:
+ * their corrections are `var-length-count.ts`'s (items 600 / 692), not this one. Depth 3 under `trail` is
+ * `subtractReusedAt3`'s per-END form of item 601's four-term correction (item 3009); depth 4 or more declines.
  *
  * A zero-length walk (`min = 0`) binds `z` to `a`, so each start counts once at itself when it also carries `z`'s
  * label. Intermediate nodes of a quantified hop carry no label, so only the FAR label masks, and only where a length
@@ -71,6 +72,59 @@ const subtractSelfLoops = (
   }
 };
 
+/**
+ * Item 3009: depth 3 under `trail` — per END vertex, the length-3 walks from an admitted start that reuse an edge.
+ * `reusedTrailsAt3` (`var-length-count.ts`, item 601) has the same four terms keyed by the SOURCE; grouping by the far
+ * node needs them keyed by where each bad walk ENDS. For a start `s` and each edge `s -> b`:
+ *
+ *   e0 == e1   a self-loop at `s` taken twice, then the edge `s -> b`        ends at b   -selfLoops(s)
+ *   e1 == e2   the edge `s -> b`, then a self-loop at `b` taken twice        ends at b   -selfLoops(b)
+ *   e0 == e2   the edge `s -> b`, an edge `b -> s`, the edge `s -> b` again  ends at b   -m(b, s)   (COUNTED: parallel
+ *                                                                                         reverse edges are each a walk)
+ *
+ * and all three equal (one self-loop at `s` three times, ending at `s`) sits in every pairwise intersection, so by
+ * inclusion-exclusion it comes back `+2·selfLoops(s)` at `s`. Directed hops only: an undirected one reuses edges in
+ * more ways, and is declined before this.
+ */
+const subtractReusedAt3 = (
+  total: Float64Array,
+  start: Float64Array,
+  off: ArrayLike<number>,
+  nbr: ArrayLike<number>,
+): void => {
+  const n = start.length;
+  const selfLoops = new Float64Array(n);
+
+  for (let v = 0; v < n; v += 1) {
+    for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+      if (nbr[k] === v) {
+        selfLoops[v] += 1;
+      }
+    }
+  }
+
+  for (let s = 0; s < n; s += 1) {
+    if (start[s] === 0) {
+      continue;
+    }
+
+    for (let k = off[s], end = off[s + 1]; k < end; k += 1) {
+      const b = nbr[k];
+      let back = 0;
+
+      for (let j = off[b], bEnd = off[b + 1]; j < bEnd; j += 1) {
+        if (nbr[j] === s) {
+          back += 1;
+        }
+      }
+
+      total[b] -= selfLoops[s] + selfLoops[b] + back;
+    }
+
+    total[s] += 2 * selfLoops[s];
+  }
+};
+
 /** The admitted quantified hop, or `null`. */
 const quantifiedHopOf = (m: Clause): Hop | null => {
   if (m.kind !== 'match' || m.optional || m.where !== undefined || m.patterns.length !== 1) {
@@ -97,7 +151,7 @@ const quantifiedHopOf = (m: Clause): Hop | null => {
   if (
     q?.max === undefined ||
     q.max === null ||
-    q.max > 2 ||
+    q.max > 3 ||
     q.min > q.max ||
     rel.label?.kind !== 'label' ||
     !plainQuantifiedRel(segment) ||
@@ -159,6 +213,10 @@ const endCounts = (graph: Graph, hop: Hop): { total: Float64Array; order: readon
 
       if (len === 2 && hop.trail) {
         subtractSelfLoops(total, start, off, nbr);
+      }
+
+      if (len === 3 && hop.trail) {
+        subtractReusedAt3(total, start, off, nbr);
       }
     }
 

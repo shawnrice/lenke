@@ -134151,7 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3007: SHIPPED (3.7-5.7x, TS GQL) — a chain count GROUPED BY a start key AND a far key (`RETURN a.k, z.k, count(*)`), from per-pair walk multiplicities with interned per-vertex keys: two hops 725-739 -> 126-131 ms, one hop 156-158 -> 42. ALSO FOUND by a sixth GQL census, not yet taken: a `{1,3}` var-length group 823 ms, an OPTIONAL two-hop count with a far filter 169
+## Item 3009: SHIPPED (~115x, TS GQL) — a DEPTH-3 quantified hop grouped by the far node (`MATCH (a:Q)-[:E]->{1,3}(z:P) RETURN z.k, count(*)`), with a per-END form of item 601's four-term trail correction: 772-794 -> 6.8-6.9 ms. Census-3007's var-length row
+
+### THE CHANGE (`subtractReusedAt3`, `packages/gql/src/executor/var-length-grouped.ts`)
+
+Item 2984's rung stopped at depth 2, the deepest that one correction (a self-loop taken twice) makes exact. Under the
+default `trail` mode, depth 3 needs item 601's four terms. `reusedTrailsAt3` has them keyed by the SOURCE, which a
+far-grouped count cannot use, so this is the same identity keyed by where each bad walk ENDS. For a start `s` and
+each edge `s -> b`:
+
+```text
+    e0 == e1   loop at s twice, then s -> b                  ends at b   -selfLoops(s)
+    e1 == e2   s -> b, then a loop at b twice                ends at b   -selfLoops(b)
+    e0 == e2   s -> b, b -> s, s -> b again                  ends at b   -m(b, s)   COUNTED per reverse edge
+    all three  one loop at s three times                     ends at s   +2·selfLoops(s)   (inclusion-exclusion)
+```
+
+`walk` mode subtracts nothing. Depth 4 or more, `simple` / `acyclic`, and undirected hops still decline.
+
+### MEASURED (TS GQL, `gql-census-3007.ts`, each row ALONE, arms alternated)
+
+```text
+                                   PRE            POST
+    var-length 1..3 grouped z.k    793.8 / 772.3  6.8 / 6.9      same groups (order unspecified)
+    3h max(z.n)  (ctl)               5.6 / 6.1    4.4 / 5.1
+```
+
+### TEETH
+
+`var-length-grouped.test.ts`: five depth-3 hops × three modes (default, `WALK`, `TRAIL`) × three returns, compared as
+multisets against the general path. The fixture adds a 2-cycle whose reverse edge is PARALLEL, so the `e0 == e2` term
+must be counted rather than tested. There is a non-vacuity test (trail and walk differ at the self-loop vertices and
+on the 2-cycle) and a route check (`{1,3}` taken, `{1,4}` declined). 114 pass.
+
+Mutants, 16G cap. Every term is caught on its own:
+
+```text
+    e0==e1 dropped        30 fail     e1==e2 dropped         31 fail
+    e0==e2 dropped        31 fail     e0==e2 as a boolean    24 fail
+    triple not restored   30 fail     correction skipped     31 fail
+```
+
+A PIN MOVED. `chain-grouped-levels-2632.test.ts` asserted `{1,3}` takes no fast route. It now pins `{1,4}` as the
+declining boundary and `{1,3}` as taken, with a comment saying why.
+
+THE PARITY MATRIX gains four depth-3 rows (trail and walk, `out` and `in`): native `bun test` 3037 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7603 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
+### ALSO, NOT TAKEN: item 3008 is PARKED on an owner ruling
+
+Census-3007's other open row (`OPTIONAL` two-hop `count(z)` with a far-only clause `WHERE`, 155 ms) was BUILT and
+measured at ~6 ms, 137 tests, with three mutants caught. It is NOT committed. Native refuses a clause `WHERE` inside
+`OPTIONAL MATCH` (`E_NOT_IMPLEMENTED`), so no parity row is possible. And item 2638 records TS's null-padding there as
+a WRONG answer, while the ISO BNF nests `<graph pattern where clause>` inside `<optional operand>`, which supports
+the current answer. A rung copying the current answer would entrench whichever reading is wrong, so it waits on the
+ruling.
+
+## Item 3007: SHIPPED (3.7-5.7x, TS GQL) — a chain count GROUPED BY a start key AND a far key (`RETURN a.k, z.k, count(*)`), from per-pair walk multiplicities with interned per-vertex keys: two hops 725-739 -> 126-131 ms, one hop 156-158 -> 42. ALSO FOUND by a sixth GQL census: ~~a `{1,3}` var-length group 823 ms~~ item 3009; an OPTIONAL two-hop count with a far filter 169 (parked, item 3009's note)
 
 ### FOUND BY a sixth TS GQL census (`packages/native/gql-census-3007.ts`, 50,000 nodes, fanout 4)
 
@@ -134162,9 +134220,9 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     2h RETURN DISTINCT z.k                   4.0
     2h a.k, count(DISTINCT z.k)             79.8
     2h z.k, collect(a.n) size               16.9
-    var-length 1..3 grouped z.k            822.5   open (depth 3: item 2984 stops at 2; trail needs item 600's correction)
+    var-length 1..3 grouped z.k            822.5   TAKEN by item 3009 (6.9 ms)
     ANY SHORTEST count from Q                8.9
-    OPTIONAL 2h count(z) far filter        168.8   open
+    OPTIONAL 2h count(z) far filter        168.8   PARKED at item 3009's note (owner ruling on item 2638)
     2h ORDER BY sum desc limit              18.1
 ```
 

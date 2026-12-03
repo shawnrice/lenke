@@ -143,8 +143,12 @@ describe('item 2632: the rung this reaches, and the ones it does not', () => {
       'hop2GroupedCount',
     ]);
 
-    // A var-length quantifier takes NO fast route for this shape at all.
-    expect(routes('MATCH (a:L)-[:R]->{1,3}(b:L) RETURN b.k AS k, count(*) AS c')).toEqual([]);
+    // A var-length quantifier past item 3009's depth-3 boundary takes NO fast route for this shape. (`{1,3}` was the
+    // pin here until item 3009 took depth 3 with its per-end trail correction.)
+    expect(routes('MATCH (a:L)-[:R]->{1,4}(b:L) RETURN b.k AS k, count(*) AS c')).toEqual([]);
+    expect(routes('MATCH (a:L)-[:R]->{1,3}(b:L) RETURN b.k AS k, count(*) AS c')).toEqual([
+      'chainGroupedFoldLevels',
+    ]);
   });
 });
 

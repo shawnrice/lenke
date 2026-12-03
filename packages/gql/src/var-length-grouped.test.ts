@@ -59,6 +59,10 @@ const build = (): Graph => {
   edge(6, 9, ['E']);
   edge(6, 9, ['E']);
   edge(10, 11, ['E', 'F']);
+  // Item 3009: a 2-cycle with a PARALLEL reverse edge (the depth-3 `e0 == e2` term is COUNTED per reverse edge).
+  edge(20, 21, ['E']);
+  edge(21, 20, ['E']);
+  edge(21, 20, ['E']);
 
   return g;
 };
@@ -75,6 +79,12 @@ describe('a quantified hop grouped by the far node (item 2984)', () => {
     '(a:Q)-[:F]->{0,2}(z)',
     '(a)-[:E]->{0,1}(z:Q)',
     '(a:P)-[:E]->{1}(z)',
+    // Item 3009: depth 3.
+    '(a)-[:E]->{1,3}(z)',
+    '(a:Q)-[:E]->{3}(z:P)',
+    '(a:P)<-[:E]-{2,3}(z)',
+    '(a:Q)-[:F]->{0,3}(z)',
+    '(a)-[:E]->{3}(z)',
   ];
   const rets = ['z.k AS g, count(*) AS c', 'count(*) AS c, z AS g', 'z.n % 4 AS g, count(*) AS c'];
 
@@ -126,13 +136,36 @@ describe('a quantified hop grouped by the far node (item 2984)', () => {
     ]);
   });
 
-  test('the route: taken for depth <= 2; declined for depth 3, an undirected hop, a start key, ACYCLIC', () => {
+  test('not vacuous at depth 3: trail and walk differ, over self-loops and the parallel 2-cycle', () => {
+    const run = (mode: string) =>
+      new Map(
+        (
+          [...query(g, `MATCH ${mode}(a)-[:E]->{3}(z) RETURN z AS g, count(*) AS c`)] as {
+            g: { id: string };
+            c: number;
+          }[]
+        ).map((r) => [r.g.id, r.c]),
+      );
+    const trail = run('');
+    const walk = run('WALK ');
+    const lost = ['v20', 'v21', 'v4', 'v9'].map((id) => (walk.get(id) ?? 0) - (trail.get(id) ?? 0));
+
+    expect(lost.every((d) => d > 0)).toBe(true);
+  });
+
+  test('the route: depth 3 is taken (item 3009)', () => {
+    expect(
+      routes('MATCH (a:Q)-[:E]->{1,3}(z:P) RETURN z.k AS g, count(*) AS c').chainGroupedFoldLevels,
+    ).not.toBeNull();
+  });
+
+  test('the route: taken for depth <= 2; declined for depth 4, an undirected hop, a start key, ACYCLIC', () => {
     expect(
       routes('MATCH (a:Q)-[:E]->{1,2}(z:P) RETURN z.k AS g, count(*) AS c').chainGroupedFoldLevels,
     ).not.toBeNull();
 
     for (const text of [
-      'MATCH (a:Q)-[:E]->{1,3}(z:P) RETURN z.k AS g, count(*) AS c',
+      'MATCH (a:Q)-[:E]->{1,4}(z:P) RETURN z.k AS g, count(*) AS c',
       'MATCH (a:Q)-[:E]-{1,2}(z:P) RETURN z.k AS g, count(*) AS c',
       'MATCH (a:Q)-[:E]->{1,2}(z:P) RETURN a.k AS g, count(*) AS c',
       'MATCH ACYCLIC (a:Q)-[:E]->{1,2}(z:P) RETURN z.k AS g, count(*) AS c',
