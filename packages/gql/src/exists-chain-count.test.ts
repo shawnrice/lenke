@@ -157,3 +157,41 @@ describe('EXISTS over a chain, counted from walk counts (item 2985)', () => {
     ).toBe(false);
   });
 });
+
+describe('[NOT] EXISTS { <chain> } as a group key (item 3002)', () => {
+  const g = build();
+  const bag = (rows: readonly unknown[]): string[] => rows.map((r) => JSON.stringify(r)).toSorted();
+
+  for (const start of ['(a)', '(a:P)', '(a:Q)', '(a:R)']) {
+    for (const chain of [
+      '(a)-[:E]->(z:Q)',
+      '(a)-[:E]->()-[:E]->(z:Q)',
+      '(a)<-[:E]-()-[:F]->(z)',
+      '(a)-[:E]->(z)',
+    ]) {
+      for (const not of ['', 'NOT ']) {
+        for (const [key, ret] of [
+          ['e', `${not}EXISTS { ${chain} } AS e, count(*) AS c`],
+          ['e', `count(*) AS c, ${not}EXISTS { ${chain} } AS e`],
+        ] as const) {
+          const text = `MATCH ${start} RETURN ${ret}`;
+
+          test(text, () => {
+            const oracle = `MATCH ${start} RETURN ${ret.replace(`${chain} }`, `${chain} WHERE z.n IS NULL OR z.n IS NOT NULL }`)}`;
+
+            expect(key).toBe('e');
+            expect(bag([...query(g, text)])).toEqual(bag([...query(g, oracle)]));
+          });
+        }
+      }
+    }
+  }
+
+  test('not vacuous: both groups occur', () => {
+    const rows = [
+      ...query(g, 'MATCH (a:P) RETURN EXISTS { (a)-[:E]->()-[:E]->(z:Q) } AS e, count(*) AS c'),
+    ];
+
+    expect(rows).toHaveLength(2);
+  });
+});

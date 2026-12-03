@@ -88,6 +88,7 @@ import {
 } from './core.js';
 import { detectCountShortcut } from './count-shortcut.js';
 import { detectEdgeKeyGroupedCount } from './edge-key-grouped.js';
+import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import {
   andExprOf,
   asLabelTest,
@@ -3255,7 +3256,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
           // Item 2984: a quantified hop of depth <= 2 grouped by the far node.
           groupedSortedOrPaged(detectVarLengthGroupedCount, fast, clauses) ??
           // Item 2992: a one-hop count grouped by the RELATIONSHIP.
-          groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses))
+          groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses) ??
+          // Item 3002: `[NOT] EXISTS { <chain> }` as the group key, from backward walk counts.
+          groupedSortedOrPaged(detectExistsKeyGroupCount, fast, clauses))
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).

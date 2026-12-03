@@ -13,7 +13,10 @@ import type { Graph } from '@lenke/core';
 
 import type { Clause, Expr, NodePattern } from '../ast.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
-import type { Params } from './core.js';
+import { twoClauseReturn } from './clause-shape.js';
+import type { CClause, Params, Row } from './core.js';
+import type { RowsFn } from './hop-projection.js';
+import { plainNode } from './hop-sides.js';
 import type { InlinePred } from './inline-gate.js';
 
 type CountOf<T> = (graph: Graph, params: Params) => T;
@@ -90,5 +93,106 @@ export const existsChainNodeCount = <T>(
     }
 
     return rowOf(n);
+  };
+};
+
+/**
+ * Item 3002: `MATCH (a[:L]) RETURN [NOT] EXISTS { <chain from a> } AS e, count(*)` — the EXISTS as a GROUP KEY. Each
+ * start's `EXISTS` is `f(a) > 0` from the chain's backward walk counts (item 2985), so the answer is two tallies over
+ * the label bucket: one O(k · |E|) pass, where the general path ran the subquery per start (42 ms at 50,000). Only a
+ * group that occurs is emitted, `true` before `false` when both do (group order is unspecified). Declined: a `WHERE`,
+ * a labelled-expression start, any other item or aggregate.
+ */
+export const detectExistsKeyGroupCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const { projection } = ret;
+
+  if (
+    m.kind !== 'match' ||
+    m.optional ||
+    m.where !== undefined ||
+    m.patterns.length !== 1 ||
+    m.patterns[0].segments.length !== 0 ||
+    m.patterns[0].pathVar !== undefined ||
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length !== 2
+  ) {
+    return null;
+  }
+
+  const [{ start }] = m.patterns;
+  const { variable, label } = start;
+  const countAt = projection.items.findIndex(
+    ({ expr }) => expr.kind === 'func' && expr.name === 'count' && expr.star && !expr.distinct,
+  );
+  const keyAt = 1 - countAt;
+
+  if (
+    variable === undefined ||
+    !plainNode(start) ||
+    (label !== undefined && label.kind !== 'label') ||
+    countAt === -1
+  ) {
+    return null;
+  }
+
+  const found = existsChainOf(projection.items[keyAt].expr, variable);
+
+  if (found === undefined) {
+    return null;
+  }
+
+  const { chain, negated } = found;
+  const outer = label?.name;
+  const names = cret.projection.items.map((it) => it.name);
+
+  return (graph) => {
+    const { f, order } = walksFromStart(graph, chain.levels, chain.startLabel);
+    let yes = 0;
+    let no = 0;
+
+    for (let v = 0; v < order.length; v += 1) {
+      if (outer === undefined || order[v].labels.has(outer)) {
+        if (f[v] > 0) {
+          yes += 1;
+        } else {
+          no += 1;
+        }
+      }
+    }
+
+    const rows: Row[] = [];
+
+    for (const [key, n] of [
+      // The `true` group holds the starts whose EXISTS is true: those with a walk, or under NOT, those without.
+      [true, negated ? no : yes],
+      [false, negated ? yes : no],
+    ] as const) {
+      if (n > 0) {
+        const row: Row = {};
+
+        for (const [i, name] of names.entries()) {
+          row[name] = i === keyAt ? key : n;
+        }
+
+        rows.push(row);
+      }
+    }
+
+    return rows;
   };
 };

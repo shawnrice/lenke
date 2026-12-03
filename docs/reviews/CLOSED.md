@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3002: SHIPPED (~20x, TS GQL) — `MATCH (a[:L]) RETURN [NOT] EXISTS { <chain from a> } AS e, count(*)`, the EXISTS as a GROUP KEY, as two tallies from the chain's backward walk counts: 47-48 -> 2.1-2.5 ms. Census-2997 row
+
+### THE CHANGE (`detectExistsKeyGroupCount`, `packages/gql/src/executor/exists-chain-count.ts`)
+
+Each start's `EXISTS` is `f(a) > 0` from `walksFromStart` (item 2985), so the answer is two tallies over the label
+bucket in one O(k · |E|) pass. The general path ran the subquery per start. The shape rules are item 2985's own
+`existsChainOf`, which peels a `NOT`; here it is applied to the key expression instead of a `WHERE`. Only an
+occurring group is emitted, and columns are in projection order. Declined: a `WHERE`, any other item or aggregate.
+It is wired last in the `chainGroupedFoldLevels` slot, through `groupedSortedOrPaged`, and no rung competed for the
+shape.
+
+THE FIRST VERSION SWAPPED THE `NOT` COUNTS. It paired the keys as `!negated` / `negated`, flipping the KEY, when the
+`true` group is "starts whose EXISTS is true": those with a walk, or, under NOT, those without one. 32 of the new
+cases failed (true 7 / false 27 against true 27 / false 7). The pairing is now `[true, negated ? no : yes]`.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, row ALONE, arms alternated)
+
+```text
+                              PRE           POST
+    EXISTS as value grouped   48.1 / 47.4   2.1 / 2.5     same groups
+    3h max(z.n)  (ctl)         5.0 / 4.9    5.4 / 5.2
+```
+
+### TEETH
+
+`exists-chain-count.test.ts` adds four starts × four chains × EXISTS / NOT × both item orders (64 cases), each
+compared as a multiset against the general path. The chains include one hop with and without a far label, an `in`
+hop and two hops. The oracle puts a vacuous subquery `WHERE` in place, which the rung refuses. Non-vacuity: both
+groups occur. 133 pass.
+
+Mutants, 16G cap:
+
+```text
+    NOT ignored            32 fail     outer label ignored       48 fail
+    empty group emitted    12 fail     columns in fixed order    32 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7499 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3021 / 0. No Rust change.
+
 ## Item 3001: SHIPPED (~9x, TS GQL) — a START-keyed group the start-keyed fold declines (a middle-node `WHERE`; a start key over start values) rides the FAR-keyed grouped fold of the REVERSED chain: 2-hop `WHERE b.k = 3 RETURN a.k, count(*)` 44-48 -> 4.6-5.3 ms
 
 ### THE CHANGE (`detectReversedFarGroupedFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134351,7 +134391,7 @@ THE PARITY MATRIX gains sixteen two-end aggregate rows: native `bun test` 3021 /
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin changed); gremlin 4459 / 0;
 `bun run fuzz` 57 / 0 (no divergence logged). No Rust change.
 
-## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, ~~a middle-node `WHERE` grouped by the far key 51~~ item 2999 (5.6 ms), `EXISTS` as a value 42
+## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, ~~a middle-node `WHERE` grouped by the far key 51~~ item 2999 (5.6 ms), ~~`EXISTS` as a value 42~~ item 3002 (2.3 ms)
 
 ### FOUND BY a fifth TS GQL census (`packages/native/gql-census-2997.ts`, 50,000 nodes, fanout 4)
 
@@ -134362,7 +134402,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin
     2h WITH DISTINCT a.k, z.k count        936.4   open (distinct KEY pairs: item 2982 counts element pairs)
     2h count(DISTINCT b)                   245.0   <- THIS ITEM
     1h top-5 then hop count                176.7   open
-    EXISTS as value grouped                 41.6   open
+    EXISTS as value grouped                 41.6   TAKEN by item 3002 (2.3 ms)
     UNWIND range count                    RAISES   (the census's own non-ISO spelling: GQL's is `FOR`)
     string key grouped 1h                    7.3
     2h sum(a.n % 7 + z.n % 5)              304.4   TAKEN by item 2998 (207 ms)
