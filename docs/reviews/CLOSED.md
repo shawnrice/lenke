@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (`fof.dedup().count()` 289 ms, `.values(n).sum()` 309, `.groupCount().by(k)` 330), `outE.has(w,gt).inV` x2 `count()` 168, `union(out,in).dedup().count()` 89
+
+### FOUND BY a sixth TS Gremlin census (`packages/native/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
+
+```text
+    fof dedup().count()                              289.4   open   (fof = as(a).out.out.where(neq(a)))
+    fof values(n).sum()                              309.3   open
+    fof groupCount().by(k)                           330.2   open
+    3-hop where(neq(a)).count()                      925.2   <- THIS ITEM
+    order().by(out().count(),desc).limit(10)          38.9
+    project(d).by(out().count()) limit 5               0.0
+    group().by(k).by(out().count())                   43.4
+    where(out().count().is(gt(4))).count()            30.8
+    local(out().count()).sum()                        26.5
+    union(out,in).dedup().count()                     89.1   open
+    outE.has(w,gt).inV x2 count()                    167.9   open
+    x2 hasLabel(Q).count()                             2.0
+    x2 order().by(n).limit(5).values(n)               11.2
+    as(a) x2 select(a).dedup().count()                 2.8   (item 2949)
+```
+
+### THE CHANGE (`packages/gremlin/src/executor/tagged-neq-count.ts`)
+
+Two to four hops. The total `W_k(s)` comes from the suffix recurrence `f`. A closed walk is enumerated over the
+first `k-1` hops (`closedWalks`), and the last hop's edges back to `s` are counted. That costs d^(k-1) per start,
+against the generic pipeline's d^k plus a traverser per row; the cap of four only keeps the recursion shallow.
+
+THE FIRST VERSION REGRESSED THE TWO-HOP ROW, 1.8 -> 4.2 ms. The general recurrence over full arrays, plus a
+recursive call per edge, cost more than item 2960's direct loop. A fast path that still recursed and checked the
+label through a closure read 3.6. Restoring item 2960's loop exactly (`edgesBack`, the label tested inline) for
+`k = 2` brought it back to parity: interleaved, post 2.4 / 2.5 against pre 2.6 / 2.4.
+
+### MEASURED (TS Gremlin, each row ALONE in its own process, arms alternated)
+
+```text
+                                    PRE            POST
+    3-hop where(neq(a)).count()     937.7 / 970.8  16.9 / 17.1      (final file: 19.6 / 18.9)
+    as(a) x2 where(neq(a)).count()  2.6 / 2.4      2.4 / 2.5        (final file, interleaved)
+    x3 values(n).sum()  (ctl)       33.2 / 33.7    32.9 / 32.8
+```
+
+### TEETH
+
+`tagged-neq-count.test.ts` adds six three- and four-hop chains (`out` x3, `both` x3, `out.in.out`,
+`out(F).both(E).in(E)`, `out` x4, `both.out.in.both`), with `eq` / `neq` and with and without a start label. Each
+must equal the generic pipeline. Also tested: non-vacuity at three hops (eq > 0); five hops declines.
+
+Mutants on the final file, all caught: the enumeration skips a hop, 24 fail; the suffix recurrence at the wrong
+level, 12 fail; two-hop eq / neq swapped, 29 fail; the hop cap removed, 1 fail.
+
+The fuzzer's tag-compare branch now draws two to four hops. The fixed code passes six seeds, and the
+suffix-level mutant fails 1 of 6: Modern has very few single-label three-hop walks. The unit tests are the guard.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3769 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2960: SHIPPED (~150x, TS Gremlin) — the friends-of-friends-but-not-me count, `V()[.hasLabel].as(t).<hop>.<hop>.where(neq(t) | eq(t)).count()`, from the adjacency without walking: 257-294 -> 1.7-2.0 ms. AND the Gremlin emitter now writes the bare `where(eq|neq('<tag>'))`, verified against the native parser, so the fuzzer covers it
 
 ### THE MECHANISM (`packages/gremlin/src/executor/tagged-neq-count.ts`)

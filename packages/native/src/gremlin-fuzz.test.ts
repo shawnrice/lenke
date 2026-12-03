@@ -887,7 +887,8 @@ const walkCountChain = (r: () => number): Plan => {
     // ONE label seven times in ten: the fixture has a multi-type edge, so a multi-label hop is the rung's DECLINE,
     // and drawing `etypes` alone reached the rung too rarely for a `both`-reads-one-side mutant to show.
     const labelsFor = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));
-    const two = Array.from({ length: 2 }, () =>
+    // Two to four hops (item 2961 widened the rung past two).
+    const two = Array.from({ length: 2 + Math.floor(r() * 3) }, () =>
       make(pick(r, ['out', 'in', 'both'] as const), labelsFor()),
     );
 

@@ -102,6 +102,43 @@ describe('tagged two-hop where(neq|eq) count from the adjacency (item 2960)', ()
     }
   }
 
+  // Item 2961: three and four hops — the closed walk is enumerated over the first k-1 hops.
+  for (const [name, hops] of [
+    ['out x3', () => [out('E'), out('E'), out('E')]],
+    ['both x3', () => [both('E'), both('E'), both('E')]],
+    ['out.in.out', () => [out('E'), inV('E'), out('E')]],
+    ['out(F).both(E).in(E)', () => [out('F'), both('E'), inV('E')]],
+    ['out x4', () => [out('E'), out('E'), out('E'), out('E')]],
+    ['both.out.in.both', () => [both('E'), out('E'), inV('E'), both('E')]],
+  ] as const) {
+    for (const [opName, op] of [
+      ['neq', () => where(neq('a'))],
+      ['eq', () => where(eq('a'))],
+    ] as const) {
+      for (const label of [undefined, 'Q']) {
+        test(`${label === undefined ? '' : `hasLabel(${label}) `}as(a).${name}.where(${opName}(a)).count()`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const [h1, ...others] = hops();
+          const fused = traversal(...head, as_('a'), h1, ...others, op(), count());
+          const generic = traversal(...head, as_('a'), h1, identity(), ...others, op(), count());
+          const got = taggedNeqCount(fused, g);
+
+          expect(got).not.toBeUndefined();
+          expect(got).toEqual(toArray(generic, g));
+        });
+      }
+    }
+  }
+
+  test('not vacuous at three hops: the 3-cycles and self-loops make eq > 0', () => {
+    const [closed] = toArray(
+      traversal(V(), as_('a'), both('E'), both('E'), both('E'), where(eq('a')), count()),
+      g,
+    ) as number[];
+
+    expect(closed).toBeGreaterThan(0);
+  });
+
   test('not vacuous: walks DO return (eq > 0), and neq + eq is the whole two-hop count', () => {
     const [closed] = toArray(
       traversal(V(), as_('a'), both('E'), both('E'), where(eq('a')), count()),
@@ -129,9 +166,20 @@ describe('tagged two-hop where(neq|eq) count from the adjacency (item 2960)', ()
     }
   });
 
-  test('declines: three hops, one hop, another tag, an ordering predicate, a local count, a step after count', () => {
+  test('declines: five hops, one hop, another tag, an ordering predicate, a local count, a step after count', () => {
     for (const [i, plan] of [
-      traversal(V(), as_('a'), out('E'), out('E'), out('E'), where(neq('a')), count()),
+      // FIVE hops (item 2961 admits two to four).
+      traversal(
+        V(),
+        as_('a'),
+        out('E'),
+        out('E'),
+        out('E'),
+        out('E'),
+        out('E'),
+        where(neq('a')),
+        count(),
+      ),
       traversal(V(), as_('a'), out('E'), where(neq('a')), count()),
       traversal(V(), as_('a'), out('E'), out('E'), where(neq('b')), count()),
       traversal(V(), as_('a'), out('E'), out('E'), where(gt('a')), count()),
