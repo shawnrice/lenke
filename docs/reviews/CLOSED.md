@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: `as(a).both().both().select(a).groupCount()` 802 ms (the tagged rung declines `both`), `groupCount().by(traversal(values(k)))` 1550, `dedup().values(n).sum()` 985, `path().count()` 1108, `simplePath().count()` 1269, `where(neq(a)).count()` 249
+
+### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
+
+```text
+    as(a) both x2 select(a).groupCount().by(k)    802.4   open (the tagged rung declines `both`)
+    both x3 values(n).max()                          2.2   (item 2951)
+    x3 groupCount().by(traversal(values(k)))      1549.7   open
+    x1 has(n,gt) x2 values(n).sum()                 25.3
+    x3 has(n,gt) count()                             6.0
+    x3 dedup().values(n).sum()                     984.5   open
+    x3 limit(10).values(n)                           0.0
+    x3 path().count()                             1108.2   open (a count of paths is the walk count)
+    x3 simplePath().count()                       1269.4   open
+    as(a) x2 where(neq(a)).count()                 249.0   open
+    x2 project(n,k).by(n).by(k) limit 5              0.7
+    union(out,in) x2 count()                         0.0
+    x1 outE values(w).sum()                        295.1   <- THIS ITEM
+    x2 outE values(w).sum()                       1173.7   <- THIS ITEM
+    x3 group().by(k).by(count())                    51.8
+    hasLabel(Q) x3 values(n).sum()                  50.1
+```
+
+### THE CHANGE (`packages/gremlin/src/executor/walk-count-reduce.ts`)
+
+An edge hop last (`outE` / `inE` / `bothE`), after at least one vertex hop: a bare `V().outE()` is the one-hop
+edge walks' shape and stays theirs. Every edge leaving, entering or touching a vertex `v` is reached `C(v)`
+times, so `edgeFold` folds its `values(k)` with that weight through the same `fold`. That means item 2948's
+exactness gate for `sum` / `mean`, and primitives with no `-0` for `min` / `max`. `bothE` reads both buckets, so
+a self-loop is counted twice, as `bothE()` emits it. The multi-type guard covers the edge hop too. `headOf` was
+split out of `shapeOf` for the complexity cap.
+
+### MEASURED (TS Gremlin, each row ALONE in its own process, arms alternated, markers asserted)
+
+```text
+                                     PRE              POST
+    x2 outE values(w).sum()          1187.4 / 1172.2  15.4 / 17.3      answers identical
+    x1 outE values(w).sum()           313.5 /  318.9  16.1 / 16.8
+    x3 values(n).max()  (ctl)          37.0 /   36.9  36.6 / 36.8
+```
+
+### TEETH
+
+`walk-count-reduce.test.ts` runs 80 edge-tail shapes: four vertex-hop chains (`out`, `both`, `out.in`,
+`out(E,F)`), five edge hops (`outE`, `inE`, `bothE`, unlabeled `bothE()`, `outE(E,F)`) and four reducers. The
+fixture's edges carry integer, null and absent `w`, plus a self-loop. Each must take the rung and equal the
+generic pipeline as the exact double. On the two-label graph, a multi-label edge hop must decline and still
+answer right.
+
+Mutants, 16G cap:
+
+```text
+    edge weight dropped          41 fail     bothE reads only out          17 fail
+    inE reads out                 9 fail     edge-hop multi-type guard      1 fail
+    bare V().outE() admitted      0: REDUNDANT (the later `hops.length === 0` test refuses it); the check was removed
+```
+
+THE FUZZER IS WEAK HERE, measured. `walkCountChain` has an edge-tail branch with single-label hops and `weight`
+`min` / `max` / `sum`, yet the `bothE`-reads-one-side mutant fails 1 of 6 seeds. The cause is Modern itself: it
+has seven edges with a few FRACTIONAL weights, so `sum` is refused by the exactness gate and one side's extremes
+usually equal both sides'. OPEN: an INTEGER edge property in the shared fixture (patched on both engine sides,
+like the stored nulls) would give it teeth. The unit tests above are the real guard.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3617 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2953: SHIPPED (TS Gremlin) — `fold().unfold()` is removed where it is the identity, so the rungs behind it are reachable: `out()x3.fold().unfold().count()` 998-1043 -> 0.0 ms (the count's closed form). Seven test files used the pair as their generic ORACLE and now use `identity()`, and an instrument proved none of those oracles takes a fused route
 
 ### THE REWRITE (`normalizeFoldUnfold`, the first pass of `normalizePlanForRun`)

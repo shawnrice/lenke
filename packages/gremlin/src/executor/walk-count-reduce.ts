@@ -5,11 +5,13 @@ import { compareTotal } from '../predicates.js';
 import { chainCsrFor } from './count-shortcut.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
+type EdgeHopStep = Extract<Step, { kind: 'outE' | 'inE' | 'bothE' }>;
 type Reducer = 'sum' | 'mean' | 'min' | 'max';
 
 /**
  * `V()[.hasLabel(L)].<hops>.values(k).<sum|mean|min|max>()` from FORWARD WALK COUNTS (item 2951), for the chains
- * no fused walk takes: two hops or more with any `both` hop or a multi-label hop. `both().both().values(n).sum()`
+ * no fused walk takes: two hops or more with any `both` hop or a multi-label hop. Item 2954 adds an EDGE hop last
+ * (`…out().outE().values(w).sum()`), after any vertex hops. `both().both().values(n).sum()`
  * was 859 ms through the generic pipeline while `both().both().count()` answered from degrees in 0.0.
  *
  * `C_0(v) = 1` for each start; `C_j(w) = Σ C_{j-1}(v)` over the hop's edges `v -> w` (`both` adds the out bucket and
@@ -34,11 +36,15 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
-  const { label, hops, key, reducer } = shape;
+  const { label, hops, edgeHop, key, reducer } = shape;
 
   // THE MULTI-TYPE GUARD (`hopChainShape`'s): a hop naming other than one label reads several buckets, and an edge
   // carrying two of them would be walked twice where the generic pipeline walks it once.
-  if (graph.multiTypeEdgeCount !== 0 && hops.some((h) => h.labels.length !== 1)) {
+  if (
+    graph.multiTypeEdgeCount !== 0 &&
+    (hops.some((h) => h.labels.length !== 1) ||
+      (edgeHop !== undefined && edgeHop.labels.length !== 1))
+  ) {
     return undefined;
   }
 
@@ -72,7 +78,59 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     c = next;
   }
 
-  return fold(vtx, c, key, reducer);
+  return edgeHop === undefined
+    ? fold(vtx, c, key, reducer)
+    : edgeFold(vtx, c, edgeHop, key, reducer);
+};
+
+/**
+ * The edge tail (item 2954): every edge leaving (`outE`), entering (`inE`) or touching (`bothE`: both buckets, so a
+ * self-loop twice, as `bothE()` emits it) a vertex `v` is reached `C(v)` times, so its `values(k)` folds with that
+ * weight. Each wanted bucket is read once per vertex; the multi-type guard has cleared, so no edge is in two of them.
+ */
+const edgeFold = (
+  vtx: readonly {
+    adjFrom?: ReadonlyMap<string, ReadonlySet<{ properties: Readonly<Record<string, unknown>> }>>;
+    adjTo?: ReadonlyMap<string, ReadonlySet<{ properties: Readonly<Record<string, unknown>> }>>;
+  }[],
+  c: Float64Array,
+  edgeHop: EdgeHopStep,
+  key: string,
+  reducer: Reducer,
+): unknown[] | undefined => {
+  const edges: { properties: Readonly<Record<string, unknown>> }[] = [];
+  const weights: number[] = [];
+  const sides = edgeHop.kind === 'bothE' ? [true, false] : [edgeHop.kind === 'outE'];
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    const w = c[v];
+
+    if (w === 0) {
+      continue;
+    }
+
+    for (const forward of sides) {
+      const byType = forward ? vtx[v].adjFrom : vtx[v].adjTo;
+
+      if (byType === undefined) {
+        continue;
+      }
+
+      const buckets =
+        edgeHop.labels.length === 0
+          ? [...byType.values()]
+          : edgeHop.labels.map((t) => byType.get(t)).filter((b) => b !== undefined);
+
+      for (const bucket of buckets) {
+        for (const e of bucket) {
+          edges.push(e);
+          weights.push(w);
+        }
+      }
+    }
+  }
+
+  return fold(edges, Float64Array.from(weights), key, reducer);
 };
 
 const fold = (
@@ -154,30 +212,43 @@ const bare = (step: Step, allowed: readonly string[] = []): boolean =>
       (Array.isArray(v) && v.length === 0),
   );
 
-const shapeOf = (
-  plan: Plan,
-):
-  | { label: string | undefined; hops: readonly HopStep[]; key: string; reducer: Reducer }
-  | undefined => {
-  const { steps } = plan;
-  const [source] = steps;
+/** A bare `V()` and an optional single-label `hasLabel`: the start label and the index after them. */
+const headOf = (
+  steps: readonly Step[],
+): { label: string | undefined; next: number } | undefined => {
+  const [source, maybeLabel] = steps;
 
   if (source?.kind !== 'V' || !bare(source)) {
     return undefined;
   }
 
-  let i = 1;
-  let label: string | undefined;
-  const maybeLabel = steps[i];
-
-  if (maybeLabel?.kind === 'hasLabel') {
-    if (maybeLabel.labels.length !== 1) {
-      return undefined;
-    }
-
-    [label] = maybeLabel.labels;
-    i += 1;
+  if (maybeLabel?.kind !== 'hasLabel') {
+    return { label: undefined, next: 1 };
   }
+
+  return maybeLabel.labels.length === 1 ? { label: maybeLabel.labels[0], next: 2 } : undefined;
+};
+
+const shapeOf = (
+  plan: Plan,
+):
+  | {
+      label: string | undefined;
+      hops: readonly HopStep[];
+      edgeHop: EdgeHopStep | undefined;
+      key: string;
+      reducer: Reducer;
+    }
+  | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+
+  if (head === undefined) {
+    return undefined;
+  }
+
+  const { label } = head;
+  let { next: i } = head;
 
   const hops: HopStep[] = [];
 
@@ -194,9 +265,24 @@ const shapeOf = (
     i += 1;
   }
 
-  // ONLY THE CHAINS THE FUSED VALUES WALK DECLINES (`hop-chain-values.ts`: any `both`, or a hop naming other than
-  // one edge label), and two hops or more. So this rung, tried before that walk, takes nothing it answers.
-  if (hops.length < 2 || !hops.some((h) => h.kind === 'both' || h.labels.length !== 1)) {
+  // Item 2954: an EDGE hop last (`outE` / `inE` / `bothE`), whose `values(k)` reads the EDGES, after at least one
+  // vertex hop (a bare `V().outE()` is the one-hop edge walks' shape, not this one's).
+  const tailHop = steps[i];
+  let edgeHop: EdgeHopStep | undefined;
+
+  if (tailHop?.kind === 'outE' || tailHop?.kind === 'inE' || tailHop?.kind === 'bothE') {
+    // A bare `V().outE()` (no vertex hop) is refused below by the `hops.length === 0` test; a check here was a
+    // surviving mutant, i.e. redundant.
+    if (!bare(tailHop, ['labels'])) {
+      return undefined;
+    }
+
+    edgeHop = tailHop;
+    i += 1;
+  } else if (hops.length < 2 || !hops.some((h) => h.kind === 'both' || h.labels.length !== 1)) {
+    // ONLY THE VERTEX CHAINS THE FUSED VALUES WALK DECLINES (`hop-chain-values.ts`: any `both`, or a hop naming
+    // other than one edge label), and two hops or more. So this rung, tried before that walk, takes nothing it
+    // answers.
     return undefined;
   }
 
@@ -216,5 +302,5 @@ const shapeOf = (
     return undefined;
   }
 
-  return { label, hops, key: values.keys[0], reducer: reduce.kind };
+  return { label, hops, edgeHop, key: values.keys[0], reducer: reduce.kind };
 };

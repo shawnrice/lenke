@@ -13,13 +13,16 @@ import {
   Scope,
   V,
   both,
+  bothE,
   hasLabel,
   identity,
+  inE,
   in_ as inV,
   max,
   mean,
   min,
   out,
+  outE,
   sum,
   toArray,
   traversal,
@@ -51,7 +54,8 @@ const build = (twoLabelEdge: boolean): Graph => {
       from: g.getVertexById(`v${from}`)!,
       to: g.getVertexById(`v${to}`)!,
       labels,
-      properties: {},
+      // Item 2954's summed EDGE property: integers (negative too), a stored null, some absent.
+      properties: e % 7 === 3 ? {} : { w: e % 9 === 4 ? null : (e % 11) - 4 },
     });
   };
 
@@ -116,6 +120,55 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
       }
     }
   }
+
+  // Item 2954: an EDGE hop last, whose `values(w)` reads the edges.
+  const vertexHops = [
+    ['out', () => [out('E')]],
+    ['both', () => [both('E')]],
+    ['out.in', () => [out('E'), inV('E')]],
+    ['out(E,F)', () => [out('E', 'F')]],
+  ] as const;
+  const edgeHops = [
+    ['outE(E)', () => outE('E')],
+    ['inE(E)', () => inE('E')],
+    ['bothE(E)', () => bothE('E')],
+    ['bothE()', () => bothE()],
+    ['outE(E,F)', () => outE('E', 'F')],
+  ] as const;
+
+  for (const [vName, vHops] of vertexHops) {
+    for (const [eName, eHop] of edgeHops) {
+      for (const [reducerName, reducer] of reducers) {
+        test(`${vName}.${eName}.values(w).${reducerName}()`, () => {
+          const fused = traversal(V(), ...vHops(), eHop(), values('w'), reducer());
+          const generic = traversal(V(), ...vHops(), identity(), eHop(), values('w'), reducer());
+          const got = walkCountReduce(fused, g);
+          const want = toArray(generic, g);
+
+          expect(got).not.toBeUndefined();
+          expect(exact(got, want)).toBe(true);
+          expect(exact(toArray(fused, g), want)).toBe(true);
+        });
+      }
+    }
+  }
+
+  test('edge tail on the two-label graph: a multi-label edge hop declines; every answer equals generic', () => {
+    for (const [eName, eHop] of edgeHops) {
+      const fused = traversal(V(), out('E'), eHop(), values('w'), sum());
+      const generic = traversal(V(), out('E'), identity(), eHop(), values('w'), sum());
+      const multiLabel = eName === 'bothE()' || eName.includes('E,F');
+
+      expect(`${eName} ${walkCountReduce(fused, multi) === undefined}`).toBe(
+        `${eName} ${multiLabel}`,
+      );
+      expect(exact(toArray(fused, multi), toArray(generic, multi))).toBe(true);
+    }
+  });
+
+  test("edge tail declines a bare V().outE() (the one-hop edge walks' shape)", () => {
+    expect(walkCountReduce(traversal(V(), outE('E'), values('w'), sum()), g)).toBeUndefined();
+  });
 
   test('not vacuous: the sum is non-zero, the mean is not an integer, and the self-loop is reached', () => {
     const [s] = toArray(traversal(V(), both('E'), both('E'), values('n'), sum()), g) as number[];

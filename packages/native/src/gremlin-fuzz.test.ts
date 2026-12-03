@@ -854,6 +854,26 @@ const walkCountChain = (r: () => number): Plan => {
     ],
   ])();
 
+  // THE EDGE TAIL's OWN BRANCH (item 2954). The fixture HAS a multi-type edge, so the rung refuses any hop naming
+  // other than ONE label, and its `weight`s are fractions, so only `min` / `max` pass the exactness gate. A branch
+  // that met those by chance reached the rung about once a run, and a `bothE`-reads-one-side mutant survived six
+  // seeds; this one meets them on purpose.
+  if (r() < 0.15) {
+    const one = () => [pick(r, ['KNOWS', 'CREATED'])];
+    const vHops = Array.from({ length: 1 + Math.floor(r() * 2) }, () =>
+      make(pick(r, ['out', 'in', 'both'] as const), one()),
+    );
+    const eHop = pick(r, [() => outE(...one()), () => inE(...one()), () => bothE(...one())])();
+
+    return traversal(
+      ...(head as never[]),
+      ...(vHops as never[]),
+      eHop,
+      values('weight'),
+      pick(r, [min, max, sum])(),
+    );
+  }
+
   if (r() < 0.7) {
     const pre = Array.from({ length: Math.floor(r() * 2) }, hop);
     const post = Array.from({ length: 1 + Math.floor(r() * 2) }, hop);
@@ -872,12 +892,20 @@ const walkCountChain = (r: () => number): Plan => {
   // Item 2953: an adjacent `fold().unfold()` is REMOVED where it is the identity, so a quarter of these carry one
   // and native checks the rewritten answer.
   const barrier = r() < 0.25 ? [fold(), unfold()] : [];
+  // Item 2954: an EDGE hop last, so `values` reads edge properties (`weight` is fractional here, so `sum` / `mean`
+  // exercise the rung's exactness DECLINE and `min` / `max` its admission).
+  const edgeTail =
+    r() < 0.3
+      ? [pick(r, [() => outE(...etypes(r)), () => inE(...etypes(r)), () => bothE(...etypes(r))])()]
+      : [];
+  const valueKey = edgeTail.length > 0 ? pick(r, ['weight', 'missing']) : k;
 
   return traversal(
     ...(head as never[]),
     ...(hops as never[]),
     ...(barrier as never[]),
-    values(k),
+    ...(edgeTail as never[]),
+    values(valueKey),
     pick(r, [sum, mean, min, max])(),
   );
 };
