@@ -110,6 +110,8 @@ import {
   hopExistenceCombinedStep,
   hopExistenceStep,
   singleHopExistence,
+  hopThenHasExistence,
+  hopHasExistenceStep,
 } from './sub-plan-existence.js';
 
 export const applyPlanToStream = (
@@ -351,9 +353,16 @@ export const applyStep = (
         // `sub-plan-existence.ts`. Every other sub-plan shape falls through untouched.
         const exists = singleHopExistence(step.plan);
 
-        return exists === undefined
+        if (exists !== undefined) {
+          return hopExistenceStep(stream, exists, true);
+        }
+
+        // Item 3010: `where(<vertex hop>.has(…)…)`.
+        const passing = hopThenHasExistence(step.plan);
+
+        return passing === undefined
           ? whereSubPlanStep(stream, step.plan, graph, ctx)
-          : hopExistenceStep(stream, exists, true);
+          : hopHasExistenceStep(stream, passing, true);
       }
 
       return 'startKey' in step
@@ -383,9 +392,16 @@ export const applyStep = (
     case 'not': {
       const exists = singleHopExistence(step.plan);
 
-      return exists === undefined
+      if (exists !== undefined) {
+        return hopExistenceStep(stream, exists, false);
+      }
+
+      // Item 3010: `not(<vertex hop>.has(…)…)`.
+      const passing = hopThenHasExistence(step.plan);
+
+      return passing === undefined
         ? filterTraverser(stream, (t) => !hasAny(applyPlanToStream(step.plan, [t], graph, ctx)))
-        : hopExistenceStep(stream, exists, false);
+        : hopHasExistenceStep(stream, passing, false);
     }
 
     case 'union':
@@ -413,9 +429,15 @@ export const applyStep = (
       // The same step as the sub-plan `where`, so the same fusion.
       const exists = singleHopExistence(step.plan);
 
-      return exists === undefined
+      if (exists !== undefined) {
+        return hopExistenceStep(stream, exists, true);
+      }
+
+      const passing = hopThenHasExistence(step.plan);
+
+      return passing === undefined
         ? whereSubPlanStep(stream, step.plan, graph, ctx)
-        : hopExistenceStep(stream, exists, true);
+        : hopHasExistenceStep(stream, passing, true);
     }
 
     case 'hasNot':

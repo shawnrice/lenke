@@ -68,6 +68,7 @@ import { isVertexShaped } from '@lenke/core';
 import type { Edge, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { matches, specializePredicate } from '../predicates.js';
 import type { Traverser } from './runtime.js';
 
 /**
@@ -277,6 +278,109 @@ export const hopExistenceStep = function* (
 ): Iterable<Traverser<unknown>> {
   for (const t of stream) {
     const hit = isVertex(t.value) && hasAdjacency(t.value, hop);
+
+    if (hit === want) {
+      yield t;
+    }
+  }
+};
+
+/**
+ * Item 3010: `where(out|in|both(T…).has(k, p)…)` — a VERTEX hop followed only by `has` filters. Still a yes/no: does
+ * any adjacent vertex pass every filter? The general path ran the sub-plan per traverser (`hasAny` over a fresh
+ * pipeline: a one-element array, the dispatch walk, a generator per step); this reads the adjacency buckets and tests
+ * each neighbour's properties with the SAME predicate the `has` step applies (`specializePredicate ?? matches`).
+ * Gremlin predicates FILTER a missing or incomparable value rather than raising (`predicates.ts`), so stopping at the
+ * first passing neighbour hides nothing the general path's own `hasAny` short circuit would have shown.
+ *
+ * Edge-emitting hops (`outE…`) are NOT collapsed here as `singleHopExistence` does: a following `has` would read the
+ * EDGE's properties, a different question.
+ */
+export type HopHasExistence = {
+  readonly hop: HopExistence;
+  readonly keys: readonly string[];
+  readonly tests: readonly ((value: unknown) => boolean)[];
+};
+
+export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => {
+  const [first, ...rest] = plan.steps;
+
+  if (
+    first === undefined ||
+    rest.length === 0 ||
+    (first.kind !== 'out' && first.kind !== 'in' && first.kind !== 'both')
+  ) {
+    return undefined;
+  }
+
+  const keys: string[] = [];
+  const tests: ((value: unknown) => boolean)[] = [];
+
+  for (const step of rest) {
+    if (step.kind !== 'has') {
+      return undefined;
+    }
+
+    const { pred } = step;
+
+    keys.push(step.key);
+    tests.push(specializePredicate(pred) ?? ((x) => matches(pred, x)));
+  }
+
+  return { hop: { kind: first.kind, labels: first.labels }, keys, tests };
+};
+
+const passesAll = (
+  v: Vertex,
+  keys: readonly string[],
+  tests: HopHasExistence['tests'],
+): boolean => {
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!tests[i](v.properties[keys[i]])) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/** Any edge in these buckets (`[]`: every bucket) whose `end` passes the filters? */
+const anyPassingEnd = (
+  byLabel: ReadonlyMap<string, ReadonlySet<Edge>> | undefined,
+  labels: readonly string[],
+  forward: boolean,
+  check: HopHasExistence,
+): boolean => {
+  if (byLabel === undefined) {
+    return false;
+  }
+
+  const sets = labels.length === 0 ? [...byLabel.values()] : labels.map((l) => byLabel.get(l));
+
+  for (const set of sets) {
+    for (const e of set ?? []) {
+      if (passesAll(forward ? e.to : e.from, check.keys, check.tests)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+};
+
+export const hopHasExistenceStep = function* (
+  stream: Iterable<Traverser<unknown>>,
+  check: HopHasExistence,
+  want: boolean,
+): Iterable<Traverser<unknown>> {
+  const { kind, labels } = check.hop;
+
+  for (const t of stream) {
+    const v = t.value;
+    const hit =
+      isVertex(v) &&
+      ((kind !== 'in' && anyPassingEnd(v.adjFrom, labels, true, check)) ||
+        (kind !== 'out' && anyPassingEnd(v.adjTo, labels, false, check)));
 
     if (hit === want) {
       yield t;

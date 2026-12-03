@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3010: SHIPPED (2.2x, TS Gremlin) — `where|filter|not(<vertex hop>.has(…)…)` answered from the adjacency buckets, not a per-traverser sub-pipeline: `V().out('E').where(out('E').has('k', 1)).count()` 341-343 -> 155-156 ms. Found by a tenth TS Gremlin census; its other open row (`out().out().groupCount()` keyed by vertex, 279 ms) is not yet taken
+
+### FOUND BY a tenth TS Gremlin census (`packages/native/gremlin-census-3010.ts`, 50,000 vertices, 200,000 edges)
+
+```text
+    out().in().count()                       9.8
+    both().both().count()                   35.3
+    out().has(k, gt(50)).count()             1.1
+    out().where(out().has(k,1)).count()    314.6   <- THIS ITEM
+    group().by(k).by(out().count())         15.5
+    out().out().values(n).mean()             7.8
+    outE().inV().out().count()               0.0
+    Q out().out().dedup().count()            1.8
+    order().by(out().count(), desc).limit(5) 6.5
+    out().out().groupCount()               278.7   open (element-keyed tally over a two-hop stream)
+    x3 values(n).sum()  (ctl)               32.8
+```
+
+### THE CHANGE (`hopThenHasExistence` / `hopHasExistenceStep`, `packages/gremlin/src/executor/sub-plan-existence.ts`)
+
+Item 1915 fused `where(<one adjacency step>)` into a bucket-size test. A hop FOLLOWED BY `has` filters fell through
+to `whereSubPlanStep`, which runs `hasAny(applyPlanToStream(plan, [t], …))` once per traverser. It is still a yes/no
+(does any adjacent vertex pass every filter?), so it now reads the same buckets `adjacentEdges` reads (`adjFrom` /
+`adjTo`, every bucket for an untyped hop). Each neighbour is tested with the predicate the `has` step itself applies
+(`specializePredicate ?? matches`), stopping at the first pass.
+
+The early exit is safe because Gremlin predicates FILTER a missing or incomparable value rather than raising
+(`predicates.ts`), and the general path's `hasAny` short-circuits too.
+
+Only VERTEX hops (`out` / `in` / `both`) are admitted. Unlike item 1915, an `outE` is not collapsed onto `out`: a
+following `has` would read the EDGE's properties, which is a different question. Wired at the `where`, `filter` and
+`not` arms of `dispatch.ts`, after item 1915's check.
+
+### MEASURED (TS Gremlin, `gremlin-census-3010.ts`, each row ALONE, arms alternated)
+
+```text
+                                          PRE            POST
+    out().where(out().has(k,1)).count()   343.0 / 340.9  154.5 / 155.9    7072 both
+    x3 values(n).sum()  (ctl)              33.1 / 33.2    33.2 / 33.3
+```
+
+What remains is the 200,000-traverser stream itself, about 4 neighbour probes each. A per-vertex memo (50,000
+distinct vertices) is NOT built: `one-graph-per-rep` and `element-caches-beat-the-store` both say to price a
+vertex-keyed Map against the probe before assuming it wins.
+
+### TEETH
+
+`hop-has-existence.test.ts`: six hops (`out` / `in` / `both`, untyped, two-type, `F`) × six filter chains (eq, gt,
+neq, within, has-null, two `has`) × `where` / `filter` / `not`. Each is compared IN ORDER against the same sub-plan
+with a trailing `dedupe()`, which cannot change existence and which the gate refuses. The fixture has absent, null
+and string-typed keys, a self-loop, parallel edges and a two-type edge. The file also covers a count and a
+non-vertex stream, non-vacuity, and the gate. 111 pass.
+
+Mutants, 16G cap:
+
+```text
+    filters ignored       107 fail     wrong end              105 fail
+    only first filter      18 fail     untyped sees nothing    18 fail
+    in side skipped        45 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7603 / 0; gremlin 4570 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3037 / 0. No Rust change.
+
 ## Item 3009: SHIPPED (~115x, TS GQL) — a DEPTH-3 quantified hop grouped by the far node (`MATCH (a:Q)-[:E]->{1,3}(z:P) RETURN z.k, count(*)`), with a per-END form of item 601's four-term trail correction: 772-794 -> 6.8-6.9 ms. Census-3007's var-length row
 
 ### THE CHANGE (`subtractReusedAt3`, `packages/gql/src/executor/var-length-grouped.ts`)
