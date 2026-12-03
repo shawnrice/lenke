@@ -134151,7 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: start-tag `group().by(k).by(values(n).sum())` 1217 ms, `both().both().values(n).sum()` 859 ms (its `count()` is 0.0), `fold().unfold().count()` 997 ms, and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
+## Item 2950: SHIPPED (~330x, TS Gremlin) — a tagged `…select(t).group().by(k).by(values(v).<sum|mean|min|max|count>())` (start or middle tag) takes the walk-count rung: three hops 1248-1272 -> 3.7-3.8 ms
+
+### THE MECHANISM
+
+Each selected vertex stands for `W` traversers: `W(s)` for a start tag (item 2943), `P(b)·S(b)` for a middle tag
+(item 2947). `groupOverWeighted` (`projection.ts`, beside `groupOverWalk`, whose rules it keeps) folds each vertex
+once with its weight:
+
+- an absent key drops the vertex, a stored null key is a bucket, `groupKey` equality, first-seen bucket order;
+- an absent value contributes nothing; a stored null value is EMITTED, so `count` counts it `W` times, but not
+  folded;
+- `sum` / `mean` add `x·W` and count `W`;
+- `min` / `max` fold the value once, keeping the first-seen value on a tie;
+- an empty bucket answers null.
+
+It DECLINES (the generic pipeline runs) wherever the weighted fold would not be the generic one to the bit:
+
+- a `sum` / `mean` value that is not a safe integer, or a total past 2^53 (item 2948's exactness gate; a
+  non-number RAISES generically and must not answer here);
+- a non-primitive `min` / `max` value (item 2949);
+- a stored `undefined` key or value (owner question 2916);
+- a key-by that is not a property key.
+
+### AND ONE OF ITEM 2943'S DECLINES IS NOW AN ADMISSION
+
+`group().by(k).by(values(k).count())` was in 2943's decline list as "not a groupCount". It is this item's grouped
+`count`, so the test now asserts it takes the rung and equals the generic pipeline.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                                            PRE              POST
+    as(a) x3 select(a).group().by(k).by(values(n).sum())   1247.6 / 1271.9  3.7 / 3.8
+    x3 values(n).max()  (ctl)                                37.0 /   38.1  37.9 / 38.8
+```
+
+### TEETH
+
+`tagged-start-group-count.test.ts` covers the five reducers, with start and middle tags and one or two hops after
+the tag. Each must take the rung and equal the generic pipeline as an ARRAY of the Map's entries; the fixture has
+null, list and look-alike keys, and integer, null and absent values. Also tested:
+
+- non-vacuity;
+- a `-0` / `0` tie inside one bucket, compared with `Object.is`;
+- declines: a fraction, a string sum (the pipeline raises), a list min, a traversal key-by.
+
+Mutants, 16G cap, all caught:
+
+```text
+    emitted unweighted     6 fail     folded unweighted      4 fail     sum unweighted         8 fail
+    null value folded     16 fail     absent value emitted  20 fail     absent key bucketed   21 fail
+    fraction admitted      1 fail     list min admitted      1 fail     traversal key-by       1 fail
+    the tie keeps last     0 -> 1 fail (the in-bucket tie test was added for it)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3407 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
+## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: ~~start-tag `group().by(k).by(values(n).sum())` 1217 ms~~ item 2950 (3.8 ms), `both().both().values(n).sum()` 859 ms (its `count()` is 0.0), `fold().unfold().count()` 997 ms, and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
 
 ### FOUND BY a fourth TS Gremlin chain census (`packages/native/gremlin-census-2949.ts`, 50,000 nodes, fanout 4)
 

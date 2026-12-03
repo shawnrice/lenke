@@ -2,8 +2,9 @@ import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { compareTotal } from '../predicates.js';
+import type { GroupReducerKind } from './aggregation.js';
 import { chainCsrFor } from './count-shortcut.js';
-import { tallyWeightedGroupCount } from './projection.js';
+import { groupOverWeighted, tallyWeightedGroupCount } from './projection.js';
 import { NO_VALUE } from './runtime.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' }>;
@@ -44,6 +45,8 @@ type Shape = {
   readonly hops: readonly HopStep[];
   readonly key: string;
   readonly reduce?: 'sum' | 'mean' | 'min' | 'max' | 'dedupeCount';
+  /** Item 2950: `group().by(key).by(values(valueKey).<reducer>())`. */
+  readonly grouped?: { readonly valueKey: string; readonly reducer: GroupReducerKind };
 };
 
 const isHop = (step: Step | undefined): step is HopStep =>
@@ -59,6 +62,44 @@ const groupCountKey = (step: Extract<Step, { kind: 'groupCount' }>): string | un
   }
 
   return bys.length === 0 && typeof step.by === 'string' ? step.by : undefined;
+};
+
+const GROUP_REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max', 'count']);
+
+/**
+ * `group().by(<key>).by(values(<v>).<reducer>())` (item 2950): item 2940's shape, with the key-by a PROPERTY key
+ * (a token or traversal by reads something a vertex weight cannot stand for).
+ */
+const groupByReducer = (
+  step: Extract<Step, { kind: 'group' }>,
+): Pick<Shape, 'key' | 'grouped'> | undefined => {
+  const bys = step.bys ?? [];
+
+  if (step.keyBy !== undefined || step.valueBy !== undefined || bys.length !== 2) {
+    return undefined;
+  }
+
+  const [keyBy, valueBy] = bys;
+
+  if (keyBy.kind !== 'key' || valueBy.kind !== 'traversal' || valueBy.plan.steps.length !== 2) {
+    return undefined;
+  }
+
+  const [read, reduce] = valueBy.plan.steps;
+
+  if (
+    read.kind !== 'values' ||
+    read.keys.length !== 1 ||
+    !GROUP_REDUCERS.has(reduce.kind) ||
+    (reduce as { scope?: unknown }).scope !== undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    key: keyBy.key,
+    grouped: { valueKey: read.keys[0], reducer: reduce.kind as GroupReducerKind },
+  };
 };
 
 /**
@@ -102,6 +143,12 @@ const tailOf = (
   let key: string | undefined;
 
   if (first.kind === 'group') {
+    const reduced = groupByReducer(first);
+
+    if (reduced !== undefined) {
+      return reduced;
+    }
+
     key = groupByCountKey(first);
   } else if (first.kind === 'groupCount') {
     key = groupCountKey(first);
@@ -251,8 +298,31 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
       }
     }
   };
+  const startVertexPairs = function* (): Iterable<readonly [unknown, number]> {
+    for (let v = 0; v < n; v += 1) {
+      if (f[v] !== 0 && isStart(v)) {
+        yield [vtx[v], f[v]];
+      }
+    }
+  };
   const pairs =
     pre === 0 ? startPairs() : middlePairs({ flat, off, len }, n, pre, f, isStart, keyOf);
+
+  if (shape.grouped !== undefined) {
+    // The pairs carry the VERTEX (not its key): the fold reads both the key and the value off it.
+    const vertexPairs =
+      pre === 0
+        ? startVertexPairs()
+        : middlePairs({ flat, off, len }, n, pre, f, isStart, (v) => vtx[v]);
+    const grouped = groupOverWeighted(
+      vertexPairs,
+      key,
+      shape.grouped.valueKey,
+      shape.grouped.reducer,
+    );
+
+    return grouped === undefined ? undefined : [grouped];
+  }
 
   if (reduce === undefined) {
     return [tallyWeightedGroupCount(pairs)];

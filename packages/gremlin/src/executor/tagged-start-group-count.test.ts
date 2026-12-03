@@ -395,6 +395,152 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     }
   });
 
+  // Item 2950: `group().by(k).by(values(n).<reducer>())`, start and middle tags, against the generic pipeline.
+  for (const reducer of [
+    ['sum', () => sum()],
+    ['mean', () => mean()],
+    ['min', () => min()],
+    ['max', () => max()],
+    ['count', () => count()],
+  ] as const) {
+    for (const pre of [0, 1]) {
+      for (const post of [1, 2]) {
+        test(`group().by(k).by(values(n).${reducer[0]}()): ${pre} x out(E) as(t) ${post} x out(E)`, () => {
+          const before = Array.from({ length: pre }, () => out('E'));
+          const after = Array.from({ length: post }, () => out('E'));
+          const tail = () =>
+            group()
+              .by('k')
+              .by(traversal(values('n'), reducer[1]()));
+          const fused = traversal(V(), ...before, as_('t'), ...after, select('t'), tail());
+          const generic = traversal(
+            V(),
+            identity(),
+            ...before,
+            as_('t'),
+            ...after,
+            select('t'),
+            tail(),
+          );
+
+          expect(taggedStartGroupCount(fused, g)).not.toBeUndefined();
+          expect(entries(g, fused)).toBe(entries(g, generic));
+        });
+      }
+    }
+  }
+
+  test('group(values.reducer) is not vacuous: a null bucket, an all-null-valued bucket, counts above one', () => {
+    const [m] = toArray(
+      traversal(
+        V(),
+        as_('t'),
+        out('E'),
+        out('E'),
+        select('t'),
+        group()
+          .by('k')
+          .by(traversal(values('n'), count())),
+      ),
+      g,
+    ) as Map<unknown, number>[];
+
+    expect(m.has(null)).toBe(true);
+    expect([...m.values()].some((c) => c > 4)).toBe(true);
+  });
+
+  test('group(values.reducer) declines: a fraction, a string sum (the pipeline raises), a list min, a traversal key', () => {
+    const tiny = (n: unknown): Graph => {
+      const t = new Graph();
+
+      t.addVertex({ id: 'a', labels: ['P'], properties: { k: 1, n } });
+      t.addVertex({ id: 'b', labels: ['P'], properties: { k: 1, n: 1 } });
+      t.addEdge({
+        id: 'e',
+        from: t.getVertexById('a')!,
+        to: t.getVertexById('b')!,
+        labels: ['E'],
+        properties: {},
+      });
+
+      return t;
+    };
+    const plan = (r: () => ReturnType<typeof sum>) =>
+      traversal(
+        V(),
+        as_('t'),
+        out('E'),
+        select('t'),
+        group()
+          .by('k')
+          .by(traversal(values('n'), r())),
+      );
+
+    expect(taggedStartGroupCount(plan(sum), tiny(0.5))).toBeUndefined();
+    expect(taggedStartGroupCount(plan(sum), tiny('x'))).toBeUndefined();
+    expect(() => toArray(plan(sum), tiny('x'))).toThrow();
+    expect(taggedStartGroupCount(plan(min), tiny([1, 2]))).toBeUndefined();
+    expect(taggedStartGroupCount(plan(sum), tiny(3))).not.toBeUndefined();
+    expect(
+      taggedStartGroupCount(
+        traversal(
+          V(),
+          as_('t'),
+          out('E'),
+          select('t'),
+          group()
+            .by(traversal(values('k')))
+            .by(traversal(values('n'), sum())),
+        ),
+        tiny(3),
+      ),
+    ).toBeUndefined();
+  });
+
+  test('group(values.min/max): a -0 / 0 tie inside one bucket keeps the first-seen value, as generic', () => {
+    const t = new Graph();
+
+    for (const [id, n] of [
+      ['a', 0],
+      ['b', -0],
+      ['c', -0],
+      ['d', 0],
+    ] as const) {
+      t.addVertex({ id, labels: ['P'], properties: { k: id < 'c' ? 1 : 2, n } });
+    }
+
+    for (const [i, from] of ['a', 'b', 'c', 'd'].entries()) {
+      t.addEdge({
+        id: `e${i}`,
+        from: t.getVertexById(from)!,
+        to: t.getVertexById('a')!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+
+    for (const reducer of [min, max]) {
+      const tail = () =>
+        group()
+          .by('k')
+          .by(traversal(values('n'), reducer()));
+      const [got] = (taggedStartGroupCount(
+        traversal(V(), as_('t'), out('E'), select('t'), tail()),
+        t,
+      ) ?? []) as Map<unknown, unknown>[];
+      const [want] = toArray(
+        traversal(V(), identity(), as_('t'), out('E'), select('t'), tail()),
+        t,
+      ) as Map<unknown, unknown>[];
+
+      expect([...got.keys()]).toEqual([...want.keys()]);
+
+      for (const k of want.keys()) {
+        expect(Object.is(got.get(k), want.get(k))).toBe(true);
+      }
+    }
+  });
+
   // Item 2944: `group().by(k).by(count())` is `groupCount().by(k)` (item 2939), and takes this rung too.
   test('the group().by(k).by(count()) spelling takes the rung and answers as groupCount does', () => {
     for (const hops of [1, 2, 3]) {
@@ -451,6 +597,19 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     expect(m.has('[n1,n2,]')).toBe(true);
   });
 
+  // Item 2943 declined this as "not a groupCount"; item 2950 admits it as a grouped `values(k).count()`.
+  test('a group whose value-by is values(k).count() is now item 2950s grouped reducer, and answers as generic', () => {
+    const tail = () =>
+      group()
+        .by('k')
+        .by(traversal(values('k'), count()));
+    const fused = traversal(V(), as_('a'), out('E'), select('a'), tail());
+    const generic = traversal(V(), identity(), as_('a'), out('E'), select('a'), tail());
+
+    expect(taggedStartGroupCount(fused, g)).not.toBeUndefined();
+    expect(entries(g, fused)).toBe(entries(g, generic));
+  });
+
   test('declines: mixed directions, a step between hops, another tag selected, a traversal by, V(id)', () => {
     for (const plan of [
       traversal(V(), as_('a'), out('E'), inV('E'), select('a'), groupCount().by('k')),
@@ -462,16 +621,6 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
       // A tag that was never set: the generic `select` emits nothing, so the answer is an EMPTY Map. A mutant
       // dropping the tag match SURVIVED the earlier `as('b')` case, which the hop run already refused.
       traversal(V(), as_('a'), out('E'), out('E'), select('b'), groupCount().by('k')),
-      // A group whose value-by is not a bare count() is not a groupCount.
-      traversal(
-        V(),
-        as_('a'),
-        out('E'),
-        select('a'),
-        group()
-          .by('k')
-          .by(traversal(values('k'), count())),
-      ),
     ]) {
       expect(taggedStartGroupCount(plan, g)).toBeUndefined();
     }
