@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3022: SHIPPED (3.7x at scale, 2.5x at 50k, TS GQL) — a SCALE census (200,000 nodes, fanout 8) found the (start, far) PAIR rungs blow up, and item 3007's two-key count now runs per MIDDLE at two hops: 2909-3092 -> 789-815 ms at 200k, 125-133 -> 45-58 at 50k. The two other pair rungs, and this one's remaining 0.8 s, are open
+
+### FOUND BY a scale census (`packages/native/gql-census-3022.ts`: the census fixture at 200,000 nodes and FANOUT 8, 1.6M edges)
+
+The shapes items 3007-3020 took, re-run at 4x the nodes and 2x the fanout (two-hop walks per start: 64, not 16):
+
+```text
+    2h two keys a.k, z.k count            2955.4   <- THIS ITEM (item 3007, pairWalks)
+    var-length 1..3 grouped z.k             50.8   (walk counts: scale fine)
+    2h min, max, avg of z.n                 51.6
+    2h count(*) a.k = z.k                  577.6   (item 3013, per middle)
+    1h sum(r.w) grouped by a.k             493.4   (item 3014, a value list per group)
+    2h z.k, count(DISTINCT b)              359.9
+    2h count(*) WHERE b.k <> z.k           500.2   (item 3018, one predicate per weighted edge)
+    1h a.k, max(b.n)                       155.2
+    2h count(*) WHERE z.n > a.n (pair)    3201.8   open (item 2991, one predicate per (start, far) PAIR)
+    2h DISTINCT key pairs                 6153.6   open (item 3003, pairWalks)
+    3h max(z.n)  (ctl)                      54.5
+```
+
+THE PAIR RUNGS ARE O(PAIRS): 200,000 starts × 64 far vertices is 12.8M pairs, each a frontier op plus a `Map` update
+or a predicate call. The walk-count rungs stay O(V + E). So the 50,000 / fanout-4 censuses could not see this, and
+`CLAUDE.md`'s "sweep the size" applies to rungs too: a rung priced at one scale is a claim about that scale.
+
+### THE CHANGE (`twoHopKeyPairCounts`, new `packages/gql/src/executor/two-hop-key-pairs.ts`; item 3007's run)
+
+At EXACTLY two hops every walk passes one middle `b`. A (start key, far key) group's count is therefore Σ over `b` of
+(`b`'s starts keyed `ka`) × (`b`'s ends keyed `kz`), the outer product of two small per-middle key tallies.
+
+- PASS 1 interns keys only for vertices some walk binds: a start of a `b` with an end, an end of a `b` with a start.
+  These are the vertices the general path evaluates them on.
+- PASS 2 tallies per middle and adds `ca · cz` into a DENSE `K × K` array when `K² ≤ 2^22`, else a `Map`. Ids are
+  packed `a · 2^26 + z`, item 3007's encoding.
+
+One hop and three or more keep `pairWalks`. The function lives in its own module because `chain-fold-levels.ts` hit
+its 3,000-line cap; item 3007's row builder was hoisted (`twoKeyRow`) for the complexity cap.
+
+### MEASURED (TS GQL, each row ALONE, arms asserted, alternated, at BOTH scales)
+
+```text
+                                        PRE              POST
+    200k/f8  2h two keys a.k, z.k       2909.5 / 3092.4  814.9 / 788.7
+    50k/f4   2h two keys a.k, z.k        125.1 / 132.7    57.7 / 44.6
+    200k/f8  3h max(z.n)  (ctl)           31.7 / 30.9     31.4 / 34.1
+```
+
+STILL 0.8 s AT SCALE, NOT YET EXPLAINED. 200,000 middles × ~8 × ~8 is ~12.8M dense adds, which alone should be tens
+of ms. The per-neighbour label tests (a `Set.has` per neighbour in both passes) and the per-vertex `valueKey` intern
+are the suspects. This needs a PROFILE, not a guess; open.
+
+### TEETH
+
+`two-key-group-count.test.ts` gains a MIDDLE-labelled chain (every fixture vertex is `P`, so only a `Q` middle
+filters) and a 2,200-vertex graph keyed on ELEMENTS (K² ≈ 4.8M > 2^22), which takes the SPARSE branch the small
+fixture never reaches. Both are compared as multisets against item 3007's independent oracle. 24 pass.
+
+Mutants, 16G cap:
+
+```text
+    dense index transposed       9 fail     dense multiplicity dropped    4 fail
+    sparse multiplicity dropped  1 fail     in-tally not reset            6 fail
+    middle label ignored         0 fail -> 3 fail after the middle-labelled chain was added
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8075 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3021: SHIPPED (~1.4x, TS Gremlin) — `local(outE|inE|bothE(T…).values(w).<reducer>())` reads one vertex's edge reduction from its adjacency instead of running the sub-plan per traverser: `V().local(outE('E').values('w').sum()).max()` 50.0-50.7 -> 35.5-35.8 ms. Found by a twelfth Gremlin census; a modest win, and what is left is named below
 
 ### FOUND BY a twelfth TS Gremlin census (`packages/native/gremlin-census-3021.ts`, 50,000 vertices, 200,000 edges)

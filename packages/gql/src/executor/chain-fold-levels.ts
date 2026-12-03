@@ -16,6 +16,7 @@ import { sortRowsByColumns } from './ordered-rows.js';
 import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
+import { twoHopKeyPairCounts } from './two-hop-key-pairs.js';
 import { propOf } from './values.js';
 
 /**
@@ -4659,6 +4660,25 @@ export const detectChainDistinctKeyPairCount = (
  * by `valueKey` (the general path's grouping equivalence), the group's key values its first-seen members. One hop and
  * up. The general path built a row per walk (two hops 728 ms, one hop 155). Group order is unspecified.
  */
+/** One output row of item 3007's two-key count: `id` packs (start key id, far key id) as `a · 2^26 + z`. */
+const twoKeyRow = (
+  id: number,
+  n: number,
+  names: readonly string[],
+  roles: readonly (string | undefined)[],
+  values: readonly unknown[],
+): Row => {
+  const a = Math.floor(id / 2 ** 26);
+  const z = id - a * 2 ** 26;
+  const row: Row = {};
+
+  for (const [i, name] of names.entries()) {
+    row[name] = roles[i] === 'count' ? n : values[roles[i] === 'start' ? a : z];
+  }
+
+  return row;
+};
+
 export const detectChainTwoKeyGroupCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -4745,6 +4765,25 @@ export const detectChainTwoKeyGroupCount = (
     const farIds = new Map<number, number>();
     const groups = new Map<number, number>();
     const SHIFT = 2 ** 26;
+    const emit = (id: number, n: number): Row => twoKeyRow(id, n, names, roles, values);
+
+    // Item 3022: EXACTLY two hops, per MIDDLE vertex — no (start, far) pair enumeration, which is O(pairs) and blew up
+    // at scale (2955 ms at 200,000 nodes, fanout 8).
+    if (levels.length === 2) {
+      return twoHopKeyPairCounts(graph, levels, startLabel, {
+        startKey: (v) => {
+          binding.set(startVar, v);
+
+          return internOf(startFn(env));
+        },
+        farKey: (v) => {
+          binding.set(farVar, v);
+
+          return internOf(farFn(env));
+        },
+        keyCount: () => values.length,
+      }).map(([id, n]) => emit(id, n));
+    }
 
     pairWalks(graph, levels, startLabel, (s, v, walks, order) => {
       let a = startIds.get(s);
@@ -4768,24 +4807,6 @@ export const detectChainTwoKeyGroupCount = (
       groups.set(id, (groups.get(id) ?? 0) + walks);
     });
 
-    const rows: Row[] = [];
-
-    for (const [id, n] of groups) {
-      const a = Math.floor(id / SHIFT);
-      const z = id - a * SHIFT;
-      const row: Row = {};
-
-      for (const [i, name] of names.entries()) {
-        if (roles[i] === 'count') {
-          row[name] = n;
-        } else {
-          row[name] = values[roles[i] === 'start' ? a : z];
-        }
-      }
-
-      rows.push(row);
-    }
-
-    return rows;
+    return [...groups].map(([id, n]) => emit(id, n));
   };
 };

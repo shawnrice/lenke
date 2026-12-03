@@ -88,6 +88,8 @@ describe('a chain count grouped by a start key and a far key (item 3007)', () =>
     'MATCH (a:P)-[:E]->(z:P)',
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
     'MATCH (a:Q)<-[:E]-(b)-[:F]->(z)',
+    // Item 3022: a MIDDLE label (every vertex is `P`, so only `Q` filters the middle).
+    'MATCH (a:P)-[:E]->(b:Q)-[:E]->(z)',
     'MATCH (a)-[:E]->(b:P)-[:E]->(c)-[:E]->(z:Q)',
   ];
   const rets = [
@@ -144,5 +146,45 @@ describe('a chain count grouped by a start key and a far key (item 3007)', () =>
     expect(
       routes('MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN a.k AS x, b.k AS y, count(*) AS c'),
     ).not.toContain('chainGroupedFoldLevels');
+  });
+
+  // Item 3022: two hops run per MIDDLE with a dense K x K accumulator, or a Map past K^2 = 2^22. Element keys over
+  // 2,200 vertices put K^2 near 4.8M, so this case takes the SPARSE branch the small fixture never reaches.
+  test('a large key space (element keys, 2,200 vertices) takes the sparse accumulator and agrees', () => {
+    const big = new Graph();
+    const N = 2200;
+
+    for (let i = 0; i < N; i += 1) {
+      big.addVertex({
+        id: `w${i}`,
+        labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+        properties: { n: i % 7 },
+      });
+    }
+
+    for (let i = 0; i < N; i += 1) {
+      for (const [j, to] of [(i * 7 + 3) % N, (i * 13 + 5) % N, i].entries()) {
+        big.addEdge({
+          id: `f${i}-${j}`,
+          from: big.getVertexById(`w${i}`)!,
+          to: big.getVertexById(`w${to}`)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+    }
+
+    const text = 'MATCH (a:P)-[:E]->(b)-[:E]->(z:P) RETURN a AS x, z AS y, count(*) AS c';
+    const rows = bag([...query(big, text)]);
+
+    expect(rows.length).toBeGreaterThan(2048);
+    expect(rows).toEqual(
+      bag([
+        ...query(
+          big,
+          text.replace(' RETURN', ' WHERE a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL RETURN'),
+        ),
+      ]),
+    );
   });
 });
