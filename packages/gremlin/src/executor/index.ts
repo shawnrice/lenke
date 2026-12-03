@@ -66,6 +66,7 @@ import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
+import { elementGroupCount } from './element-group-count.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopValuesCsr } from './hop-values-csr.js';
 import { hopValuesDedupe } from './hop-values-dedupe.js';
@@ -3312,6 +3313,13 @@ const fusedHopChainGroupCount = (
 
   if (edgeKeyed !== undefined) {
     return edgeKeyed;
+  }
+
+  // Item 3011: `<vertex hops>.groupCount()` keyed by the reached vertex, from per-level walk weights.
+  const elementKeyed = elementGroupCount(plan, graph);
+
+  if (elementKeyed !== undefined) {
+    return elementKeyed;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {

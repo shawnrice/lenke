@@ -134151,7 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3010: SHIPPED (2.2x, TS Gremlin) — `where|filter|not(<vertex hop>.has(…)…)` answered from the adjacency buckets, not a per-traverser sub-pipeline: `V().out('E').where(out('E').has('k', 1)).count()` 341-343 -> 155-156 ms. Found by a tenth TS Gremlin census; its other open row (`out().out().groupCount()` keyed by vertex, 279 ms) is not yet taken
+## Item 3011: SHIPPED (~3x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.groupCount()`, a histogram keyed by the REACHED VERTEX itself, from per-level walk weights in the generic first-seen order: `V().out('E').out('E').groupCount()` 275-281 -> 89-95 ms. Census-3010's last open row; that census is DONE
+
+### THE CHANGE (`elementGroupCount`, `packages/gremlin/src/executor/element-group-count.ts`)
+
+`asGroupCountByKey` (items 1834 / 2968) fuses a property-key or token `by`. A bare `groupCount()` (keyed by the
+element) had no `by` to project, so it ran the generic pipeline: a traverser per walk, 800,000 at two hops.
+
+Level `i + 1` maps each vertex to the number of walks reaching it. Every edge `adjacentEdges` yields from a level-`i`
+vertex `u` adds `u`'s weight at `otherEndpoint`. These are the same iterator and endpoint rule `traverseToVertex`
+uses, so a self-loop under `both` and a multi-type edge count exactly as there.
+
+THE ORDER IS PART OF THE ANSWER: a groupCount Map iterates in first-seen order. The generic pipeline is depth-first,
+and a level-`i` vertex reached AGAIN expands to the identical sequence, so it introduces nothing new. Expanding each
+DISTINCT level-`i` vertex once, in its own first-seen order, therefore meets the level-`i + 1` vertices in the generic
+order. By induction from the starts, each level `Map`'s insertion order is the generic first-seen order, and
+`tallyWeightedGroupCount` keeps it.
+
+Wired beside item 2996's edge-key tally in `run`'s rung list. It declines a `by` (either spelling), edge hops, and any
+other step. (The census row is named `out().groupCount().by(label)` but its traversal has no `by`; the name is the
+census script's mistake, kept so the A/B rows match.)
+
+### MEASURED (TS Gremlin, `gremlin-census-3010.ts`, each row ALONE, arms alternated)
+
+```text
+                                      PRE            POST
+    out()x2.groupCount()  (element)   275.2 / 280.7  89.1 / 95.0     50,000 keys both
+    x3 values(n).sum()  (ctl)          32.8 / 32.8   32.9 / 32.9
+```
+
+What remains is the tally over 50,000 element keys and the output Map, not the walk.
+
+### TEETH
+
+`element-group-count.test.ts` covers eight hop chains (one to three hops, `in`, `both` with a self-loop, untyped,
+two-type, a two-type self-loop) × two heads (`V()`, `V().hasLabel(Q)`). Vertex ids are inserted SHUFFLED, so
+candidate order is not id order. Each is compared IN ORDER (Map entries) against `identity()` before `groupCount()`,
+which the gate refuses, and the gate's admission is asserted alongside. The file also covers non-vacuity and four
+declines. 18 pass.
+
+Mutants, 16G cap:
+
+```text
+    weight dropped     12 fail     entries sorted by id   15 fail   (the ORDER check)
+    wrong endpoint      4 fail     last hop skipped       12 fail
+    label ignored       8 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7603 / 0; gremlin 4588 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3037 / 0. No Rust change.
+
+## Item 3010: SHIPPED (2.2x, TS Gremlin) — `where|filter|not(<vertex hop>.has(…)…)` answered from the adjacency buckets, not a per-traverser sub-pipeline: `V().out('E').where(out('E').has('k', 1)).count()` 341-343 -> 155-156 ms. Found by a tenth TS Gremlin census; ~~its other open row (`out().out().groupCount()` keyed by vertex, 279 ms) is not yet taken~~ item 3011
 
 ### FOUND BY a tenth TS Gremlin census (`packages/native/gremlin-census-3010.ts`, 50,000 vertices, 200,000 edges)
 
@@ -134165,7 +134215,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     outE().inV().out().count()               0.0
     Q out().out().dedup().count()            1.8
     order().by(out().count(), desc).limit(5) 6.5
-    out().out().groupCount()               278.7   open (element-keyed tally over a two-hop stream)
+    out().out().groupCount()               278.7   TAKEN by item 3011 (92 ms)
     x3 values(n).sum()  (ctl)               32.8
 ```
 
