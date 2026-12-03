@@ -134151,7 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2942: SHIPPED (spelling gaps, ~22x, TS Gremlin) — `order().by(k[, dir]).limit(n).values(k)` and `dedupe().by(k).count()` are rewritten to the value spellings the fused walks serve: three hops 1311 -> 58 ms and 1147 -> 52. OPEN from the same census: start-keyed `as('a')…select('a').groupCount().by(k)` 948 ms
+## Item 2943: SHIPPED (~300x, TS Gremlin) — `V()[.hasLabel(L)].as(a).<hops>.select(a).groupCount().by(k)` from WALK COUNTS instead of a path per traverser: three hops 949-960 -> 3.1-3.2 ms
+
+### THE MECHANISM
+
+Every path from a start `s` selects `s` itself, so the answer is `s.k` counted once per walk of the hop run from
+`s`. That count is the backward recurrence GQL's `chainGroupedLevels` uses: `f_1(v) = degree(v)`,
+`f_j(v) = Σ f_{j-1}(w)` over `v`'s neighbours, `W(s) = f_H(s)`. It runs over the ONE cached adjacency every hop
+shares (`chainCsrFor`, the same table `denseChainCount` walks). The generic pipeline instead carried a path per
+traverser for 3.2M traversers, only to select the start back.
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+- `tagged-start-group-count.ts` (new): `taggedStartGroupCount`, exported for its gate test. It admits `V()` with no
+  ids, an optional single-label `hasLabel`, one `as` tag, a run of hops all the SAME direction and edge labels,
+  `select` of that tag (`pop: last`, no `by`), and a groupCount keyed by ONE property (modulator or legacy
+  config). Starts are visited in vertex-id order, the order `V()` and the adjacency share. A start with no walk
+  contributes nothing, as it yields no traverser.
+- `projection.ts`: `tallyGroupCount` takes a weight (default 1, so every existing caller is unchanged), and
+  `tallyWeightedGroupCount` tallies `[key, weight]` pairs by its rules: an absent key drops the start, a stored
+  null is a bucket, `groupKey` equality.
+- `index.ts`: tried first inside `fusedHopChainGroupCount`, BEFORE its path guard. The shape always tracks a path,
+  and it answers the whole plan.
+
+THE FIRST VERSION NEVER FIRED, for item 2942's reason: it required `Object.keys(V-step).length === 1`, and the `V`
+builder spreads optional fields in holding `undefined`. It now tests the VALUES.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 3, two alternated rounds)
+
+```text
+                                              PRE              POST
+    as(a) x3 select(a).groupCount().by(k)     948.6 / 959.5   3.1 / 3.2
+    x3 values(n).max()  (ctl)                  50.5 /  51.6  50.8 / 50.5
+```
+
+### TEETH
+
+`tagged-start-group-count.test.ts` (new): `out(E)`, `in(E)` and a two-type `out(E, F)`, at one, two and three
+hops, with and without a NON-vacuous start label. Each must take the rung and equal, as an ARRAY of the Map's
+entries (first-seen order included), the same traversal kept generic by an `identity()` between hops. The legacy
+`groupCount({ by })` spelling is covered too. The fixture holds absent, null, list and look-alike keys, and
+DEAD-END starts. Also tested: non-vacuity, and seven declines (mixed directions, a step between hops, another tag,
+a traversal `by`, `V(id)`, mixed edge types, a tag never set).
+
+THE TAG-MATCH MUTANT SURVIVED THE FIRST DECLINE LIST: its `as('b')…select('b')` case was already refused by the
+hop run. A tag that was never set (`as('a')…select('b')`, where the generic `select` emits nothing) reaches the
+check.
+
+Mutants, whole gremlin suite, 16G cap, clean baseline (3287 / 0); the last two re-run against the file after the
+fix:
+
+```text
+    one extra hop in the recurrence        19 fail
+    the start label ignored                 9 fail
+    an absent key counted as null          19 fail
+    every start weighted 1                 20 fail
+    the tally adds 1, not the weight       10 fail
+    hop uniformity unchecked                1 fail
+    the selected tag unchecked              0 -> 1
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3287 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0. No Rust change.
+
+## Item 2942: SHIPPED (spelling gaps, ~22x, TS Gremlin) — `order().by(k[, dir]).limit(n).values(k)` and `dedupe().by(k).count()` are rewritten to the value spellings the fused walks serve: three hops 1311 -> 58 ms and 1147 -> 52. ~~OPEN from the same census: start-keyed `as('a')…select('a').groupCount().by(k)` 948 ms~~ FIXED at item 2943 (3 ms)
 
 ### FOUND BY a second TS Gremlin chain census (`packages/native/gremlin-census-2942.ts`)
 

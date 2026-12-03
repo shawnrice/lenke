@@ -108,6 +108,7 @@ import {
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
+import { taggedStartGroupCount } from './tagged-start-group-count.js';
 
 /**
  * Fault on a plan that is invalid whatever the data.
@@ -2857,6 +2858,15 @@ const fusedHopChainGroupCount = (
    * and paid three shortcut probes that can never admit it, which showed up as the node-level
    * `grouped` row moving **0.83x at the median** in the control A/B. Dropping out early returns it.
    */
+  // Item 2943: the start-keyed `as(a)…select(a).groupCount().by(k)` from walk counts. BEFORE the path guard:
+  // that shape always tracks a path (it selects a tag back), and it answers the WHOLE plan, so no later step
+  // can ask for one.
+  const tagged = taggedStartGroupCount(plan, graph);
+
+  if (tagged !== undefined) {
+    return tagged;
+  }
+
   if (ctx.tracksPath || plan.steps.length < 3) {
     return undefined;
   }

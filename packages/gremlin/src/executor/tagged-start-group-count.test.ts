@@ -1,0 +1,166 @@
+import { describe, expect, test } from 'bun:test';
+
+/**
+ * Item 2943: `V()[.hasLabel(L)].as(a).<hops>.select(a).groupCount().by(k)` from WALK COUNTS (948 -> 3.4 ms at
+ * three hops). Every path from a start selects that start, so the answer is the start's key counted once per walk.
+ *
+ * ORACLE: the same traversal with an `identity()` between two hops, which the shape refuses, so it runs the
+ * generic pipeline with real paths. Compared as ARRAYS of the Map's entries (first-seen order included). The
+ * fixture holds two edge types, a second vertex label on some vertices, absent / null / list / look-alike keys,
+ * and DEAD-END starts (no walk of the full length), which must contribute no bucket.
+ */
+import { Graph } from '@lenke/core';
+
+import {
+  V,
+  as_,
+  groupCount,
+  hasLabel,
+  identity,
+  in_ as inV,
+  out,
+  select,
+  toArray,
+  traversal,
+} from '../index.js';
+import { taggedStartGroupCount } from './tagged-start-group-count.js';
+
+const KEYS: unknown[] = [1, 2, null, 'x', [1, 2], '[n1,n2,]', 2, true];
+const M = 29;
+
+const build = (): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < M; i += 1) {
+    const properties: Record<string, unknown> = {};
+    const k = KEYS[i % KEYS.length];
+
+    if (i % 5 !== 4) {
+      properties.k = Array.isArray(k) ? [...k] : k;
+    }
+
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
+  }
+
+  // Vertices 25-28 have no out-edge at all: dead-end starts.
+  for (let i = 0; i < 25; i += 1) {
+    for (const [d, label] of [
+      [1, 'E'],
+      [4, 'E'],
+      [7, 'F'],
+    ] as const) {
+      g.addEdge({
+        id: `e${i}-${d}`,
+        from: g.getVertexById(`v${i}`)!,
+        to: g.getVertexById(`v${(i * 3 + d) % M}`)!,
+        labels: [label],
+        properties: {},
+      });
+    }
+  }
+
+  return g;
+};
+
+const entries = (g: Graph, plan: Parameters<typeof toArray>[0]): string => {
+  const [m] = toArray(plan, g) as Map<unknown, number>[];
+
+  return JSON.stringify([...m]);
+};
+
+describe('start-keyed groupCount from walk counts (item 2943)', () => {
+  const g = build();
+
+  for (const hop of [
+    ['out(E)', () => out('E')],
+    ['in(E)', () => inV('E')],
+    ['out(E, F)', () => out('E', 'F')],
+  ] as const) {
+    for (const hops of [1, 2, 3]) {
+      for (const label of [undefined, 'Q']) {
+        test(`${label === undefined ? '' : `hasLabel(${label}) `}${hops} x ${hop[0]}`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const run = Array.from({ length: hops }, () => hop[1]());
+          const fused = traversal(...head, as_('a'), ...run, select('a'), groupCount().by('k'));
+
+          expect(taggedStartGroupCount(fused, g)).not.toBeUndefined();
+
+          if (hops > 1) {
+            const generic = traversal(
+              ...head,
+              as_('a'),
+              run[0],
+              identity(),
+              ...run.slice(1),
+              select('a'),
+              groupCount().by('k'),
+            );
+
+            expect(entries(g, fused)).toBe(entries(g, generic));
+          } else {
+            const generic = traversal(
+              ...head,
+              as_('a'),
+              run[0],
+              identity(),
+              select('a'),
+              groupCount().by('k'),
+            );
+
+            expect(entries(g, fused)).toBe(entries(g, generic));
+          }
+        });
+      }
+    }
+  }
+
+  test('the legacy groupCount({ by }) spelling too', () => {
+    const fused = traversal(
+      V(),
+      as_('a'),
+      out('E'),
+      out('E'),
+      select('a'),
+      groupCount({ by: 'k' }),
+    );
+    const generic = traversal(
+      V(),
+      as_('a'),
+      out('E'),
+      identity(),
+      out('E'),
+      select('a'),
+      groupCount({ by: 'k' }),
+    );
+
+    expect(entries(g, fused)).toBe(entries(g, generic));
+  });
+
+  test('not vacuous: multiplicities above one, the null bucket, the look-alikes apart, dead ends absent', () => {
+    const [m] = toArray(
+      traversal(V(), as_('a'), out('E'), out('E'), select('a'), groupCount().by('k')),
+      g,
+    ) as Map<unknown, number>[];
+
+    expect([...m.values()].some((c) => c > 4)).toBe(true);
+    expect(m.has(null)).toBe(true);
+    expect([...m.keys()].filter((k) => Array.isArray(k))).toHaveLength(1);
+    expect(m.has('[n1,n2,]')).toBe(true);
+  });
+
+  test('declines: mixed directions, a step between hops, another tag selected, a traversal by, V(id)', () => {
+    for (const plan of [
+      traversal(V(), as_('a'), out('E'), inV('E'), select('a'), groupCount().by('k')),
+      traversal(V(), as_('a'), out('E'), identity(), out('E'), select('a'), groupCount().by('k')),
+      traversal(V(), as_('a'), out('E'), as_('b'), out('E'), select('b'), groupCount().by('k')),
+      traversal(V(), as_('a'), out('E'), select('a'), groupCount().by(traversal(out('E')))),
+      traversal(V('v1'), as_('a'), out('E'), select('a'), groupCount().by('k')),
+      traversal(V(), as_('a'), out('E'), out('F'), select('a'), groupCount().by('k')),
+      // A tag that was never set: the generic `select` emits nothing, so the answer is an EMPTY Map. A mutant
+      // dropping the tag match SURVIVED the earlier `as('b')` case, which the hop run already refused.
+      traversal(V(), as_('a'), out('E'), out('E'), select('b'), groupCount().by('k')),
+    ]) {
+      expect(taggedStartGroupCount(plan, g)).toBeUndefined();
+    }
+  });
+});
