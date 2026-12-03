@@ -3427,3 +3427,164 @@ export const detectOptionalChainGroupedCount = (
     });
   };
 };
+
+/**
+ * Per vertex, the number of walks of an edge chain LEAVING it (item 2981): the backward recurrence of
+ * `walksFromStart`, over edge segments. A filtered segment reads each edge object and binds its relationship
+ * variable for the filter; an unfiltered one steps over the cached `csrFor` table. Each position's label is applied
+ * where its count is made, so a far end that fails its label contributes zero through `prev`.
+ */
+const walksLeavingEdgeChain = (
+  graph: Graph,
+  startLabel: string | undefined,
+  segments: readonly EdgeSegment[],
+  env: FoldEnv,
+): { f: Float64Array; order: readonly Vertex[] } => {
+  const { order, idx } = csrFor(graph, false, [segments[0].type]);
+  const n = order.length;
+  const labelAt = (i: number): string | undefined => (i === 0 ? startLabel : segments[i - 1].label);
+  const lastLabel = labelAt(segments.length);
+  let prev = new Float64Array(n);
+
+  for (let v = 0; v < n; v += 1) {
+    prev[v] = lastLabel === undefined || order[v].labels.has(lastLabel) ? 1 : 0;
+  }
+
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const { type, forward, relVar, filter } = segments[i];
+    const here = labelAt(i);
+    const f = new Float64Array(n);
+    const table = filter === undefined ? csrFor(graph, !forward, [type]) : undefined;
+
+    for (let v = 0; v < n; v += 1) {
+      if (here !== undefined && !order[v].labels.has(here)) {
+        continue;
+      }
+
+      let acc = 0;
+
+      if (table !== undefined) {
+        for (let k = table.off[v], end = table.off[v + 1]; k < end; k += 1) {
+          acc += prev[table.nbr[k]];
+        }
+      } else {
+        for (const edge of (forward ? order[v].adjFrom : order[v].adjTo)?.get(type) ?? []) {
+          const w = prev[idx.get(forward ? edge.to : edge.from) ?? 0];
+
+          if (w === 0) {
+            continue;
+          }
+
+          env.binding.set(relVar!, edge);
+
+          if (asTruth(filter!(env)) === true) {
+            acc += w;
+          }
+        }
+      }
+
+      f[v] = acc;
+    }
+
+    prev = f;
+  }
+
+  return { f: prev, order };
+};
+
+/**
+ * Item 2981: item 2973's edge chain GROUPED by a key reading only the START node, with `count(*)` —
+ * `MATCH (a)-[r1:E]->(b)-[:E]->(z) WHERE r1.w > 2 RETURN a.k, count(*)`. Each start's walk count
+ * (`walksLeavingEdgeChain`) lands in its key's group; a start with no walk opens no group, as on the general path.
+ * Group order is first-seen in vertex order, unspecified since 2026-11-22. Only `count(*)`: an aggregate over an
+ * edge or the far node would need its values carried back along the recurrence.
+ */
+export const detectChainStartGroupedEdgeCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const { projection } = ret;
+  const shape = edgeChainOf(m);
+  const startVar = m.kind === 'match' ? m.patterns[0]?.start.variable : undefined;
+
+  if (
+    shape === null ||
+    startVar === undefined ||
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length !== 2
+  ) {
+    return null;
+  }
+
+  const countAt = projection.items.findIndex(
+    (item) =>
+      item.expr.kind === 'func' &&
+      item.expr.name === 'count' &&
+      item.expr.star &&
+      !item.expr.distinct,
+  );
+  const keyAt = 1 - countAt;
+
+  if (countAt === -1) {
+    return null;
+  }
+
+  const reads = freePredicateVars(projection.items[keyAt].expr);
+
+  if (cret.projection.items[keyAt].isAgg || reads.size !== 1 || !reads.has(startVar)) {
+    return null;
+  }
+
+  const keyFn = compileExpr(projection.items[keyAt].expr);
+  const names = cret.projection.items.map((it) => it.name);
+  const { startLabel, segments } = shape;
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const { f, order } = walksLeavingEdgeChain(graph, startLabel, segments, env);
+    const groupId = objectKeyInterner();
+    const groups = new Map<unknown, { key: unknown; n: number }>();
+
+    for (let v = 0; v < order.length; v += 1) {
+      if (f[v] === 0) {
+        continue;
+      }
+
+      binding.set(startVar, order[v]);
+
+      const key = keyFn(env);
+      const id = groupId(key);
+      const group = groups.get(id);
+
+      if (group === undefined) {
+        groups.set(id, { key, n: f[v] });
+      } else {
+        group.n += f[v];
+      }
+    }
+
+    // Columns in PROJECTION order: column order is observable.
+    return [...groups.values()].map(({ key, n }): Row => {
+      const row: Row = {};
+
+      for (const [i, name] of names.entries()) {
+        row[name] = i === keyAt ? key : n;
+      }
+
+      return row;
+    });
+  };
+};

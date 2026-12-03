@@ -204,6 +204,8 @@ suite('chain fold family: TS vs native (item 2937)', () => {
         `max(${lastRel}.w) AS hi`,
         `avg(${lastRel}.w) AS m`,
         `count(DISTINCT ${lastRel}.w) AS d`,
+        // Item 2981: grouped by a START key, count(*).
+        `a.k AS g, count(*) AS c`,
         // Item 2976: grouped by a FAR-node key.
         `z.k AS g, count(*) AS c`,
         `z.k AS g, sum(${lastRel}.w) AS s, max(${lastRel}.w) AS hi`,

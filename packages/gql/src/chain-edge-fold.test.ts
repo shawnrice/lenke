@@ -184,10 +184,63 @@ describe('edge-variable chains GROUPED by a far-node key (item 2976)', () => {
 
     for (const text of [
       'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN r.w AS g, count(*) AS c',
-      'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN a.n AS g, count(*) AS c',
+      // (A START key with `count(*)` is item 2981's, in the same slot: see its describe below.)
+      'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN a.n AS g, max(r.w) AS m',
       'MATCH (a:P)-[r1:E]->(b:P)-[r:E]->(z:P) RETURN z.n AS g, sum(r1.w) AS s',
     ]) {
       expect(`${text} ${routes(text).chainGroupedFoldLevels === null}`).toBe(`${text} true`);
     }
+  });
+});
+
+describe('edge-variable chains GROUPED by a START key, count(*) (item 2981)', () => {
+  const g = build();
+  const bag = (rows: readonly unknown[]): string[] => rows.map((r) => JSON.stringify(r)).toSorted();
+  const patterns = [
+    'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P)',
+    'MATCH (a:Q)-[r1:E]->(b)-[r2:F]->(z:Q)',
+    'MATCH (a)<-[r1:E]-(b:P)-[r2:E]->(z)',
+    'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(c:Q)<-[r3:E]-(z:P)',
+  ];
+  const wheres = ['', 'r1.w > 0', 'r2.w <> 2', 'r1.w IS NOT NULL AND r2.w < 3'];
+  const rets = ['a.n % 4 AS g, count(*) AS c', 'count(*) AS c, a AS g', 'a.n AS g, count(*) AS c'];
+
+  for (const pattern of patterns) {
+    for (const where of wheres) {
+      for (const ret of rets) {
+        const text = `${pattern}${where === '' ? '' : ` WHERE ${where}`} RETURN ${ret}`;
+
+        test(text, () => {
+          const oracle = `${pattern} WHERE ${where === '' ? '' : `${where} AND `}${ORACLE_NODE} RETURN ${ret}`;
+
+          expect(bag([...query(g, text)])).toEqual(bag([...query(g, oracle)]));
+        });
+      }
+    }
+  }
+
+  test('not vacuous: the filter changes the groups, and several starts have more than one walk', () => {
+    const run = (where: string) =>
+      [
+        ...query(
+          g,
+          `MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P) ${where} RETURN a.n AS g, count(*) AS c`,
+        ),
+      ] as { c: number }[];
+    const all = run('');
+
+    expect(bag(all)).not.toEqual(bag(run('WHERE r1.w > 0')));
+    expect(all.filter((r) => r.c > 1).length).toBeGreaterThan(2);
+  });
+
+  test('the route: taken for a start key; a far key goes to the far fold, and sum declines', () => {
+    expect(
+      routes('MATCH (a:P)-[r1:E]->(b:P)-[:E]->(z:P) WHERE r1.w > 0 RETURN a.n AS g, count(*) AS c')
+        .chainGroupedFoldLevels,
+    ).not.toBeNull();
+    expect(
+      routes('MATCH (a:P)-[r1:E]->(b:P)-[r:E]->(z:P) RETURN a.n AS g, sum(r.w) AS s')
+        .chainGroupedFoldLevels,
+    ).toBeNull();
   });
 });

@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2981: SHIPPED (~11x, TS GQL) — item 2973's edge chain GROUPED by a START key with `count(*)`, from a backward walk recurrence over the edge segments: `MATCH (a)-[r1:E]->(b)-[:E]->(z) WHERE r1.w > 2 RETURN a.k, count(*)` 403-421 -> 37-38 ms. The last census-2975 row; that census is DONE
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`walksLeavingEdgeChain` is `walksFromStart`'s backward recurrence over `EdgeSegment`s. Each vertex's count of walks
+leaving it is the sum, over its kept edges of that segment, of the next position's count at the far end:
+
+- a FILTERED segment reads each edge and binds its relationship variable for the filter;
+- an unfiltered one steps over the cached `csrFor` table (`!forward`, the table `walksFromStart` reads);
+- each position's label is applied where its count is made.
+
+`detectChainStartGroupedEdgeCount` admits two items: `count(*)` and a key reading only the start. Each start's count
+goes to its key's group, and a start with no walk opens no group, as on the general path. Columns are emitted in
+projection order. It is wired after item 2976's far fold in the `chainGroupedFoldLevels` slot, through
+`groupedSortedOrPaged`.
+
+### MEASURED (TS GQL, `gql-census-2975.ts`, row ALONE, arms alternated)
+
+```text
+                                         PRE            POST
+    grouped edge a.k, count(*) filtered  421.1 / 403.3  38.0 / 36.7    answers identical
+    3h max(z.n)  (ctl)                     5.2 / 5.0     6.0 / 4.7
+```
+
+### TEETH
+
+`chain-edge-fold.test.ts` adds 48 start-keyed shapes: four chains (start and far labels, an `F` segment, an `in`
+start, three segments with an `in` last), four filter sets, and three returns (a computed key, the element with the
+count first, and a per-vertex key). Each is compared as a multiset against the general path. It also adds a
+non-vacuity test (the filter changes the groups; several starts have more than one walk) and a route test.
+
+Item 2976's route test had listed a start-keyed `count(*)` as a DECLINE. This item takes that shape, so the decline
+is now a start-keyed `max(r.w)`.
+
+Mutants, 16G cap:
+
+```text
+    edge filter ignored    37 fail     position label ignored   24 fail
+    far label ignored       9 fail     table direction flipped  33 fail
+    edge far end flipped   27 fail
+```
+
+THE PARITY MATRIX gains a start-keyed `count(*)` per edge chain: native `bun test` 2958 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6848 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
 ## Item 2980: SHIPPED (~9x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the START-keyed grouped `count(*)`: 2-hop `WHERE a <> z RETURN a.k, count(*)` 413-432 -> 46-48 ms. Census-2975's start-keyed `a <> z` row
 
 ### THE CHANGE (`detectChainStartGroupedFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134421,13 +134468,13 @@ equal.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6597 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2946 / 0. No Rust change.
 
-## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), ~~a start-keyed `a.k` group under `a <> z` 472~~ item 2980 (47 ms), ~~`OPTIONAL MATCH` grouped 449~~ item 2979 (3.8 ms), ~~an in-degree histogram 163~~ item 2978 (30 ms)
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; ~~the start-keyed 422~~ item 2981, 37 ms), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), ~~a start-keyed `a.k` group under `a <> z` 472~~ item 2980 (47 ms), ~~`OPTIONAL MATCH` grouped 449~~ item 2979 (3.8 ms), ~~an in-degree histogram 163~~ item 2978 (30 ms)
 
 ### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
 ```text
     grouped edge z.k, sum(r.w)                 636.9   TAKEN by item 2976 (83 ms)
-    grouped edge a.k, count(*) filtered        422.4   open
+    grouped edge a.k, count(*) filtered        422.4   TAKEN by item 2981 (37 ms)
     WITH z, count(*) WHERE c > 3 count         843.3   TAKEN by item 2977 (21 ms)
     WITH a, count(z) ORDER BY LIMIT            619.2   TAKEN by item 2977 (32 ms)
     OPTIONAL MATCH z.k grouped                 449.3   TAKEN by item 2979 (3.8 ms)
