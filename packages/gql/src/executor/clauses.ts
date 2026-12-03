@@ -2249,6 +2249,30 @@ const deepWidthReductions = (linear: CLinear, graph: Graph, params: Params): Row
   return undefined;
 };
 
+/**
+ * Item 2977: the `MATCH … WITH <aggregate>` prefix answered by a rung (`CLinear.withPrefix`), as the bindings the
+ * clauses after the `WITH` read, with the `WITH`'s own `WHERE` applied; `undefined` when no rung answers it.
+ */
+const withPrefixBindings = (
+  linear: CLinear,
+  graph: Graph,
+  params: Params,
+): Iterable<Binding> | undefined => {
+  const rows = linear.withPrefix === null ? undefined : fastPath(linear.withPrefix, graph, params);
+  const [, w] = linear.clauses;
+
+  if (rows === undefined || w?.kind !== 'with') {
+    return undefined;
+  }
+
+  const bindings: Binding[] = rows.map((row) => new Map(Object.entries(row)));
+  const { where } = w;
+
+  return where === undefined
+    ? bindings
+    : bindings.filter((b) => asTruth(where({ binding: b, params, graph })) === true);
+};
+
 export const runLinearClauses = (
   linear: CLinear,
   graph: Graph,
@@ -2257,20 +2281,24 @@ export const runLinearClauses = (
 ): Row[] => {
   // The fast paths assume an empty start; a seeded (inline-subquery) run skips
   // them and takes the general clause loop.
+  let prefixed: Iterable<Binding> | undefined;
+
   if (initial === undefined) {
     const fast = fastPath(linear, graph, params);
 
     if (fast !== undefined) {
       return fast;
     }
+
+    prefixed = withPrefixBindings(linear, graph, params);
   }
 
   // Bindings flow as a lazy stream; only barriers (mutations, aggregation,
   // ORDER BY) force materialization — so a streaming read never holds the whole
   // result set in memory.
-  let bindings: Iterable<Binding> = [initial ?? new Map()];
+  let bindings: Iterable<Binding> = prefixed ?? [initial ?? new Map()];
 
-  for (const clause of linear.clauses) {
+  for (const clause of prefixed === undefined ? linear.clauses : linear.clauses.slice(2)) {
     switch (clause.kind) {
       case 'match':
         bindings = runMatch(graph, clause, bindings, params);

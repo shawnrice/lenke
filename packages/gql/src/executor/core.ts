@@ -5945,6 +5945,12 @@ export type CLinear = {
    * `graph.transaction` nests.
    */
   writes: boolean;
+  /**
+   * `MATCH … WITH <aggregating projection> …` whose first two clauses, spelled `MATCH … RETURN <that projection>`, a
+   * rung may answer (item 2977): that two-clause query compiled, or null. `runLinearClauses` asks ITS ladder and,
+   * when a rung answers, carries the rows into the clauses after the `WITH` as bindings.
+   */
+  withPrefix: CLinear | null;
 };
 /**
  * The names a trailing binder introduces and the CHEAP, TOTAL expressions behind them, or `null`

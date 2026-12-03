@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2977: SHIPPED (17-40x, TS GQL) — a `MATCH … WITH <aggregate> …` pipeline reaches the rung ladder through its two-clause prefix: `WITH z, count(*) AS c WHERE c > 3 RETURN count(*)` 855-886 -> 21 ms, `WITH a, count(z) AS c RETURN … ORDER BY c DESC LIMIT 5` 560-572 -> 31-34. The in-degree histogram (163 ms) is NOT helped: no rung answers its one-hop `WITH a, count(z)` prefix
+
+### THE CHANGE
+
+`CLinear.withPrefix` (`packages/gql/src/executor/core.ts`) holds, for `MATCH … WITH <aggregating projection> [WHERE …]
+<more clauses>`, the compiled `MATCH … RETURN <that same projection>` (`withPrefixOf` in `rewrites.ts`).
+`runLinearClauses` (`clauses.ts`) asks that query's own ladder (`fastPath`). When a rung answers, its rows become the
+bindings (`withPrefixBindings`); the `WITH`'s `WHERE` filters them, and the loop continues from the clause after the
+`WITH`. When no rung answers, the general loop runs as before.
+
+Why it is the same answer: a `WITH` and a `RETURN` over one projection produce the same rows with the same names. A
+rung's rows equal the general `RETURN`'s, which is every rung's own contract, and the `WITH`'s bindings are those
+rows.
+
+Declined:
+
+- `DISTINCT`, `*`;
+- a `WITH` that sorts or pages, kept to the plain grouped form;
+- a non-aggregating `WITH`: its rows stream, and nothing here measured them;
+- a seeded (inline-subquery) run, which skips every fast path already.
+
+`withPrefix` is listed as a non-detector in `routes-fired.test.ts`: it is a compiled query, and its own ladder is
+the detectors.
+
+### MEASURED (TS GQL, `gql-census-2975.ts`, each row ALONE, arms alternated)
+
+```text
+                                         PRE            POST
+    WITH z, count(*) WHERE c > 3 count   885.8 / 855.1  21.1 / 21.1   answers identical
+    WITH a, count(z) ORDER BY LIMIT      572.2 / 559.7  30.9 / 33.7   answers identical
+    in-degree histogram                  164.1 / 154.8 151.2 / 151.8  (prefix reaches no rung)
+    3h max(z.n)  (ctl)                     4.9 / 4.9      4.8 / 5.6
+```
+
+### TEETH
+
+`with-prefix.test.ts` covers 12 pipelines:
+
+- a `WITH WHERE` on the count, and on a key;
+- a re-grouping `RETURN`, `ORDER BY` / `LIMIT`, a sum over the carried column, and a computed key;
+- a later `MATCH` reading the carried node, an extremum, and an ungrouped `count(*)`;
+- one hop, and three hops.
+
+Each is compared as a multiset against the general path, which is reached by a vacuous two-variable conjunct that
+no grouped rung admits. Also tested: non-vacuity, and a route test with four declines.
+
+The fixture's first cut used two PERMUTATION targets (7 and 11 are coprime with 30), so every `z` received about 4
+walks and the `WITH WHERE` filtered nothing. The non-vacuity test caught it. The second target is now `i*i+5`
+(1-14 walks per z).
+
+Mutants, 16G cap:
+
+```text
+    WITH WHERE ignored            4 fail
+    WITH re-applied to the rows   11 fail
+    a prefix row dropped          9 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6610 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2946 / 0. No Rust change.
+
 ## Item 2976: SHIPPED (~7.5x, TS GQL) — item 2973's edge-variable chain GROUPED by a far-node key: `MATCH (a)-[:E]->(b)-[r:E]->(z) RETURN z.k, sum(r.w)` 629-644 -> 78-88 ms. Census-2975 row one
 
 ### THE CHANGE (`detectChainGroupedEdgeFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134200,15 +134261,15 @@ equal.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6597 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2946 / 0. No Rust change.
 
-## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: `WITH z, count(*) AS c WHERE c > 3` 843 ms, grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), `WITH a, count(z)` top-k 619, a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, an in-degree histogram 163
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, an in-degree histogram 163
 
 ### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
 ```text
     grouped edge z.k, sum(r.w)                 636.9   TAKEN by item 2976 (83 ms)
     grouped edge a.k, count(*) filtered        422.4   open
-    WITH z, count(*) WHERE c > 3 count         843.3   open (a WITH pipeline over a grouped walk count)
-    WITH a, count(z) ORDER BY LIMIT            619.2   open
+    WITH z, count(*) WHERE c > 3 count         843.3   TAKEN by item 2977 (21 ms)
+    WITH a, count(z) ORDER BY LIMIT            619.2   TAKEN by item 2977 (32 ms)
     OPTIONAL MATCH z.k grouped                 449.3   open
     UNION ALL two counts                         0.1
     degree top-k                                11.1

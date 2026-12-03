@@ -3239,7 +3239,41 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     groupedNodeAggregate: detectGroupedNodeAggregate(fast, clauses),
     groupedHopAggregate,
     writes: clauses.some((clause) => WRITE_CLAUSES.has(clause.kind)),
+    withPrefix: withPrefixOf(linear, source),
   };
+};
+
+/**
+ * Item 2977: `MATCH … WITH <aggregating projection> [WHERE …] <more clauses>`. The `WITH`'s rows ARE the rows of
+ * `MATCH … RETURN <the same projection>` — one projection, the same compiled items and names — so when a rung answers
+ * that two-clause query, its rows become the bindings the clauses after the `WITH` read. The census's
+ * `WITH z, count(*) AS c WHERE c > 3 RETURN count(*)` was 843 ms on the general path, whose grouped rung answers in
+ * tens. Declined: `DISTINCT`, `*`, a `WITH` that sorts or pages (kept to the plain grouped form), and a
+ * non-aggregating `WITH` (its rows stream; nothing here is measured for them).
+ */
+const withPrefixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear | null => {
+  const [m, w] = source;
+
+  if (source.length < 3 || m?.kind !== 'match' || w?.kind !== 'with') {
+    return null;
+  }
+
+  const { projection } = w;
+
+  if (
+    projection.distinct ||
+    projection.star ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined
+  ) {
+    return null;
+  }
+
+  const prefix = compileLinear({ ...linear, clauses: [m, { kind: 'return', projection }] });
+  const [, ret] = prefix.clauses;
+
+  return ret?.kind === 'return' && ret.projection.aggregating ? prefix : null;
 };
 
 // --- write clauses -----------------------------------------------------------
