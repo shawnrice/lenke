@@ -62,6 +62,7 @@ import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
 import { applyStep } from './dispatch.js';
+import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopValuesCsr } from './hop-values-csr.js';
@@ -3119,6 +3120,13 @@ const fusedHopChainGroupCount = (
 
   if (neqCount !== undefined) {
     return neqCount;
+  }
+
+  // Item 2963: a chain whose edges are FILTERED (`outE(T).has(k, p).inV()`, two segments or more) under `count()`.
+  const filteredCount = edgeFilteredChainCount(plan, graph);
+
+  if (filteredCount !== undefined) {
+    return filteredCount;
   }
 
   // Item 2951: a hop chain the fused values walk DECLINES (a `both`, or a multi-label hop) under a global

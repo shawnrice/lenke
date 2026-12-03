@@ -881,6 +881,30 @@ const walkCountChain = (r: () => number): Plan => {
   // other than ONE label, and its `weight`s are fractions, so only `min` / `max` pass the exactness gate. A branch
   // that met those by chance reached the rung about once a run, and a `bothE`-reads-one-side mutant survived six
   // seeds; this one meets them on purpose.
+  // THE EDGE-FILTERED CHAIN COUNT (item 2963): two segments, at least one `<edge hop>.has(weight, p).<move>`.
+  if (r() < 0.06) {
+    const one = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));
+    const filtered = (): unknown[] => {
+      const p = pick(r, [gt, lt])(pick(r, [0.3, 0.45, 0.6, 0.9]));
+
+      return pick(r, [
+        () => [outE(...one()), has('weight', p), inV()],
+        () => [inE(...one()), has('weight', p), outV()],
+        () => [bothE(...one()), has('weight', p), otherV()],
+      ])();
+    };
+    const plain = (): unknown[] => [make(pick(r, ['out', 'in', 'both'] as const), one())];
+    const segments =
+      r() < 0.5
+        ? [filtered(), filtered()]
+        : pick(r, [
+            [filtered(), plain()],
+            [plain(), filtered()],
+          ]);
+
+    return traversal(...(head as never[]), ...(segments.flat() as never[]), count());
+  }
+
   // THE TWO-HOP TAG-COMPARE COUNT (item 2960): `as(t).<hop>.<hop>.where(neq(t) | eq(t)).count()` is answered from
   // the adjacency, so native checks it on every hop kind (multi-label ones exercise the decline).
   if (r() < 0.08) {

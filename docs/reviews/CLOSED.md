@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2963: SHIPPED (~6x, TS Gremlin) — an EDGE-FILTERED hop chain under `count()`, `V()[.hasLabel].<segments>.count()` where a segment is `<edge hop>.has(k, p)*.<move>` or a vertex hop and at least one segment filters: `outE.has(w,gt).inV` x2 `count()` 175-184 -> 30-31 ms. Item 1956 had fused only the ONE-hop form
+
+### THE MECHANISM (`packages/gremlin/src/executor/edge-filtered-chain-count.ts`)
+
+Forward walk counts. `C_0(s) = 1` for a start, and each edge a segment keeps adds its source's count to its far
+end. Segments pair `outE` with `inV`, `inE` with `outV`, and `bothE` with `otherV`. `bothE` reads the out bucket
+then the in bucket, so a self-loop is reached twice, as `bothE()` emits it. The edge tests are
+`compileEdgeTests`, now exported from `edge-filtered-hop-values.ts` and shared with item 1956's rung, so a `has`
+on an edge means here exactly what `dispatch.ts`'s `has` arm means.
+
+The rung needs two segments or more (one is item 1956's) and at least one filter (a filter-free chain is the count
+rungs'). The multi-type guard (item 2951) declines a segment naming other than one label on a graph with any
+multi-type edge.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                      PRE            GENERATOR WALK   INLINED (shipped)
+    outE.has(w,gt).inV x2 count()     174.8 / 184.1  43.6 / 41.6      30.5 / 31.3       answers identical
+    x3 values(n).sum()  (ctl)          33.1 /  35.1  33.2 / 32.9
+```
+
+The first version walked a vertex's edges through a generator, at 42-44 ms. Iterating the buckets directly
+(`bucketsOf`, `addKept`) took it to 30-31, measured against the generator version in alternating processes.
+
+### TEETH
+
+`edge-filtered-chain-count.test.ts` runs seven chains, with and without a start label. They include
+`inE…outV`, `bothE…otherV` with a self-loop, two stacked `has`, unlabeled edge hops, a filtered `F` segment
+before an `E` one, and three segments. The fixture's edge weights are integer, null and absent. Each must take
+the rung and equal the generic pipeline. Also tested: non-vacuity (the filter changes the count); on the
+two-label graph, a multi-label segment declines and still agrees; five declines.
+
+Mutants, 16G cap, all caught. On the generator version: the start label ignored 7, the wrong move admitted 1, the
+multi-type guard removed 1, a filter-free chain admitted 1, one segment admitted 1. Re-run on the inlined walk:
+the edge filter ignored 16, `bothE` reads only out 3, the far end always `edge.to` 2.
+
+The Gremlin fuzzer has an edge-filtered branch: two segments over `weight` with `gt` / `lt`, mostly
+single-label. The fixed code passes six seeds; the filter-ignored mutant fails 6 of 6 and the `bothE`-only-out
+mutant 3 of 6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3860 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2962: SHIPPED (~60x, TS Gremlin) — the friends-of-friends TAILS: `as(a).<2-4 hops>.where(neq(a) | eq(a))` then `dedup().count()` or `[dedup().]values(k).<sum|mean|min|max>()`, from far-vertex weights: `fof.dedup().count()` 280-292 -> 4.7-4.8 ms, `fof.values(n).sum()` 298-326 -> 5.2-5.7. `groupCount().by(k)` after the `where` (312-335) stays open: it needs first-seen key order
 
 ### THE MECHANISM (`farTail` in `packages/gremlin/src/executor/tagged-neq-count.ts`)
@@ -134197,7 +134241,7 @@ unit tests are the guard.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3843 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; `.groupCount().by(k)` 330 open), `outE.has(w,gt).inV` x2 `count()` 168, `union(out,in).dedup().count()` 89
+## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; `.groupCount().by(k)` 330 open), ~~`outE.has(w,gt).inV` x2 `count()` 168~~ item 2963 (31), `union(out,in).dedup().count()` 89
 
 ### FOUND BY a sixth TS Gremlin census (`packages/native/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
 

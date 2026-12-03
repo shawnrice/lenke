@@ -271,7 +271,7 @@ const pickFor = (
  * `specializePredicate` has no specialization for. Item 1492 hoisted that call out of the
  * per-element closure for the same megamorphism reason this closure exists.
  */
-const compileEdgeTests = (hasSteps: readonly Step[]): ((edge: Edge) => boolean) => {
+export const compileEdgeTests = (hasSteps: readonly Step[]): ((edge: Edge) => boolean) => {
   const gates = hasSteps.map((s) => {
     const step = s as Extract<Step, { kind: 'has' }>;
     const fast = specializePredicate(step.pred);

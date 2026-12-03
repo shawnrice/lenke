@@ -1,0 +1,207 @@
+import type { Edge, Graph, Vertex } from '@lenke/core';
+
+import type { Plan, Step } from '../ast.js';
+import { chainCsrFor } from './count-shortcut.js';
+import { compileEdgeTests } from './edge-filtered-hop-values.js';
+
+type Direction = 'out' | 'in' | 'both';
+
+/** One segment of the chain: a hop over `labels` in `direction`, keeping only the edges `test` passes. */
+type Segment = {
+  readonly direction: Direction;
+  readonly labels: readonly string[];
+  readonly test: ((edge: Edge) => boolean) | undefined;
+};
+
+/** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */
+const bare = (step: Step, allowed: readonly string[] = []): boolean =>
+  Object.entries(step).every(
+    ([f, v]) =>
+      f === 'kind' ||
+      allowed.includes(f) ||
+      v === undefined ||
+      (Array.isArray(v) && v.length === 0),
+  );
+
+/** The edge step's vertex move: `outE` -> `inV`, `inE` -> `outV`, `bothE` -> `otherV` (the far end of the edge). */
+const MOVE_FOR: Readonly<Record<string, string>> = { outE: 'inV', inE: 'outV', bothE: 'otherV' };
+
+/** The edge step's direction. */
+const DIRECTION_OF: Readonly<Record<'outE' | 'inE' | 'bothE', Direction>> = {
+  outE: 'out',
+  inE: 'in',
+  bothE: 'both',
+};
+
+/**
+ * The chain's segments, or `undefined`. A vertex hop is one step; an edge segment is `<edge hop>.has(...)*.<move>`.
+ * At least one segment must carry a `has` (a filter-free chain is the count rungs' shape) and there must be two
+ * segments or more (one is item 1956's `edgeFilteredHopValues`).
+ */
+const segmentsOf = (steps: readonly Step[], from: number): Segment[] | undefined => {
+  const segments: Segment[] = [];
+  let i = from;
+
+  while (i < steps.length - 1) {
+    const s = steps[i];
+
+    if ((s.kind === 'out' || s.kind === 'in' || s.kind === 'both') && bare(s, ['labels'])) {
+      segments.push({ direction: s.kind, labels: s.labels, test: undefined });
+      i += 1;
+    } else if (
+      (s.kind === 'outE' || s.kind === 'inE' || s.kind === 'bothE') &&
+      bare(s, ['labels'])
+    ) {
+      let at = i + 1;
+
+      while (steps[at]?.kind === 'has') {
+        at += 1;
+      }
+
+      const move = steps[at];
+
+      if (move?.kind !== MOVE_FOR[s.kind] || !bare(move)) {
+        return undefined;
+      }
+
+      const direction = DIRECTION_OF[s.kind];
+      const hasSteps = steps.slice(i + 1, at);
+
+      segments.push({
+        direction,
+        labels: s.labels,
+        test: hasSteps.length === 0 ? undefined : compileEdgeTests(hasSteps),
+      });
+      i = at + 1;
+    } else {
+      return undefined;
+    }
+  }
+
+  return segments.length >= 2 && segments.some((g) => g.test !== undefined) ? segments : undefined;
+};
+
+/**
+ * `V()[.hasLabel(L)].<segments>.count()` where some segment FILTERS ITS EDGES (`outE(T).has(k, p).inV()`), from
+ * forward walk counts (item 2963): `C_0(s) = 1` for a start, and each edge a segment keeps adds its source's count
+ * to its far end. Two filtered hops measured 168 ms through the generic pipeline, which built a traverser per edge
+ * per walk; item 1956 had fused only the ONE-hop form.
+ *
+ * The edge tests are `compileEdgeTests`, shared with that rung, so a `has` on an edge means here exactly what
+ * `dispatch.ts`'s `has` arm means. `bothE().otherV()` reads the out bucket then the in bucket, so a self-loop is
+ * reached twice, as `bothE()` emits it. THE MULTI-TYPE GUARD (item 2951): a segment naming other than one label
+ * reads several buckets, which would visit an edge carrying two of them twice; it declines on a graph with any
+ * multi-type edge. EXPORTED for its gate test: a route choice is answer-equivalent.
+ */
+export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const [source, maybeLabel] = steps;
+  const last = steps.at(-1);
+
+  if (source?.kind !== 'V' || !bare(source) || last?.kind !== 'count' || last.scope === 'local') {
+    return undefined;
+  }
+
+  const label =
+    maybeLabel?.kind === 'hasLabel' && maybeLabel.labels.length === 1
+      ? maybeLabel.labels[0]
+      : undefined;
+
+  if (maybeLabel?.kind === 'hasLabel' && label === undefined) {
+    return undefined;
+  }
+
+  const segments = segmentsOf(steps, label === undefined ? 1 : 2);
+
+  if (
+    segments === undefined ||
+    (graph.multiTypeEdgeCount !== 0 && segments.some((g) => g.labels.length !== 1))
+  ) {
+    return undefined;
+  }
+
+  // The slot numbering every chain table shares (`chainCsrFor`'s, cached per topology).
+  const { vtx, slotOf } = chainCsrFor(graph, true, segments[0].labels);
+  let c: Float64Array = new Float64Array(vtx.length);
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    c[v] = label === undefined || vtx[v].labels.has(label) ? 1 : 0;
+  }
+
+  for (const segment of segments) {
+    c = stepSegment(vtx, slotOf, c, segment);
+  }
+
+  let total = 0;
+
+  for (const w of c) {
+    total += w;
+  }
+
+  return [total];
+};
+
+/** One segment's forward step: every kept edge adds its source's count to its far end. */
+const stepSegment = (
+  vtx: readonly Vertex[],
+  slotOf: ReadonlyMap<Vertex, number>,
+  c: Float64Array,
+  { direction, labels, test }: Segment,
+): Float64Array => {
+  const next = new Float64Array(vtx.length);
+  const sides = direction === 'both' ? [true, false] : [direction === 'out'];
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    const w = c[v];
+
+    if (w === 0) {
+      continue;
+    }
+
+    for (const forward of sides) {
+      const byType = forward ? vtx[v].adjFrom : vtx[v].adjTo;
+
+      if (byType !== undefined) {
+        for (const bucket of labels.length === 0 ? byType.values() : bucketsOf(byType, labels)) {
+          addKept(bucket, forward, test, slotOf, next, w);
+        }
+      }
+    }
+  }
+
+  return next;
+};
+
+/** The wanted buckets of one adjacency map (`count-shortcut.ts`'s `bucketsOf`, guarded by the multi-type rule). */
+const bucketsOf = (
+  byType: ReadonlyMap<string, ReadonlySet<Edge>>,
+  labels: readonly string[],
+): ReadonlySet<Edge>[] => {
+  const out: ReadonlySet<Edge>[] = [];
+
+  for (const t of labels) {
+    const bucket = byType.get(t);
+
+    if (bucket !== undefined) {
+      out.push(bucket);
+    }
+  }
+
+  return out;
+};
+
+/** Add `w` to the far end of every edge in `bucket` that `test` keeps. */
+const addKept = (
+  bucket: ReadonlySet<Edge>,
+  forward: boolean,
+  test: ((edge: Edge) => boolean) | undefined,
+  slotOf: ReadonlyMap<Vertex, number>,
+  next: Float64Array,
+  w: number,
+): void => {
+  for (const edge of bucket) {
+    if (test === undefined || test(edge)) {
+      next[slotOf.get(forward ? edge.to : edge.from) ?? 0] += w;
+    }
+  }
+};
