@@ -30,6 +30,7 @@ import type {
   MatchClause,
   NodePattern,
   PathPattern,
+  Projection,
   ReturnItem,
   SortItem,
 } from '../ast.js';
@@ -3302,9 +3303,28 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
  * `MATCH … RETURN <the same projection>` — one projection, the same compiled items and names — so when a rung answers
  * that two-clause query, its rows become the bindings the clauses after the `WITH` read. The census's
  * `WITH z, count(*) AS c WHERE c > 3 RETURN count(*)` was 843 ms on the general path, whose grouped rung answers in
- * tens. Declined: `DISTINCT`, `*`, a `WITH` that sorts or pages (kept to the plain grouped form), and a
- * non-aggregating `WITH` (its rows stream; nothing here is measured for them).
+ * tens. Declined: `DISTINCT`, `*`, a sort reading a non-column (item 3004 admits a sort / page over its own columns),
+ * and a non-aggregating `WITH` (its rows stream; nothing here is measured for them).
  */
+/**
+ * Item 3004: may a `WITH`'s `ORDER BY` / page ride the prefix's `RETURN`? A `RETURN` with the same projection, order
+ * and page yields the same rows IN THE SAME ORDER (the sort wrapper, `groupedSortedOrPaged`, keeps it for the clauses
+ * after) — PROVIDED the sort reads nothing but the projection's own columns: a `WITH`'s `ORDER BY` may also name a
+ * variable the projection dropped, which a `RETURN`'s scope could read differently. So every variable a sort key reads
+ * must be an output column name (`a` in `WITH a, count(x) AS d ORDER BY d DESC, a.n`). No sort is trivially fine.
+ */
+const sortReadsOnlyColumns = (projection: Projection): boolean => {
+  const columns = new Set(
+    projection.items.map(
+      (item) => item.alias ?? (item.expr.kind === 'var' ? item.expr.name : undefined),
+    ),
+  );
+
+  return (projection.orderBy ?? []).every((sort) =>
+    [...freePredicateVars(sort.expr)].every((name) => columns.has(name)),
+  );
+};
+
 const withPrefixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear | null => {
   const [m, w] = source;
 
@@ -3314,13 +3334,7 @@ const withPrefixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear |
 
   const { projection } = w;
 
-  if (
-    projection.distinct ||
-    projection.star ||
-    (projection.orderBy?.length ?? 0) > 0 ||
-    projection.skip !== undefined ||
-    projection.limit !== undefined
-  ) {
+  if (projection.distinct || projection.star || !sortReadsOnlyColumns(projection)) {
     return null;
   }
 

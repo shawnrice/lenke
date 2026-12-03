@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3004: SHIPPED, PARTIAL (~9x where it applies, TS GQL) — item 2977's WITH prefix admits a `WITH` that SORTS and PAGES over its own columns: `WITH a, count(x) AS d ORDER BY d DESC LIMIT 5 MATCH (a)-[:E]->(z) RETURN count(*)` 174.5 -> 19.6 ms. The census row itself (tie-break `a.n`) is NOT taken, and why is recorded below; it stays open
+
+### THE CHANGE (`withPrefixOf` / `sortReadsOnlyColumns`, `packages/gql/src/executor/rewrites.ts`)
+
+A sorted, paged `WITH` yields the rows of a `RETURN` with the same projection, order and page, in the same order.
+The prefix's rung runs through `groupedSortedOrPaged`, which keeps that order for the clauses after. The one
+scoping hazard: a `WITH`'s `ORDER BY` may name a variable the projection DROPPED, which a `RETURN`'s scope reads
+differently. So every variable a sort key reads must be an OUTPUT COLUMN name, the alias or the bare variable.
+`DISTINCT` and `*` still decline.
+
+WHY THE CENSUS ROW IS NOT TAKEN. Its sort is `ORDER BY d DESC, a.n`, and `a.n` is a property OF a column, not a
+column. The prefix compiles, but no rung answers `RETURN a, count(x) AS d ORDER BY d DESC, a.n LIMIT 5`:
+`groupedSortedOrPaged`'s `outputColumnSorts` keys sorts on output columns only. Measured, so this is not inferred:
+
+```text
+                                                       PRE      POST
+    top-5 by degree (column sort) then hop             174.5    19.6     <- taken
+    top-5, `WITH a.n AS n, a, count(x)` tie-break n    216.3   220.6     (a three-item prefix: no rung)
+    top-5, tie-break `a.n` (the census row)            172.0   192.1     (no rung for a property-of-column sort)
+```
+
+The open lever is a sort key over a PROPERTY of an element column, in the grouped sort plan.
+
+### TEETH
+
+`with-prefix.test.ts` adds five sorted / paged pipelines: top-k then a hop, top-k then a projection, `SKIP` + `LIMIT`
+then aggregates, a key-column sort, and a `SKIP` alone. Each is compared as a multiset against the general path.
+Every tie is broken by a unique key, so the page is deterministic. The route test now admits a column sort and
+declines a sort on a DROPPED variable (`WITH z.k AS k, count(*) ORDER BY z.n`).
+
+Mutants, 16G cap: any sort admitted, 1 fail; DISTINCT admitted, 1 fail (both route-level, since the answers agree
+either way: a declined prefix runs the general path).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7522 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3027 / 0. No Rust change.
+
 ## Item 3003: SHIPPED (~7.4x, TS GQL) — `MATCH <chain> WITH DISTINCT <start expr>, <far expr> RETURN count(*)`, distinct (start key, far key) VALUE pairs, from `pairWalks` with each key computed once per vertex and interned: 2-hop `WITH DISTINCT a.k, z.k` 896-910 -> 121-122 ms. Census-2997 row
 
 ### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134448,7 +134484,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin
     two MATCH join count                     2.3
     2h WITH DISTINCT a.k, z.k count        936.4   TAKEN by item 3003 (122 ms)
     2h count(DISTINCT b)                   245.0   <- THIS ITEM
-    1h top-5 then hop count                176.7   open
+    1h top-5 then hop count                176.7   open (item 3004 takes the column-sort spelling, 19.6 ms; this `a.n` tie-break needs a property-of-column sort)
     EXISTS as value grouped                 41.6   TAKEN by item 3002 (2.3 ms)
     UNWIND range count                    RAISES   (the census's own non-ISO spelling: GQL's is `FOR`)
     string key grouped 1h                    7.3

@@ -112,11 +112,34 @@ describe('a WITH prefix answered by a rung (item 2977)', () => {
     expect((some[0] as { n: number }).n).toBeGreaterThan(0);
   });
 
-  test('the route: compiled for an aggregating WITH, not for a sorting, DISTINCT or plain one', () => {
+  // Item 3004: a WITH that sorts and pages over its OWN columns — top-k then another clause.
+  test('a sorted, paged WITH (top-k) feeding later clauses', () => {
+    for (const [w, rest] of [
+      [
+        'WITH z, count(*) AS c ORDER BY c DESC, z.n LIMIT 5',
+        'MATCH (z)-[:E]->(y) RETURN count(*) AS n',
+      ],
+      ['WITH z, count(*) AS c ORDER BY c DESC, z.n LIMIT 5', 'RETURN z.n AS n, c'],
+      ['WITH a, count(z) AS c ORDER BY c, a.n SKIP 2 LIMIT 4', 'RETURN sum(c) AS s, count(*) AS n'],
+      ['WITH z.k AS k, count(*) AS c ORDER BY k DESC LIMIT 2', 'RETURN k, c'],
+      ['WITH z, count(*) AS c ORDER BY c DESC, z.n SKIP 3', 'RETURN count(*) AS n, sum(c) AS s'],
+    ] as const) {
+      const text = `${H2} ${w} ${rest}`;
+
+      expect(`${text} ${JSON.stringify(bag([...query(g, text)]))}`).toBe(
+        `${text} ${JSON.stringify(bag([...query(g, `${H2} WHERE ${VACUOUS} ${w} ${rest}`)]))}`,
+      );
+    }
+  });
+
+  test('the route: compiled for an aggregating WITH (sorted over its columns too), not DISTINCT, plain, or a sort on a dropped variable', () => {
     expect(routes(`${H2} WITH z, count(*) AS c RETURN c`).withPrefix).not.toBeNull();
+    expect(
+      routes(`${H2} WITH z, count(*) AS c ORDER BY c DESC, z.n LIMIT 3 RETURN c`).withPrefix,
+    ).not.toBeNull();
 
     for (const text of [
-      `${H2} WITH z, count(*) AS c ORDER BY c LIMIT 3 RETURN c`,
+      `${H2} WITH z.k AS k, count(*) AS c ORDER BY z.n LIMIT 3 RETURN c`,
       `${H2} WITH DISTINCT z, count(*) AS c RETURN c`,
       `${H2} WITH z RETURN count(*) AS c`,
       `${H2} RETURN count(*) AS c`,
