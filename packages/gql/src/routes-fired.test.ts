@@ -427,6 +427,11 @@ describe('every fast-path detector fires for its own shape', () => {
       ['chainStartGroupedFold'],
     ],
     [
+      'a grouped SUM over a MIDDLE key takes the start fold (chain, item 2931)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN b.k AS k, sum(d.n) AS s',
+      ['chainStartGroupedFold'],
+    ],
+    [
       'a grouped sum(DISTINCT) over a START key stays off (chain)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, sum(DISTINCT d.n) AS s',
       [],

@@ -174,6 +174,30 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     expect(rows.some((r) => (r.c as number) > 1)).toBe(true);
   });
 
+  // Item 2931: a MIDDLE-node key, through `prefix(m) * suffix(m)`. Every chain here has a `b`; the 3-hop ones a `c`.
+  const MIDDLE = [
+    'sum(z.n) AS s',
+    'count(z.n) AS c, avg(z.n) AS m',
+    'min(z.n) AS lo, max(z.n) AS hi',
+    'count(DISTINCT z.n) AS d, count(*) AS c',
+    'count(*) AS c, sum(z.n * 2) AS s, max(z.w) AS hw',
+  ];
+
+  for (const [label, chain] of CHAINS) {
+    for (const key of chain.includes('(c:') ? ['b.k', 'c.n % 3'] : ['b.k', 'b.n % 4']) {
+      for (const aggs of MIDDLE) {
+        const ret = `${key} AS g, ${aggs}`;
+
+        test(`${label}: middle key RETURN ${ret}: takes the rung, multiset of the general path`, () => {
+          const text = `${chain}RETURN ${ret}`;
+
+          expect(routes(text)).toContain('chainStartGroupedFold');
+          expect(bag(run(text))).toStrictEqual(bag(run(`${chain}${GENERAL}RETURN ${ret}`)));
+        });
+      }
+    }
+  }
+
   test('not vacuous: a DISTINCT count is really smaller than the plain count for some group', () => {
     const rows = run(`${CHAINS[1][1]}RETURN a.k AS g, count(DISTINCT z.n) AS d, count(z.n) AS c`);
 
@@ -256,13 +280,12 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     expect([...hi, ...lo].some((r) => Object.is(r.hi, -0) || Object.is(r.lo, -0))).toBe(true);
   });
 
-  test('declines: sum(DISTINCT), a far key, a middle key, ORDER BY, a WHERE, count(*) alone', () => {
+  test('declines: sum(DISTINCT), a far key, ORDER BY, a WHERE, count(*) alone', () => {
     const [[, chain]] = CHAINS;
 
     for (const ret of [
       'a.k AS g, sum(DISTINCT z.n) AS x',
       'z.k AS g, sum(z.n) AS s',
-      'b.k AS g, sum(z.n) AS s',
       'a.k AS g, sum(z.n) AS s ORDER BY s',
       'a.k AS g, sum(a.n) AS s',
     ]) {

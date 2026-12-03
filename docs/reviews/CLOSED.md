@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2931: SHIPPED (40-120x, TS GQL) — items 2928-2930's start-keyed fold takes a key on a MIDDLE node too, through `prefix(m) · suffix(m)`: 3-hop `RETURN b.k AS g, sum(z.n)` 2008-2022 -> 17.2-18.9 ms, a `c`-keyed `avg` + `max` 2079-2080 -> 17.6-25.0, 2-hop computed key `count(z.k)` 511-537 -> 12.4-14.4, middle-keyed `count(DISTINCT)` 3245-3286 -> 76.5-78.3
+
+### THE MECHANISM
+
+The key's node, at chain position `at`, splits the chain:
+
+- a forward `levelWalk` over the prefix gives each vertex there its walk count IN (`prefix`, 1 at the start);
+- every backward recurrence of items 2928-2929 runs over the suffix only, under that position's label;
+- a group's sum / count is `Σ prefix(m) · suffix(m)` over its vertices `m`, the split item 2786 already uses for a
+  middle-keyed `count(*)`;
+- an extremum needs only `prefix(m) > 0`, since more walks into `m` repeat the same values;
+- item 2930's DISTINCT sweep starts from the group's middle vertices and runs over the suffix levels.
+
+At `at = 0` every one of these reduces to the start-keyed rung, so this is one rung, not two.
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
+
+The key may read any chain node except the far one (`positionOf`). The closure computes `sufLevels`, `sufLabel` and
+`prefix`, and weights each keyed vertex by `p`. The per-vertex accumulation moved into `accumulateVertex`, because
+the closure reached complexity 37 against lint's 35.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; output bytes identical)
+
+```text
+                                              PRE              POST
+    x3 b.k AS g, sum(z.n)                     2008.1 / 2022.4  17.2 / 18.9
+    x3 c.k AS g, avg(z.n), max(z.n)           2079.7 / 2078.5  17.6 / 25.0
+    x2 b.n % 10 AS g, count(z.k)               536.8 /  511.0  12.4 / 14.4
+    x3 b.k AS g, count(DISTINCT z.n)          3285.9 / 3245.1  78.3 / 76.5
+    x3 a.k AS g, sum(z.n)  (ctl: start key)     24.1 /   24.9  15.5 / 19.0
+    x3 b.k AS g, count(*)  (ctl: levels)         7.8 /    8.2   6.6 /  5.7
+```
+
+### TEETH
+
+`chain-start-grouped-fold.test.ts`: five aggregate sets (sum; count + avg; min + max; DISTINCT + count(*); a mix
+with the NaN / -0 property) x two middle keys per chain (`b.k` / `b.n % 4`, or `b.k` / `c.n % 3` at three hops)
+x all six chains. The labelled-middle chains put the KEY on the masked node. Each case asserts the route and
+compares as a multiset against the general path. `routes-fired.test.ts` gains a middle-key sum case; the
+middle-key decline left the decline list.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6318 / 0):
+
+```text
+    prefix ignored (p capped at 1)          30 fail
+    sum not scaled by the prefix            20 fail
+    suffix starts one level early           48 fail
+    suffix under the start's label           8 fail
+    DISTINCT sweep over the whole chain     12 fail
+    extremum scaled by the prefix           10 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6318 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2930: SHIPPED (~15x, TS GQL) — start-keyed grouped `count(DISTINCT x)` of the far node joins item 2928's fold, through a per-group REACHABILITY sweep over interned value ids: 3-hop `RETURN a.k AS g, count(DISTINCT z.n)` 3141-3177 -> 206-231 ms, `count(DISTINCT z.k)` 2290-2386 -> 202-227, 2-hop computed key 846-847 -> 69-71. OPEN: `sum` / `avg` / `collect(DISTINCT …)` (still the general path), and the sweep's own cost, linear in groups x reachable set
 
 ### THE MECHANISM
@@ -134339,7 +134394,7 @@ Mutants, whole gql suite, 16G cap, on a clean baseline:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6188 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms; it works there too, but sits beside `groupedHopAggregate`), and ~~START-~~ or middle-keyed sums (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
+## Item 2927: SHIPPED (60-80x, TS GQL) — item 2925's far-keyed grouped level fold now starts at TWO segments (was three): 2-hop `RETURN z.k AS g, sum(z.n)` 497-498 -> 8.1-8.3 ms, `count(z.k)` 474-491 -> 6.3-6.6, a computed key with `avg` 555-558 -> 6.9-7.0, behind a far `WHERE` 456-471 -> 5.4-5.7. OPEN: ONE hop (a computed key, `RETURN z.n % 10 AS g, sum(z.n)`, 128 ms; it works there too, but sits beside `groupedHopAggregate`), and ~~START- or middle-keyed sums~~ (START FIXED at item 2928, MIDDLE at item 2931) (`a.k AS g, sum(z.n)`, ~490 ms, any length; the START key FIXED at item 2928, 15-21 ms)
 
 ### PRICED, THEN ONE FLOOR CHOSEN
 

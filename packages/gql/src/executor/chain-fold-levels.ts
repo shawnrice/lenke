@@ -1830,6 +1830,32 @@ const combineInto = (
   }
 };
 
+/**
+ * Adds one keyed vertex `v` (walk count in `p`, `walks` out) to its group's slots, per aggregate: the walk count,
+ * the folded value, the non-null count. A sum scales by `p`, the walks INTO `v`; an extremum does not (the same
+ * values, more often).
+ */
+const accumulateVertex = (
+  acc: Float64Array,
+  aggs: readonly (StartFoldAgg | undefined)[],
+  folded: readonly ({ sum: Float64Array | undefined; have: Float64Array } | undefined)[],
+  v: number,
+  p: number,
+  walks: number,
+): void => {
+  for (const [i, f] of folded.entries()) {
+    acc[i * 3] += p * walks;
+
+    if (f !== undefined) {
+      const { name } = aggs[i]!;
+      const x = f.sum?.[v] ?? 0;
+
+      combineInto(acc, i * 3 + 1, name, name === 'min' || name === 'max' ? x : p * x);
+      acc[i * 3 + 2] += p * f.have[v];
+    }
+  }
+};
+
 /** A group's output cell from its `[walks, value, non-null count]` slots at `at`. */
 const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknown => {
   const [walks, value, have] = [acc[at], acc[at + 1], acc[at + 2]];
@@ -2027,7 +2053,16 @@ export const detectChainStartGroupedFold = (
     return null;
   }
 
+  // The chain node the key reads, by position (item 2931): the start (0) or a MIDDLE node, never the far one.
+  const positionOf = (name: string): number =>
+    name === startVar
+      ? 0
+      : pattern.segments.findIndex(
+          (seg, k) => k < pattern.segments.length - 1 && seg.node.variable === name,
+        ) + 1;
   let keyAt = -1;
+  let at = -1;
+  let keyVar = startVar;
   const aggs: (StartFoldAgg | undefined)[] = [];
 
   for (const [i, item] of projection.items.entries()) {
@@ -2040,12 +2075,14 @@ export const detectChainStartGroupedFold = (
 
     const reads = freePredicateVars(item.expr);
 
-    if (
-      keyAt !== -1 ||
-      cret.projection.items[i].isAgg ||
-      reads.size !== 1 ||
-      !reads.has(startVar)
-    ) {
+    if (keyAt !== -1 || cret.projection.items[i].isAgg || reads.size !== 1) {
+      return null;
+    }
+
+    [keyVar] = reads;
+    at = positionOf(keyVar);
+
+    if (at < 0 || (at === 0 && keyVar !== startVar)) {
       return null;
     }
 
@@ -2116,22 +2153,29 @@ export const detectChainStartGroupedFold = (
       }
     }
 
-    const walks = walksFromStart(graph, levels, startLabel).f;
+    // THE KEY'S NODE SPLITS THE CHAIN (item 2931): a forward walk over the prefix gives each vertex at position
+    // `at` its walk count IN (`prefix`, 1 for the start), and every backward recurrence runs over the suffix only,
+    // from that position's label. A group's value is then `Σ prefix(m) · suffix(m)` over its vertices `m`, the
+    // same split item 2786 counts a middle-keyed `count(*)` with; an extremum needs only `prefix(m) > 0`.
+    const sufLevels = levels.slice(at);
+    const sufLabel = at === 0 ? startLabel : levels[at - 1].label;
+    const prefix = at === 0 ? undefined : levelWalk(graph, levels.slice(0, at), startLabel).u;
+    const walks = walksFromStart(graph, sufLevels, sufLabel).f;
     const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
       if (name === 'count' || name === 'countDistinct') {
         return undefined;
       }
 
       return name === 'min' || name === 'max'
-        ? extremaFromStart(graph, levels, startLabel, seed, name === 'min')
-        : walksFromStart(graph, levels, startLabel, seed).f;
+        ? extremaFromStart(graph, sufLevels, sufLabel, seed, name === 'min')
+        : walksFromStart(graph, sufLevels, sufLabel, seed).f;
     };
     const folded = seeds.map((seed, i) =>
       seed === undefined
         ? undefined
         : {
             sum: foldSeed(aggs[i]!.name, seed.sum),
-            have: walksFromStart(graph, levels, startLabel, seed.have).f,
+            have: walksFromStart(graph, sufLevels, sufLabel, seed.have).f,
           },
     );
     const groupId = objectKeyInterner();
@@ -2140,11 +2184,13 @@ export const detectChainStartGroupedFold = (
     const width = aggs.length * 3;
 
     for (let v = 0; v < n; v += 1) {
-      if (walks[v] === 0) {
+      const p = prefix === undefined ? 1 : prefix[v];
+
+      if (walks[v] === 0 || p === 0) {
         continue;
       }
 
-      binding.set(startVar, order[v]);
+      binding.set(keyVar, order[v]);
 
       const key = keyFn(env);
       const id = groupId(key);
@@ -2166,18 +2212,11 @@ export const detectChainStartGroupedFold = (
         group.starts.push(v);
       }
 
-      for (const [i, f] of folded.entries()) {
-        group.acc[i * 3] += walks[v];
-
-        if (f !== undefined) {
-          combineInto(group.acc, i * 3 + 1, aggs[i]!.name, f.sum?.[v] ?? 0);
-          group.acc[i * 3 + 2] += f.have[v];
-        }
-      }
+      accumulateVertex(group.acc, aggs, folded, v, p, walks[v]);
     }
 
     if (keysAt.size > 0) {
-      distinctCounts(graph, levels, groups.values(), keysAt, n);
+      distinctCounts(graph, sufLevels, groups.values(), keysAt, n);
     }
 
     const rows: Row[] = [];
