@@ -2806,6 +2806,7 @@ const edgeChainOf = (
   startLabel: string | undefined;
   segments: EdgeSegment[];
   lastRel: string | undefined;
+  farVar: string | undefined;
 } | null => {
   if (m.kind !== 'match' || m.optional || m.patterns.length !== 1) {
     return null;
@@ -2883,7 +2884,12 @@ const edgeChainOf = (
     return { ...g, filter };
   });
 
-  return { startLabel: startLabel?.name, segments, lastRel: shapes.at(-1)?.relVar };
+  return {
+    startLabel: startLabel?.name,
+    segments,
+    lastRel: shapes.at(-1)?.relVar,
+    farVar: pattern.segments.at(-1)?.node.variable,
+  };
 };
 
 /**
@@ -2960,6 +2966,30 @@ const stepEdgeSegment = (
   return next;
 };
 
+/** Item 2973's forward walk counts through every segment BUT the last, over one shared `csrFor` slot numbering. */
+const walkToLastSegment = (
+  graph: Graph,
+  startLabel: string | undefined,
+  segments: readonly EdgeSegment[],
+  env: FoldEnv,
+): { order: readonly Vertex[]; idx: ReadonlyMap<Vertex, number>; u: Float64Array } => {
+  const { order, idx } = csrFor(graph, false, [segments[0].type]);
+  let u: Float64Array = new Float64Array(order.length);
+
+  for (let v = 0; v < order.length; v += 1) {
+    u[v] = startLabel === undefined || order[v].labels.has(startLabel) ? 1 : 0;
+  }
+
+  for (const segment of segments.slice(0, -1)) {
+    u =
+      segment.filter === undefined
+        ? stepTableSegment(graph, u, segment)
+        : stepEdgeSegment(order, idx, u, segment, env);
+  }
+
+  return { order, idx, u };
+};
+
 /**
  * `count(*)` or one aggregate over the LAST relationship variable, over a chain of edge segments (item 2973), from
  * forward walk counts: a kept edge adds its source's count to its far end, and the aggregate folds each kept
@@ -3026,22 +3056,9 @@ export const detectChainEdgeFold = (
   const { startLabel, segments } = shape;
 
   return (graph: Graph, params: Params) => {
-    const { order, idx } = csrFor(graph, false, [segments[0].type]);
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    let u: Float64Array = new Float64Array(order.length);
-
-    for (let v = 0; v < order.length; v += 1) {
-      u[v] = startLabel === undefined || order[v].labels.has(startLabel) ? 1 : 0;
-    }
-
-    for (const segment of segments.slice(0, -1)) {
-      u =
-        segment.filter === undefined
-          ? stepTableSegment(graph, u, segment)
-          : stepEdgeSegment(order, idx, u, segment, env);
-    }
-
+    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env);
     const lastSegment = segments[segments.length - 1];
 
     // An unfiltered LAST segment under `count(*)` needs no edge either.
@@ -3084,5 +3101,131 @@ export const detectChainEdgeFold = (
     });
 
     return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
+  };
+};
+
+/**
+ * Item 2976: item 2973's edge chain GROUPED by a key reading only the FAR node — `RETURN z.k AS g, sum(r.w)` —
+ * with `count(*)` or aggregates over the LAST relationship. Each kept last-segment edge carries its source's walk
+ * count; it lands in its far vertex's group, and each group folds its edges through `foldLevel` exactly as the
+ * ungrouped rung folds them all. The same answer because every walk ending on that edge has that far vertex, so
+ * that key. Keys compare under `objectKeyInterner` (the general path's equivalence); group order is first-seen,
+ * walk order, unspecified since 2026-11-22. A `sum` / `avg` meeting a non-number hands the query back.
+ */
+export const detectChainGroupedEdgeFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const { projection } = ret;
+  const shape = edgeChainOf(m);
+
+  if (
+    shape?.farVar === undefined ||
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    !cret.projection.aggregating
+  ) {
+    return null;
+  }
+
+  const { farVar, lastRel, startLabel, segments } = shape;
+  let keyAt = -1;
+  const aggs: (GroupedFoldAgg | undefined)[] = [];
+
+  for (const [i, item] of projection.items.entries()) {
+    const agg = lastRel === undefined ? null : groupedFoldAggOf(item.expr, lastRel);
+    const star = item.expr.kind === 'func' && item.expr.star;
+
+    if (agg !== null || (star && lastRel === undefined)) {
+      aggs.push(agg ?? { name: 'count', distinct: false, argFn: PRESENT });
+      continue;
+    }
+
+    const reads = freePredicateVars(item.expr);
+
+    if (keyAt !== -1 || cret.projection.items[i].isAgg || reads.size !== 1 || !reads.has(farVar)) {
+      return null;
+    }
+
+    keyAt = i;
+    aggs.push(undefined);
+  }
+
+  if (keyAt === -1 || aggs.length < 2) {
+    return null;
+  }
+
+  const keyFn = compileExpr(projection.items[keyAt].expr);
+  const names = cret.projection.items.map((it) => it.name);
+  const lastSegment = segments[segments.length - 1];
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env);
+    const groupId = objectKeyInterner();
+    const groups = new Map<unknown, { key: unknown; edges: unknown[]; weights: number[] }>();
+
+    stepEdgeSegment(order, idx, u, lastSegment, env, (edge, w) => {
+      binding.set(farVar, lastSegment.forward ? edge.to : edge.from);
+
+      const key = keyFn(env);
+      const id = groupId(key);
+      let group = groups.get(id);
+
+      if (group === undefined) {
+        group = { key, edges: [], weights: [] };
+        groups.set(id, group);
+      }
+
+      group.edges.push(edge);
+      group.weights.push(w);
+    });
+
+    binding.delete(farVar);
+
+    const rows: Row[] = [];
+
+    for (const { key, edges, weights } of groups.values()) {
+      const row: Row = {};
+      const subU = Float64Array.from(weights);
+
+      for (const [i, agg] of aggs.entries()) {
+        if (agg === undefined) {
+          row[names[i]] = key;
+          continue;
+        }
+
+        const value = foldLevel({
+          u: subU,
+          order: edges as Vertex[],
+          ...agg,
+          env,
+          binding,
+          farVar: lastRel ?? farVar,
+        });
+
+        if (value === WEIGHTED_BAIL) {
+          return null;
+        }
+
+        row[names[i]] = value;
+      }
+
+      rows.push(row);
+    }
+
+    return rows;
   };
 };

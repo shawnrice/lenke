@@ -134151,12 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: `WITH z, count(*) AS c WHERE c > 3` 843 ms, grouped edge aggregates 422-637, `WITH a, count(z)` top-k 619, a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, an in-degree histogram 163
+## Item 2976: SHIPPED (~7.5x, TS GQL) — item 2973's edge-variable chain GROUPED by a far-node key: `MATCH (a)-[:E]->(b)-[r:E]->(z) RETURN z.k, sum(r.w)` 629-644 -> 78-88 ms. Census-2975 row one
+
+### THE CHANGE (`detectChainGroupedEdgeFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Walk counts through every segment but the last (`walkToLastSegment`, extracted from item 2973's rung, which now
+calls it too). Then each kept LAST-segment edge, carrying its source's count, lands in its far vertex's key group.
+Each group folds its edges through `foldLevel`, so `count(*)`, `sum` / `avg` / `min` / `max` / `count`, and the
+DISTINCT forms of the last relationship keep the vertex folds' null, DISTINCT and weighted-bail rules.
+
+The same answer because every walk ending on an edge ends at that edge's far vertex, and so has that vertex's key.
+Admitted: exactly one key item reading only the far node, plus one or more aggregates. It is wired after
+`detectChainGroupedFoldLevels` in the `chainGroupedFoldLevels` slot, through `groupedSortedOrPaged`, so `ORDER BY`
+and `LIMIT` ride it as well.
+
+### MEASURED (TS GQL, `gql-census-2975.ts`, row ALONE, arms alternated)
+
+```text
+                                  PRE            POST
+    grouped edge z.k, sum(r.w)    628.8 / 643.5  88.2 / 78.4     same groups (order unspecified, 2026-11-22)
+    3h max(z.n)  (ctl)              5.0 / 5.0     4.5 / 4.6
+```
+
+### TEETH
+
+`chain-edge-fold.test.ts` adds 57 grouped shapes:
+
+- four chains: two-hop, a labelled far node, an `in` start into an `F` last segment, and three hops with an `in`
+  last segment;
+- three edge filters;
+- six grouped returns, including DISTINCT, a boolean key, and `count(*)` beside `sum`.
+
+Each is compared as a multiset against the general path. It also adds an `ORDER BY` / `LIMIT` case, a non-vacuity
+test, and a route test with three declines: a key reading the edge, a key on the start node, and an aggregate over
+an earlier edge.
+
+Mutants, 16G cap:
+
+```text
+    far end flipped        54 fail     walk weight dropped    29 fail
+    a group dropped        54 fail     all one group          50 fail
+    key on another var     1 fail
+```
+
+THE PARITY MATRIX gains three far-keyed grouped returns per edge chain. It runs 1462 TS-vs-native shapes, all
+equal.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6597 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2946 / 0. No Rust change.
+
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: `WITH z, count(*) AS c WHERE c > 3` 843 ms, grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), `WITH a, count(z)` top-k 619, a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, an in-degree histogram 163
 
 ### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
 ```text
-    grouped edge z.k, sum(r.w)                 636.9   open (item 2973's edge fold has no grouped arm)
+    grouped edge z.k, sum(r.w)                 636.9   TAKEN by item 2976 (83 ms)
     grouped edge a.k, count(*) filtered        422.4   open
     WITH z, count(*) WHERE c > 3 count         843.3   open (a WITH pipeline over a grouped walk count)
     WITH a, count(z) ORDER BY LIMIT            619.2   open

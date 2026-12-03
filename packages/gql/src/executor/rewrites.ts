@@ -39,6 +39,7 @@ import {
   detectChainEdgeFold,
   detectChainFoldLevels,
   detectChainGroupedFoldLevels,
+  detectChainGroupedEdgeFold,
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
@@ -3211,11 +3212,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // shape it answers keeps it. What it declines (a computed key, DISTINCT, a start WHERE, ORDER BY) took no rung.
     chainGroupedFoldLevels:
       chainGroupedLevels === null
-        ? groupedSortedOrPaged(
+        ? (groupedSortedOrPaged(
             (c, cc) => detectChainGroupedFoldLevels(c, cc, groupedHopAggregate === null ? 1 : 2),
             fast,
             clauses,
-          )
+          ) ?? groupedSortedOrPaged(detectChainGroupedEdgeFold, fast, clauses))
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     chainStartGroupedFold:

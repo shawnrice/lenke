@@ -204,6 +204,10 @@ suite('chain fold family: TS vs native (item 2937)', () => {
         `max(${lastRel}.w) AS hi`,
         `avg(${lastRel}.w) AS m`,
         `count(DISTINCT ${lastRel}.w) AS d`,
+        // Item 2976: grouped by a FAR-node key.
+        `z.k AS g, count(*) AS c`,
+        `z.k AS g, sum(${lastRel}.w) AS s, max(${lastRel}.w) AS hi`,
+        `z.n % 3 AS g, avg(${lastRel}.w) AS m, count(DISTINCT ${lastRel}.w) AS d`,
       ]) {
         queries.push(`${match}${where === undefined ? '' : ` WHERE ${where}`} RETURN ${ret}`);
       }

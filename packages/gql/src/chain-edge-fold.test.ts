@@ -120,3 +120,74 @@ describe('edge-variable chains from walk counts (item 2973)', () => {
     }
   });
 });
+
+describe('edge-variable chains GROUPED by a far-node key (item 2976)', () => {
+  const g = build();
+  const bag = (rows: readonly unknown[]): string[] => rows.map((r) => JSON.stringify(r)).toSorted();
+  const patterns: [string, string][] = [
+    ['MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P)', 'r'],
+    ['MATCH (a:P)-[r1:E]->(b:P)-[r:E]->(z:Q)', 'r'],
+    ['MATCH (a:Q)<-[:E]-(b:P)-[r:F]->(z)', 'r'],
+    ['MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)<-[r:E]-(z:P)', 'r'],
+  ];
+  const wheres = ['', 'r.w > 0', 'r1.w IS NOT NULL AND r.w <> 2'];
+  const rets = [
+    'z.n % 4 AS g, count(*) AS c',
+    'z.n % 4 AS g, sum(r.w) AS s',
+    'z.n AS g, avg(r.w) AS m, count(r.w) AS c',
+    'z.n % 3 AS g, min(r.w) AS lo, max(r.w) AS hi',
+    'z.n % 2 AS g, count(DISTINCT r.w) AS d, sum(DISTINCT r.w) AS sd',
+    'z.n % 5 = 0 AS g, count(*) AS c, sum(r.w) AS s',
+  ];
+
+  for (const [pattern] of patterns) {
+    for (const where of wheres) {
+      if (where.includes('r1') && !pattern.includes('r1')) {
+        continue;
+      }
+
+      for (const ret of rets) {
+        const text = `${pattern}${where === '' ? '' : ` WHERE ${where}`} RETURN ${ret}`;
+
+        test(text, () => {
+          const oracle = `${pattern} WHERE ${where === '' ? '' : `${where} AND `}${ORACLE_NODE} RETURN ${ret}`;
+
+          expect(bag([...query(g, text)])).toEqual(bag([...query(g, oracle)]));
+        });
+      }
+    }
+  }
+
+  test('ordered and paged: the sort wrapper over the grouped rung', () => {
+    const tail = 'RETURN z.n AS g, sum(r.w) AS s ORDER BY s DESC, g LIMIT 4';
+    const pattern = 'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P)';
+
+    expect([...query(g, `${pattern} ${tail}`)]).toEqual([
+      ...query(g, `${pattern} WHERE ${ORACLE_NODE} ${tail}`),
+    ]);
+  });
+
+  test('not vacuous: more than one group, and the sums differ between groups', () => {
+    const rows = [
+      ...query(g, 'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN z.n % 4 AS g, sum(r.w) AS s'),
+    ] as { s: number }[];
+
+    expect(rows.length).toBeGreaterThan(2);
+    expect(new Set(rows.map((r) => r.s)).size).toBeGreaterThan(1);
+  });
+
+  test('the route: the grouped sum takes chainGroupedFoldLevels; a key reading the edge declines', () => {
+    expect(
+      routes('MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN z.n AS g, sum(r.w) AS s')
+        .chainGroupedFoldLevels,
+    ).not.toBeNull();
+
+    for (const text of [
+      'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN r.w AS g, count(*) AS c',
+      'MATCH (a:P)-[:E]->(b:P)-[r:E]->(z:P) RETURN a.n AS g, count(*) AS c',
+      'MATCH (a:P)-[r1:E]->(b:P)-[r:E]->(z:P) RETURN z.n AS g, sum(r1.w) AS s',
+    ]) {
+      expect(`${text} ${routes(text).chainGroupedFoldLevels === null}`).toBe(`${text} true`);
+    }
+  });
+});
