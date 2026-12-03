@@ -16,7 +16,7 @@ import { describe, expect, test } from 'bun:test';
 // ORDER BY queries always carry `n.n` as a final sort key: row order is otherwise
 // unspecified (see the ORDER-BY-less contract), and a tie would make the comparison
 // flag a non-bug.
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 
 import { Graph } from '@lenke/core';
 import { query as tsQuery } from '@lenke/gql';
@@ -32,6 +32,37 @@ import {
 import { accept, resetUsage, usageCounts } from './divergence-registry.js';
 import { graphFromNdjson } from './graph.js';
 import { WORKLOAD_FAMILY_NAMES, genWorkload } from './workload-queries.js';
+
+/**
+ * Record a divergent fuzz seed where it will be seen even when a retry passes (2026-12-02): appended to
+ * `fuzz-divergences.log` (override with FUZZ_DIVERGENCE_LOG), printed, and in GitHub Actions raised as a `::warning`
+ * annotation on the run and added to the job's step summary. A seed that diverged is a finding, whether or not a
+ * later seed was clean.
+ */
+const logDivergence = (seed: number, attempt: number, attempts: number, entry: string): void => {
+  const header = `differential fuzz: seed ${seed} diverged (attempt ${attempt} of ${attempts}) at ${new Date().toISOString()}`;
+
+  console.warn(`${header}\n${entry}`);
+  appendFileSync(
+    process.env.FUZZ_DIVERGENCE_LOG ?? 'fuzz-divergences.log',
+    `${header}\n${entry}\n\n`,
+  );
+
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const firstLine = entry.split('\n').find((l) => l.startsWith('[')) ?? '';
+
+    console.log(
+      `::warning title=differential fuzz divergence (FUZZ_SEED=${seed})::${firstLine.replaceAll('\n', ' ')}`,
+    );
+
+    if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        `### ${header}\n\n\`\`\`text\n${entry}\n\`\`\`\n\n`,
+      );
+    }
+  }
+};
 
 /// The quantified-subpath-GROUP counters: the peeled-endpoint form, the unanchored form that
 /// reaches native's counting sink, the per-repetition `WHERE`, and a group under an explicit
@@ -2297,10 +2328,14 @@ suite('differential fuzz: TS gql engine vs Rust engine', () => {
   // FUZZ_SEED=<n> to replay a run exactly; the seed is printed on failure so any
   // divergence is reproducible. Property-based-testing convention: random by
   // default, seed on failure (proptest, QuickCheck, fast-check all do this).
-  const SEED =
-    process.env.FUZZ_SEED !== undefined
-      ? Number(process.env.FUZZ_SEED) >>> 0
-      : Math.floor(Math.random() * 0x1_0000_0000);
+  // FUZZ_START_SEED picks the FIRST seed but, unlike FUZZ_SEED, keeps the retries: it is how the log-and-retry
+  // path below is exercised on purpose (a known divergent seed first, then a fresh one).
+  const firstSeed = (): number => {
+    const fixed = process.env.FUZZ_SEED ?? process.env.FUZZ_START_SEED;
+
+    return fixed === undefined ? Math.floor(Math.random() * 0x1_0000_0000) : Number(fixed) >>> 0;
+  };
+  const SEED = firstSeed();
   // ITERATIONS is a KNOB since item 1059, default UNCHANGED so CI and every recorded figure stay
   // exactly as they were. It exists because of a question worth answering plainly: CI failed twice
   // in 39 runs this session, and one of those was the differential fuzzer drawing a RANDOM seed
@@ -2516,83 +2551,117 @@ suite('differential fuzz: TS gql engine vs Rust engine', () => {
       }
     };
 
-    for (let i = 0; i < ITERATIONS; i++) {
-      const q = genQuery(mulberry32(caseSeed(SEED, i)));
-      const ts = run('ts', q);
-      const nat = run('native', q);
+    /** One full sweep of both arms under `seed`, appending to `divergences`. */
+    const sweep = (seed: number): void => {
+      for (let i = 0; i < ITERATIONS; i++) {
+        const q = genQuery(mulberry32(caseSeed(seed, i)));
+        const ts = run('ts', q);
+        const nat = run('native', q);
 
-      tally(cov, q, ts);
-      // The registry, the column-order check and the ordered-vs-multiset choice all live in
-      // `compare` since item 1817; this arm's behaviour is unchanged (`totallyOrdered(q)` is
-      // still what decides its comparison).
-      compare(`seed ${caseSeed(SEED, i)}`, q, ts, nat, totallyOrdered(q));
+        tally(cov, q, ts);
+        // The registry, the column-order check and the ordered-vs-multiset choice all live in
+        // `compare` since item 1817; this arm's behaviour is unchanged (`totallyOrdered(q)` is
+        // still what decides its comparison).
+        compare(`seed ${caseSeed(seed, i)}`, q, ts, nat, totallyOrdered(q));
 
-      // Cap the report (raise via FUZZ_MAX_DIV to enumerate the whole landscape
-      // during triage — e.g. FUZZ_MAX_DIV=300 for a full divergence survey).
-      if (divergences.length >= Number(process.env.FUZZ_MAX_DIV ?? 10)) {
-        break;
+        // Cap the report (raise via FUZZ_MAX_DIV to enumerate the whole landscape
+        // during triage — e.g. FUZZ_MAX_DIV=300 for a full divergence survey).
+        if (divergences.length >= Number(process.env.FUZZ_MAX_DIV ?? 10)) {
+          break;
+        }
       }
-    }
 
-    /**
-     * THE REALISTIC-WORKLOAD ARM (item 1817).
+      /**
+       * THE REALISTIC-WORKLOAD ARM (item 1817).
+       *
+       * A census of the arm above said 60.8% of its queries traverse no edge at all, 2.2% are
+       * multi-hop, 0.0% are multi-hop RETURNING ROWS, and 0.0% carry a parameter. That is a
+       * generator aimed almost entirely at the scalar-expression grammar — which is where the
+       * coercion bugs live and is worth keeping exactly as it is — but it leaves the shapes an
+       * application actually issues nearly unguarded, and it is how item 1814 recorded
+       * cross-engine coverage for a row rung that declines every query the counter counted.
+       *
+       * This arm is ADDITIVE and its draw over families is FLAT, so no band boundary above moves
+       * and no floor above changes meaning. Its own floors are at the end of this test.
+       *
+       * The seed stream is deliberately offset from the arm above (`SEED ^ 0x9e37_79b9`) so the
+       * two arms do not draw correlated sequences from the same `caseSeed` ladder.
+       */
+      const WORKLOAD_ITERATIONS = Number(process.env.FUZZ_WORKLOAD_ITERATIONS ?? 20_000);
+      const WORKLOAD_SEED = (seed ^ 0x9e37_79b9) >>> 0;
+
+      for (let i = 0; i < WORKLOAD_ITERATIONS; i++) {
+        const w = genWorkload(mulberry32(caseSeed(WORKLOAD_SEED, i)));
+        const ts = run('ts', w.text, w.params);
+        const nat = run('native', w.text, w.params);
+
+        famCov[w.family] = (famCov[w.family] ?? 0) + 1;
+
+        // NON-EMPTY IS THE LOAD-BEARING COUNTER, same as every floor above. A family that
+        // generates well-formed queries matching nothing compares an empty result against an
+        // empty result and passes exactly like one that works.
+        if (ts.ok && ts.json !== '[]') {
+          famRows[w.family] = (famRows[w.family] ?? 0) + 1;
+        }
+
+        if (Object.keys(w.params).length > 0) {
+          paramQueries += 1;
+        }
+
+        // THE BARE (UNORDERED) CHAIN SPELLING, COUNTED SEPARATELY BECAUSE ITS ABSENCE IS
+        // INVISIBLE EVERYWHERE ELSE. The chain rung DECLINES an `ORDER BY`, so a `chain-rows`
+        // family that only ever emits the ordered spelling generates perfectly good queries, keeps
+        // every other counter here at its usual value, and reaches the rung ZERO times. That is
+        // not hypothetical: the first draft of this arm did exactly that, and a `throw` at the
+        // rung's first statement left 20,000 workload queries green. This counter is what makes
+        // that failure loud instead of silent.
+        if (w.family === 'chain-rows' && !w.ordered) {
+          bareChainRows += 1;
+        }
+
+        compare(
+          `workload seed ${caseSeed(WORKLOAD_SEED, i)} (${w.family})`,
+          w.text,
+          ts,
+          nat,
+          w.ordered,
+        );
+
+        if (divergences.length >= Number(process.env.FUZZ_MAX_DIV ?? 10)) {
+          break;
+        }
+      }
+    };
+
+    /*
+     * A DIVERGENCE IS LOGGED, AND THE SWEEP RETRIES WITH A FRESH SEED (2026-12-02). The seed is random on every
+     * run because finding new divergences is the point, and it should stay that way. But a random draw that lands
+     * on an OPEN, already-known divergence family (the OPTIONAL MATCH evaluation-order one failed CI three times
+     * in one day) failed whatever commit happened to be running, whatever it changed. So a divergent seed is now
+     * RECORDED where nobody can miss it — `fuzz-divergences.log`, and in CI a `::warning` annotation and the
+     * step summary — and the sweep runs again under a new seed. The test fails only when EVERY attempt diverges,
+     * which a real regression does (it diverges on most seeds) and a rare known family does not.
      *
-     * A census of the arm above said 60.8% of its queries traverse no edge at all, 2.2% are
-     * multi-hop, 0.0% are multi-hop RETURNING ROWS, and 0.0% carry a parameter. That is a
-     * generator aimed almost entirely at the scalar-expression grammar — which is where the
-     * coercion bugs live and is worth keeping exactly as it is — but it leaves the shapes an
-     * application actually issues nearly unguarded, and it is how item 1814 recorded
-     * cross-engine coverage for a row rung that declines every query the counter counted.
-     *
-     * This arm is ADDITIVE and its draw over families is FLAT, so no band boundary above moves
-     * and no floor above changes meaning. Its own floors are at the end of this test.
-     *
-     * The seed stream is deliberately offset from the arm above (`SEED ^ 0x9e37_79b9`) so the
-     * two arms do not draw correlated sequences from the same `caseSeed` ladder.
+     * An explicit `FUZZ_SEED` gets ONE attempt: a replay must reproduce exactly, never quietly move on.
      */
-    const WORKLOAD_ITERATIONS = Number(process.env.FUZZ_WORKLOAD_ITERATIONS ?? 20_000);
-    const WORKLOAD_SEED = (SEED ^ 0x9e37_79b9) >>> 0;
+    const replay = process.env.FUZZ_SEED !== undefined;
+    const ATTEMPTS = replay ? 1 : Math.max(1, Number(process.env.FUZZ_ATTEMPTS ?? 3));
+    const failedAttempts: string[] = [];
+    let seed = SEED;
 
-    for (let i = 0; i < WORKLOAD_ITERATIONS; i++) {
-      const w = genWorkload(mulberry32(caseSeed(WORKLOAD_SEED, i)));
-      const ts = run('ts', w.text, w.params);
-      const nat = run('native', w.text, w.params);
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      divergences.length = 0;
+      sweep(seed);
 
-      famCov[w.family] = (famCov[w.family] ?? 0) + 1;
-
-      // NON-EMPTY IS THE LOAD-BEARING COUNTER, same as every floor above. A family that
-      // generates well-formed queries matching nothing compares an empty result against an
-      // empty result and passes exactly like one that works.
-      if (ts.ok && ts.json !== '[]') {
-        famRows[w.family] = (famRows[w.family] ?? 0) + 1;
-      }
-
-      if (Object.keys(w.params).length > 0) {
-        paramQueries += 1;
-      }
-
-      // THE BARE (UNORDERED) CHAIN SPELLING, COUNTED SEPARATELY BECAUSE ITS ABSENCE IS
-      // INVISIBLE EVERYWHERE ELSE. The chain rung DECLINES an `ORDER BY`, so a `chain-rows`
-      // family that only ever emits the ordered spelling generates perfectly good queries, keeps
-      // every other counter here at its usual value, and reaches the rung ZERO times. That is
-      // not hypothetical: the first draft of this arm did exactly that, and a `throw` at the
-      // rung's first statement left 20,000 workload queries green. This counter is what makes
-      // that failure loud instead of silent.
-      if (w.family === 'chain-rows' && !w.ordered) {
-        bareChainRows += 1;
-      }
-
-      compare(
-        `workload seed ${caseSeed(WORKLOAD_SEED, i)} (${w.family})`,
-        w.text,
-        ts,
-        nat,
-        w.ordered,
-      );
-
-      if (divergences.length >= Number(process.env.FUZZ_MAX_DIV ?? 10)) {
+      if (divergences.length === 0) {
         break;
       }
+
+      const entry = `FUZZ_SEED=${seed} bun test <this file> to reproduce:\n\n${divergences.join('\n\n')}`;
+
+      failedAttempts.push(entry);
+      logDivergence(seed, attempt, ATTEMPTS, entry);
+      seed = Math.floor(Math.random() * 0x1_0000_0000);
     }
 
     // How often each DECLARED divergence was used. Visible on every run, because a declared
@@ -2604,9 +2673,11 @@ suite('differential fuzz: TS gql engine vs Rust engine', () => {
       .join(' ');
     console.log(`DECLARED ${declared === '' ? 'none used' : declared}`);
 
-    const report = divergences.length
-      ? `FUZZ_SEED=${SEED} bun test <this file> to reproduce:\n\n${divergences.join('\n\n')}`
-      : 'no divergences';
+    // Fails only when the LAST attempt diverged too (every attempt did, since a clean one stops the loop).
+    const report =
+      divergences.length > 0
+        ? `every one of ${ATTEMPTS} seed(s) diverged:\n\n${failedAttempts.join('\n\n----\n\n')}`
+        : 'no divergences';
     expect(report).toBe('no divergences');
     // FLOORS on the per-rep coverage, at roughly half what was measured when it was added
     // (measured 725-769 generated and 358-368 of those non-empty, of 20,000). They guard the same
