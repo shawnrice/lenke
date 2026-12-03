@@ -507,6 +507,27 @@ const orderOverPaths = (text: string): boolean => {
   return o >= 0 && p < o;
 };
 
+/** Two JSON outcomes equal to item 2401's float contract: numbers within 1e-9 relative, everything else exact. */
+const withinPrecisionContract = (a: string, b: string): boolean => {
+  if (a.startsWith('ERR') || b.startsWith('ERR')) {
+    return false;
+  }
+
+  const close = (x: unknown, y: unknown): boolean => {
+    if (typeof x === 'number' && typeof y === 'number') {
+      return Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(x), Math.abs(y));
+    }
+
+    if (Array.isArray(x) && Array.isArray(y)) {
+      return x.length === y.length && x.every((v, i) => close(v, y[i]));
+    }
+
+    return JSON.stringify(x) === JSON.stringify(y);
+  };
+
+  return close(JSON.parse(a), JSON.parse(b));
+};
+
 const etypes = (r: () => number): string[] =>
   pick(r, [
     ['KNOWS'],
@@ -859,6 +880,22 @@ const walkCountChain = (r: () => number): Plan => {
   // other than ONE label, and its `weight`s are fractions, so only `min` / `max` pass the exactness gate. A branch
   // that met those by chance reached the rung about once a run, and a `bothE`-reads-one-side mutant survived six
   // seeds; this one meets them on purpose.
+  // THE DEDUP BRANCH (item 2957), for the edge branch's reason: a `dedup()` only shows in a `sum` / `mean` over a
+  // NUMBER (`age`) through single-label hops, and met by chance that reached the rung about once a run.
+  if (r() < 0.12) {
+    const vHops = Array.from({ length: 1 + Math.floor(r() * 3) }, () =>
+      make(pick(r, ['out', 'in', 'both'] as const), [pick(r, ['KNOWS', 'CREATED'])]),
+    );
+
+    return traversal(
+      V(),
+      ...(vHops as never[]),
+      dedupe(),
+      values('age'),
+      pick(r, [sum, mean, min, max])(),
+    );
+  }
+
   if (r() < 0.15) {
     const one = () => [pick(r, ['KNOWS', 'CREATED'])];
     const vHops = Array.from({ length: 1 + Math.floor(r() * 2) }, () =>
@@ -892,7 +929,8 @@ const walkCountChain = (r: () => number): Plan => {
   const hops = Array.from({ length: 2 + Math.floor(r() * 2) }, hop);
   // Item 2953: an adjacent `fold().unfold()` is REMOVED where it is the identity, so a quarter of these carry one
   // and native checks the rewritten answer.
-  const barrier = r() < 0.25 ? [fold(), unfold()] : [];
+  // Item 2957: a bare `dedup()` after the hops weights each reached vertex once; item 2953's barrier otherwise.
+  const barrier = pick(r, [[], [], [fold(), unfold()], [dedupe()]]);
   // Item 2954: an EDGE hop last, so `values` reads edge properties (`weight` is fractional here, so `sum` / `mean`
   // exercise the rung's exactness DECLINE and `min` / `max` its admission).
   const edgeTail =
@@ -1151,7 +1189,18 @@ suite('differential fuzz: gremlin (TS engine vs Rust ENGINE)', () => {
 
       // Both failing is acceptable — each rejects the query. A divergence is one
       // side succeeding, or both succeeding with different results.
-      if (ts !== native && !(ts.startsWith('ERR') && native.startsWith('ERR'))) {
+      // A FLOAT `sum` / `mean` IS COMPARED TO ITS PRECISION CONTRACT (item 2401), not to the bit: a fold over a
+      // different walk order re-associates, and CLAUDE.md says to compare to `n·ε·Σ|x|` (here 1e-9 relative, ~3
+      // orders above reassociation noise and far below a dropped row). Item 2957's generator branch surfaced
+      // `both(KNOWS,CREATED).in(KNOWS).outE(CREATED,KNOWS).values(weight).mean()` at 0.56 against
+      // 0.5600000000000002; every other result stays byte-strict.
+      const floatFold = /\.(?:sum|mean)\(\)$/.test(text);
+
+      if (
+        ts !== native &&
+        !(ts.startsWith('ERR') && native.startsWith('ERR')) &&
+        !(floatFold && withinPrecisionContract(ts, native))
+      ) {
         divergences.push(
           `[seed ${caseSeed(SEED, i)}] ${text}\n    ts:     ${ts}\n    native: ${native}`,
         );

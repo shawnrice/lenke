@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2957: SHIPPED (~500x, TS Gremlin) — `<vertex hops>.dedup().values(k).<sum|mean|min|max>()` takes item 2951's walk-count rung with each reached vertex weighted ONCE: `out()x3.dedup().values(n).sum()` 946-975 -> 1.8-1.9 ms. AND the Gremlin fuzzer now compares a float `sum` / `mean` to item 2401's precision contract, which it never did
+
+### THE CHANGE (`packages/gremlin/src/executor/walk-count-reduce.ts`)
+
+A bare `dedup()` (no `by`, no labels) after one or more vertex hops keeps each reached vertex once, so the weight
+`C(v)` becomes 1 wherever it is non-zero. The fold's exactness gate makes that sum's order irrelevant, so the
+answer is bit-identical. No fused walk took this shape, so any vertex chain is admitted. The post-hop parse moved
+into `afterHops` for the complexity cap.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                  PRE            POST
+    x3 dedup().values(n).sum()    974.7 / 945.8  1.8 / 1.9       answers identical
+    x3 values(n).max()  (ctl)      36.4 / 36.5 / 36.8   37.0 / 37.7 / 37.8   (alone, three rounds each)
+```
+
+The control reads ~2% higher post, consistently, which is under this instrument's ~10% noise floor. It now passes
+one more `afterHops` branch before declining. Recorded as measured, not called zero.
+
+### THE FUZZER, two changes
+
+1. **A dedup branch of its own.** Met by chance, a `dedup()` reached a numeric `sum` / `mean` through single-label
+   hops about once a run, and the weight-not-flattened mutant survived six seeds. A dedicated branch
+   (single-label hops, `dedup()`, `values('age')`) catches it on 6 of 6.
+2. **The precision contract for float folds.** The new branch shifted seed 1's stream, and the edge-tail form
+   then generated `both(KNOWS,CREATED).in(KNOWS).outE(CREATED,KNOWS).values(weight).mean()`. There TS answered
+   `0.56` and native `0.5600000000000002`: the GENERIC path in both engines, with walk orders that differ and a
+   re-associated fractional sum. That is item 2401's contract, which CLAUDE.md says to compare to (`closeEnough`,
+   1e-9 relative). The fuzzer compared bytes, so this class was a latent false positive that a seed could land
+   on. A result of a plan ending `.sum()` / `.mean()` is now compared within the contract; everything else stays
+   byte-strict. The dedup mutant is still caught 6 of 6 under it, since a wrong weight on integers moves the sum
+   by whole units.
+
+### TEETH
+
+`walk-count-reduce.test.ts`: five chains (`out`, `out` x3, `both` x2, `out.in`, `out(E,F)` x2), four reducers,
+with and without a start label. Each must take the rung and equal the generic pipeline as the exact double. Also
+tested: non-vacuity (the sum differs without `dedup()`), and declines for a `by`, a label, no hops, and a dedup
+before an edge hop.
+
+Mutants: the weight not flattened, 21 fail; `by` / labels admitted, 1 fail; no hops admitted, 0, which is
+REDUNDANT (the later `hops.length === 0` test refuses it, as at item 2954), so that guard was removed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3692 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2956: SHIPPED (~240x, TS Gremlin) — the tagged walk-count rung (items 2943-2950) takes a `both` run: `as(a).both().both().select(a).groupCount().by(k)` 799-802 -> 3.1-3.6 ms, with every tail, at start and middle tags
 
 ### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
@@ -134234,7 +134281,7 @@ recomputed 1, `path()` first admitted 1.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3636 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), `groupCount().by(traversal(values(k)))` 1550, `dedup().values(n).sum()` 985, ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
+## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), `groupCount().by(traversal(values(k)))` 1550, ~~`dedup().values(n).sum()` 985~~ item 2957 (1.9), ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
 
 ### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
 
@@ -134244,7 +134291,7 @@ native `bun test` 2465 / 0. No Rust change.
     x3 groupCount().by(traversal(values(k)))      1549.7   open
     x1 has(n,gt) x2 values(n).sum()                 25.3
     x3 has(n,gt) count()                             6.0
-    x3 dedup().values(n).sum()                     984.5   open
+    x3 dedup().values(n).sum()                     984.5   item 2957 (1.9)
     x3 limit(10).values(n)                           0.0
     x3 path().count()                             1108.2   item 2955 (0.0)
     x3 simplePath().count()                       1269.4   open

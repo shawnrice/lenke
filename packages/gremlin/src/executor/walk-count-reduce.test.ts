@@ -12,8 +12,10 @@ import { Graph } from '@lenke/core';
 import {
   Scope,
   V,
+  as_,
   both,
   bothE,
+  dedupe,
   hasLabel,
   identity,
   inE,
@@ -163,6 +165,61 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
         `${eName} ${multiLabel}`,
       );
       expect(exact(toArray(fused, multi), toArray(generic, multi))).toBe(true);
+    }
+  });
+
+  // Item 2957: a bare `dedup()` after the vertex hops — each reached vertex counts once.
+  for (const [chainName, chain] of [
+    ['out', () => [out('E')]],
+    ['out x3', () => [out('E'), out('E'), out('E')]],
+    ['both x2', () => [both('E'), both('E')]],
+    ['out.in', () => [out('E'), inV('E')]],
+    ['out(E,F) x2', () => [out('E', 'F'), out('E', 'F')]],
+  ] as const) {
+    for (const [reducerName, reducer] of reducers) {
+      for (const label of [undefined, 'Q']) {
+        test(`${label === undefined ? '' : `hasLabel(${label}) `}${chainName}.dedup().values(n).${reducerName}()`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const fused = traversal(...head, ...chain(), dedupe(), values('n'), reducer());
+          const generic = traversal(
+            ...head,
+            ...chain(),
+            identity(),
+            dedupe(),
+            values('n'),
+            reducer(),
+          );
+          const got = walkCountReduce(fused, g);
+          const want = toArray(generic, g);
+
+          expect(got).not.toBeUndefined();
+          expect(exact(got, want)).toBe(true);
+        });
+      }
+    }
+  }
+
+  test('dedup() is not vacuous: without it the sum differs (vertices are reached more than once)', () => {
+    const [withDedup] = toArray(
+      traversal(V(), out('E'), out('E'), dedupe(), values('n'), sum()),
+      g,
+    ) as number[];
+    const [without] = toArray(
+      traversal(V(), out('E'), out('E'), values('n'), sum()),
+      g,
+    ) as number[];
+
+    expect(withDedup).not.toBe(without);
+  });
+
+  test('dedup() declines: a by, a label, no hops, a dedup before an edge hop', () => {
+    for (const [i, plan] of [
+      traversal(V(), out('E'), dedupe().by('n'), values('n'), sum()),
+      traversal(V(), as_('a'), out('E'), dedupe('a'), values('n'), sum()),
+      traversal(V(), dedupe(), values('n'), sum()),
+      traversal(V(), out('E'), dedupe(), outE('E'), values('w'), sum()),
+    ].entries()) {
+      expect(`${i} ${walkCountReduce(plan, g) === undefined}`).toBe(`${i} true`);
     }
   });
 

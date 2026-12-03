@@ -36,7 +36,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
-  const { label, hops, edgeHop, key, reducer } = shape;
+  const { label, hops, edgeHop, distinct, key, reducer } = shape;
 
   // THE MULTI-TYPE GUARD (`hopChainShape`'s): a hop naming other than one label reads several buckets, and an edge
   // carrying two of them would be walked twice where the generic pipeline walks it once.
@@ -76,6 +76,12 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     }
 
     c = next;
+  }
+
+  if (distinct) {
+    for (let v = 0; v < n; v += 1) {
+      c[v] = c[v] === 0 ? 0 : 1;
+    }
   }
 
   return edgeHop === undefined
@@ -229,6 +235,38 @@ const headOf = (
   return maybeLabel.labels.length === 1 ? { label: maybeLabel.labels[0], next: 2 } : undefined;
 };
 
+/**
+ * What follows the vertex hops: a bare `dedup()` (item 2957), an edge hop (item 2954), or nothing, in which case the
+ * vertex chain must be one the fused values walk declines. `consumed` is how many steps it took.
+ */
+const afterHops = (
+  tailHop: Step | undefined,
+  hops: readonly HopStep[],
+): { edgeHop: EdgeHopStep | undefined; distinct: boolean; consumed: number } | undefined => {
+  // Item 2957: a bare `dedup()` (no `by`, no labels) right after the vertex hops keeps each reached vertex once, so
+  // its weight is 1, not `C(v)`. Any chain of one or more vertex hops: no fused walk takes this shape.
+  // (A bare `V().dedup()` is refused later by `hops.length === 0`; a check here survived its mutant: redundant.)
+  if (tailHop?.kind === 'dedupe' && bare(tailHop)) {
+    return { edgeHop: undefined, distinct: true, consumed: 1 };
+  }
+
+  if (tailHop?.kind === 'outE' || tailHop?.kind === 'inE' || tailHop?.kind === 'bothE') {
+    // A bare `V().outE()` (no vertex hop) is refused later by the `hops.length === 0` test; a check here was a
+    // surviving mutant, i.e. redundant.
+    return bare(tailHop, ['labels'])
+      ? { edgeHop: tailHop, distinct: false, consumed: 1 }
+      : undefined;
+  }
+
+  // ONLY THE VERTEX CHAINS THE FUSED VALUES WALK DECLINES (`hop-chain-values.ts`: any `both`, or a hop naming other
+  // than one edge label), and two hops or more. So this rung, tried before that walk, takes nothing it answers.
+  if (hops.length < 2 || !hops.some((h) => h.kind === 'both' || h.labels.length !== 1)) {
+    return undefined;
+  }
+
+  return { edgeHop: undefined, distinct: false, consumed: 0 };
+};
+
 const shapeOf = (
   plan: Plan,
 ):
@@ -236,6 +274,8 @@ const shapeOf = (
       label: string | undefined;
       hops: readonly HopStep[];
       edgeHop: EdgeHopStep | undefined;
+      /** Item 2957: a bare `dedup()` after the vertex hops — each reached vertex counts ONCE. */
+      distinct: boolean;
       key: string;
       reducer: Reducer;
     }
@@ -267,24 +307,15 @@ const shapeOf = (
 
   // Item 2954: an EDGE hop last (`outE` / `inE` / `bothE`), whose `values(k)` reads the EDGES, after at least one
   // vertex hop (a bare `V().outE()` is the one-hop edge walks' shape, not this one's).
-  const tailHop = steps[i];
-  let edgeHop: EdgeHopStep | undefined;
+  const after = afterHops(steps[i], hops);
 
-  if (tailHop?.kind === 'outE' || tailHop?.kind === 'inE' || tailHop?.kind === 'bothE') {
-    // A bare `V().outE()` (no vertex hop) is refused below by the `hops.length === 0` test; a check here was a
-    // surviving mutant, i.e. redundant.
-    if (!bare(tailHop, ['labels'])) {
-      return undefined;
-    }
-
-    edgeHop = tailHop;
-    i += 1;
-  } else if (hops.length < 2 || !hops.some((h) => h.kind === 'both' || h.labels.length !== 1)) {
-    // ONLY THE VERTEX CHAINS THE FUSED VALUES WALK DECLINES (`hop-chain-values.ts`: any `both`, or a hop naming
-    // other than one edge label), and two hops or more. So this rung, tried before that walk, takes nothing it
-    // answers.
+  if (after === undefined) {
     return undefined;
   }
+
+  const { edgeHop, distinct } = after;
+
+  i += after.consumed;
 
   const [values, reduce, ...rest] = steps.slice(i);
 
@@ -302,5 +333,5 @@ const shapeOf = (
     return undefined;
   }
 
-  return { label, hops, edgeHop, key: values.keys[0], reducer: reduce.kind };
+  return { label, hops, edgeHop, distinct, key: values.keys[0], reducer: reduce.kind };
 };
