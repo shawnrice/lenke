@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2939: SHIPPED (spelling gap, ~36x, TS Gremlin) — `group().by(k).by(count())` is `groupCount().by(k)` and now costs the same: three hops 1356-1387 -> 37.5-37.9 ms (`groupCount().by(k)`: 37.8-38.3). OPEN, from the same census: `group().by(k).by(values(n).sum())` 1533-1613 ms and `.by(values(n).max())` 1461-1501, against 33-38 for the ungrouped `values(n).sum()` / `.max()`
+
+### FOUND BY the first TS Gremlin census of the chain questions GQL's level folds answer (items 2918-2938)
+
+```text
+    x3 values(n).sum() / .max() / .mean()       33.0 / 37.9 / 32.5   (fused)
+    x3 count()                                     0.0
+    x3 values(k).dedupe().count()                 39.5
+    x3 groupCount().by(k)                          38.2
+    x3 group().by(k).by(count())                1459.5   <- THIS ITEM (the same question)
+    x3 group().by(k).by(values(n).sum())        1612.7   open
+    x3 group().by(k).by(values(n).max())        1461.0   open
+```
+
+`packages/native/gremlin-census-2939.ts` is the probe.
+
+### THE EQUIVALENCE, MEASURED BEFORE THE GATE TOOK IT
+
+On a fixture holding a stored null key, ABSENT keys, `[1, 2]` and its look-alike `'[n1,n2,]'`, `5`/`'5'`-style
+duplicates and `true`, both spellings were identical as ARRAYS (the Map's first-seen order is part of the answer).
+That held unfused at the scan, fused over two hops, and through the generic pipeline (`identity()` between the
+hops): every value, the stored-null bucket, the absent-key omission, the order, and the count's `number` type.
+
+### THE CHANGE (`packages/gremlin/src/executor/index.ts`)
+
+`asGroupCountByKey`, the gate item 1856 fixed for `groupCount`'s own two spellings, also claims a `group` step
+whose `groupByCountKey` matches. That needs exactly two modulators: a PROPERTY key, then a traversal that is a bare
+`count()`. `count(local)` counts something else, and the legacy `group({ keyBy, valueBy })` config is refused, as
+the gate already refuses an ambiguous mix. It rewrites to the same `values(k)` plan.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 3, two alternated rounds)
+
+```text
+                                           PRE              POST
+    x3 group().by(k).by(count())           1355.6 / 1386.5  37.9 / 37.5
+    x3 groupCount().by(k)  (ctl)             38.3 /   37.8  38.3 / 37.8
+```
+
+### TEETH
+
+`group-count-by-spelling.test.ts`:
+
+- the new spelling equals `groupCount().by(k)` as an ARRAY at the scan and one, two and three hops, over a present
+  key and one most vertices lack (non-vacuity asserted);
+- the gate claims it and rewrites it to `groupCount`'s own plan;
+- the gate refuses five look-alikes: a non-key key-by, a counted TRAVERSAL value-by, `count(Scope.local)`, one
+  `by`, three `by`s.
+
+Mutants, whole gremlin suite, 16G cap, clean baseline (3208 / 0). Each fails only the gate tests, as
+`perf-gate-needs-its-own-test` predicts for an answer-equivalent route:
+
+```text
+    any one-step value-by admitted        1 fail
+    count(local) admitted                 1 fail
+    the group spelling never claimed      1 fail
+    three bys admitted                    1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3208 / 0; `bun run fuzz` 57 / 0
+(its Gremlin fuzzer included); native `bun test` 2464 / 0. No Rust change.
+
 ## Item 2938: SHIPPED (5-12x, TS GQL) — the far-keyed grouped level fold takes ONE-hop groups that `groupedHopAggregate` declines: at 200,000 nodes, `RETURN z.n % 10 AS g, sum(z.n)` 491 -> 39 ms, `count(DISTINCT z.n)` 765-785 -> 80-83, `sum(DISTINCT)` 748-800 -> 74-75, behind a start WHERE 294-297 -> 57-60, an ordered top 5 480-498 -> 46-47. OPEN: the shapes `groupedHopAggregate` DOES answer (`z.k AS g, sum(z.n)` 229-250 ms) would be ~5x faster on the fold too: a precedence change against its pinned admission tests
 
 ### THE CHANGE

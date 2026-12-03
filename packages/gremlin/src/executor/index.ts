@@ -2594,6 +2594,31 @@ const assertPlanIsSatisfiable = (plan: Plan): void => {
  * so it declines rather than guessing.
  */
 /**
+ * The property key of a `group().by(<key>).by(count())`, else `undefined` (item 2939). Exactly two modulators: a
+ * PROPERTY key, then a traversal that is a bare `count()` (no scope: `count(local)` counts something else). The
+ * legacy `group({ keyBy, valueBy })` config is refused, as `asGroupCountByKey` refuses an ambiguous mix.
+ */
+const groupByCountKey = (step: Extract<Step, { kind: 'group' }>): string | undefined => {
+  const bys = step.bys ?? [];
+
+  if (step.keyBy !== undefined || step.valueBy !== undefined || bys.length !== 2) {
+    return undefined;
+  }
+
+  const [keyBy, valueBy] = bys;
+
+  if (keyBy.kind !== 'key' || valueBy.kind !== 'traversal') {
+    return undefined;
+  }
+
+  const [only, ...rest] = valueBy.plan.steps;
+
+  return rest.length === 0 && only?.kind === 'count' && only.scope === undefined
+    ? keyBy.key
+    : undefined;
+};
+
+/**
  * EXPORTED FOR ITS OWN TEST, like `dropUnreadPathVar` on the GQL side — a route choice is
  * ANSWER-EQUIVALENT, so no value test can see it. Item 1856's four gate mutants all SURVIVED the
  * answer tests for exactly that reason: rejecting the modulator spelling, admitting a non-`key`
@@ -2603,6 +2628,17 @@ const assertPlanIsSatisfiable = (plan: Plan): void => {
  */
 export const asGroupCountByKey = (plan: Plan): { plan: Plan } | undefined => {
   const last = plan.steps[plan.steps.length - 1];
+  const groupKey = last?.kind === 'group' ? groupByCountKey(last) : undefined;
+
+  // `group().by(k).by(count())` IS `groupCount().by(k)` (item 2939): measured identical on the generic and fused
+  // paths alike — every value, the stored-null bucket, the absent-key omission, the Map's first-seen order and
+  // the count's type — and it cost 1460 ms against 38 at three hops, because only the `groupCount` spelling was
+  // recognised here. CLAUDE.md's equivalent-spelling class, on the Gremlin side.
+  if (groupKey !== undefined) {
+    return {
+      plan: withSteps(plan, [...plan.steps.slice(0, -1), { kind: 'values', keys: [groupKey] }]),
+    };
+  }
 
   if (last?.kind !== 'groupCount') {
     return undefined;

@@ -21,7 +21,18 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { V, groupCount, hasLabel, in_ as inV, out, toArray, traversal } from '../index.js';
+import {
+  Scope,
+  V,
+  count,
+  group,
+  groupCount,
+  hasLabel,
+  in_ as inV,
+  out,
+  toArray,
+  traversal,
+} from '../index.js';
 import { asGroupCountByKey } from './index.js';
 
 const build = (): Graph => {
@@ -190,5 +201,70 @@ describe('the route gate', () => {
 
   test('refuses a plan whose last step is not a groupCount', () => {
     expect(claims(traversal(V(), out('E')))).toBe(false);
+  });
+});
+
+/**
+ * Item 2939: `group().by(k).by(count())` IS `groupCount().by(k)`, and costs the same. Measured identical on every
+ * route before the gate took it: values, the stored-null bucket, the absent-key omission, the Map's first-seen
+ * order and the count's type. Compared as ARRAYS, because the Map's order is part of its answer. It cost 1460 ms
+ * against `groupCount`'s 38 over three hops, the gate recognising only the `groupCount` spelling.
+ */
+describe('group().by(k).by(count()) is the groupCount spelling (item 2939)', () => {
+  test('agrees with groupCount().by(k) on entries AND order, at every width', () => {
+    const g = build();
+
+    for (const prefix of [[], [out('E')], [out('E'), out('E')], [out('E'), out('E'), out('E')]]) {
+      for (const key of ['k', 'miss']) {
+        const a = entries(g, traversal(V(), ...prefix, groupCount().by(key)));
+        const b = entries(g, traversal(V(), ...prefix, group().by(key).by(count())));
+
+        expect(a.length).toBeGreaterThan(0);
+        expect(JSON.stringify(b)).toBe(JSON.stringify(a));
+      }
+    }
+  });
+
+  const claims = (plan: Parameters<typeof toArray>[0]): boolean =>
+    asGroupCountByKey(plan) !== undefined;
+
+  test("the gate claims it, and rewrites it to the groupCount spelling's own plan", () => {
+    const viaGroup = asGroupCountByKey(
+      traversal(V(), out('E'), out('E'), group().by('k').by(count())),
+    );
+    const viaCount = asGroupCountByKey(traversal(V(), out('E'), out('E'), groupCount().by('k')));
+
+    expect(viaGroup).not.toBeUndefined();
+    expect(JSON.stringify(viaGroup?.plan.steps)).toBe(JSON.stringify(viaCount?.plan.steps));
+  });
+
+  test('the gate refuses look-alikes: a non-key by, a counted TRAVERSAL, count(local), one by, three bys', () => {
+    for (const plan of [
+      traversal(
+        V(),
+        out('E'),
+        group()
+          .by(traversal(out('E'), count()))
+          .by(count()),
+      ),
+      traversal(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(traversal(out('E'), count())),
+      ),
+      traversal(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(traversal(count(Scope.local))),
+      ),
+      traversal(V(), out('E'), group().by('k')),
+      traversal(V(), out('E'), group().by('k').by(count()).by('k')),
+    ]) {
+      expect(claims(plan)).toBe(false);
+    }
   });
 });
