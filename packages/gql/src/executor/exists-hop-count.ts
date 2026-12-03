@@ -24,6 +24,7 @@ import type { Graph } from '@lenke/core';
 import type { Expr, NodePattern } from '../ast.js';
 import { compilePredicate } from './core.js';
 import type { Params } from './core.js';
+import { existsChainNodeCount } from './exists-chain-count.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { predFor } from './inline-gate.js';
@@ -293,5 +294,10 @@ export const bareNodeCount = <T>(spec: {
 
   const walk = walkOf(start, rowOf, preds, cstart as never);
 
-  return existsHopNodeCount(start, where, rowOf, inStart, walk) ?? walk;
+  // Item 2985: a multi-hop `EXISTS` chain, from the chain's backward walk counts.
+  return (
+    existsHopNodeCount(start, where, rowOf, inStart, walk) ??
+    existsChainNodeCount(start, where, rowOf, inStart, walk) ??
+    walk
+  );
 };

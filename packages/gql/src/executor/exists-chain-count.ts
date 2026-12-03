@@ -1,0 +1,92 @@
+/**
+ * Item 2985: `MATCH (a[:L]) WHERE [NOT] EXISTS { (a)-[:S]->(b)-[:T]->(:M) … } RETURN count(*)` — an `EXISTS` over a
+ * plain CHAIN of two or more hops — from the backward walk counts of the chain (`walksFromStart`): `a` has a match
+ * exactly when it has at least one walk, so the count is the number of `L` starts with `f(a) > 0` (or `= 0` under
+ * `NOT`). One O(k · |E|) pass over the cached tables, where the general path ran the subquery per candidate (93 ms
+ * at 50,000 vertices for two hops). The ONE-hop form is `existsHopNodeCount`'s closed form (item 2163).
+ *
+ * Every pattern variable inside the subquery other than `a` is LOCAL to it, so only a REPEATED one (an equality the
+ * walk count cannot see) or one equal to `a` (a closed walk) changes the question: both decline. The chain's own
+ * shape rules are `chainShapeOf`'s: plain hops of one named type, plain nodes with single-name labels.
+ */
+import type { Graph } from '@lenke/core';
+
+import type { Clause, Expr, NodePattern } from '../ast.js';
+import { chainShapeOf, walksFromStart } from './chain-shape.js';
+import type { Params } from './core.js';
+import type { InlinePred } from './inline-gate.js';
+
+type CountOf<T> = (graph: Graph, params: Params) => T;
+
+/** The chain an `EXISTS` (peeled of one `NOT`) asks about from `startVar`, or `undefined`. */
+const existsChainOf = (
+  where: Expr | undefined,
+  startVar: string,
+): { chain: NonNullable<ReturnType<typeof chainShapeOf>>; negated: boolean } | undefined => {
+  const negated = where?.kind === 'not';
+  const inner = negated ? where.expr : where;
+
+  if (inner?.kind !== 'exists' || inner.where !== undefined || inner.patterns.length !== 1) {
+    return undefined;
+  }
+
+  const [pattern] = inner.patterns;
+
+  if (pattern.start.variable !== startVar) {
+    return undefined;
+  }
+
+  const names = pattern.segments
+    .flatMap(({ rel, node }) => [rel.variable, node.variable])
+    .filter((v): v is string => v !== undefined);
+
+  if (names.includes(startVar) || new Set(names).size !== names.length) {
+    return undefined;
+  }
+
+  const match: Clause = { kind: 'match', optional: false, patterns: [pattern] };
+  const chain = chainShapeOf(match, 2);
+
+  return chain === null ? undefined : { chain, negated };
+};
+
+export const existsChainNodeCount = <T>(
+  start: NodePattern,
+  where: Expr | undefined,
+  rowOf: (n: number) => T,
+  inStart: InlinePred | null | undefined,
+  walk: CountOf<T> | null,
+): CountOf<T> | undefined => {
+  const { variable, label } = start;
+
+  if (
+    variable === undefined ||
+    inStart !== undefined ||
+    walk === null ||
+    (label !== undefined && label.kind !== 'label')
+  ) {
+    return undefined;
+  }
+
+  const found = existsChainOf(where, variable);
+
+  if (found === undefined) {
+    return undefined;
+  }
+
+  const { chain, negated } = found;
+  const outer = label?.name;
+
+  return (graph) => {
+    const { f, order } = walksFromStart(graph, chain.levels, chain.startLabel);
+    let n = 0;
+
+    for (let v = 0; v < order.length; v += 1) {
+      if ((outer === undefined || order[v].labels.has(outer)) && f[v] > 0 !== negated) {
+        n += 1;
+      }
+    }
+
+    return rowOf(n);
+  };
+};

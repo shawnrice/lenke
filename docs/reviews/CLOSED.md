@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2985: SHIPPED (~42x, TS GQL) — `MATCH (a[:L]) WHERE [NOT] EXISTS { <plain chain of 2+ hops from a> } RETURN count(*)` from the chain's backward walk counts: 93-94 -> 2.2-2.3 ms. The last census-2982 row; that census is DONE. Lead recorded: the ONE-hop form with a LABELLED far end (`EXISTS { (a)-[:E]->(:Q) }`, 15.9 ms) is not the one-hop closed form's (it needs an unlabelled far end)
+
+### THE CHANGE
+
+`existsChainNodeCount` (`packages/gql/src/executor/exists-chain-count.ts`, new) sits beside item 2163's one-hop
+closed form in `bareNodeCount`: `existsHopNodeCount(...) ?? existsChainNodeCount(...) ?? walk`. It has to go THERE.
+This `count(*)` is answered early in the ladder by `bareNodeCount`'s per-row walk, so a late slot would never be
+reached.
+
+`a` has a match exactly when `walksFromStart(levels)` gives it at least one walk. So the count is the number of outer
+`L` starts with `f(a) > 0`, or `= 0` under `NOT`: one O(k · |E|) pass over the cached tables.
+
+The subquery's other variables are local to it, so only a REPEATED one, or one naming `a`, changes the question,
+and both decline. An uncorrelated subquery (one not starting at `a`) declines. So does a subquery `WHERE`.
+
+AN IMPORT CYCLE, AND THE MOVE THAT BREAKS IT. `chain-fold-levels.ts` imports `shortcuts.ts`, and `bareNodeCount`
+sits under it, so importing the fold module from the EXISTS rung was a cycle (`import/no-cycle`). `Level`,
+`levelOf`, `ChainShape`, `chainShapeOf` and `walksFromStart` moved VERBATIM to `chain-shape.ts`, which imports
+only `csr-cache` and `hop-sides`. `chain-fold-levels.ts` re-exports the three it exported before, so no importer
+changed.
+
+### MEASURED (TS GQL, `gql-census-2982.ts`, each row ALONE, arms alternated; the PRE arm is the tree before the move)
+
+```text
+                                 PRE          POST
+    EXISTS 2-hop filter count    94.1 / 93.5  2.3 / 2.2     45581 both
+    EXISTS 1-hop filter (ctl)    15.6 / 15.7  15.9 / 15.2   (not this rung: see the lead above)
+    3h max(z.n)  (ctl)            4.9 / 5.1   8.0 / 4.9     (one 8.0 reading, 4.9 on the repeat)
+```
+
+### TEETH
+
+`exists-chain-count.test.ts` covers:
+
+- four outer starts × five chains × `EXISTS` / `NOT EXISTS`, each compared against the general path (reached by a
+  vacuous subquery `WHERE`). The chains include an inner start label, an `in` hop, an `F` segment and three hops;
+- non-vacuity: both outcomes occur, and they sum to the label count;
+- a repeated inner variable and a start-naming one;
+- two UNCORRELATED subqueries.
+
+Mutants, 16G cap:
+
+```text
+    NOT ignored                 21 fail     outer label ignored          24 fail
+    repeated / start var        1 fail     inner start label ignored     4 fail
+    uncorrelated start          0 -> 1 fail (the uncorrelated cases were added for it)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7001 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2979 / 0. No Rust change.
+
 ## Item 2984: SHIPPED (~40x, TS GQL) — a quantified hop of depth <= 2 GROUPED by the far node, from per-length walk counts with the depth-2 self-loop correction under `trail`: `MATCH (a:Q)-[:E]->{1,2}(z:P) RETURN z.k, count(*)` 202-207 -> 4.7-5.3 ms. Census-2982's var-length row
 
 ### THE CHANGE (`packages/gql/src/executor/var-length-grouped.ts`, new)
@@ -134262,14 +134313,14 @@ THE PARITY MATRIX gains nine far-keyed start-aggregate rows: native `bun test` 2
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6891 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
 (no divergence logged). No Rust change.
 
-## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: ~~a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538~~ item 2983 (86 / 22 ms), ~~a grouped var-length `{1,2}` 198~~ item 2984 (5 ms), a 2-hop `EXISTS` filter 93
+## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: ~~a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538~~ item 2983 (86 / 22 ms), ~~a grouped var-length `{1,2}` 198~~ item 2984 (5 ms), ~~a 2-hop `EXISTS` filter 93~~ item 2985 (2.2 ms)
 
 ### FOUND BY a third TS GQL census (`packages/native/gql-census-2982.ts`, 50,000 nodes, fanout 4)
 
 ```text
     UNION ALL grouped                     29.1
     EXISTS 1-hop filter count             16.1
-    EXISTS 2-hop filter count             92.6   open
+    EXISTS 2-hop filter count             92.6   TAKEN by item 2985 (2.2 ms)
     NOT EXISTS 1-hop grouped              16.2
     var-length 1..2 grouped              198.4   TAKEN by item 2984 (5 ms)
     var-length 1..3 count                  3.1

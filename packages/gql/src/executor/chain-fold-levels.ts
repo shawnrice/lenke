@@ -1,6 +1,8 @@
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Expr, NodePattern, PathPattern, Projection, RelPattern } from '../ast.js';
+import type { Clause, Expr, Projection } from '../ast.js';
+import { chainShapeOf, walksFromStart } from './chain-shape.js';
+import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
@@ -96,40 +98,6 @@ import { propOf } from './values.js';
  */
 /** The evaluation environment the fold's argument reads — one binding, reused per vertex. */
 type FoldEnv = { binding: Map<string, unknown>; params: Params; graph: Graph };
-
-type Level = {
-  readonly type: string;
-  readonly forward: boolean;
-  readonly label: string | undefined;
-};
-
-/** One named edge type in one direction with nothing else on it — `chain-projection`'s own rule. */
-const levelOf = (rel: RelPattern, node: NodePattern): Level | null => {
-  if (!plainRel(rel) || rel.variable !== undefined || !plainNode(node)) {
-    return null;
-  }
-
-  const { label } = node;
-
-  // A label EXPRESSION (a disjunction, a negation) is refused: this walks one name per level.
-  if (label !== undefined && label.kind !== 'label') {
-    return null;
-  }
-
-  const dir = rel.direction;
-
-  if (dir !== 'out' && dir !== 'in') {
-    return null;
-  }
-
-  const types = rel.label;
-
-  if (types?.kind !== 'label') {
-    return null;
-  }
-
-  return { type: types.name, forward: dir === 'out', label: label?.name };
-};
 
 /**
  * The multiplicity vector after walking every level.
@@ -315,87 +283,6 @@ const endpointAdjust = (
   }
 
   return out;
-};
-
-/**
- * The pattern-side admission, shared by both detectors in this module (item 2012).
- *
- * ONE READER, because `chain-projection.ts` warns twice that two copies of one shape rule is how
- * the far endpoint ended up on a per-edge tally. It is deliberately NARROWER than
- * `detectChainProjection`'s: no relationship variable, no inline properties, no union types,
- * single-name labels — so everything it refuses falls to the existing rungs unchanged.
- */
-export type ChainShape = {
-  readonly levels: readonly Level[];
-  readonly startLabel: string | undefined;
-  readonly pattern: PathPattern;
-};
-
-/**
- * THE DEPTH FLOOR IS THE CALLER'S, NOT THE SHAPE'S (item 2420), and it is a parameter because
- * making it `< 1` here broke THREE other detectors at once.
- *
- * `chainShapeOf` has four callers — `detectChainStarCount`, `detectChainDistinctLevels`,
- * `detectChainFoldLevels` and `detectChainGroupedLevels` — and admitting one hop in the shared
- * function handed one-hop shapes to all four. Measured as 14 test failures: `count(*)` moved onto
- * `chainStarCount` (breaking items 179/181/2194's seeding and selectivity locks) and a one-hop
- * `DISTINCT` moved onto `chainDistinctLevels` (breaking two route rows). Only the FOLD was priced
- * for one hop, so only the fold asks for it.
- *
- * Depth is a POLICY about which rung should serve a width, not a fact about whether the pattern is
- * a plain chain — which is what this function is for.
- */
-export const chainShapeOf = (m: Clause, minSegments = 2): ChainShape | null => {
-  if (
-    m.kind !== 'match' ||
-    m.optional ||
-    m.patterns.length !== 1 ||
-    // NO CARRIED `WHERE`: the existing rungs carry one, this reader does not, so a filtered chain
-    // declines to them rather than being walked without its filter.
-    m.where !== undefined
-  ) {
-    return null;
-  }
-
-  const [pattern] = m.patterns;
-
-  /*
-   * **THE PATH MODE IS DELIBERATELY NOT CHECKED, and checking it declined EVERY query** when
-   * this module was written (item 2010): the parser stamps `mode: 'trail'` and `selector: 'walk'` as
-   * DEFAULTS, so `mode !== undefined` is false for nothing at all. And `mode === 'trail'` would be
-   * wrong too — mode is IRRELEVANT without a quantifier, on two independent pieces of evidence.
-   * `CLOSED.md`: "the restrictors apply per REPETITION of a quantifier … and a quantifier is declined
-   * by `plainRel`", which `levelOf` enforces; and the engine's own `count(d.n)` over a default
-   * (`mode: trail`) 3-hop chain reads **625000 = 5000 × 5³ exactly**, the WALK count.
-   */
-  if (
-    pattern.segments.length < minSegments ||
-    pattern.pathVar !== undefined ||
-    (pattern.selector ?? 'walk') !== 'walk' ||
-    !plainNode(pattern.start)
-  ) {
-    return null;
-  }
-
-  const startLabelExpr = pattern.start.label;
-
-  if (startLabelExpr !== undefined && startLabelExpr.kind !== 'label') {
-    return null;
-  }
-
-  const levels: Level[] = [];
-
-  for (const seg of pattern.segments) {
-    const level = levelOf(seg.rel, seg.node);
-
-    if (level === null) {
-      return null;
-    }
-
-    levels.push(level);
-  }
-
-  return { levels, startLabel: startLabelExpr?.name, pattern };
 };
 
 /**
@@ -1429,73 +1316,6 @@ const foldLevel = (pass: FoldPass): unknown => {
   // not a sentinel. `have` distinguishes "no reached vertex had a non-null value" from "the minimum
   // happens to be falsy".
   return have ? best : null;
-};
-
-/**
- * Walks FROM each start, by running the recurrence BACKWARD (item 2013).
- *
- * **`levelWalk` ANSWERS "HOW MANY WALKS END HERE"; A GROUPED COUNT KEYED ON THE START NEEDS "HOW
- * MANY WALKS BEGIN HERE".** Same recurrence, traversed the other way, reusing the same per-level CSR
- * tables and the same label masks rather than a second mechanism:
- *
- * ```text
- *     f_k(v) = [v matches L_k] ? 1 : 0
- *     f_i(v) = [v matches L_i] * sum over v -> x of type t_{i+1} of f_{i+1}(x)
- * ```
- *
- * THE EDGE DIRECTION IS UNCHANGED; only the ACCUMULATION reverses. Each step still reads `v`'s
- * out-edges of the level's own type (`csrFor(graph, !forward, [type])`, the same table `levelWalk`
- * uses) and sums the NEXT level's values at their targets. Reversing the TABLES instead would answer
- * a mirror-image question on any graph that is not symmetric — the defect item 2004's
- * `direction-ignored` mutant exists to catch.
- */
-const walksFromStart = (
-  graph: Graph,
-  levels: readonly Level[],
-  startLabel: string | undefined,
-  // Item 2928: a per-far-vertex WEIGHT in place of 1, indexed by the same `order`. Seeded with `x(z)` the
-  // recurrence answers `Σ over the walks from v of x(end)`, not just their count.
-  seed?: Float64Array,
-): { f: Float64Array; order: readonly Vertex[] } => {
-  const first = csrFor(graph, !levels[0].forward, [levels[0].type]);
-  const n = first.order.length;
-  const last = levels[levels.length - 1].label;
-  let f = new Float64Array(n);
-  let prev = new Float64Array(n);
-
-  for (let v = 0; v < n; v += 1) {
-    f[v] = last === undefined || first.order[v].labels.has(last) ? (seed?.[v] ?? 1) : 0;
-  }
-
-  for (let i = levels.length - 1; i >= 0; i -= 1) {
-    const level = levels[i];
-    const { off, nbr, order } = csrFor(graph, !level.forward, [level.type]);
-    // Position `i` is entered by level `i`'s edge, so stepping OUT of position `i - 1` reads level
-    // `i`'s type and tests position `i - 1`'s own label — the start's at `i === 0`.
-    const hereLabel = i === 0 ? startLabel : levels[i - 1].label;
-    const swap = prev;
-
-    prev = f;
-    f = swap;
-    f.fill(0);
-
-    for (let v = 0; v < n; v += 1) {
-      if (hereLabel !== undefined && !order[v].labels.has(hereLabel)) {
-        continue;
-      }
-
-      const end = off[v + 1];
-      let acc = 0;
-
-      for (let k = off[v]; k < end; k += 1) {
-        acc += prev[nbr[k]];
-      }
-
-      f[v] = acc;
-    }
-  }
-
-  return { f, order: first.order };
 };
 
 /**
@@ -3786,3 +3606,6 @@ export const detectReversedStartGroupedFold = (
 
   return reversed === null ? null : detectChainStartGroupedFold([reversed, clauses[1]], compiled);
 };
+
+export { chainShapeOf, walksFromStart };
+export type { ChainShape };
