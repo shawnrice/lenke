@@ -880,6 +880,28 @@ const walkCountChain = (r: () => number): Plan => {
   // other than ONE label, and its `weight`s are fractions, so only `min` / `max` pass the exactness gate. A branch
   // that met those by chance reached the rung about once a run, and a `bothE`-reads-one-side mutant survived six
   // seeds; this one meets them on purpose.
+  // THE TRAVERSAL-KEY BRANCH (items 2958, 2959): `by(traversal(values(k)))` in a key position right after a hop.
+  // TS rewrites it to `by(k)` (item 2958); native grouped it by ELEMENT ID (`group`) or raised (`groupCount`) until
+  // item 2959. Every KEYS entry, so `missing`, the stored null on `lang` and edge-only `weight` all occur.
+  if (r() < 0.08) {
+    const vHops = Array.from({ length: 1 + Math.floor(r() * 2) }, () =>
+      make(pick(r, ['out', 'in', 'both'] as const), etypes(r)),
+    );
+    const key = pick(r, KEYS);
+
+    return traversal(
+      V(),
+      ...(vHops as never[]),
+      pick(r, [
+        () => groupCount().by(traversal(values(key))),
+        () =>
+          group()
+            .by(traversal(values(key)))
+            .by(count()),
+      ])(),
+    );
+  }
+
   // THE DEDUP BRANCH (item 2957), for the edge branch's reason: a `dedup()` only shows in a `sum` / `mean` over a
   // NUMBER (`age`) through single-label hops, and met by chance that reached the rung about once a run.
   if (r() < 0.12) {

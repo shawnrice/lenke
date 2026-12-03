@@ -1284,6 +1284,21 @@ impl Parser {
             };
             return Ok((expr, descending));
         }
+        // Item 2959: `[__.]values('k')` with ONE key sorts as `by('k')` (TS `evalBy` gives a
+        // single-key `values` traversal the key's value over an element). It raised here.
+        let values_body = matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("values"))
+            || (matches!(self.peek(), Some(Tok::Ident(s)) if s == "__")
+                && matches!(self.toks.get(self.pos + 2), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("values")));
+        if values_body {
+            let (_, e) = self.by_key_expr(current)?;
+            let descending = if self.peek() == Some(&Tok::Comma) {
+                self.bump();
+                self.order_dir()?
+            } else {
+                false
+            };
+            return Ok((e, descending));
+        }
         // A degree sub-traversal: `[__.]<hop>('L'…).count()`.
         if matches!(self.peek(), Some(Tok::Ident(s)) if s == "__") {
             self.bump();
@@ -1370,6 +1385,28 @@ impl Parser {
     }
 
     fn by_key_expr(&mut self, slot: usize) -> Result<(String, Expr), String> {
+        // Item 2959: `by([__.]values('k'))` with ONE key is `by('k')` over an element: TS `evalBy`
+        // takes the traversal's FIRST output, the stored value or nothing (NO_VALUE, which the
+        // absent-key gate reproduces). `groupCount().by(values('k'))` RAISED here, where TS answers.
+        let dunder_values = matches!(self.peek(), Some(Tok::Ident(s)) if s == "__")
+            && self.toks.get(self.pos + 1) == Some(&Tok::Dot)
+            && matches!(self.toks.get(self.pos + 2), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("values"));
+        let bare_values = matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("values"))
+            && self.toks.get(self.pos + 1) == Some(&Tok::LParen);
+        if dunder_values || bare_values {
+            if dunder_values {
+                self.bump();
+                self.bump();
+            }
+            self.ident()?; // values
+            self.expect(&Tok::LParen)?;
+            let k = self.str_arg()?;
+            if self.peek() != Some(&Tok::RParen) {
+                return Err("by(values(...)): exactly one key is supported as a key".into());
+            }
+            self.expect(&Tok::RParen)?;
+            return Ok((k.clone(), Expr::Prop { slot, key: k }));
+        }
         if matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("T")) {
             self.bump();
             self.expect(&Tok::Dot)?;
@@ -5109,6 +5146,25 @@ impl Parser {
                         },
                     ),
                     Some(GroupBy::KeyExpr(name, e)) => (name.clone(), e.clone()),
+                    // Item 2959: a bare single-key `values('k')` in the KEY position is the
+                    // property `k` (TS `evalBy` takes a traversal by's FIRST output, which over
+                    // an element is the stored value or nothing). It parsed as the value-by
+                    // `Reduce(Collect, Prop)` and fell through to the arm below, so native
+                    // grouped by ELEMENT ID where TS grouped by the value. The absent-key gate
+                    // below applies to it as to `by('k')`.
+                    Some(GroupBy::Reduce(AggFn::Collect, Some(Expr::Prop { key, .. }))) => (
+                        key.clone(),
+                        Expr::Prop {
+                            slot: elem_slot,
+                            key: key.clone(),
+                        },
+                    ),
+                    // Any OTHER reducing sub-traversal as a key (`values(k).sum()`, several
+                    // keys) is refused: grouping by the element instead was a silent wrong answer.
+                    Some(GroupBy::Reduce(..)) => return Err(
+                        "group().by(<reducing traversal>) as the KEY is not supported; use by('k')"
+                            .into(),
+                    ),
                     // by(count()) as a key makes no sense; treat absent/element/count
                     // key as grouping by the element.
                     _ => ("key".to_string(), Expr::Slot(elem_slot)),

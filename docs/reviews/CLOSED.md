@@ -134151,7 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2958: SHIPPED (~40x, TS Gremlin) — `by(traversal(values(k)))` in a KEY position over elements is rewritten to `by(k)`: `out()x3.groupCount().by(traversal(values(k)))` 1539-1572 -> 39 ms. AND FOUND: a pre-existing NATIVE wrong answer, `group().by(values(k))` / `groupCount().by(values(k))` groups by ELEMENT ID in the Rust engine (item 2959)
+## Item 2959: FIXED (NATIVE WRONG ANSWER + two error-against-answer gaps) — `by(values('k'))` in a KEY position is the property `k` in the Rust engine: `group().by(values(k))` grouped by ELEMENT ID, `groupCount().by(values(k))` and `order().by(values(k))` RAISED, where TS answers. Found by item 2958's fuzzer branch, which is now in the fuzzer
+
+### THE THREE DEFECTS (`crates/lenke-engine/src/gremlin.rs`)
+
+TS `evalBy` takes a traversal `by`'s FIRST output. Over an element that is the stored value, or nothing, which is
+NO_VALUE and the absent-key drop. That is exactly `by('k')`. Native had three paths, and each failed differently:
+
+- **`group().by(values('k'))`: WRONG ANSWER.** The key `by` parsed as the value-by form
+  `GroupBy::Reduce(Collect, Prop(k))`. The key match had no arm for it, so the catch-all grouped by the ELEMENT:
+  `V().both('CREATED').group().by(values('lang')).by(count())` gave `{"0":2,"2":2,...}` against `{"java":4}`. A
+  single-key bare `values` now maps to `Prop(k)`, so the existing absent-key gate applies. Any OTHER reducing
+  sub-traversal as a key (`values(k).sum()`, several keys) now RAISES instead of grouping by the element.
+- **`groupCount().by(values('k'))`: raised.** `by_key_expr` knew only a string key and the `id` / `label` tokens. It
+  now accepts `[__.]values('k')` with exactly one key. `dedup().by(...)` shares that helper, so it is fixed too.
+- **`order().by(values('k'))`: raised** "unsupported body `values`". Its own body parser now routes the `values`
+  form through `by_key_expr`.
+
+### TEETH
+
+`packages/native/src/gremlin-by-values-key.test.ts` (new) checks TS against native on a graph with a stored null,
+a number, repeats and absent keys:
+
+- `group` and `groupCount` at zero to two hops;
+- `by(values(k))` against `by(k)` in native;
+- `order` and `dedup`;
+- non-vacuity: the null bucket, and the absent keys dropped.
+
+Native mutants, each rebuilt and run under the 16G cap, all caught:
+
+```text
+    the group key `values` arm removed     1 fail
+    by_key_expr's `values` form removed    3 fail
+    order's `values` body removed          1 fail
+```
+
+The Gremlin fuzzer's TRAVERSAL-KEY branch (held back at item 2958, which failed on every seed) is in, and passes
+seeds 1-6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; `cargo fmt --check` 0; `cargo clippy --all-targets --features capi
+-D warnings` 0; `cargo test --release` 2337 / 0 (16G cap); gql `bun test` 6380 / 0; gremlin 3713 / 0;
+`bun run fuzz` 57 / 0; native `bun test` 2470 / 0.
+
+## Item 2958: SHIPPED (~40x, TS Gremlin) — `by(traversal(values(k)))` in a KEY position over elements is rewritten to `by(k)`: `out()x3.groupCount().by(traversal(values(k)))` 1539-1572 -> 39 ms. AND FOUND: a pre-existing NATIVE wrong answer, `group().by(values(k))` / `groupCount().by(values(k))` groups by ELEMENT ID in the Rust engine (FIXED item 2959)
 
 ### THE REWRITE (`normalizeValuesKeyBy`, first in `normalizePlanForRun`)
 
