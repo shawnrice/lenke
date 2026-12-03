@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3005: SHIPPED (~12-26x, TS GQL) — the grouped chain folds sort by a PROPERTY of a projected node column (`RETURN z, count(*) ORDER BY c DESC, z.n LIMIT 5`) through a hidden sort column: 2-hop far-keyed 820 -> 31 ms, start-keyed 502 -> 42. The ONE-hop grouped count (item 3004's census row) sorts elsewhere and is still open
+
+### THE CHANGE (`propertySortedRows`, `packages/gql/src/executor/rewrites.ts`)
+
+`groupedSortedOrPaged`'s sort plan keys only on OUTPUT COLUMNS, so a sort reading `z.n` with `z` projected took no
+rung. When that plan refuses, each such key becomes a hidden column holding `propOf(row[z], 'n')` (the engine's
+own property read, so absent is null). The ordinary plan sorts on it, and the hidden columns are deleted afterwards.
+They were appended last, so the projected column order is untouched, and that is asserted.
+
+Only a column that is a BARE variable bound to a NODE of the clause's pattern qualifies, because a map or path
+column would read `a.n` differently. That guard's mutant is EQUIVALENT today (the chain folds project only node
+columns and refuse relationship variables) and is kept as the defence.
+
+NOT the one-hop grouped count. `groupHopShortcut` sorts through its own `groupedProjection` / `colSortsOf`, not
+`groupedSortedOrPaged`. So item 3004's census row (`MATCH (a)<-[:E]-(x) WITH a, count(x) AS d ORDER BY d DESC, a.n
+LIMIT 5 …`) still takes no rung; route-checked, not inferred. The same hidden-column idea in `colSortsOf` is the
+open lever.
+
+### MEASURED (TS GQL, census graph, each row ALONE)
+
+```text
+                                          PRE     POST
+    2h far top-5 by count, z.n tie-break  819.5   31.3
+    2h start top-5 by count, a.n tie-break 501.6   42.4
+```
+
+### TEETH, AND AN ORACLE THAT WAS NOT INDEPENDENT
+
+`property-of-column-sort.test.ts` covers seven two-hop tails, compared IN ORDER: every tie is broken by a unique
+`n`, so the order is fully specified. They cover far and start keys; `DESC`, `ASC` and `NULLS FIRST`; `SKIP` with
+`LIMIT`; two property keys; and a `sum`. The file also asserts the column set and order, and the route. 9 pass.
+
+THE FIRST ORACLE RODE THE RUNG UNDER TEST. `(a.n IS NULL OR a.n IS NOT NULL) AND (x.n IS NULL OR x.n IS NOT NULL)` is
+two SINGLE-node conjuncts, and the grouped fold's gate split ADMITS those. So both sides took the new route, and a
+constant hidden sort value SURVIVED. The oracle is now ONE conjunct reading both ends (`a.n IS NULL OR a.n IS NOT
+NULL OR x.n IS NULL`), which the split refuses. With it, the same mutant fails 6. An earlier draft used a one-hop
+fixture and the non-null-safe `a.n IS NULL OR x.n IS NOT NULL OR a.n = x.n`, which dropped rows (item 2997's lesson,
+again).
+
+Mutants, 16G cap: hidden value constant, 6 fail; hidden column not removed, 1 fail; non-node column admitted, 0
+(EQUIVALENT, see above).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7531 / 0; gremlin 4459 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3027 / 0. No Rust change.
+
 ## Item 3004: SHIPPED, PARTIAL (~9x where it applies, TS GQL) — item 2977's WITH prefix admits a `WITH` that SORTS and PAGES over its own columns: `WITH a, count(x) AS d ORDER BY d DESC LIMIT 5 MATCH (a)-[:E]->(z) RETURN count(*)` 174.5 -> 19.6 ms. The census row itself (tie-break `a.n`) is NOT taken, and why is recorded below; it stays open
 
 ### THE CHANGE (`withPrefixOf` / `sortReadsOnlyColumns`, `packages/gql/src/executor/rewrites.ts`)

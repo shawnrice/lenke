@@ -135,12 +135,14 @@ import {
   outputColumnSorts,
   sortableColumn,
   sortedRows,
+  sortRowsByColumns,
   withoutSortOrWindow,
 } from './ordered-rows.js';
 import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
+import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
@@ -3061,11 +3063,111 @@ const groupedSortedOrPaged = (
 
   const plan = outputColumnSorts(ret, ret.projection.items.map(sortableColumn), true);
 
-  if (plan === null || plan === undefined) {
+  if (plan === null) {
+    // Item 3005: a sort key that is a PROPERTY of a node column (`ORDER BY d DESC, a.n` with `a` projected).
+    return propertySortedRows(detect, fast, clauses, ret);
+  }
+
+  if (plan === undefined) {
     return null;
   }
 
   return sortedRows(detect(fast.map(withoutSortOrWindow), clauses.map(withoutSortOrWindow)), plan);
+};
+
+/**
+ * Item 3005: `groupedSortedOrPaged`'s sort plan keys on OUTPUT COLUMNS only, so `RETURN a, count(x) AS d ORDER BY d
+ * DESC, a.n LIMIT 5` — a key reading a PROPERTY of the projected node `a` — took no rung. Each such key becomes a
+ * hidden column holding `propOf(row[a], 'n')` (the engine's own property read: absent is null), the ordinary plan sorts
+ * on it, and the hidden columns are deleted after (they were appended last, so the projected column order stands).
+ * Only a column that is a BARE variable bound to a NODE of the clause's pattern: a map or a path would read `a.n`
+ * differently.
+ */
+const propertySortedRows = (
+  detect: (clauses: readonly Clause[], compiled: readonly CClause[]) => RowsFn | null,
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+  ret: Extract<Clause, { kind: 'return' }>,
+): RowsFn | null => {
+  const [first] = fast;
+  const nodeVars = new Set<string>();
+
+  if (first?.kind === 'match') {
+    for (const pattern of first.patterns) {
+      for (const node of [pattern.start, ...pattern.segments.map((seg) => seg.node)]) {
+        if (node.variable !== undefined) {
+          nodeVars.add(node.variable);
+        }
+      }
+    }
+  }
+
+  const cols = ret.projection.items.map(sortableColumn);
+  const columnOfVar = new Map<string, string>();
+
+  for (const [i, item] of ret.projection.items.entries()) {
+    if (item.expr.kind === 'var' && nodeVars.has(item.expr.name)) {
+      columnOfVar.set(item.expr.name, cols[i]);
+    }
+  }
+
+  const hidden: { name: string; column: string; key: string }[] = [];
+  const orderBy = (ret.projection.orderBy ?? []).map((sort, i) => {
+    const { expr } = sort;
+    const column = expr.kind === 'prop' ? columnOfVar.get(expr.variable) : undefined;
+
+    if (expr.kind !== 'prop' || column === undefined) {
+      return sort;
+    }
+
+    const name = `\u0000sort${i}`;
+
+    hidden.push({ name, column, key: expr.key });
+
+    return { ...sort, expr: { kind: 'var' as const, name } };
+  });
+
+  if (hidden.length === 0) {
+    return null;
+  }
+
+  const plan = outputColumnSorts(
+    { ...ret, projection: { ...ret.projection, orderBy } },
+    [...cols, ...hidden.map((h) => h.name)],
+    true,
+  );
+  const inner =
+    plan === null || plan === undefined
+      ? null
+      : detect(fast.map(withoutSortOrWindow), clauses.map(withoutSortOrWindow));
+
+  if (inner === null || plan === null || plan === undefined) {
+    return null;
+  }
+
+  return (graph, params) => {
+    const rows = inner(graph, params);
+
+    if (rows === null) {
+      return null;
+    }
+
+    for (const row of rows) {
+      for (const { name, column, key } of hidden) {
+        row[name] = propOf(row[column], key);
+      }
+    }
+
+    const sorted = sortRowsByColumns(rows, plan, params);
+
+    for (const row of sorted) {
+      for (const { name } of hidden) {
+        delete row[name];
+      }
+    }
+
+    return sorted;
+  };
 };
 
 // EXPORTED for ROUTE ASSERTIONS, and deliberately not from `index.ts` (item 911).
