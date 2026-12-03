@@ -784,6 +784,69 @@ const sizeOfCollect = (e: Expr): Expr => {
   return { kind: 'func', name: 'count', args: inner.args, distinct: inner.distinct, star: false };
 };
 
+/**
+ * Item 3026: `RETURN count(DISTINCT [e1, …, en]) [AS c]` as the ONLY item, unsorted and unpaged, is
+ * `WITH DISTINCT e1, …, en RETURN count(*) [AS c]` — CLAUDE.md's equivalent-spelling class. A list LITERAL is never
+ * null, so `count` skips nothing; and `DISTINCT` compares the list by `valueKey`, the same equivalence the row
+ * `DISTINCT` applies to the tuple (nulls included, numbers as one f64). The list spelling took no pair rung: 6154 ms
+ * against the `WITH DISTINCT` spelling's 146 (items 3003 / 3025) at 200,000 nodes. After this pass both spellings are
+ * the SAME plan. The column keeps its name through an explicit alias.
+ */
+export const normalizeDistinctListCount = (clauses: readonly Clause[]): readonly Clause[] => {
+  const ret = clauses.at(-1);
+
+  if (ret?.kind !== 'return' || clauses.length < 2) {
+    return clauses;
+  }
+
+  const p = ret.projection;
+  const [item] = p.items;
+  const e = item?.expr;
+  const list = e?.kind === 'func' && e.args.length === 1 ? e.args[0] : undefined;
+
+  if (
+    p.items.length !== 1 ||
+    p.star ||
+    p.distinct ||
+    p.groupBy !== undefined ||
+    p.having !== undefined ||
+    (p.orderBy?.length ?? 0) > 0 ||
+    p.skip !== undefined ||
+    p.limit !== undefined ||
+    e?.kind !== 'func' ||
+    e.name !== 'count' ||
+    e.star ||
+    !e.distinct ||
+    list?.kind !== 'list' ||
+    list.items.length === 0
+  ) {
+    return clauses;
+  }
+
+  const distinct: Clause = {
+    kind: 'with',
+    projection: {
+      star: false,
+      distinct: true,
+      items: list.items.map((expr, i) => ({ expr, alias: `\u0000dk${i}` })),
+    },
+  };
+  const count: Clause = {
+    ...ret,
+    projection: {
+      ...p,
+      items: [
+        {
+          expr: { kind: 'func', name: 'count', args: [], distinct: false, star: true },
+          alias: item.alias ?? columnName(e),
+        },
+      ],
+    },
+  };
+
+  return [...clauses.slice(0, -1), distinct, count];
+};
+
 /** `size(<name>)` / `cardinality(<name>)` — the length of a bound list, read as nothing else. */
 const isSizeOf = (e: Expr, name: string): boolean =>
   e.kind === 'func' &&
@@ -3136,6 +3199,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
    */
   // `normalizeSizeOfCollect` runs JUST BEFORE it, so `size(collect(b))` of a bound `b` becomes `count(b)` here
   // and then `count(*)` there (item 2923).
+  // Item 3026: `count(DISTINCT [..])` becomes the `WITH DISTINCT` spelling the pair rungs answer.
+  normalizeDistinctListCount,
   normalizeSizeOfCollect,
   normalizeCountOfBoundVar,
   fuseAnchorThenHop,

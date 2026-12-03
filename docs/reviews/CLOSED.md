@@ -134151,7 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3025: SHIPPED (~20x at scale, TS GQL) — item 3003's distinct (start key, far key) pair count runs per MIDDLE at two hops, as the number of non-zero cells of item 3022's outer product: `WITH DISTINCT a.k, z.k RETURN count(*)` 2816-2911 -> 145-147 ms at 200,000 nodes / fanout 8. AND AN EQUIVALENT-SPELLING GAP, open: `RETURN count(DISTINCT [a.k, z.k])` takes no pair rung (6154 ms)
+## Item 3026: SHIPPED (~41x at scale, TS GQL) — the equivalent-spelling gap item 3025 found: `RETURN count(DISTINCT [e1, …, en])` normalizes to `WITH DISTINCT e1, …, en RETURN count(*)`, so both spellings are ONE plan: `count(DISTINCT [a.k, z.k])` over two hops 6005-6153 -> 146-151 ms at 200,000 nodes / fanout 8
+
+### THE CHANGE (`normalizeDistinctListCount`, a new pass in `packages/gql/src/executor/rewrites.ts`)
+
+When the last clause is a `RETURN` whose ONLY item is `count(DISTINCT <list literal>)`, unsorted and unpaged (no `GROUP
+BY` / `HAVING`), the pass inserts `WITH DISTINCT e1 AS \u0000dk0, …` and returns `count(*)` under the original
+column name. This is exact for two reasons:
+
+- a list literal is never null, so `count` skips nothing;
+- `DISTINCT` compares the list by `valueKey`, the same equivalence the row `DISTINCT` applies to the tuple (nulls
+  included, numbers as one f64).
+
+After the pass, the list spelling is the `WITH DISTINCT` spelling, and it takes items 3003 / 3025's pair rung. This
+is CLAUDE.md's preferred fix for the equivalent-spelling class: the same plan, not a second recognizer.
+`rewrite-passes.test.ts` (item 2601) gains the pass: 20 passes, in order.
+
+### MEASURED (TS GQL, `gql-census-3022.ts`, each row ALONE, alternated)
+
+```text
+                                     PRE              POST
+    2h count(DISTINCT [a.k, z.k])    6153.2 / 6005.3  146.2 / 151.3     9604 both
+```
+
+THE CONTROL MOVED IN THE SWEEP AND WAS CHECKED, NOT WAVED THROUGH. In the A/B above, `3h max(z.n)` read 31.4 / 32.1
+PRE and 41.6 / 45.0 POST. The pass returns early for that query, so a 10 ms cost was implausible. Re-measured ALONE,
+arms alternated, three rounds of two processes:
+
+```text
+    PRE   40.1 37.9 | 42.7 33.5 | 43.1 32.5
+    POST  34.0 32.6 | 36.2 31.6 | 32.3 34.1
+```
+
+That is no regression: this row swings ~30% between processes at 200,000 nodes (the same row read 43.5 once in
+item 3025's POST). `non-overlapping-rounds-isnt-proof` cuts the other way too: two high reads in a sweep are not a
+regression either.
+
+### TEETH
+
+`distinct-list-count.test.ts` covers nine sources (two-hop with both orders, one hop, three hops, element keys, a
+one-item list, a three-item list reading a middle node, a nested list, and a `FOR` source with nulls) × aliased and
+unaliased columns. Each is compared WITH column names against `count(DISTINCT [..] || [])`, the same list by
+concatenation, which the pass does not rewrite. The file also tests the pass on five declines. 19 pass.
+
+TWO ORACLE MISTAKES, both caught before commit. `+ []` is ARITHMETIC in GQL (concatenation is `||`), so the first
+oracle raised "arithmetic requires a number". And the first `FOR` source was written `UNWIND`, a Cypherism this parser
+rightly rejects. CLAUDE.md's opening warning, met in a test.
+
+Mutants, 16G cap:
+
+```text
+    WITH not DISTINCT              18 fail     non-DISTINCT count admitted    1 fail
+    a second item admitted          1 fail     ORDER BY admitted              1 fail (after an ORDER BY-only decline row)
+    column alias dropped            0 fail  -> EQUIVALENT: any function item's column is `expr`; the alias stays as a defence
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8101 / 0; gremlin 5324 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3025: SHIPPED (~20x at scale, TS GQL) — item 3003's distinct (start key, far key) pair count runs per MIDDLE at two hops, as the number of non-zero cells of item 3022's outer product: `WITH DISTINCT a.k, z.k RETURN count(*)` 2816-2911 -> 145-147 ms at 200,000 nodes / fanout 8. AND AN EQUIVALENT-SPELLING GAP, ~~open~~ CLOSED at item 3026: `RETURN count(DISTINCT [a.k, z.k])` takes no pair rung (6154 ms)
 
 ### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
 
@@ -134288,7 +134346,7 @@ The shapes items 3007-3020 took, re-run at 4x the nodes and 2x the fanout (two-h
     2h count(*) WHERE b.k <> z.k           500.2   (item 3018, one predicate per weighted edge)
     1h a.k, max(b.n)                       155.2
     2h count(*) WHERE z.n > a.n (pair)    3201.8   open (item 2991, one predicate per (start, far) PAIR)
-    2h DISTINCT key pairs                 6153.6   open: the LIST spelling takes no pair rung (item 3025); the WITH DISTINCT spelling is item 3025's (146 ms)
+    2h DISTINCT key pairs                 6153.6   TAKEN by items 3025 + 3026 (149 ms)
     3h max(z.n)  (ctl)                      54.5
 ```
 
