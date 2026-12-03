@@ -102,7 +102,16 @@ const AGGS = [
   'max(a.n) AS m, count(*) AS c',
 ];
 
-const WHERES = [undefined, 'a.n > 5', 'z.n > 3', 'a.n > 5 AND z.k IS NOT NULL', 'z.f < 2'];
+// `a <> z` / `a = z` since item 2972: the endpoint comparison the star count and the far fold read off closed walks.
+const WHERES = [
+  undefined,
+  'a.n > 5',
+  'z.n > 3',
+  'a.n > 5 AND z.k IS NOT NULL',
+  'z.f < 2',
+  'a <> z',
+  'a = z',
+];
 
 type Row = Record<string, unknown>;
 

@@ -221,6 +221,103 @@ export const levelWalk = (
 };
 
 /**
+ * A `WHERE` that is EXACTLY `start <> far` / `start = far` (either operand order), item 2972: `'neq'` / `'eq'`;
+ * `undefined` when there is no `WHERE`; `null` for any other `WHERE` (the caller's own gates decide those).
+ */
+const endpointCompareOf = (
+  m: Clause,
+  startVar: string | undefined,
+  farVar: string | undefined,
+): 'eq' | 'neq' | undefined | null => {
+  const where = m.kind === 'match' ? m.where : undefined;
+
+  if (where === undefined) {
+    return undefined;
+  }
+
+  if (
+    startVar === undefined ||
+    farVar === undefined ||
+    startVar === farVar ||
+    where.kind !== 'compare' ||
+    (where.op !== '<>' && where.op !== '=') ||
+    where.left.kind !== 'var' ||
+    where.right.kind !== 'var'
+  ) {
+    return null;
+  }
+
+  const names = new Set([where.left.name, where.right.name]);
+
+  if (names.size !== 2 || !names.has(startVar) || !names.has(farVar)) {
+    return null;
+  }
+
+  return where.op === '<>' ? 'neq' : 'eq';
+};
+
+/** The level walks from slot `v` at level `h` that END at slot `s`, by depth-first enumeration (item 2972). */
+const closedLevelWalks = (
+  tables: readonly { off: ArrayLike<number>; nbr: ArrayLike<number>; order: readonly Vertex[] }[],
+  levels: readonly Level[],
+  v: number,
+  s: number,
+  h: number,
+): number => {
+  const { off, nbr, order } = tables[h];
+  const want = levels[h].label;
+  const last = h === levels.length - 1;
+  let closed = 0;
+
+  for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+    const w = nbr[k];
+
+    if (want !== undefined && !order[w].labels.has(want)) {
+      continue;
+    }
+
+    if (last) {
+      closed += w === s ? 1 : 0;
+    } else {
+      closed += closedLevelWalks(tables, levels, w, s, h + 1);
+    }
+  }
+
+  return closed;
+};
+
+/**
+ * `WHERE start <> far` / `start = far` over a chain's walk counts `u` (item 2972): a walk's far vertex EQUALS its
+ * start exactly when the walk is CLOSED, so per start `s` the closed walks at `s` are subtracted (`neq`) or are the
+ * whole count (`eq`). The comparison is element identity, the general path's `=` / `<>` on two bound vertices, and
+ * both are always bound here, so UNKNOWN cannot arise. A closed walk is enumerated over the same per-level tables
+ * and label masks `levelWalk` uses, so it counts exactly the walks `u` counted.
+ */
+const endpointAdjust = (
+  graph: Graph,
+  levels: readonly Level[],
+  startLabel: string | undefined,
+  u: Float64Array,
+  order: readonly Vertex[],
+  op: 'eq' | 'neq',
+): Float64Array => {
+  const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
+  const out = op === 'neq' ? u : new Float64Array(u.length);
+
+  for (let s = 0; s < order.length; s += 1) {
+    if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+      continue;
+    }
+
+    const closed = closedLevelWalks(tables, levels, s, s, 0);
+
+    out[s] = op === 'neq' ? out[s] - closed : closed;
+  }
+
+  return out;
+};
+
+/**
  * The pattern-side admission, shared by both detectors in this module (item 2012).
  *
  * ONE READER, because `chain-projection.ts` warns twice that two copies of one shape rule is how
@@ -380,6 +477,16 @@ export const detectChainStarCount = (
   }
 
   const { first: m, ret, cret } = twoClause;
+  // Item 2972: a `WHERE start <> far` / `start = far` is read off the walk counts; any other `WHERE` declines below.
+  const bare = chainShapeOf(withoutWhere(m));
+  const endpoint =
+    bare === null
+      ? null
+      : endpointCompareOf(
+          m,
+          bare.pattern.start.variable,
+          bare.pattern.segments.at(-1)?.node.variable,
+        );
 
   /*
    * **TWO SEGMENTS MINIMUM, AND ONE SEGMENT WAS TRIED AND REFUTED (item 2088).** `hopall`
@@ -400,7 +507,7 @@ export const detectChainStarCount = (
    * `Float64Array` allocations and two full |V| mask passes, which at FANOUT=1 is the SAME number of
    * label tests the tally does per endpoint. It only pulls ahead past FANOUT≈6 and then by 1.07x.
    */
-  const shape = chainShapeOf(m);
+  const shape = endpoint === 'eq' || endpoint === 'neq' ? bare : chainShapeOf(m);
 
   if (shape === null) {
     return null;
@@ -472,11 +579,20 @@ export const detectChainStarCount = (
      * than re-derived, because it is the one reader that knows the compound label kinds (item 1549
      * found four of five spellings unhandled in a copy).
      */
-    if (chainLabelsAllVacuous(graph, startLabel, levels)) {
+    // An endpoint comparison has no other rung to hand back to, so it never takes the vacuity decline.
+    if (
+      endpoint !== 'eq' &&
+      endpoint !== 'neq' &&
+      chainLabelsAllVacuous(graph, startLabel, levels)
+    ) {
       return undefined;
     }
 
-    const { u } = levelWalk(graph, levels, startLabel);
+    const walked = levelWalk(graph, levels, startLabel);
+    const u =
+      endpoint === 'eq' || endpoint === 'neq'
+        ? endpointAdjust(graph, levels, startLabel, walked.u, walked.order, endpoint)
+        : walked.u;
     let total = 0;
 
     /*
@@ -1087,7 +1203,12 @@ export const detectChainFoldLevels = (
     return null;
   }
 
-  const gates = startAndFarGates(m, pattern.start.variable, farVar);
+  // Item 2972: `WHERE start <> far` / `start = far` adjusts the walk counts instead of gating a vertex.
+  const endpoint = endpointCompareOf(m, pattern.start.variable, farVar);
+  const gates =
+    endpoint === 'eq' || endpoint === 'neq'
+      ? { startGate: undefined, farGate: undefined }
+      : startAndFarGates(m, pattern.start.variable, farVar);
 
   if (gates === null) {
     return null;
@@ -1105,12 +1226,17 @@ export const detectChainFoldLevels = (
   const argFn = folded?.argFn ?? compileExpr(agg.args[0]);
 
   return (graph: Graph, params: Params) => {
-    const { u, order } = levelWalk(
+    const walked = levelWalk(
       graph,
       levels,
       startLabel,
       startKeepOf(startGate, pattern.start.variable, params, graph),
     );
+    const { order } = walked;
+    const u =
+      endpoint === 'eq' || endpoint === 'neq'
+        ? endpointAdjust(graph, levels, startLabel, walked.u, order, endpoint)
+        : walked.u;
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar, gate });

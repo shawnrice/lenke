@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2972: SHIPPED (~11x, TS GQL) — a chain's `WHERE a <> z` / `a = z` (start against far) under `count(*)` or one far-node aggregate, read off the walk counts by subtracting CLOSED walks: 3-hop `WHERE a <> z RETURN count(*)` 1541-1575 -> 135-137 ms, 2-hop `… sum(z.n)` 497 -> 36-42. ALSO FOUND by the first GQL census since items 2918-2938, not yet taken: an EDGE variable's `sum(r.w)` 511 ms and an edge-filtered `count(*)` 563 (the Gremlin twins of items 2954 / 2963)
+
+### FOUND BY a TS GQL census (`packages/native/gql-census-2972.ts`, 50,000 nodes, fanout 4)
+
+```text
+    3h count(*)                                1.4     3h WHERE a <> z count          1590.1   <- THIS ITEM
+    3h count(DISTINCT z)                       9.2     2h WHERE a <> z sum(z.n)        539.6   <- THIS ITEM
+    3h sum(z.n)                                3.1     2h edge sum(r.w)                511.4   open
+    2h z.k, count(*) ORDER BY c DESC LIMIT 5   5.4     2h edge filter count            562.7   open
+    2h a.k, count(DISTINCT z)                 72.2     2h z.n ORDER BY DESC SKIP/LIMIT  13.2
+    2h DISTINCT z.k                            2.8     2h size(collect(z.n))             2.6
+    var-length ->{1,3} count                   4.4     2h sum(coalesce(z.k, -1))         3.3
+    OPTIONAL MATCH count(z)                    0.1     3h max(z.n) (ctl)                 4.0
+```
+
+### THE MECHANISM (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+A walk's far vertex EQUALS its start exactly when the walk is CLOSED. So after `levelWalk`, `endpointAdjust`
+subtracts each start's closed walks from `u` (`neq`), or keeps only those (`eq`). The comparison is element
+identity on two always-bound vertices, so UNKNOWN cannot arise.
+
+A closed walk is enumerated depth-first (`closedLevelWalks`) over the SAME per-level `csrFor` tables and label
+masks `levelWalk` uses, so it counts exactly the walks `u` counted. `endpointCompareOf` admits a `WHERE` that is
+EXACTLY `start <> far` or `start = far`, in either operand order; any other `WHERE` keeps its old route. Both
+`detectChainStarCount` and `detectChainFoldLevels` read it. The star count's vacuity decline, which hands an
+all-vacuous chain to `countShortcut`, does not apply in endpoint mode, because no rung below can answer it.
+
+### MEASURED (TS GQL, each row ALONE in its own process, arms alternated)
+
+```text
+                                  PRE              POST
+    3h WHERE a <> z count(*)      1574.8 / 1541.4  136.7 / 134.7     answers identical
+    2h WHERE a <> z sum(z.n)       497.1 /  496.7   41.7 /  35.9
+    3h max(z.n)  (ctl)               4.7 /    4.8    5.2 /   6.3
+```
+
+### TEETH
+
+`chain-endpoint-compare.test.ts` (100 shapes) covers five chains (2h, 3h, a start label, a middle label,
+`out.in`), four comparisons (`<>` / `=` in both operand orders) and five returns (`count(*)`, `sum`, `min`,
+`avg`, `count`). The fixture has 2-cycles, a 3-cycle, a self-loop and a parallel pair. Each must equal the
+general path, reached by appending a vacuous middle-variable conjunct the rung refuses. Also tested:
+non-vacuity (eq > 0, and neq + eq is the whole count).
+
+Mutants, 16G cap, all caught. Each also proves the rung is reached, since the general path cannot see it:
+
+```text
+    neq does not subtract                   41 fail     eq keeps the walk count                  51 fail
+    start label ignored in the adjust       20 fail     level label mask ignored in closed walks 20 fail
+    `=` read as `<>`                         49 fail
+```
+
+THE PARITY MATRIX (item 2937) is extended as its note asks: `a <> z` and `a = z` join its `WHERES`. It now runs
+1354 TS-vs-native shapes (from 986), including the grouped and windowed forms this rung declines, whose fallback
+is checked against native too.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6481 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2838 / 0. No Rust change.
+
 ## Item 2971: SHIPPED (~70x, TS Gremlin) — item 2911's fused `coalesce(values…)` projection takes a `constant(c)` option, the default-value spelling: `out()x2.coalesce(values(k), constant(-1)).sum()` 418-423 -> 5.8-6.1 ms, its rows 458-473 -> 18.5-19.5. Census 7 is DONE
 
 ### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
