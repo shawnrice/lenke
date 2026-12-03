@@ -21,7 +21,7 @@ import {
   stepReadsPath,
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
-import type { By, Plan, Step } from '../ast.js';
+import type { Plan, Step } from '../ast.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -53,6 +53,7 @@ import {
   fusedValuesAggregate,
   fusedValuesTopK,
 } from './aggregation.js';
+import type { GroupReducerKind } from './aggregation.js';
 import { branchValueHop } from './branch-value-hop.js';
 import { chooseHopValues } from './choose-hop-values.js';
 import { chooseTestValues } from './choose-test-values.js';
@@ -2756,9 +2757,9 @@ export const fusedHopChainGroup = (
     return undefined;
   }
 
-  const reducer: By = { kind: 'traversal', plan: { ...valueBy.plan, steps: [reduce] } };
-
-  return [groupOverWalk(walked.values, keyBy, read.keys[0], reducer, graph, ctx)];
+  return [
+    groupOverWalk(walked.values, keyBy, read.keys[0], reduce.kind as GroupReducerKind, graph, ctx),
+  ];
 };
 
 const fusedHopChainGroupCount = (

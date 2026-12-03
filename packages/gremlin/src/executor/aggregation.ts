@@ -101,6 +101,67 @@ export const aggregateComparable = function* (
 };
 
 /**
+ * One group's `values(<v>).<reducer>()` folded directly, value by value (item 2941). THE SAME RULES AS
+ * `aggregateNumber` / `aggregateComparable` ABOVE, which is why it lives beside them: `sum` / `mean` / `min` /
+ * `max` skip a null (`== null`), `sum` / `mean` fold with `asNumber` (a non-number RAISES), `min` / `max` keep the
+ * first and compare with `compareTotal`, and an all-null (or empty) group answers `null`. `count` counts every
+ * emitted value, a stored null included, as `count()` counts traversers. Values arrive in the walk's order, the
+ * order those generators would see, so a float `sum` is the same sum.
+ */
+export type GroupReducerKind = 'sum' | 'mean' | 'min' | 'max' | 'count';
+
+export type GroupReducerAcc = { emitted: number; folded: number; sum: number; best: unknown };
+
+export const newGroupReducerAcc = (): GroupReducerAcc => ({
+  emitted: 0,
+  folded: 0,
+  sum: 0,
+  best: undefined,
+});
+
+export const stepGroupReducer = (
+  kind: GroupReducerKind,
+  acc: GroupReducerAcc,
+  x: unknown,
+): void => {
+  acc.emitted += 1;
+
+  if (kind === 'count' || x == null) {
+    return;
+  }
+
+  if (kind === 'sum' || kind === 'mean') {
+    acc.sum += asNumber(x);
+  } else if (acc.folded === 0) {
+    acc.best = x;
+  } else {
+    const c = compareTotal(x, acc.best);
+
+    if (kind === 'min' ? c < 0 : c > 0) {
+      acc.best = x;
+    }
+  }
+
+  acc.folded += 1;
+};
+
+export const finishGroupReducer = (kind: GroupReducerKind, acc: GroupReducerAcc): unknown => {
+  if (kind === 'count') {
+    return acc.emitted;
+  }
+
+  if (acc.folded === 0) {
+    return null;
+  }
+
+  if (kind === 'sum') {
+    return acc.sum;
+  }
+
+  return kind === 'mean' ? acc.sum / acc.folded : acc.best;
+};
+
+/**
  * `values(k)` FUSED WITH its terminal aggregate — one generator over the element stream instead of
  * two, and no intermediate traverser per element (item 1586).
  *

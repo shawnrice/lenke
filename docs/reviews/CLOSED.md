@@ -134151,7 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2940: SHIPPED (4.3-4.8x, TS Gremlin) — `<hop chain>.group().by(<key>).by(values(<v>).<reducer>())` buckets the FUSED hop walk's far elements instead of the generic pipeline: three hops `.by(values(n).sum())` 1492-1550 -> 350-378 ms, `.max()` 1443-1493 -> 298-319. OPEN: the remaining ~300 ms is a traverser per value and the generic reducer per bucket; a direct numeric fold would take it toward the ungrouped ~33 ms but must reproduce `aggregateNumber` / `aggregateComparable` exactly
+## Item 2941: SHIPPED (2.4-3.2x on item 2940, TS Gremlin) — the fused hop-chain `group().by(k).by(values(v).<reducer>())` folds each group's values DIRECTLY and pulls the walk through its CURSOR: three hops `sum` 355-393 -> 124-125 ms, `max` 292-301 -> 121-122 (item 2939's start: 1.5 s). A bag-read-once change measured 5% and was NOT kept
+
+### TWO LEVERS, EACH MEASURED ALONE
+
+```text
+    item 2940 (a traverser per value, groupValueOf per bucket)      350-378 ms
+    + direct fold (stepGroupReducer)                                 175.6
+    + bag read once for key and value                                167.3   (5%: inside the noise floor, REVERTED)
+    + the walk's cursor instead of a generator (instead of the bag)  125.8
+```
+
+- THE DIRECT FOLD (`aggregation.ts`, beside the reducers it must match): `newGroupReducerAcc` /
+  `stepGroupReducer` / `finishGroupReducer` state `aggregateNumber`'s and `aggregateComparable`'s rules. `sum` /
+  `mean` / `min` / `max` skip a null (`== null`); `sum` / `mean` fold with `asNumber`, which RAISES on a non-number;
+  `min` / `max` keep the first value and compare with `compareTotal`; an all-null or empty group answers `null`.
+  `count` counts every emitted value, a stored null included, as `count()` counts traversers. Values arrive in walk
+  order, which item 2940's array comparison showed is the generic order, so a float `sum` is the same sum.
+- THE CURSOR (`projection.ts`, `groupOverWalk`): as `tallyProjectedGroupCount` does (item 2900), the walk fills a
+  chunk instead of yielding one element per generator `next()`.
+- REJECTED, with its number: reading the property bag once for both the key and the value (`properties` is a
+  getter, ~225 ns cold). It measured 175.6 -> 167.3, inside this repo's ~10% noise floor, so the simpler code stays.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 3, two alternated rounds against item 2940's code)
+
+```text
+                                               PRE (2940)       POST
+    x3 group().by(k).by(values(n).sum())       392.5 / 355.3   123.8 / 125.3
+    x3 group().by(k).by(values(n).max())       292.1 / 300.7   121.4 / 121.6
+    x3 group().by(k).by(count())  (ctl)         38.0 /  37.3    37.9 /  37.1
+    x3 values(n).sum()  (ctl)                   33.0 /  32.8    32.8 /  32.7
+```
+
+### TEETH
+
+Item 2940's `fused-hop-chain-group.test.ts` (every reducer, with and without a string, against the generic pipeline
+as arrays) passes unchanged: 23 / 0. Mutants, whole gremlin suite, 16G cap, clean baseline (3231 / 0):
+
+```text
+    nulls folded                               11 fail
+    count skips nulls                           4 fail
+    min / max comparison inverted               8 fail
+    mean divides by every emitted value         2 fail
+    an all-null sum answers 0, not null         2 fail
+    the cursor loop drops each chunk's last     8 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3231 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0. No Rust change.
+
+## Item 2940: SHIPPED (4.3-4.8x, TS Gremlin) — `<hop chain>.group().by(<key>).by(values(<v>).<reducer>())` buckets the FUSED hop walk's far elements instead of the generic pipeline: three hops `.by(values(n).sum())` 1492-1550 -> 350-378 ms, `.max()` 1443-1493 -> 298-319. ~~OPEN: the remaining ~300 ms is a traverser per value and the generic reducer per bucket~~ TAKEN at item 2941 (direct fold + cursor: ~123 ms)
 
 ### WHERE THE 1.5 s WAS (measured before the change)
 
