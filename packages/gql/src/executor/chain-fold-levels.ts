@@ -1486,6 +1486,8 @@ export const orderedLevelRows = (
   compiled: readonly CClause[],
   plan: SortPlan,
   cap: number,
+  /** The chain lengths this caller owns: `[3, Infinity]` for `chainOrderedProjection`, `[2, 2]` for hop2's. */
+  segments: readonly [min: number, max: number] = [3, Number.POSITIVE_INFINITY],
 ): RowsFn | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
@@ -1500,11 +1502,12 @@ export const orderedLevelRows = (
     return null;
   }
 
-  // THREE SEGMENTS OR MORE, the floor of the path sweep this replaces: shorter chains belong to
-  // `hop2OrderedProjection` and the one-hop rungs, whose precedence this must not change.
-  const shape = chainShapeOf(withoutWhere(m), 3);
+  // `segments` is the CALLER's chain-length range, so each rung keeps its own precedence: the chain rung
+  // owns three segments and up, and `hop2OrderedProjection` asks for exactly two (item 2922). One hop
+  // stays with the one-hop rungs.
+  const shape = chainShapeOf(withoutWhere(m), segments[0]);
 
-  if (shape === null) {
+  if (shape === null || shape.pattern.segments.length > segments[1]) {
     return null;
   }
 

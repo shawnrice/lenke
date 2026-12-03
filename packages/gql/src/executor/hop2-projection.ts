@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr, LabelExpr, NodePattern, RelPattern } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
+import { orderedLevelRows } from './chain-fold-levels.js';
 import { onePatternMatchReturn, twoClauseReturn } from './clause-shape.js';
 import type { OneColumnKeys } from './clauses.js';
 import { addOneColumnKey, distinctRows, newOneColumnKeys } from './clauses.js';
@@ -959,6 +960,16 @@ export const detectHop2OrderedProjection = (
   // a key that does not name an output column cannot be answered by sorting the rung's rows.
   if (plan === undefined || plan === null) {
     return null;
+  }
+
+  // A FAR-ONLY literal page comes from the level walk, one row per far vertex repeated up to its path
+  // multiplicity (item 2922; item 2920 for three hops and up, whose conditions it shares).
+  if (plan.limit !== undefined && plan.page === undefined) {
+    const levelRows = orderedLevelRows(clauses, compiled, plan, plan.skip + plan.limit, [2, 2]);
+
+    if (levelRows !== null) {
+      return sortedRows(levelRows, plan);
+    }
   }
 
   const rows = detectHop2Projection(

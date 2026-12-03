@@ -134151,7 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2921: SHIPPED (spelling gap, 150-250x, TS GQL) — `ORDER BY <expression of an UNALIASED item>` resolves to that item's column, as `ORDER BY <alias>` already did: 3-hop `RETURN z.n ORDER BY z.n DESC LIMIT 5` 1731 -> 11.2 ms (its aliased twin: 9.8 -> 10.5), a two-key unaliased page 2003 -> 7.9, 2-hop 407 -> 212 (its aliased twin: 210 -> 194). OPEN AFTER IT: the 2-hop ordered page itself, ~200 ms in BOTH spellings against ~10 at three hops
+## Item 2922: SHIPPED (25-35x, TS GQL) — item 2920's level-walk ordered page now serves TWO-hop chains too, through `hop2OrderedProjection`: `MATCH (a)-[:E]->(b)-[:E]->(z) RETURN z.n AS n ORDER BY n LIMIT 5` 201 -> 7.9-8.8 ms, the unaliased spelling 202-208 -> 9.0-9.9, a two-key `OFFSET`-style page 229-233 -> 7.3-7.6, behind a far `WHERE` 216-225 -> 6.3-6.5
+
+### THE CHANGE (`packages/gql/src/executor`)
+
+- `chain-fold-levels.ts`: `orderedLevelRows` takes the CALLER's chain-length range (`segments`, default
+  `[3, ∞]`, so `chainOrderedProjection` is unchanged). Each rung keeps its precedence.
+- `hop2-projection.ts`: `detectHop2OrderedProjection` tries it with `[2, 2]` for a literal page, before its own
+  path sweep. Every condition of item 2920 carries over: far-only projection and `WHERE`, every output column a
+  sort key, no `DISTINCT` or aggregate.
+
+### MEASURED (TS GQL, 50,000 nodes, 1 in 7 lacking `n`, fanout 4, median of 5, two alternated rounds; answers identical)
+
+```text
+                                                      PRE             POST
+    x2 RETURN z.n AS n ORDER BY n LIMIT 5             201.7 / 201.3   8.8 / 7.9
+    x2 RETURN z.n ORDER BY z.n DESC LIMIT 5           201.7 / 207.6   9.0 / 9.9
+    x2 z.k, z.n ORDER BY z.k DESC, z.n SKIP 3 LIMIT 6 228.8 / 232.9   7.3 / 7.6
+    x2 WHERE z.k > 50 RETURN z.n ORDER BY z.n LIMIT 3 225.2 / 216.4   6.5 / 6.3
+    x2 RETURN a.n, z.n … (reads a: DECLINES)          205.7 / 209.4   226.5 / 219.0
+    x3 RETURN z.n ORDER BY z.n LIMIT 5 (ctl)            8.2 /   7.5   7.3 / 7.8
+```
+
+### TEETH, AND TWO SURVIVORS THAT SHAPED THEM
+
+`chain-ordered-level-rows.test.ts` now runs all of item 2920's positional cases at 2 AND 3 hops. It adds:
+
+- **A COST TEST for the wiring.** With the wiring removed, the sweep answers identically under the same route name,
+  so only cost shows it. The fixture is a dense 3-layer graph, 350 x 350 x 350 complete: 42.9M two-hop paths,
+  245k edges. The budget is 500 ms. THE FIRST VERSION (250 per layer, 1500 ms) PASSED WITH THE WIRING REMOVED:
+  the sweep took 768 ms there, ~50 ns per path, five times faster than the ~250 assumed from the 50k fixture.
+  At 350 per layer the removed wiring takes 2922 ms, and the level walk passes in milliseconds (three reruns
+  clean).
+- **A PARAMETERIZED WINDOW must decline.** `OFFSET $s LIMIT n` leaves `plan.skip` at 0 and defers the skip to
+  `page`, so a walk capped at `plan.skip + plan.limit` holds too few rows and the deferred skip cuts the page short.
+  A mutant dropping the `plan.page === undefined` guard SURVIVED the whole suite: no test paged a far-only chain
+  with a parameter. Three cases per chain length now catch it, with wrong 2-hop pages. Spelled `OFFSET`, since
+  `SKIP` is literal-only by ruling (items 1817 / 2279).
+- **A PRECEDENCE test.** Two hops build `hop2OrderedProjection` only, three build `chainOrderedProjection` only.
+  A mutant dropping the range's upper bound let the hop2 rung also build 3-hop pages, and SURVIVED until this test
+  existed.
+
+Mutants against the whole gql suite, under the 16G cap, on a clean baseline (5935 / 0), then the two survivors
+re-run against the strengthened file:
+
+```text
+    range upper bound ignored                 0 fail -> 1 (precedence test)
+    far gate ignored                          6 fail
+    parameterized page admitted               0 fail -> 2 (wrong 2-hop pages)
+    hop2 wiring removed                       1 fail (the cost test)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 5942 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2921: SHIPPED (spelling gap, 150-250x, TS GQL) — `ORDER BY <expression of an UNALIASED item>` resolves to that item's column, as `ORDER BY <alias>` already did: 3-hop `RETURN z.n ORDER BY z.n DESC LIMIT 5` 1731 -> 11.2 ms (its aliased twin: 9.8 -> 10.5), a two-key unaliased page 2003 -> 7.9, 2-hop 407 -> 212 (its aliased twin: 210 -> 194). ~~OPEN AFTER IT: the 2-hop ordered page itself, ~200 ms in BOTH spellings against ~10 at three hops~~ FIXED at item 2922 (201 -> 8 ms)
 
 ### THE GAP
 

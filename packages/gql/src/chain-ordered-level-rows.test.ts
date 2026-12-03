@@ -15,7 +15,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { compileLinear } from './executor/rewrites.ts';
 import { query } from './index.js';
+import { parse } from './parser.ts';
 
 const g = new Graph();
 const M = 50;
@@ -40,15 +42,20 @@ for (let i = 0; i < M; i += 1) {
   }
 }
 
-const MATCH3 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) ';
+// Two hops (item 2922, through `hop2OrderedProjection`) and three (item 2920, `chainOrderedProjection`).
+const MATCHES: [string, string][] = [
+  ['2 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) '],
+  ['3 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) '],
+];
+const [, [, MATCH3]] = MATCHES;
 const GENERAL = '(a.n IS NULL OR a.n IS NOT NULL)';
 
 const run = (text: string): unknown[] => query(g as never, text);
 
 /** `[fused, general]` for `RETURN … ORDER BY …` with an optional far `WHERE`. */
-const pair = (ret: string, where?: string): [unknown[], unknown[]] => [
-  run(`${MATCH3}${where === undefined ? '' : `WHERE ${where} `}RETURN ${ret}`),
-  run(`${MATCH3}WHERE ${where === undefined ? '' : `(${where}) AND `}${GENERAL} RETURN ${ret}`),
+const pair = (ret: string, where?: string, match = MATCH3): [unknown[], unknown[]] => [
+  run(`${match}${where === undefined ? '' : `WHERE ${where} `}RETURN ${ret}`),
+  run(`${match}WHERE ${where === undefined ? '' : `(${where}) AND `}${GENERAL} RETURN ${ret}`),
 ];
 
 describe('a far-only ordered page from the level walk (item 2920)', () => {
@@ -71,12 +78,14 @@ describe('a far-only ordered page from the level walk (item 2920)', () => {
     ['z.n * 2 AS x ORDER BY x LIMIT 8', 'z.n IS NOT NULL'],
   ];
 
-  for (const [ret, where] of CASES) {
-    test(`${where === undefined ? '' : `WHERE ${where} `}RETURN ${ret}: positionally the general path`, () => {
-      const [fused, general] = pair(ret, where);
+  for (const [label, match] of MATCHES) {
+    for (const [ret, where] of CASES) {
+      test(`${label}: ${where === undefined ? '' : `WHERE ${where} `}RETURN ${ret}: positionally the general path`, () => {
+        const [fused, general] = pair(ret, where, match);
 
-      expect(fused).toStrictEqual(general);
-    });
+        expect(fused).toStrictEqual(general);
+      });
+    }
   }
 
   test('not vacuous: a page spans several copies of one vertex, and nulls are in play', () => {
@@ -100,9 +109,92 @@ describe('a far-only ordered page from the level walk (item 2920)', () => {
     expect(gatedAsc).not.toStrictEqual(ungatedAsc);
   });
 
+  // (`OFFSET`, the ISO spelling: `SKIP` is literal-only by ruling, items 1817 / 2279.)
+  // A PARAMETERIZED window defers its skip to `page` and leaves `plan.skip` at 0, so a level walk capped at
+  // `plan.skip + plan.limit` would hold too few rows and the deferred skip would cut the page short. The rung
+  // must decline it; a mutant admitting it SURVIVED until these cases existed (item 2922).
+  for (const [label, match] of MATCHES) {
+    for (const [text, params] of [
+      ['RETURN z.n AS n ORDER BY n DESC OFFSET $s LIMIT 6', { s: 7 }],
+      ['RETURN z.n AS n ORDER BY n OFFSET $s LIMIT $l', { s: 9, l: 4 }],
+      ['RETURN z.n ORDER BY z.n DESC OFFSET $s LIMIT 5', { s: 30 }],
+    ] as const) {
+      test(`${label}: ${text} ${JSON.stringify(params)}: positionally the general path`, () => {
+        const fused = query(g as never, `${match}${text}`, params);
+        const general = query(g as never, `${match}WHERE ${GENERAL} ${text}`, params);
+
+        expect(fused.length).toBeGreaterThan(0);
+        expect(fused).toStrictEqual(general);
+      });
+    }
+  }
+
+  // THE PRECEDENCE, which answers cannot show: each chain length is built by exactly one ordered rung.
+  test('two hops build hop2OrderedProjection only; three build chainOrderedProjection only', () => {
+    const routes = (src: string): string[] => {
+      const q = parse(src) as never as { parts: readonly never[] };
+      const cl = compileLinear(q.parts[0]) as unknown as Record<string, unknown>;
+
+      return Object.entries(cl)
+        .filter(([, v]) => typeof v === 'function')
+        .map(([k]) => k)
+        .sort();
+    };
+    const tail = 'RETURN z.n AS n ORDER BY n DESC LIMIT 5';
+
+    expect(routes(`${MATCHES[0][1]}${tail}`)).toStrictEqual(['hop2OrderedProjection']);
+    expect(routes(`${MATCHES[1][1]}${tail}`)).toStrictEqual(['chainOrderedProjection']);
+  });
+
   test('repeated rows are FRESH objects', () => {
     const [rows] = pair('z.n AS n ORDER BY n DESC LIMIT 20');
 
     expect(new Set(rows).size).toBe(rows.length);
   });
+});
+
+/**
+ * THE 2-HOP WIRING, which no answer can show: the level walk and the path sweep return the same page, under the
+ * same route name. So this measures COST on a dense 3-layer fixture, 350 x 350 x 350 complete: 42,875,000
+ * two-hop paths but only 245,000 edges. The sweep visits every path (measured at item 2922: 768 ms for 250 per
+ * layer, so ~2.1 s here); the level walk visits every edge once (11 ms at 250). A first version of this test at 250
+ * per layer with a 1500 ms budget PASSED with the wiring removed, so the budget below is 500 ms: ~4x under the
+ * sweep and ~20x over the walk.
+ */
+describe('a 2-hop far-only ordered page does not sweep the paths (item 2922)', () => {
+  const dense = new Graph();
+  const W = 350;
+
+  for (const layer of ['a', 'b', 'z']) {
+    for (let i = 0; i < W; i += 1) {
+      dense.addVertex({ id: `${layer}${i}`, labels: ['P'], properties: { n: i } });
+    }
+  }
+
+  for (const [from, to] of [
+    ['a', 'b'],
+    ['b', 'z'],
+  ]) {
+    for (let i = 0; i < W; i += 1) {
+      for (let j = 0; j < W; j += 1) {
+        dense.addEdge({
+          id: `${from}${i}-${to}${j}`,
+          from: dense.getVertexById(`${from}${i}`)!,
+          to: dense.getVertexById(`${to}${j}`)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+    }
+  }
+
+  test('RETURN z.n ORDER BY z.n DESC LIMIT 3 over 42.9M paths', () => {
+    const rows = query(
+      dense as never,
+      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN z.n ORDER BY z.n DESC LIMIT 3',
+    );
+
+    // Each z in the last layer ends W * W paths, so the top of the page is z349's row, repeated.
+    expect(rows).toStrictEqual([{ 'z.n': 349 }, { 'z.n': 349 }, { 'z.n': 349 }]);
+  }, 500);
 });
