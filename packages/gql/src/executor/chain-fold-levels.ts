@@ -2488,7 +2488,19 @@ export const detectChainStartGroupedFold = (
     return null;
   }
 
-  const gates = keyAndFarGates(m, keyVar, farVar);
+  // Item 2980: `WHERE start <> far` / `start = far` on a START-keyed `count(*)`: each start's walk count less (or
+  // only) its closed walks, item 2972's `endpointAdjust` over the backward counts. Only `count(*)` items: any other
+  // aggregate is seeded by far-vertex values the adjustment does not reach.
+  const endpoint = endpointCompareOf(m, startVar, farVar);
+  const compared = endpoint === 'eq' || endpoint === 'neq';
+
+  if (compared && (at !== 0 || aggs.some((agg) => agg?.argFn !== undefined))) {
+    return null;
+  }
+
+  const gates = compared
+    ? { keyGate: undefined, farGate: undefined }
+    : keyAndFarGates(m, keyVar, farVar);
 
   if (gates === null) {
     return null;
@@ -2556,7 +2568,16 @@ export const detectChainStartGroupedFold = (
     const sufLevels = levels.slice(at);
     const sufLabel = at === 0 ? startLabel : levels[at - 1].label;
     const prefix = at === 0 ? undefined : levelWalk(graph, levels.slice(0, at), startLabel).u;
-    const walks = walksFromStart(graph, sufLevels, sufLabel, farOK).f;
+    const walks = compared
+      ? endpointAdjust(
+          graph,
+          levels,
+          startLabel,
+          walksFromStart(graph, sufLevels, sufLabel, farOK).f,
+          order,
+          endpoint,
+        )
+      : walksFromStart(graph, sufLevels, sufLabel, farOK).f;
     const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
       if (name === 'count' || isSweptDistinct(name)) {
         return undefined;

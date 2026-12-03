@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2980: SHIPPED (~9x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the START-keyed grouped `count(*)`: 2-hop `WHERE a <> z RETURN a.k, count(*)` 413-432 -> 46-48 ms. Census-2975's start-keyed `a <> z` row
+
+### THE CHANGE (`detectChainStartGroupedFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+`endpointCompareOf` reads the `WHERE` and skips the key / far gate split. The backward walk counts `walks[s]` (walks
+leaving start `s`) then go through `endpointAdjust`, which gives `walks - closed(s)` for `<>` and `closed(s)` for
+`=`. `closed(s)` is a walk that returns to `s`, which is exactly a walk whose far end equals its start, so the
+adjustment applies per START as well as per far vertex (item 2975).
+
+Admitted only when the key is on the START (`at === 0`) and every aggregate is `count(*)`. A middle key splits the
+chain into prefix x suffix, and closed walks are per start, so it declines. Any aggregate seeded by far-vertex values
+also declines, because the adjustment does not reach those seeds. Both fall to the general path.
+
+### MEASURED (TS GQL, `gql-census-2975.ts`, row ALONE, arms alternated)
+
+```text
+                                        PRE            POST
+    2h WHERE a <> z a.k, count(*)       432.4 / 412.9  47.7 / 46.3    same groups (order unspecified)
+    3h max(z.n)  (ctl)                    4.9 / 6.0     4.7 / 5.7
+```
+
+### TEETH
+
+`chain-endpoint-compare.test.ts` adds 80 grouped shapes. They cover five chains and four comparisons. Each gets a
+start-keyed `count(*)` by a computed key and by the element, plus two returns the rung declines under a comparison
+(a start-keyed `sum`, and a MIDDLE-keyed `count(*)`), which must still answer right. All are compared as multisets.
+
+Mutants, 16G cap:
+
+```text
+    start-keyed adjust off         40 fail
+    non-count aggregate admitted   20 fail
+    middle key admitted            0 -> 20 fail (the middle-keyed case was added for it)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6798 / 0; gremlin 4028 / 0; native `bun test`
+2946 / 0 (incl. the parity matrix); `bun run fuzz` 57 / 0.
+
+The run LOGGED one divergence and passed on a fresh seed (the retry). Seed 2345448147 is a one-hop
+`OPTIONAL MATCH (t)-[:E]->(n WHERE ((… AND n.s) = CAST(local_time(…) AS BOOLEAN)) AND (n.x IS FALSE))`. Native
+raises `E_INVALID_VALUE`; TS answers, because its conjunct order never evaluates the raising `CAST`. The harness
+reports "an evaluation-order difference, but no registry entry covers this shape". It REPRODUCES ON THE PRE ARM, and
+no rung touched here can reach a one-hop optional with an inline `WHERE`, so it predates this item. Not registered
+here: whether it falls under the accepted conjunct-order raise asymmetry is a registry decision, surfaced to the
+owner.
+
 ## Item 2979: SHIPPED (~108x, TS GQL) — `MATCH (a) OPTIONAL MATCH (a)-…->(z) RETURN <key on a>, count(z)` (or `count(*)`) from the start-side walk recurrence: 410-413 -> 3.7-3.8 ms. Census-2975's OPTIONAL row
 
 ### THE CHANGE (`detectOptionalChainGroupedCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134375,7 +134421,7 @@ equal.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6597 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2946 / 0. No Rust change.
 
-## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), a start-keyed `a.k` group under `a <> z` 472, ~~`OPTIONAL MATCH` grouped 449~~ item 2979 (3.8 ms), ~~an in-degree histogram 163~~ item 2978 (30 ms)
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), ~~a start-keyed `a.k` group under `a <> z` 472~~ item 2980 (47 ms), ~~`OPTIONAL MATCH` grouped 449~~ item 2979 (3.8 ms), ~~an in-degree histogram 163~~ item 2978 (30 ms)
 
 ### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
@@ -134387,7 +134433,7 @@ native `bun test` 2946 / 0. No Rust change.
     OPTIONAL MATCH z.k grouped                 449.3   TAKEN by item 2979 (3.8 ms)
     UNION ALL two counts                         0.1
     degree top-k                                11.1
-    2h a.k, count(*) WHERE a <> z              471.6   open (START-keyed: prefix x suffix counts)
+    2h a.k, count(*) WHERE a <> z              471.6   TAKEN by item 2980 (47 ms)
     2h z.k, count(*) WHERE a <> z              510.6   <- THIS ITEM
     2h DISTINCT z WHERE a <> z count            41.3
     in-degree histogram                        162.9   TAKEN by item 2978 (30 ms)

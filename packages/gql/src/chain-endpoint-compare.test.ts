@@ -99,6 +99,13 @@ describe('chain WHERE start <> far / start = far from walk counts (item 2972)', 
       for (const ret of [
         'z.n % 3 AS g, count(*) AS c',
         'z.n % 3 AS g, sum(z.n) AS s, max(z.n) AS m',
+        // Item 2980: START-keyed `count(*)`, by a computed key and by the element; and a start-keyed `sum`, which
+        // the rung declines under a comparison (it must still answer right).
+        'a.n % 3 AS g, count(*) AS c',
+        'count(*) AS c, a AS g',
+        'a.n % 2 AS g, sum(z.n) AS s',
+        // A MIDDLE-keyed `count(*)`: the rung declines it under a comparison (closed walks are per START).
+        'b.n % 3 AS g, count(*) AS c',
       ]) {
         test(`${pName} WHERE ${cName} RETURN ${ret} (grouped)`, () => {
           const text = `${pattern} WHERE ${compare} RETURN ${ret}`;
