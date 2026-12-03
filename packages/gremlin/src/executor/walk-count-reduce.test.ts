@@ -308,4 +308,80 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
       ),
     ).toEqual([null]);
   });
+
+  // Item 3031: item 3030 put PLAIN chains behind this gate, so the gate is exercised on them too — a two-cycle, so
+  // `out().out()` has walks from both ends. For every value case: whatever route answers agrees with the generic route
+  // BIT FOR BIT (or both raise), and the gate DECLINES exactly where a weighted fold could differ.
+  describe('the exactness gate on plain chains (item 3031)', () => {
+    const cycle = (n: unknown, m: unknown): Graph => {
+      const t = new Graph();
+
+      t.addVertex({ id: 'a', labels: ['P'], properties: { n } });
+      t.addVertex({ id: 'b', labels: ['P'], properties: { n: m } });
+
+      for (const [id, from, to] of [
+        ['ab', 'a', 'b'],
+        ['ba', 'b', 'a'],
+        ['ab2', 'a', 'b'],
+      ] as const) {
+        t.addEdge({
+          id,
+          from: t.getVertexById(from)!,
+          to: t.getVertexById(to)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+
+      return t;
+    };
+    const outcome = (run: () => unknown): unknown => {
+      try {
+        return run();
+      } catch (error) {
+        return `raised: ${String(error)}`;
+      }
+    };
+    const cases: [string, unknown, unknown, Record<string, boolean>][] = [
+      // [name, n(a), n(b), which reducers must DECLINE]
+      ['small ints', 3, -4, { sum: false, mean: false, min: false, max: false }],
+      ['fraction', 0.1, 0.2, { sum: true, mean: true, min: false, max: false }],
+      [
+        'past 2^53 once weighted',
+        2 ** 52,
+        2 ** 52 + 2,
+        { sum: true, mean: true, min: false, max: false },
+      ],
+      ['string', 'x', 1, { sum: true, mean: true, min: false, max: false }],
+      ['-0 against 0', -0, 0, { sum: false, mean: false, min: true, max: true }],
+      ['a list', [1], 2, { sum: true, mean: true, min: true, max: true }],
+      ['nulls', null, null, { sum: false, mean: false, min: false, max: false }],
+    ];
+    const reducers = [
+      ['sum', sum],
+      ['mean', mean],
+      ['min', min],
+      ['max', max],
+    ] as const;
+
+    for (const [name, n, m, declines] of cases) {
+      for (const [rn, reducer] of reducers) {
+        test(`${name}: out().out().values(n).${rn}()`, () => {
+          const t = cycle(n, m);
+          const fast = traversal(V(), out('E'), out('E'), values('n'), reducer());
+          const generic = traversal(V(), out('E'), identity(), out('E'), values('n'), reducer());
+
+          expect(walkCountReduce(fast, t) === undefined).toBe(declines[rn]);
+          // `-0` TAGGED: `JSON.stringify` writes it as `0`, which would blind the comparison to the one value the
+          // min / max gate exists for.
+          const show = (x: unknown): string =>
+            JSON.stringify(x, (_k, v: unknown) => (Object.is(v, -0) ? '-0' : v));
+
+          expect(show(outcome(() => toArray(fast, t)))).toBe(
+            show(outcome(() => toArray(generic, t))),
+          );
+        });
+      }
+    }
+  });
 });

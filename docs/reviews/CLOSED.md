@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3031: TESTS (no engine change, TS Gremlin) — item 3030 put every PLAIN hop chain behind `walkCountReduce`'s exactness gate, whose checks each hung on ONE test; a generated table over plain chains now pins every gate both ways, and the answer comparison can see `-0`
+
+### WHY THIS WAS NEXT
+
+Item 3030 widened `walkCountReduce` from the `both` / multi-label chains to ANY chain of two hops or more. The
+correctness argument rests entirely on the exactness gate: safe integers and `Σ|x|·C ≤ 2^53` for `sum` / `mean`;
+primitives without `-0` for `min` / `max`. Its mutants (safe-integer check dropped, magnitude check dropped) each
+failed ONE test, on a `both` chain. A gate that now guards most hop chains deserved more than one witness.
+
+### THE TABLE (`walk-count-reduce.test.ts`, "the exactness gate on plain chains")
+
+A two-vertex CYCLE with a parallel edge, so `out().out()` has walks from both ends with multiplicity. Seven value
+cases × four reducers:
+
+```text
+    small ints | fraction 0.1/0.2 | past 2^53 once weighted | string | -0 against 0 | a list | nulls
+```
+
+Each row asserts two things:
+
+1. The gate's decision, predicted per reducer. A fraction or an over-bound total declines `sum` / `mean` only. A
+   string declines `sum` / `mean`, where the generic path raises. `-0` declines `min` / `max` only. A list declines
+   all four.
+2. That the routed answer equals the generic route's (an `identity()` between the hops), BIT FOR BIT, raises
+   included.
+
+All 28 predictions held on the first run.
+
+`JSON.stringify` WRITES `-0` AS `0`, which made the answer comparison blind to the one value the min / max gate
+exists for. Only the decline assertion caught a dropped `-0` check. The comparison now tags `-0` explicitly.
+
+### TEETH (the gate mutants, re-run)
+
+```text
+                               item 3030   now
+    safe-integer gate dropped   1 fail      3 fail
+    magnitude gate dropped      1 fail      3 fail
+    -0 gate dropped             -           3 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 5544 / 0 (was 5516). Test-only: no engine file
+changed, so gql, the fuzzers and native are untouched by construction.
+
 ## Item 3030: SHIPPED (~90x at scale, ~18x at 50k, TS Gremlin) — item 2951's weighted walk-count reducer takes PLAIN vertex chains too, not only those the fused values walk declines: `out()x3.values(n).sum()` 794-840 -> 8.8-9.0 ms at 200,000 vertices / fanout 8, 33 -> 1.8 at 50k. AND THE GREMLIN CENSUSES' CONTROL ROW IS RETIRED: this was it
 
 ### THE CHANGE (`afterHops`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
@@ -134196,7 +134239,7 @@ Mutants, 16G cap:
 ```
 
 The gate checks hang on ONE test each, as before this item. The gate now guards many more routes (every plain
-chain), so a wider gate fixture (fractions and large totals on PLAIN chains) is the obvious follow-up.
+chain), so a wider gate fixture (fractions and large totals on PLAIN chains) is the obvious follow-up. ~~Open~~ DONE at item 3031 (each gate check now fails 3).
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremlin 5516 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
