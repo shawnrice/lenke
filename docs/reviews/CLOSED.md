@@ -134151,7 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538, a grouped var-length `{1,2}` 198, a 2-hop `EXISTS` filter 93
+## Item 2983: SHIPPED (~8-22x, TS GQL) — a FAR-keyed group over START values is the start-keyed fold of the REVERSED chain: `RETURN z.k, min(a.n)` 470-489 -> 21-23 ms, `RETURN z.k, count(DISTINCT a)` 714-730 -> 82-90. Census-2982 rows two and three
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`reversedChainMatch` writes a plain one-pattern chain backwards: `(a)-[:S]->(b)-[:T]->(z)` becomes
+`(z)<-[:T]-(b)<-[:S]-(a)`. Each hop's direction is flipped, and the nodes are re-paired with their reversed hops.
+Reversing a walk is a BIJECTION between the two patterns' walks, and each walk binds the same variables to the same
+elements, so every row-multiset question has the same answer.
+
+`detectReversedStartGroupedFold` hands the reversed clause to `detectChainStartGroupedFold` (items 2928-2934).
+That rung already folds `min` / `max` / `sum` / `avg` / `count` / `count(DISTINCT)` of the far node under a start
+or middle key, and those are exactly a far key over start values once the chain is reversed. Any `WHERE` the rung's
+key / far split admits rides along.
+
+It sits after `detectChainStartGroupedFold` in the `chainStartGroupedFold` slot, through `groupedSortedOrPaged`.
+Declined: a quantifier, a multi-hop unit, a path variable, a non-`walk` selector.
+
+### MEASURED (TS GQL, `gql-census-2982.ts`, each row ALONE, arms alternated)
+
+```text
+                                       PRE            POST
+    2h count(DISTINCT a) grouped z.k   714.4 / 729.6  90.1 / 82.0    same groups (order unspecified)
+    2h min(a.n) grouped by z.k         470.3 / 489.0  22.5 / 21.0
+    3h max(z.n)  (ctl)                   4.7 / 4.9     4.9 / 4.8
+```
+
+### TEETH
+
+`reversed-start-group.test.ts` covers:
+
+- four chains × six returns: `min`, `max` with `count(*)`, `sum` with `avg`, `count(DISTINCT a)`, the element key
+  with `count(DISTINCT a.k)`, and `count(a.n)`;
+- three `WHERE` forms (start-only, far-only, both);
+- an ordered and paged case, and non-vacuity (minima and distinct counts vary between groups);
+- the reversal itself (directions flip, nodes reverse, a quantifier and a path variable decline), and a route
+  test.
+
+The fixture has stored-null and absent values, a self-loop, a parallel pair and a two-type edge. Each case is
+compared as a multiset against the general path, reached by a vacuous two-end conjunct.
+
+Mutants, 16G cap:
+
+```text
+    directions not flipped   26 fail
+    nodes not reversed        2 fail (the mangled pattern mostly DECLINES, the aggregate no longer reading its
+                                      far node: a safe fall-through, seen by the reversal and route tests)
+    quantified hop admitted   1 fail
+    not reversed at all       1 fail (the unreversed rung declines a far key: route test)
+```
+
+THE PARITY MATRIX gains nine far-keyed start-aggregate rows: native `bun test` 2973 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6891 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
+(no divergence logged). No Rust change.
+
+## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: ~~a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538~~ item 2983 (86 / 22 ms), a grouped var-length `{1,2}` 198, a 2-hop `EXISTS` filter 93
 
 ### FOUND BY a third TS GQL census (`packages/native/gql-census-2982.ts`, 50,000 nodes, fanout 4)
 
@@ -134166,9 +134221,9 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     two-pattern join count                 1.9
     CALL subquery count per a            RAISES  (the census's own Cypher spelling `CALL { WITH a … }`; ISO's
                                                   is `CALL (a) { … }`. Not an engine defect)
-    2h count(DISTINCT a) grouped z.k     718.4   open (a per-group set of starts)
+    2h count(DISTINCT a) grouped z.k     718.4   TAKEN by item 2983 (86 ms)
     2h DISTINCT pairs count             1206.8   <- THIS ITEM
-    2h min(a.n) grouped by z.k           538.4   open (a forward extremum propagation would answer it)
+    2h min(a.n) grouped by z.k           538.4   TAKEN by item 2983 (22 ms)
 ```
 
 ### THE CHANGE (`detectChainDistinctPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)

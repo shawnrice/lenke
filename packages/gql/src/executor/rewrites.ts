@@ -43,6 +43,7 @@ import {
   detectChainStartGroupedEdgeCount,
   detectOptionalChainGroupedCount,
   detectChainDistinctPairCount,
+  detectReversedStartGroupedFold,
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
@@ -3229,6 +3230,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     chainStartGroupedFold:
       chainGroupedLevels === null
         ? (groupedSortedOrPaged(detectChainStartGroupedFold, fast, clauses) ??
+          // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
+          groupedSortedOrPaged(detectReversedStartGroupedFold, fast, clauses) ??
           detectOptionalChainGroupedCount(fast, clauses) ??
           // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
           detectChainDistinctPairCount(fast, clauses))

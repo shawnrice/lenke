@@ -3719,3 +3719,70 @@ export const detectChainDistinctPairCount = (
     return [{ [outName]: total }];
   };
 };
+
+/** A hop's direction seen from its other end. */
+const flip = (direction: 'out' | 'in' | 'both'): 'out' | 'in' | 'both' => {
+  if (direction === 'both') {
+    return 'both';
+  }
+
+  return direction === 'out' ? 'in' : 'out';
+};
+
+/**
+ * Item 2983: a plain one-pattern `MATCH` chain written BACKWARDS — `(a)-[:S]->(b)-[:T]->(z)` becomes
+ * `(z)<-[:T]-(b)<-[:S]-(a)` — or `null`. Reversing a walk is a bijection between the two patterns' walks, each binding
+ * the same variables to the same elements, so every row-multiset question has the same answer. Only plain hops
+ * (no quantifier, no multi-hop unit, no path variable, the default `walk` selector); `chainShapeOf` checks the rest.
+ */
+export const reversedChainMatch = (m: Clause): Clause | null => {
+  if (m.kind !== 'match' || m.optional || m.patterns.length !== 1) {
+    return null;
+  }
+
+  const [pattern] = m.patterns;
+  const { segments } = pattern;
+
+  if (
+    segments.length === 0 ||
+    pattern.pathVar !== undefined ||
+    (pattern.selector ?? 'walk') !== 'walk' ||
+    segments.some(
+      (seg) =>
+        seg.rel.quantifier !== undefined ||
+        (seg.unitRest?.length ?? 0) > 0 ||
+        seg.hopFrom !== undefined ||
+        seg.hopTo !== undefined,
+    )
+  ) {
+    return null;
+  }
+
+  const reversed = segments.map((_, j) => {
+    const i = segments.length - 1 - j;
+
+    return {
+      rel: { ...segments[i].rel, direction: flip(segments[i].rel.direction) },
+      node: i === 0 ? pattern.start : segments[i - 1].node,
+    };
+  });
+
+  return {
+    ...m,
+    patterns: [{ ...pattern, start: segments[segments.length - 1].node, segments: reversed }],
+  };
+};
+
+/**
+ * Item 2983: a FAR-keyed group whose aggregates read the START (`RETURN z.k, min(a.n)`, `count(DISTINCT a)`) is the
+ * START-keyed fold (`detectChainStartGroupedFold`, items 2928-2934) of the REVERSED chain. No far-keyed rung read the
+ * start: `min(a.n)` grouped by `z.k` took 538 ms and `count(DISTINCT a)` 718 on the path matcher.
+ */
+export const detectReversedStartGroupedFold = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const reversed = clauses.length === 2 ? reversedChainMatch(clauses[0]) : null;
+
+  return reversed === null ? null : detectChainStartGroupedFold([reversed, clauses[1]], compiled);
+};

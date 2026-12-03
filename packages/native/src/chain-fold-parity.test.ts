@@ -187,6 +187,21 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 2983: far-keyed groups over START values (the reversed chain's start-keyed fold).
+  for (const chain of [
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
+    'MATCH (a:Q)<-[:E]-(b)-[:E]->(z)',
+    'MATCH (a)-[:E]->(b:Q)-[:E]->(c)-[:E]->(z:P)',
+  ]) {
+    for (const ret of [
+      'z.k AS g, min(a.n) AS m, max(a.f) AS x',
+      'z.k AS g, sum(a.n) AS s, count(a.k) AS c',
+      'z.n AS g, count(DISTINCT a) AS d, count(DISTINCT a.k) AS dk',
+    ]) {
+      queries.push(`${chain} RETURN ${ret}`);
+    }
+  }
+
   // Item 2982: distinct (start, far) pairs of a chain.
   for (const chain of [
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
