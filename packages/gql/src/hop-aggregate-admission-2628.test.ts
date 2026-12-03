@@ -158,8 +158,9 @@ describe('item 2628: every member of the admission set, pinned', () => {
   });
 
   test('a DISTINCT argument is refused by both rungs', () => {
-    // `hopPercentile` and the admission path both reject `e.distinct`, so there is no fast route.
-    for (const name of ['sum', 'collect', 'stddev_pop']) {
+    // `hopPercentile` and the admission path both reject `e.distinct`, so there is no fast route. (`sum(DISTINCT)`
+    // left this list at item 2934: the level fold `chainFoldLevels` now takes it, at one hop as at three.)
+    for (const name of ['collect', 'stddev_pop']) {
       expect(routes(`MATCH (a:L)-[:R]->(b:L) RETURN ${name}(DISTINCT b.n) AS r`)).toEqual([]);
     }
   });

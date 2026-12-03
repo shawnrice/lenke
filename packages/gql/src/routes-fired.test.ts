@@ -274,9 +274,9 @@ describe('every fast-path detector fires for its own shape', () => {
      * weighted fold over a deduped multiset has no weight to apply.
      */
     [
-      'sum(DISTINCT) stays off the rung',
+      'sum(DISTINCT) takes the level fold (item 2934)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN sum(DISTINCT d.k) AS s',
-      [],
+      ['chainFoldLevels'],
     ],
     /*
      * COLLECT IS ADMITTED TO THE PATH-WALK RUNGS AT ITEM 2413 - the LAST of item 1829's six
@@ -432,8 +432,13 @@ describe('every fast-path detector fires for its own shape', () => {
       ['chainStartGroupedFold'],
     ],
     [
-      'a grouped sum(DISTINCT) over a START key stays off (chain)',
+      'a grouped sum(DISTINCT) over a START key takes the start fold (chain, item 2934)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, sum(DISTINCT d.n) AS s',
+      ['chainStartGroupedFold'],
+    ],
+    [
+      'a grouped collect(DISTINCT) over a START key stays off (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.k AS k, collect(DISTINCT d.n) AS s',
       [],
     ],
     [

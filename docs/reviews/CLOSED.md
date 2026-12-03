@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2934: SHIPPED (9-270x, TS GQL) — `sum` / `avg` DISTINCT on all three level folds, and `min` / `max` DISTINCT on the start / middle-keyed one: 3-hop `RETURN sum(DISTINCT z.k)` 1870-1899 -> 6.6-7.0 ms, `avg(DISTINCT z.n)` 2083-2108 -> 9.0-9.8, far-keyed `sum(DISTINCT)` 2702-2793 -> 14.9-15.5, start-keyed `sum(DISTINCT)` 2491-2542 -> 227-269, start-keyed `min(DISTINCT)` 2421-2534 -> 16.0-17.8. ALSO: the census's `labels(z), count(*)` row (1222 ms) was ALREADY 12-15 ms, taken by item 2926's computed-key `chainGroupedLevels`
+
+### THE MECHANISM
+
+The general path dedupes a DISTINCT aggregate's values by `valueKey`, keeping the first occurrence
+(`distinctByValueKey`), then folds. So each distinct value counts ONCE and UNWEIGHTED:
+
+- `foldLevel` (ungrouped `chainFoldLevels`, far-keyed `chainGroupedFoldLevels`): its `seen` set, used until now for
+  `count(DISTINCT)` alone, also gates the weighted branch. A new key adds `cell` to the total and `1` to the
+  denominator, not `u_v · cell`.
+- `chainStartGroupedFold`: item 2930's reachability sweep also adds each new id's NUMBER, so a group gets its
+  distinct sum and count. `min` / `max` DISTINCT become plain `min` / `max`, since dedup cannot move an extremum.
+- A non-number hands the query back (`sum` raises on the general path).
+
+`-0` NEEDS NO HAND-BACK, AND THE FIRST VERSION HAD ONE. `0` and `-0` share a `valueKey`, so which survives the dedup
+is first-seen. The first cut bailed on `-0`. Its mutant SURVIVED, and a targeted witness, where the two paths meet
+them in opposite orders, showed why: BOTH sums fold from an initial `0`, and `0 + -0` is `0`. So no DISTINCT sum or
+average comes out `-0` either way. Both hand-backs were removed. The witness stays as a pin of that reason: a
+zero-class-only group answers `+0` on both paths.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; output bytes identical)
+
+```text
+                                       PRE              POST
+    sum(DISTINCT z.k)                  1870.0 / 1898.5    7.0 /   6.6
+    avg(DISTINCT z.n)                  2082.7 / 2108.3    9.8 /   9.0
+    z.k AS g, sum(DISTINCT z.n)        2792.9 / 2702.1   15.5 /  14.9
+    a.k AS g, sum(DISTINCT z.n)        2491.4 / 2541.8  269.3 / 227.0
+    a.k AS g, min(DISTINCT z.n)        2421.4 / 2533.6   17.8 /  16.0
+    sum(z.k)  (ctl)                       4.6 /    5.0    4.1 /   3.6
+```
+
+### TEETH
+
+`distinct-sum-avg-folds.test.ts` (new): nine cases across the three rungs (with far and key WHERE gates, a
+middle key, extrema DISTINCT). Each asserts the route and compares as a multiset against the general path,
+forced by an always-true conjunct on `c`. Values repeat, so DISTINCT matters. Also tested: non-vacuity, a stored
+`-0` and strings answering exactly as the general path does (value or raise), and the zero-class pin above.
+
+Six admission pins moved with the rule. `sum(DISTINCT)` left item 2628's refusal list and now routes. The
+detector tests' DISTINCT decline became `min(DISTINCT)`. In `routes-fired`, the two `sum(DISTINCT)` "stays off"
+cases now name their rungs, and `collect(DISTINCT)` became the start-key decline.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6355 / 0), on the FINAL code:
+
+```text
+    foldLevel dedupe skipped                 6 fail
+    distinct values weighted by u_v          6 fail
+    non-number not handed back (sweep)       1 fail
+    sweep sums ones, not values              4 fail
+    distinct count not written (avg)         4 fail
+    min / max DISTINCT refused               1 fail
+    (-0 hand-back removed                    EQUIVALENT; removed, reason pinned)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (lint refused complexity twice: `weightedNodeOf`, `seedVectors`
+and `distinctVectors` extracted); gql `bun test` 6355 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0; native
+`bun test` 1478 / 0. No Rust change.
+
 ## Item 2933: SHIPPED (45-100x, TS GQL) — the start / middle-keyed grouped fold takes a `WHERE` whose conjuncts each read the KEY's node or the FAR node: 3-hop `WHERE z.n > 25000 RETURN a.k AS g, sum(z.n)` 2047-2064 -> 16.2-20.1 ms, `WHERE a.n > 25000` 1041-1054 -> 21.9-23.4, both kinds at once 1943-1953 -> 22.6-23.4, a middle key filtered on itself 1375-1403 -> 16.6-17.0, `count(*)` behind a start filter 812-821 -> 8.2-10.7. A conjunct on ANOTHER node still declines (1828-1958, unchanged). AND item 2932's routing trick in item 2888's tests had to move (below)
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
@@ -134325,7 +134384,7 @@ Mutants, whole gql suite, 16G cap, clean baseline (6318 / 0):
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6318 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2930: SHIPPED (~15x, TS GQL) — start-keyed grouped `count(DISTINCT x)` of the far node joins item 2928's fold, through a per-group REACHABILITY sweep over interned value ids: 3-hop `RETURN a.k AS g, count(DISTINCT z.n)` 3141-3177 -> 206-231 ms, `count(DISTINCT z.k)` 2290-2386 -> 202-227, 2-hop computed key 846-847 -> 69-71. OPEN: `sum` / `avg` / `collect(DISTINCT …)` (still the general path), and the sweep's own cost, linear in groups x reachable set
+## Item 2930: SHIPPED (~15x, TS GQL) — start-keyed grouped `count(DISTINCT x)` of the far node joins item 2928's fold, through a per-group REACHABILITY sweep over interned value ids: 3-hop `RETURN a.k AS g, count(DISTINCT z.n)` 3141-3177 -> 206-231 ms, `count(DISTINCT z.k)` 2290-2386 -> 202-227, 2-hop computed key 846-847 -> 69-71. OPEN: ~~`sum` / `avg`~~ (FIXED item 2934) / `collect(DISTINCT …)` (still the general path), and the sweep's own cost, linear in groups x reachable set
 
 ### THE MECHANISM
 
@@ -135024,7 +135083,7 @@ GATES. Documentation only.
     (and WHERE z.k > 50 RETURN sum(z.n): 855 when profiled - the census's count(*) form had its own route)
     size(collect(z.k))                        1920.3   open
     z.n ORDER BY z.n DESC LIMIT 5             1805.9   open
-    labels(z), count(*)                       1222.4   open; and its OUTPUT looks wrong: ONE column `expr` —
+    labels(z), count(*)                       1222.4   (~~open~~ 12-15 ms since item 2926, noted at 2934); and its OUTPUT looks wrong: ONE column `expr` —
                                                        both unaliased items appear to get the name `expr`, so one
                                                        overwrites the other. Check against native before calling
                                                        it a bug.

@@ -898,6 +898,15 @@ const farGateOf = (m: Clause, farVar: string): CompiledExpr | undefined | null =
  */
 const WEIGHTED: ReadonlySet<string> = new Set(['sum', 'avg']);
 
+/**
+ * The item's `sum` / `avg` node when it is one this rung folds itself (no `foldedAggs` entry), else `undefined`.
+ * DISTINCT is admitted since item 2934 (`WEIGHTED` holds only `sum` / `avg`, so nothing else reaches it).
+ */
+const weightedNodeOf = (node: Expr | undefined): Extract<Expr, { kind: 'func' }> | undefined =>
+  node?.kind === 'func' && WEIGHTED.has(node.name) && !node.star && node.args.length === 1
+    ? node
+    : undefined;
+
 export const detectChainFoldLevels = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -943,15 +952,7 @@ export const detectChainFoldLevels = (
    * aggregate by the SAME object and the item-identity test below is unchanged.
    */
   const node = ret.projection.items.length === 1 ? ret.projection.items[0].expr : undefined;
-  const weighted =
-    folded === undefined &&
-    node?.kind === 'func' &&
-    WEIGHTED.has(node.name) &&
-    !node.star &&
-    !node.distinct &&
-    node.args.length === 1
-      ? node
-      : undefined;
+  const weighted = folded === undefined ? weightedNodeOf(node) : undefined;
   /*
    * ITEM 2634: THREE MUTANTS HERE SURVIVE AND ALL THREE ARE PROVABLY HARMLESS, which the comment
    * above is enough to see — so do not hunt a witness for any of them. Measured against 5,800
@@ -999,7 +1000,8 @@ export const detectChainFoldLevels = (
    * It stays because it is the only LOCAL statement of that rule: a reader extending the aggregate
    * allowlist above would otherwise have to discover the DISTINCT restriction downstream.
    */
-  if (distinct && name !== 'count') {
+  // `sum` / `avg` DISTINCT since item 2934: `foldLevel` adds each distinct value ONCE, unweighted.
+  if (distinct && name !== 'count' && name !== 'sum' && name !== 'avg') {
     return null;
   }
 
@@ -1152,6 +1154,25 @@ const foldLevel = (pass: FoldPass): unknown => {
        */
       if (typeof cell !== 'number') {
         return WEIGHTED_BAIL;
+      }
+
+      // DISTINCT (item 2934): each distinct value ONCE and unweighted, deduped by `valueKey` as the general path's
+      // `distinctByValueKey` does. That keeps the FIRST of `0` / `-0` (one key), and it does not matter: every sum
+      // here and on the general path folds from an initial `0`, and `0 + -0` is `0`, so no DISTINCT sum or average
+      // can come out `-0` whichever is kept. (A `-0` hand-back was written first; its mutant was EQUIVALENT.)
+      if (seen !== undefined) {
+        const key = valueKey(cell);
+
+        if (seen.has(key)) {
+          continue;
+        }
+
+        seen.add(key);
+        total += cell;
+        weight += 1;
+        have = true;
+
+        continue;
       }
 
       // THE WEIGHT IS THE MULTIPLICITY, so this is `Σ u_v · x_v` and NOT `Σ x_v` — the header's
@@ -1515,7 +1536,7 @@ const groupedFoldAggOf = (expr: Expr, farVar: string): GroupedFoldAgg | null => 
   if (
     (name !== 'count' && name !== 'sum' && name !== 'avg' && name !== 'min' && name !== 'max') ||
     args.length !== 1 ||
-    (distinct && name !== 'count')
+    (distinct && name !== 'count' && name !== 'sum' && name !== 'avg')
   ) {
     return null;
   }
@@ -1690,7 +1711,15 @@ export const detectChainGroupedFoldLevels = (
 };
 
 type StartFoldAgg = {
-  readonly name: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'countDistinct';
+  readonly name:
+    | 'count'
+    | 'sum'
+    | 'avg'
+    | 'min'
+    | 'max'
+    | 'countDistinct'
+    | 'sumDistinct'
+    | 'avgDistinct';
   readonly argFn?: (env: FoldEnv) => unknown;
 };
 
@@ -1751,9 +1780,22 @@ const extremaFromStart = (
   return f;
 };
 
+/** The fold a DISTINCT aggregate becomes: its own sweep for count / sum / avg, the plain fold for min / max. */
+const distinctNameOf = (name: string): string => {
+  if (name === 'count' || name === 'sum' || name === 'avg') {
+    return `${name}Distinct`;
+  }
+
+  return name === 'min' || name === 'max' ? name : 'unsupported';
+};
+
+/** Is this a sweep-folded DISTINCT aggregate? */
+const isSweptDistinct = (name: StartFoldAgg['name']): boolean =>
+  name === 'countDistinct' || name === 'sumDistinct' || name === 'avgDistinct';
+
 /** An aggregate this rung folds from seeded walk counts, or `null`: `count(*)`, `count(x)`, `sum(x)`, `avg(x)`. */
 const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
-  if (expr.kind !== 'func' || (expr.distinct && (expr.name !== 'count' || expr.star))) {
+  if (expr.kind !== 'func' || (expr.distinct && expr.star)) {
     return null;
   }
 
@@ -1762,8 +1804,9 @@ const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
   }
 
   const { args } = expr;
-  // `count(DISTINCT x)` since item 2930: counted by a per-group reachability sweep, not a recurrence.
-  const name = expr.distinct ? 'countDistinct' : expr.name;
+  // `count(DISTINCT x)` since item 2930 and `sum` / `avg` DISTINCT since item 2934: folded by a per-group
+  // reachability sweep, not a recurrence. `min` / `max` DISTINCT are `min` / `max` (dedup cannot move an extremum).
+  const name = expr.distinct ? distinctNameOf(expr.name) : expr.name;
 
   if (
     (name !== 'count' &&
@@ -1771,7 +1814,9 @@ const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
       name !== 'avg' &&
       name !== 'min' &&
       name !== 'max' &&
-      name !== 'countDistinct') ||
+      name !== 'countDistinct' &&
+      name !== 'sumDistinct' &&
+      name !== 'avgDistinct') ||
     args.length !== 1
   ) {
     return null;
@@ -1794,7 +1839,7 @@ const seedOne = (
   seed: { sum: Float64Array; have: Float64Array },
   v: number,
 ): boolean => {
-  if (x === null || x === undefined || name === 'countDistinct') {
+  if (x === null || x === undefined || isSweptDistinct(name)) {
     return true;
   }
 
@@ -1872,6 +1917,11 @@ const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknow
     return value;
   }
 
+  // `sum` / `avg` DISTINCT: `distinctCounts` wrote the distinct values' sum and their number (item 2934).
+  if (agg.name === 'sumDistinct') {
+    return have === 0 ? 0 : value;
+  }
+
   if (agg.name === 'sum') {
     return have === 0 ? 0 : value;
   }
@@ -1881,7 +1931,7 @@ const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknow
     return null;
   }
 
-  return agg.name === 'avg' ? value / have : value;
+  return agg.name === 'avg' || agg.name === 'avgDistinct' ? value / have : value;
 };
 
 /**
@@ -1925,6 +1975,72 @@ const farSetFrom = (
   return { far: frontier as number[], generation: gen };
 };
 
+/** Per aggregate with an argument, the seed vectors its group values fold from; an extremum's start at its identity. */
+const seedVectors = (
+  aggs: readonly (StartFoldAgg | undefined)[],
+  n: number,
+): ({ sum: Float64Array; have: Float64Array } | undefined)[] =>
+  aggs.map((agg) => {
+    if (agg?.argFn === undefined) {
+      return undefined;
+    }
+
+    const sum = new Float64Array(n);
+
+    // An extremum's seed starts at its identity, so a vertex with no value cannot win (item 2929).
+    if (agg.name === 'min' || agg.name === 'max') {
+      sum.fill(identityOf(agg.name));
+    }
+
+    return { sum, have: new Float64Array(n) };
+  });
+
+/**
+ * Per swept DISTINCT aggregate, each REACHED far vertex's `valueKey` (the general fold's own equivalence), and for
+ * `sum` / `avg` DISTINCT its number too (item 2934). Filled by the far pass.
+ */
+const distinctVectors = (
+  aggs: readonly (StartFoldAgg | undefined)[],
+  n: number,
+): {
+  keysAt: Map<number, (string | undefined)[]>;
+  valuesAt: Map<number, Float64Array>;
+} => {
+  const keysAt = new Map<number, (string | undefined)[]>();
+  const valuesAt = new Map<number, Float64Array>();
+
+  for (const [i, agg] of aggs.entries()) {
+    if (agg !== undefined && isSweptDistinct(agg.name)) {
+      keysAt.set(i, new Array<string | undefined>(n));
+    }
+
+    if (agg?.name === 'sumDistinct' || agg?.name === 'avgDistinct') {
+      valuesAt.set(i, new Float64Array(n));
+    }
+  }
+
+  return { keysAt, valuesAt };
+};
+
+/**
+ * Records one far vertex's value for a `sum` / `avg` DISTINCT (item 2934); `false` hands the query back, which a
+ * non-number does (`sum` raises there). Same-key numbers are the same number except `0` / `-0`, and which of those
+ * a group keeps cannot show: its sum folds from an initial `0`, as the general path's does, and `0 + -0` is `0`.
+ */
+const distinctValueOk = (values: Float64Array | undefined, x: unknown, v: number): boolean => {
+  if (values === undefined || x === null || x === undefined) {
+    return true;
+  }
+
+  if (typeof x !== 'number') {
+    return false;
+  }
+
+  values[v] = x;
+
+  return true;
+};
+
 /**
  * Each group's DISTINCT counts, written into its `acc` value slots, from one reachability sweep per group.
  *
@@ -1938,6 +2054,7 @@ const distinctCounts = (
   levels: readonly Level[],
   groups: Iterable<{ acc: Float64Array; starts: number[] }>,
   keysAt: ReadonlyMap<number, readonly (string | undefined)[]>,
+  valuesAt: ReadonlyMap<number, Float64Array>,
   n: number,
 ): void => {
   const ids = new Map<string, number>();
@@ -1975,7 +2092,9 @@ const distinctCounts = (
     ({ generation } = swept);
 
     for (const [i, at] of idsAt) {
+      const values = valuesAt.get(i);
       let count = 0;
+      let sum = 0;
 
       mark += 1;
 
@@ -1985,10 +2104,14 @@ const distinctCounts = (
         if (id >= 0 && seen[id] !== mark) {
           seen[id] = mark;
           count += 1;
+          sum += values?.[z] ?? 0;
         }
       }
 
-      group.acc[i * 3 + 1] = count;
+      // `count(DISTINCT)` reads its count from the value slot; `sum` / `avg` DISTINCT read the sum there and the
+      // count beside it (item 2934), overwriting what `accumulateVertex` left.
+      group.acc[i * 3 + 1] = values === undefined ? count : sum;
+      group.acc[i * 3 + 2] = count;
     }
   }
 };
@@ -2164,29 +2287,10 @@ export const detectChainStartGroupedFold = (
     const { u: reach, order } = levelWalk(graph, levels, startLabel);
     const n = order.length;
     // Per aggregate: the seed vectors its group values are built from (`count(*)` needs none).
-    const seeds = aggs.map((agg) => {
-      if (agg?.argFn === undefined) {
-        return undefined;
-      }
-
-      const sum = new Float64Array(n);
-
-      // An extremum's seed starts at its identity, so a vertex with no value cannot win (item 2929).
-      if (agg.name === 'min' || agg.name === 'max') {
-        sum.fill(identityOf(agg.name));
-      }
-
-      return { sum, have: new Float64Array(n) };
-    });
+    const seeds = seedVectors(aggs, n);
 
     // `count(DISTINCT x)`: each REACHED far vertex's `valueKey(x)` (the general fold's own equivalence), once.
-    const keysAt = new Map<number, (string | undefined)[]>();
-
-    for (const [i, agg] of aggs.entries()) {
-      if (agg?.name === 'countDistinct') {
-        keysAt.set(i, new Array<string | undefined>(n));
-      }
-    }
+    const { keysAt, valuesAt } = distinctVectors(aggs, n);
 
     // A far-only `WHERE` (item 2933) keeps a far vertex when it is TRUE; `farOK` then seeds the walk count, so
     // `count(*)` and group membership count only the walks that end at a vertex the filter keeps.
@@ -2209,6 +2313,10 @@ export const detectChainStartGroupedFold = (
         const x = aggs[i]!.argFn!(env);
 
         keys[v] = x === null || x === undefined ? undefined : valueKey(x);
+
+        if (!distinctValueOk(valuesAt.get(i), x, v)) {
+          return null;
+        }
       }
 
       for (const [i, agg] of aggs.entries()) {
@@ -2233,7 +2341,7 @@ export const detectChainStartGroupedFold = (
     const prefix = at === 0 ? undefined : levelWalk(graph, levels.slice(0, at), startLabel).u;
     const walks = walksFromStart(graph, sufLevels, sufLabel, farOK).f;
     const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
-      if (name === 'count' || name === 'countDistinct') {
+      if (name === 'count' || isSweptDistinct(name)) {
         return undefined;
       }
 
@@ -2292,7 +2400,7 @@ export const detectChainStartGroupedFold = (
     }
 
     if (keysAt.size > 0) {
-      distinctCounts(graph, sufLevels, groups.values(), keysAt, n);
+      distinctCounts(graph, sufLevels, groups.values(), keysAt, valuesAt, n);
     }
 
     const rows: Row[] = [];

@@ -185,9 +185,10 @@ describe('detectChainFoldLevels — one hop IS admitted (item 2420)', () => {
     expect(compiled.chainStarCount).not.toBeNull();
   });
 
-  it('DECLINES a DISTINCT aggregate other than count, which its own guard refuses', () => {
-    // `if (distinct && name !== 'count')` — a `sum(DISTINCT …)` is not the weighted fold's shape.
-    const text = `${C3} RETURN sum(DISTINCT z.k) AS s`;
+  it('DECLINES a DISTINCT aggregate other than count / sum / avg, which its own guard refuses', () => {
+    // Item 2934 admitted `sum` / `avg` DISTINCT (each distinct value once, unweighted); a `min(DISTINCT …)` has no
+    // `foldedAggs` entry and no weighted node, so it still declines.
+    const text = `${C3} RETURN min(DISTINCT z.k) AS s`;
 
     expect(routes(text).chainFoldLevels).toBeNull();
     expect(query(gMixed, text, {})).toHaveLength(1);
@@ -221,11 +222,12 @@ describe('detectChainFoldLevels — one hop IS admitted (item 2420)', () => {
     expect(query(gMixed, text, {})).toHaveLength(1);
   });
 
-  it('ADMITS count(DISTINCT far) but not sum/avg(DISTINCT), which its own guard splits', () => {
-    // `if (distinct && name !== 'count')` — so the DISTINCT form is served for `count` alone.
+  it('ADMITS count / sum / avg (DISTINCT far) but not min(DISTINCT), which its own guard splits', () => {
+    // Item 2934: `sum` / `avg` DISTINCT joined `count` (each distinct value once, unweighted, in `foldLevel`).
     expect(routes(`${C3} RETURN count(DISTINCT z.k) AS n`).chainFoldLevels).not.toBeNull();
-    expect(routes(`${C3} RETURN sum(DISTINCT z.k) AS s`).chainFoldLevels).toBeNull();
-    expect(routes(`${C3} RETURN avg(DISTINCT z.k) AS s`).chainFoldLevels).toBeNull();
+    expect(routes(`${C3} RETURN sum(DISTINCT z.k) AS s`).chainFoldLevels).not.toBeNull();
+    expect(routes(`${C3} RETURN avg(DISTINCT z.k) AS s`).chainFoldLevels).not.toBeNull();
+    expect(routes(`${C3} RETURN min(DISTINCT z.k) AS s`).chainFoldLevels).toBeNull();
   });
 
   it('DECLINES a plain projection with no aggregate', () => {
