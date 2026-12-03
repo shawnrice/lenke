@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2947: SHIPPED (~100x, TS Gremlin) — a MIDDLE tag `V()[.hasLabel(L)].<hops>.as(b).<hops>.select(b).groupCount().by(k)` (and the `group().by(k).by(count())` spelling) takes item 2943's walk-count rung: `out().as(b).out().out().select(b).groupCount().by(k)` 1050 -> 10.1 ms
+
+### THE MECHANISM
+
+`b` is selected once per walk THROUGH it, which is `P(b) · S(b)` — item 2931's `prefix · suffix` for GQL.
+`P` is the walks of length `pre` from the starts ending at `b`, computed by a forward sweep. `S` is the walks of
+the rest of the run from `b`, the backward recurrence item 2943 already computed.
+
+KEY ORDER is the generic pipeline's first-seen order: the order in which `b` first ends a COMPLETE walk in the
+lexicographic enumeration (starts by id, neighbours in adjacency order). A depth-first sweep yields it, and it
+skips a `(vertex, depth)` pair already expanded, because that pair's first expansion was earlier and reached
+every `b` this one would. So the sweep costs `O(pre · E)`, not the walk count.
+
+### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+
+`shapeOf` takes hops before the `as` tag, all the same direction and edge labels as the hops after it.
+`middlePairs` yields `[b.k, P(b)·S(b)]` in first-seen order. Zero pre-hops is item 2943's start loop, unchanged.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, `gremlin-census-2944.ts`, median of 3)
+
+```text
+                                                PRE      POST
+    x1 as(b) x2 select(b).groupCount().by(k)   1050.4    10.1
+    x3 values(n).max()  (ctl)                    38.3    37.8
+```
+
+### TEETH
+
+`tagged-start-group-count.test.ts`: 24 middle-tag shapes (`out(E)`, `in(E)`, `out(E, F)`; one or two hops on
+each side of the tag; with and without a non-vacuous start label). Each must take the rung and equal the
+generic pipeline as an ARRAY of the Map's entries, first-seen order included. The oracle is an `identity()`
+after the head. Also tested: non-vacuity (several keys, counts that vary with the prefix factor) and three
+declines.
+
+Mutants, 16G cap:
+
+```text
+    the prefix factor dropped        20 fail
+    the suffix factor dropped        24 fail
+    one prefix hop short             24 fail
+    the start label ignored in P     11 fail
+    dead-end middles recorded         0   EQUIVALENT: the tally drops a zero weight
+    the revisit skip removed          0   EQUIVALENT: cost only (order is kept by `recorded`)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3353 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2946: FIXED (cross-engine DIVERGENCE + speed, TS Gremlin) — `repeat(<one hop>).times(k)` under a global reducer runs as its `k` written-out hops: `repeat(out()).times(3).values(n).sum()` RAISED "repeat() exceeded the traversal budget" where native answered, now 33 ms (`groupCount().by(k)`: raised -> 38 ms). STILL OPEN: a ROW tail past 1M traversers still raises in TS where native answers up to its row cap
 
 ### THE DIVERGENCE
@@ -134227,7 +134275,7 @@ so the test was a coin toss on CI.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3287 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2464 / 0.
 
-## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: ~~`repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms~~ item 2946 (reducer tails; row tails open), and a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms
+## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: ~~`repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms~~ item 2946 (reducer tails; row tails open), and ~~a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms~~ item 2947 (10 ms)
 
 ### FOUND BY a third TS Gremlin chain census (`packages/native/gremlin-census-2944.ts`)
 

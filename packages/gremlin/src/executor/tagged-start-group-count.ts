@@ -1,4 +1,4 @@
-import type { Graph, Vertex } from '@lenke/core';
+import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
@@ -44,7 +44,9 @@ const isHop = (step: Step | undefined): step is HopStep =>
  */
 const shapeOf = (
   plan: Plan,
-): { label: string | undefined; hops: readonly HopStep[]; key: string } | undefined => {
+):
+  | { label: string | undefined; pre: number; hops: readonly HopStep[]; key: string }
+  | undefined => {
   const { steps } = plan;
   let i = 1;
   let label: string | undefined;
@@ -71,6 +73,14 @@ const shapeOf = (
     i += 1;
   }
 
+  // Hops BEFORE the tag (item 2947): a MIDDLE tag. Zero of them is item 2943's start tag.
+  const preHops: HopStep[] = [];
+
+  while (isHop(steps[i])) {
+    preHops.push(steps[i] as HopStep);
+    i += 1;
+  }
+
   const tag = steps[i];
 
   if (tag?.kind !== 'as') {
@@ -92,7 +102,7 @@ const shapeOf = (
   if (
     first === undefined ||
     rest.length > 0 ||
-    !hops.every(
+    ![...preHops, ...hops].every(
       (h) =>
         h.kind === first.kind &&
         h.labels.length === first.labels.length &&
@@ -113,7 +123,7 @@ const shapeOf = (
   if (groupCount.kind === 'group') {
     const groupKey = groupByCountKey(groupCount);
 
-    return groupKey === undefined ? undefined : { label, hops, key: groupKey };
+    return groupKey === undefined ? undefined : { label, pre: preHops.length, hops, key: groupKey };
   }
 
   const bys = groupCount.bys ?? [];
@@ -126,7 +136,7 @@ const shapeOf = (
     key = groupCount.by;
   }
 
-  return key === undefined ? undefined : { label, hops, key };
+  return key === undefined ? undefined : { label, pre: preHops.length, hops, key };
 };
 
 /**
@@ -147,7 +157,7 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     return undefined;
   }
 
-  const { label, hops, key } = shape;
+  const { label, pre, hops, key } = shape;
   const { vtx, memo } = chainCsrFor(graph, hops[0].kind === 'out', hops[0].labels);
   const { flat, off, len } = memo;
   const n = vtx.length;
@@ -175,19 +185,101 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     f = next;
   }
 
-  const pairs = function* (): Iterable<readonly [unknown, number]> {
-    for (let v = 0; v < n; v += 1) {
-      const start: Vertex = vtx[v];
+  const isStart = (v: number): boolean => label === undefined || vtx[v].labels.has(label);
+  const keyOf = (v: number): unknown => {
+    const bag = vtx[v].properties;
 
-      if (f[v] === 0 || (label !== undefined && !start.labels.has(label))) {
-        continue;
+    return Object.hasOwn(bag, key) ? bag[key] : NO_VALUE;
+  };
+
+  if (pre === 0) {
+    const pairs = function* (): Iterable<readonly [unknown, number]> {
+      for (let v = 0; v < n; v += 1) {
+        if (f[v] !== 0 && isStart(v)) {
+          yield [keyOf(v), f[v]];
+        }
+      }
+    };
+
+    return [tallyWeightedGroupCount(pairs())];
+  }
+
+  return [tallyWeightedGroupCount(middlePairs({ flat, off, len }, n, pre, f, isStart, keyOf))];
+};
+
+/**
+ * A MIDDLE tag (item 2947): the tagged vertex `b`, `pre` hops from a start, is selected once per walk THROUGH it,
+ * which is `P(b) · S(b)`: `P` the walks of length `pre` from the starts ending at `b` (a forward sweep), `S` the
+ * walks of the rest of the run from `b` (the backward recurrence the caller already computed, item 2931's
+ * `prefix · suffix` for GQL).
+ *
+ * KEY ORDER is the generic pipeline's first-seen order, the order `b` first ends a COMPLETE walk in the
+ * lexicographic enumeration (starts by id, neighbours in adjacency order). A depth-first sweep yields it, and a
+ * `(vertex, depth)` pair already expanded can be skipped: its first expansion was lexicographically earlier and
+ * reached every `b` this one would. So the sweep is `O(pre · E)`, not the walk count.
+ */
+const middlePairs = function* (
+  csr: { flat: ArrayLike<number>; off: ArrayLike<number>; len: ArrayLike<number> },
+  n: number,
+  pre: number,
+  suffix: Float64Array,
+  isStart: (v: number) => boolean,
+  keyOf: (v: number) => unknown,
+): Iterable<readonly [unknown, number]> {
+  const { flat, off, len } = csr;
+  let p = new Float64Array(n);
+
+  for (let v = 0; v < n; v += 1) {
+    p[v] = isStart(v) ? 1 : 0;
+  }
+
+  for (let h = 0; h < pre; h += 1) {
+    const next = new Float64Array(n);
+
+    for (let v = 0; v < n; v += 1) {
+      const w = p[v];
+
+      if (w !== 0) {
+        for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+          next[flat[j]] += w;
+        }
+      }
+    }
+
+    p = next;
+  }
+
+  const expanded = Array.from({ length: pre }, () => new Uint8Array(n));
+  const recorded = new Uint8Array(n);
+  const order: number[] = [];
+  const visit = (v: number, depth: number): void => {
+    if (depth === pre) {
+      if (suffix[v] !== 0 && recorded[v] === 0) {
+        recorded[v] = 1;
+        order.push(v);
       }
 
-      const bag = start.properties;
+      return;
+    }
 
-      yield [Object.hasOwn(bag, key) ? bag[key] : NO_VALUE, f[v]];
+    if (expanded[depth][v] === 1) {
+      return;
+    }
+
+    expanded[depth][v] = 1;
+
+    for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+      visit(flat[j], depth + 1);
     }
   };
 
-  return [tallyWeightedGroupCount(pairs())];
+  for (let v = 0; v < n; v += 1) {
+    if (isStart(v)) {
+      visit(v, 0);
+    }
+  }
+
+  for (const b of order) {
+    yield [keyOf(b), p[b] * suffix[b]];
+  }
 };

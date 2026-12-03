@@ -117,6 +117,68 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     }
   }
 
+  // Item 2947: a MIDDLE tag, `pre` hops before `as(b)`. ORACLE: an `identity()` right after the head, which the
+  // shape refuses (no hop and no `as` follows it), so the generic pipeline runs with real paths.
+  for (const hop of [
+    ['out(E)', () => out('E')],
+    ['in(E)', () => inV('E')],
+    ['out(E, F)', () => out('E', 'F')],
+  ] as const) {
+    for (const pre of [1, 2]) {
+      for (const post of [1, 2]) {
+        for (const label of [undefined, 'Q']) {
+          test(`middle tag: ${label === undefined ? '' : `hasLabel(${label}) `}${pre} x ${hop[0]} as(b) ${post} x`, () => {
+            const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+            const before = Array.from({ length: pre }, () => hop[1]());
+            const after = Array.from({ length: post }, () => hop[1]());
+            const fused = traversal(
+              ...head,
+              ...before,
+              as_('b'),
+              ...after,
+              select('b'),
+              groupCount().by('k'),
+            );
+            const generic = traversal(
+              ...head,
+              identity(),
+              ...before,
+              as_('b'),
+              ...after,
+              select('b'),
+              groupCount().by('k'),
+            );
+
+            expect(taggedStartGroupCount(fused, g)).not.toBeUndefined();
+            expect(entries(g, fused)).toBe(entries(g, generic));
+          });
+        }
+      }
+    }
+  }
+
+  test('middle tag: not vacuous (multiplicities above one from BOTH factors, several keys)', () => {
+    const [m] = toArray(
+      traversal(V(), out('E'), as_('b'), out('E'), out('E'), select('b'), groupCount().by('k')),
+      g,
+    ) as Map<unknown, number>[];
+
+    expect(m.size).toBeGreaterThan(3);
+    expect([...m.values()].some((c) => c > 4)).toBe(true);
+    // The prefix factor varies (a middle vertex reached by several starts counts more), so not every count is S.
+    expect(new Set(m.values()).size).toBeGreaterThan(1);
+  });
+
+  test('middle tag declines: mixed directions across the tag, the group(count) spelling with a traversal value', () => {
+    for (const plan of [
+      traversal(V(), out('E'), as_('b'), inV('E'), select('b'), groupCount().by('k')),
+      traversal(V(), out('E'), as_('b'), out('F'), select('b'), groupCount().by('k')),
+      traversal(V(), out('E'), as_('b'), select('b'), groupCount().by('k')),
+    ]) {
+      expect(taggedStartGroupCount(plan, g)).toBeUndefined();
+    }
+  });
+
   // Item 2944: `group().by(k).by(count())` is `groupCount().by(k)` (item 2939), and takes this rung too.
   test('the group().by(k).by(count()) spelling takes the rung and answers as groupCount does', () => {
     for (const hops of [1, 2, 3]) {
