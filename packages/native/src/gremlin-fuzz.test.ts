@@ -27,6 +27,7 @@ import {
   cap,
   choose,
   coalesce,
+  constant,
   count,
   createTestTinkerGraph,
   cyclicPath,
@@ -892,6 +893,21 @@ const walkCountChain = (r: () => number): Plan => {
     );
 
     return traversal(...(head as never[]), ...(segments as never[]), dedupe(), count());
+  }
+
+  // THE DEFAULTED PROJECTION (item 2971): `coalesce(values(k), constant(c))` after hops, fused. NOT `constant(null)`:
+  // the emitter cannot write a null literal ("literal of type object"), so that default is the unit tests' only.
+  if (r() < 0.05) {
+    const key = pick(r, KEYS);
+    // Two or three SINGLE-label `out` / `in` hops: the fused walk (item 1614) admits exactly that, and a branch
+    // drawing `both` or multi-label hops reached it too rarely for a skipped-constant mutant to show.
+    const vHops = Array.from({ length: 2 + Math.floor(r() * 2) }, () =>
+      make(pick(r, ['out', 'in'] as const), [pick(r, ['KNOWS', 'CREATED'])]),
+    );
+    const projection = coalesce(traversal(values(key)), traversal(constant(pick(r, [-1, 'none']))));
+    const tail = key === 'age' ? pick(r, [[], [count()], [sum()]]) : pick(r, [[], [count()]]);
+
+    return traversal(V(), ...(vHops as never[]), projection, ...(tail as never[]));
   }
 
   // THE ORDERED PAGE (item 2970): `order().by(k[, desc]).range(a, b).values(k)` after hops, which rides the capped

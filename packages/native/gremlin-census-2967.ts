@@ -107,6 +107,10 @@ const shapes: [string, ReturnType<typeof traversal>][] = [
     'hasLabel(Q).out.hasLabel(Q).out.count()',
     traversal(V(), hasLabel('Q'), out('E'), hasLabel('Q'), out('E'), count()),
   ],
+  [
+    'x2 coalesce(values(k),constant(-1)) rows',
+    traversal(V(), out('E'), out('E'), coalesce(traversal(values('k')), traversal(constant(-1)))),
+  ],
   ['x3 values(n).sum() (ctl)', traversal(V(), out('E'), out('E'), out('E'), values('n'), sum())],
 ];
 

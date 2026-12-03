@@ -92,6 +92,11 @@ describe('coalesce(values…) as a hop-chain projection (item 2911)', () => {
       () => coalesce(values('nope'), values('a'), values('b')),
     ],
     ['coalesce(values(nope))', () => coalesce(values('nope'))],
+    // Item 2971: a `constant` option ALWAYS yields, so `coalesce` stops there.
+    ['coalesce(values(a), constant(-1))', () => coalesce(values('a'), constant(-1))],
+    ['coalesce(values(nope), constant(d))', () => coalesce(values('nope'), constant('d'))],
+    ['coalesce(constant(5), values(a))', () => coalesce(constant(5), values('a'))],
+    ['coalesce(values(b), constant(null))', () => coalesce(values('b'), constant(null))],
   ];
 
   for (const depth of [2, 3]) {
@@ -114,6 +119,27 @@ describe('coalesce(values…) as a hop-chain projection (item 2911)', () => {
     }
   }
 
+  test('a constant default under sum() equals the generic path (item 2971)', () => {
+    for (const depth of [2, 3]) {
+      const fused = toArray(
+        traversal(V(), ...hops(depth), coalesce(values('a'), constant(-1)), sum()),
+        g,
+      );
+      const generic = toArray(
+        traversal(V(), ...hops(depth), identity(), coalesce(values('a'), constant(-1)), sum()),
+        g,
+      );
+
+      expect(fused).toStrictEqual(generic);
+    }
+  });
+
+  test('the constant default is not vacuous: it fills the vertices without the key', () => {
+    const rows = toArray(traversal(V(), ...hops(2), coalesce(values('a'), constant(-1))), g);
+
+    expect(rows).toContain(-1);
+  });
+
   test("a stored null IS the first option's answer: it does not fall through", () => {
     const rows = toArray(traversal(V(), ...hops(2), coalesce(values('a'), values('b'))), g);
 
@@ -134,7 +160,10 @@ describe('coalesce(values…) as a hop-chain projection (item 2911)', () => {
       hopChainValuesShortcut(traversal(V(), out('E'), out('E'), step as never), g);
 
     expect(route(coalesce(values('a'), values('b')))).toBeDefined();
-    expect(route(coalesce(values('a'), constant(0)))).toBeUndefined();
+    // Item 2971 ADMITS a constant option (it was declined here at item 2911); `constant(undefined)` stays out —
+    // the generic path emits it, while the walk drops an `undefined` pick.
+    expect(route(coalesce(values('a'), constant(0)))).toBeDefined();
+    expect(route(coalesce(values('a'), constant(undefined)))).toBeUndefined();
     expect(route(coalesce(values('a', 'b')))).toBeUndefined();
     expect(route(coalesce(values('a'), values('b'), out('E')))).toBeUndefined();
     // A MULTI-STEP option that STARTS with `values` must decline too: fusing it would drop the `is`.

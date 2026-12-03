@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2971: SHIPPED (~70x, TS Gremlin) — item 2911's fused `coalesce(values…)` projection takes a `constant(c)` option, the default-value spelling: `out()x2.coalesce(values(k), constant(-1)).sum()` 418-423 -> 5.8-6.1 ms, its rows 458-473 -> 18.5-19.5. Census 7 is DONE
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+
+`coalesce` takes the first option that yields, and a `constant` ALWAYS yields, so the pick stops there with `c`.
+Options are checked IN ORDER: a `constant` first wins over every key, which a mutant checking it last fails on.
+`constant(undefined)` DECLINES, because the generic path emits it as a row while this walk drops an `undefined`
+pick. `constant(null)` is admitted; null is emitted by both. Item 2911's route test pinned
+`coalesce(values('a'), constant(0))` as DECLINED, so that assertion is flipped and a `constant(undefined)`
+decline added. Once the projection is fused, the trailing `sum()` rides the fused residual.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                                PRE            POST
+    x2 coalesce(values(k),constant(-1)).sum()   423.3 / 418.1  5.8 / 6.1       answers identical
+    x2 coalesce(values(k),constant(-1)) rows    458.3 / 472.7  18.5 / 19.5
+    x3 values(n).sum()  (ctl)                    39.9 /  33.0  32.7 / 34.0
+```
+
+### TEETH
+
+`hop-chain-coalesce.test.ts` (item 2911's suite) adds four forms at two and three hops: a default after a key, a
+default after an absent key, a constant FIRST, and `constant(null)`. Each must match the generic path's rows,
+count and groupCount. Also tested: a `sum()` against the generic path, and non-vacuity (the default fills the
+vertices without the key).
+
+Mutants, 16G cap, all caught: the constant skipped 10, `constant(undefined)` admitted 1, the constant checked
+after every key 2.
+
+THE FUZZER BRANCH NEEDED TWO FIXES BEFORE IT HAD TEETH.
+
+- `constant(null)` plans could not be BUILT: `planToGremlin` cannot write a null literal ("literal of type
+  object"). That is an emitter gap, not a divergence, so the branch draws `-1` / `'none'` only and the null
+  default is the unit tests'.
+- With one to two hops drawn from `out` / `in` / `both` over `etypes`, it reached the fused walk too rarely for
+  the constant-skipped mutant to show (0 of 6 seeds). Two or three single-label `out` / `in` hops, which is what
+  item 1614's walk admits, catch it on 6 of 6. The fixed code passes six.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2970: SHIPPED (~45x, TS Gremlin) — an ordered PAGE, `order()…range(a, b)`, is a top-`b` sort, with the off-by-one item 1574 declined it over PINNED by a boundary test: `out()x2.order().by(n, desc).range(10, 20).values(n)` 436-448 -> 9.7 ms
 
 ### THREE STEPS, EACH MEASURED, BECAUSE THE FIRST TWO WERE NOT ENOUGH
@@ -134278,7 +134320,7 @@ agree over six seeds.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3955 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2470 / 0. No Rust change.
 
-## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: ~~`optional(out()).count()` 713 ms~~ item 2969 (3.2), ~~`order().by(n,desc).range(10,20)` 460~~ item 2970 (9.7), ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), `coalesce(values(k), constant(-1)).sum()` 404
+## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: ~~`optional(out()).count()` 713 ms~~ item 2969 (3.2), ~~`order().by(n,desc).range(10,20)` 460~~ item 2970 (9.7), ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), ~~`coalesce(values(k), constant(-1)).sum()` 404~~ item 2971 (6)
 
 ### FOUND BY a seventh TS Gremlin census (`packages/native/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
 

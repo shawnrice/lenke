@@ -1021,26 +1021,40 @@ const projectionOf = (
   // generic `coalesceStep` takes the first option that yields, and `values(k)` on a vertex yields exactly
   // when `k in props` — so this is the first PRESENT key's value, or nothing. It drops like `values(k)`
   // above (a stored `undefined` drops), the same rule this walk already applies to a single key.
+  //
+  // ITEM 2971: an option may also be a `constant(c)`, which ALWAYS yields, so `coalesce` stops there with `c` — the
+  // common `coalesce(values(k), constant(default))` default-value spelling, 383 ms under `sum()` at two hops. A
+  // `constant(undefined)` declines: the generic path emits it as a row, while this walk drops an `undefined` pick.
   if (proj.kind === 'coalesce') {
-    const keys: string[] = [];
+    const options: ({ key: string } | { value: unknown })[] = [];
 
     for (const plan of proj.plans) {
       const [only] = plan.steps;
 
-      if (plan.steps.length !== 1 || only.kind !== 'values' || only.keys.length !== 1) {
+      if (plan.steps.length !== 1) {
         return undefined;
       }
 
-      keys.push(only.keys[0]);
+      if (only.kind === 'values' && only.keys.length === 1) {
+        options.push({ key: only.keys[0] });
+      } else if (only.kind === 'constant' && only.value !== undefined) {
+        options.push({ value: only.value });
+      } else {
+        return undefined;
+      }
     }
 
     return {
       pick: (far) => {
         const props = far.properties;
 
-        for (const key of keys) {
-          if (key in props) {
-            return props[key];
+        for (const option of options) {
+          if (!('key' in option)) {
+            return option.value;
+          }
+
+          if (option.key in props) {
+            return props[option.key];
           }
         }
 
