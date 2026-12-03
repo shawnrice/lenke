@@ -331,4 +331,42 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
       ] as Row[]),
     );
   });
+
+  // Item 3038: DISTINCT keys intern to integers on TWO tables — `String(id)` for anything `valueKey` writes as `@<id>`,
+  // and `valueKey` for the rest. A vertex whose id IS another value's `valueKey` (`bT` is `valueKey(true)`) must stay a
+  // different key: the general path sees `@bT` and `bT`.
+  test("an element whose id spells another value's key stays a distinct key", () => {
+    const t = new Graph();
+
+    for (const id of ['bT', 'x1', 'x2', 'x3']) {
+      t.addVertex({ id, labels: ['P'], properties: { n: id === 'bT' ? 0 : 1, k: 1 } });
+    }
+
+    for (const [from, to] of [
+      ['x1', 'x2'],
+      ['x2', 'bT'],
+      ['x2', 'x3'],
+      ['x3', 'x1'],
+    ]) {
+      t.addEdge({
+        id: `${from}-${to}`,
+        from: t.getVertexById(from)!,
+        to: t.getVertexById(to)!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+
+    const chain = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
+    const ret = 'RETURN a.k AS g, count(DISTINCT CASE WHEN z.n = 0 THEN z ELSE true END) AS d';
+    const rows = bag([...query(t, `${chain}${ret}`)] as Row[]);
+
+    expect(rows).toEqual(
+      bag([
+        ...query(t, `${chain}WHERE a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL ${ret}`),
+      ] as Row[]),
+    );
+    // `bag` writes each row as key / value pairs: the one group's DISTINCT count is 2 (the vertex and `true`).
+    expect(rows.some((row) => row.includes('["d",2]'))).toBe(true);
+  });
 });

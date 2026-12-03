@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3038: NOT DEMONSTRATED, REVERTED (MEMORY, TS GQL) — interning the start-keyed fold's DISTINCT keys to integers in the far pass (no `valueKey` string array) showed NO measurable peak change: the row's warm peak is BIMODAL, 6-131 MiB in both arms. Also CORRECTS item 3037's "stable" reading of this row. A collision test is kept
+
+### WHAT WAS TRIED
+
+`distinctVectors` stores a `valueKey` STRING per reached far vertex (200,000 at scale), and `distinctCounts` then
+interns those strings to ids through a `Map`. The change interned each key to an integer id IN the far pass, over two
+tables that mirror `valueKey` exactly:
+
+- `String(id)` for any object `valueKey` writes as `@<id>`, so no string is allocated for a string id;
+- `valueKey` for every other value.
+
+It was correct: 383 + 1 tests pass, and the mutants were caught (ids never advancing, 44 fail; null read as a key,
+37; the two tables merged, 1, after the collision test below).
+
+### WHY IT WAS NOT SHIPPED
+
+```text
+    3h z.k, count(DISTINCT a)  warm query peak (MiB), each read alone in its own cgroup scope
+        PRE   130.1  114.4  13.0  77.3  10.8   6.0   8.9  10.3
+        POST  125.9   19.0   8.3  34.3 131.1  19.5 126.2  32.4
+    time (ms)  PRE 363.9 555.9 593.5   POST 540.5 580.2 515.3     (flat, noise)
+```
+
+Both arms span ~6 to ~130 MiB. The peak is decided by when the GC runs, not by the string array. "Less allocation,
+so it must be smaller" is not evidence (CLAUDE.md), and the instrument cannot see this change. The engine code was
+reverted.
+
+ITEM 3037 IS CORRECTED, NOT JUST QUALIFIED: it read this row three times warm as 128.6 / 130.6 / 128.4 and called the
+warm census "stable". Thirteen more reads here span 6-131. Warming removes the CSR-build term, but on a GC-sensitive
+row it does not remove the GC lottery. A memory claim on such a row needs a distribution (eight-plus reads per arm),
+not a triple. The DETERMINISTIC rows of item 3037's table (item 3036's, at ~85 every time) are a different kind of
+row.
+
+### KEPT: the collision test (`chain-start-grouped-fold.test.ts`)
+
+A vertex whose id is another value's `valueKey` (`bT` is `valueKey(true)`) must stay a DIFFERENT DISTINCT key from
+`true`. The general path sees `@bT` and `bT`. The test passes on the current code and pins `valueKey`'s element-key
+equivalence for any future interner, which is exactly the mutant the attempt needed it for. 148 pass.
+
+GATES. `bun run fmt:check` / `lint` 0; the test file's 148 pass.
+
 ## Item 3037: MEASUREMENT CORRECTION — the memory census (item 3035) measured each query COLD, charging it the engine's one-time CSR builds and a GC-timing lottery; warmed, every row is stable, and the real per-query peaks are different numbers
 
 ### WHAT WAS WRONG (`packages/native/gql-memcensus-3035.ts`)
@@ -134175,7 +134216,7 @@ run. Set `COLD=1` for the old behaviour. Three warm reads per row now agree to w
     1h sum(r.w) grouped by a.k        47.8  49.7  48.4     open (item 3014: a value LIST per group)
     3h z.k grouped count               3.0   3.5   3.7
     3h WHERE a <> z                    6.7   6.6   6.2
-    3h z.k, count(DISTINCT a)        128.6 130.6 128.4     open, the largest (item 2930 / 3034's DISTINCT machinery)
+    3h z.k, count(DISTINCT a)        128.6 130.6 128.4     ~~open, the largest~~ BIMODAL 6-131 over 13 more reads (item 3038): not a stable target
     3h a.k, sum(z.n)                  70.7  71.7  72.6     open
     3h z.k, count(DISTINCT a.k)      109.4 105.2 105.3     open
 ```
