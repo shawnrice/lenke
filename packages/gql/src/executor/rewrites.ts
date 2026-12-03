@@ -48,8 +48,6 @@ import {
   detectReversedStartGroupedFold,
   detectReversedFarGroupedFold,
   detectChainPairPredicateCount,
-  keyEqualityOrPairCount,
-  detectChainKeyEqualityCount,
   detectLastHopPairCount,
   detectChainMiddleFold,
   detectChainPairAggregate,
@@ -127,6 +125,7 @@ import {
   detectHop2PagedProjection,
   detectHop2Projection,
 } from './hop2-projection.js';
+import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equality-count.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
 import {
   detectGroupedNodeAggregate,

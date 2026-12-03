@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3036: SHIPPED (MEMORY, TS GQL) — item 3013's two-hop `a.key = z.key` count drops a fresh `ends` array and a `Map.clear()` per middle for one scratch array and a dense count array over interned key ids: query peak 231-241 -> 83-86 MiB (2.8x) at 200,000 nodes / fanout 8, time flat. The memory census's second row
+
+### THE CHANGE (`detectChainKeyEqualityCount`, moved to new `packages/gql/src/executor/key-equality-count.ts`)
+
+Per middle (200,000 of them) the rung allocated a fresh `ends: number[]` and `clear()`-ed a tally `Map`, which
+drops its table and regrows it on the next `set`. Now:
+
+- one `ends` scratch array (`length = 0` per middle);
+- ONE intern `Map` from key to id across the query, a dense `counts` array, and a `touched` list. The touched entries
+  are zeroed per middle, so a reset costs only what was touched.
+
+A `Map` key compares by SameValueZero, so `0` and `-0` share an id, exactly as GQL `=` and the old tally `Map` had
+them. The keys are the same plain scalars (`plainKey`), unchanged.
+
+MOVED, NOT JUST EDITED: `chain-fold-levels.ts` went 15 lines over its 3,000-line cap. The rung and its helpers
+(`readsOnly`, `plainKey`, `keyEqualityOrPairCount`) now live in `key-equality-count.ts`, and `chain-fold-levels.ts`
+exports the two shape helpers they borrow (`withoutWhere`, `isLoneStarCount`).
+
+### MEASURED (each read ALONE in its own cgroup scope, five pairs, arms alternated; PRE = HEAD without the module)
+
+```text
+    query peak (MiB)   PRE  231.7 234.3 231.0 240.8 236.5      POST  85.4 83.6 83.3 86.2 85.4
+    time (ms)          PRE  137.6 129.6 146.2 234.9 152.5      POST 138.4 116.8 134.7 129.9 191.0   (flat, noise)
+```
+
+Unlike item 3035's, this peak is not bimodal: every PRE read sits at ~235 and every POST read at ~85. The garbage here
+was per-middle Map tables, retained at any GC timing.
+
+### TEETH
+
+`key-equality-count.test.ts` (62, unchanged) carries labelled middles, cross-type keys and the run-time decline.
+Mutants, 16G cap:
+
+```text
+    counts not reset per middle   36 fail     ends scratch not reset   36 fail
+    far id always the first key   31 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8248 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3035: SHIPPED (MEMORY + ~2x SPEED, TS GQL) — a MEMORY census at scale; item 3027's ordered-pair count stops allocating two typed arrays and ~3.2M closures per query: worst-case query peak 447-452 -> <= 144 MiB, and 517-560 -> 262-302 ms, at 200,000 nodes / fanout 8
 
 ### A MEMORY CENSUS, AND HOW TO MEASURE A QUERY'S PEAK HERE (`packages/native/gql-memcensus-3035.ts`)
@@ -134161,7 +134202,7 @@ own transient peak (~2 GiB). So every query first read "+0". The census therefor
 the peak for reads of the same fd, so the reading is the query's own peak above the resident graph:
 
 ```text
-    2h two keys a.k, z.k count       +87.1      2h count(*) a.k = z.k        +236.7   open (item 3013)
+    2h two keys a.k, z.k count       +87.1      2h count(*) a.k = z.k        +236.7   TAKEN by item 3036 (+85)
     2h z.k, count(DISTINCT b)        +73.2      2h WHERE z.n > a.n           +454.8   <- THIS ITEM
     2h DISTINCT key pairs            +85.9      1h sum(r.w) grouped by a.k   +65.5
     3h z.k grouped count             +59.9      3h WHERE a <> z              +72.9
