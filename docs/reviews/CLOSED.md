@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2948: SHIPPED (~310x, TS Gremlin) — a tagged `…as(t).<hops>.select(t).values(k).sum()` / `.mean()` (start or middle tag) from WALK COUNTS, BIT-identical by an exactness argument rather than item 2401's precision contract: `as(a).out()x3.select(a).values(n).sum()` 967-977 -> 3.1 ms
+
+### THE MECHANISM
+
+Items 2943 and 2947 already weight each tagged vertex by its walk count (`W(s)` for a start tag, `P(b)·S(b)` for
+a middle tag). The generic pipeline adds `x` once per walk, which is `W` times. The rung computes `Σ x·W` instead.
+
+### WHY IT IS BIT-IDENTICAL, AND WHERE IT DECLINES
+
+Re-associating a float sum is inside item 2401's cross-engine contract, but it is not the generic pipeline's
+answer to the bit, and item 2646 left a native lever unbuilt for exactly that reason. So this rung admits only
+the case where the order provably cannot matter: every value is a SAFE INTEGER and `Σ |x|·W ≤ 2^53`. Then every
+partial sum in either order is an exactly representable integer. `Σ W` is exact by the same bound, so `mean`'s one
+division is the same division.
+
+Everything else returns `undefined` and the generic pipeline runs:
+
+- a fraction, which would round differently;
+- a non-number, where the generic `sum` RAISES and the rung must not answer instead;
+- a total past 2^53.
+
+It reproduces the generic `aggregateNumber`: an absent key and a stored null contribute nothing, and no numeric
+value answers `null`.
+
+### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+
+`tailOf` parses what follows the `select`: the existing groupCount / `group().by(k).by(count())` tails, or
+`values(k)` + a global `sum` / `mean`. `exactWeightedReduce` folds the weighted pairs the groupCount tally already
+consumes. `shapeOf` was split for the complexity cap.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, `gremlin-census-2944.ts`, arms alternated, markers asserted)
+
+```text
+                                          PRE            POST
+    as(a) x3 select(a).values(n).sum()    977.0 / 967.3  3.1 / 3.1     answers identical
+    x3 values(n).max()  (ctl)              36.7 /  38.3  37.0 / 37.2
+```
+
+### TEETH
+
+`tagged-start-group-count.test.ts` covers `sum` and `mean` at start and middle tags, one to three hops after, on
+a fixture with negative integers, stored nulls and absent keys. Each must take the rung and equal the generic
+pipeline as the exact double's string. Also tested:
+
+- non-vacuity (a non-integer mean);
+- the declines: a fraction, which the pipeline then answers; `2^52 + 1` with two walks; a string, where the
+  pipeline raises; and `sum(local)`;
+- no numeric value answers null.
+
+Mutants, 16G cap, all caught:
+
+```text
+    fractions admitted        1 fail     non-numbers admitted     1 fail
+    2^53 bound dropped        1 fail     weight dropped          13 fail
+    mean count unweighted     6 fail     null not skipped        12 fail
+    empty answers 0           1 fail     local scope admitted     1 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3368 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2947: SHIPPED (~100x, TS Gremlin) — a MIDDLE tag `V()[.hasLabel(L)].<hops>.as(b).<hops>.select(b).groupCount().by(k)` (and the `group().by(k).by(count())` spelling) takes item 2943's walk-count rung: `out().as(b).out().out().select(b).groupCount().by(k)` 1050 -> 10.1 ms
 
 ### THE MECHANISM

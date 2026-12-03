@@ -20,8 +20,11 @@ import {
   hasLabel,
   identity,
   in_ as inV,
+  mean,
   out,
+  Scope,
   select,
+  sum,
   toArray,
   traversal,
   values,
@@ -40,6 +43,13 @@ const build = (): Graph => {
 
     if (i % 5 !== 4) {
       properties.k = Array.isArray(k) ? [...k] : k;
+    }
+
+    // Item 2948's summed property: negative and positive integers, a stored null, some absent.
+    if (i % 6 === 5) {
+      properties.n = null;
+    } else if (i % 4 !== 3) {
+      properties.n = i * 3 - 40;
     }
 
     g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
@@ -177,6 +187,117 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     ]) {
       expect(taggedStartGroupCount(plan, g)).toBeUndefined();
     }
+  });
+
+  // Item 2948: `values(n).sum()` / `.mean()` after the select, start and middle tags, against the generic pipeline
+  // (an `identity()` after the head). BIT-identical, so compared as strings of the exact doubles.
+  for (const reducer of [
+    ['sum', () => sum()],
+    ['mean', () => mean()],
+  ] as const) {
+    for (const pre of [0, 1]) {
+      for (const post of [1, 2, 3]) {
+        test(`${reducer[0]}: ${pre} x out(E) as(t) ${post} x out(E) select(t).values(n)`, () => {
+          const before = Array.from({ length: pre }, () => out('E'));
+          const after = Array.from({ length: post }, () => out('E'));
+          const fused = traversal(
+            V(),
+            ...before,
+            as_('t'),
+            ...after,
+            select('t'),
+            values('n'),
+            reducer[1](),
+          );
+          const generic = traversal(
+            V(),
+            identity(),
+            ...before,
+            as_('t'),
+            ...after,
+            select('t'),
+            values('n'),
+            reducer[1](),
+          );
+          const got = taggedStartGroupCount(fused, g);
+
+          expect(got).not.toBeUndefined();
+          expect(String(got)).toBe(String(toArray(generic, g)));
+          expect(String(toArray(fused, g))).toBe(String(toArray(generic, g)));
+        });
+      }
+    }
+  }
+
+  test('sum: not vacuous (negatives, nulls and absent keys all reached; a non-integer mean)', () => {
+    const [m] = toArray(
+      traversal(V(), as_('t'), out('E'), select('t'), values('n'), mean()),
+      g,
+    ) as number[];
+
+    expect(Number.isInteger(m)).toBe(false);
+    expect([...g.vertices].some((v) => v.properties.n === null)).toBe(true);
+    expect(
+      [...g.vertices].some((v) => typeof v.properties.n === 'number' && v.properties.n < 0),
+    ).toBe(true);
+  });
+
+  test('sum declines where the weighted sum would not be bit-identical, or the generic one raises', () => {
+    const tiny = (n: unknown): Graph => {
+      const t = new Graph();
+
+      t.addVertex({ id: 'a', labels: ['P'], properties: { n } });
+      t.addVertex({ id: 'b', labels: ['P'], properties: { n: 1 } });
+
+      for (const [id, to] of [
+        ['e1', 'b'],
+        ['e2', 'b'],
+      ]) {
+        t.addEdge({
+          id,
+          from: t.getVertexById('a')!,
+          to: t.getVertexById(to)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+
+      return t;
+    };
+    const plan = traversal(V(), as_('t'), out('E'), select('t'), values('n'), sum());
+
+    // A fraction: re-association would round differently, so the rung declines and the pipeline answers.
+    expect(taggedStartGroupCount(plan, tiny(0.1))).toBeUndefined();
+    expect(toArray(plan, tiny(0.1))).toEqual([0.1 + 0.1]);
+    // Past 2^53 once weighted (two walks from `a`).
+    expect(taggedStartGroupCount(plan, tiny(2 ** 52 + 1))).toBeUndefined();
+    // A string: the generic `sum` RAISES, and the rung must not answer instead.
+    expect(taggedStartGroupCount(plan, tiny('x'))).toBeUndefined();
+    expect(() => toArray(plan, tiny('x'))).toThrow();
+    // Inside the bound it answers.
+    expect(taggedStartGroupCount(plan, tiny(7))).toEqual([14]);
+    // A local-scoped sum is another question.
+    expect(
+      taggedStartGroupCount(
+        traversal(V(), as_('t'), out('E'), select('t'), values('n'), sum(Scope.local)),
+        tiny(7),
+      ),
+    ).toBeUndefined();
+  });
+
+  test('no numeric value at all answers null, as the generic sum does', () => {
+    const plan = traversal(V(), as_('t'), out('E'), select('t'), values('absent'), sum());
+    const generic = traversal(
+      V(),
+      identity(),
+      as_('t'),
+      out('E'),
+      select('t'),
+      values('absent'),
+      sum(),
+    );
+
+    expect(taggedStartGroupCount(plan, g)).toEqual(toArray(generic, g));
   });
 
   // Item 2944: `group().by(k).by(count())` is `groupCount().by(k)` (item 2939), and takes this rung too.

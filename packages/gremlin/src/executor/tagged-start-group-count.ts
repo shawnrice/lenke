@@ -33,8 +33,68 @@ export const groupByCountKey = (step: Extract<Step, { kind: 'group' }>): string 
     : undefined;
 };
 
+/**
+ * The rung's parsed plan. `reduce` is `undefined` for a groupCount keyed by `key`, else the numeric reducer of
+ * `values(key)` (item 2948).
+ */
+type Shape = {
+  readonly label: string | undefined;
+  readonly pre: number;
+  readonly hops: readonly HopStep[];
+  readonly key: string;
+  readonly reduce?: 'sum' | 'mean';
+};
+
 const isHop = (step: Step | undefined): step is HopStep =>
   step?.kind === 'out' || step?.kind === 'in';
+
+/** The key a `groupCount` is keyed by: one property, as a `by(key)` modulator or the legacy `by` config. */
+const groupCountKey = (step: Extract<Step, { kind: 'groupCount' }>): string | undefined => {
+  const bys = step.bys ?? [];
+  const [by] = bys;
+
+  if (bys.length === 1 && by.kind === 'key' && step.by === undefined) {
+    return by.key;
+  }
+
+  return bys.length === 0 && typeof step.by === 'string' ? step.by : undefined;
+};
+
+/**
+ * What follows the `select`: a groupCount keyed by one property (or `group().by(k).by(count())`, item 2944's
+ * equivalence), or `values(k).sum()` / `.mean()` (item 2948).
+ */
+const tailOf = (
+  first: Step | undefined,
+  reducer: Step | undefined,
+  rest: readonly Step[],
+): Pick<Shape, 'key' | 'reduce'> | undefined => {
+  if (rest.length > 0 || first === undefined) {
+    return undefined;
+  }
+
+  if (first.kind === 'values') {
+    return first.keys.length === 1 &&
+      (reducer?.kind === 'sum' || reducer?.kind === 'mean') &&
+      reducer.scope !== 'local'
+      ? { key: first.keys[0], reduce: reducer.kind }
+      : undefined;
+  }
+
+  if (reducer !== undefined) {
+    return undefined;
+  }
+
+  let key: string | undefined;
+
+  if (first.kind === 'group') {
+    key = groupByCountKey(first);
+  } else if (first.kind === 'groupCount') {
+    key = groupCountKey(first);
+  }
+
+  return key === undefined ? undefined : { key };
+};
 
 /**
  * The parsed shape `V()[.hasLabel(L)].as(t).<hop>…<hop>.select(t).groupCount().by(<key>)`, or `undefined`.
@@ -42,11 +102,7 @@ const isHop = (step: Step | undefined): step is HopStep =>
  * Every hop the SAME direction and edge labels (one adjacency serves them all, `chainCsrFor`), no vertex filter
  * between them, one `as` tag selected back (`pop: last`, the default), and a groupCount keyed by ONE property.
  */
-const shapeOf = (
-  plan: Plan,
-):
-  | { label: string | undefined; pre: number; hops: readonly HopStep[]; key: string }
-  | undefined => {
+const shapeOf = (plan: Plan): Shape | undefined => {
   const { steps } = plan;
   let i = 1;
   let label: string | undefined;
@@ -96,12 +152,11 @@ const shapeOf = (
     i += 1;
   }
 
-  const [select, groupCount, ...rest] = steps.slice(i);
+  const [select, groupCount, reducer, ...rest] = steps.slice(i);
   const [first] = hops;
 
   if (
     first === undefined ||
-    rest.length > 0 ||
     ![...preHops, ...hops].every(
       (h) =>
         h.kind === first.kind &&
@@ -112,31 +167,14 @@ const shapeOf = (
     select.labels.length !== 1 ||
     select.labels[0] !== tag.label ||
     select.pop !== 'last' ||
-    select.bys !== undefined ||
-    (groupCount?.kind !== 'groupCount' && groupCount?.kind !== 'group')
+    select.bys !== undefined
   ) {
     return undefined;
   }
 
-  // `group().by(k).by(count())` IS `groupCount().by(k)` (item 2939's equivalence), so it takes this rung too
-  // (item 2944): 1179 ms at three hops while the groupCount spelling took 3.
-  if (groupCount.kind === 'group') {
-    const groupKey = groupByCountKey(groupCount);
+  const tail = tailOf(groupCount, reducer, rest);
 
-    return groupKey === undefined ? undefined : { label, pre: preHops.length, hops, key: groupKey };
-  }
-
-  const bys = groupCount.bys ?? [];
-  const by = bys.length === 1 ? bys[0] : undefined;
-  let key: string | undefined;
-
-  if (by?.kind === 'key' && groupCount.by === undefined) {
-    ({ key } = by);
-  } else if (bys.length === 0 && typeof groupCount.by === 'string') {
-    key = groupCount.by;
-  }
-
-  return key === undefined ? undefined : { label, pre: preHops.length, hops, key };
+  return tail === undefined ? undefined : { label, pre: preHops.length, hops, ...tail };
 };
 
 /**
@@ -157,7 +195,7 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     return undefined;
   }
 
-  const { label, pre, hops, key } = shape;
+  const { label, pre, hops, key, reduce } = shape;
   const { vtx, memo } = chainCsrFor(graph, hops[0].kind === 'out', hops[0].labels);
   const { flat, off, len } = memo;
   const n = vtx.length;
@@ -192,19 +230,19 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     return Object.hasOwn(bag, key) ? bag[key] : NO_VALUE;
   };
 
-  if (pre === 0) {
-    const pairs = function* (): Iterable<readonly [unknown, number]> {
-      for (let v = 0; v < n; v += 1) {
-        if (f[v] !== 0 && isStart(v)) {
-          yield [keyOf(v), f[v]];
-        }
+  const startPairs = function* (): Iterable<readonly [unknown, number]> {
+    for (let v = 0; v < n; v += 1) {
+      if (f[v] !== 0 && isStart(v)) {
+        yield [keyOf(v), f[v]];
       }
-    };
+    }
+  };
+  const pairs =
+    pre === 0 ? startPairs() : middlePairs({ flat, off, len }, n, pre, f, isStart, keyOf);
 
-    return [tallyWeightedGroupCount(pairs())];
-  }
-
-  return [tallyWeightedGroupCount(middlePairs({ flat, off, len }, n, pre, f, isStart, keyOf))];
+  return reduce === undefined
+    ? [tallyWeightedGroupCount(pairs)]
+    : exactWeightedReduce(pairs, reduce);
 };
 
 /**
@@ -282,4 +320,52 @@ const middlePairs = function* (
   for (const b of order) {
     yield [keyOf(b), p[b] * suffix[b]];
   }
+};
+
+/**
+ * `values(k).sum()` / `.mean()` over weighted values (item 2948): `Σ x·W` where the generic pipeline adds `x` once
+ * per walk, `W` times, in walk order.
+ *
+ * ONLY WHERE THAT IS BIT-IDENTICAL, which is an exactness argument rather than item 2401's precision contract:
+ * when every value is a SAFE INTEGER and `Σ |x|·W` stays at or below 2^53, every partial sum of either order is an
+ * exactly representable integer, so both orders give the same number. The count `Σ W` is exact by the same bound,
+ * so `mean`'s one division is the same division. Anything else returns `undefined` and the generic pipeline runs:
+ * a fraction (re-association would round differently), a non-number (the generic `sum` RAISES, and this must not
+ * answer instead), a stored `undefined`, or a total past 2^53.
+ *
+ * The generic semantics it reproduces: an absent key and a stored null contribute nothing, and no numeric value at
+ * all answers `null`.
+ */
+const exactWeightedReduce = (
+  pairs: Iterable<readonly [unknown, number]>,
+  reduce: 'sum' | 'mean',
+): unknown[] | undefined => {
+  let total = 0;
+  let magnitude = 0;
+  let count = 0;
+
+  for (const [x, w] of pairs) {
+    if (x === NO_VALUE || x === null || w === 0) {
+      continue;
+    }
+
+    if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
+      return undefined;
+    }
+
+    magnitude += Math.abs(x) * w;
+
+    if (magnitude > 2 ** 53) {
+      return undefined;
+    }
+
+    total += x * w;
+    count += w;
+  }
+
+  if (count === 0) {
+    return [null];
+  }
+
+  return [reduce === 'sum' ? total : total / count];
 };
