@@ -3390,7 +3390,17 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
     chainStartGroupedFold:
       chainGroupedLevels === null
-        ? (groupedSortedOrPaged(detectChainStartGroupedFold, fast, clauses) ??
+        ? (groupedSortedOrPaged(
+            // Item 3019: ONE hop where both one-hop grouped rungs decline (an aggregate over the OTHER end).
+            (c, cc) =>
+              detectChainStartGroupedFold(
+                c,
+                cc,
+                groupedHopAggregate === null && detectGroupedHopCount(fast) === null ? 1 : 2,
+              ),
+            fast,
+            clauses,
+          ) ??
           // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
           groupedSortedOrPaged(detectReversedStartGroupedFold, fast, clauses) ??
           // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of

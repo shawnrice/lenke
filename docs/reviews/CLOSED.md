@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3019: SHIPPED (~6.8x, TS GQL) — item 2928's start-keyed grouped fold at ONE hop, where both one-hop grouped rungs decline (an aggregate over the OTHER end, `RETURN a.k, max(b.n)`): 111-115 -> 16.5-16.7 ms. Census-3017's `a.k, max(b.n) ORDER BY k` row
+
+### PRICED: THE ORDER BY WAS NOT THE COST
+
+A throwaway probe (not committed) varied one thing at a time over one hop:
+
+```text
+    RETURN a.k, max(b.n)                 113.2      RETURN a.k, max(b.n) ORDER BY k   103.4
+    RETURN b.k, max(a.n)  (far key)      112.9      RETURN a.k, sum(b.n)              109.5
+    RETURN a.k, count(*)                   5.4  (groupHopShortcut, groupedHopAggregate)
+```
+
+`a.k, max(b.n)` took NO rung. The start-keyed fold (item 2928) required `chainShapeOf(…, 2)`, two or more segments,
+and the one-hop grouped rungs answer only counts keyed on an end.
+
+### THE CHANGE (`detectChainStartGroupedFold`'s `minHops`, `packages/gql/src/executor/chain-fold-levels.ts`; `rewrites.ts`)
+
+The fold takes a `minHops` floor, default 2. `compileLinear` passes `1` exactly when BOTH `groupedHopAggregate` and
+`groupHopShortcut` (`detectGroupedHopCount`) are null. That is item 2938's rule for the far-keyed sibling: a one-hop
+shape either answers keeps its route. Nothing else changed: the fold's walk machinery already handles one level.
+
+### MEASURED (TS GQL, `gql-census-3017.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                     PRE            POST
+    1h a.k, max(b.n) ORDER BY k      115.4 / 110.6  16.5 / 16.7     identical rows
+    3h max(z.n)  (ctl)                 4.8 / 4.8     4.8 / 5.3
+```
+
+### TEETH
+
+`one-hop-start-grouped-fold.test.ts` covers four one-hop patterns × four `WHERE`s (none, key-node, far-node, both)
+× six returns (`max` / `min` / `sum` / `avg` with a computed key / `count(x)` with an element key / `count(DISTINCT
+…)`) × two fixtures, one with a STRING `n`. Values are integers, so sums are exact. Each is compared by OUTCOME as a
+multiset against one always-true two-end conjunct, which the fold's gate split refuses. The file also covers an
+ordered case and three route rows. 194 pass.
+
+Mutants on the floor and its gate, run against this file plus `routes-fired.test.ts`:
+
+```text
+    floor always 2                        1 fail
+    floor always 1                        2 fail   (routes-fired: the fold would also compile for count(*) shapes)
+    only groupedHopAggregate checked      0 fail -> 1 fail
+```
+
+The third SURVIVED first. It needs a shape `groupHopShortcut` takes and `groupedHopAggregate` declines: a SORTED
+count (`count(b) … ORDER BY x DESC LIMIT 3`) is one, and that row is now asserted.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8060 / 0; gremlin 5222 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3018: SHIPPED (~21x, TS GQL) — a chain `count(*)` whose `WHERE` reads only the LAST HOP's two endpoints (`(a)->(b)->(z) WHERE b.k <> z.k`), per weighted last-hop EDGE instead of per walk: 423-437 -> 20-21 ms. Census-3017's `b.k <> z.k` row
 
 ### THE CHANGE (`detectLastHopPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
@@ -134210,7 +134261,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7866 / 0; gremli
     2h WITH z, count WHERE c > 20           16.7
     1h WITH a, collect(b.n) size sum       186.8   open
     two MATCH start IN filter count          2.2
-    1h a.k, max(b.n) ORDER BY k            120.5   open
+    1h a.k, max(b.n) ORDER BY k            120.5   TAKEN by item 3019 (16.6 ms)
     2h b.k, count(*) (middle key)            7.4
     2h count(*) WHERE b.k <> z.k           494.9   TAKEN by item 3018 (~21 ms)
     3h max(z.n)  (ctl)                       3.9

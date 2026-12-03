@@ -2469,7 +2469,7 @@ const keyAndFarGates = (
 };
 
 /**
- * `MATCH <chain of 2+ segments> RETURN <start-only key> AS g, <count / sum / avg of the far node>` GROUPED, from
+ * `MATCH <chain of 1+ segments> RETURN <start-only key> AS g, <count / sum / avg of the far node>` GROUPED, from
  * SEEDED backward recurrences (item 2928): `walksFromStart` seeded with `x(z)` gives each start `v` the sum of
  * `x` over its walks, seeded with `[x(z) non-null]` the number of those walks with a value, and unseeded the walk
  * count. A group's `sum` is the sum of its starts' first vector, `count(x)` of the second, `count(*)` of the third,
@@ -2493,6 +2493,9 @@ const keyAndFarGates = (
 export const detectChainStartGroupedFold = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  // Item 3019: the fewest hops admitted — `1` only where the one-hop rungs (`groupHopShortcut`,
+  // `groupedHopAggregate`) both decline, so a shape either answers keeps its route (item 2938's rule).
+  minHops = 2,
 ): RowsFn | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
@@ -2515,7 +2518,7 @@ export const detectChainStartGroupedFold = (
     return null;
   }
 
-  const shape = chainShapeOf(withoutWhere(m), 2);
+  const shape = chainShapeOf(withoutWhere(m), minHops);
 
   if (shape === null) {
     return null;
