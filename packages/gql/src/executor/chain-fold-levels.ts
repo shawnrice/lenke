@@ -3991,6 +3991,10 @@ export const detectChainPairPredicateCount = (
     const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
     const [{ order }] = tables;
     const n = order.length;
+    // Item 3055 (item 3054's fix): labels resolved ONCE per vertex into masks, no `.entries()` iterator or swap
+    // arrays per start.
+    const masks = levels.map((level) => labelMask(order, level.label));
+    const startMask = labelMask(order, startLabel);
     let acc = new Float64Array(n);
     let nextAcc = new Float64Array(n);
     let touched: number[] = [];
@@ -4000,7 +4004,7 @@ export const detectChainPairPredicateCount = (
     let total = 0;
 
     for (let s = 0; s < n; s += 1) {
-      if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+      if (startMask?.[s] === 0) {
         continue;
       }
 
@@ -4008,8 +4012,9 @@ export const detectChainPairPredicateCount = (
       touched.push(s);
       acc[s] = 1;
 
-      for (const [i, { off, nbr }] of tables.entries()) {
-        const want = levels[i].label;
+      for (let i = 0; i < tables.length; i += 1) {
+        const { off, nbr } = tables[i];
+        const mask = masks[i];
 
         nextTouched.length = 0;
 
@@ -4021,7 +4026,7 @@ export const detectChainPairPredicateCount = (
           for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
             const x = nbr[k];
 
-            if (want !== undefined && !order[x].labels.has(want)) {
+            if (mask !== undefined && mask[x] !== 1) {
               continue;
             }
 
@@ -4033,8 +4038,13 @@ export const detectChainPairPredicateCount = (
           }
         }
 
-        [acc, nextAcc] = [nextAcc, acc];
-        [touched, nextTouched] = [nextTouched, touched];
+        const swapAcc = acc;
+        const swapTouched = touched;
+
+        acc = nextAcc;
+        nextAcc = swapAcc;
+        touched = nextTouched;
+        nextTouched = swapTouched;
       }
 
       binding.set(startVar, order[s]);
@@ -4252,13 +4262,17 @@ const pairWalks = (
   const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
   const [{ order }] = tables;
   const n = order.length;
+  // Item 3055 (item 3054's fix): labels resolved ONCE per vertex into masks, no `.entries()` iterator or swap
+  // arrays per start.
+  const masks = levels.map((level) => labelMask(order, level.label));
+  const startMask = labelMask(order, startLabel);
   let acc = new Float64Array(n);
   let nextAcc = new Float64Array(n);
   let touched: number[] = [];
   let nextTouched: number[] = [];
 
   for (let s = 0; s < n; s += 1) {
-    if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+    if (startMask?.[s] === 0) {
       continue;
     }
 
@@ -4266,8 +4280,9 @@ const pairWalks = (
     touched.push(s);
     acc[s] = 1;
 
-    for (const [i, { off, nbr }] of tables.entries()) {
-      const want = levels[i].label;
+    for (let i = 0; i < tables.length; i += 1) {
+      const { off, nbr } = tables[i];
+      const mask = masks[i];
 
       nextTouched.length = 0;
 
@@ -4279,7 +4294,7 @@ const pairWalks = (
         for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
           const x = nbr[k];
 
-          if (want !== undefined && !order[x].labels.has(want)) {
+          if (mask !== undefined && mask[x] !== 1) {
             continue;
           }
 
@@ -4291,8 +4306,13 @@ const pairWalks = (
         }
       }
 
-      [acc, nextAcc] = [nextAcc, acc];
-      [touched, nextTouched] = [nextTouched, touched];
+      const swapAcc = acc;
+      const swapTouched = touched;
+
+      acc = nextAcc;
+      nextAcc = swapAcc;
+      touched = nextTouched;
+      nextTouched = swapTouched;
     }
 
     for (const v of touched) {

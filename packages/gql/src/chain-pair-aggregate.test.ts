@@ -46,6 +46,13 @@ const build = (): Graph => {
   edge(4, 4, ['E']);
   edge(6, 9, ['E']);
   edge(6, 9, ['E']);
+  // Item 3055: a TRIANGLE (27 -> 28, 27 -> 29, 28 -> 29, then on to 0), so one frontier holds a vertex AND its
+  // successor. A level walk whose `acc` and `nextAcc` ever alias inflates 29's weight with 28's; a self-loop cannot
+  // show that (it zeroes before it writes).
+  edge(27, 28, ['E']);
+  edge(27, 29, ['E']);
+  edge(28, 29, ['E']);
+  edge(29, 0, ['E']);
 
   return g;
 };

@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3055: SHIPPED (1.6-5.6x + ALLOCATIONS, TS GQL) — item 3054's fix applied to its two siblings, item 2991's pair-predicate count and the shared `pairWalks`: label masks, indexed level loops, temporary swaps. Three-hop `WITH DISTINCT a.k, z.k RETURN count(*)` 18.5 -> 3.3 s, `RETURN a.k, z.k, count(*)` 19.1 -> 4.4 s, `WHERE z.n > a.n RETURN count(*)` 20.4 -> 12.4 s, `sum(a.n % 7 + z.n % 5)` 29.4 -> 18.0 s; 1.8M arrays per query -> 13. Plus a fixture TRIANGLE that gives the aliasing mutant teeth
+
+### THE AUDIT
+
+Item 3054 asked for the siblings of its pattern. A grep for `.entries()` loops and destructuring swaps across
+`executor/` found exactly two more per-START level walks with all three costs:
+
+- item 2991's runner (`detectChainPairPredicateCount`);
+- `pairWalks`, shared by items 2998 (`detectChainPairAggregate`), 3003 (`detectChainDistinctKeyPairCount`, three hops
+  and more) and 3007 (`detectChainTwoKeyGroupCount`).
+
+Each did a `labels.has` per neighbour, an `.entries()` iterator per start, and TWO destructuring swaps per level. The
+other `.entries()` hits are per group or per compile, not per start.
+
+### THE CHANGE (`chain-fold-levels.ts`)
+
+The same change as item 3054, in both: `masks` / `startMask` hoisted once per query, `tables[i]` indexed, and
+`acc` / `touched` swapped through temporaries.
+
+### MEASURED (median of 3 warm reps, both arms in their own process; answers identical)
+
+```text
+                                                              PRE        POST     arrays/query
+    3h WHERE z.n > a.n RETURN count(*)                      20381.0    12407.4    1,800,012 -> 13
+    3h WITH DISTINCT a.k, z.k RETURN count(*)               18527.7     3318.0    1,800,012 -> 13
+    3h RETURN sum(a.n % 7 + z.n % 5)                        29350.8    17972.8            9 -> 9
+    3h RETURN a.k, z.k, count(*)                            19060.8     4415.1    1,838,431 -> 38,432
+```
+
+These rows still enumerate up to 80M (start, far) pairs at three hops, which is the remaining cost. The aggregate row
+already allocated little; its gain is the masks.
+
+### TEETH
+
+The six pair-walk test files (285 tests) pass unchanged. Mutants, placed by position because the formatter left both
+runners at one indentation:
+
+| Mutant                                       | Item 2991's runner | `pairWalks` |
+| -------------------------------------------- | ------------------ | ----------- |
+| level label ignored                          | 17 fail            | 27          |
+| start label ignored                          | 7                  | 9           |
+| `acc` swap dropped (`acc` / `nextAcc` ALIAS) | 4                  | 0 at first  |
+
+THE SURVIVOR WAS A FIXTURE GAP. An aliased accumulator corrupts a weight only when an EARLIER member of one frontier
+has an edge to a LATER member. A self-loop, the fixture's only cycle, zeroes before it writes, so it is harmless. Item
+2998's `chain-pair-aggregate.test.ts` gains a triangle (`27 -> 28`, `27 -> 29`, `28 -> 29`, then `29 -> 0`). The
+mutant now fails 6, and the file's 110 tests pass.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8400 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3054: SHIPPED (9-26x + ALLOCATIONS, TS GQL) — item 2982's distinct (start, far) pair count drops its per-neighbour `Set.has` label test and its per-start allocations: two-hop `WITH DISTINCT a, z RETURN count(*)` 1,733 -> 70 ms, three-hop 12,176 -> 465, a labelled two-hop 306 -> 33, at 200,000 nodes / fanout 8; 800,011 arrays per query -> none. Item 3050's census row
 
 ### PRICED BY READING THE RUNNER, CONFIRMED BY OBJECT COUNT
