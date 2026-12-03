@@ -85,7 +85,10 @@ describe('a two-hop count WHERE start key = far key, per middle vertex (item 301
     'MATCH (a:Q)<-[:E]-(b)-[:F]->(z)',
     'MATCH (a)-[:E]->(b:Q)<-[:E]-(z)',
   ];
-  const eqs = ['a.k = z.k', 'z.k = a.k', 'a.n % 3 = z.k', 'a.k = z.n + 0', 'a.n + 1 = z.n'];
+  // Item 3052: each with its `<>` twin (both keys non-null and not equal).
+  const eqs = ['a.k = z.k', 'z.k = a.k', 'a.n % 3 = z.k', 'a.k = z.n + 0', 'a.n + 1 = z.n'].flatMap(
+    (e) => [e, e.replace(' = ', ' <> ')],
+  );
 
   for (const extra of ['none', 'list', 'string-n'] as const) {
     const g = build(extra);
@@ -125,6 +128,18 @@ describe('a two-hop count WHERE start key = far key, per middle vertex (item 301
         ),
       ),
     ).toStartWith('raised');
+  });
+
+  test('item 3052: = and <> partition exactly the walks whose two keys are both non-null', () => {
+    const g = build('none');
+    const chain = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)';
+    const count = (where: string): number =>
+      (outcome(g, `${chain} WHERE ${where} RETURN count(*) AS c`) as { c: number }[])[0].c;
+    const eq = count('a.k = z.k');
+    const ne = count('a.k <> z.k');
+
+    expect(ne).toBeGreaterThan(0);
+    expect(eq + ne).toBe(count('a.k IS NOT NULL AND z.k IS NOT NULL'));
   });
 
   test('the route: chainStarCount is set for the equality and for the oracle (the per-pair rung)', () => {

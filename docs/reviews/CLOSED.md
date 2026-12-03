@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3052: SHIPPED (24-26x, TS GQL) — item 3013's per-middle key-equality count takes `<>` too, as (walks with BOTH keys non-null) − (equal walks): two-hop `WHERE a.k <> z.k RETURN count(*)` 6,854 -> 290 ms, a computed `z.k <> a.n % 50` 7,230 -> 283, at 200,000 nodes / fanout 8; identical counts. Item 3050's census row
+
+### THE SEMANTICS, CHECKED IN THE ENGINE FIRST
+
+```text
+    1 <> '1'      true      (cross-type: `=` is false, so `<>` is true)
+    0 <> -0       false
+    1 <> 1.0      false
+    true <> 1     true
+    null <> 1     null      (so the walk is dropped)
+    [1] <> [1]    false     (a list key is not `plainKey`; the rung declines it at run time)
+```
+
+Over item 3013's `plainKey` values (a string, a boolean, a non-NaN number; anything else DECLINES to the per-pair rung
+at run time), `x <> y` is TRUE exactly when both keys are non-null and `x !== y`. So per middle the rung counts the
+walks whose start key is non-null (`keyedStarts`). Each far vertex with a non-null key adds that to `both`, beside the
+equal-walk `total` it already summed. The answer is `both − total`.
+
+### MEASURED (median of 7 warm reps POST, 3 PRE; both arms in their own process)
+
+```text
+                                                           PRE      POST     count
+    2h WHERE a.k <> z.k RETURN count(*)                  6854.0    289.6    9,307,079
+    2h WHERE z.k <> a.n % 50 RETURN count(*)             7230.4    282.7   10,858,277
+    2h WHERE a.k = z.k RETURN count(*)   (control)        268.8    256.1       96,943
+```
+
+(The census read the first row at 3,191 ms in a mixed process; its own process reads 6.9 s.)
+
+### TEETH (`key-equality-count.test.ts`)
+
+Every one of item 3013's equality spellings gains its `<>` twin. They run across three fixtures (plain; a LIST key that
+must fall back; a STRING `n` that must raise) and four chains, against the per-pair oracle. The fixture's keys include
+null, cross-type values and `0` / `-0`. A new test pins the identity: `=` + `<>` equals the walks whose keys are both
+non-null. 123 pass.
+
+Mutants, 16G cap:
+
+- `both` counted for a null far key: 17 fail;
+- null START keys counted in `keyedStarts`: 24;
+- `<>` answered as `=`: 38.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8371 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3051: SHIPPED (24-92x, TS GQL) — a two-hop aggregate over the MIDDLE node grouped by a far key, weighted per middle: `RETURN z.k, avg(b.n)` 8,023 -> 87 ms, `sum` 7,917 -> 87, `max` 7,636 -> 136, a labelled `count(b.k)` 2,478 -> 102, at 200,000 nodes / fanout 8; identical answers. Item 3050's census's largest row
 
 ### THE ARITHMETIC
@@ -134236,7 +134281,7 @@ per-walk path? The rows over ~300 ms:
 
 ```text
     2h RETURN z.k, avg(b.n)                  8468 ms   (a MIDDLE aggregate grouped by the far key)  TAKEN item 3051 (87)
-    2h WHERE a.k <> z.k RETURN count(*)      3191      (the `=` twin, item 3013, is ~32)
+    2h WHERE a.k <> z.k RETURN count(*)      3191      (the `=` twin, item 3013, is ~32)  TAKEN item 3052 (290)
     2h RETURN DISTINCT b.k                   2615      <- THIS ITEM (its count twin `b.k, count(*)` is 46)
     2h RETURN DISTINCT a.n, z.n              2514      (11.4M rows: the output itself; not a lever)
     2h WITH DISTINCT a, z RETURN count(*)    1984      (item 2982's shape; it read ~27x faster once)

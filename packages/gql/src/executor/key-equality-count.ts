@@ -62,7 +62,7 @@ export const detectChainKeyEqualityCount = (
   if (
     shape === null ||
     where?.kind !== 'compare' ||
-    where.op !== '=' ||
+    (where.op !== '=' && where.op !== '<>') ||
     shape.levels.length !== 2 ||
     !isLoneStarCount(ret.projection)
   ) {
@@ -87,6 +87,12 @@ export const detectChainKeyEqualityCount = (
   const farFn = compileExpr(leftIsStart ? where.right : where.left);
   const [{ name: outName }] = cret.projection.items;
   const [first, second] = levels;
+  /*
+   * Item 3052: `<>` too. Over these plain keys `x <> y` is TRUE exactly when both are non-null and `x !== y` (a
+   * cross-type pair is `<>`; `0 <> -0` is FALSE, as `!==` has it), so its count is the walks whose keys are BOTH
+   * non-null minus the equal ones. 3191 ms -> see CLOSED.md at 200,000 nodes, on the per-pair rung.
+   */
+  const negated = where.op === '<>';
 
   return (graph: Graph, params: Params) => {
     const out1 = csrFor(graph, !first.forward, [first.type]);
@@ -127,6 +133,7 @@ export const detectChainKeyEqualityCount = (
     const touched: number[] = [];
     const ends: number[] = [];
     let total = 0;
+    let both = 0;
 
     for (let b = 0; b < order.length; b += 1) {
       if (bMask?.[b] === 0) {
@@ -152,6 +159,8 @@ export const detectChainKeyEqualityCount = (
       }
 
       touched.length = 0;
+
+      let keyedStarts = 0;
 
       for (let k = in1.off[b], end = in1.off[b + 1]; k < end; k += 1) {
         const s = in1.nbr[k];
@@ -180,6 +189,7 @@ export const detectChainKeyEqualityCount = (
           }
 
           counts[id] += 1;
+          keyedStarts += 1;
         }
       }
 
@@ -208,10 +218,11 @@ export const detectChainKeyEqualityCount = (
           const id = keyIds.get(key);
 
           total += id === undefined ? 0 : counts[id];
+          both += keyedStarts;
         }
       }
     }
 
-    return [{ [outName]: total }];
+    return [{ [outName]: negated ? both - total : total }];
   };
 };
