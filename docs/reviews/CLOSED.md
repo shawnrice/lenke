@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3015: SHIPPED (~2.3x, TS Gremlin) — `V()[.hasLabel(L)].group().by(<key>).by(outE|inE|bothE(T…).values(w).<reducer>())` folded from each start's adjacency, in the generic member-then-edge order (a float `sum` is BIT-identical): 64-67 -> 29-30 ms. Found by an eleventh Gremlin census
+
+### FOUND BY an eleventh TS Gremlin census (`packages/native/gremlin-census-3015.ts`, 50,000 vertices, 200,000 edges)
+
+```text
+    out().out().has(n, gt(25000)).count()        2.8
+    repeat(out()).times(3).count()               2.3
+    out().where(in().count().is(gt(5))).count() 60.4   open (an in-degree test per traverser over a 200,000 stream)
+    out().out().values(k).dedup().count()        8.7
+    union(out(), in()).count()                   0.0
+    group().by(k).by(outE().values(w).sum())    65.1   <- THIS ITEM
+    out().order().by(n).limit(5)                 8.1
+    has(k,1).out().out().count()                 1.3
+    out().out().values(n).max()                  7.0
+    union(out(), in()).values(n).sum()          40.7
+    x3 values(n).sum()  (ctl)                   33.0
+```
+
+Gremlin's TS surface is now mostly flat. Nothing is above 70 ms.
+
+### THE CHANGE (`groupEdgeValues`, `packages/gremlin/src/executor/group-edge-values.ts`)
+
+TinkerPop applies a traversal value-by to each group's MEMBERS as one stream. So the value is the reducer over every
+member's edges' `w`, in member order and then each member's edge order. `groupStep` buffered traversers per bucket
+and ran the sub-pipeline per group.
+
+This walks the starts in candidate order and keys each one exactly as `groupStep` does: `evalBy`, `groupKey`
+equality, an absent key drops the member, a stored null is a bucket, first-seen bucket order. It then folds each edge
+`adjacentEdges` yields (the iterator the edge step walks) through `stepGroupReducer`, skipping an ABSENT property.
+Values therefore reach the reducer in the generic order. A float `sum` is bit-identical, and an empty bucket, a
+string's raise and the result type come from the generic finisher. It is item 2940's `groupOverWalk` for the
+members' EDGES instead of far elements.
+
+Admitted: a property-key or token key-by (a traversal key could read a path), `outE` / `inE` / `bothE` with any
+labels, one `values` key, and a `sum` / `mean` / `min` / `max` / `count` reducer with no scope. Wired beside item
+3011 in `run`'s rung list.
+
+### MEASURED (TS Gremlin, `gremlin-census-3015.ts`, each row ALONE, arms asserted by symbol count, alternated)
+
+```text
+                                          PRE           POST
+    group().by(k).by(outE().values(w).sum())  64.5 / 67.2   30.2 / 28.6    97 groups both
+    x3 values(n).sum()  (ctl)                 33.6 / 33.5   33.2 / 33.3
+```
+
+### TEETH, AND AN ORACLE THAT WAS NOT EQUIVALENT
+
+`group-edge-values.test.ts` covers five edge steps (`outE` / `inE` / `bothE` with a self-loop, untyped, two-type) ×
+five reducers × three key-bys (`k` with null and absent, `n` after `hasLabel`, `T.id`) × two fixtures. Weights are
+floats whose sum depends on ORDER (`0.1·e ± 1e15`), with null and absent weights, one fixture has a STRING weight,
+and some members have no edges. Each is compared IN ORDER (Map entries) BIT FOR BIT against an `identity()` placed
+between the edge step and `values`. The gate's admission is asserted on an empty graph, where the rung cannot raise.
+152 pass.
+
+THE FIRST ORACLE APPENDED `identity()` AFTER THE REDUCER, and that is NOT equivalent: a value traversal that does not
+END in a reducing step is FOLDED INTO A LIST. Every value came back as `[x]`. The numbers agreed; the shape did not.
+
+Mutants, 16G cap:
+
+```text
+    each member's edge order reversed   14 fail   (only the float BITS see it)
+    members iterated in reverse         128 fail     absent weight read as null    30 fail
+    edge step forced to outE             54 fail     empty buckets dropped         86 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7806 / 0; gremlin 4740 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3046 / 0. No Rust change.
+
 ## Item 3014: SHIPPED (~4.4x, TS GQL) — a one-hop EDGE-property aggregate grouped by an END (`MATCH (a:P)-[r:E]->(b:P) RETURN a.k, sum(r.w)`), from one pass over the type's edge bucket, finished through the general path's own `aggregateOverValues`: 121-123 -> 26-29 ms. Census-3012's last open row; that census is DONE
 
 ### THE CHANGE (`detectEndKeyedEdgeAggregate`, `packages/gql/src/executor/edge-key-grouped.ts`)

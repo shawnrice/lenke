@@ -67,6 +67,7 @@ import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
 import { elementGroupCount } from './element-group-count.js';
+import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopValuesCsr } from './hop-values-csr.js';
 import { hopValuesDedupe } from './hop-values-dedupe.js';
@@ -3320,6 +3321,13 @@ const fusedHopChainGroupCount = (
 
   if (elementKeyed !== undefined) {
     return elementKeyed;
+  }
+
+  // Item 3015: `group().by(<key>).by(<edge step>.values(w).<reducer>())` over the starts, from their adjacency.
+  const edgeValued = groupEdgeValues(plan, graph, ctx);
+
+  if (edgeValued !== undefined) {
+    return edgeValued;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {
