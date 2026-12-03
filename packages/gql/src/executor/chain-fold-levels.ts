@@ -4,6 +4,7 @@ import type { Clause, Expr, PathPattern, Projection } from '../ast.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
 import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
+import { closedWalkCounts } from './closed-walks.js';
 import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
 import { csrFor } from './csr-cache.js';
@@ -240,36 +241,6 @@ const endpointCompareOf = (
   return where.op === '<>' ? 'neq' : 'eq';
 };
 
-/** The level walks from slot `v` at level `h` that END at slot `s`, by depth-first enumeration (item 2972). */
-const closedLevelWalks = (
-  tables: readonly { off: ArrayLike<number>; nbr: ArrayLike<number>; order: readonly Vertex[] }[],
-  levels: readonly Level[],
-  v: number,
-  s: number,
-  h: number,
-): number => {
-  const { off, nbr, order } = tables[h];
-  const want = levels[h].label;
-  const last = h === levels.length - 1;
-  let closed = 0;
-
-  for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
-    const w = nbr[k];
-
-    if (want !== undefined && !order[w].labels.has(want)) {
-      continue;
-    }
-
-    if (last) {
-      closed += w === s ? 1 : 0;
-    } else {
-      closed += closedLevelWalks(tables, levels, w, s, h + 1);
-    }
-  }
-
-  return closed;
-};
-
 /**
  * `WHERE start <> far` / `start = far` over a chain's walk counts `u` (item 2972): a walk's far vertex EQUALS its
  * start exactly when the walk is CLOSED, so per start `s` the closed walks at `s` are subtracted (`neq`) or are the
@@ -285,7 +256,8 @@ const endpointAdjust = (
   order: readonly Vertex[],
   op: 'eq' | 'neq',
 ): Float64Array => {
-  const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
+  // Item 3033: closed walks met from the last hop's side (`closed-walks.ts`), not enumerated in full.
+  const closed = closedWalkCounts(graph, levels, startLabel);
   const out = op === 'neq' ? u : new Float64Array(u.length);
 
   for (let s = 0; s < order.length; s += 1) {
@@ -293,9 +265,7 @@ const endpointAdjust = (
       continue;
     }
 
-    const closed = closedLevelWalks(tables, levels, s, s, 0);
-
-    out[s] = op === 'neq' ? out[s] - closed : closed;
+    out[s] = op === 'neq' ? out[s] - closed[s] : closed[s];
   }
 
   return out;

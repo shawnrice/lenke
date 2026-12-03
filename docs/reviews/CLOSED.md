@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3033: SHIPPED (~55x at scale, TS GQL) — a THREE-hop census at 200,000 nodes / fanout 8 found item 2972's closed-walk adjustment enumerating every walk; closed walks are now met from the last hop's side: three-hop `WHERE a <> z RETURN count(*)` 9751-10050 -> 163-193 ms. ALSO FOUND, open: `z.k, count(DISTINCT a)` over three hops, 5.5 s
+
+### FOUND BY a three-hop scale census (`packages/native/gql-census-3033.ts`; EACH ROW ALONE UNDER `timeout 120`)
+
+At fanout 8 a three-hop chain has 512 walks per start, ~102M in all, so a general-path fallback is minutes. Every row
+ran in its own process under a timeout and the cgroup cap:
+
+```text
+    3h z.k grouped count          57.2     3h a.k grouped count          48.2
+    3h count(*) WHERE a <> z    9924.2   <- THIS ITEM
+    3h count(DISTINCT z)          78.0     3h min, max of z.n            35.8
+    3h sum(b.n) (middle)          49.8     3h a.k, sum(z.n)             180.1
+    3h WHERE c.k = 1 count        25.4
+    3h z.k, count(DISTINCT a)   5494.3   open (the reversed start-keyed DISTINCT sweep, item 2983 / 2930)
+    2h max(z.n)  (ctl)            25.2
+```
+
+### THE CHANGE (`closedWalkCounts`, new `packages/gql/src/executor/closed-walks.ts`; `endpointAdjust`)
+
+`closedLevelWalks` enumerated every walk from each start (`deg^L`: 512 at three hops) and tested each position's
+label with a `Set.has`. Now `s`'s predecessors along the LAST level are marked with their edge multiplicity, the
+first `L - 1` levels are enumerated forward from `s`, and each endpoint adds its mark. That is `deg^(L-1) + indeg`
+visits (72 at three hops), and the labels read item 3023's per-vertex masks.
+
+A closed walk's far position is `s` itself, so `s` must pass the FAR label as well as the start label. That condition
+is new, because the old enumeration tested it by visiting. `closedLevelWalks` is gone.
+
+THE MEASURED GAIN IS ~55x WHERE THE VISIT COUNT PREDICTS ~8x: most of the old cost was the per-step `Set.has` and
+the recursion over the full depth, not the visits themselves.
+
+### MEASURED (TS GQL, `gql-census-3033.ts`, each row ALONE, arms asserted, PRE without the module, alternated)
+
+```text
+                                   PRE              POST
+    3h count(*) WHERE a <> z       10050.1 / 9751.0  163.4 / 193.4    102399488 both
+    2h max(z.n)  (ctl)                24.1 / 26.6     35.5 / 27.7     (this row's known 25-43 ms process noise)
+```
+
+### TEETH
+
+`chain-endpoint-compare.test.ts` (item 2972) gains a FAR-labelled chain (`(z:Q)`: the condition the new code adds)
+and a mixed-type three-hop chain (`E`, `F`, `in`). The whole matrix compares `<>` and `=` under `count(*)` and the
+far aggregates. 309 pass. Mutants, 16G cap:
+
+```text
+    far label not required of s   34 fail     mark multiplicity dropped   96 fail
+    marks not cleared            194 fail     middle mask ignored         36 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8246 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3032: REFUTED, NOT SHIPPED (~8%, under the noise floor, TS Gremlin) — fusing the OUTER reducer of `V().local(<edge reduction>).<reducer>()` past the generic `local` stream: 248-257 -> 229-232 ms at 200,000 vertices / fanout 8. The stream is not the cost; the per-vertex reduction is
 
 ### WHAT WAS TRIED

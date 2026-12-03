@@ -63,6 +63,10 @@ describe('chain WHERE start <> far / start = far from walk counts (item 2972)', 
     ['2h start Q', 'MATCH (a:Q)-[:E]->(b:P)-[:E]->(z:P)'],
     ['2h middle Q', 'MATCH (a:P)-[:E]->(b:Q)-[:E]->(z:P)'],
     ['2h out.in', 'MATCH (a:P)-[:E]->(b:P)<-[:E]-(z:P)'],
+    // Item 3033: closed walks are met from the last hop's side, so a closed walk's far end is the start itself — a FAR
+    // label that filters, and a mixed-type chain, pin that.
+    ['2h far Q', 'MATCH (a:P)-[:E]->(b)-[:E]->(z:Q)'],
+    ['3h mixed', 'MATCH (a)-[:E]->(b)-[:F]->(c)<-[:E]-(z)'],
   ] as const;
   const compares = [
     ['a <> z', 'a <> z'],
