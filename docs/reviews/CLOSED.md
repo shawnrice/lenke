@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2924: SHIPPED (~350x, TS GQL) — `size(collect([DISTINCT] x))` / `cardinality(...)` is `count([DISTINCT] x)` (`normalizeSizeOfCollect`, the TS half of native's item 2690): 3-hop `RETURN size(collect(z.k))` 1784-1803 -> 4.9-5.5 ms, `size(collect(DISTINCT z.k))` 1880-1915 -> 5.4-5.7, one-hop `size(collect(z))` 82-117 -> ~0. OPEN: the grouped `z.n % 10 AS g, cardinality(collect(z.k))` 2592-2601 -> 2001-2008, now as slow as its own `count` route (a computed group key over three hops)
+
+### THE MECHANISM
+
+Every TS rung gates on the aggregate's NAME, so `size(collect(x))` fell off all of them and the general path built
+a 2.7M-element list to read its length, while `count(x)` took a single-digit route. Same answer, ~350x apart:
+CLAUDE.md's equivalent-spelling class. Native closed it at item 2690 in `opt.rs`; TS had no counterpart.
+
+EXACT: `collect` / `collect_list` and `count` read the SAME pre-filtered value array in `core.ts`'s aggregate
+switch (`collect` returns it, `count` folds it). So nulls are skipped by both, DISTINCT dedupes the same array, an
+empty group is `[]` (size 0) against a count of 0, and the column name is `expr` either way.
+
+### THE CHANGE (`packages/gql/src/executor/rewrites.ts`)
+
+A clause pass in `PASSES`, just before `normalizeCountOfBoundVar`, so `size(collect(b))` of a bound `b` goes on to
+`count(*)`. It rewrites TOP-LEVEL `RETURN` / `WITH` items and their `ORDER BY` keys (a key repeating the item
+still matches it). Nested forms are left alone: walking every `Expr` kind would go stale, for an unmeasured shape.
+`rewrite-passes.test.ts` pins the name and the count (18 -> 19).
+
+### MEASURED (TS GQL, 50,000 nodes, 1 in 7 lacking `k`, fanout 4, median of 3, two alternated rounds; answers identical)
+
+```text
+                                                  PRE               POST
+    x3 RETURN size(collect(z.k))                  1803.2 / 1783.7   5.5 / 4.9
+    x3 RETURN count(z.k)  (the twin)                 6.5 /    5.0   3.4 / 3.3
+    x3 RETURN size(collect(DISTINCT z.k))         1915.4 / 1879.7   5.7 / 5.4
+    x3 z.n % 10 AS g, cardinality(collect(z.k))   2600.5 / 2591.7   2000.9 / 2007.5   (open, above)
+    x1 RETURN size(collect(z))                     117.3 /   82.1   0.0 / 0.0
+    x3 RETURN sum(z.n)  (ctl)                        4.6 /    3.4   3.1 / 3.1
+```
+
+### TEETH
+
+`size-of-collect.test.ts` (new): seven aggregates (`size`/`cardinality` x `collect`/`collect_list` x DISTINCT, an
+element, a computed value) under nine shapes:
+
+- node scan, one and three hops, grouped by start and by far endpoint;
+- `OPTIONAL MATCH` ungrouped and grouped;
+- through a `WITH`, and over an empty match.
+
+Each is compared as a multiset against the same aggregate NESTED (`+ 0`), which the pass leaves alone, so the
+oracle builds the real list. The fixture holds a stored null, an absent key, a STORED `undefined` (item 2916), lists,
+strings and duplicates. Also tested: an `ORDER BY` repeating the item (positional), non-vacuity (nulls really
+skipped, DISTINCT really collapses), and the pass's own shape (rewrites `RETURN`, `WITH` and `ORDER BY`; leaves
+nested and non-collect forms as the same array).
+
+Mutants, whole gql suite, 16G cap. Counts are net of the one baseline failure below, which was fixed as item 2923
+before shipping:
+
+```text
+    DISTINCT dropped                 11 fail
+    rewritten to count(*)            50 fail
+    pass unwired                      1 fail (rewrite-passes)
+    ORDER BY keys not rewritten       1 fail
+```
+
+A fifth guard, `inner.star`, changed nothing when mutated: a star call has no args, so `args.length !== 1`
+already excludes it. It was removed.
+
+GATES (one run, items 2923 and 2924 together). `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6013 / 0;
+gremlin 3205 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2923: SHIPPED (CORRECTNESS, TS GQL; a wrong answer through the public API) — three grouped rungs merged a LIST group with its look-alike STRING: `MATCH (a:P) RETURN a.k AS g, min(a.n)` returned one row short when one vertex's `k` is `[1, 2]` and another's is `'[n1,n2,]'`. `groupedNodeAggregate` (`node-scan.ts`), `groupedHopAggregate` and its primed extremum (`grouped-hop.ts`). Fixed with item 2790's symbol interning; neutral on primitive keys
 
 ### FOUND BY item 2924

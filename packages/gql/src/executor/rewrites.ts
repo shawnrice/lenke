@@ -716,6 +716,86 @@ export const normalizeCountOfBoundVar = (clauses: readonly Clause[]): readonly C
     : clauses;
 };
 
+/**
+ * `size(collect([DISTINCT] x))` / `cardinality(...)` → `count([DISTINCT] x)` (item 2923), the TS half of native's
+ * item 2690 (`opt.rs`, `size_of_collect_list`).
+ *
+ * EXACT: `collect` / `collect_list` and `count(x)` fold the SAME pre-filtered value array (`core.ts`'s aggregate
+ * switch: `collect` returns it, `count` folds it), so the list's length IS the count. Nulls are skipped by both;
+ * under DISTINCT both dedupe that same array; an empty group is `[]` (size 0) and a count of 0; both are numbers.
+ * The column NAME does not move either: a function item is the generic `expr` whichever function it is.
+ *
+ * TOP-LEVEL ITEMS ONLY (and `ORDER BY` keys, rewritten the same way, so a key that repeats an item's expression
+ * still matches it). Nested inside another expression the list is built anyway by the general path; a walk of
+ * every `Expr` kind would go stale as `Expr` grows, for a shape nobody has measured.
+ *
+ * THE COST IT REMOVES: `RETURN size(collect(z.k))` over three hops built a 3.2M-element list to read its length,
+ * 1920 ms against `count(z.k)`'s single-digit route. Every rung gates on the aggregate's NAME, so the spelling
+ * fell off all of them: CLAUDE.md's equivalent-spelling class.
+ */
+const sizeOfCollect = (e: Expr): Expr => {
+  if (e.kind !== 'func' || (e.name !== 'size' && e.name !== 'cardinality') || e.args.length !== 1) {
+    return e;
+  }
+
+  const [inner] = e.args;
+
+  if (
+    inner.kind !== 'func' ||
+    (inner.name !== 'collect' && inner.name !== 'collect_list') ||
+    inner.args.length !== 1
+  ) {
+    return e;
+  }
+
+  return { kind: 'func', name: 'count', args: inner.args, distinct: inner.distinct, star: false };
+};
+
+/** EXPORTED FOR ITS OWN TEST, like the passes before it: a route choice is answer-equivalent. */
+export const normalizeSizeOfCollect = (clauses: readonly Clause[]): readonly Clause[] => {
+  let changed = false;
+  const out = clauses.map((clause) => {
+    if (clause.kind !== 'return' && clause.kind !== 'with') {
+      return clause;
+    }
+
+    const { projection } = clause;
+    let touched = false;
+    const items = projection.items.map((it) => {
+      const expr = sizeOfCollect(it.expr);
+
+      if (expr === it.expr) {
+        return it;
+      }
+
+      touched = true;
+
+      return { ...it, expr };
+    });
+    const orderBy = projection.orderBy?.map((k) => {
+      const expr = sizeOfCollect(k.expr);
+
+      if (expr === k.expr) {
+        return k;
+      }
+
+      touched = true;
+
+      return { ...k, expr };
+    });
+
+    if (!touched) {
+      return clause;
+    }
+
+    changed = true;
+
+    return { ...clause, projection: { ...projection, items, ...(orderBy ? { orderBy } : {}) } };
+  });
+
+  return changed ? out : clauses;
+};
+
 export const normalizeAliasSortKeys = (clauses: readonly Clause[]): readonly Clause[] => {
   const last = clauses[clauses.length - 1];
 
@@ -2896,6 +2976,9 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
    * `count(x)` of a bound variable is exactly what un-optionalizing makes foldable. Two passes were
    * already outside it by then, so "outermost" had stopped being true as well. Position unchanged.
    */
+  // `normalizeSizeOfCollect` runs JUST BEFORE it, so `size(collect(b))` of a bound `b` becomes `count(b)` here
+  // and then `count(*)` there (item 2923).
+  normalizeSizeOfCollect,
   normalizeCountOfBoundVar,
   fuseAnchorThenHop,
   // `liftStartProps` runs AFTER `fuseAnchorThenHop` so a FUSED clause gets the lift too: the fused
