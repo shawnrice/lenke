@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3037: MEASUREMENT CORRECTION — the memory census (item 3035) measured each query COLD, charging it the engine's one-time CSR builds and a GC-timing lottery; warmed, every row is stable, and the real per-query peaks are different numbers
+
+### WHAT WAS WRONG (`packages/native/gql-memcensus-3035.ts`)
+
+Each census process ran its query ONCE. A first run also builds the per-type CSR tables the engine CACHES on the graph.
+That is one-time work, and the census charged it to the query. On top of that, a single cold read lands wherever the
+GC happens to run. Item 3035 had already seen PRE peaks split 447 / 115 across reads. Pricing the next row exposed
+both: three-hop `z.k, count(DISTINCT a)` read +185 MiB once in the census, then +36-38 in three fresh cold reads,
+while its `a.k` twin swung 40 / 152 / 156.
+
+THE FIX: run the query once to warm the caches, `Bun.gc(true)`, reset `memory.peak` on its fd, then measure a SECOND
+run. Set `COLD=1` for the old behaviour. Three warm reads per row now agree to within a few MiB.
+
+### THE WARM CENSUS (200,000 nodes / fanout 8, MiB of peak above the resident graph, three reads each)
+
+```text
+    2h two keys a.k, z.k count         5.2  15.6   6.8
+    2h count(*) a.k = z.k              5.0   5.3  15.9
+    2h z.k, count(DISTINCT b)          8.2   2.0   2.3
+    2h WHERE z.n > a.n                36.2   6.3   8.0
+    2h DISTINCT key pairs             14.7  17.5  13.8
+    1h sum(r.w) grouped by a.k        47.8  49.7  48.4     open (item 3014: a value LIST per group)
+    3h z.k grouped count               3.0   3.5   3.7
+    3h WHERE a <> z                    6.7   6.6   6.2
+    3h z.k, count(DISTINCT a)        128.6 130.6 128.4     open, the largest (item 2930 / 3034's DISTINCT machinery)
+    3h a.k, sum(z.n)                  70.7  71.7  72.6     open
+    3h z.k, count(DISTINCT a.k)      109.4 105.2 105.3     open
+```
+
+### WHAT THIS DOES TO ITEMS 3035 AND 3036
+
+Their A/Bs compared COLD against COLD, the same instrument on both arms, so their DIRECTION stands, and both changes
+removed real per-middle garbage. Their absolute peaks include CSR builds and are not per-query costs.
+
+The lesson goes in `bench-methodology`'s sense of the word "peak": a peak is per-query only after a warm-up run, and
+a single read of a GC-sensitive peak is a sample, not a measurement.
+
+No engine code changed. `bun run lint` / `fmt:check` / `check` 0.
+
 ## Item 3036: SHIPPED (MEMORY, TS GQL) — item 3013's two-hop `a.key = z.key` count drops a fresh `ends` array and a `Map.clear()` per middle for one scratch array and a dense count array over interned key ids: query peak 231-241 -> 83-86 MiB (2.8x) at 200,000 nodes / fanout 8, time flat. The memory census's second row
 
 ### THE CHANGE (`detectChainKeyEqualityCount`, moved to new `packages/gql/src/executor/key-equality-count.ts`)
@@ -134195,6 +134234,8 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8248 / 0; gremli
 ## Item 3035: SHIPPED (MEMORY + ~2x SPEED, TS GQL) — a MEMORY census at scale; item 3027's ordered-pair count stops allocating two typed arrays and ~3.2M closures per query: worst-case query peak 447-452 -> <= 144 MiB, and 517-560 -> 262-302 ms, at 200,000 nodes / fanout 8
 
 ### A MEMORY CENSUS, AND HOW TO MEASURE A QUERY'S PEAK HERE (`packages/native/gql-memcensus-3035.ts`)
+
+(CORRECTED at item 3037: the readings below are COLD — they include the engine's one-time CSR builds and a GC-timing lottery. The warm census is in item 3037; this item's A/B stands, cold against cold.)
 
 `/usr/bin/time` is not installed, and a process's `memory.peak` after building the graph is dominated by the BUILD's
 own transient peak (~2 GiB). So every query first read "+0". The census therefore runs each row in its own

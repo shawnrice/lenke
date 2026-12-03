@@ -42,6 +42,7 @@ const shapes: [string, string][] = [
   ['3h WHERE a <> z', `${H3}WHERE a <> z RETURN count(*) AS c`],
   ['3h z.k, count(DISTINCT a)', `${H3}RETURN z.k AS k, count(DISTINCT a) AS c`],
   ['3h a.k, sum(z.n)', `${H3}RETURN a.k AS k, sum(z.n) AS s`],
+  ['3h z.k, count(DISTINCT a.k)', `${H3}RETURN z.k AS k, count(DISTINCT a.k) AS c`],
 ];
 
 // `memory.peak` RESETS PER FILE DESCRIPTOR (Linux 6.12+): writing to an open fd restarts the peak for reads of THAT fd.
@@ -58,6 +59,14 @@ const current = (): number =>
   Number(readFileSync(peakFile().replace('memory.peak', 'memory.current'), 'utf8')) / 2 ** 20;
 
 for (const [name, text] of shapes.filter(([n]) => n.includes(process.env.ONLY ?? '\u0000'))) {
+  // WARM FIRST (item 3037): the first run of a query also builds the per-type CSR tables the engine CACHES on the
+  // graph, which is one-time work, not this query's. Measure a SECOND run, after a full GC.
+  if (text !== '' && process.env.COLD === undefined) {
+    const warm = [...query(g, text)];
+
+    console.log(`warm rows ${warm.length}`);
+  }
+
   Bun.gc(true);
 
   const base = current();
