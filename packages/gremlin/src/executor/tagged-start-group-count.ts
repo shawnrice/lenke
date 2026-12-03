@@ -257,6 +257,14 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
   }
 
   const { label, pre, hops, key, reduce } = shape;
+
+  // THE MULTI-TYPE GUARD (`hopChainShape`'s, item 2951). `chainCsrFor` appends one bucket per wanted label, and
+  // `out()` reads EVERY bucket, so an edge carrying two of the labels is in the table twice while the generic
+  // pipeline walks it once. Items 2943-2950 shipped without this and double-counted on such a graph.
+  if (hops[0].labels.length !== 1 && graph.multiTypeEdgeCount !== 0) {
+    return undefined;
+  }
+
   const { vtx, memo } = chainCsrFor(graph, hops[0].kind === 'out', hops[0].labels);
   const { flat, off, len } = memo;
   const n = vtx.length;

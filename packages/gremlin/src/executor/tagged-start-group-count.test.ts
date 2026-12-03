@@ -78,6 +78,10 @@ const build = (): Graph => {
   return g;
 };
 
+/** Any result as JSON, a Map as its entries in order (item 2951's regression spans scalar and Map tails). */
+const json = (g: Graph, plan: Parameters<typeof toArray>[0]): string =>
+  JSON.stringify(toArray(plan, g), (_k, v: unknown) => (v instanceof Map ? [...v] : v));
+
 const entries = (g: Graph, plan: Parameters<typeof toArray>[0]): string => {
   const [m] = toArray(plan, g) as Map<unknown, number>[];
 
@@ -537,6 +541,71 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
 
       for (const k of want.keys()) {
         expect(Object.is(got.get(k), want.get(k))).toBe(true);
+      }
+    }
+  });
+
+  // ITEM 2951 FOUND A WRONG ANSWER items 2943-2950 shipped: an edge carrying TWO labels was walked twice by
+  // `out()` and `out('E','F')`, because the shared table holds one copy per bucket. Every tail, on such a graph.
+  test('an edge carrying two labels is walked once: every tail equals the generic pipeline', () => {
+    const t = new Graph();
+
+    for (const [i, id] of ['a', 'b', 'c'].entries()) {
+      t.addVertex({ id, labels: ['P'], properties: { k: id, n: i + 1 } });
+    }
+
+    t.addEdge({
+      id: 'ab',
+      from: t.getVertexById('a')!,
+      to: t.getVertexById('b')!,
+      labels: ['E', 'F'],
+      properties: {},
+    });
+    t.addEdge({
+      id: 'bc',
+      from: t.getVertexById('b')!,
+      to: t.getVertexById('c')!,
+      labels: ['E'],
+      properties: {},
+    });
+    t.addEdge({
+      id: 'ac',
+      from: t.getVertexById('a')!,
+      to: t.getVertexById('c')!,
+      labels: ['F'],
+      properties: {},
+    });
+
+    const tails = [
+      () => [groupCount().by('k')],
+      () => [group().by('k').by(count())],
+      () => [values('n'), sum()],
+      () => [values('n'), max()],
+      () => [dedupe(), count()],
+      () => [
+        group()
+          .by('k')
+          .by(traversal(values('n'), sum())),
+      ],
+    ];
+
+    for (const hop of [() => out(), () => out('E', 'F')]) {
+      for (const tail of tails) {
+        for (const pre of [0, 1]) {
+          const before = Array.from({ length: pre }, () => hop());
+          const fused = traversal(V(), ...before, as_('t'), hop(), select('t'), ...tail());
+          const generic = traversal(
+            V(),
+            identity(),
+            ...before,
+            as_('t'),
+            hop(),
+            select('t'),
+            ...tail(),
+          );
+
+          expect(json(t, fused)).toBe(json(t, generic));
+        }
       }
     }
   });

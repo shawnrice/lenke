@@ -109,6 +109,7 @@ import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
+import { walkCountReduce } from './walk-count-reduce.js';
 
 /**
  * Fault on a plan that is invalid whatever the data.
@@ -2909,6 +2910,15 @@ const fusedHopChainGroupCount = (
 
   if (tagged !== undefined) {
     return tagged;
+  }
+
+  // Item 2951: a hop chain the fused values walk DECLINES (a `both`, or a multi-label hop) under a global
+  // `values(k)` reducer, from forward walk counts. Its shape admits only those chains, so it takes nothing the
+  // walk answers; handed on from here because `run`'s loop is at its complexity budget.
+  const reduced = walkCountReduce(plan, graph);
+
+  if (reduced !== undefined) {
+    return reduced;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {

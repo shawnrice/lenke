@@ -1,0 +1,196 @@
+import { describe, expect, test } from 'bun:test';
+
+/**
+ * Item 2951: a `both` / multi-label hop chain under a global `values(k)` reducer, from forward walk counts.
+ *
+ * ORACLE: the same traversal with an `identity()` between the first two hops, which the shape refuses, so the
+ * generic pipeline runs. Compared as the EXACT double (`Object.is`), because the rung's claim is bit-identity
+ * under its exactness gate, not item 2401's precision contract.
+ */
+import { Graph } from '@lenke/core';
+
+import {
+  Scope,
+  V,
+  both,
+  hasLabel,
+  identity,
+  in_ as inV,
+  max,
+  mean,
+  min,
+  out,
+  sum,
+  toArray,
+  traversal,
+  values,
+} from '../index.js';
+import { walkCountReduce } from './walk-count-reduce.js';
+
+const M = 31;
+
+const build = (twoLabelEdge: boolean): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < M; i += 1) {
+    const properties: Record<string, unknown> = {};
+
+    if (i % 6 === 5) {
+      properties.n = null;
+    } else if (i % 4 !== 3) {
+      properties.n = i * 5 - 70;
+    }
+
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
+  }
+
+  let e = 0;
+  const edge = (from: number, to: number, labels: string[]): void => {
+    g.addEdge({
+      id: `e${(e += 1)}`,
+      from: g.getVertexById(`v${from}`)!,
+      to: g.getVertexById(`v${to}`)!,
+      labels,
+      properties: {},
+    });
+  };
+
+  // Vertices 27-30 are isolated: dead ends in both directions.
+  for (let i = 0; i < 27; i += 1) {
+    edge(i, (i * 3 + 1) % 27, ['E']);
+    edge(i, (i * 5 + 2) % 27, i % 2 === 0 ? ['E'] : ['F']);
+  }
+
+  // A self-loop (both() emits it twice), a parallel pair, and an edge carrying TWO labels.
+  edge(4, 4, ['E']);
+  edge(7, 9, ['E']);
+  edge(7, 9, ['E']);
+
+  if (twoLabelEdge) {
+    edge(11, 12, ['E', 'F']);
+  }
+
+  return g;
+};
+
+const exact = (a: unknown, b: unknown): boolean =>
+  Array.isArray(a) &&
+  Array.isArray(b) &&
+  a.length === b.length &&
+  a.every((x, i) => Object.is(x, b[i]));
+
+describe('both / multi-label hop chains under a values reducer, from walk counts (item 2951)', () => {
+  const g = build(false);
+  const multi = build(true);
+  const chains = [
+    ['both x2', () => [both('E'), both('E')]],
+    ['both x3', () => [both('E'), both('E'), both('E')]],
+    ['out.both', () => [out('E'), both('E')]],
+    ['both.in', () => [both('E'), inV('E')]],
+    ['both(E,F) x2', () => [both('E', 'F'), both('E', 'F')]],
+    ['out(E,F).out(E,F)', () => [out('E', 'F'), out('E', 'F')]],
+    ['both() unlabeled x2', () => [both(), both()]],
+  ] as const;
+  const reducers = [
+    ['sum', () => sum()],
+    ['mean', () => mean()],
+    ['min', () => min()],
+    ['max', () => max()],
+  ] as const;
+
+  for (const [chainName, chain] of chains) {
+    for (const [reducerName, reducer] of reducers) {
+      for (const label of [undefined, 'Q']) {
+        test(`${label === undefined ? '' : `hasLabel(${label}) `}${chainName} values(n).${reducerName}()`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const [first, ...others] = chain();
+          const fused = traversal(...head, first, ...others, values('n'), reducer());
+          const generic = traversal(...head, first, identity(), ...others, values('n'), reducer());
+          const got = walkCountReduce(fused, g);
+          const want = toArray(generic, g);
+
+          expect(got).not.toBeUndefined();
+          expect(exact(got, want)).toBe(true);
+          expect(exact(toArray(fused, g), want)).toBe(true);
+        });
+      }
+    }
+  }
+
+  test('not vacuous: the sum is non-zero, the mean is not an integer, and the self-loop is reached', () => {
+    const [s] = toArray(traversal(V(), both('E'), both('E'), values('n'), sum()), g) as number[];
+    const [m] = toArray(traversal(V(), both('E'), both('E'), values('n'), mean()), g) as number[];
+
+    expect(s).not.toBe(0);
+    expect(Number.isInteger(m)).toBe(false);
+  });
+
+  test('an edge carrying TWO labels: a multi-label hop declines (it would be walked twice); answers equal generic', () => {
+    for (const [chainName, chain] of chains) {
+      const [first, ...others] = chain();
+      const fused = traversal(V(), first, ...others, values('n'), sum());
+      const generic = traversal(V(), first, identity(), ...others, values('n'), sum());
+      // The chains whose hops name other than ONE label: `(E,F)` and the unlabeled `both()`.
+      const multiLabel = chainName.includes('E,F') || chainName.includes('unlabeled');
+
+      expect(`${chainName} ${walkCountReduce(fused, multi) === undefined}`).toBe(
+        `${chainName} ${multiLabel}`,
+      );
+      expect(exact(toArray(fused, multi), toArray(generic, multi))).toBe(true);
+    }
+  });
+
+  test('declines: the chains the fused walk takes, one hop, a filter between hops, V(id), local scope', () => {
+    for (const plan of [
+      traversal(V(), out('E'), out('E'), values('n'), sum()),
+      traversal(V(), out('E'), inV('E'), values('n'), sum()),
+      traversal(V(), both('E'), values('n'), sum()),
+      traversal(V(), both('E'), hasLabel('Q'), both('E'), values('n'), sum()),
+      traversal(V('v1'), both('E'), both('E'), values('n'), sum()),
+      traversal(V(), both('E'), both('E'), values('n'), sum(Scope.local)),
+      traversal(V(), both('E'), both('E'), values('n', 'm'), sum()),
+    ]) {
+      expect(walkCountReduce(plan, g)).toBeUndefined();
+    }
+  });
+
+  test('declines where the weighted fold is not bit-identical, or the generic one raises', () => {
+    const tiny = (n: unknown, m: unknown = 1): Graph => {
+      const t = new Graph();
+
+      t.addVertex({ id: 'a', labels: ['P'], properties: { n } });
+      t.addVertex({ id: 'b', labels: ['P'], properties: { n: m } });
+      t.addEdge({
+        id: 'e',
+        from: t.getVertexById('a')!,
+        to: t.getVertexById('b')!,
+        labels: ['E'],
+        properties: {},
+      });
+
+      return t;
+    };
+    const plan = (r: () => ReturnType<typeof sum>) =>
+      traversal(V(), both('E'), both('E'), values('n'), r());
+
+    expect(walkCountReduce(plan(sum), tiny(0.5))).toBeUndefined();
+    // `2^52 + 2^52 + 2` once weighted: past 2^53, so a partial sum could round.
+    expect(walkCountReduce(plan(sum), tiny(2 ** 52, 2 ** 52 + 2))).toBeUndefined();
+    // Within the bound it answers, exactly.
+    expect(walkCountReduce(plan(sum), tiny(2 ** 52, 1))).toEqual([2 ** 52 + 1]);
+    expect(walkCountReduce(plan(sum), tiny('x'))).toBeUndefined();
+    expect(() => toArray(plan(sum), tiny('x'))).toThrow();
+    expect(walkCountReduce(plan(min), tiny(-0, 0))).toBeUndefined();
+    expect(walkCountReduce(plan(max), tiny([1], 2))).toBeUndefined();
+    // Strings are primitives: min/max over them answers, as the total order does.
+    expect(walkCountReduce(plan(min), tiny('b', 'a'))).toEqual(toArray(plan(min), tiny('b', 'a')));
+    // Nothing numeric answers null.
+    expect(walkCountReduce(plan(sum), tiny(null, null))).toEqual([null]);
+    expect(
+      toArray(
+        traversal(V(), both('E'), identity(), both('E'), values('n'), sum()),
+        tiny(null, null),
+      ),
+    ).toEqual([null]);
+  });
+});

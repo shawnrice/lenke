@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2951: FIXED (WRONG ANSWER in items 2943-2950) + SHIPPED (~560x) — the walk-count rungs double-counted an edge carrying TWO labels under `out()` / `out('E','F')`, now guarded; and a `both` / multi-label hop chain under a global `values(k)` reducer runs from forward walk counts: `both().both().values(n).sum()` 842-852 -> 1.5 ms
+
+### THE WRONG ANSWER, found while building this item
+
+`chainCsrFor`'s table appends one bucket per wanted label, and an unlabeled hop reads EVERY bucket. So an edge
+carrying two of the labels is in the table TWICE, while the generic pipeline walks it once. `buildChainCsr`'s own
+comment says its callers must have cleared "the multi-type guard" (`hopChainShape`'s
+`hop.labels.length !== 1 && graph.multiTypeEdgeCount !== 0`). Item 2943's `taggedStartGroupCount` never applied
+it, and items 2944 and 2947-2950 inherited the gap.
+
+On `a -[E,F]-> b`, `V().as(a).out().select(a).groupCount().by(k)` answered `{a: 2}` against the generic `{a: 1}`;
+`out('E','F')` the same; `out('E')` was right. None of those items' fixtures had a multi-label edge, and the
+fuzzers did not generate one there.
+
+FIXED: `taggedStartGroupCount` declines a hop naming other than one label on a graph with any multi-type edge.
+The regression test runs every tail of the rung (groupCount, group-count, sum, max, dedup-count, group-sum) at
+start and middle tags, over `out()` and `out('E','F')`, on a graph with a two-label edge.
+
+### THE NEW RUNG (`packages/gremlin/src/executor/walk-count-reduce.ts`)
+
+`V()[.hasLabel(L)].<2+ hops>.values(k).<sum|mean|min|max>()`, where some hop is `both` or names other than one
+label. Those are exactly the chains `hop-chain-values.ts` declines, so this rung, tried before that walk (in
+`fusedHopChainGroupCount`, beside item 2943's, because `run` is at its complexity cap), takes nothing the walk
+answers.
+
+The forward recurrence `C_j(w) = Σ C_{j-1}(v)` runs over the shared tables. `both` adds the out bucket and the in
+bucket, so a self-loop counts twice, as `both()` emits it twice. The far vertex then folds with weight `C(z)`.
+
+`hop-chain-values.ts` declines `both` for EMISSION ORDER. Under a global reducer the order is observable only
+through the reducer, so the rung admits only where it is not:
+
+- `sum` / `mean`: item 2948's exactness gate (safe integers, `Σ|x|·C ≤ 2^53`);
+- `min` / `max`: primitives only, and no `-0`, the one value that ties `0` but is a different answer;
+- the multi-type guard above.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                               PRE             POST
+    both x2 values(n).sum()    841.5 / 852.1   1.5 / 1.5      answers identical
+    x3 values(n).max()  (ctl)   36.4 /  36.1   38.5 / 36.4
+```
+
+### TEETH
+
+`walk-count-reduce.test.ts` runs seven chains (`both` x2 and x3, `out.both`, `both.in`, `both(E,F)` x2,
+`out(E,F)` x2, unlabeled `both()` x2), each with four reducers, with and without a non-vacuous start label. Each
+must take the rung and equal the generic pipeline as the EXACT double. The fixture has a self-loop, a parallel
+pair, dead ends, and integer, null and absent values. On the two-label graph, a multi-label chain must decline
+and still answer right. Also tested: the declines for precedence, exactness, a raising string sum, `-0`, a list
+and local scope; null for nothing numeric; and `2^52 + 1` answered exactly.
+
+Mutants, 16G cap, all caught:
+
+```text
+    tagged multi-type guard removed (THE SHIPPED BUG)    1 fail
+    walk-count multi-type guard removed                  1 fail
+    both reads only the out bucket                      37 fail
+    2^53 bound dropped                                   1 fail
+    -0 admitted                                          1 fail
+    precedence restriction dropped                       1 fail
+    start label ignored                                 20 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3468 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
+OPEN: the Gremlin fuzzer generates no multi-label edge on these shapes, which is why it stayed green over a
+wrong answer. Widening its graph generator is a follow-up.
+
 ## Item 2950: SHIPPED (~330x, TS Gremlin) — a tagged `…select(t).group().by(k).by(values(v).<sum|mean|min|max|count>())` (start or middle tag) takes the walk-count rung: three hops 1248-1272 -> 3.7-3.8 ms
 
 ### THE MECHANISM
@@ -134209,7 +134279,7 @@ Mutants, 16G cap, all caught:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3407 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: ~~start-tag `group().by(k).by(values(n).sum())` 1217 ms~~ item 2950 (3.8 ms), `both().both().values(n).sum()` 859 ms (its `count()` is 0.0), `fold().unfold().count()` 997 ms, and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
+## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: ~~start-tag `group().by(k).by(values(n).sum())` 1217 ms~~ item 2950 (3.8 ms), ~~`both().both().values(n).sum()` 859 ms~~ item 2951 (1.5 ms), `fold().unfold().count()` 997 ms, and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
 
 ### FOUND BY a fourth TS Gremlin chain census (`packages/native/gremlin-census-2949.ts`, 50,000 nodes, fanout 4)
 
@@ -134225,7 +134295,7 @@ native `bun test` 2465 / 0. No Rust change.
     repeat(out).times(3).dedup().count()                   79.6
     repeat(out).emit().times(3).count()                  RAISES   open (item 574's emit divergence)
     both x2 count()                                         0.0
-    both x2 values(n).sum()                               859.0   open
+    both x2 values(n).sum()                               859.0   item 2951 (1.5)
     x3 fold().unfold().count()                            996.6   open (tests use it as an ORACLE: switch first)
 ```
 
@@ -134500,7 +134570,7 @@ refusing, 2 fail.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3288 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2464 / 0. No Rust change.
 
-## Item 2943: SHIPPED (~300x, TS Gremlin) — `V()[.hasLabel(L)].as(a).<hops>.select(a).groupCount().by(k)` from WALK COUNTS instead of a path per traverser: three hops 949-960 -> 3.1-3.2 ms
+## Item 2943: SHIPPED (~300x, TS Gremlin) — **(WRONG ANSWER on an edge carrying two labels under `out()` / `out('E','F')`, inherited by 2944 and 2947-2950: fixed item 2951)** `V()[.hasLabel(L)].as(a).<hops>.select(a).groupCount().by(k)` from WALK COUNTS instead of a path per traverser: three hops 949-960 -> 3.1-3.2 ms
 
 ### THE MECHANISM
 
