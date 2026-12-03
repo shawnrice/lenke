@@ -134151,7 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left), a middle-node key, WHERE / ORDER BY forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
+## Item 2930: SHIPPED (~15x, TS GQL) — start-keyed grouped `count(DISTINCT x)` of the far node joins item 2928's fold, through a per-group REACHABILITY sweep over interned value ids: 3-hop `RETURN a.k AS g, count(DISTINCT z.n)` 3141-3177 -> 206-231 ms, `count(DISTINCT z.k)` 2290-2386 -> 202-227, 2-hop computed key 846-847 -> 69-71. OPEN: `sum` / `avg` / `collect(DISTINCT …)` (still the general path), and the sweep's own cost, linear in groups x reachable set
+
+### THE MECHANISM
+
+A DISTINCT count is not a fold over walks, so no recurrence answers it. A group's answer is the number of
+distinct `valueKey`s over the far vertices its starts REACH, which needs reachability, not walk counts.
+`farSetFrom` sweeps the chain level by level over the same CSR tables `levelWalk` pushes along. It applies each
+level's label and takes each vertex once per level (a reused stamp array with a fresh generation per level, so
+nothing is cleared). Exact: a far vertex is in the swept set iff some label-satisfying walk reaches it from one of
+the group's starts.
+
+### PRICED IN TWO STEPS, AND THE SECOND WAS WORTH 2.5x
+
+The first cut counted with a `Set<string>` per group: 3141-3177 -> 589-604 ms. At three hops a group reaches
+nearly every vertex, so that is 98 groups x ~50k string adds. `distinctCounts` now interns each reached vertex's
+`valueKey` to an integer id ONCE, then counts per group with a generation-stamped `Uint32Array`: 555-589 ->
+206-231 ms on the same build, outputs byte-identical. `valueKey` stays the equivalence: two values share an id
+exactly when they share a key.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds)
+
+```text
+                                             PRE (no rung)     SET<string>      INTERNED IDS
+    x3 a.k AS g, count(DISTINCT z.n)         3176.5 / 3140.7   603.5 / 588.5    206.1 / 231.4
+    x3 a.k AS g, count(DISTINCT z.k)         2386.2 / 2289.9   303.6 / 324.4    201.7 / 226.9
+    x2 a.n % 10 AS g, count(DISTINCT z.n)     847.3 /  846.1   110.3 / 126.5     69.2 /  70.9
+    x3 a.k AS g, sum(z.n)  (ctl: 2928)          22.8 /   21.6    21.3 /  21.1     23.2 /  20.4
+    x3 a.k AS g, sum(DISTINCT z.n)           2743.1 / 2592.0  2476.8 / 2543.8   (declines; open)
+```
+
+### TEETH
+
+`chain-start-grouped-fold.test.ts`: three DISTINCT returns, over numbers, over `k` (lists, look-alike strings,
+nulls), over a computed value and over the stored NaN / `-0` property, beside other folds. They run across all
+six chains, the labelled ones included, against the general path. Non-vacuity asserts a group whose DISTINCT
+count is below its plain count. `routes-fired.test.ts`: the start-key `count(DISTINCT)` case now names this
+rung; `sum(DISTINCT)` stays off.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6257 / 0), against the FINAL (interned) code:
+
+```text
+    sweep ignores the level labels          6 fail
+    generation not advanced per level      19 fail
+    a null value counted as an id          16 fail
+    the sweep never run                    19 fail
+    per-group mark not advanced            19 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6257 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: ~~start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left)~~ FIXED at item 2930 (~210 ms), a middle-node key, WHERE / ORDER BY forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
 
 ### THE MECHANISM
 

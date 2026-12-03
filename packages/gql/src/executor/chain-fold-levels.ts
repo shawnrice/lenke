@@ -1690,7 +1690,7 @@ export const detectChainGroupedFoldLevels = (
 };
 
 type StartFoldAgg = {
-  readonly name: 'count' | 'sum' | 'avg' | 'min' | 'max';
+  readonly name: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'countDistinct';
   readonly argFn?: (env: FoldEnv) => unknown;
 };
 
@@ -1753,7 +1753,7 @@ const extremaFromStart = (
 
 /** An aggregate this rung folds from seeded walk counts, or `null`: `count(*)`, `count(x)`, `sum(x)`, `avg(x)`. */
 const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
-  if (expr.kind !== 'func' || expr.distinct) {
+  if (expr.kind !== 'func' || (expr.distinct && (expr.name !== 'count' || expr.star))) {
     return null;
   }
 
@@ -1761,10 +1761,17 @@ const startFoldAggOf = (expr: Expr, farVar: string): StartFoldAgg | null => {
     return expr.name === 'count' ? { name: 'count' } : null;
   }
 
-  const { name, args } = expr;
+  const { args } = expr;
+  // `count(DISTINCT x)` since item 2930: counted by a per-group reachability sweep, not a recurrence.
+  const name = expr.distinct ? 'countDistinct' : expr.name;
 
   if (
-    (name !== 'count' && name !== 'sum' && name !== 'avg' && name !== 'min' && name !== 'max') ||
+    (name !== 'count' &&
+      name !== 'sum' &&
+      name !== 'avg' &&
+      name !== 'min' &&
+      name !== 'max' &&
+      name !== 'countDistinct') ||
     args.length !== 1
   ) {
     return null;
@@ -1787,7 +1794,7 @@ const seedOne = (
   seed: { sum: Float64Array; have: Float64Array },
   v: number,
 ): boolean => {
-  if (x === null || x === undefined) {
+  if (x === null || x === undefined || name === 'countDistinct') {
     return true;
   }
 
@@ -1835,6 +1842,10 @@ const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknow
     return have;
   }
 
+  if (agg.name === 'countDistinct') {
+    return value;
+  }
+
   if (agg.name === 'sum') {
     return have === 0 ? 0 : value;
   }
@@ -1845,6 +1856,115 @@ const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknow
   }
 
   return agg.name === 'avg' ? value / have : value;
+};
+
+/**
+ * The far vertices reachable from `starts` along the chain (item 2930): a level-by-level sweep over the same CSR
+ * tables `levelWalk` pushes along, each level's label applied, each vertex taken ONCE per level (a reused `stamp`
+ * array with a fresh generation per level, so nothing is cleared). Reachability, not walk counts, is all a
+ * DISTINCT count needs. Returns the far indices and the next free generation.
+ */
+const farSetFrom = (
+  graph: Graph,
+  levels: readonly Level[],
+  starts: readonly number[],
+  stamp: Uint32Array,
+  generation: number,
+): { far: number[]; generation: number } => {
+  let frontier = starts;
+  let gen = generation;
+
+  for (const level of levels) {
+    const { off, nbr, order } = csrFor(graph, !level.forward, [level.type]);
+    const next: number[] = [];
+
+    gen += 1;
+
+    for (const v of frontier) {
+      const end = off[v + 1];
+
+      for (let k = off[v]; k < end; k += 1) {
+        const w = nbr[k];
+
+        if (stamp[w] !== gen && (level.label === undefined || order[w].labels.has(level.label))) {
+          stamp[w] = gen;
+          next.push(w);
+        }
+      }
+    }
+
+    frontier = next;
+  }
+
+  return { far: frontier as number[], generation: gen };
+};
+
+/**
+ * Each group's DISTINCT counts, written into its `acc` value slots, from one reachability sweep per group.
+ *
+ * KEYS ARE INTERNED TO INTEGERS FIRST, then counted per group with a generation-stamped array: at three hops a
+ * group reaches nearly every vertex, and a `Set<string>` add per reached vertex per group was most of the cost
+ * (588-604 ms against 110-126 at two hops, item 2930's first cut). `valueKey` stays the equivalence: two values
+ * share an id exactly when they share a key.
+ */
+const distinctCounts = (
+  graph: Graph,
+  levels: readonly Level[],
+  groups: Iterable<{ acc: Float64Array; starts: number[] }>,
+  keysAt: ReadonlyMap<number, readonly (string | undefined)[]>,
+  n: number,
+): void => {
+  const ids = new Map<string, number>();
+  const idsAt = new Map<number, Int32Array>();
+
+  for (const [i, keys] of keysAt) {
+    const at = new Int32Array(n).fill(-1);
+
+    for (let v = 0; v < n; v += 1) {
+      const key = keys[v];
+
+      if (key !== undefined) {
+        let id = ids.get(key);
+
+        if (id === undefined) {
+          id = ids.size;
+          ids.set(key, id);
+        }
+
+        at[v] = id;
+      }
+    }
+
+    idsAt.set(i, at);
+  }
+
+  const stamp = new Uint32Array(n);
+  const seen = new Uint32Array(ids.size);
+  let generation = 0;
+  let mark = 0;
+
+  for (const group of groups) {
+    const swept = farSetFrom(graph, levels, group.starts, stamp, generation);
+
+    ({ generation } = swept);
+
+    for (const [i, at] of idsAt) {
+      let count = 0;
+
+      mark += 1;
+
+      for (const z of swept.far) {
+        const id = at[z];
+
+        if (id >= 0 && seen[id] !== mark) {
+          seen[id] = mark;
+          count += 1;
+        }
+      }
+
+      group.acc[i * 3 + 1] = count;
+    }
+  }
 };
 
 /**
@@ -1864,7 +1984,8 @@ const startFoldCell = (agg: StartFoldAgg, acc: Float64Array, at: number): unknow
  * raise therefore cannot raise here either. A non-number reaching `sum` / `avg` hands the query back (`null`), so
  * the general path raises its own error.
  *
- * `min` / `max` since item 2929, through `extremaFromStart`. NOT DISTINCT, not a WHERE, ORDER BY, window, HAVING or explicit GROUP BY yet.
+ * `min` / `max` since item 2929, through `extremaFromStart`; `count(DISTINCT x)` since item 2930, through a
+ * per-group reachability sweep (`distinctCounts`). Not other DISTINCT aggregates, not a WHERE, ORDER BY, window, HAVING or explicit GROUP BY yet.
  * `count(*)` ALONE is `chainGroupedLevels`', which `compileLinear` builds first.
  */
 export const detectChainStartGroupedFold = (
@@ -1960,12 +2081,27 @@ export const detectChainStartGroupedFold = (
       return { sum, have: new Float64Array(n) };
     });
 
+    // `count(DISTINCT x)`: each REACHED far vertex's `valueKey(x)` (the general fold's own equivalence), once.
+    const keysAt = new Map<number, (string | undefined)[]>();
+
+    for (const [i, agg] of aggs.entries()) {
+      if (agg?.name === 'countDistinct') {
+        keysAt.set(i, new Array<string | undefined>(n));
+      }
+    }
+
     for (let v = 0; v < n; v += 1) {
       if (reach[v] === 0) {
         continue;
       }
 
       binding.set(farVar, order[v]);
+
+      for (const [i, keys] of keysAt) {
+        const x = aggs[i]!.argFn!(env);
+
+        keys[v] = x === null || x === undefined ? undefined : valueKey(x);
+      }
 
       for (const [i, agg] of aggs.entries()) {
         const seed = seeds[i];
@@ -1982,7 +2118,7 @@ export const detectChainStartGroupedFold = (
 
     const walks = walksFromStart(graph, levels, startLabel).f;
     const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
-      if (name === 'count') {
+      if (name === 'count' || name === 'countDistinct') {
         return undefined;
       }
 
@@ -1999,7 +2135,7 @@ export const detectChainStartGroupedFold = (
           },
     );
     const groupId = objectKeyInterner();
-    const groups = new Map<unknown, { key: unknown; acc: Float64Array }>();
+    const groups = new Map<unknown, { key: unknown; acc: Float64Array; starts: number[] }>();
     // Per item: [walks, Σ x, non-null count]; only the slots an item reads are used.
     const width = aggs.length * 3;
 
@@ -2015,7 +2151,7 @@ export const detectChainStartGroupedFold = (
       let group = groups.get(id);
 
       if (group === undefined) {
-        group = { key, acc: new Float64Array(width) };
+        group = { key, acc: new Float64Array(width), starts: [] };
 
         for (const [i, agg] of aggs.entries()) {
           if (agg?.name === 'min' || agg?.name === 'max') {
@@ -2026,6 +2162,10 @@ export const detectChainStartGroupedFold = (
         groups.set(id, group);
       }
 
+      if (keysAt.size > 0) {
+        group.starts.push(v);
+      }
+
       for (const [i, f] of folded.entries()) {
         group.acc[i * 3] += walks[v];
 
@@ -2034,6 +2174,10 @@ export const detectChainStartGroupedFold = (
           group.acc[i * 3 + 2] += f.have[v];
         }
       }
+    }
+
+    if (keysAt.size > 0) {
+      distinctCounts(graph, levels, groups.values(), keysAt, n);
     }
 
     const rows: Row[] = [];

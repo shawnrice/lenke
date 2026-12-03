@@ -140,6 +140,10 @@ const RETURNS = [
   'a.k AS g, min(z.n) AS lo',
   'a.k AS g, max(z.n) AS hi',
   'a.n % 3 AS g, min(z.n + 1) AS lo, max(z.n * 2) AS hi, sum(z.n) AS s, count(*) AS c',
+  // Item 2930: DISTINCT counts, over numbers and over `k` (lists, look-alike strings, nulls), beside other folds.
+  'a.k AS g, count(DISTINCT z.n) AS d',
+  'a.n % 4 AS g, count(DISTINCT z.k) AS d, count(z.k) AS c, sum(z.n) AS s',
+  'a.k AS g, count(DISTINCT z.n % 3) AS d3, count(DISTINCT z.w) AS dw',
 ];
 
 describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () => {
@@ -168,6 +172,12 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     expect(rows.filter((r) => r.g === 5)).toHaveLength(1);
     expect(rows.filter((r) => r.g === '5')).toHaveLength(1);
     expect(rows.some((r) => (r.c as number) > 1)).toBe(true);
+  });
+
+  test('not vacuous: a DISTINCT count is really smaller than the plain count for some group', () => {
+    const rows = run(`${CHAINS[1][1]}RETURN a.k AS g, count(DISTINCT z.n) AS d, count(z.n) AS c`);
+
+    expect(rows.some((r) => (r.d as number) < (r.c as number) && (r.d as number) > 1)).toBe(true);
   });
 
   test("not vacuous: the 'iso' group sums 0 and averages null; the dead-end start forms no group", () => {
@@ -246,11 +256,11 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     expect([...hi, ...lo].some((r) => Object.is(r.hi, -0) || Object.is(r.lo, -0))).toBe(true);
   });
 
-  test('declines: DISTINCT, a far key, a middle key, ORDER BY, a WHERE, count(*) alone', () => {
+  test('declines: sum(DISTINCT), a far key, a middle key, ORDER BY, a WHERE, count(*) alone', () => {
     const [[, chain]] = CHAINS;
 
     for (const ret of [
-      'a.k AS g, count(DISTINCT z.n) AS x',
+      'a.k AS g, sum(DISTINCT z.n) AS x',
       'z.k AS g, sum(z.n) AS s',
       'b.k AS g, sum(z.n) AS s',
       'a.k AS g, sum(z.n) AS s ORDER BY s',
