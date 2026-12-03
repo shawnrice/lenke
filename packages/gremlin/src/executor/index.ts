@@ -22,7 +22,7 @@ import {
   stepReadsPath,
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
-import type { Plan, Step } from '../ast.js';
+import type { By, Plan, Step } from '../ast.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -2246,6 +2246,75 @@ export const normalizePathBeforeCount = (plan: Plan): Plan => {
   };
 };
 
+/** Steps whose output is always an ELEMENT (a vertex or an edge): what `values(k)` and `by(k)` agree on. */
+const ELEMENT_STEPS: ReadonlySet<string> = new Set([
+  'V',
+  'E',
+  'out',
+  'in',
+  'both',
+  'outE',
+  'inE',
+  'bothE',
+  'outV',
+  'inV',
+  'bothV',
+  'otherV',
+]);
+
+/** The key of a `by(traversal(values(k)))` with exactly that one step and one key, else `undefined`. */
+const valuesTraversalKey = (by: By | undefined): string | undefined => {
+  if (by?.kind !== 'traversal' || by.plan.steps.length !== 1) {
+    return undefined;
+  }
+
+  const [only] = by.plan.steps;
+
+  // A name on `Object.prototype` (`toString`): `values` tests `k in props`, `by(k)` tests `hasOwn`, so they differ.
+  return only.kind === 'values' && only.keys.length === 1 && !(only.keys[0] in Object.prototype)
+    ? only.keys[0]
+    : undefined;
+};
+
+/**
+ * `by(traversal(values(k)))` IN A KEY POSITION IS `by(k)` OVER ELEMENTS (item 2958): `groupCount().by(...)` and
+ * `group().by(...)`'s first `by`. Both go through `evalBy`: a traversal `by` takes the FIRST output of `values(k)`,
+ * which over an element is the stored value whole (a list is NOT unfolded, a stored null IS emitted) or nothing
+ * (NO_VALUE); a key `by` reads `hasOwn(bag, k) ? bag[k] : NO_VALUE`. The same value, so every consumer agrees.
+ * `x3.groupCount().by(traversal(values(k)))` paid a sub-traversal per element (1550 ms) where the key spelling
+ * rides the fused groupCount rungs (38 ms).
+ *
+ * WHERE THEY DIFFER, each excluded: over a NON-element `values` yields nothing while `by(k)` reads a Map / object
+ * entry, so the step right before must produce elements (`ELEMENT_STEPS`); and a prototype name differs (see
+ * `valuesTraversalKey`). `group`'s VALUE `by` is a barrier over the members, a different thing, and is untouched.
+ */
+export const normalizeValuesKeyBy = (plan: Plan): Plan => {
+  const { steps } = plan;
+  let changed = false;
+  const next = steps.map((step, i): Step => {
+    if (i === 0 || !ELEMENT_STEPS.has(steps[i - 1].kind)) {
+      return step;
+    }
+
+    if (step.kind !== 'groupCount' && step.kind !== 'group') {
+      return step;
+    }
+
+    const bys = step.bys ?? [];
+    const key = valuesTraversalKey(bys[0]);
+
+    if (key === undefined || (step.kind === 'groupCount' && bys.length !== 1)) {
+      return step;
+    }
+
+    changed = true;
+
+    return { ...step, bys: [{ kind: 'key', key }, ...bys.slice(1)] };
+  });
+
+  return changed ? withSteps(plan, next) : plan;
+};
+
 /** A global reducer: its answer is one value however many traversers reach it. */
 const isGlobalReducer = (step: Step): boolean => {
   if (step.kind === 'groupCount') {
@@ -2312,7 +2381,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
     normalizeDirectedOtherV(
       normalizeCoalesceIdentity(
         normalizeKeyedOrderAndDedupe(
-          normalizeRepeatUnderReducer(normalizePathBeforeCount(normalizeFoldUnfold(plan))),
+          normalizeRepeatUnderReducer(
+            normalizePathBeforeCount(normalizeFoldUnfold(normalizeValuesKeyBy(plan))),
+          ),
         ),
       ),
     ),

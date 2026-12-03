@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2958: SHIPPED (~40x, TS Gremlin) — `by(traversal(values(k)))` in a KEY position over elements is rewritten to `by(k)`: `out()x3.groupCount().by(traversal(values(k)))` 1539-1572 -> 39 ms. AND FOUND: a pre-existing NATIVE wrong answer, `group().by(values(k))` / `groupCount().by(values(k))` groups by ELEMENT ID in the Rust engine (item 2959)
+
+### THE REWRITE (`normalizeValuesKeyBy`, first in `normalizePlanForRun`)
+
+`groupCount().by(...)` and `group().by(...)`'s FIRST `by` both go through `evalBy`. Over an element:
+
+- a traversal `by` takes the FIRST output of `values(k)`: the stored value whole (a list is not unfolded, a
+  stored null is emitted), or nothing, which is NO_VALUE;
+- a key `by` reads `hasOwn(bag, k) ? bag[k] : NO_VALUE`.
+
+That is the same value, so every consumer agrees. Each place they differ is excluded:
+
+- over a NON-element, `values` yields nothing while `by(k)` reads a Map or object entry, so the step right before
+  must be element-producing (`ELEMENT_STEPS`: sources and hops);
+- a name on `Object.prototype` differs (`in` against `hasOwn`);
+- the traversal must be exactly one `values` step with one key;
+- `group`'s VALUE `by` is a barrier over the members, a different thing, and is untouched.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                                 PRE              POST
+    x3 groupCount().by(traversal(values(k)))     1572.4 / 1539.4  39.0 / 38.9   answers identical
+    x3 values(n).max()  (ctl)                      37.5 /   38.2  37.4 / 36.6
+```
+
+(The census file labels this row `groupCount().by(label)`; the plan is `by(traversal(values('k')))`.)
+
+### TEETH
+
+`values-key-by.test.ts` runs six element heads (`V`, `out`, `out` x2, `both`, `outE`, `inE`) with three tails
+(groupCount, group-count, group-sum). Each must rewrite and equal the un-rewritten plan, which has an
+`identity()` before the grouping step so its traversal `by` really runs. The fixture has null, list, look-alike
+and absent keys, on vertices and on edges. Also tested: non-vacuity, the plan `run` routes on, and six declines.
+
+Mutants: unwired 1, non-element input admitted 1, prototype name admitted 1, longer traversal admitted
+0 -> 1 fail. The first decline case began with `out(...)`, which the kind check already refused; a
+`values(k).is(...)` case was added.
+
+### THE NATIVE BUG IT FOUND (not caused by this item; confirmed against the PRE-change TS build)
+
+A fuzzer branch for this rewrite failed on EVERY seed, and identically on the unchanged TS build:
+
+```text
+    g.V().out('KNOWS').group().by(values('lang')).by(count())
+        ts:     [{"null":1}]            native: [{"0":1,"1":1,"2":1}]
+    g.V().both('CREATED').group().by(values('lang')).by(count())
+        ts:     [{"java":4}]            native: [{"0":2,"2":2,"3":2,"4":3,"5":1}]
+    g.V().both('KNOWS','CREATED').both('KNOWS').groupCount().by(values('weight'))   (diverges likewise)
+```
+
+Native keys these by ELEMENT ID. Its `group` parser (`gremlin.rs`, the `"group"` arm) knows a string key, an empty
+`by()`, `count()` and `<hop>.count()` sub-traversals, and lowers `values('k')` in the key position to something
+that is not the property. The TS answer is lenke's documented rule: an absent key drops the element, and a stored
+null is a bucket. The fuzzer branch is held back until native is fixed, because it would turn every CI run red.
+Item 2959 takes both.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3713 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2957: SHIPPED (~500x, TS Gremlin) — `<vertex hops>.dedup().values(k).<sum|mean|min|max>()` takes item 2951's walk-count rung with each reached vertex weighted ONCE: `out()x3.dedup().values(n).sum()` 946-975 -> 1.8-1.9 ms. AND the Gremlin fuzzer now compares a float `sum` / `mean` to item 2401's precision contract, which it never did
 
 ### THE CHANGE (`packages/gremlin/src/executor/walk-count-reduce.ts`)
@@ -134281,14 +134341,14 @@ recomputed 1, `path()` first admitted 1.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3636 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), `groupCount().by(traversal(values(k)))` 1550, ~~`dedup().values(n).sum()` 985~~ item 2957 (1.9), ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
+## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), ~~`groupCount().by(traversal(values(k)))` 1550~~ item 2958 (39), ~~`dedup().values(n).sum()` 985~~ item 2957 (1.9), ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
 
 ### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
 
 ```text
     as(a) both x2 select(a).groupCount().by(k)    802.4   item 2956 (3.4)
     both x3 values(n).max()                          2.2   (item 2951)
-    x3 groupCount().by(traversal(values(k)))      1549.7   open
+    x3 groupCount().by(traversal(values(k)))      1549.7   item 2958 (39)
     x1 has(n,gt) x2 values(n).sum()                 25.3
     x3 has(n,gt) count()                             6.0
     x3 dedup().values(n).sum()                     984.5   item 2957 (1.9)
