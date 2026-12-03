@@ -733,7 +733,12 @@ export const normalizeCountOfBoundVar = (clauses: readonly Clause[]): readonly C
 
     const [arg] = expr.args;
 
-    if (arg.kind !== 'var' || !alwaysBound(arg.name)) {
+    // Item 3042: a NON-NULL LITERAL is never null on any row, OPTIONAL or not, so `count(1)` IS `count(*)`. It fell
+    // off every count rung: a three-hop `RETURN z.k, count(1)` took ~60 s against `count(*)`'s 51 ms at 200,000 nodes.
+    // (`sum(1)` is NOT rewritten: the suites use it deliberately as the general-path oracle for these counts.)
+    const nonNullLiteral = arg.kind === 'lit' && arg.value !== null && arg.value !== undefined;
+
+    if (!nonNullLiteral && (arg.kind !== 'var' || !alwaysBound(arg.name))) {
       return it;
     }
 
@@ -2044,8 +2049,20 @@ export const unoptionalizeForAggregate = (clauses: readonly Clause[]): readonly 
   }
 
   const ownVars = new Set(patternVars(prev.patterns).filter((v) => !earlier.has(v)));
+  /*
+   * **NULL ON EVERY NULL-FILLED ROW, NOT "READS ONLY THIS CLAUSE'S VARIABLES" — THE SECOND WAS A WRONG ANSWER**
+   * (item 3042). The old test was `freePredicateVars(arg) ⊆ ownVars`, which a LITERAL passes vacuously (it reads no
+   * variable), and so does a null-ABSORBING form over own variables: `count(1)`, `sum(1)` and `count(coalesce(y.k, 0))`
+   * are all non-null on a null-filled row, so they COUNT it, and dropping `optional` lost those rows:
+   *
+   *     MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) RETURN count(1)   answered 2, CORRECT 4
+   *
+   * Only a form that is PROVABLY null when this clause's variables are null qualifies: one of them bare, or a
+   * property of one (an absent element has no property).
+   */
   const bornHere = (expr: Expr): boolean =>
-    [...freePredicateVars(expr)].every((v) => ownVars.has(v));
+    (expr.kind === 'var' && ownVars.has(expr.name)) ||
+    (expr.kind === 'prop' && ownVars.has(expr.variable));
   const nullBlind =
     !proj.star &&
     proj.groupBy === undefined &&

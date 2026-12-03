@@ -129,4 +129,31 @@ describe('item 2608: normalizeCountOfBoundVar', () => {
       counts(normalizeCountOfBoundVar(headless as never) as unknown as readonly Clause[]),
     ).toBe('');
   });
+
+  test('item 3042: count(<non-null literal>) IS count(*), under OPTIONAL too; null and DISTINCT refuse', () => {
+    // A non-null literal is never null on any row, so it counts every row. A three-hop `RETURN z.k, count(1)` fell
+    // off every count rung before this: ~60 s against count(*)'s 51 ms at 200,000 nodes.
+    expect(after('MATCH (x:P) RETURN count(1) AS c')).toBe('count(*)');
+    expect(after("MATCH (x:P) RETURN count('x') AS c")).toBe('count(*)');
+    expect(after('MATCH (x:P) RETURN count(false) AS c')).toBe('count(*)');
+    expect(query(fixture(), 'MATCH (x:P)-[:E]->(y) RETURN count(1) AS c')).toEqual([{ c: 2 }]);
+
+    // THE OPTIONAL CASE: unlike a pattern variable, a literal is non-null on a null-padded row, so it counts that
+    // row exactly as count(*) does: 4, not count(y)'s 2.
+    const q = 'MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) RETURN count(1) AS c, count(y) AS n';
+
+    expect(after(q)).toBe('count(*)+count/1');
+    expect(query(fixture(), q)).toEqual([{ c: 4, n: 2 }]);
+
+    // `count(null)` counts NOTHING, so it must not become count(*).
+    expect(after('MATCH (x:P) RETURN count(null) AS c')).toBe('count/1');
+    expect(query(fixture(), 'MATCH (x:P) RETURN count(null) AS c')).toEqual([{ c: 0 }]);
+
+    // `count(DISTINCT 1)` is 1, not the row count.
+    expect(after('MATCH (x:P) RETURN count(DISTINCT 1) AS c')).toBe('count/1');
+    expect(query(fixture(), 'MATCH (x:P) RETURN count(DISTINCT 1) AS c')).toEqual([{ c: 1 }]);
+
+    // `sum(1)` stays as written: the suites use it as the general-path oracle for these counts.
+    expect(after('MATCH (x:P) RETURN sum(1) AS c')).toBe('sum/1');
+  });
 });

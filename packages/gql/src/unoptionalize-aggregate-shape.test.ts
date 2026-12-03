@@ -93,6 +93,27 @@ describe('item 2614: unoptionalizeForAggregate', () => {
     expect(query(fixture(), `${OPT}RETURN count(x) AS c, count(*) AS r`)).toEqual([{ c: 3, r: 3 }]);
   });
 
+  test('ITEM 3042: an argument NON-NULL on a null-filled row keeps the OPTIONAL (it was a WRONG ANSWER)', () => {
+    // The old test asked only that the argument read no EARLIER variable. A literal reads none, so it passed
+    // vacuously; `coalesce` over an own variable passed too. Both are non-null on the two null-filled rows and
+    // count them, so dropping `optional` answered 1 where the rows (and the Rust engine) say 3.
+    for (const q of [
+      `${OPT}RETURN count(1) AS c`,
+      `${OPT}RETURN sum(1) AS c`,
+      `${OPT}RETURN count(coalesce(y.n, 0)) AS c`,
+    ]) {
+      expect(after(q)).toBe('match,match?,return');
+      expect(query(fixture(), q)).toEqual([{ c: 3 }]);
+    }
+
+    // Beside an own-variable aggregate, the literal still refuses the rewrite, and each column keeps its own answer.
+    expect(query(fixture(), `${OPT}RETURN count(1) AS c, count(y) AS n`)).toEqual([{ c: 3, n: 1 }]);
+
+    // A bare own variable and a property of one stay admitted: both ARE null on a null-filled row.
+    expect(after(`${OPT}RETURN count(y) AS c`)).toBe('match,match,return');
+    expect(after(`${OPT}RETURN sum(y.n) AS c`)).toBe('match,match,return');
+  });
+
   test('A STAR COUNT anywhere in the projection refuses the whole rewrite', () => {
     expect(after(`${OPT}RETURN count(y) AS c, count(*) AS r`)).toBe('match,match?,return');
     // `count(*)` counts ROWS, so it sees the two null-filled ones; `count(y)` drops them.

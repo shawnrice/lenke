@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3042: WRONG ANSWER FIXED + SHIPPED (TS GQL) — `unoptionalizeForAggregate` dropped an OPTIONAL under `count(1)`, `sum(1)` and `count(coalesce(y.k, 0))`, losing the null-filled rows (answered 2, correct 4; Rust answers 4). And `count(<non-null literal>)` is now `count(*)`: three-hop `RETURN z.k, count(1)` ~60,000 -> 45 ms at 200,000 nodes (`count(*)` reads 51)
+
+### FOUND WHILE PRICING A SPELLING
+
+An object-count diff showed a three-hop `RETURN z.k, sum(1)` creating ~1.6M generators and maps where `count(*)` creates
+none. Timed, at 200,000 nodes / fanout 8, warm:
+
+```text
+    3h RETURN z.k, count(*)     51.5 ms
+    3h RETURN z.k, sum(1)    62,807
+    3h RETURN z.k, count(1)  59,594      <- the same question, ~1200x
+```
+
+`sum(1)` is NOT taken: the suites use it ON PURPOSE as the general-path oracle for these counts (items 2730, 2802 and
+others; seven test files). `count(1)` appears in no test.
+
+### THE SPEED HALF (`normalizeCountOfBoundVar`, `rewrites.ts`)
+
+`count(x)` counts the rows where `x` is non-null. A NON-NULL LITERAL is non-null on every row, null-filled ones
+included, so `count(1)` IS `count(*)`, under OPTIONAL too. The pass already rewrote `count(<always-bound var>)`, and a
+non-null literal now joins it. `count(null)` (0) and `count(DISTINCT 1)` (1) are refused.
+
+```text
+    3h RETURN z.k, count(1)   59,594 -> 45.5 ms        3h RETURN count(1)   -> 17.8 ms
+```
+
+### THE WRONG ANSWER, found by the new test's OPTIONAL case (`unoptionalizeForAggregate`)
+
+The pass drops `optional` when no aggregate can see a null-filled row. Its test was "the argument reads only variables
+this clause binds", `freePredicateVars(arg) ⊆ ownVars`. Two kinds of argument pass that and still see the row:
+
+- a LITERAL, which reads no variable and passes VACUOUSLY: `count(1)`, `sum(1)`;
+- a null-ABSORBING form over own variables: `count(coalesce(y.k, 0))`.
+
+```text
+    MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) RETURN ...   (a->b, a->c, b and c with no out-edge: 4 rows)
+                                     TS PRE   TS POST   Rust
+    count(1)                            2        4        4
+    count(1), count(y)                 2, 2     4, 2     4, 2
+    sum(1)                              2        4        4
+    count(coalesce(y.k, 0))             2        4        4
+    max(y.k), count(y)                 1, 2     1, 2     1, 2      (control)
+```
+
+The test is now the property that matters: an argument qualifies only when it is PROVABLY null whenever this clause's
+variables are, meaning a bare own variable, or a property of one. That is narrower than before: an expression over own
+variables, such as `sum(y.n * 2)`, now keeps its OPTIONAL and the general path, which is correct and slower. It is
+unmeasured, and priced as a possible follow-up (admit null-PROPAGATING forms such as arithmetic over own properties).
+
+### TEETH
+
+- `unoptionalize-aggregate-shape.test.ts`: the three wrong-answer witnesses at both the clause and the answer level,
+  plus the two admitted forms.
+- `count-of-bound-var-shape.test.ts`: `count(1)` / `count('x')` / `count(false)` rewritten, the OPTIONAL answer,
+  `count(null)` and `count(DISTINCT 1)` refused, `sum(1)` left alone.
+
+Mutants, 16G cap: the old vacuous `bornHere`, 2 fail; the property arm dropped, 2; the literal rewrite off, 1; a
+`null` literal admitted, 1.
+
+`routes-fired.test.ts`: `size(collect(1))` becomes `count(1)` (item 2923) and so `count(*)`. It now takes
+`countShortcut`, the label bucket's size, and its pin moves with a comment. The literal's `nodeAggregate` route keeps a
+row via `coalesce(collect(1), 1)`, which no pass rewrites.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8252 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change (Rust was already right).
+
 ## Item 3041: SHIPPED (MEMORY, ~15%, TS GQL) — item 3038's integer interning of DISTINCT keys, re-applied now that item 3040 made the row it needs DETERMINISTIC: three-hop `z.k, count(DISTINCT a.k)` warm peak 34.8-40.4 -> 31.3-34.1 MiB. Item 3040 had already taken this row from 105-113; the 171,543 strings left are NOT the DISTINCT keys
 
 ### WHAT CHANGED SINCE ITEM 3038 SAID "NOT DEMONSTRATED"

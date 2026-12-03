@@ -589,9 +589,16 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (n:L) RETURN coalesce(collect(n.k), 1) AS c',
       ['nodeAggregate'],
     ],
+    // Item 3042: `size(collect(1))` is `count(1)` (item 2923) and so `count(*)`, a non-null literal counting every
+    // row; it now takes the label bucket's SIZE. The literal argument's own nodeAggregate route keeps a row below.
+    [
+      'WRAPPED aggregate over a LITERAL (size of collect: now a star count)',
+      'MATCH (n:L) RETURN size(collect(1)) AS c',
+      ['countShortcut'],
+    ],
     [
       'WRAPPED aggregate over a LITERAL',
-      'MATCH (n:L) RETURN size(collect(1)) AS c',
+      'MATCH (n:L) RETURN coalesce(collect(1), 1) AS c',
       ['nodeAggregate'],
     ],
     // THE NEGATIVE CASES, which matter as much (see this file's header). Two aggregates must still
