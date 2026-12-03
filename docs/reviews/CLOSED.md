@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3020: SHIPPED (2.6-4x, TS GQL) — item 2923's `size(collect(x))` → `count(x)` across a `WITH`: `WITH …, collect([DISTINCT] x) AS xs RETURN … size(xs) …` folds when the list's LENGTH is its only use: `WITH a, collect(b.n) AS xs RETURN sum(size(xs))` 164-177 -> 43-63 ms. Census-3017's last open row; that census is DONE
+
+### THE CHANGE (`foldWithCollectSize` inside `normalizeSizeOfCollect`, `packages/gql/src/executor/rewrites.ts`)
+
+Item 2923 rewrote `size(collect(x))` to `count(x)` only inside ONE projection. Split across a clause (build the list
+in a `WITH`, read its length in the `RETURN`), every group still built and kept a list.
+
+Now, when the `WITH` is the clause right before the final `RETURN`, and every use of `xs` there is a TOP-LEVEL
+`size(xs)` / `cardinality(xs)` (or one function over it, `sum(size(xs))`), the `WITH` item becomes `count([DISTINCT]
+x) AS xs` and each `size(xs)` becomes `xs`. This is item 2923's identity one clause apart: the list's length IS the
+count of the same pre-filtered array.
+
+FAIL-SAFE BY THE `substituteVarsDeep` RULE. After the top-level rewrite, `xs` must not be FREE anywhere else in the
+`RETURN` items or `ORDER BY` (`freePredicateVars`), nor in the `WITH`'s own `WHERE` / `ORDER BY`. Any other read
+keeps the list. An unaliased item keeps its column NAME through an explicit alias.
+
+Folded INTO `normalizeSizeOfCollect` rather than added as a pass: it is the same identity, and `rewrite-passes.test.ts`
+pins the pipeline's contents.
+
+### MEASURED (TS GQL, `gql-census-3017.ts`, each row ALONE, arms asserted, alternated)
+
+```text
+                                       PRE            POST
+    1h WITH a, collect(b.n) size sum   176.6 / 163.6  42.8 / 62.7     200000 both
+    3h max(z.n)  (ctl)                   6.4 / 5.1     5.0 / 4.8
+```
+
+What remains is the two-clause `WITH a, count(b.n) … RETURN sum(…)` pipeline itself, not the list.
+
+### TEETH
+
+`with-collect-size.test.ts` covers six spellings: `sum(size(xs))`; a key with `size`; `DISTINCT` with `cardinality`;
+an UNALIASED `size(xs)`; a function over `size` beside a bare `size`; and `max` / `min` of `size` over element
+lists. Each is compared as a multiset of rows WITH column names against `WHERE xs IS NOT NULL` on the `WITH`, which is
+always true and which the fold refuses. The file also covers an ordered and paged case, the column name, the fold
+itself (taken; declined for `xs[0]`, a `WITH WHERE size(xs) > 1`, a bare `xs` and `size(xs) + size(xs)`), and
+non-vacuity. 10 pass.
+
+Mutants, 16G cap:
+
+```text
+    other uses ignored     1 fail     column alias dropped               2 fail
+    DISTINCT dropped       1 fail     WITH WHERE check dropped           1 fail
+    enclosing function not unwrapped  1 fail
+```
+
+THE `DISTINCT` MUTANT FIRST LOOKED LIKE A SURVIVOR AND WAS AIMED AT THE WRONG SITE. Its anchor
+(`distinct: inner.distinct, star: false`) occurs ONCE as a single line, in item 2923's older `sizeOfCollect`. The new
+code's copy had been reflowed over several lines by the formatter, so it never matched. The anchor-count assertion
+passed while pointing at the wrong function. Re-aimed at the new site, it fails 1. (`ambiguous-anchor-strings`: count
+occurrences, AND check the occurrence is in the function under test.)
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8070 / 0; gremlin 5222 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3019: SHIPPED (~6.8x, TS GQL) — item 2928's start-keyed grouped fold at ONE hop, where both one-hop grouped rungs decline (an aggregate over the OTHER end, `RETURN a.k, max(b.n)`): 111-115 -> 16.5-16.7 ms. Census-3017's `a.k, max(b.n) ORDER BY k` row
 
 ### PRICED: THE ORDER BY WAS NOT THE COST
@@ -134259,7 +134314,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7866 / 0; gremli
     2h a.k, count(DISTINCT z)               84.6
     2h z.k, count(DISTINCT b)              745.5   <- THIS ITEM
     2h WITH z, count WHERE c > 20           16.7
-    1h WITH a, collect(b.n) size sum       186.8   open
+    1h WITH a, collect(b.n) size sum       186.8   TAKEN by item 3020 (43-63 ms)
     two MATCH start IN filter count          2.2
     1h a.k, max(b.n) ORDER BY k            120.5   TAKEN by item 3019 (16.6 ms)
     2h b.k, count(*) (middle key)            7.4

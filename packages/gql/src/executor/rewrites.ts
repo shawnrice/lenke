@@ -784,8 +784,133 @@ const sizeOfCollect = (e: Expr): Expr => {
   return { kind: 'func', name: 'count', args: inner.args, distinct: inner.distinct, star: false };
 };
 
+/** `size(<name>)` / `cardinality(<name>)` — the length of a bound list, read as nothing else. */
+const isSizeOf = (e: Expr, name: string): boolean =>
+  e.kind === 'func' &&
+  (e.name === 'size' || e.name === 'cardinality') &&
+  e.args.length === 1 &&
+  e.args[0].kind === 'var' &&
+  e.args[0].name === name;
+
+/** `size(xs)` → `xs`, and ONE enclosing one-argument function over it (`sum(size(xs))`) → `sum(xs)`; else `null`. */
+const unwrapSizeOf = (e: Expr, name: string): Expr | null => {
+  const bare: Expr = { kind: 'var', name };
+
+  if (isSizeOf(e, name)) {
+    return bare;
+  }
+
+  return e.kind === 'func' && e.args.length === 1 && isSizeOf(e.args[0], name)
+    ? { ...e, args: [bare] }
+    : null;
+};
+
+/**
+ * Item 3020: the `WITH` form of item 2923 — `WITH …, collect([DISTINCT] x) AS xs RETURN … size(xs) …` — where the
+ * list is built in one clause and only its LENGTH is read in the next. When the `WITH` is the clause right before the
+ * final `RETURN`, and every use of `xs` there is a top-level `size(xs)` (or one function over it, `sum(size(xs))`), the
+ * `WITH` item becomes `count([DISTINCT] x) AS xs` and each `size(xs)` becomes `xs`: item 2923's identity (the list's
+ * length IS the count of the same pre-filtered array), one clause apart.
+ *
+ * FAIL-SAFE, by the `substituteVarsDeep` rule: after the top-level rewrite, `xs` must not be FREE anywhere else in the
+ * `RETURN` (`freePredicateVars`), nor in the `WITH`'s own `WHERE` / `ORDER BY`; any other read keeps the list. An
+ * unaliased item keeps its column NAME through an explicit alias (column names are observable). The general path
+ * built and kept a list per group to read its length (187 ms for 200,000 values).
+ */
+const foldWithCollectSize = (clauses: readonly Clause[]): readonly Clause[] => {
+  const w = clauses.at(-2);
+  const r = clauses.at(-1);
+
+  if (
+    w?.kind !== 'with' ||
+    r?.kind !== 'return' ||
+    w.projection.star ||
+    w.projection.distinct ||
+    w.projection.groupBy !== undefined ||
+    r.projection.star ||
+    r.projection.groupBy !== undefined ||
+    r.projection.having !== undefined
+  ) {
+    return clauses;
+  }
+
+  let wItems = w.projection.items;
+  let ret = r.projection;
+
+  for (const [i, item] of w.projection.items.entries()) {
+    const inner = item.expr;
+    const name = item.alias;
+
+    if (
+      name === undefined ||
+      inner.kind !== 'func' ||
+      (inner.name !== 'collect' && inner.name !== 'collect_list') ||
+      inner.args.length !== 1 ||
+      (w.where !== undefined && freePredicateVars(w.where).has(name)) ||
+      (w.projection.orderBy ?? []).some((k) => freePredicateVars(k.expr).has(name))
+    ) {
+      continue;
+    }
+
+    let safe = true;
+    const items = ret.items.map((it) => {
+      const unwrapped = unwrapSizeOf(it.expr, name);
+
+      if (unwrapped === null) {
+        safe &&= !freePredicateVars(it.expr).has(name);
+
+        return it;
+      }
+
+      return { ...it, expr: unwrapped, alias: it.alias ?? columnName(it.expr) };
+    });
+    const orderBy = ret.orderBy?.map((k) => {
+      const unwrapped = unwrapSizeOf(k.expr, name);
+
+      if (unwrapped === null) {
+        safe &&= !freePredicateVars(k.expr).has(name);
+
+        return k;
+      }
+
+      return { ...k, expr: unwrapped };
+    });
+
+    if (!safe || items.every((it, j) => it === ret.items[j])) {
+      continue;
+    }
+
+    ret = { ...ret, items, ...(orderBy ? { orderBy } : {}) };
+    wItems = wItems.map((it, j) =>
+      j === i
+        ? {
+            ...it,
+            expr: {
+              kind: 'func',
+              name: 'count',
+              args: inner.args,
+              distinct: inner.distinct,
+              star: false,
+            },
+          }
+        : it,
+    );
+  }
+
+  return wItems === w.projection.items
+    ? clauses
+    : [
+        ...clauses.slice(0, -2),
+        { ...w, projection: { ...w.projection, items: wItems } },
+        { ...r, projection: ret },
+      ];
+};
+
 /** EXPORTED FOR ITS OWN TEST, like the passes before it: a route choice is answer-equivalent. */
-export const normalizeSizeOfCollect = (clauses: readonly Clause[]): readonly Clause[] => {
+export const normalizeSizeOfCollect = (clauses: readonly Clause[]): readonly Clause[] =>
+  foldWithCollectSize(normalizeSizeOfCollectItems(clauses));
+
+const normalizeSizeOfCollectItems = (clauses: readonly Clause[]): readonly Clause[] => {
   let changed = false;
   const out = clauses.map((clause) => {
     if (clause.kind !== 'return' && clause.kind !== 'with') {
