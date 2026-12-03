@@ -9,7 +9,7 @@ import {
   stepGroupReducer,
 } from './aggregation.js';
 import { applyPlanToStream } from './dispatch.js';
-import { adjacentEdges, soleTypeBucket } from './movement.js';
+import { adjacentEdges, otherEndpoint, soleTypeBucket } from './movement.js';
 import { optionalSingleHop } from './optional-hop.js';
 import {
   extend,
@@ -340,7 +340,7 @@ const LOCAL_REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max'
 const localEdgeShapes = new WeakMap<
   Plan,
   {
-    kind: 'outE' | 'inE' | 'bothE';
+    kind: 'outE' | 'inE' | 'bothE' | 'out' | 'in' | 'both';
     labels: readonly string[];
     key: string;
     reducer: GroupReducerKind;
@@ -355,7 +355,13 @@ const localEdgeShapeOf = (plan: Plan) => {
 
     shape =
       rest.length === 0 &&
-      (hop?.kind === 'outE' || hop?.kind === 'inE' || hop?.kind === 'bothE') &&
+      // Item 3061: a VERTEX hop too, reading the neighbour's property (`local(out().values(n).max())`).
+      (hop?.kind === 'outE' ||
+        hop?.kind === 'inE' ||
+        hop?.kind === 'bothE' ||
+        hop?.kind === 'out' ||
+        hop?.kind === 'in' ||
+        hop?.kind === 'both') &&
       read?.kind === 'values' &&
       read.keys.length === 1 &&
       reduce !== undefined &&
@@ -394,8 +400,13 @@ const localEdgeReduceOf = (
 
     const acc = newGroupReducerAcc();
 
+    // Item 3061: for a VERTEX hop the value is the NEIGHBOUR's, reached by `otherEndpoint` exactly as
+    // `traverseToVertex` reaches it, over the same edges in the same order (so a float `sum` keeps its bits).
     for (const edge of adjacentEdges(kind, graph, value, labels)) {
-      const x = edge.properties[key];
+      const x =
+        kind === 'outE' || kind === 'inE' || kind === 'bothE'
+          ? edge.properties[key]
+          : otherEndpoint(kind, edge, value).properties[key];
 
       if (x !== undefined) {
         stepGroupReducer(reducer, acc, x);

@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3061: SHIPPED (1.2-1.4x, TS Gremlin) — item 3021's `local(<edge step>.values(w).<reducer>())` read takes VERTEX hops too, reading the neighbour's property: `local(out().values(n).max()).sum()` 525 -> 402 ms, `local(in().values(k).sum()).max()` 517 -> 422, `local(out().values(k).count()).sum()` 488 -> 343, at 200,000 vertices / fanout 8; `both()` flat (1017 -> 1011). Identical answers, float sums bit-identical
+
+### THE CHANGE (`localEdgeShapeOf` / `localEdgeReduceOf`, `packages/gremlin/src/executor/iteration.ts`)
+
+The shape admits `out` / `in` / `both` beside the edge steps. For a vertex hop, the value read is
+`otherEndpoint(kind, edge, v).properties[key]`, the neighbour exactly as `traverseToVertex` reaches it, over the same
+`adjacentEdges` in the same order. So a float `sum` folds in the generic order and keeps its bits, and the reducers
+are item 3021's `stepGroupReducer`. What is skipped is a traverser per neighbour, the `values` step, and the sub-plan
+run per vertex.
+
+### WHY ONLY 1.2-1.4x, and the lever this prices
+
+The remaining cost is the neighbour lookup: `otherEndpoint` reads `edge.to` / `edge.from`, a string-keyed
+`getVertexById` per edge (item 594's ~190 ns). That is also why `both()` does not move. `chainCsrFor`'s dense neighbour
+indices would remove it, BUT that table appends its edge buckets per TYPE, so for a multi-type or untyped hop its
+neighbour order can differ from `adjacentEdges`'. Item 3021 promises bit-identical float sums. A CSR read is therefore
+sound as is only for order-blind reducers (`min` / `max` / `count`), or for single-type hops once their orders are
+shown equal. PRICED, NOT BUILT. Item 3032's rule (do not fuse the outer reducer before the per-vertex read is cheaper)
+still stands.
+
+### MEASURED (median of 5 warm reps, both arms in their own process)
+
+```text
+                                                PRE      POST     answer
+    local(out().values(n).max()).sum()        524.9    402.0     37,195,615,925
+    local(in().values(k).sum()).max()         516.5    422.3     478
+    local(both().values(n).mean()).min()     1016.8   1010.6     73,903.5        (the lookup dominates)
+    local(out().values(k).count()).sum()      488.0    342.5     1,371,424
+```
+
+### TEETH (`local-edge-reduce.test.ts`)
+
+Item 3021's matrix gains five vertex hops (`out(E)`, `in(E)`, `both(E)`, `out()`, `out(E,F)`). The fixture's VERTICES
+now carry a `w` in the edges' mix: large floats whose summation order changes the bits, a null, an absent key, and a
+string in the second build, which must RAISE. Each runs × five reducers × two heads × two builds against the oracle
+with an `identity()` inside the `local`. 202 pass.
+
+Mutants, 16G cap:
+
+- the vertex hop reads the EDGE's property: 86 fail;
+- it reads the START vertex's: 90.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5719 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3060: SHIPPED, NARROWED (4.4-6.7x, TS Gremlin) — `V().outE(L).values(k).sum()` / `.mean()` (and `inE`) scan the edge store as `E().hasLabel(L)`: `sum` 266 -> 60 ms, `mean` 423 -> 63, at 200,000 vertices / fanout 8; identical answers. A WIDER first version was cut back after it regressed one row and moved ten pinned map orders
 
 ### THE EQUIVALENCE
@@ -134261,7 +134306,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     out()x2.where(values(k).is(gt(50))).count()    6785 ms   <- THIS ITEM (has(k, 1) twin: 11)
     out().inE().count()                            1682      (in().out().count() is ~0)  TAKEN item 3059 (~0)
     group().by(k).by(out().values(n).max())         566
-    local(out().values(n).max()).sum()              499
+    local(out().values(n).max()).sum()              499      (item 3061: 1.3x; the CSR neighbour read is priced)
     outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)
     group().by(k).by(out().count())                 292
     out()x2.order().by(n,desc).limit(10)            200

@@ -20,6 +20,9 @@ import {
   mean,
   min,
   outE,
+  out,
+  in_,
+  both,
   sum,
   toArray,
   traversal,
@@ -29,8 +32,20 @@ import {
 const build = (stringWeight: boolean): Graph => {
   const g = new Graph();
 
+  // Item 3061: the VERTICES carry a `w` too, in the same mix as the edges (large floats whose sum order matters, a
+  // null, an absent key, and a string in the second build), for the vertex-hop rows.
   for (let i = 0; i < 30; i += 1) {
-    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+    const properties: Record<string, unknown> = { n: i };
+
+    if (i % 7 !== 3) {
+      properties.w = i % 5 === 2 ? null : 0.1 * i + 1e15 * ((i % 3) - 1);
+    }
+
+    if (stringWeight && i === 13) {
+      properties.w = 'x';
+    }
+
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
   }
 
   let e = 0;
@@ -79,6 +94,12 @@ const hops: [string, () => Step][] = [
   ['bothE(E)', () => bothE('E')],
   ['outE()', () => outE()],
   ['outE(E,F)', () => outE('E', 'F')],
+  // Item 3061: VERTEX hops, reading the neighbour's `w`.
+  ['out(E)', () => out('E')],
+  ['in(E)', () => in_('E')],
+  ['both(E)', () => both('E')],
+  ['out()', () => out()],
+  ['out(E,F)', () => out('E', 'F')],
 ];
 
 const reducers: [string, () => Step][] = [
