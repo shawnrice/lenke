@@ -134151,6 +134151,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2988: SHIPPED (4-7x, TS Gremlin) — `by(out|in|both(labels).count())` over a vertex is its DEGREE, read from the adjacency buckets in `evalBy`: the out-degree histogram `groupCount().by(out('E').count())` 30.7-33.1 -> 4.7 ms, the in-degree one 45-46 -> 9, `order().by(in('E').count(), desc).limit(5)` 49-50 -> 12. ALSO FOUND by an eighth Gremlin census, not yet taken: `where(out('E').count().is(gt(4)))` 31-41 ms, `local(out('E').count()).sum()` 29, `coalesce(out.out, in).count()` 70 — the same degree, behind `where` / `local` rather than `by`
+
+### FOUND BY an eighth TS Gremlin census (`packages/native/gremlin-census-2988.ts`, 50,000 nodes, fanout 4)
+
+```text
+    groupCount().by(out.count) (out-degree hist)     30.6   <- THIS ITEM
+    groupCount().by(in.count) (in-degree hist)       42.0   <- THIS ITEM
+    where(out.count.is(gt 4)).count()                33.7   open (degree behind `where`)
+    where(in.count.is(gt 4)).count()                 41.1   open
+    local(out.count).sum()                           29.3   open (degree behind `local`)
+    project(o,i).by(out.count).by(in.count) limit 1   0.0
+    order().by(in.count, desc).limit(5)              47.1   <- THIS ITEM
+    repeat(out).times(3).dedup().count()           RAISES   (the traversal budget, by design: 1M traversers)
+    union(out,in).count()                             1.6
+    union(out,in).dedup().count()                     1.9
+    coalesce(out.out, in).count()                    70.1   open
+    x2 outE.values(w).mean()                         16.6
+    both.both.dedup().count()                         2.0
+    as(a).out.out select(a) dedup count               3.0
+    x2 values(n).fold()                               9.5
+    x3 values(n).sum() (ctl)                         33.7   (stable at ~33 across every census since item 2961)
+```
+
+Item 2961's census listed four of these degree rows (26-45 ms), but neither took nor refuted them.
+
+### THE CHANGE (`packages/gremlin/src/executor/runtime.ts`)
+
+`evalBy`'s `traversal` case first asks `degreeHopOf(plan)`: is the sub-plan EXACTLY one `out` / `in` / `both`
+hop and a GLOBAL `count()`? The answer is memoized per plan in a `WeakMap`, since `evalBy` runs once per element.
+When it is, and the value is a vertex, `hopDegree` sums the bucket sizes: `adjFrom` for `out`, `adjTo` for `in`,
+both for `both`, which meets a self-loop from each side exactly as the walk does.
+
+SOUND ONLY when the hop names ONE type or no edge carries two, which is item 2987's rule, applied in the `!== 1` form
+that item fixed. Otherwise the sub-plan runs. Every keying step that reads a `by(traversal)` through `evalBy` gains
+it: `groupCount`, `order`, `project`, and `group`'s value `by`.
+
+### MEASURED (TS Gremlin, `gremlin-census-2988.ts`, each row ALONE, arms alternated)
+
+```text
+                                          PRE           POST
+    groupCount().by(out.count)            30.7 / 33.1   4.7 / 4.7
+    groupCount().by(in.count)             45.3 / 46.0   8.9 / 9.1
+    order().by(in.count, desc).limit(5)   48.9 / 50.2  11.7 / 12.2
+    where(out.count.is(gt 4)) (ctl)       30.4 / 34.4  31.4 / 29.8   (not through evalBy)
+    x3 values(n).sum() (ctl)              32.8 / 32.9  35.1 / 32.7
+```
+
+### TEETH
+
+`packages/gremlin/src/executor/degree-by.test.ts` covers nine hops on two graphs:
+
+- the hops are `out` / `in` / `both`, each with one type, none, and two types;
+- one graph has no two-type edge, so unlabelled hops take the fast path; the other has two-type edges, including
+  a two-type self-loop, so they must fall back;
+- each hop is checked under `groupCount().by`, `order().by(desc).by(n)`, `project().by` and `group().by(k).by`;
+- also: over edges, non-vacuity (degrees vary; a self-loop counts twice under `both`), `count(local)`, and
+  numbers.
+
+77 pass. Every case is compared against `by(<hop>, identity(), count())`.
+
+Mutants, 16G cap:
+
+```text
+    multi-type guard dropped        15 fail     guard `<= 1` (item 2987's bug)   9 fail
+    both() = in only                13 fail     in() counts out too              9 fail
+    count(local) admitted           0 -> 1 fail (the count(local) case was added for it)
+    non-vertex admitted             0: EQUIVALENT today (`out()` of a number, edge or map yields nothing, so 0
+                                       either way). KEPT: without it a `project('adjFrom')` row would read as a
+                                       vertex.
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremlin 4115 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2979 / 0. No Rust change.
+
 ## Item 2987: FIXED, TWO WRONG ANSWERS — an UNLABELLED / UNTYPED hop over a TWO-TYPE edge was counted once PER TYPE, in Gremlin (`g.V().hasLabel('PERSON').in().count()` 4 against 3) and in GQL (`MATCH (a:P)-[]-(b) RETURN count(*)` 10 against 7, and 8 against native's 8 on the regression fixture). Both predate this session (2026-10-17 / 2026-10-27, and the GQL arm older)
 
 ### FOUND BY
@@ -135409,7 +135483,7 @@ native `bun test` 2470 / 0. No Rust change.
     fof values(n).sum()                              309.3   open
     fof groupCount().by(k)                           330.2   open
     3-hop where(neq(a)).count()                      925.2   <- THIS ITEM
-    order().by(out().count(),desc).limit(10)          38.9
+    order().by(out().count(),desc).limit(10)          38.9   (degree `by`: item 2988)
     project(d).by(out().count()) limit 5               0.0
     group().by(k).by(out().count())                   43.4
     where(out().count().is(gt(4))).count()            30.8

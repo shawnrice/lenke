@@ -455,6 +455,70 @@ export const NO_VALUE: unique symbol = Symbol('lenke.gremlin.noValue');
  * for the consumers that keep the traverser rather than filtering on an absent `by()`. */
 export const byOr = (v: unknown, fallback?: unknown): unknown => (v === NO_VALUE ? fallback : v);
 
+type DegreeHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
+
+const degreeHops = new WeakMap<Plan, DegreeHop | null>();
+
+/**
+ * The hop of a sub-plan that is EXACTLY `out|in|both(labels).count()`, or `undefined` (item 2988). Memoized per plan:
+ * `evalBy` asks once per element, and the answer is a property of the plan.
+ */
+const degreeHopOf = (plan: Plan): DegreeHop | undefined => {
+  let hop = degreeHops.get(plan);
+
+  if (hop === undefined) {
+    const [first, second] = plan.steps;
+
+    hop =
+      plan.steps.length === 2 &&
+      (first.kind === 'out' || first.kind === 'in' || first.kind === 'both') &&
+      second.kind === 'count' &&
+      (second.scope ?? 'global') === 'global'
+        ? { kind: first.kind, labels: first.labels }
+        : null;
+    degreeHops.set(plan, hop);
+  }
+
+  return hop ?? undefined;
+};
+
+/** One side's degree: the named types' bucket sizes, or every bucket for an unlabelled hop. */
+const sideDegree = (
+  byType: ReadonlyMap<string, ReadonlySet<Edge>> | undefined,
+  labels: readonly string[],
+): number => {
+  if (byType === undefined) {
+    return 0;
+  }
+
+  let n = 0;
+
+  if (labels.length === 0) {
+    for (const set of byType.values()) {
+      n += set.size;
+    }
+
+    return n;
+  }
+
+  for (const t of labels) {
+    n += byType.get(t)?.size ?? 0;
+  }
+
+  return n;
+};
+
+/**
+ * A vertex's `out|in|both(labels).count()` from its adjacency buckets (item 2988). SOUND ONLY when the hop names one
+ * type or no edge carries two (`multiTypeEdgeCount === 0`), the caller's check: summing buckets otherwise counts a
+ * two-type edge once per type, item 2987's defect. `both()` meets a self-loop from each side, as the walk does.
+ */
+const hopDegree = (v: Vertex, hop: DegreeHop): number => {
+  const out = hop.kind === 'in' ? 0 : sideDegree(v.adjFrom, hop.labels);
+
+  return hop.kind === 'out' ? out : out + sideDegree(v.adjTo, hop.labels);
+};
+
 // Evaluate a `By` modulator against a single value. The traversal form runs
 // the sub-plan with `value` as the starting traverser and projects to its
 // first emitted result. A projection that yields nothing — an absent property or an
@@ -492,6 +556,13 @@ export const evalBy = (by: By, value: unknown, graph: Graph, ctx: RunContext): u
 
       return value;
     case 'traversal': {
+      // Item 2988: `by(out|in|both(labels).count())` over a vertex is its DEGREE, a bucket size.
+      const hop = isVertex(value) ? degreeHopOf(by.plan) : undefined;
+
+      if (hop !== undefined && (hop.labels.length === 1 || graph.multiTypeEdgeCount === 0)) {
+        return hopDegree(value as Vertex, hop);
+      }
+
       const out = applyPlanToStream(by.plan, [startTraverser(value)], graph, ctx);
 
       for (const t of out) {
