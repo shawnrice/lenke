@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3046: SHIPPED (3-24x, TS GQL) — item 3045's precedence, applied to the grouped one-hop COUNT: a far-keyed `RETURN z.k, count(*)` the level fold admits now takes it ahead of `groupHopShortcut` (`detectGroupedHopCount`). At 200,000 nodes / fanout 8: 181 -> 32 ms, an untyped/unlabelled hop 263 -> 11, a reversed arrow 320 -> 26, an ordered top 3 288 -> 25; identical values
+
+### PRICED (item 3045's census row)
+
+One-hop `RETURN z.k, count(*)` read 226 ms in item 3045's census against 40 for the THREE-hop form. Item 3045 had made
+the level fold compile for it, but `groupHopShortcut` runs earlier in `fastPath`. That rung walks each start vertex's
+adjacency and adds to the far key's group per EDGE. The fold reads each far vertex's walk count once.
+
+### THE CHANGE (`compileLinear`, `rewrites.ts`)
+
+`groupHopShortcut: farGroupedFold === null ? detectGroupedHopCount(fast) : null`. The degree walk keeps every shape
+the fold declines: a start key, a NODE key (item 2978), the near-key and sorted-node-column rows. Disabling it fails
+3 tests.
+
+### MEASURED (median of 7 warm reps, both arms in their own process, answer fingerprints)
+
+```text
+                                                        PRE     POST
+    (a:P)-[:E]->(z:P)  RETURN z.k, count(*)            181.2    31.6   equal
+    (a:Q)-[:E]->(z:P)  (a selective start label)        73.5    25.3   equal
+    (a:P)-[:E]->(z:Q)  (a selective far label)         232.4    20.1   equal
+    (a)-[:E]->(z)      (no labels)                     262.7    11.1   equal
+    (a:P)<-[:E]-(z:P)  (reversed)                      320.3    25.8   equal
+    ... ORDER BY c DESC LIMIT 3                        287.9    25.1   TIE at the cutoff
+```
+
+The one fingerprint difference is a TIE: every group after the null key counts 14,144, so which three keys fill
+`LIMIT 3` is unspecified. The top-5 lists agree on every count.
+
+### PINS THAT MOVED (two, a route and an order)
+
+- `routes-fired.test.ts`: the far-key count row lists only `chainGroupedFoldLevels`.
+- `grouped-hop-rel-variable.test.ts` (item 488): the tally's positional order assertion now carries `ORDER BY k`,
+  the treatment item 1310 gave the sibling aggregate test in the same file. The named and unnamed relationship
+  spellings both take the fold (checked), and the file's named-against-unnamed equality still passes positionally.
+
+### TEETH (mutants on the full gql suite, 16G cap)
+
+- The old precedence: 1 fail (the routes row).
+- `groupHopShortcut` disabled: 3 fail (item 3005's property sort, item 2978's node key, the near-key routes row).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3045: SHIPPED (~10x, TS GQL) — takes item 2938's OPEN lever: the far-keyed grouped level fold now answers a ONE-hop group even where `groupedHopAggregate` would. At 200,000 nodes / fanout 8, `RETURN z.k, sum(z.n)` 514 -> 46 ms, `avg` 521 -> 45, `count(z.n)` 470 -> 47, `max` 84 -> 43, a labelled-start `min` 203 -> 43; identical answers
 
 ### FOUND BY A STRING CENSUS THAT FOUND SOMETHING BIGGER
@@ -134207,7 +134251,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremli
 ### OTHER ROWS THE SAME CENSUS PRICED, not taken here
 
 ```text
-    1h RETURN z.k, count(*)                           226 ms   (groupHopShortcut; the 3h form reads 40)
+    1h RETURN z.k, count(*)                           226 ms   (groupHopShortcut; the 3h form reads 40)  TAKEN item 3046 (32)
     MATCH (a:P) WITH DISTINCT a.k RETURN count(*)     157 ms   (RETURN DISTINCT a.k reads 6: a 26x spelling gap)
     2h RETURN DISTINCT z.k, a.k                     3,778 ms   (12.8M objects: a row enumeration)
     count / sum (DISTINCT z.k), 1h and 3h            40-51 ms  (~171,500 valueKey strings each; a sibling of item 3044)

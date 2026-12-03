@@ -3561,7 +3561,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     optionalHopProjection: detectOptionalHopProjection(fast, clauses),
     optionalOrderedProjection: detectOptionalOrderedProjection(fast, clauses),
     groupCountShortcut: detectGroupedNodeCount(fast),
-    groupHopShortcut: detectGroupedHopCount(fast),
+    // Item 3046: a far-keyed one-hop count the level fold admits takes the fold (it reads each far vertex's walk
+    // count once); the per-start degree walk keeps every shape the fold declines (a start key, a node key, ...).
+    groupHopShortcut: farGroupedFold === null ? detectGroupedHopCount(fast) : null,
     reachShortcut: detectReachableShortcut(fast, clauses),
     hopProjection: detectHopProjection(fast, clauses),
     hop2Projection: detectHop2Projection(fast, clauses),

@@ -22,15 +22,17 @@ const build = (): Graph => {
 };
 
 describe('an unread rel variable in a grouped hop (item 488)', () => {
-  test('the TALLY answers as it does without the name, in order', () => {
+  test('the TALLY answers as it does without the name', () => {
     const g = build();
 
     expect(query(g, 'MATCH (:P)-[r:T]->(b) RETURN b.k AS k, count(*) AS c')).toEqual(
       query(g, 'MATCH (:P)-[:T]->(b) RETURN b.k AS k, count(*) AS c'),
     );
-    expect(query(g, 'MATCH (:P)-[r:T]->(b) RETURN b.k AS k, count(*) AS c')).toEqual([
-      { k: 'b', c: 1 },
+    // Item 3046: the far-keyed level fold answers this count now (both spellings), and grouped row order without
+    // ORDER BY is unspecified, as item 1310 says for the aggregate below; so the rows are compared in key order.
+    expect(query(g, 'MATCH (:P)-[r:T]->(b) RETURN b.k AS k, count(*) AS c ORDER BY k')).toEqual([
       { k: 'a', c: 1 },
+      { k: 'b', c: 1 },
     ]);
   });
 
