@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: `repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms, and a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms
+
+### FOUND BY a third TS Gremlin chain census (`packages/native/gremlin-census-2944.ts`)
+
+```text
+    repeat(out).times(3).count()                       0.0
+    repeat(out).times(3).values(n).sum()            RAISES  (traversal budget)  <- open
+    repeat(out).times(3).groupCount().by(k)         RAISES  (traversal budget)  <- open
+    as(a) x3 select(a).group().by(k).by(count())    1178.7   <- THIS ITEM
+    as(a) x3 select(a).values(n).sum()              1013.9   open
+    as(a) x3 select(a).count()                         0.0
+    x1 as(b) x2 select(b).groupCount().by(k)        1111.4   open (a middle tag: prefix x suffix)
+    x3 has(n, gt).count()                              3.9
+    outE.inV x3 count()                                0.0
+    out.outE values(w).sum()                         323.3
+```
+
+### THE CHANGE (`packages/gremlin/src/executor`)
+
+`groupByCountKey` (item 2939's reader for `group().by(<key>).by(count())`) moved from `index.ts` into
+`tagged-start-group-count.ts`, which `index.ts` already imports. `asGroupCountByKey` and the start-keyed rung now
+share ONE reader, so the two spellings cannot drift. `shapeOf` accepts a `group` step whose reader yields a key.
+Item 2939 measured the equivalence of the two spellings (values, null bucket, absent-key omission, order, type).
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, median of 3)
+
+```text
+                                                    BEFORE    AFTER
+    as(a) x3 select(a).group().by(k).by(count())    1178.7    3.2
+```
+
+### TEETH
+
+`tagged-start-group-count.test.ts`: the `group` spelling at one to three hops must take the rung and equal BOTH the
+`groupCount` spelling and the generic pipeline, as arrays. A `group` whose value-by is a counted traversal must
+decline. Mutants, whole gremlin suite, 16G cap: the `group` admission removed, 1 fail; the shared reader always
+refusing, 2 fail.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3288 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0. No Rust change.
+
 ## Item 2943: SHIPPED (~300x, TS Gremlin) — `V()[.hasLabel(L)].as(a).<hops>.select(a).groupCount().by(k)` from WALK COUNTS instead of a path per traverser: three hops 949-960 -> 3.1-3.2 ms
 
 ### THE MECHANISM

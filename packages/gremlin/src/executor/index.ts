@@ -108,7 +108,7 @@ import {
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
-import { taggedStartGroupCount } from './tagged-start-group-count.js';
+import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 
 /**
  * Fault on a plan that is invalid whatever the data.
@@ -2677,30 +2677,6 @@ const assertPlanIsSatisfiable = (plan: Plan): void => {
  * not a bare property (or more than one of them) groups by something this swap would not reproduce,
  * so it declines rather than guessing.
  */
-/**
- * The property key of a `group().by(<key>).by(count())`, else `undefined` (item 2939). Exactly two modulators: a
- * PROPERTY key, then a traversal that is a bare `count()` (no scope: `count(local)` counts something else). The
- * legacy `group({ keyBy, valueBy })` config is refused, as `asGroupCountByKey` refuses an ambiguous mix.
- */
-const groupByCountKey = (step: Extract<Step, { kind: 'group' }>): string | undefined => {
-  const bys = step.bys ?? [];
-
-  if (step.keyBy !== undefined || step.valueBy !== undefined || bys.length !== 2) {
-    return undefined;
-  }
-
-  const [keyBy, valueBy] = bys;
-
-  if (keyBy.kind !== 'key' || valueBy.kind !== 'traversal') {
-    return undefined;
-  }
-
-  const [only, ...rest] = valueBy.plan.steps;
-
-  return rest.length === 0 && only?.kind === 'count' && only.scope === undefined
-    ? keyBy.key
-    : undefined;
-};
 
 /**
  * EXPORTED FOR ITS OWN TEST, like `dropUnreadPathVar` on the GQL side — a route choice is

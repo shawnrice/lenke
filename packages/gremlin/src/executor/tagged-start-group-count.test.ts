@@ -14,6 +14,8 @@ import { Graph } from '@lenke/core';
 import {
   V,
   as_,
+  count,
+  group,
   groupCount,
   hasLabel,
   identity,
@@ -22,6 +24,7 @@ import {
   select,
   toArray,
   traversal,
+  values,
 } from '../index.js';
 import { taggedStartGroupCount } from './tagged-start-group-count.js';
 
@@ -114,6 +117,28 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     }
   }
 
+  // Item 2944: `group().by(k).by(count())` is `groupCount().by(k)` (item 2939), and takes this rung too.
+  test('the group().by(k).by(count()) spelling takes the rung and answers as groupCount does', () => {
+    for (const hops of [1, 2, 3]) {
+      const run = Array.from({ length: hops }, () => out('E'));
+      const viaGroup = traversal(V(), as_('a'), ...run, select('a'), group().by('k').by(count()));
+      const viaCount = traversal(V(), as_('a'), ...run, select('a'), groupCount().by('k'));
+      const generic = traversal(
+        V(),
+        as_('a'),
+        run[0],
+        identity(),
+        ...run.slice(1),
+        select('a'),
+        group().by('k').by(count()),
+      );
+
+      expect(taggedStartGroupCount(viaGroup, g)).not.toBeUndefined();
+      expect(entries(g, viaGroup)).toBe(entries(g, viaCount));
+      expect(entries(g, viaGroup)).toBe(entries(g, generic));
+    }
+  });
+
   test('the legacy groupCount({ by }) spelling too', () => {
     const fused = traversal(
       V(),
@@ -159,6 +184,16 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
       // A tag that was never set: the generic `select` emits nothing, so the answer is an EMPTY Map. A mutant
       // dropping the tag match SURVIVED the earlier `as('b')` case, which the hop run already refused.
       traversal(V(), as_('a'), out('E'), out('E'), select('b'), groupCount().by('k')),
+      // A group whose value-by is not a bare count() is not a groupCount.
+      traversal(
+        V(),
+        as_('a'),
+        out('E'),
+        select('a'),
+        group()
+          .by('k')
+          .by(traversal(values('k'), count())),
+      ),
     ]) {
       expect(taggedStartGroupCount(plan, g)).toBeUndefined();
     }

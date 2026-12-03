@@ -7,6 +7,32 @@ import { NO_VALUE } from './runtime.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' }>;
 
+/**
+ * The property key of a `group().by(<key>).by(count())`, else `undefined` (item 2939). Exactly two modulators: a
+ * PROPERTY key, then a traversal that is a bare `count()` (no scope: `count(local)` counts something else). The
+ * legacy `group({ keyBy, valueBy })` config is refused, as `asGroupCountByKey` refuses an ambiguous mix. Shared by
+ * `asGroupCountByKey` and this module's start-keyed rung (item 2944), so the two cannot drift.
+ */
+export const groupByCountKey = (step: Extract<Step, { kind: 'group' }>): string | undefined => {
+  const bys = step.bys ?? [];
+
+  if (step.keyBy !== undefined || step.valueBy !== undefined || bys.length !== 2) {
+    return undefined;
+  }
+
+  const [keyBy, valueBy] = bys;
+
+  if (keyBy.kind !== 'key' || valueBy.kind !== 'traversal') {
+    return undefined;
+  }
+
+  const [only, ...rest] = valueBy.plan.steps;
+
+  return rest.length === 0 && only?.kind === 'count' && only.scope === undefined
+    ? keyBy.key
+    : undefined;
+};
+
 const isHop = (step: Step | undefined): step is HopStep =>
   step?.kind === 'out' || step?.kind === 'in';
 
@@ -77,9 +103,17 @@ const shapeOf = (
     select.labels[0] !== tag.label ||
     select.pop !== 'last' ||
     select.bys !== undefined ||
-    groupCount?.kind !== 'groupCount'
+    (groupCount?.kind !== 'groupCount' && groupCount?.kind !== 'group')
   ) {
     return undefined;
+  }
+
+  // `group().by(k).by(count())` IS `groupCount().by(k)` (item 2939's equivalence), so it takes this rung too
+  // (item 2944): 1179 ms at three hops while the groupCount spelling took 3.
+  if (groupCount.kind === 'group') {
+    const groupKey = groupByCountKey(groupCount);
+
+    return groupKey === undefined ? undefined : { label, hops, key: groupKey };
   }
 
   const bys = groupCount.bys ?? [];
