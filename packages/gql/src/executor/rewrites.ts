@@ -127,6 +127,7 @@ import {
   detectHop2Projection,
 } from './hop2-projection.js';
 import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equality-count.js';
+import { detectMiddleAggregateGrouped } from './middle-aggregate-grouped.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
 import { detectMiddleDistinctProjection } from './middle-distinct-projection.js';
 import {
@@ -3630,7 +3631,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
           // Item 3007: a count grouped by a start key AND a far key, from per-pair walk counts.
           groupedSortedOrPaged(detectChainTwoKeyGroupCount, fast, clauses) ??
           // Item 3017: distinct middle vertices per far-key group, over two hops.
-          groupedSortedOrPaged(detectMiddleDistinctGroupedCount, fast, clauses))
+          groupedSortedOrPaged(detectMiddleDistinctGroupedCount, fast, clauses) ??
+          // Item 3051: an aggregate over the MIDDLE node grouped by a far key, two hops, weighted per middle.
+          groupedSortedOrPaged(detectMiddleAggregateGrouped, fast, clauses))
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
