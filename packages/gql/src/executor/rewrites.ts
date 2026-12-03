@@ -46,6 +46,7 @@ import {
   detectReversedStartGroupedFold,
   detectChainPairPredicateCount,
   detectChainMiddleFold,
+  detectChainPairAggregate,
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
@@ -330,7 +331,8 @@ const pushWhereIntoNode = (clause: Extract<Clause, { kind: 'match' }>): typeof c
     patterns: [{ ...path, start: { ...path.start, where: merged } }],
   };
 };
-const compileClause = (rawClause: Clause): CClause => {
+// Exported for detector tests that ask a rung directly (item 2998); not re-exported from the package.
+export const compileClause = (rawClause: Clause): CClause => {
   const clause = rawClause.kind === 'match' ? pushWhereIntoNode(rawClause) : rawClause;
 
   switch (clause.kind) {
@@ -3077,6 +3079,15 @@ const groupedSortedOrPaged = (
 // mutant of it survives the differential tests — and that unit test went on passing for the whole
 // time its only production caller was unreachable. An export-for-testing keeps a function's
 // COVERAGE alive independently of whether anything still calls it.)
+/** Two rows functions tried in order: the second runs when the first is absent or declines at run time (`null`). */
+const orRows = (first: RowsFn | null, second: RowsFn | null): RowsFn | null => {
+  if (first === null) {
+    return second;
+  }
+
+  return second === null ? first : (graph, params) => first(graph, params) ?? second(graph, params);
+};
+
 export const compileLinear = (linear: LinearQuery): CLinear => {
   const source = PASSES.reduce<readonly Clause[]>((cs, pass) => pass(cs), linear.clauses);
   const clauses = source.map(compileClause);
@@ -3215,7 +3226,14 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 2991: a chain `count(*)` whose WHERE reads only the start and far nodes, per distinct pair.
     chainStarCount:
       detectChainStarCount(fast, clauses) ?? detectChainPairPredicateCount(fast, clauses),
-    chainFoldedAggregate: detectChainFoldedAggregate(fast, clauses),
+    // Item 2998: one aggregate over an expression of BOTH ends, per distinct (start, far) pair, AHEAD of the path-walk
+    // twin that answered it; a run-time bail (a non-number) falls back to that twin, not past it. In this slot, not
+    // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep
+    // testing that fold's own guard.
+    chainFoldedAggregate: orRows(
+      detectChainPairAggregate(fast, clauses),
+      detectChainFoldedAggregate(fast, clauses),
+    ),
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),
     hopDistinctProjection: detectHopDistinctProjection(fast, clauses),
     hop2GroupedCount: detectHop2GroupedCount(fast, clauses),

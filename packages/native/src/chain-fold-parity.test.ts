@@ -187,6 +187,18 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 2998: one aggregate over an expression of BOTH ends.
+  for (const chain of ['MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)', 'MATCH (a:Q)<-[:E]-(b)-[:E]->(z)']) {
+    for (const ret of [
+      'sum(a.n + z.n)',
+      'max(z.f - a.f)',
+      'count(DISTINCT a.n * 3 + z.n)',
+      'avg(a.n + z.n)',
+    ]) {
+      queries.push(`${chain} RETURN ${ret} AS x`, `${chain} WHERE a.n > 3 RETURN ${ret} AS x`);
+    }
+  }
+
   // Item 2997: one aggregate over a MIDDLE node.
   for (const chain of [
     'MATCH (a:P)-[:E]->(b:Q)-[:E]->(z:P)',

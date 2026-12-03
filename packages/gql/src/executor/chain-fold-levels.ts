@@ -3808,3 +3808,174 @@ export const detectChainMiddleFold = (
     return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
   };
 };
+
+/** Per start: each far vertex reached by the chain with its walk multiplicity (item 2991's level expansion). */
+const pairWalks = (
+  graph: Graph,
+  levels: readonly Level[],
+  startLabel: string | undefined,
+  visit: (s: number, far: number, walks: number, order: readonly Vertex[]) => void,
+): void => {
+  const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
+  const [{ order }] = tables;
+  const n = order.length;
+  let acc = new Float64Array(n);
+  let nextAcc = new Float64Array(n);
+  let touched: number[] = [];
+  let nextTouched: number[] = [];
+
+  for (let s = 0; s < n; s += 1) {
+    if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+      continue;
+    }
+
+    touched.length = 0;
+    touched.push(s);
+    acc[s] = 1;
+
+    for (const [i, { off, nbr }] of tables.entries()) {
+      const want = levels[i].label;
+
+      nextTouched.length = 0;
+
+      for (const v of touched) {
+        const w = acc[v];
+
+        acc[v] = 0;
+
+        for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+          const x = nbr[k];
+
+          if (want !== undefined && !order[x].labels.has(want)) {
+            continue;
+          }
+
+          if (nextAcc[x] === 0) {
+            nextTouched.push(x);
+          }
+
+          nextAcc[x] += w;
+        }
+      }
+
+      [acc, nextAcc] = [nextAcc, acc];
+      [touched, nextTouched] = [nextTouched, touched];
+    }
+
+    for (const v of touched) {
+      visit(s, v, acc[v], order);
+      acc[v] = 0;
+    }
+  }
+};
+
+/**
+ * Item 2998: `MATCH <plain chain> [WHERE <start/far only>] RETURN <one aggregate whose argument reads BOTH ends>` —
+ * `sum(a.n % 7 + z.n % 5)`, `max(z.n - a.n)`, `count(DISTINCT a.k + z.k)`. Every walk between one (start, far) pair
+ * binds the same two nodes, so the argument has one value per DISTINCT pair, counted once per walk. The pairs (item
+ * 2991's per-start expansion) become a weighted level for `foldLevel` ITSELF — each element a pair index, the argument
+ * wrapped to bind both ends first — so the null, DISTINCT, exactness and weighted-bail rules are the far folds', not
+ * a copy. The general path built a row per walk (304 ms for 800,000 walks).
+ */
+export const detectChainPairAggregate = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const shape = m.kind === 'match' ? chainShapeOf(withoutWhere(m), 2) : null;
+  const where = m.kind === 'match' ? m.where : undefined;
+  const [item] = ret.projection.items;
+  const agg = item?.expr;
+
+  if (
+    shape === null ||
+    ret.projection.items.length !== 1 ||
+    !cret.projection.aggregating ||
+    (ret.projection.orderBy?.length ?? 0) > 0 ||
+    ret.projection.groupBy !== undefined ||
+    agg?.kind !== 'func' ||
+    agg.star ||
+    agg.args.length !== 1
+  ) {
+    return null;
+  }
+
+  const { name } = agg;
+  const distinct = Boolean(agg.distinct);
+
+  if (
+    (name !== 'min' && name !== 'max' && name !== 'count' && name !== 'sum' && name !== 'avg') ||
+    (distinct && name !== 'count' && name !== 'sum' && name !== 'avg')
+  ) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const startVar = pattern.start.variable;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+  const reads = freePredicateVars(agg);
+  const whereReads = where === undefined ? new Set<string>() : freePredicateVars(where);
+
+  if (
+    startVar === undefined ||
+    farVar === undefined ||
+    startVar === farVar ||
+    reads.size !== 2 ||
+    !reads.has(startVar) ||
+    !reads.has(farVar) ||
+    [...whereReads].some((v) => v !== startVar && v !== farVar)
+  ) {
+    return null;
+  }
+
+  const inner = compileExpr(agg.args[0]);
+  const test = where === undefined ? undefined : compileExpr(where);
+  const outName = cret.projection.items[0].name;
+
+  return (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const starts: Vertex[] = [];
+    const fars: Vertex[] = [];
+    const weights: number[] = [];
+
+    pairWalks(graph, levels, startLabel, (s, v, walks, order) => {
+      binding.set(startVar, order[s]);
+      binding.set(farVar, order[v]);
+
+      if (test === undefined || asTruth(test(env)) === true) {
+        starts.push(order[s]);
+        fars.push(order[v]);
+        weights.push(walks);
+      }
+    });
+
+    const PAIR = '\u0000pair';
+    const argFn = (e: FoldEnv): unknown => {
+      const i = binding.get(PAIR) as number;
+
+      binding.set(startVar, starts[i]);
+      binding.set(farVar, fars[i]);
+
+      return inner(e);
+    };
+    const value = foldLevel({
+      u: Float64Array.from(weights),
+      order: weights.map((_, i) => i) as unknown as Vertex[],
+      name,
+      distinct,
+      argFn,
+      env,
+      binding,
+      farVar: PAIR,
+    });
+
+    return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
+  };
+};

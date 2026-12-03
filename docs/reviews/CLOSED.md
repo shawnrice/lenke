@@ -134151,7 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, `sum(a.n % 7 + z.n % 5)` 304, an `ORDER BY … LIMIT` pipeline into a second MATCH 177, a middle-node `WHERE` grouped by the far key 51, `EXISTS` as a value 42
+## Item 2998: SHIPPED (~1.4x on the census, more where pairs repeat; TS GQL) — one aggregate whose argument reads BOTH chain ends (`sum(a.n % 7 + z.n % 5)`, `max(z.n - a.n)`, `count(DISTINCT a.k + z.k)`), folded over distinct (start, far) pairs weighted by their walks: 2-hop `sum(...)` 281-311 -> 193-221 ms. In the `chainFoldedAggregate` slot, not `chainFoldLevels`, and why
+
+### THE CHANGE (`detectChainPairAggregate` and `pairWalks`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+`pairWalks` is item 2991's per-start level expansion, factored out to hand each reached far vertex to a visitor with
+its walk multiplicity. Each pair passing an optional end-only `WHERE` becomes one element of a weighted level for
+`foldLevel` ITSELF. The element is a pair index, and the argument is wrapped to bind both ends first. So the null,
+DISTINCT, exactness and weighted-bail rules are the far folds' own, not a copy. `foldLevel` reads `order[v]` only to
+bind it, which was checked.
+
+WHY ONLY 1.4x HERE. The census graph gives every walk its own (start, far) pair (800,000 both), so nothing collapses.
+The remaining cost is the compiled argument evaluated once per pair, which the path-walk rung also pays once per
+walk. The rung's gain is the multiplicity, so it pays on graphs where pairs repeat (hubs, dense neighbourhoods), and
+the census cannot show that.
+
+### THE SLOT, AND TWO PINS THAT DECIDED IT
+
+First wired into `chainFoldLevels`, it broke two pins: item 2410's "an argument reading the far variable AND another
+stays off" and item 2420's "DECLINES an aggregate over a MIXED expression". Both pins exist to test the FAR fold's own
+guard through that slot, and a new rung there would make them vacuous. Item 2997 updated its route row instead; that
+was a fold of the same family taking a shape its slot never covered. Here the right home is the slot of the rung
+that already answers these shapes: `chainFoldedAggregate`, the path-walk twin. The pair aggregate runs first, and
+`orRows` falls back to the twin on a run-time bail (`null`, e.g. a non-number), NOT past it. The pins pass unchanged.
+
+`compileClause` is now exported from `rewrites.ts` (an internal module, not the package entry) as a test seam.
+A route choice here is answer-equivalent, since the twin answers the same, so only a DIRECT ask of the detector can
+pin it.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, row ALONE, arms alternated, final slot)
+
+```text
+                                PRE            POST
+    2h sum(a.n % 7 + z.n % 5)   311.0 / 281.7  193.1 / 220.8    3999952 both
+    3h max(z.n)  (ctl)            4.7 / 5.0      6.1 / 6.4
+```
+
+### TEETH
+
+`chain-pair-aggregate.test.ts` covers three chains × twelve aggregates × three `WHERE`s, compared against the
+general path. The oracle reads a MIDDLE node vacuously under nulls (item 2997's lesson). The aggregates are `sum`,
+`avg`, `min`, `max`, `count`, the DISTINCT forms, `CASE`, a list key, and a one-end aggregate this rung declines.
+The `WHERE`s are none, start-only, and a two-end `<>`. The file also covers non-vacuity (walk weights > 1; the
+`WHERE` changes the answer) and the direct detector ask. 110 pass.
+
+Mutants, 16G cap:
+
+```text
+    multiplicity dropped   28 fail     WHERE ignored          34 fail
+    far end not rebound    83 fail     level label ignored    20 fail
+    middle WHERE admitted   1 fail     (both re-checked in the final slot: 28 / 1)
+```
+
+THE PARITY MATRIX gains sixteen two-end aggregate rows: native `bun test` 3021 / 0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin changed); gremlin 4459 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged). No Rust change.
+
+## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: `WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms, ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, a middle-node `WHERE` grouped by the far key 51, `EXISTS` as a value 42
 
 ### FOUND BY a fifth TS GQL census (`packages/native/gql-census-2997.ts`, 50,000 nodes, fanout 4)
 
@@ -134165,7 +134222,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     EXISTS as value grouped                 41.6   open
     UNWIND range count                    RAISES   (the census's own non-ISO spelling: GQL's is `FOR`)
     string key grouped 1h                    7.3
-    2h sum(a.n % 7 + z.n % 5)              304.4   open (a two-end expression: item 2991's per-pair walk, summed)
+    2h sum(a.n % 7 + z.n % 5)              304.4   TAKEN by item 2998 (207 ms)
 ```
 
 ### THE CHANGE (`detectChainMiddleFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
