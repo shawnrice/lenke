@@ -31,9 +31,9 @@ import {
   tail,
   toArray,
   traversal,
-  unfold,
   values,
   within,
+  identity,
 } from '../index.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
 
@@ -117,8 +117,7 @@ describe('a leading is() over a projected walk (item 2905)', () => {
             V(),
             ...hops(depth),
             values('k'),
-            fold(),
-            unfold(),
+            identity(),
             pred(),
             ...tailSteps(),
           ]);
@@ -132,15 +131,7 @@ describe('a leading is() over a projected walk (item 2905)', () => {
   test('chained is(...).is(...) filters both, in order', () => {
     const steps = [is(gt(3)), is(lt(15))];
     const fused = outcome(small, [V(), ...hops(3), values('k'), ...steps, sum()]);
-    const generic = outcome(small, [
-      V(),
-      ...hops(3),
-      values('k'),
-      fold(),
-      unfold(),
-      ...steps,
-      sum(),
-    ]);
+    const generic = outcome(small, [V(), ...hops(3), values('k'), identity(), ...steps, sum()]);
 
     expect(fused).toBe(generic);
     expect(fused).not.toContain('THREW');
@@ -166,8 +157,7 @@ describe('a leading is() over a projected walk (item 2905)', () => {
         V(),
         ...hops(3),
         values('k'),
-        fold(),
-        unfold(),
+        identity(),
         is(gt(11)),
         ...tailSteps(),
       ]);

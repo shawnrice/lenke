@@ -13,7 +13,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { V, fold, order, out, tail, toArray, traversal, unfold, values } from '../index.js';
+import { V, order, out, tail, toArray, traversal, values, identity } from '../index.js';
 import { fusableProjectedOrderTail } from './aggregation.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
 
@@ -50,10 +50,7 @@ const sameElements = (a: readonly unknown[], b: readonly unknown[]): boolean =>
 
 const pair = (g: Graph, depth: number, desc: boolean, n: number): [unknown[], unknown[]] => [
   toArray(traversal(V(), ...hops(depth), values('k'), order({ desc }), tail(n)), g),
-  toArray(
-    traversal(V(), ...hops(depth), values('k'), fold(), unfold(), order({ desc }), tail(n)),
-    g,
-  ),
+  toArray(traversal(V(), ...hops(depth), values('k'), identity(), order({ desc }), tail(n)), g),
 ];
 
 describe('values(k).order().tail(n) over a projected walk (item 2914)', () => {

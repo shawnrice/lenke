@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { count, dedupe, fold, out, toArray, traversal, unfold, V, values } from '../index.js';
+import { count, dedupe, fold, out, toArray, traversal, V, values, identity } from '../index.js';
 import {
   dedupeCountProjectedWalk,
   fusableProjectedDedupe,
@@ -121,10 +121,7 @@ describe('hop-chain values(k).dedupe().count() fusion (item 2895)', () => {
     test(`${depth} hop(s), bare dedupe (item 2901): the same values in the same first-seen order`, () => {
       const g = fixture();
       const fused = toArray(traversal(V(), ...hops(depth), values('k'), dedupe()), g);
-      const generic = toArray(
-        traversal(V(), ...hops(depth), values('k'), fold(), unfold(), dedupe()),
-        g,
-      );
+      const generic = toArray(traversal(V(), ...hops(depth), values('k'), identity(), dedupe()), g);
 
       // JSON, so equal-content lists and the Dates compare by content and position.
       expect(JSON.stringify(fused)).toBe(JSON.stringify(generic));

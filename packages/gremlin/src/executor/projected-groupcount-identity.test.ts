@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { V, fold, groupCount, out, toArray, traversal, unfold, values } from '../index.js';
+import { V, groupCount, out, toArray, traversal, values, identity } from '../index.js';
 import { fusableProjectedGroupCount } from './projection.js';
 
 const KS: readonly unknown[] = [
@@ -72,10 +72,7 @@ describe('identity groupCount over a projected walk (item 2898)', () => {
     test(`${n} hop(s): fused entries equal the generic groupCount's, in order`, () => {
       const g = fixture();
       const fused = toArray(traversal(V(), ...hops(n), values('k'), groupCount()), g);
-      const generic = toArray(
-        traversal(V(), ...hops(n), values('k'), fold(), unfold(), groupCount()),
-        g,
-      );
+      const generic = toArray(traversal(V(), ...hops(n), values('k'), identity(), groupCount()), g);
 
       expect(entries(fused)).toBe(entries(generic));
     });
@@ -98,7 +95,7 @@ describe('identity groupCount over a projected walk (item 2898)', () => {
     const g = fixture();
     const keyed = toArray(traversal(V(), out('E'), values('k'), groupCount({ by: 'k' })), g);
     const generic = toArray(
-      traversal(V(), out('E'), values('k'), fold(), unfold(), groupCount({ by: 'k' })),
+      traversal(V(), out('E'), values('k'), identity(), groupCount({ by: 'k' })),
       g,
     );
 

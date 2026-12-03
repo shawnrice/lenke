@@ -86,6 +86,7 @@ import {
   toArray,
   traversal,
   type Plan,
+  unfold,
   union,
   V,
   values,
@@ -868,10 +869,14 @@ const walkCountChain = (r: () => number): Plan => {
   }
 
   const hops = Array.from({ length: 2 + Math.floor(r() * 2) }, hop);
+  // Item 2953: an adjacent `fold().unfold()` is REMOVED where it is the identity, so a quarter of these carry one
+  // and native checks the rewritten answer.
+  const barrier = r() < 0.25 ? [fold(), unfold()] : [];
 
   return traversal(
     ...(head as never[]),
     ...(hops as never[]),
+    ...(barrier as never[]),
     values(k),
     pick(r, [sum, mean, min, max])(),
   );

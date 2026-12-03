@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { V, fold, out, tail, toArray, traversal, unfold, values } from '../index.js';
+import { V, fold, out, tail, toArray, traversal, values, identity } from '../index.js';
 import { fusableProjectedTail } from './aggregation.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
 
@@ -39,7 +39,7 @@ const hops = (k: number) => Array.from({ length: k }, () => out('E'));
 
 const pair = (g: Graph, depth: number, n: number): [unknown[], unknown[]] => [
   toArray(traversal(V(), ...hops(depth), values('n'), tail(n)), g),
-  toArray(traversal(V(), ...hops(depth), values('n'), fold(), unfold(), tail(n)), g),
+  toArray(traversal(V(), ...hops(depth), values('n'), identity(), tail(n)), g),
 ];
 
 describe('projected tail (item 2903)', () => {

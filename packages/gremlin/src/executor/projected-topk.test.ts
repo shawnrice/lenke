@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { V, fold, limit, order, out, toArray, traversal, unfold, values } from '../index.js';
+import { V, limit, order, out, toArray, traversal, values, identity } from '../index.js';
 import { fusableProjectedTopK } from './aggregation.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
 
@@ -69,7 +69,7 @@ const both = (
 ): [string, string] => [
   JSON.stringify(toArray(traversal(V(), ...hops(depth), values(key), ord, limit(n)), g)),
   JSON.stringify(
-    toArray(traversal(V(), ...hops(depth), values(key), fold(), unfold(), ord, limit(n)), g),
+    toArray(traversal(V(), ...hops(depth), values(key), identity(), ord, limit(n)), g),
   ),
 ];
 

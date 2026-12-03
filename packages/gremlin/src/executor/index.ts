@@ -18,6 +18,7 @@ import {
   FILTER_WRAPPER_BITS,
   KIND_BITS,
   maskOfSteps,
+  planMutates,
   stepReadsPath,
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
@@ -2120,6 +2121,95 @@ const EDGE_TO_FAR: Readonly<Record<string, 'inV' | 'outV'>> = { outE: 'inV', inE
  * THE SYNTHETIC TAG CANNOT COLLIDE, and the gate is why: the plan is exactly three or four steps,
  * so there is no other step that could bind or read a tag. Nothing downstream observes it.
  */
+/**
+ * The steps that may come BEFORE a removed `fold().unfold()` (item 2953): pure reads with no side effect, so taking
+ * the barrier away cannot reorder or skip anything observable. `drop` (a write) and `fail` (a raise a lazy
+ * `limit(0)` after the pair would never reach) are deliberately absent, as is every side-effect step.
+ */
+const PURE_BEFORE_FOLD: ReadonlySet<string> = new Set([
+  'V',
+  'E',
+  'as',
+  'out',
+  'in',
+  'both',
+  'outE',
+  'inE',
+  'bothE',
+  'outV',
+  'inV',
+  'bothV',
+  'has',
+  'hasId',
+  'hasKey',
+  'hasLabel',
+  'hasLabelAnd',
+  'hasNot',
+  'hasValue',
+  'is',
+  'values',
+  'value',
+  'id',
+  'label',
+  'identity',
+  'dedupe',
+  'range',
+  'skip',
+  'tail',
+  'take',
+]);
+
+/** Does this step hold a nested plan (a sub-traversal, or a traversal `by`)? Its contents are not checked here. */
+const holdsPlan = (step: Step): boolean =>
+  Object.values(step as unknown as Record<string, unknown>).some(
+    (v) =>
+      (typeof v === 'object' && v !== null && 'steps' in v) ||
+      (Array.isArray(v) &&
+        v.some(
+          (x: unknown) =>
+            typeof x === 'object' &&
+            x !== null &&
+            ('steps' in x || (x as { kind?: unknown }).kind === 'traversal'),
+        )),
+  );
+
+/**
+ * `fold().unfold()` IS THE IDENTITY on the stream (item 2953): `fold` gathers every traverser's value into one list
+ * in stream order, `unfold` yields them back one level deep, and an empty stream folds to `[]` and unfolds to
+ * nothing. So `out()x3.fold().unfold().count()` (997 ms through the pipeline) is `out()x3.count()` (a closed form),
+ * and every rung behind the pair becomes reachable.
+ *
+ * WHAT THE PAIR DOES THAT THE IDENTITY DOES NOT, and why each is excluded:
+ * - it is a BARRIER, so every step before it runs to completion. That is observable only through a side effect or
+ *   a raise before it, met by a lazy slice after; `PURE_BEFORE_FOLD` admits neither, and `planMutates` refuses any
+ *   write anywhere.
+ * - `fold` starts a NEW traverser, so tags and path history do not survive it. Removing it would let a later
+ *   `select` / `path()` see them; `tagsObservedFrom` (conservative: an unlisted kind answers yes) and
+ *   refuses any such step after the pair (a path reader is never tag-blind).
+ *
+ * Several tests used `fold().unfold()` as their generic ORACLE, to keep a residual off the fused route. They use
+ * `identity()` now, which no fused residual admits.
+ */
+export const normalizeFoldUnfold = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex(
+    (s, i) => s.kind === 'fold' && steps[i + 1]?.kind === 'unfold' && i > 0,
+  );
+
+  if (
+    at < 0 ||
+    planMutates(plan) ||
+    !steps.slice(0, at).every((s) => PURE_BEFORE_FOLD.has(s.kind) && !holdsPlan(s)) ||
+    // Also refuses every PATH reader: no path-dependent kind is tag-blind (a separate `stepReadsPath` check here
+    // was a surviving mutant, i.e. redundant).
+    tagsObservedFrom(steps, at + 2)
+  ) {
+    return plan;
+  }
+
+  return withSteps(plan, [...steps.slice(0, at), ...steps.slice(at + 2)]);
+};
+
 /** A global reducer: its answer is one value however many traversers reach it. */
 const isGlobalReducer = (step: Step): boolean => {
   if (step.kind === 'groupCount') {
@@ -2184,7 +2274,9 @@ export const normalizeRepeatUnderReducer = (plan: Plan): Plan => {
 export const normalizePlanForRun = (plan: Plan): Plan =>
   normalizeDepth1SimplePath(
     normalizeDirectedOtherV(
-      normalizeCoalesceIdentity(normalizeKeyedOrderAndDedupe(normalizeRepeatUnderReducer(plan))),
+      normalizeCoalesceIdentity(
+        normalizeKeyedOrderAndDedupe(normalizeRepeatUnderReducer(normalizeFoldUnfold(plan))),
+      ),
     ),
   );
 

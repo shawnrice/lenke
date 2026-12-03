@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2953: SHIPPED (TS Gremlin) — `fold().unfold()` is removed where it is the identity, so the rungs behind it are reachable: `out()x3.fold().unfold().count()` 998-1043 -> 0.0 ms (the count's closed form). Seven test files used the pair as their generic ORACLE and now use `identity()`, and an instrument proved none of those oracles takes a fused route
+
+### THE REWRITE (`normalizeFoldUnfold`, the first pass of `normalizePlanForRun`)
+
+`fold` gathers the stream in order and `unfold` yields it back one level deep. An empty stream folds to `[]` and
+unfolds to nothing. So the adjacent pair is the identity on the stream EXCEPT in two respects, each excluded:
+
+- **It is a BARRIER.** Every step before it runs to completion, which is observable through a side effect or a
+  raise before it, met by a lazy slice after. Every step before the pair must come from `PURE_BEFORE_FOLD`
+  (hops, filters, value reads, `dedupe`, slices) and hold no sub-plan. `planMutates` refuses a write anywhere,
+  including a `drop` after the pair: collecting first and dropping while walking differ.
+- **`fold` starts a NEW traverser**, so tags and path history do not survive it. `tagsObservedFrom` refuses any
+  step after the pair that could read them. It is conservative, since an unlisted kind answers yes, and it also
+  covers every path reader, since no path-dependent kind is tag-blind.
+
+### THE ORACLES (do this BEFORE fusing an oracle spelling)
+
+`fold(), unfold()` was the generic oracle in seven test files: `projected-is-filter`,
+`projected-groupcount-identity`, `walk-cursor`, `projected-tail`, `hop-dedupe-count-fusion`,
+`projected-order-tail` and `projected-topk`. Several of their suffixes (`tail`, `is`, `sum`) are tag-blind, so
+the rewrite would have turned those oracles into the fused route they check, and the tests would have compared
+the route with itself.
+
+They now use `identity()` at the same position. An INSTRUMENT showed it keeps them generic: a throw whenever the
+fused walk or a fused residual answered a plan holding `identity()` fired zero times across all seven suites.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                PRE              POST
+    x3 fold().unfold().count()  997.7 / 1043.0   0.0 / 0.0     answers identical
+    x3 values(n).max()  (ctl)    36.6 /   38.8   36.1 / 37.7
+```
+
+### TEETH
+
+`fold-unfold-normalize.test.ts` runs 63 shapes: one to three hops, seven suffixes (including `limit`), and three
+heads (one of them EMPTY). Each must equal the un-rewritten `fold(), identity(), unfold()` spelling. Also tested:
+
+- the plan `run` routes on drops the pair;
+- nine declines;
+- a `drop` after the pair, and a `select` after it, each answering as the real pair does.
+
+The Gremlin fuzzer's `walkCountChain` puts the pair before a values reducer in a quarter of its untagged plans
+(4-10 of 400 per seed), so native checks the rewritten answers.
+
+Mutants, 16G cap:
+
+```text
+    unwired                          1 fail     tag readers after admitted       2 fail
+    impure prefix admitted           1 fail     writes admitted                  0 -> 1 fail (drop-after test added)
+    sub-plan prefix admitted         0 -> 1 fail (a `dedupe().by(traversal)` prefix test added)
+    path readers after admitted      0: REDUNDANT, the guard was removed (the tag check covers every path reader)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3535 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
 ## Item 2952: FIXED (fuzzer blind spot) — the Gremlin differential fuzzer generates the walk-count rungs' shapes, and now catches item 2951's wrong answer on 6 of 6 seeds, where it passed 57 / 0 on every tick from item 2943 to 2950 while the bug was live
 
 ### WHY IT WAS BLIND
@@ -134313,7 +134371,7 @@ Mutants, 16G cap, all caught:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3407 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: ~~start-tag `group().by(k).by(values(n).sum())` 1217 ms~~ item 2950 (3.8 ms), ~~`both().both().values(n).sum()` 859 ms~~ item 2951 (1.5 ms), `fold().unfold().count()` 997 ms, and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
+## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: ~~start-tag `group().by(k).by(values(n).sum())` 1217 ms~~ item 2950 (3.8 ms), ~~`both().both().values(n).sum()` 859 ms~~ item 2951 (1.5 ms), ~~`fold().unfold().count()` 997 ms~~ item 2953 (0.0 ms), and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
 
 ### FOUND BY a fourth TS Gremlin chain census (`packages/native/gremlin-census-2949.ts`, 50,000 nodes, fanout 4)
 
@@ -134330,7 +134388,7 @@ native `bun test` 2465 / 0. No Rust change.
     repeat(out).emit().times(3).count()                  RAISES   open (item 574's emit divergence)
     both x2 count()                                         0.0
     both x2 values(n).sum()                               859.0   item 2951 (1.5)
-    x3 fold().unfold().count()                            996.6   open (tests use it as an ORACLE: switch first)
+    x3 fold().unfold().count()                            996.6   item 2953 (0.0)
 ```
 
 ### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
