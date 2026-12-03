@@ -22,7 +22,7 @@ import {
   stepReadsPath,
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
-import type { By, Plan, Step } from '../ast.js';
+import type { By, Plan, Predicate, Step } from '../ast.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -1054,6 +1054,46 @@ export const presenceFoldOf = (step: Step): Step | undefined => {
   return undefined;
 };
 
+/**
+ * A `where(…)` / `filter(…)` over a `values` body, ON ELEMENTS, as the element filter it is: one of the two folds below,
+ * or `undefined`. Its own function so `flattenFilterWrappers` stays under the complexity gate.
+ */
+const valuesWrapperFold = (step: Step): Step[] | undefined => {
+  if ((step.kind !== 'where' && step.kind !== 'filter') || !('plan' in step)) {
+    return undefined;
+  }
+
+  const body = step.plan.steps;
+
+  // `where(values(k…))` / `filter(values(k…))` ON ELEMENTS IS `hasKey(k…)` (item 2915). The sub-plan yields
+  // exactly when one of the keys is in the element's bag (`projectValues`' `key in props`), and
+  // `hasKey` keeps an element exactly when `keys.some((k) => k in bag)`: the same test, ANY-of for
+  // several keys on both sides. ONLY ON ELEMENTS: on the `{key, value}` objects `properties()` yields,
+  // `hasKey` matches by key while `values(k)` yields nothing, so the two differ there. Bare `values()`
+  // ("has any property") has no `hasKey` form and declines. Measured `out()x3.where(values(k)).count()`
+  // at 1438 ms, against `has(k)`'s presence count at ~4.
+  if (body.length === 1 && body[0].kind === 'values' && body[0].keys.length > 0) {
+    return [{ kind: 'hasKey', keys: body[0].keys }];
+  }
+
+  // `where(values(k).is(p))` / `filter(…)` ON ELEMENTS IS `has(k, p)` (item 3058): `values(k)` emits AT MOST ONE value
+  // per element (item 1314 established it: an array is one value, a stored null is a value, a missing key emits
+  // nothing), so the sub-plan yields exactly when that one value passes `p`, which is `has`'s own test on the same
+  // value. As a FILTER the tail rules of item 1314 do not arise: `where` keeps or drops the element and emits nothing
+  // of its own. ONE key only: `values(k, j).is(p)` passes when EITHER value does, which `has` cannot say.
+  // `out()x2.where(values(k).is(gt(50))).count()` read 6785 ms against `has(k, …)`'s ~11.
+  if (
+    body.length === 2 &&
+    body[0].kind === 'values' &&
+    body[0].keys.length === 1 &&
+    body[1].kind === 'is'
+  ) {
+    return valueTestSteps(body[0].keys[0], body[1].pred);
+  }
+
+  return undefined;
+};
+
 export const flattenFilterWrappers = (plan: Plan): Plan => {
   // THE GATE (item 1506): see {@link KIND_BITS} for why these are the only kinds that can make
   // this pass change a plan.
@@ -1082,26 +1122,12 @@ export const flattenFilterWrappers = (plan: Plan): Plan => {
       }
     }
 
-    // `where(values(k…))` / `filter(values(k…))` ON ELEMENTS IS `hasKey(k…)` (item 2915). The sub-plan yields
-    // exactly when one of the keys is in the element's bag (`projectValues`' `key in props`), and
-    // `hasKey` keeps an element exactly when `keys.some((k) => k in bag)`: the same test, ANY-of for
-    // several keys on both sides. ONLY ON ELEMENTS: on the `{key, value}` objects `properties()` yields,
-    // `hasKey` matches by key while `values(k)` yields nothing, so the two differ there. Bare `values()`
-    // ("has any property") has no `hasKey` form and declines. Measured `out()x3.where(values(k)).count()`
-    // at 1438 ms, against `has(k)`'s presence count at ~4.
-    if (
-      atElements &&
-      (step.kind === 'where' || step.kind === 'filter') &&
-      'plan' in step &&
-      step.plan.steps.length === 1
-    ) {
-      const [only] = step.plan.steps;
+    const valuesFold = atElements ? valuesWrapperFold(step) : undefined;
 
-      if (only.kind === 'values' && only.keys.length > 0) {
-        steps.push({ kind: 'hasKey', keys: only.keys });
-        changed = true;
-        continue;
-      }
+    if (valuesFold !== undefined) {
+      steps.push(...valuesFold);
+      changed = true;
+      continue;
     }
 
     if (step.kind === 'filter') {
@@ -1419,6 +1445,40 @@ export const seedSingleHasId = (plan: Plan): Plan => {
   return rewritten(plan, [{ kind: src.kind, ids: filter.ids }, ...steps.slice(2)]);
 };
 
+/**
+ * `values(k).is(p)` as element FILTER steps (items 1314 / 3058). `values(k)` emits nothing for a MISSING key, so the
+ * value form never passes an element that lacks `k`. `has(k, p)` agrees for the predicates TinkerPop and lenke both
+ * evaluate as KEY-REQUIRED, which item 2489 established for exactly these (`outside` included). For any other
+ * predicate (`neq`, `without`, a `not(…)` predicate, `present`) lenke's `has` ADMITS a missing key, items 2488 / 2489's
+ * open owner question, so a `hasKey(k)` goes in front: the answer is then the value form's whichever way that
+ * question is ruled. Without it, `values(k).is(neq(3)).count()` answered 5 where the unfused path (and TinkerPop) say
+ * 4 on a graph with one vertex lacking `k` (found at item 3058).
+ */
+const KEY_REQUIRED_OPS = new Set([
+  'eq',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'between',
+  'inside',
+  'outside',
+  'within',
+  'startsWith',
+  'endingWith',
+  'containing',
+  'notContaining',
+  'regex',
+]);
+
+const valueTestSteps = (key: string, pred: Predicate): Step[] =>
+  KEY_REQUIRED_OPS.has(pred.op)
+    ? [{ kind: 'has', key, pred }]
+    : [
+        { kind: 'hasKey', keys: [key] },
+        { kind: 'has', key, pred },
+      ];
+
 export const fuseValuesIsCount = (plan: Plan): Plan => {
   // THE GATE (item 1505): this pass can only fire on a plan that CONTAINS the kind it fuses, and
   // the mask answers that in one test instead of a walk. `effectivePlan`'s six passes were 32.2% of
@@ -1470,9 +1530,9 @@ export const fuseValuesIsCount = (plan: Plan): Plan => {
     next.splice(
       i,
       hasPred ? 2 : 1,
-      hasPred
-        ? { kind: 'has', key: vals.keys[0], pred: test.pred }
-        : { kind: 'hasKey', keys: [vals.keys[0]] },
+      ...(hasPred
+        ? valueTestSteps(vals.keys[0], test.pred)
+        : [{ kind: 'hasKey', keys: [vals.keys[0]] } as Step]),
     );
 
     return rewritten(plan, next);

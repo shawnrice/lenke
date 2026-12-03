@@ -44603,7 +44603,7 @@ typecheck` 0, `bun run lint` 0, `bun run fmt` 0. Item 1310's `primedGroupedExtre
   tail is admitted by item 1311 and must be refused here, for the reason 1314 tabulates.
 - **`not(hasNot(k))`** at ~6x, sound to fold and unidiomatic.
 
-## 1314 — `values(k).is(p).count()` folds to `has(k, p).count()`, and the tail rule is the OPPOSITE of item 1311's
+## 1314 — `values(k).is(p).count()` folds to `has(k, p).count()`, and the tail rule is the OPPOSITE of item 1311's — **WRONG ANSWER under `neq` / `without` (counted key-less elements), FIXED at item 3058**
 
 The last substantive flag on item 1305's Gremlin probe. `values` materialises one value per
 element and `is` filters the value stream; `has` is a filter the count rungs recognise.
@@ -134150,6 +134150,94 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3058: SHIPPED (~444x, TS Gremlin) + A WRONG ANSWER FIXED — `where(values(k).is(p))` / `filter(…)` on elements folds to `has(k, p)`: `out()x2.where(values(k).is(gt(50))).count()` 6,621 -> 14.9 ms at 200,000 vertices / fanout 8. And item 1314's `values(k).is(p).count()` -> `has(k, p).count()` fold COUNTED ELEMENTS LACKING `k` under `neq` / `without`: 198,233 where the unfused path says 169,661 (the 28,572 vertices with no `k`). Also FOUND, not acted on: a TS/Rust divergence on `is(neq)` over a stored NULL
+
+### THE CENSUS (`packages/native/gremlin-census-3058.ts`, 24 neighbour shapes)
+
+```text
+    out()x2.where(values(k).is(gt(50))).count()    6785 ms   <- THIS ITEM (has(k, 1) twin: 11)
+    out().inE().count()                            1682      (in().out().count() is ~0)
+    group().by(k).by(out().values(n).max())         566
+    local(out().values(n).max()).sum()              499
+    outE().values(w).groupCount()                   315
+    group().by(k).by(out().count())                 292
+    out()x2.order().by(n,desc).limit(10)            200
+    where(out().has(k,1)).count()                   190      not(...) twin 177
+```
+
+### THE FOLD (`valuesWrapperFold`, `packages/gremlin/src/executor/index.ts`)
+
+Item 2915 folds `where(values(k…))` to `hasKey(k…)`. The two-step body `[values(k), is(p)]` (ONE key) is now `has(k, p)`.
+Item 1314 established that `values(k)` emits at most one value per element: an array is one value, a stored null is a
+value, a missing key emits nothing. So the sub-plan yields exactly when that value passes `p`. As a FILTER, item 1314's
+tail rules do not arise. Several keys decline, since `values(k, j).is(p)` passes when EITHER does. Both folds moved
+into one helper to keep `flattenFilterWrappers` under its complexity gate.
+
+### THE WRONG ANSWER THE TEST FOUND, in item 1314's shipped fold
+
+The new test's `neq(3)` row failed. `values(k)` emits nothing for a vertex WITHOUT `k`, so the value form never passes
+it. But lenke's `has(k, neq(v))` and `has(k, without(…))` ADMIT a missing key. That is items 2488 / 2489's OPEN OWNER
+QUESTION: TinkerPop 3.7.3 excludes such vertices. So item 1314's fold rewrote a correct `values(k).is(neq(3)).count()`
+into one that counts the key-less elements.
+
+```text
+    six vertices: k = 5, '5', null, (absent), [1, 2], 3
+      values(k).is(neq(3)).count()                 5   (folded, WRONG)
+      values(k).is(neq(3)).identity().count()      4   (unfused)
+    200,000 vertices, every 7th lacks k
+      values(k).is(neq(3)).count()     PRE 198,233   POST 169,661   (difference = 28,572 key-less vertices)
+```
+
+THE FIX is right under EITHER ruling of the owner question. `valueTestSteps` emits `has(k, p)` alone only for the
+predicates item 2489 verified as KEY-REQUIRED in both TinkerPop and lenke: `eq`, the orderings, `between`, `inside`,
+`outside`, `within`, and the text predicates. For any other predicate (`neq`, `without`, a `not(…)` predicate,
+`present`), it emits `hasKey(k), has(k, p)`. The `hasKey` is redundant if the owner later makes `has` require the key.
+Both folds use it. Cost on the corrected row: 3.5 -> 6.2 ms.
+
+### ALSO FOUND, NOT ACTED ON: a cross-engine divergence on a stored NULL
+
+The same six vertices through the Rust engine (FFI):
+
+```text
+                                                     TS (unfused)   Rust
+    values(k).is(neq(3)).count()                         4            3
+    where(values(k).is(neq(3))).count()                  4            3
+    has(k, neq(3)).count()                               5            4
+```
+
+Rust keeps the absent key out of the value form, as TS now does. The remaining difference is the stored NULL: TS's
+`is(neq(3))` passes `null`, and Rust's does not (three-valued). That is the null policy (`null-first-class-policy`)
+meeting a negated predicate. It needs registering as an open cross-engine divergence and an owner ruling, not a fix
+inside an optimization item. Recorded here and surfaced.
+
+### MEASURED (median of 5 warm reps, both arms in their own process)
+
+```text
+                                                       PRE       POST
+    out()x2.where(values(k).is(gt(50))).count()      6621.4      14.9    5,202,560 both
+    where(values(k).is(gt(50))).count()                23.6       3.0       81,290 both
+    out()x2.has(k, gt(50)).count()   (control)         15.5      17.3
+```
+
+### TEETH (`where-values-is.test.ts`, new, 8 tests)
+
+The bag holds a number, a string, a stored null, an array and an absent key. Five predicates (`gt`, `eq` on a number
+and on a string, `within`, `neq`) run under both `where` and `filter`, at the source, after two hops and under a count,
+against the unfused oracle (a trailing `identity()`). A regression test pins item 1314's fold for `neq`, `without` and
+`not(eq)`. The plan test covers the fold, the multi-key decline and the `properties()` decline.
+
+Mutants, 16G cap, on that file plus items 2915's and 1314's:
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| no `hasKey` guard             | 2        |
+| `neq` treated as key-required | 2        |
+| item 3058's fold off          | 1        |
+| multi-key admitted            | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5552 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
 ## Item 3057: PRICED, NOT TAKEN (TS GQL) — item 3050's census is exhausted. Its last three rows are each closed or below a lever: a one-hop ORDER BY ... LIMIT 10 (325 ms) is items 424-426 / 1063's territory, `stddev_pop` is not a fold aggregate, and a summed `COUNT { }` (306 ms) already has its degree path
 
