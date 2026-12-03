@@ -59,6 +59,7 @@ import {
   max,
   mean,
   min,
+  neq,
   none,
   optional,
   or,
@@ -880,6 +881,25 @@ const walkCountChain = (r: () => number): Plan => {
   // other than ONE label, and its `weight`s are fractions, so only `min` / `max` pass the exactness gate. A branch
   // that met those by chance reached the rung about once a run, and a `bothE`-reads-one-side mutant survived six
   // seeds; this one meets them on purpose.
+  // THE TWO-HOP TAG-COMPARE COUNT (item 2960): `as(t).<hop>.<hop>.where(neq(t) | eq(t)).count()` is answered from
+  // the adjacency, so native checks it on every hop kind (multi-label ones exercise the decline).
+  if (r() < 0.08) {
+    // ONE label seven times in ten: the fixture has a multi-type edge, so a multi-label hop is the rung's DECLINE,
+    // and drawing `etypes` alone reached the rung too rarely for a `both`-reads-one-side mutant to show.
+    const labelsFor = (): string[] => (r() < 0.7 ? [pick(r, ['KNOWS', 'CREATED'])] : etypes(r));
+    const two = Array.from({ length: 2 }, () =>
+      make(pick(r, ['out', 'in', 'both'] as const), labelsFor()),
+    );
+
+    return traversal(
+      ...(head as never[]),
+      as_('t'),
+      ...(two as never[]),
+      where(pick(r, [neq, eq])('t')),
+      count(),
+    );
+  }
+
   // THE TRAVERSAL-KEY BRANCH (items 2958, 2959): `by(traversal(values(k)))` in a key position right after a hop.
   // TS rewrites it to `by(k)` (item 2958); native grouped it by ELEMENT ID (`group`) or raised (`groupCount`) until
   // item 2959. Every KEYS entry, so `missing`, the stored null on `lang` and edge-only `weight` all occur.

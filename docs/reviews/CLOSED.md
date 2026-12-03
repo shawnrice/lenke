@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2960: SHIPPED (~150x, TS Gremlin) — the friends-of-friends-but-not-me count, `V()[.hasLabel].as(t).<hop>.<hop>.where(neq(t) | eq(t)).count()`, from the adjacency without walking: 257-294 -> 1.7-2.0 ms. AND the Gremlin emitter now writes the bare `where(eq|neq('<tag>'))`, verified against the native parser, so the fuzzer covers it
+
+### THE MECHANISM (`packages/gremlin/src/executor/tagged-neq-count.ts`)
+
+A two-hop walk from `s` returns to `s` exactly when its second hop leads back. So:
+
+```text
+    closed(s) = Σ over first-hop neighbours x (with multiplicity) of #(second-hop edges x -> s)
+    neq counts  Σ_s (W2(s) - closed(s)),      eq counts  Σ_s closed(s),      W2(s) = Σ_x deg2(x)
+```
+
+Each hop is any of `out` / `in` / `both`, with its own labels. `both` reads the out table then the in table, so a
+self-loop counts twice, as `both()` emits it. The multi-type guard (item 2951) declines a hop naming other than
+one label on a graph with any multi-type edge. The rung is tried beside item 2943's, ahead of the path guard,
+because it answers the whole plan.
+
+### THE EMITTER GAP IT CLOSED (`packages/gremlin/src/emit.ts`)
+
+`planToGremlin` raised on every predicate `where`, with "spelling not yet verified against the native parser",
+so the fuzzer could not express this shape. `packages/native/where-pred-2960.ts` probed the bare
+`where(eq('a'))` / `where(neq('a'))` against native on 2-cycles, a self-loop, parallel edges, `both` and
+`out.in`, at one and two hops. Every answer was equal, so exactly that spelling is now emitted. The `startKey`
+form (`where('a', eq('b'))`) and every other op stay an honest gap.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                                     PRE            POST
+    as(a) x2 where(neq(a)).count()   256.7 / 293.7  2.0 / 1.7      answers identical
+    x3 values(n).max()  (ctl)         37.2 /  37.9  36.5 / 38.2
+```
+
+### TEETH
+
+`tagged-neq-count.test.ts` runs seven hop pairs, including mixed directions, mixed labels, `both`, and an
+unlabeled `out().in()`, with `eq` and `neq`, with and without a start label. The fixture has 2-cycles, a self-loop,
+a parallel pair, two edge labels and dead ends. Each must take the rung and equal the generic pipeline (an
+`identity()` between the hops). Also tested:
+
+- non-vacuity: eq > 0, and neq + eq equals the whole two-hop count;
+- on the two-label graph, a multi-label hop declines and the answer still agrees;
+- seven declines.
+
+Mutants, 16G cap, all caught: `both` reads only out 8, eq/neq swapped 29, multi-type guard 1, start label ignored
+13, tag not matched 1, ordering op admitted 1, trailing step admitted 1, local count admitted 1.
+
+The fuzzer's branch hops through one label seven times in ten. Drawing `etypes` alone left a `both`-reads-one-side
+mutant alive on six of six seeds, because the fixture's multi-type edge makes a multi-label hop the rung's decline.
+With the bias, that mutant and an eq/neq swap each fail 5 of 6 seeds, and the fixed code passes six.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3744 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2470 / 0. No Rust change.
+
 ## Item 2959: FIXED (NATIVE WRONG ANSWER + two error-against-answer gaps) — `by(values('k'))` in a KEY position is the property `k` in the Rust engine: `group().by(values(k))` grouped by ELEMENT ID, `groupCount().by(values(k))` and `order().by(values(k))` RAISED, where TS answers. Found by item 2958's fuzzer branch, which is now in the fuzzer
 
 ### THE THREE DEFECTS (`crates/lenke-engine/src/gremlin.rs`)
@@ -134383,7 +134436,7 @@ recomputed 1, `path()` first admitted 1.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3636 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2465 / 0. No Rust change.
 
-## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), ~~`groupCount().by(traversal(values(k)))` 1550~~ item 2958 (39), ~~`dedup().values(n).sum()` 985~~ item 2957 (1.9), ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
+## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), ~~`groupCount().by(traversal(values(k)))` 1550~~ item 2958 (39), ~~`dedup().values(n).sum()` 985~~ item 2957 (1.9), ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, ~~`where(neq(a)).count()` 249~~ item 2960 (1.9)
 
 ### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
 
@@ -134397,7 +134450,7 @@ native `bun test` 2465 / 0. No Rust change.
     x3 limit(10).values(n)                           0.0
     x3 path().count()                             1108.2   item 2955 (0.0)
     x3 simplePath().count()                       1269.4   open
-    as(a) x2 where(neq(a)).count()                 249.0   open
+    as(a) x2 where(neq(a)).count()                 249.0   item 2960 (1.9)
     x2 project(n,k).by(n).by(k) limit 5              0.7
     union(out,in) x2 count()                         0.0
     x1 outE values(w).sum()                        295.1   <- THIS ITEM

@@ -343,9 +343,19 @@ const emitNestedStep = (step: Step): string | null => {
     // PREDICATE forms (`where('a', eq('b')).by(…)` and the bare `where(eq('a'))`) compare TAGS,
     // and their Groovy spelling was not verified against the native parser, so they stay an
     // honest gap the fuzzer reports rather than a guess that silently emits the wrong query.
+    //
+    // ITEM 2960 VERIFIED ONE OF THEM: the bare `where(eq('a'))` / `where(neq('a'))` with a TAG operand, probed
+    // against the native parser on 2-cycles, a self-loop, parallel edges, `both` and `out.in`, at one and two hops,
+    // every answer equal (`packages/native/where-pred-2960.ts`). The `startKey` form and every other op stay a gap.
     case 'where':
-      return 'plan' in step
-        ? `where(__.${emitSubPlan(step.plan)})`
+      if ('plan' in step) {
+        return `where(__.${emitSubPlan(step.plan)})`;
+      }
+
+      return !('startKey' in step) &&
+        (step.pred.op === 'eq' || step.pred.op === 'neq') &&
+        typeof step.pred.value === 'string'
+        ? `where(${step.pred.op}(${JSON.stringify(step.pred.value).replaceAll('"', "'")}))`
         : raise('where(<predicate>) spelling not yet verified against the native parser');
     case 'map':
       // map(<sub-plan>): the native parser handles a navigating/value/write body

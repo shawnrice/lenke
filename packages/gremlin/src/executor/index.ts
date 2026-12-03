@@ -109,6 +109,7 @@ import {
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
+import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { walkCountReduce } from './walk-count-reduce.js';
 
@@ -3111,6 +3112,13 @@ const fusedHopChainGroupCount = (
 
   if (tagged !== undefined) {
     return tagged;
+  }
+
+  // Item 2960: `as(t).<hop>.<hop>.where(neq(t) | eq(t)).count()` from the adjacency, without walking.
+  const neqCount = taggedNeqCount(plan, graph);
+
+  if (neqCount !== undefined) {
+    return neqCount;
   }
 
   // Item 2951: a hop chain the fused values walk DECLINES (a `both`, or a multi-label hop) under a global
