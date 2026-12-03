@@ -40,6 +40,7 @@ import {
   detectChainFoldLevels,
   detectChainGroupedFoldLevels,
   detectChainGroupedEdgeFold,
+  detectOptionalChainGroupedCount,
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
@@ -3219,9 +3220,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
           ) ?? groupedSortedOrPaged(detectChainGroupedEdgeFold, fast, clauses))
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
+    // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
     chainStartGroupedFold:
       chainGroupedLevels === null
-        ? groupedSortedOrPaged(detectChainStartGroupedFold, fast, clauses)
+        ? (groupedSortedOrPaged(detectChainStartGroupedFold, fast, clauses) ??
+          detectOptionalChainGroupedCount(fast, clauses))
         : null,
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
     hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),

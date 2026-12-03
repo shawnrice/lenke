@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2979: SHIPPED (~108x, TS GQL) — `MATCH (a) OPTIONAL MATCH (a)-…->(z) RETURN <key on a>, count(z)` (or `count(*)`) from the start-side walk recurrence: 410-413 -> 3.7-3.8 ms. Census-2975's OPTIONAL row
+
+### THE CHANGE (`detectOptionalChainGroupedCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+For each start `a` (the first `MATCH`'s single labelled or unlabelled node), `walksFromStart` gives its number of
+walks `f(a)` along the optional chain, and that count goes to the group of `a`'s key:
+
+- `count(<a chain node>)` adds `f(a)`, because every walk row binds that node non-null, and a start with no walk
+  keeps ONE null-padded row whose chain nodes are null;
+- `count(*)` adds `max(f(a), 1)` for that same row.
+
+So every start opens its group even at zero, as the general path's padded row does. Rows are built in PROJECTION
+order: an object literal with the key first failed every count-first case, because column order is observable.
+
+Two segments and up (one hop is `optionalGroupedHopCount`'s, item 2123). Declined:
+
+- a `WHERE` on either clause;
+- a labelled optional start;
+- a key reading anything but `a`;
+- `DISTINCT`, and any other aggregate;
+- `ORDER BY` / paging, kept to the plain grouped form.
+
+It shares the `chainStartGroupedFold` slot. `count(a)` reaches the rung as `count(*)`, because an upstream pass
+rewrites a count of a non-optional binding.
+
+### MEASURED (TS GQL, `gql-census-2975.ts`, row ALONE, arms alternated)
+
+```text
+                                PRE            POST
+    OPTIONAL MATCH a.k grouped  410.2 / 413.2  3.7 / 3.8     answers identical
+    3h max(z.n)  (ctl)            5.2 / 4.8    4.8 / 5.8
+```
+
+### TEETH
+
+`optional-chain-count.test.ts` covers 93 checks:
+
+- five optional chains: a far label, an `in` hop into an `F` segment, three hops, and counting a MIDDLE node;
+- three starts and three keys, including the element itself, each with `count(<node>)` and `count(*)`;
+- a `count(a)` answer check, non-vacuity (zero-walk starts, starts with several walks, `count(*)` differing from
+  `count(z)`), and a route test with six declines.
+
+The fixture has edgeless vertices, a self-loop, a parallel pair and a TWO-TYPE edge. Each case is compared against
+the general path as a multiset, reached by a vacuous `WHERE` on the optional clause.
+
+Mutants, 16G cap:
+
+```text
+    count(*)'s null row dropped  46 fail     count(*) always +1          45 fail
+    start label ignored          30 fail     zero-walk starts skipped    64 fail
+    labelled optional start      1 fail
+    count(a) admitted as walks   0: EQUIVALENT. `a` is the only binding outside the chain, and `count(a)` arrives
+                                    as `count(*)`; the answer check pins it.
+```
+
+NO NATIVE PARITY, AND THAT IS A REGISTERED GAP: native `gql::parse` refuses an OPTIONAL MATCH of more than one hop
+("expected RETURN, SET, REMOVE, WITH, INSERT, or MATCH"). That is `cross-engine-divergences-open.md`'s item-2727
+entry. The 27 parity rows written for this item all failed on the PRE arm too (native raises, TS answers), so they
+were not committed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6718 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2946 / 0. No Rust change.
+
 ## Item 2978: SHIPPED (~5.3x, TS GQL) — the grouped one-hop count (`detectGroupedHopCount`) takes a NODE as its key (`RETURN a, count(*)`), not only a property of one. With item 2977's WITH prefix this carries the in-degree histogram: `MATCH (a)<-[:E]-(z) WITH a, count(z) AS d RETURN d, count(*)` 155-157 -> 29-31 ms
 
 ### THE CHANGE (`packages/gql/src/executor/grouped-hop.ts`)
@@ -134312,7 +134375,7 @@ equal.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6597 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 2946 / 0. No Rust change.
 
-## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, ~~an in-degree histogram 163~~ item 2978 (30 ms)
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; the start-keyed 422 open), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), a start-keyed `a.k` group under `a <> z` 472, ~~`OPTIONAL MATCH` grouped 449~~ item 2979 (3.8 ms), ~~an in-degree histogram 163~~ item 2978 (30 ms)
 
 ### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
@@ -134321,7 +134384,7 @@ native `bun test` 2946 / 0. No Rust change.
     grouped edge a.k, count(*) filtered        422.4   open
     WITH z, count(*) WHERE c > 3 count         843.3   TAKEN by item 2977 (21 ms)
     WITH a, count(z) ORDER BY LIMIT            619.2   TAKEN by item 2977 (32 ms)
-    OPTIONAL MATCH z.k grouped                 449.3   open
+    OPTIONAL MATCH z.k grouped                 449.3   TAKEN by item 2979 (3.8 ms)
     UNION ALL two counts                         0.1
     degree top-k                                11.1
     2h a.k, count(*) WHERE a <> z              471.6   open (START-keyed: prefix x suffix counts)

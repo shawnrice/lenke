@@ -3229,3 +3229,180 @@ export const detectChainGroupedEdgeFold = (
     return rows;
   };
 };
+
+/** The count item of item 2979's optional chain: `count(*)` (`star`) or `count(<a chain node>)`; else `null`. */
+const optionalCountOf = (expr: Expr, chainVars: ReadonlySet<string>): 'star' | 'walks' | null => {
+  if (expr.kind !== 'func' || expr.name !== 'count' || expr.distinct) {
+    return null;
+  }
+
+  if (expr.star) {
+    return 'star';
+  }
+
+  const [arg] = expr.args;
+
+  return expr.args.length === 1 && arg.kind === 'var' && chainVars.has(arg.name) ? 'walks' : null;
+};
+
+/**
+ * Item 2979: `MATCH (a[:L]) OPTIONAL MATCH (a)-[:T]->…->(z) RETURN <key on a>, count(z)` (or `count(*)`), from the
+ * start-side walk recurrence (`walksFromStart`). Each start `a` contributes its walk count `f(a)` to its key's
+ * group: `count(<a chain node>)` counts the walks, since every walk row binds that node non-null and a start with
+ * NO walk keeps one row whose optional variables are null; `count(*)` counts `max(f(a), 1)` for that same row. Every
+ * start therefore opens its group, even at zero, as the general path's null-padded row does.
+ *
+ * Two segments and up: the one-hop form is `optionalGroupedHopCount`'s (item 2123). Declined: a `WHERE` on either
+ * clause, a labelled optional start, a key reading anything but `a`, `DISTINCT`, any other aggregate.
+ */
+type OptionalChain = {
+  readonly startVar: string;
+  readonly label: string | undefined;
+  readonly levels: readonly Level[];
+  readonly chainVars: ReadonlySet<string>;
+  readonly ret: Extract<Clause, { kind: 'return' }>;
+  readonly cret: Extract<CClause, { kind: 'return' }>;
+};
+
+/** Item 2979's clause shape: `MATCH (a[:L]) OPTIONAL MATCH <plain chain from (a)> RETURN …`, or `null`. */
+const optionalChainOf = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): OptionalChain | null => {
+  const [first, opt, ret] = clauses;
+  const [, , cret] = compiled;
+
+  if (
+    clauses.length !== 3 ||
+    first?.kind !== 'match' ||
+    first.optional ||
+    first.where !== undefined ||
+    first.patterns.length !== 1 ||
+    opt?.kind !== 'match' ||
+    !opt.optional ||
+    ret?.kind !== 'return' ||
+    cret?.kind !== 'return'
+  ) {
+    return null;
+  }
+
+  const [single] = first.patterns;
+  const startVar = single.start.variable;
+  const startLabel = single.start.label;
+
+  if (
+    single.segments.length !== 0 ||
+    single.pathVar !== undefined ||
+    startVar === undefined ||
+    !plainNode(single.start) ||
+    (startLabel !== undefined && startLabel.kind !== 'label')
+  ) {
+    return null;
+  }
+
+  const shape = chainShapeOf({ ...opt, optional: false }, 2);
+
+  if (
+    shape === null ||
+    shape.pattern.start.variable !== startVar ||
+    shape.pattern.start.label !== undefined
+  ) {
+    return null;
+  }
+
+  const chainVars = new Set(
+    shape.pattern.segments
+      .map((seg) => seg.node.variable)
+      .filter((v): v is string => v !== undefined),
+  );
+
+  if (chainVars.has(startVar)) {
+    return null;
+  }
+
+  return { startVar, label: startLabel?.name, levels: shape.levels, chainVars, ret, cret };
+};
+
+export const detectOptionalChainGroupedCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const chain = optionalChainOf(clauses, compiled);
+
+  if (chain === null) {
+    return null;
+  }
+
+  const { startVar, label, levels, chainVars, ret, cret } = chain;
+  const { projection } = ret;
+
+  if (
+    projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length !== 2
+  ) {
+    return null;
+  }
+
+  const counts = projection.items.map((item) => optionalCountOf(item.expr, chainVars));
+  const countAt = counts.findIndex((c) => c !== null);
+  const keyAt = 1 - countAt;
+
+  if (countAt === -1 || counts[keyAt] !== null) {
+    return null;
+  }
+
+  const keyReads = freePredicateVars(projection.items[keyAt].expr);
+
+  if (cret.projection.items[keyAt].isAgg || keyReads.size !== 1 || !keyReads.has(startVar)) {
+    return null;
+  }
+
+  const star = counts[countAt] === 'star';
+  const keyFn = compileExpr(projection.items[keyAt].expr);
+  const names = cret.projection.items.map((it) => it.name);
+
+  return (graph: Graph, params: Params) => {
+    const { f, order } = walksFromStart(graph, levels, undefined);
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const groupId = objectKeyInterner();
+    const groups = new Map<unknown, { key: unknown; n: number }>();
+
+    for (let v = 0; v < order.length; v += 1) {
+      const a = order[v];
+
+      if (label !== undefined && !a.labels.has(label)) {
+        continue;
+      }
+
+      binding.set(startVar, a);
+
+      const key = keyFn(env);
+      const id = groupId(key);
+      const add = star ? Math.max(f[v], 1) : f[v];
+      const group = groups.get(id);
+
+      if (group === undefined) {
+        groups.set(id, { key, n: add });
+      } else {
+        group.n += add;
+      }
+    }
+
+    // Columns in PROJECTION order: column order is observable (`column-order-is-observable`).
+    return [...groups.values()].map(({ key, n }): Row => {
+      const row: Row = {};
+
+      for (const [i, name] of names.entries()) {
+        row[name] = i === keyAt ? key : n;
+      }
+
+      return row;
+    });
+  };
+};
