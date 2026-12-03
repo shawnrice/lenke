@@ -1489,6 +1489,47 @@ const valueTestSteps = (key: string, pred: Predicate): Step[] =>
  */
 const EDGE_TO_VERTEX = { outE: 'out', inE: 'in', bothE: 'both' } as const;
 
+/**
+ * Item 3060: `V().outE(L)` / `V().inE(L)` visits every `L` edge EXACTLY ONCE (each edge has one tail and one head), so
+ * as a MULTISET it is `E().hasLabel(L)`, which scans the edge store instead of every vertex's adjacency. Only the
+ * ORDER differs, so the tail must not observe order.
+ *
+ * ADMITTED: exactly `values(k)` then `sum` / `mean` (`V().outE(E).values(w).sum()` 241 -> 60 ms at 200,000 vertices /
+ * fanout 8). NARROWED within item 3060 after a wider first version: a `groupCount` tail changes the map's FIRST-SEEN
+ * key order, which items 2958 / 2996 pin (and 2996 has its own histogram rung), and a `has(...)` filter before `max`
+ * REGRESSED (51 -> 82 ms) because a vertex-side rung already answered it. `count` is item 3059's. `bothE` visits each
+ * edge twice and is not admitted; a `V(ids)` source is a different set.
+ */
+const EDGE_SCAN_REDUCERS = new Set(['sum', 'mean']);
+
+export const vertexEdgeScanAsEdgeScan = (plan: Plan): Plan => {
+  if ((plan.kinds & (KIND_BITS.outE | KIND_BITS.inE)) === 0) {
+    return plan;
+  }
+
+  const { steps } = plan;
+  const [source, hop, vals, last] = steps;
+
+  if (
+    steps.length !== 4 ||
+    source?.kind !== 'V' ||
+    (source.ids?.length ?? 0) > 0 ||
+    (hop?.kind !== 'outE' && hop?.kind !== 'inE') ||
+    vals?.kind !== 'values' ||
+    vals.keys.length !== 1 ||
+    !EDGE_SCAN_REDUCERS.has(last.kind)
+  ) {
+    return plan;
+  }
+
+  const scan: Step[] =
+    hop.labels.length === 0
+      ? [{ kind: 'E' }]
+      : [{ kind: 'E' }, { kind: 'hasLabel', labels: hop.labels }];
+
+  return rewritten(plan, [...scan, vals, last]);
+};
+
 export const fuseEdgeTailCount = (plan: Plan): Plan => {
   if ((plan.kinds & (KIND_BITS.outE | KIND_BITS.inE | KIND_BITS.bothE)) === 0) {
     return plan;
@@ -1830,7 +1871,11 @@ const graphFreePrefix = (plan: Plan): Plan => {
 
   const prefix = fuseUnionBoth(
     fuseEdgeHop(
-      flattenFilterWrappers(fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(fuseLocal(plan))))),
+      flattenFilterWrappers(
+        vertexEdgeScanAsEdgeScan(
+          fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(fuseLocal(plan)))),
+        ),
+      ),
     ),
   );
 

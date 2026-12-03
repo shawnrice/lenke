@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3060: SHIPPED, NARROWED (4.4-6.7x, TS Gremlin) — `V().outE(L).values(k).sum()` / `.mean()` (and `inE`) scan the edge store as `E().hasLabel(L)`: `sum` 266 -> 60 ms, `mean` 423 -> 63, at 200,000 vertices / fanout 8; identical answers. A WIDER first version was cut back after it regressed one row and moved ten pinned map orders
+
+### THE EQUIVALENCE
+
+`V().outE(L)` visits every `L` edge exactly once (each edge has one tail), and so does `V().inE(L)` (one head). So both
+are, as a MULTISET, `E().hasLabel(L)`, which reads the edge store instead of every vertex's adjacency. In item 3058's
+census, `E().hasLabel(E).values(w).groupCount()` read 77 ms against `V().outE(E)…`'s 316. Only the ORDER differs, so
+the rewrite is sound only under a tail that cannot observe order. `bothE` visits each edge twice and is not admitted. A
+`V(ids)` source is a different set.
+
+### WHAT WAS CUT, and why (measured, not assumed)
+
+The first version admitted edge filters, a `values`, and any of `count` / `sum` / `min` / `max` / `mean` /
+`groupCount`. Two findings narrowed it:
+
+- **A REGRESSION.** `V().outE(E).has(w, gt(2)).values(w).max()` went 51 -> 82 ms, because a vertex-side rung already
+  answered that shape faster than the edge scan.
+- **TEN ORDER PINS.** A `groupCount` tail changes the map's FIRST-SEEN key order. Items 2958 (`values-key-by.test.ts`)
+  and 2996 (`edge-key-group-count.test.ts`, which has its own edge-property HISTOGRAM rung) assert that order
+  positionally. Whether a Gremlin map's key order is contract is not a question for a speed item. The rewrite simply
+  does not touch those shapes.
+
+SHIPPED: exactly `[V(), outE(L) | inE(L), values(k), sum | mean]`. A `count` tail is item 3059's.
+
+### MEASURED (median of 5 warm reps, both arms in their own process)
+
+```text
+                                                         PRE      POST
+    V().outE(E).values(w).sum()                         266.1     59.9    3,200,000 both
+    V().inE(E).values(w).mean()                         423.1     63.0    2 both
+    V().outE(E).has(w, gt(2)).values(w).max()  (ctl)     54.1     59.0    (declined now: no regression)
+    V().outE(E).values(w).groupCount()          (ctl)    311.6    301.5    (declined)
+```
+
+### TEETH (`vertex-edge-scan.test.ts`, new)
+
+Four hops (`outE(E)`, `inE(E)`, unlabelled `outE()`, `inE(F)`) × five tails (two admitted, three declined) × two
+fixtures, one where `w` holds a STRING, so a `sum` must RAISE on both paths. Each outcome (answer or raise) is compared
+against an oracle with an `identity()` after the hop, which the rewrite refuses. A `groupCount` map is compared as
+sorted entries. The plan test pins the admitted shapes and every decline: `groupCount`, a filter, `max`, `fold`,
+`limit`, `bothE`, `V(ids)`.
+
+Mutants, 16G cap, against this file plus items 2958's and 2996's:
+
+| Mutant                                                                  | Failures |
+| ----------------------------------------------------------------------- | -------- |
+| labels dropped                                                          | 9        |
+| `V(ids)` admitted                                                       | 1        |
+| `groupCount` / `max` admitted                                           | 1        |
+| `bothE` admitted (with the kind gate widened, which otherwise masks it) | 1        |
+| the pass unwired                                                        | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5619 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3059: SHIPPED (TS Gremlin) — a trailing `outE(L)` / `inE(L)` / `bothE(L)` directly before `count()` counts as `out(L)` / `in(L)` / `both(L)`, which the chain count rungs answer in closed form: `out().inE().count()` 1,670 ms -> ~0, a labelled three-step `out().out().outE().count()` 4,431 -> 21, `in().bothE().count()` 2,810 -> ~0, at 200,000 vertices / fanout 8; identical counts. Item 3058's census row
 
 ### THE EQUIVALENCE
@@ -134207,7 +134262,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     out().inE().count()                            1682      (in().out().count() is ~0)  TAKEN item 3059 (~0)
     group().by(k).by(out().values(n).max())         566
     local(out().values(n).max()).sum()              499
-    outE().values(w).groupCount()                   315
+    outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)
     group().by(k).by(out().count())                 292
     out()x2.order().by(n,desc).limit(10)            200
     where(out().has(k,1)).count()                   190      not(...) twin 177
