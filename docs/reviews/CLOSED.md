@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3049: SHIPPED (16-28x, TS GQL) — two-hop `RETURN DISTINCT <start key>, <far key>` emits item 3025's per-middle (start key, far key) cells as ROWS, ahead of `hop2Projection`'s per-walk enumeration: 3,766 -> 134 ms at 200,000 nodes / fanout 8 (9,604 rows), a reversed hop 2,526 -> 128, a selective label with a computed key 1,557 -> 96; identical answers
+
+### THE GAP (item 3045's census row)
+
+`MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN DISTINCT z.k, a.k` took 3.8 s and allocated 12.8M objects. Its COUNT
+twin, `WITH DISTINCT a.k, z.k RETURN count(*)`, had been 146 ms since item 3025: `twoHopKeyPairCounts` tallies, per
+middle vertex, the start keys behind it and the far keys ahead of it, and a pair is reached exactly when its cell is
+non-zero. The projection needed the same cells as rows. It took `hop2Projection`, which enumerates every walk.
+
+### THE CHANGE
+
+- `detectDistinctKeyPairProjection` (new module `executor/distinct-key-pair-projection.ts`; `chain-fold-levels.ts` is at
+  its lint cap). For EXACTLY two typed hops, a `RETURN DISTINCT` of one item reading only the start and one reading only
+  the far node, it interns each key ONCE per vertex by `objectKeyInterner` (`valueKey`'s equivalence) and keeps the
+  first value seen per id. It emits each cell as `{ <item 0>: …, <item 1>: … }` in the projection's own column order.
+- `compileLinear`: it rides the slot item 3003 uses, and `hop2Projection` is null when it admits. That is items
+  3045/3046's precedence pattern; `hop2Projection` keeps every other shape.
+- Declined: a `WHERE`, a sort or page, a grouping, an item reading one end only (both items on the same end), a middle
+  node, three hops, and an untyped hop (`chainShapeOf` needs a type per level).
+
+### MEASURED (median of 7 warm reps POST, 3 PRE; both arms in their own process; answer fingerprints compared)
+
+```text
+                                                                     PRE       POST    rows
+    (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN DISTINCT z.k, a.k         3765.8     134.2    9604   equal
+    (a:Q)-[:E]->(b)-[:E]->(z:P)   RETURN DISTINCT a.k, z.k % 10    1557.4      96.0    1078   equal
+    (a:P)<-[:E]-(b:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k         2526.4     128.3    2814   equal
+    (a:P)-[:E]->(z:P) RETURN DISTINCT a.k, z.k   (1 hop, control)   392.5     343.5    5239   equal
+```
+
+Wiring the rung into the slot ALONE moved nothing (3615 ms POST): `hop2Projection` runs earlier in `fastPath`, and the
+routes listing showed both. The precedence is the change.
+
+### TEETH (`distinct-key-pair-projection.test.ts`, new, 5 tests)
+
+- Four shapes are each asserted to take the slot, and NOT `hop2Projection`, and are compared as multisets against an
+  ORACLE with an always-true both-ends conjunct, which the rung declines. The shapes cover both column orders, a
+  computed key, two edge types, a reversed hop, and labels on either side.
+- The fixture's keys split `1` / `'1'`, `0` / `-0`, `NaN`, and equal lists. Some vertices have NO key: a null pair is a
+  DISTINCT row.
+- Declines are pinned: a `WHERE`, `ORDER BY`, one end only, a non-DISTINCT `RETURN`, three hops, an untyped hop.
+
+Mutants, 16G cap:
+
+- columns swapped: 1 fail;
+- raw-value key: 2;
+- `DISTINCT` not required: 1;
+- last-seen representative instead of first: 0, EQUIVALENT. Values equal under `valueKey` render identically (`0` /
+  `-0` both as `0`), and which member represents a group is walk order, unspecified.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8277 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3048: SHIPPED (~1.4-1.5x + ALLOCATIONS, TS GQL) — the level fold's `count(DISTINCT x)` / `sum` / `avg(DISTINCT x)` key their seen-set by `objectKeyInterner` instead of a `valueKey` string per reached vertex: ~171,500 -> 2-4 strings per query, and 28-31 -> 18-19 ms at one hop, 44-49 -> 32-34 at three (200,000 nodes)
 
 ### LOCATED (item 3044's technique)
@@ -134357,7 +134410,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremli
 ```text
     1h RETURN z.k, count(*)                           226 ms   (groupHopShortcut; the 3h form reads 40)  TAKEN item 3046 (32)
     MATCH (a:P) WITH DISTINCT a.k RETURN count(*)     157 ms   (RETURN DISTINCT a.k reads 6: a 26x spelling gap)  TAKEN item 3047 (3.1)
-    2h RETURN DISTINCT z.k, a.k                     3,778 ms   (12.8M objects: a row enumeration)
+    2h RETURN DISTINCT z.k, a.k                     3,778 ms   (12.8M objects: a row enumeration)  TAKEN item 3049 (134)
     count / sum (DISTINCT z.k), 1h and 3h            40-51 ms  (~171,500 valueKey strings each; a sibling of item 3044)  TAKEN item 3048
 ```
 

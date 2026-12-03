@@ -92,6 +92,7 @@ import {
   withPin,
 } from './core.js';
 import { detectCountShortcut } from './count-shortcut.js';
+import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import {
@@ -3537,6 +3538,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       ? groupedSortedOrPaged((c, cc) => detectChainGroupedFoldLevels(c, cc, 1), fast, clauses)
       : null;
   const hopAggregateRaw = detectGroupedHopAggregate(fast, clauses);
+  const keyPairProjection =
+    chainGroupedLevels === null ? detectDistinctKeyPairProjection(fast, clauses) : null;
   const groupedHopAggregate = farGroupedFold === null ? hopAggregateRaw : null;
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline
@@ -3566,7 +3569,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     groupHopShortcut: farGroupedFold === null ? detectGroupedHopCount(fast) : null,
     reachShortcut: detectReachableShortcut(fast, clauses),
     hopProjection: detectHopProjection(fast, clauses),
-    hop2Projection: detectHop2Projection(fast, clauses),
+    // Item 3049: a two-hop `RETURN DISTINCT <start key>, <far key>` takes the per-middle pair rung, not the per-walk
+    // projection (3.8 s -> see CLOSED.md); `hop2Projection` keeps every other shape.
+    hop2Projection: keyPairProjection === null ? detectHop2Projection(fast, clauses) : null,
     chainProjection: detectChainProjection(fast, clauses),
     varLengthProjection: detectVarLengthProjection(fast, clauses),
     /*
@@ -3646,7 +3651,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
           // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
           detectChainDistinctPairCount(fast, clauses) ??
           // Item 3003: distinct (start key, far key) VALUE pairs.
-          detectChainDistinctKeyPairCount(fast, clauses))
+          detectChainDistinctKeyPairCount(fast, clauses) ??
+          // Item 3049: the same pairs over two hops as ROWS (`RETURN DISTINCT <start key>, <far key>`).
+          keyPairProjection)
         : null,
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
     hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),
