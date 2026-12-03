@@ -58,6 +58,7 @@ import type { GroupReducerKind } from './aggregation.js';
 import { branchValueHop } from './branch-value-hop.js';
 import { chooseHopValues } from './choose-hop-values.js';
 import { chooseTestValues } from './choose-test-values.js';
+import { coalesceHopCount } from './coalesce-hop-count.js';
 import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
@@ -3280,6 +3281,13 @@ const fusedHopChainGroupCount = (
 
   if (reduced !== undefined) {
     return reduced;
+  }
+
+  // Item 2990: `coalesce(<hops>, …).count()` from per-branch walk counts.
+  const coalesced = coalesceHopCount(plan, graph);
+
+  if (coalesced !== undefined) {
+    return coalesced;
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {

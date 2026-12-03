@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2990: SHIPPED (~30x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hops>, …).count()` from per-branch backward walk counts: `hasLabel(Q).coalesce(out.out, in).count()` 76-84 -> 2.6-2.7 ms. The last census-2988 row; that census is DONE
+
+### THE CHANGE (`packages/gremlin/src/executor/coalesce-hop-count.ts`, new; wired after `walkCountReduce`)
+
+Per start, `coalesce` emits the traversers of its FIRST branch that emits anything. So the count is Σ over starts of
+the first NON-ZERO branch walk count.
+
+Each branch must be plain vertex hops (`out` / `in` / `both`, labels only). Its per-vertex count of walks LEAVING
+a vertex is a backward recurrence over the cached chain tables (`walksLeaving`), and `both` sums both directions as
+`walkCountReduce` does. `bare` and `headOf` are now exported from `walk-count-reduce.ts` and shared rather than
+copied. A hop naming other than ONE type declines when any edge carries two types: item 2987's rule, in its `!== 1`
+form.
+
+### MEASURED (TS Gremlin, `gremlin-census-2988.ts`, each row ALONE, arms alternated)
+
+```text
+                                   PRE           POST
+    coalesce(out.out, in).count()  84.3 / 76.3   2.7 / 2.6    266672 both
+    union(out,in).count() (ctl)     1.9 / 2.0    1.8 / 1.1
+    x3 values(n).sum() (ctl)       32.9 / 33.4  33.5 / 33.4
+```
+
+On the census graph every start's first branch is non-empty, so the fall-through is NOT measured there. The unit
+fixture exercises it and asserts it: every fourth vertex has no E out-edge.
+
+### TEETH
+
+`coalesce-hop-count.test.ts` covers seven branch sets × two starts × two graphs (one with a two-type edge), each
+against `identity()` before `count()`. The branch sets include three branches, `both` over a self-loop, mixed types,
+unlabelled hops and a lone branch. It also covers `count(local)`, rung admission (a filter in a branch and a step
+after `count` refuse), and non-vacuity (`coalesce` does fall through).
+
+31 pass.
+
+Mutants, 16G cap:
+
+```text
+    every branch summed      18 fail     first branch always taken   19 fail
+    both = out only           4 fail     direction flipped           20 fail
+    start label ignored      13 fail     multi-type guard dropped     1 fail
+    count(local) admitted    0 -> 1 fail (the count(local) case was added for it)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremlin 4220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2979 / 0. No Rust change.
+
 ## Item 2989: SHIPPED (4-6x, TS Gremlin) — item 2988's degree read reaches `where(<hop>.count().is(pred))` and `local(<hop>.count())`: `where(out('E').count().is(gt(4))).count()` 30-33 -> 4.8-5.2 ms, the `in` twin 43-47 -> 8-9, `local(out('E').count()).sum()` 28-30 -> 6-9. Census-2988's `where` / `local` rows
 
 ### THE CHANGE (`packages/gremlin/src/executor/runtime.ts`, `filters.ts`, `iteration.ts`)
@@ -134204,7 +134250,7 @@ Mutants, 16G cap:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremlin 4189 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 2979 / 0. No Rust change.
 
-## Item 2988: SHIPPED (4-7x, TS Gremlin) — `by(out|in|both(labels).count())` over a vertex is its DEGREE, read from the adjacency buckets in `evalBy`: the out-degree histogram `groupCount().by(out('E').count())` 30.7-33.1 -> 4.7 ms, the in-degree one 45-46 -> 9, `order().by(in('E').count(), desc).limit(5)` 49-50 -> 12. ALSO FOUND by an eighth Gremlin census, not yet taken: ~~`where(out('E').count().is(gt(4)))` 31-41 ms, `local(out('E').count()).sum()` 29~~ item 2989 (5-9 ms), `coalesce(out.out, in).count()` 70 — the same degree, behind `where` / `local` rather than `by`
+## Item 2988: SHIPPED (4-7x, TS Gremlin) — `by(out|in|both(labels).count())` over a vertex is its DEGREE, read from the adjacency buckets in `evalBy`: the out-degree histogram `groupCount().by(out('E').count())` 30.7-33.1 -> 4.7 ms, the in-degree one 45-46 -> 9, `order().by(in('E').count(), desc).limit(5)` 49-50 -> 12. ALSO FOUND by an eighth Gremlin census, not yet taken: ~~`where(out('E').count().is(gt(4)))` 31-41 ms, `local(out('E').count()).sum()` 29~~ item 2989 (5-9 ms), ~~`coalesce(out.out, in).count()` 70~~ item 2990 (2.7 ms) — the same degree, behind `where` / `local` rather than `by`
 
 ### FOUND BY an eighth TS Gremlin census (`packages/native/gremlin-census-2988.ts`, 50,000 nodes, fanout 4)
 
@@ -134219,7 +134265,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremli
     repeat(out).times(3).dedup().count()           RAISES   (the traversal budget, by design: 1M traversers)
     union(out,in).count()                             1.6
     union(out,in).dedup().count()                     1.9
-    coalesce(out.out, in).count()                    70.1   open
+    coalesce(out.out, in).count()                    70.1   TAKEN by item 2990 (2.7 ms)
     x2 outE.values(w).mean()                         16.6
     both.both.dedup().count()                         2.0
     as(a).out.out select(a) dedup count               3.0

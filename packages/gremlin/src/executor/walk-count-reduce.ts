@@ -210,7 +210,7 @@ export const fold = (
 };
 
 /** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */
-const bare = (step: Step, allowed: readonly string[] = []): boolean =>
+export const bare = (step: Step, allowed: readonly string[] = []): boolean =>
   Object.entries(step).every(
     ([f, v]) =>
       f === 'kind' ||
@@ -220,7 +220,7 @@ const bare = (step: Step, allowed: readonly string[] = []): boolean =>
   );
 
 /** A bare `V()` and an optional single-label `hasLabel`: the start label and the index after them. */
-const headOf = (
+export const headOf = (
   steps: readonly Step[],
 ): { label: string | undefined; next: number } | undefined => {
   const [source, maybeLabel] = steps;
