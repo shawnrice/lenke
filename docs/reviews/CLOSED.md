@@ -134151,6 +134151,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2945: FIXED (CI) — the WALL-CLOCK wiring tests of items 2922 and 2942 are replaced by machine-independent ones: item 2942's failed CI twice (the shared runners took 545-1244 ms for a rewritten walk a workstation answers in ~150, against a 350 ms budget)
+
+### WHY A CLOCK WAS THE WRONG INSTRUMENT
+
+A route choice is answer-equivalent, so its wiring is invisible to every answer test, and both items pinned it with a
+dense fixture under a time budget. On a workstation the arms were several-fold apart. On GitHub's shared runners the
+FAST arm alone took 545-1244 ms. No budget separates the arms on hardware whose speed varies by 3-8x between runs,
+so the test was a coin toss on CI.
+
+### THE REPLACEMENTS
+
+- Gremlin (item 2942): `normalizePlanForRun` (`packages/gremlin/src/executor/index.ts`) is the normalization chain
+  `run` applies, now one exported function that `run` calls. The test reads the plan `run` routes on and asserts it
+  carries the value spellings. Removing the pass from the chain fails it.
+- GQL (item 2922): `orderedLevelRowsRunsForTest` (`chain-fold-levels.ts`) counts level-walk ordered pages, as item
+  2887's compaction counter does. A 2-hop far-only page must move it by one, and a page reading the start must not.
+  Removing the 2-hop wiring fails it. The dense 250- and 350-per-layer fixtures are gone, which also takes seconds
+  off both suites.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3287 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2464 / 0.
+
 ## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: `repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms, and a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms
 
 ### FOUND BY a third TS Gremlin chain census (`packages/native/gremlin-census-2944.ts`)

@@ -2120,6 +2120,17 @@ const EDGE_TO_FAR: Readonly<Record<string, 'inV' | 'outV'>> = { outE: 'inV', inE
  * so there is no other step that could bind or read a tag. Nothing downstream observes it.
  */
 /**
+ * THE PLAN-NORMALIZATION CHAIN `run` APPLIES, in order, exported so a test can see what `run` will route on (item
+ * 2945). Item 2942 first pinned its own pass's wiring with a WALL-CLOCK budget, which failed CI twice: the shared
+ * runners took 545-1244 ms for what a workstation does in ~150. A route choice is answer-equivalent, so its wiring
+ * needs evidence that does not depend on the machine; reading the plan `run` routes on is that evidence.
+ */
+export const normalizePlanForRun = (plan: Plan): Plan =>
+  normalizeDepth1SimplePath(
+    normalizeDirectedOtherV(normalizeCoalesceIdentity(normalizeKeyedOrderAndDedupe(plan))),
+  );
+
+/**
  * Does `step` carry exactly these fields (and `kind`)? A scope, a legacy config or labels make it another step. A
  * field holding `undefined` says nothing: builders spread optional config in (`order` always carries `scope`), and
  * the first version of this check read those as present, so the rewrite never fired.
@@ -3378,9 +3389,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // `normalizeCoalesceIdentity` RUNS FIRST so the later passes see an `optional` step rather than
   // a `coalesce` wrapping one — the two-arm form IS `optional` (item 1990), and normalising it early
   // is what lets it reach `optional`'s own fused rungs at all.
-  const planned = normalizeDepth1SimplePath(
-    normalizeDirectedOtherV(normalizeCoalesceIdentity(normalizeKeyedOrderAndDedupe(plan))),
-  );
+  const planned = normalizePlanForRun(plan);
 
   /*
    * A ONE-HOP `cyclicPath()` ANSWERS THE WHOLE PLAN HERE, BEFORE THE PATH DECISION — and that

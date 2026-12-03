@@ -25,7 +25,7 @@ import {
   traversal,
   values,
 } from '../index.js';
-import { normalizeKeyedOrderAndDedupe } from './index.js';
+import { normalizeKeyedOrderAndDedupe, normalizePlanForRun } from './index.js';
 
 const ROWS: Record<string, unknown>[] = [
   { n: 3, k: 1 },
@@ -144,62 +144,26 @@ describe('element-keyed order / dedupe rewritten to value spellings (item 2942)'
 });
 
 /**
- * THE WIRING, which no answer can show (the rewrite is answer-equivalent): `run` must apply the pass. Measured as
- * COST on a dense three-layer fixture, 250 x 250 x 250 complete: 15.6M two-hop paths, 125k edges. Measured at 150
- * per layer first: rewritten 35-40 ms, as written 118-207 ms, too close for a budget; both scale with the paths, so
- * at 250 the as-written walk is ~0.5-1 s and the rewritten one ~150 ms, against a 450 ms budget.
+ * THE WIRING, which no answer can show (the rewrite is answer-equivalent): `run` must apply the pass. Read from the
+ * plan `run` routes on (`normalizePlanForRun`, item 2945). This was a WALL-CLOCK budget on a dense fixture at item
+ * 2942, and it failed CI twice: the shared runners took 545-1244 ms for a rewritten walk a workstation answers in
+ * ~150, so no budget separates the arms there. A machine-independent check replaces it.
  */
-describe('run applies the rewrite (item 2942)', () => {
-  const dense = new Graph();
-  const W = 250;
+describe('run applies the rewrite (items 2942, 2945)', () => {
+  test('the plan run routes on carries the value spellings', () => {
+    const ordered = normalizePlanForRun(
+      traversal(V(), out('E'), out('E'), order().by('n', Order.desc), limit(3), values('n')),
+    );
+    const deduped = normalizePlanForRun(traversal(V(), out('E'), dedupe().by('k'), count()));
 
-  for (const layer of ['a', 'b', 'c']) {
-    for (let i = 0; i < W; i += 1) {
-      dense.addVertex({
-        id: `${layer}${i}`,
-        labels: [layer.toUpperCase()],
-        properties: { n: i, k: i % 7 },
-      });
-    }
-  }
-
-  for (const [from, to] of [
-    ['a', 'b'],
-    ['b', 'c'],
-  ]) {
-    for (let i = 0; i < W; i += 1) {
-      for (let j = 0; j < W; j += 1) {
-        dense.addEdge({
-          id: `${from}${i}-${to}${j}`,
-          from: dense.getVertexById(`${from}${i}`)!,
-          to: dense.getVertexById(`${to}${j}`)!,
-          labels: ['E'],
-          properties: {},
-        });
-      }
-    }
-  }
-
-  test('order().by(n, desc).limit(3).values(n) over 15.6M paths', () => {
-    expect(
-      toArray(
-        traversal(
-          V(),
-          hasLabel('A'),
-          out('E'),
-          out('E'),
-          order().by('n', Order.desc),
-          limit(3),
-          values('n'),
-        ),
-        dense,
-      ),
-    ).toStrictEqual([249, 249, 249]);
-  }, 350);
-
-  test('dedupe().by(k).count() over 15.6M paths', () => {
-    expect(
-      toArray(traversal(V(), hasLabel('A'), out('E'), out('E'), dedupe().by('k'), count()), dense),
-    ).toStrictEqual([7]);
-  }, 350);
+    expect(ordered.steps.map((s) => s.kind)).toEqual([
+      'V',
+      'out',
+      'out',
+      'values',
+      'order',
+      'take',
+    ]);
+    expect(deduped.steps.map((s) => s.kind)).toEqual(['V', 'out', 'values', 'dedupe', 'count']);
+  });
 });

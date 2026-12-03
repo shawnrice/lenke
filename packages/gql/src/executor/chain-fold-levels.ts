@@ -2500,6 +2500,17 @@ export const detectChainStartGroupedFold = (
   };
 };
 
+/** How many times a level-walk ordered page ran: a test's machine-independent evidence of the route (item 2945). */
+let levelRowsRuns = 0;
+
+/**
+ * TEST ONLY: how many level-walk ordered pages have run in this process. Item 2922 first pinned the 2-hop wiring with
+ * a WALL-CLOCK budget, and a sibling budget in the Gremlin suite failed CI twice on the shared runners; a route
+ * choice is answer-equivalent, so its evidence must not depend on the machine (item 2887's compaction counter is
+ * the precedent).
+ */
+export const orderedLevelRowsRunsForTest = (): number => levelRowsRuns;
+
 /**
  * `MATCH <chain> [WHERE <far only>] RETURN <far only> ORDER BY … LIMIT n` from the LEVEL WALK (item 2920):
  * every path ending at the same far vertex yields the SAME row when the projection reads only that
@@ -2580,6 +2591,7 @@ export const orderedLevelRows = (
   const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: cap };
 
   return (graph: Graph, params: Params) => {
+    levelRowsRuns += 1;
     const { u, order } = levelWalk(
       graph,
       levels,

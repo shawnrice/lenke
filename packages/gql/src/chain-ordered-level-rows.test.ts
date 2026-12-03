@@ -15,6 +15,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { orderedLevelRowsRunsForTest } from './executor/chain-fold-levels.js';
 import { compileLinear } from './executor/rewrites.ts';
 import { query } from './index.js';
 import { parse } from './parser.ts';
@@ -154,47 +155,23 @@ describe('a far-only ordered page from the level walk (item 2920)', () => {
 });
 
 /**
- * THE 2-HOP WIRING, which no answer can show: the level walk and the path sweep return the same page, under the
- * same route name. So this measures COST on a dense 3-layer fixture, 350 x 350 x 350 complete: 42,875,000
- * two-hop paths but only 245,000 edges. The sweep visits every path (measured at item 2922: 768 ms for 250 per
- * layer, so ~2.1 s here); the level walk visits every edge once (11 ms at 250). A first version of this test at 250
- * per layer with a 1500 ms budget PASSED with the wiring removed, so the budget below is 500 ms: ~4x under the
- * sweep and ~20x over the walk.
+ * THE 2-HOP WIRING, which no answer can show: the level walk and the path sweep return the same page under the same
+ * route name. Evidence that the level walk RAN is `orderedLevelRowsRunsForTest`, which moves once per level-walk page
+ * (item 2945). This was a WALL-CLOCK budget on a dense fixture at item 2922; a sibling budget in the Gremlin suite
+ * failed CI twice on the shared runners, so the route is now read without a clock.
  */
-describe('a 2-hop far-only ordered page does not sweep the paths (item 2922)', () => {
-  const dense = new Graph();
-  const W = 350;
+describe('a 2-hop far-only ordered page runs the level walk (items 2922, 2945)', () => {
+  test('the level-walk counter moves for a 2-hop page, and not for a page reading the start', () => {
+    const hop2 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
+    const before = orderedLevelRowsRunsForTest();
 
-  for (const layer of ['a', 'b', 'z']) {
-    for (let i = 0; i < W; i += 1) {
-      dense.addVertex({ id: `${layer}${i}`, labels: ['P'], properties: { n: i } });
-    }
-  }
+    run(`${hop2}RETURN z.n AS n ORDER BY n DESC LIMIT 3`);
 
-  for (const [from, to] of [
-    ['a', 'b'],
-    ['b', 'z'],
-  ]) {
-    for (let i = 0; i < W; i += 1) {
-      for (let j = 0; j < W; j += 1) {
-        dense.addEdge({
-          id: `${from}${i}-${to}${j}`,
-          from: dense.getVertexById(`${from}${i}`)!,
-          to: dense.getVertexById(`${to}${j}`)!,
-          labels: ['E'],
-          properties: {},
-        });
-      }
-    }
-  }
+    const afterFarOnly = orderedLevelRowsRunsForTest();
 
-  test('RETURN z.n ORDER BY z.n DESC LIMIT 3 over 42.9M paths', () => {
-    const rows = query(
-      dense as never,
-      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN z.n ORDER BY z.n DESC LIMIT 3',
-    );
+    run(`${hop2}RETURN a.n AS an, z.n AS n ORDER BY n DESC, an LIMIT 3`);
 
-    // Each z in the last layer ends W * W paths, so the top of the page is z349's row, repeated.
-    expect(rows).toStrictEqual([{ 'z.n': 349 }, { 'z.n': 349 }, { 'z.n': 349 }]);
-  }, 500);
+    expect(afterFarOnly).toBe(before + 1);
+    expect(orderedLevelRowsRunsForTest()).toBe(afterFarOnly);
+  });
 });
