@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3048: SHIPPED (~1.4-1.5x + ALLOCATIONS, TS GQL) — the level fold's `count(DISTINCT x)` / `sum` / `avg(DISTINCT x)` key their seen-set by `objectKeyInterner` instead of a `valueKey` string per reached vertex: ~171,500 -> 2-4 strings per query, and 28-31 -> 18-19 ms at one hop, 44-49 -> 32-34 at three (200,000 nodes)
+
+### LOCATED (item 3044's technique)
+
+A temporary call counter plus one stack trace in `valueKey`, in the BUILT bundle (the source was restored before the
+measurement), gave 171,428 calls per query, all from `foldLevel` (`chain-fold-levels.ts`). That is the two `seen`
+sites: `sum` / `avg DISTINCT` (behind `typeof cell === 'number'`) and `count DISTINCT` (any value). Each built a key
+string per reached vertex with a non-null key, only to test set membership. Item 3045's census had priced this row.
+
+### THE CHANGE
+
+`seen` is a `Set<unknown>` keyed by `objectKeyInterner`, the equivalence every sibling rung in the file uses:
+
+- a primitive is its own key: SameValueZero merges `0` / `-0` and `NaN`, and keeps `1` / `'1'` apart, as `valueKey`
+  does;
+- a list or map interns by its `valueKey` once per distinct value.
+
+### MEASURED (median of 11 warm reps, two alternated rounds, the arms rebuilt each time)
+
+```text
+                                              strings/query       r1 PRE / POST     r2 PRE / POST
+    1h count(DISTINCT z.k)                    171,517 -> 2        31.3 / 19.4       27.7 / 18.2
+    3h count(DISTINCT z.k)                    171,519 -> 4        47.2 / 32.6       43.9 / 31.9
+    3h sum(DISTINCT z.k)                      171,519 -> 4        49.0 / 33.5       44.2 / 31.8
+    1h max(z.k)          (control)                  2 -> 2        23.5 / 21.9       19.0 / 20.6
+```
+
+### TEETH (`fold-distinct-keys.test.ts`, new, 5 tests)
+
+The far values split every equivalence: `1` / `'1'`, `true` / `'true'`, `0` / `-0`, `NaN` twice, two EQUAL lists, and
+an absent key. Three heads are compared against the general path (a both-ends conjunct that is always true). The
+one-hop count is pinned at 8, and `sum` / `avg (DISTINCT)` over `[1, 1, 0, -0, 2, 2, 3]` is pinned at 6 / 1.5.
+
+Mutants, 16G cap:
+
+- a `String(x)` key, which merges `1` / `'1'`: it SURVIVED the ten existing fold and distinct test files (1,103 pass),
+  and fails 4 of the new file;
+- a raw-value key: 8 fail across the existing files, and 3 of the new one.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8272 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3047: SHIPPED (35-72x, TS GQL) — item 2977's `withPrefix` takes a DISTINCT `WITH` of PROPERTY reads, whose rows are `RETURN DISTINCT`'s: `MATCH (a:P) WITH DISTINCT a.k AS k RETURN count(*)` 126 -> 3.1 ms, over one hop 1402 -> 19.4, and item 3026's single-element `count(DISTINCT [a.k])` (which normalizes to this spelling) 128 -> 3.6, at 200,000 nodes; identical answers
 
 ### THE GAP (item 3045's census row)
@@ -134316,7 +134358,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8256 / 0; gremli
     1h RETURN z.k, count(*)                           226 ms   (groupHopShortcut; the 3h form reads 40)  TAKEN item 3046 (32)
     MATCH (a:P) WITH DISTINCT a.k RETURN count(*)     157 ms   (RETURN DISTINCT a.k reads 6: a 26x spelling gap)  TAKEN item 3047 (3.1)
     2h RETURN DISTINCT z.k, a.k                     3,778 ms   (12.8M objects: a row enumeration)
-    count / sum (DISTINCT z.k), 1h and 3h            40-51 ms  (~171,500 valueKey strings each; a sibling of item 3044)
+    count / sum (DISTINCT z.k), 1h and 3h            40-51 ms  (~171,500 valueKey strings each; a sibling of item 3044)  TAKEN item 3048
 ```
 
 ## Item 3044: SHIPPED (ALLOCATIONS, TS GQL) — `chainGroupedLevels` keys its groups with `objectKeyInterner` instead of a `valueKey` STRING per keyed vertex: a three-hop `RETURN z.k, count(*)` creates 0 strings per query instead of 171,519. Peak memory UNCHANGED (~3 MiB, the strings die young). Time likely ~15% (median ~39 -> ~32 ms in 4 of 5 alternated pairs, one contrary), not claimed as proven

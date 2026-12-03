@@ -1406,7 +1406,10 @@ type FoldPass = {
 
 const foldLevel = (pass: FoldPass): unknown => {
   const { u, order, name, distinct, argFn, env, binding, farVar, gate } = pass;
-  const seen = distinct ? new Set<string>() : undefined;
+  // Item 3048: DISTINCT keys by `objectKeyInterner` (`valueKey`'s equivalence: SameValueZero merges `0` / `-0` and
+  // `NaN`), not a `valueKey` STRING per reached vertex: ~171,000 strings per `count(DISTINCT z.k)` at 200,000 nodes.
+  const seen = distinct ? new Set<unknown>() : undefined;
+  const distinctKey = objectKeyInterner();
   const isWeighted = name === 'sum' || name === 'avg';
   let total = 0;
   // The denominator for `avg`: the number of PATHS carrying a non-null value, which is exactly what
@@ -1468,7 +1471,7 @@ const foldLevel = (pass: FoldPass): unknown => {
       // here and on the general path folds from an initial `0`, and `0 + -0` is `0`, so no DISTINCT sum or average
       // can come out `-0` whichever is kept. (A `-0` hand-back was written first; its mutant was EQUIVALENT.)
       if (seen !== undefined) {
-        const key = valueKey(cell);
+        const key = distinctKey(cell);
 
         if (seen.has(key)) {
           continue;
@@ -1496,7 +1499,7 @@ const foldLevel = (pass: FoldPass): unknown => {
         // MULTIPLICITY, NOT ONE PER VERTEX: `count(x)` tallies one per PATH.
         total += mult;
       } else {
-        const key = valueKey(cell);
+        const key = distinctKey(cell);
 
         if (!seen.has(key)) {
           seen.add(key);
