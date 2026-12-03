@@ -392,10 +392,22 @@ describe('every fast-path detector fires for its own shape', () => {
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.k AS k, sum(d.n) AS s',
       ['chainGroupedFoldLevels'],
     ],
+    // Item 2926: a COMPUTED key on one chain node with count(*) is `chainGroupedLevels`' (it took the item 2925
+    // fold for one item, and the per-path walk before that).
     [
-      'a COMPUTED far key with count(*) takes the level fold, beside the path walk (chain)',
+      'a COMPUTED far key with count(*) takes the grouped levels, beside the path walk (chain)',
       'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN d.n % 3 AS k, count(*) AS c',
-      ['chainGroupedCount', 'chainGroupedFoldLevels'],
+      ['chainGroupedCount', 'chainGroupedLevels'],
+    ],
+    [
+      'a COMPUTED start key with count(*) takes the grouped levels, beside the path walk (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.n % 3 AS k, count(*) AS c',
+      ['chainGroupedCount', 'chainGroupedLevels'],
+    ],
+    [
+      'a key reading TWO chain nodes stays on the path walk (chain)',
+      'MATCH (a:L)-[:R]->(b:L)-[:R]->(c:L)-[:R]->(d:L) RETURN a.n + d.n AS k, count(*) AS c',
+      ['chainGroupedCount'],
     ],
     [
       'a grouped SUM over a START key stays off (chain)',

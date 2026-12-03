@@ -1387,23 +1387,33 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
    * to the per-path walk at 60-66 ms against 1-2 for the start key (20,000 x 6). Native item 2731 answers
    * the middle key the same way (`prefix(x) * suffix(x)`).
    */
-  if (keySource?.kind !== 'prop' || chain.pattern.start.variable === undefined) {
+  /*
+   * A COMPUTED KEY TOO, since item 2926: any expression reading exactly ONE chain node's variable is a function
+   * of that vertex alone, so every walk through it lands in the same group, exactly as with a property. It is
+   * compiled and evaluated once per vertex with a NON-ZERO count (a vertex no walk reaches yields no row on the
+   * general path, so its key is never evaluated there either). A plain property keeps `propOf`.
+   * `MATCH (a)-…->(z) RETURN a.n % 10 AS g, count(*)` took `chainGroupedCount`'s per-path walk, ~870 ms at
+   * three hops.
+   */
+  const startVar = chain.pattern.start.variable;
+  const keyReads = keySource === undefined ? undefined : freePredicateVars(keySource);
+
+  if (keySource === undefined || startVar === undefined || keyReads?.size !== 1) {
     return null;
   }
 
-  let at = -1;
+  const [keyVar] = keyReads;
+  const at =
+    keyVar === startVar
+      ? 0
+      : chain.pattern.segments.findIndex((seg) => seg.node.variable === keyVar) + 1;
 
-  if (keySource.variable === chain.pattern.start.variable) {
-    at = 0;
-  } else {
-    at = chain.pattern.segments.findIndex((seg) => seg.node.variable === keySource.variable) + 1;
-  }
-
-  if (at <= 0 && keySource.variable !== chain.pattern.start.variable) {
+  if (at <= 0 && keyVar !== startVar) {
     return null;
   }
 
-  const { key } = keySource;
+  const propKey = keySource.kind === 'prop' ? keySource.key : undefined;
+  const keyFn = propKey === undefined ? compileExpr(keySource) : undefined;
   const { keyCol, countAt } = picked;
   const countItem = shape.ret.projection.items[countAt];
   // THE ALIAS WINS WHEN THERE IS ONE — `count(*) AS c` names the column `c`, and `columnName`
@@ -1425,6 +1435,8 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
   return (graph: Graph, params: Params) => {
     const { f, order } = keyedWalkCounts(graph, chain.levels, chain.startLabel, at);
     const groups = new Map<string, { key: unknown; n: number }>();
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
 
     for (let v = 0; v < order.length; v += 1) {
       // A ZERO COUNT IS NOT A GROUP: a start with no matching chain contributes no row on the
@@ -1433,7 +1445,15 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
         continue;
       }
 
-      const kv = propOf(order[v], key);
+      let kv: unknown;
+
+      if (keyFn === undefined) {
+        kv = propOf(order[v], propKey!);
+      } else {
+        binding.set(keyVar, order[v]);
+        kv = keyFn(env);
+      }
+
       const kk = valueKey(kv);
       const seen = groups.get(kk);
 

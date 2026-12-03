@@ -134151,7 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2925: SHIPPED (140-280x, TS GQL) — a grouped aggregate keyed AND folded on the FAR node of a 3+-segment chain comes from the level walk (`chainGroupedFoldLevels`): `RETURN z.k AS g, sum(z.n)` 2075-2088 -> 7.3-7.8 ms, `count(z.k)` 1921-1923 -> 8.4-9.9, a COMPUTED key `z.n % 10 AS g, count(*)` 1063-1095 -> 6.6-7.7, `avg` + `max` together 2239-2278 -> 10.7-11.4, behind a far `WHERE` 2059-2095 -> 6.9-7.4. OPEN: a computed START key (`a.n % 10 AS g, count(*)`, 851-894 ms on `chainGroupedCount`'s path walk) and the 2-hop twins
+## Item 2926: SHIPPED (120-330x, TS GQL) — `chainGroupedLevels` groups by a COMPUTED key reading one chain node, not only a property: 3-hop `RETURN a.n % 10 AS g, count(*)` 857-870 -> 7.0-7.1 ms, a middle-node key 869-918 -> 7.9-8.6, the `LET g = a.n % 10 … GROUP BY g` spelling 2153-2165 -> 6.2-6.7, 2-hop 229-234 -> 5.8-6.2. A key reading TWO nodes (`(a.n + z.n) % 10`) still walks the paths (1086-1135, unchanged)
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainGroupedLevels`)
+
+The rung resolved its key to `<node>.<prop>` and read it with `propOf`. A key reading exactly ONE chain node's
+variable (`freePredicateVars`) is a function of that vertex alone, so every walk through the vertex lands in the
+same group, exactly as with a property. Such a key is now compiled and evaluated once per vertex with a NON-ZERO
+walk count, bound to the vertex at its chain position. A vertex no walk reaches yields no row on the general path,
+so its key is never evaluated there either. A plain property keeps `propOf`. Grouping still compares by
+`valueKey`, the general path's equivalence.
+
+Item 2925's `chainGroupedFoldLevels` took the computed FAR-key `count(*)` shape for one item. That shape now
+belongs to this rung, which is built first, and its route case moved with it.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; group counts identical)
+
+```text
+                                                   PRE              POST
+    x3 RETURN a.n % 10 AS g, count(*)               870.2 /  857.2   7.1 / 7.0
+    x3 RETURN b.n % 10 AS g, count(*)               917.6 /  868.5   8.6 / 7.9
+    x3 LET g = a.n % 10 RETURN g, count(*) GROUP BY g  2153.2 / 2165.0   6.2 / 6.7
+    x2 RETURN a.n % 10 AS g, count(*)               229.0 /  234.2   6.2 / 5.8
+    x3 RETURN a.k AS g, count(*)  (ctl)               4.7 /    4.8   5.5 / 5.0
+    x3 RETURN (a.n + z.n) % 10 …  (declines)       1135.3 / 1086.4  1125.4 / 1129.2
+```
+
+### TEETH
+
+`chain-grouped-levels-computed-key.test.ts` (new): eight computed keys (arithmetic, a null-propagating `k + 1`,
+booleans, `IS NULL`, `toString`, `size`, `coalesce`, and a `CASE` yielding either `[1, 2]` or the look-alike
+`'[n1,n2,]'`) on the start, a middle node and the far node, at 2 and 3 hops. Each asserts the rung fires and
+compares as a multiset with the general path. Also tested:
+
+- three ordered / windowed forms, positionally;
+- the `LET … GROUP BY` form;
+- non-vacuity (the CASE key really yields both look-alikes, as two groups);
+- the two-node decline.
+
+`routes-fired.test.ts`: the computed far-key case now names `chainGroupedLevels`, with a computed start-key case and
+a two-node key that stays on `chainGroupedCount`.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6138 / 0):
+
+```text
+    key reading two variables admitted         2 fail
+    key bound to the START regardless of at   36 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6138 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
+## Item 2925: SHIPPED (140-280x, TS GQL) — a grouped aggregate keyed AND folded on the FAR node of a 3+-segment chain comes from the level walk (`chainGroupedFoldLevels`): `RETURN z.k AS g, sum(z.n)` 2075-2088 -> 7.3-7.8 ms, `count(z.k)` 1921-1923 -> 8.4-9.9, a COMPUTED key `z.n % 10 AS g, count(*)` 1063-1095 -> 6.6-7.7, `avg` + `max` together 2239-2278 -> 10.7-11.4, behind a far `WHERE` 2059-2095 -> 6.9-7.4. ~~OPEN: a computed START key (`a.n % 10 AS g, count(*)`, 851-894 ms on `chainGroupedCount`'s path walk)~~ FIXED at item 2926 (7 ms); OPEN: the 2-hop twins
 
 ### FOUND BY the census of grouped far-keyed shapes after item 2924
 
