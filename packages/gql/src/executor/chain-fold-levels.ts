@@ -1,6 +1,6 @@
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Expr, NodePattern, PathPattern, RelPattern } from '../ast.js';
+import type { Clause, Expr, NodePattern, PathPattern, Projection, RelPattern } from '../ast.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
@@ -3586,5 +3586,136 @@ export const detectChainStartGroupedEdgeCount = (
 
       return row;
     });
+  };
+};
+
+/** Is this projection item the bare variable `name`, unaliased or aliased to itself? */
+const bareVarItem = (item: { expr: Expr; alias?: string }, name: string): boolean =>
+  item.expr.kind === 'var' && item.expr.name === name && (item.alias ?? name) === name;
+
+/** `DISTINCT <start>, <far>` and nothing else: no `*`, no sort, no page. */
+const isDistinctPair = (wp: Projection, startVar: string, farVar: string): boolean =>
+  wp.distinct &&
+  !wp.star &&
+  wp.items.length === 2 &&
+  (wp.orderBy?.length ?? 0) === 0 &&
+  wp.skip === undefined &&
+  wp.limit === undefined &&
+  wp.items.some((item) => bareVarItem(item, startVar)) &&
+  wp.items.some((item) => bareVarItem(item, farVar));
+
+/** One plain `count(*)` and nothing else. */
+const isLoneStarCount = (rp: Projection): boolean => {
+  const [only] = rp.items;
+
+  return (
+    !rp.distinct &&
+    !rp.star &&
+    rp.items.length === 1 &&
+    rp.groupBy === undefined &&
+    (rp.orderBy?.length ?? 0) === 0 &&
+    rp.skip === undefined &&
+    rp.limit === undefined &&
+    only.expr.kind === 'func' &&
+    only.expr.name === 'count' &&
+    only.expr.star &&
+    !only.expr.distinct
+  );
+};
+
+/**
+ * Item 2982: `MATCH <plain chain> WITH DISTINCT <start>, <far> RETURN count(*)` — the number of DISTINCT (start, far)
+ * pairs joined by at least one walk. Per start, a level-by-level frontier deduped by an epoch stamp gives exactly the
+ * far vertices some walk reaches (reachability needs no multiplicity), so the count is the sum of the final
+ * frontiers' sizes: O(Σ frontier · degree) and no row, where the general path built one binding per WALK and deduped
+ * them (1.2 s for 800,000 walks). Declined: a `WHERE` anywhere, any other `WITH` item, an alias, `ORDER BY` / paging,
+ * and any `RETURN` but one `count(*)`.
+ */
+export const detectChainDistinctPairCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const [m, w, ret] = clauses;
+  const [, , cret] = compiled;
+
+  if (
+    clauses.length !== 3 ||
+    m === undefined ||
+    w?.kind !== 'with' ||
+    w.where !== undefined ||
+    ret?.kind !== 'return' ||
+    cret?.kind !== 'return'
+  ) {
+    return null;
+  }
+
+  const shape = chainShapeOf(m, 2);
+
+  if (shape === null) {
+    return null;
+  }
+
+  const { levels, startLabel, pattern } = shape;
+  const startVar = pattern.start.variable;
+  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
+
+  if (
+    startVar === undefined ||
+    farVar === undefined ||
+    startVar === farVar ||
+    !isDistinctPair(w.projection, startVar, farVar) ||
+    !isLoneStarCount(ret.projection)
+  ) {
+    return null;
+  }
+
+  const [{ name: outName }] = cret.projection.items;
+
+  return (graph: Graph) => {
+    const tables = levels.map((level) => csrFor(graph, !level.forward, [level.type]));
+    const [{ order }] = tables;
+    const n = order.length;
+    const stamp = new Int32Array(n);
+    let epoch = 0;
+    let frontier: number[] = [];
+    let next: number[] = [];
+    let total = 0;
+
+    for (let s = 0; s < n; s += 1) {
+      if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+        continue;
+      }
+
+      frontier.length = 0;
+      frontier.push(s);
+
+      for (const [i, { off, nbr }] of tables.entries()) {
+        const want = levels[i].label;
+
+        epoch += 1;
+        next.length = 0;
+
+        for (const v of frontier) {
+          for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+            const x = nbr[k];
+
+            if (stamp[x] !== epoch && (want === undefined || order[x].labels.has(want))) {
+              stamp[x] = epoch;
+              next.push(x);
+            }
+          }
+        }
+
+        [frontier, next] = [next, frontier];
+
+        if (frontier.length === 0) {
+          break;
+        }
+      }
+
+      total += frontier.length;
+    }
+
+    return [{ [outName]: total }];
   };
 };

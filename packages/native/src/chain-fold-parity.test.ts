@@ -187,6 +187,18 @@ suite('chain fold family: TS vs native (item 2937)', () => {
     queries.push(`${match} WHERE a.n > 4 RETURN z.n AS n ORDER BY n LIMIT 9`);
   }
 
+  // Item 2982: distinct (start, far) pairs of a chain.
+  for (const chain of [
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
+    'MATCH (a:Q)<-[:E]-(b)-[:E]->(z)',
+    'MATCH (a)-[:E]->(b:Q)-[:E]->(c)-[:E]->(z:P)',
+  ]) {
+    queries.push(
+      `${chain} WITH DISTINCT a, z RETURN count(*) AS c`,
+      `${chain} WITH DISTINCT z, a RETURN count(*) AS c`,
+    );
+  }
+
   // Item 2973: chains whose RELATIONSHIP variables are read — aggregates over the last edge, and edge filters.
   for (const match of [
     'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P)',

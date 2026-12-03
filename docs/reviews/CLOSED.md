@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538, a grouped var-length `{1,2}` 198, a 2-hop `EXISTS` filter 93
+
+### FOUND BY a third TS GQL census (`packages/native/gql-census-2982.ts`, 50,000 nodes, fanout 4)
+
+```text
+    UNION ALL grouped                     29.1
+    EXISTS 1-hop filter count             16.1
+    EXISTS 2-hop filter count             92.6   open
+    NOT EXISTS 1-hop grouped              16.2
+    var-length 1..2 grouped              198.4   open
+    var-length 1..3 count                  3.1
+    collect per start (2h)                34.7
+    two-pattern join count                 1.9
+    CALL subquery count per a            RAISES  (the census's own Cypher spelling `CALL { WITH a … }`; ISO's
+                                                  is `CALL (a) { … }`. Not an engine defect)
+    2h count(DISTINCT a) grouped z.k     718.4   open (a per-group set of starts)
+    2h DISTINCT pairs count             1206.8   <- THIS ITEM
+    2h min(a.n) grouped by z.k           538.4   open (a forward extremum propagation would answer it)
+```
+
+### THE CHANGE (`detectChainDistinctPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+For each start, a level-by-level frontier over the cached `csrFor` tables, deduped with an epoch stamp (one
+`Int32Array`, an epoch per level). The final frontier is exactly the set of far vertices SOME walk reaches, because
+reachability needs no multiplicity. The count is the sum of the final frontiers' sizes: O(Σ frontier · degree), and
+no row. The general path built a binding per WALK and deduped them.
+
+Admitted: a plain `chainShapeOf` chain, `WITH DISTINCT <start>, <far>` (either order, unaliased, nothing else), and
+`RETURN count(*)`. It shares the `chainStartGroupedFold` slot with item 2979's three-clause shape.
+
+### MEASURED (TS GQL, `gql-census-2982.ts`, row ALONE, arms alternated)
+
+```text
+                              PRE              POST
+    2h DISTINCT pairs count   1140.5 / 1117.5  43.7 / 41.5    answers identical
+    3h max(z.n)  (ctl)           4.7 / 7.2      5.2 / 4.7
+```
+
+The census fixture gives every walk its own pair (800,000 both ways), so it measures the walk but not the dedup.
+The DEDUP is exercised by the unit fixture, where pairs are strictly fewer than walks (asserted).
+
+### TEETH
+
+`distinct-pair-count.test.ts` covers six chains, both item orders, a non-vacuity test, and a route test with six
+declines. The chains include `in` hops, `E|F` over a two-type edge, and four hops. The fixture has repeated
+reaches, a self-loop, a parallel pair and edgeless vertices. Each chain is compared against the general path,
+reached by a vacuous `WHERE`.
+
+Mutants, 16G cap:
+
+```text
+    no dedup (counts walks)   9 fail     level label ignored     4 fail
+    start label ignored       2 fail     epoch not per level    11 fail
+    direction flipped         6 fail     far item unchecked      1 fail
+```
+
+THE PARITY MATRIX gains six distinct-pair rows: 1480 TS-vs-native, all equal.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6862 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 2958 / 0 before the parity rows. No Rust change.
+
 ## Item 2981: SHIPPED (~11x, TS GQL) — item 2973's edge chain GROUPED by a START key with `count(*)`, from a backward walk recurrence over the edge segments: `MATCH (a)-[r1:E]->(b)-[:E]->(z) WHERE r1.w > 2 RETURN a.k, count(*)` 403-421 -> 37-38 ms. The last census-2975 row; that census is DONE
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
