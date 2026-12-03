@@ -2210,6 +2210,42 @@ export const normalizeFoldUnfold = (plan: Plan): Plan => {
   return withSteps(plan, [...steps.slice(0, at), ...steps.slice(at + 2)]);
 };
 
+/**
+ * A bare `path()` RIGHT BEFORE a global `count()` is removed (item 2955): `path()` maps each traverser to exactly one
+ * path, so the count of paths IS the count of traversers. `out()x3.path().count()` built 3.2M path objects to
+ * return one number (1108 ms); without them it is the count shortcut's closed form. Native did this at item 2659.
+ *
+ * ONLY A BARE `path()`: a `by` modulator projects each element, and that projection is what a later step would
+ * see, so a `path().by(k)` keeps its step. `count(local)` counts WITHIN each path (its length), so only a global
+ * count admits. `readsPath` is RECOMPUTED, the one direction `rewritten` does not cover (as
+ * `normalizeDepth1SimplePath` does): a plan whose only path reader was this step no longer tracks paths at all,
+ * which is what lets the count rungs take it.
+ */
+export const normalizePathBeforeCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex((s, i) => {
+    const next = steps[i + 1];
+
+    return (
+      s.kind === 'path' &&
+      (s.bys ?? []).length === 0 &&
+      next?.kind === 'count' &&
+      next.scope !== 'local'
+    );
+  });
+
+  if (at < 1) {
+    return plan;
+  }
+
+  const rewrittenSteps = [...steps.slice(0, at), ...steps.slice(at + 1)];
+
+  return {
+    ...rewritten(plan, rewrittenSteps),
+    readsPath: rewrittenSteps.some(stepReadsPath),
+  };
+};
+
 /** A global reducer: its answer is one value however many traversers reach it. */
 const isGlobalReducer = (step: Step): boolean => {
   if (step.kind === 'groupCount') {
@@ -2275,7 +2311,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
   normalizeDepth1SimplePath(
     normalizeDirectedOtherV(
       normalizeCoalesceIdentity(
-        normalizeKeyedOrderAndDedupe(normalizeRepeatUnderReducer(normalizeFoldUnfold(plan))),
+        normalizeKeyedOrderAndDedupe(
+          normalizeRepeatUnderReducer(normalizePathBeforeCount(normalizeFoldUnfold(plan))),
+        ),
       ),
     ),
   );

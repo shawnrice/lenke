@@ -134151,7 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: `as(a).both().both().select(a).groupCount()` 802 ms (the tagged rung declines `both`), `groupCount().by(traversal(values(k)))` 1550, `dedup().values(n).sum()` 985, `path().count()` 1108, `simplePath().count()` 1269, `where(neq(a)).count()` 249
+## Item 2955: SHIPPED (TS Gremlin) — a bare `path()` right before a global `count()` is removed, the TS twin of native's item 2659: `out()x3.path().count()` 1100-1127 -> 0.0 ms (the count's closed form)
+
+### THE REWRITE (`normalizePathBeforeCount`, in `normalizePlanForRun`)
+
+`path()` maps each traverser to exactly one path, so a count of paths is a count of traversers. The TS engine
+built 3.2M path objects to return one number.
+
+- ONLY A BARE `path()`: a `by` modulator projects each element, so `path().by(k)` keeps its step.
+- ONLY A GLOBAL `count()`: `count(local)` counts within each path, which is its length.
+- NOT the first step.
+- `readsPath` IS RECOMPUTED (`rewrittenSteps.some(stepReadsPath)`), because `rewritten` only ever inherits the
+  flag; `normalizeDepth1SimplePath` sets the precedent. A plan whose only path reader was this step stops
+  tracking paths, which is what lets the count rungs take it. A plan with another reader, such as an earlier
+  `simplePath()`, keeps the flag.
+
+### MEASURED (TS Gremlin, 50,000 nodes, fanout 4, each row ALONE in its own process, arms alternated)
+
+```text
+                             PRE              POST
+    x3 path().count()        1127.1 / 1100.1  0.0 / 0.0      answers identical
+    x3 values(n).max() (ctl)   36.3 /   38.1  36.7 / 36.3
+```
+
+### TEETH
+
+`path-before-count.test.ts` runs eight chains (one to three hops; `in`; `both` with a self-loop; a tag; a start
+label; an earlier `simplePath`; a values projection), each with and without a trailing `is(gt(10))`. Each must
+drop the step and equal the non-adjacent `path(), identity(), count()` oracle. Also tested:
+
+- the plan `run` routes on, including `readsPath` false and then true with a `simplePath`;
+- four declines.
+
+The Gremlin fuzzer's `pureVertexChain` takes `path().count()` as a third tail.
+
+Mutants, 16G cap, all caught: unwired 1, `path().by(k)` admitted 1, local count admitted 1, `readsPath` not
+recomputed 1, `path()` first admitted 1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6380 / 0; gremlin 3636 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2465 / 0. No Rust change.
+
+## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: `as(a).both().both().select(a).groupCount()` 802 ms (the tagged rung declines `both`), `groupCount().by(traversal(values(k)))` 1550, `dedup().values(n).sum()` 985, ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, `where(neq(a)).count()` 249
 
 ### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
 
@@ -134163,7 +134203,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     x3 has(n,gt) count()                             6.0
     x3 dedup().values(n).sum()                     984.5   open
     x3 limit(10).values(n)                           0.0
-    x3 path().count()                             1108.2   open (a count of paths is the walk count)
+    x3 path().count()                             1108.2   item 2955 (0.0)
     x3 simplePath().count()                       1269.4   open
     as(a) x2 where(neq(a)).count()                 249.0   open
     x2 project(n,k).by(n).by(k) limit 5              0.7

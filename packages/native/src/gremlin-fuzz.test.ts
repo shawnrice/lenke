@@ -811,7 +811,8 @@ const pureVertexChain = (r: () => number): Plan => {
     pick(r, [() => out(), () => in_(), () => both()])(),
   );
   const filter = r() < 0.5 ? simplePath() : cyclicPath();
-  const tail = r() < 0.5 ? [path()] : [count()];
+  // `path().count()` (item 2955) has `path()` REMOVED before the count, so it is a tail of its own.
+  const tail = pick(r, [[path()], [count()], [path(), count()]]);
 
   return traversal(V(), ...(steps as never[]), filter, ...(tail as never[]));
 };
