@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3043: SHIPPED (SPEED, TS GQL) — restores what item 3042's wrong-answer fix cost: arithmetic over an own form is null on a null-filled row, so `unoptionalizeForAggregate` admits it again. `OPTIONAL … RETURN sum(y.n * 2)` 245 -> 12 ms at 200,000 vertices (it read 11 before item 3042)
+
+### THE REGRESSION, measured on the item that caused it
+
+Item 3042 narrowed `bornHere` to a bare own variable or a property of one, and flagged arithmetic as unmeasured. Measured
+on 200,000 `:P` vertices, half with one out-edge, `MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y:P)`, best of the warm reps:
+
+```text
+                         pre-3042   3042 (HEAD)   this item
+    sum(y.n)  (control)     11         10.9          10.9
+    sum(y.n * 2)            11.1      ~241           11.8
+    max(y.n + 1)              -       ~234           11.8
+```
+
+### THE CHANGE (`nullPropagating` / `operandOk`, `rewrites.ts`)
+
+GQL arithmetic is null when ANY operand is null, and it absorbs without raising (`null + 'z'`, `null * true` and
+`-null` are all null, checked). So an `arith` or `neg` qualifies when:
+
+- AT LEAST ONE operand is an own form, the null source; `x.n + 1` has none and still counts every row;
+- EVERY operand is an own form, a property read or a numeric literal. All three are total, so no operand can RAISE on a
+  row the rewrite drops.
+
+### TEETH (`unoptionalize-aggregate-shape.test.ts`)
+
+- Four admitted shapes, checked at both the clause and the answer level.
+- Two with no own operand stay refused.
+- `coalesce(y.n, 0) + 1` is refused.
+- A RAISE-parity witness: `count(y.s + abs(x.s))`, where only the UNMATCHED row carries a string. The query must
+  raise, and dropping the OPTIONAL would answer 1.
+
+Mutants, 16G cap:
+
+| Mutant                  | Failures                                                                                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| no own operand required | 1                                                                                                                                   |
+| arithmetic off          | 1                                                                                                                                   |
+| `neg` off               | 1                                                                                                                                   |
+| any operand accepted    | 1 (the raise witness, added for it)                                                                                                 |
+| any literal accepted    | 0: EQUIVALENT, since null absorbs a non-numeric literal without raising; the guard stays as defensive and is documented in the test |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8254 / 0; gremlin 5544 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3042: WRONG ANSWER FIXED + SHIPPED (TS GQL) — `unoptionalizeForAggregate` dropped an OPTIONAL under `count(1)`, `sum(1)` and `count(coalesce(y.k, 0))`, losing the null-filled rows (answered 2, correct 4; Rust answers 4). And `count(<non-null literal>)` is now `count(*)`: three-hop `RETURN z.k, count(1)` ~60,000 -> 45 ms at 200,000 nodes (`count(*)` reads 51)
 
 ### FOUND WHILE PRICING A SPELLING
@@ -134198,7 +134242,7 @@ this clause binds", `freePredicateVars(arg) ⊆ ownVars`. Two kinds of argument 
 The test is now the property that matters: an argument qualifies only when it is PROVABLY null whenever this clause's
 variables are, meaning a bare own variable, or a property of one. That is narrower than before: an expression over own
 variables, such as `sum(y.n * 2)`, now keeps its OPTIONAL and the general path, which is correct and slower. It is
-unmeasured, and priced as a possible follow-up (admit null-PROPAGATING forms such as arithmetic over own properties).
+~~unmeasured, and priced as a possible follow-up~~ MEASURED AT 22x AND RESTORED by item 3043 (arithmetic over own forms is admitted again).
 
 ### TEETH
 

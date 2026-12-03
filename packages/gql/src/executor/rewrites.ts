@@ -2057,12 +2057,34 @@ export const unoptionalizeForAggregate = (clauses: readonly Clause[]): readonly 
    *
    *     MATCH (x:P) OPTIONAL MATCH (x)-[:E]->(y) RETURN count(1)   answered 2, CORRECT 4
    *
-   * Only a form that is PROVABLY null when this clause's variables are null qualifies: one of them bare, or a
-   * property of one (an absent element has no property).
+   * Only a form that is PROVABLY null when this clause's variables are null qualifies: one of them bare, a
+   * property of one (an absent element has no property), or arithmetic over such a form (item 3043).
    */
   const bornHere = (expr: Expr): boolean =>
     (expr.kind === 'var' && ownVars.has(expr.name)) ||
-    (expr.kind === 'prop' && ownVars.has(expr.variable));
+    (expr.kind === 'prop' && ownVars.has(expr.variable)) ||
+    nullPropagating(expr);
+  /*
+   * Item 3043: arithmetic is null when ANY operand is null, so `y.n * 2` is null on every null-filled row. Item
+   * 3042's narrowing had sent it to the general path: `sum(y.n * 2)` under OPTIONAL went 11 -> 245 ms at 200,000
+   * vertices. At least one operand must be an own form (the null source); every other operand must be one too, a
+   * NUMERIC literal, or a property read. Each of those is total, so no operand can RAISE on a row the rewrite drops.
+   */
+  const operandOk = (e: Expr): boolean =>
+    bornHere(e) || e.kind === 'prop' || (e.kind === 'lit' && typeof e.value === 'number');
+  const nullPropagating = (expr: Expr): boolean => {
+    if (expr.kind === 'neg') {
+      return bornHere(expr.expr);
+    }
+
+    if (expr.kind !== 'arith') {
+      return false;
+    }
+
+    const operands = [expr.head, ...expr.tail.map(([, e]) => e)];
+
+    return operands.some((e) => bornHere(e)) && operands.every((e) => operandOk(e));
+  };
   const nullBlind =
     !proj.star &&
     proj.groupBy === undefined &&

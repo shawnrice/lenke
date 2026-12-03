@@ -114,6 +114,45 @@ describe('item 2614: unoptionalizeForAggregate', () => {
     expect(after(`${OPT}RETURN sum(y.n) AS c`)).toBe('match,match,return');
   });
 
+  test('ITEM 3043: arithmetic over an own form is null on a null-filled row, so it is admitted', () => {
+    // Item 3042's narrowing sent these to the general path (sum(y.n * 2): 11 -> 245 ms at 200,000 vertices).
+    for (const [q, want] of [
+      [`${OPT}RETURN sum(y.n * 2) AS c`, 10],
+      [`${OPT}RETURN count(y.n + 1) AS c`, 1],
+      [`${OPT}RETURN count(y.n + x.n) AS c`, 1],
+      [`${OPT}RETURN count(-y.n) AS c`, 1],
+    ] as const) {
+      expect(after(q)).toBe('match,match,return');
+      expect(query(fixture(), q)).toEqual([{ c: want }]);
+    }
+
+    // No OWN operand means no null source: `x.n + 1` is non-null on the null-filled rows and counts all three.
+    expect(after(`${OPT}RETURN count(x.n + 1) AS c`)).toBe('match,match?,return');
+    expect(query(fixture(), `${OPT}RETURN count(x.n + 1) AS c`)).toEqual([{ c: 3 }]);
+    expect(after(`${OPT}RETURN count(1 + 2) AS c`)).toBe('match,match?,return');
+
+    // A non-arithmetic wrapper is not admitted, even over an own operand (coalesce is item 3042's witness).
+    expect(after(`${OPT}RETURN count(coalesce(y.n, 0) + 1) AS c`)).toBe('match,match?,return');
+    expect(query(fixture(), `${OPT}RETURN count(coalesce(y.n, 0) + 1) AS c`)).toEqual([{ c: 3 }]);
+  });
+
+  test('ITEM 3043 RAISE PARITY: an operand that can RAISE refuses, or a dropped row would hide the raise', () => {
+    // `abs('z')` raises. Only the UNMATCHED `lone` carries the string, so the raise lives on a null-filled row:
+    // dropping the OPTIONAL would answer 1 where the query must raise. A property read or a numeric literal cannot
+    // raise; a NON-numeric literal cannot either (`null + 'z'` is null), so that half of `operandOk` is defensive.
+    const g = new Graph();
+    const a = g.addVertex({ id: 'a', labels: ['P'], properties: { s: 1 } });
+    const b = g.addVertex({ id: 'b', labels: ['P'], properties: { s: 2 } });
+
+    g.addVertex({ id: 'lone', labels: ['P'], properties: { s: 'z' } });
+    g.addEdge({ id: 'e1', from: a, to: b, labels: ['E'], properties: {} });
+
+    const q = `${OPT}RETURN count(y.s + abs(x.s)) AS c`;
+
+    expect(after(q)).toBe('match,match?,return');
+    expect(() => query(g, q)).toThrow();
+  });
+
   test('A STAR COUNT anywhere in the projection refuses the whole rewrite', () => {
     expect(after(`${OPT}RETURN count(y) AS c, count(*) AS r`)).toBe('match,match?,return');
     // `count(*)` counts ROWS, so it sees the two null-filled ones; `count(y)` drops them.
