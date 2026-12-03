@@ -100,8 +100,10 @@ describe('far-variable level folds take a WHERE on the start (item 2936)', () =>
     expect(none).toStrictEqual({ s: 0, m: null });
   });
 
-  test('declines: a conjunct on a middle node, or on two nodes', () => {
-    for (const where of ['b.n > 3', 'a.n < z.n']) {
+  // A conjunct on ONE middle node is admitted since item 3000 (it gates its level; `chain-middle-gate.test.ts` pins
+  // the answers). What must still decline is a conjunct reading two nodes, middle or end.
+  test('declines: a conjunct on two nodes (a middle and the far node, or the two ends)', () => {
+    for (const where of ['b.n > z.n', 'a.n < z.n']) {
       expect(routes(`${H3}WHERE ${where} RETURN sum(z.n) AS s`)).not.toContain('chainFoldLevels');
     }
   });

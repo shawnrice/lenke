@@ -43,6 +43,11 @@ const shapes: [string, string][] = [
   ['UNWIND range count', 'UNWIND range(1, 200000) AS i RETURN count(*) AS c'],
   ['string key grouped 1h', 'MATCH (a:P)-[:E]->(b:P) RETURN toString(b.k) AS k, count(*) AS c'],
   ['2h sum(a.n * z.n) % ', `${H2}RETURN sum(a.n % 7 + z.n % 5) AS s`],
+  ['2h WHERE b.k = 3 sum(z.n)', `${H2}WHERE b.k = 3 RETURN sum(z.n) AS s`],
+  [
+    '3h WHERE b.n > 25000 max(z.n)',
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE b.n > 25000 RETURN max(z.n) AS m',
+  ],
   ['3h z.n max (ctl)', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN max(z.n) AS m'],
 ];
 

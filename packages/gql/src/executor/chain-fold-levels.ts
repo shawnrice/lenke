@@ -1018,6 +1018,40 @@ const middleKeepsOf = (
   };
 };
 
+/**
+ * The gate plan the far folds share (items 2999 / 3000): an exact `start <> far` / `start = far` `WHERE` (item 2972's
+ * closed-walk adjustment, no gates), or else the middle-node conjuncts as per-level keeps and the rest as the start /
+ * far gate split. `null` when the `WHERE` is none of these.
+ */
+const chainGatesOf = (
+  m: Clause,
+  pattern: PathPattern,
+  farVar: string,
+  levelCount: number,
+): {
+  endpoint: ReturnType<typeof endpointCompareOf>;
+  middleKeeps: ReturnType<typeof middleKeepsOf>;
+  gates: { startGate: CompiledExpr | undefined; farGate: CompiledExpr | undefined };
+} | null => {
+  const endpoint = endpointCompareOf(m, pattern.start.variable, farVar);
+
+  if (endpoint === 'eq' || endpoint === 'neq') {
+    return {
+      endpoint,
+      middleKeeps: undefined,
+      gates: { startGate: undefined, farGate: undefined },
+    };
+  }
+
+  const split = splitMiddleConjuncts(m, pattern);
+  const gates =
+    split === null ? null : startAndFarGates(split.rest, pattern.start.variable, farVar);
+
+  return split === null || gates === null
+    ? null
+    : { endpoint, middleKeeps: middleKeepsOf(split.middle, levelCount), gates };
+};
+
 const startAndFarGates = (
   m: Clause,
   startVar: string | undefined,
@@ -1195,15 +1229,14 @@ export const detectChainFoldLevels = (
   }
 
   // Item 2972: `WHERE start <> far` / `start = far` adjusts the walk counts instead of gating a vertex.
-  const endpoint = endpointCompareOf(m, pattern.start.variable, farVar);
-  const gates =
-    endpoint === 'eq' || endpoint === 'neq'
-      ? { startGate: undefined, farGate: undefined }
-      : startAndFarGates(m, pattern.start.variable, farVar);
+  // Items 2999 / 3000: the endpoint compare, the middle-node level gates and the start / far split, in one plan.
+  const plan = chainGatesOf(m, pattern, farVar, levels.length);
 
-  if (gates === null) {
+  if (plan === null) {
     return null;
   }
+
+  const { endpoint, middleKeeps, gates } = plan;
 
   const { startGate, farGate: gate } = gates;
 
@@ -1222,6 +1255,7 @@ export const detectChainFoldLevels = (
       levels,
       startLabel,
       startKeepOf(startGate, pattern.start.variable, params, graph),
+      middleKeeps?.(params, graph),
     );
     const { order } = walked;
     const u =
@@ -1761,23 +1795,14 @@ export const detectChainGroupedFoldLevels = (
   }
 
   // Item 2975: `WHERE start <> far` / `start = far` adjusts the walk counts (item 2972's `endpointAdjust`).
-  const endpoint = endpointCompareOf(m, pattern.start.variable, farVar);
-  // Item 2999: middle-node conjuncts gate their own level; the rest keeps the start / far split.
-  const split = endpoint === 'eq' || endpoint === 'neq' ? null : splitMiddleConjuncts(m, pattern);
+  // Items 2999 / 3000: the endpoint compare, the middle-node level gates and the start / far split, in one plan.
+  const plan = chainGatesOf(m, pattern, farVar, levels.length);
 
-  if (endpoint !== 'eq' && endpoint !== 'neq' && split === null) {
+  if (plan === null) {
     return null;
   }
 
-  const middleKeeps = split === null ? undefined : middleKeepsOf(split.middle, levels.length);
-  const gates =
-    split === null
-      ? { startGate: undefined, farGate: undefined }
-      : startAndFarGates(split.rest, pattern.start.variable, farVar);
-
-  if (gates === null) {
-    return null;
-  }
+  const { endpoint, middleKeeps, gates } = plan;
 
   const { startGate, farGate: gate } = gates;
 

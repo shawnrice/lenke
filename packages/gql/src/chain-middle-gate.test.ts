@@ -68,7 +68,15 @@ describe('a far-keyed grouped fold with middle-node gates (item 2999)', () => {
     ['MATCH (a:Q)-[:E]->(b)<-[:E]-(c:P)-[:E]->(z)', 'b.k = 2 AND c.n < 8', 'c'],
     ['MATCH (a)-[:F]->(b)-[:E]->(c:Q)-[:E]->(z:P)', 'c.k <> 0 AND b.n >= 2', 'b'],
   ];
-  const rets = ['z.k AS g, count(*) AS c', 'z.k AS g, sum(z.n) AS s, max(z.n) AS m'];
+  // Grouped (item 2999) and UNGROUPED (item 3000) far folds share the middle-node gates.
+  const rets = [
+    'z.k AS g, count(*) AS c',
+    'z.k AS g, sum(z.n) AS s, max(z.n) AS m',
+    'sum(z.n) AS s',
+    'max(z.n) AS m',
+    'count(DISTINCT z) AS d',
+    'avg(z.k) AS v',
+  ];
 
   for (const [chain, where, mid] of cases) {
     for (const ret of rets) {

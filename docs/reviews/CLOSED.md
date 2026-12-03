@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3000: SHIPPED (~9-125x, TS GQL) — item 2999's middle-node level gates reach the UNGROUPED far fold (`detectChainFoldLevels`): 3-hop `WHERE b.n > 25000 RETURN max(z.n)` 788-814 -> 6.4-6.7 ms, 2-hop `WHERE b.k = 3 RETURN sum(z.n)` 42-46 -> 4.8-5.2. Both far folds now share one gate plan
+
+### PRICED FIRST (the census graph, rows alone)
+
+```text
+    2h WHERE b.k = 3 sum(z.n)          39.4   <- this item
+    2h WHERE b.k = 3 a.k grouped       47.4   (start-keyed: its own split, not taken)
+    3h WHERE c.k = 3 count              5.1   (already a rung)
+    3h WHERE b.n > 25000 max(z.n)     796.3   <- this item
+```
+
+### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+
+`chainGatesOf` is the one gate plan both far folds now use. An exact `start <> far` / `start = far` `WHERE` gets
+item 2972's closed-walk adjustment and no gates. Anything else is split as item 2999 does it: middle-node
+conjuncts become per-level keeps (`splitMiddleConjuncts`, `middleKeepsOf`), and the rest goes to the start / far
+gate split. Extracting the plan also took `detectChainFoldLevels` back under the complexity cap (37 with the copy
+inline).
+
+ITEM 2936'S DECLINE PIN, UPDATED. "declines: a conjunct on a middle node, or on two nodes" listed `b.n > 3`, a
+scope statement. It now lists a middle-AND-far conjunct (`b.n > z.n`) beside `a.n < z.n`: the two-node conjuncts that
+must still decline. The answers are pinned by `chain-middle-gate.test.ts`.
+
+The raise asymmetry item 2999 recorded (a level gate sees vertices on walks that die later) applies here too. It
+is the accepted conjunct-order kind.
+
+### MEASURED (TS GQL, `gql-census-2997.ts`, each row ALONE, arms alternated)
+
+```text
+                                     PRE            POST
+    3h WHERE b.n > 25000 max(z.n)    813.8 / 788.0  6.4 / 6.7     49999 both
+    2h WHERE b.k = 3 sum(z.n)         45.8 / 41.8   4.8 / 5.2     176004640 both
+    2h WHERE b.k = 3 grouped (2999)    5.6 / 5.5    5.1 / 5.2     (the shared plan: no regression)
+    3h max(z.n)  (ctl)                 4.9 / 4.9    5.2 / 7.2
+```
+
+### TEETH
+
+`chain-middle-gate.test.ts` now runs six chains / `WHERE`s × six returns: the two grouped ones and four ungrouped
+far aggregates (`sum`, `max`, `count(DISTINCT z)`, `avg`), against the null-safe oracle. 38 cases. The far-fold
+suites (`chain-grouped-fold-levels`, `chain-level-detectors`, `chain-endpoint-compare`) pass with them: 381 together.
+
+Mutants, 16G cap:
+
+```text
+    keeps dropped (ungrouped fold)   19 fail     keeps dropped (grouped fold)   13 fail
+    the plan drops the keeps         32 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7415 / 0 (one scope pin updated); gremlin 4459 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3021 / 0. No Rust change.
+
 ## Item 2999: SHIPPED (~9x, TS GQL) — `levelWalk` takes per-LEVEL keeps, so the far-keyed grouped chain fold admits a `WHERE` on MIDDLE nodes (each conjunct gating its own level): 2-hop `WHERE b.k = 3 RETURN z.k, count(*)` 46-56 -> 5.6 ms. Census-2997 row
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
