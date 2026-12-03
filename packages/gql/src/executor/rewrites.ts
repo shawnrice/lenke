@@ -100,6 +100,7 @@ import {
   detectOptionalHopProjection,
   detectOptionalOrderedProjection,
 } from './hop-projection.js';
+import type { RowsFn } from './hop-projection.js';
 import {
   detectHop2FoldedAggregate,
   detectHop2GroupedCount,
@@ -116,6 +117,12 @@ import {
   detectNodeProjection,
 } from './node-scan.js';
 import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional-hop.js';
+import {
+  outputColumnSorts,
+  sortableColumn,
+  sortedRows,
+  withoutSortOrWindow,
+} from './ordered-rows.js';
 import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
@@ -3011,6 +3018,40 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
  */
 export const REWRITE_PASS_NAMES: readonly string[] = PASSES.map((p) => p.name);
 
+/**
+ * A grouped fold rung with its `ORDER BY` / window (item 2932): the rung builds the groups from the clauses
+ * WITHOUT the sort and window, and `sortedRows` ranks and pages them by the output columns, as the ordered
+ * projection rungs do. The fault rule does not apply (`outputColumnSorts`'s `everyRowEvaluated`): a grouped
+ * projection evaluates every group before it can rank them. A window WITHOUT an `ORDER BY` declines (no plan
+ * means `sortedRows` would not page), and so does a sort key that is not an output column.
+ */
+const groupedSortedOrPaged = (
+  detect: (clauses: readonly Clause[], compiled: readonly CClause[]) => RowsFn | null,
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+): RowsFn | null => {
+  const ret = fast.at(-1);
+
+  if (ret?.kind !== 'return') {
+    return null;
+  }
+
+  const { orderBy, skip, limit } = ret.projection;
+  const windowed = skip !== undefined || limit !== undefined;
+
+  if ((orderBy?.length ?? 0) === 0 && !windowed) {
+    return detect(fast, clauses);
+  }
+
+  const plan = outputColumnSorts(ret, ret.projection.items.map(sortableColumn), true);
+
+  if (plan === null || plan === undefined) {
+    return null;
+  }
+
+  return sortedRows(detect(fast.map(withoutSortOrWindow), clauses.map(withoutSortOrWindow)), plan);
+};
+
 // EXPORTED for ROUTE ASSERTIONS, and deliberately not from `index.ts` (item 911).
 //
 // The twenty-one detectors below are answer-equivalent routes: a query whose shortcut stops firing
@@ -3162,10 +3203,14 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     chainGroupedLevels,
     // Only when `chainGroupedLevels` declines, so the shapes it takes keep exactly their route (item 2925).
     chainGroupedFoldLevels:
-      chainGroupedLevels === null ? detectChainGroupedFoldLevels(fast, clauses) : null,
+      chainGroupedLevels === null
+        ? groupedSortedOrPaged(detectChainGroupedFoldLevels, fast, clauses)
+        : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     chainStartGroupedFold:
-      chainGroupedLevels === null ? detectChainStartGroupedFold(fast, clauses) : null,
+      chainGroupedLevels === null
+        ? groupedSortedOrPaged(detectChainStartGroupedFold, fast, clauses)
+        : null,
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
     hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),
     chainOrderedProjection: detectChainOrderedProjection(fast, clauses),

@@ -170,13 +170,12 @@ describe('a far-keyed grouped aggregate from the level walk (item 2925)', () => 
     expect(fusedError).toBe(generalError);
   });
 
-  test('declines: a start-side key or aggregate, two keys, a wrapped aggregate, ORDER BY, one hop', () => {
+  test('declines: a start-side key or aggregate, two keys, a wrapped aggregate, one hop', () => {
     for (const text of [
       `${H3}RETURN a.k AS g, sum(z.n) AS s`,
       `${H3}RETURN z.k AS g, sum(a.n) AS s`,
       `${H3}RETURN z.k AS g, z.s AS h, count(*) AS c`,
       `${H3}RETURN z.k AS g, sum(z.n) + 1 AS s`,
-      `${H3}RETURN z.k AS g, sum(z.n) AS s ORDER BY s`,
       `${H3}WHERE a.n > 1 RETURN z.k AS g, sum(z.n) AS s`,
       'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS g, sum(z.n) AS s',
     ]) {

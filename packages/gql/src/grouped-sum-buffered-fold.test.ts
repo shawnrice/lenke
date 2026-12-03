@@ -65,17 +65,28 @@ const fixture = (): Graph => {
 const without = (rows: Record<string, unknown>[]): Record<string, unknown>[] =>
   rows.map(({ c: _c, ...rest }) => rest);
 
+/**
+ * THE CHAIN READS `a` IN AN ALWAYS-TRUE `WHERE`, AND THAT IS LOAD-BEARING (item 2932). This file tests the GENERAL
+ * projection's buffered fold, and the grouped level-fold rungs (items 2925-2932) now answer a far-folded group keyed
+ * on `a` — ORDER BY included — before the general projection ever runs. Their weighted sum is within item 2401's
+ * precision contract but not BIT-identical to the array path, and three cases here failed on exactly that, which
+ * was the rung answering, not this fold. Every level rung refuses a `WHERE` that reads the start, so the queries
+ * below reach the code this file is about.
+ */
+const CHAIN =
+  'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) WHERE (a.g IS NULL OR a.g IS NOT NULL) ';
+
 describe('grouped sum / avg fold a buffer of values (item 2888)', () => {
   it.each([
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN a.g AS g, sum(z.x) AS s ORDER BY g',
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN a.g AS g, avg(z.x) AS m ORDER BY g',
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN a.g AS g, sum(z.x) AS s, avg(z.x) AS m, count(z.x) AS n ORDER BY g',
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN sum(z.x) AS s, avg(z.x) AS m',
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN a.g AS g, sum(duration(z.d)) AS t ORDER BY g',
+    `${CHAIN}RETURN a.g AS g, sum(z.x) AS s ORDER BY g`,
+    `${CHAIN}RETURN a.g AS g, avg(z.x) AS m ORDER BY g`,
+    `${CHAIN}RETURN a.g AS g, sum(z.x) AS s, avg(z.x) AS m, count(z.x) AS n ORDER BY g`,
+    `${CHAIN}RETURN sum(z.x) AS s, avg(z.x) AS m`,
+    `${CHAIN}RETURN a.g AS g, sum(duration(z.d)) AS t ORDER BY g`,
     'MATCH (a:L) RETURN a.g AS g, avg(a.x) AS m, sum(a.x) AS s',
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN a.g AS g, sum(z.x) AS s ORDER BY s DESC',
+    `${CHAIN}RETURN a.g AS g, sum(z.x) AS s ORDER BY s DESC`,
     // DISTINCT must NOT take the buffered fold (it would skip the dedup).
-    'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) RETURN a.g AS g, sum(DISTINCT z.g) AS s ORDER BY g',
+    `${CHAIN}RETURN a.g AS g, sum(DISTINCT z.g) AS s ORDER BY g`,
   ])('equals the array path bit for bit: %s', (q) => {
     const g = fixture();
     const folded = query(g, q, {});

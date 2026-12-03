@@ -186,6 +186,13 @@ export const sortableColumn = (item: { alias?: string; expr: Expr }): string =>
 export const outputColumnSorts = (
   ret: Extract<Clause, { kind: 'return' }>,
   cols: readonly string[],
+  /**
+   * The caller's rows already evaluated EVERY item for EVERY row before any sort or window (item 2932): a GROUPED
+   * projection, which computes each group's aggregates before it can rank them. Item 610's fault rule below is
+   * about a projection that evaluates only the window's survivors, so it does not apply there: measured, the
+   * general path RAISES for an aggregate that faults only in a group the window discards.
+   */
+  everyRowEvaluated = false,
 ): SortPlan | null | undefined => {
   const keys = ret.projection.orderBy;
 
@@ -240,7 +247,11 @@ export const outputColumnSorts = (
    * happens to be 0 reaches the slice and answers `[]` there, which the comment below says is the
    * same answer by a slower road. The fault rule applies to BOTH window kinds and is unchanged.
    */
-  if (windowed && (limit === 0 || !ret.projection.items.every((it) => cannotFault(it.expr)))) {
+  if (
+    windowed &&
+    (limit === 0 ||
+      (!everyRowEvaluated && !ret.projection.items.every((it) => cannotFault(it.expr))))
+  ) {
     return null;
   }
 

@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2932: SHIPPED (13-280x, TS GQL) — the grouped fold rungs of items 2925-2931 take an `ORDER BY` and a window: 3-hop `RETURN z.k AS g, sum(z.n) AS s ORDER BY s DESC, g LIMIT 5` 2019-2058 -> 8.1-9.5 ms, `ORDER BY g` 2024-2071 -> 7.3-8.0, a start-keyed top page 1994-2003 -> 21.6-22.5, a middle-keyed window 1876-1910 -> 16.9-18.9, a start-keyed `count(DISTINCT)` top 3 3295-3317 -> 225-245. AND item 2888's tests had to be re-routed around them (below)
+
+### THE CHANGE (`packages/gql/src/executor`)
+
+- `rewrites.ts`: `groupedSortedOrPaged` wraps `detectChainGroupedFoldLevels` and `detectChainStartGroupedFold`. It
+  builds the rung from the clauses WITHOUT the sort and window, then ranks and pages the groups with the ordered
+  projection rungs' own `sortedRows` / `outputColumnSorts`. A window WITHOUT an `ORDER BY` declines: no plan means
+  `sortedRows` would silently not page. A sort key that is not an output column declines, and so does `LIMIT 0`
+  (for speed).
+- `ordered-rows.ts`: `outputColumnSorts` takes `everyRowEvaluated`, which lifts ONLY item 610's fault rule. That
+  rule exists because a non-aggregating projection evaluates only the window's survivors, so a faulting item on a
+  discarded row never raises. A GROUPED projection computes every group before ranking. MEASURED first, on the
+  general path: an aggregate faulting only in a group the window discards RAISES, with `ORDER BY g LIMIT 1`,
+  without a window, and with `SKIP 1 LIMIT 1`. Every other caller passes the default and is unchanged.
+
+### ITEM 2888'S TESTS NOW REACH THEIR CODE THROUGH AN ALWAYS-TRUE WHERE
+
+`grouped-sum-buffered-fold.test.ts` asserts that item 2888's buffered fold on the GENERAL projection is
+BIT-identical to the array path. Its fixture is built so a re-association shows (`0.1 · i + 1e15 · (i % 3 − 1)`).
+Three of its `ORDER BY` cases FAILED here: the start-keyed fold now answered them first, with a weighted sum within
+item 2401's precision contract but not bit-identical. That is a rung above hiding the code under test, not a
+defect in either path. Every chain query in that file now carries `WHERE (a.g IS NULL OR a.g IS NOT NULL)`, which
+every level rung refuses (route list verified empty), with the reason in a comment.
+
+### MEASURED (TS GQL, 50,000 nodes, fanout 4, median of 3, two alternated rounds; output bytes identical)
+
+```text
+                                                    PRE              POST
+    z.k, sum ORDER BY s DESC, g LIMIT 5             2018.5 / 2058.1    9.5 /   8.1
+    z.k, sum ORDER BY g                             2024.1 / 2071.4    8.0 /   7.3
+    a.k, sum ORDER BY s DESC, g LIMIT 5             1993.9 / 2003.4   21.6 /  22.5
+    a.k, count(DISTINCT) ORDER BY d DESC, g LIMIT 3 3317.1 / 3295.3  245.3 / 225.4
+    b.k, max ORDER BY g SKIP 2 LIMIT 4              1875.9 / 1909.6   18.9 /  16.9
+    z.k, sum  (ctl: unordered)                         8.1 /    8.2    7.7 /   7.3
+```
+
+### TEETH
+
+`grouped-fold-ordered.test.ts` (new): eight ordered or windowed cases over both rungs (far, start and middle keys;
+DESC / ASC, SKIP, a parameterized `OFFSET $o LIMIT $l` and `OFFSET $o`). Each asserts the route and compares
+POSITIONALLY with the general path. Every sort ends on the group key, unique per group, so the order is total.
+Also tested:
+
+- non-vacuity: a page equals the slice of the full order, which really is sorted;
+- the declines (a window without ORDER BY, `LIMIT 0`, a non-column key);
+- a far-only aggregate faulting with a window, taken by the rung, raising the general path's error.
+
+Two decline lists dropped their ORDER BY shapes.
+
+Mutants, whole gql suite, 16G cap, clean baseline (6329 / 0). The first run's counts included the six failures
+above and were discarded:
+
+```text
+    fault rule kept for grouped rows        7 fail
+    window without ORDER BY admitted        1 fail
+    groups returned unsorted                8 fail
+    fault-rule flag ignored inside          7 fail
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6329 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 1478 / 0. No Rust change.
+
 ## Item 2931: SHIPPED (40-120x, TS GQL) — items 2928-2930's start-keyed fold takes a key on a MIDDLE node too, through `prefix(m) · suffix(m)`: 3-hop `RETURN b.k AS g, sum(z.n)` 2008-2022 -> 17.2-18.9 ms, a `c`-keyed `avg` + `max` 2079-2080 -> 17.6-25.0, 2-hop computed key `count(z.k)` 511-537 -> 12.4-14.4, middle-keyed `count(DISTINCT)` 3245-3286 -> 76.5-78.3
 
 ### THE MECHANISM
@@ -134257,7 +134319,7 @@ Mutants, whole gql suite, 16G cap, clean baseline (6257 / 0), against the FINAL 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6257 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: ~~start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left)~~ FIXED at item 2930 (~210 ms), a middle-node key, WHERE / ORDER BY forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
+## Item 2929: SHIPPED (17-95x, TS GQL) — start-keyed grouped `min` / `max` of the far node join item 2928's fold, through an EXTREMUM backward recurrence (`extremaFromStart`): 3-hop `RETURN a.k AS g, min(z.n)` 1878-1902 -> 20.1-21.1 ms, `max` 1874-1902 -> 19.8-24.0, a 2-hop computed key with min + max + sum 537-542 -> 27.8-32.3. OPEN: ~~start-keyed `count(DISTINCT)` (3.1-3.3 s, the slowest grouped shape left)~~ FIXED at item 2930 (~210 ms), a middle-node key (FIXED item 2931), WHERE / ~~ORDER BY~~ (FIXED item 2932) forms. AND ITEM 2928's TEST FIXTURE WAS DEGENERATE (below; fixed here)
 
 ### THE MECHANISM
 
@@ -134331,7 +134393,7 @@ Mutants (whole gql suite under the 16G cap, then re-run on the corrected fixture
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6237 / 0; gremlin 3205 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed ~~`min` / `max`~~ (FIXED at item 2929, 20 ms) / DISTINCT (1884-2123, not a sum over walks). ITS TEST FIXTURE DID NOT BRANCH (`7i mod 42`): fixed at item 2929, a middle-node key, and WHERE / ORDER BY / window forms
+## Item 2928: SHIPPED (22-150x, TS GQL) — a group keyed on the START of a 2+-segment chain with `count` / `sum` / `avg` of the FAR node comes from SEEDED backward walk recurrences (`chainStartGroupedFold`): 3-hop `RETURN a.k AS g, sum(z.n)` 1956-1970 -> 15.7-20.8 ms, `count(z.k)` 1917-1923 -> 12.8-16.3, a computed key with `avg` + `count(*)` 2098-2116 -> 23.7-28.1, 2-hop `sum` 470-478 -> 20.5-21.3. OPEN: start-keyed ~~`min` / `max`~~ (FIXED at item 2929, 20 ms) / DISTINCT (1884-2123, not a sum over walks). ITS TEST FIXTURE DID NOT BRANCH (`7i mod 42`): fixed at item 2929, a middle-node key (FIXED item 2931), and WHERE / ~~ORDER BY / window~~ (FIXED item 2932) forms
 
 ### THE MECHANISM
 

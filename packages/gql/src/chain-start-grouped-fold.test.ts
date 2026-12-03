@@ -280,13 +280,12 @@ describe('a start-keyed grouped fold from seeded recurrences (item 2928)', () =>
     expect([...hi, ...lo].some((r) => Object.is(r.hi, -0) || Object.is(r.lo, -0))).toBe(true);
   });
 
-  test('declines: sum(DISTINCT), a far key, ORDER BY, a WHERE, count(*) alone', () => {
+  test('declines: sum(DISTINCT), a far key, a WHERE, count(*) alone', () => {
     const [[, chain]] = CHAINS;
 
     for (const ret of [
       'a.k AS g, sum(DISTINCT z.n) AS x',
       'z.k AS g, sum(z.n) AS s',
-      'a.k AS g, sum(z.n) AS s ORDER BY s',
       'a.k AS g, sum(a.n) AS s',
     ]) {
       expect(routes(`${chain}RETURN ${ret}`)).not.toContain('chainStartGroupedFold');
