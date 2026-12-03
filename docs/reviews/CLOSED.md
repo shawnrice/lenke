@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3032: REFUTED, NOT SHIPPED (~8%, under the noise floor, TS Gremlin) — fusing the OUTER reducer of `V().local(<edge reduction>).<reducer>()` past the generic `local` stream: 248-257 -> 229-232 ms at 200,000 vertices / fanout 8. The stream is not the cost; the per-vertex reduction is
+
+### WHAT WAS TRIED
+
+A rung for `V()[.hasLabel(L)].local(<edge step>.values(w).<reducer>()).<sum|mean|min|max>()`. It built one plain
+traverser per start from item 3021's `localEdgeReduceOf` and fed them to the generic `aggregateNumber` /
+`aggregateComparable`, skipping `localStep`'s per-traverser generator. It was correct: 502 tests compared outer ×
+inner reducers bit for bit, and three mutants were caught (start order reversed 50 fail, outer reducer forced 86,
+start label ignored 160).
+
+### WHY IT WAS NOT SHIPPED
+
+```text
+                                          PRE           POST
+    local(outE().values(w).sum()).max()   257.3 / 248.1 231.6 / 229.0    (arms asserted, alternated)
+    Q both().both().dedup()  ctl           12.3 / 13.8   15.2 / 12.2
+```
+
+~8%, under CLAUDE.md's ~10% whole-row noise floor, for a new rung, a new module and a widened test matrix. The
+`local` stream around the reduction was a small share. The reduction itself (1.6M edge property reads through an
+`adjacentEdges` generator per vertex, item 3021) is the cost. The code was reverted. The rejection is recorded beside
+`localEdgeReduceOf` in `iteration.ts`, with this item's number, so the outer fusion is not re-attempted before the
+per-vertex read is made cheaper.
+
+THE NEXT LEVER, if this row is taken again: the per-vertex read. A flat edge-property column per type, in bucket order
+(so a float `sum` keeps its bits), would replace the generator and the `edge.properties[key]` lookups. It is priced
+by this item, not built.
+
+GATES. Only a comment changed: `bun run fmt:check` / `lint` 0.
+
 ## Item 3031: TESTS (no engine change, TS Gremlin) — item 3030 put every PLAIN hop chain behind `walkCountReduce`'s exactness gate, whose checks each hung on ONE test; a generated table over plain chains now pins every gate both ways, and the answer comparison can see `-0`
 
 ### WHY THIS WAS NEXT

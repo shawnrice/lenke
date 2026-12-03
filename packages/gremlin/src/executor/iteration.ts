@@ -326,6 +326,12 @@ export const repeatStep = function* (
  * `finishGroupReducer` gives — `null` for `sum` / `mean` / `min` / `max`, `0` / the emitted count for `count`.
  * `local-edge-reduce.test.ts` pins those generic values directly, so a change to either side fails there.
  *
+ * REJECTED, WITH ITS NUMBERS (item 3032): a rung for `V().local(<this reduction>).<reducer>()` that skipped the generic
+ * `local` stream and fed the per-vertex values straight to `aggregateNumber` / `aggregateComparable` measured 248-257 ->
+ * 229-232 ms at 200,000 vertices / fanout 8, ~8%, under the whole-row noise floor. The stream around this reduction
+ * is not the cost; THIS reduction is (1.6M edge reads through `adjacentEdges` generators). Do not re-attempt the outer
+ * fusion without first making the per-vertex read cheaper.
+ *
  * Admitted: one edge step (any labels), ONE `values` key, a `sum` / `mean` / `min` / `max` / `count` reducer with no
  * scope. A non-vertex value declines too.
  */
