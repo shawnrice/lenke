@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: `WITH z, count(*) AS c WHERE c > 3` 843 ms, grouped edge aggregates 422-637, `WITH a, count(z)` top-k 619, a start-keyed `a.k` group under `a <> z` 472, `OPTIONAL MATCH` grouped 449, an in-degree histogram 163
+
+### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
+
+```text
+    grouped edge z.k, sum(r.w)                 636.9   open (item 2973's edge fold has no grouped arm)
+    grouped edge a.k, count(*) filtered        422.4   open
+    WITH z, count(*) WHERE c > 3 count         843.3   open (a WITH pipeline over a grouped walk count)
+    WITH a, count(z) ORDER BY LIMIT            619.2   open
+    OPTIONAL MATCH z.k grouped                 449.3   open
+    UNION ALL two counts                         0.1
+    degree top-k                                11.1
+    2h a.k, count(*) WHERE a <> z              471.6   open (START-keyed: prefix x suffix counts)
+    2h z.k, count(*) WHERE a <> z              510.6   <- THIS ITEM
+    2h DISTINCT z WHERE a <> z count            41.3
+    in-degree histogram                        162.9   open
+    2h avg(z.n) grouped by b.k                  23.9
+```
+
+### THE CHANGE (`detectChainGroupedFoldLevels`, `packages/gql/src/executor/chain-fold-levels.ts`)
+
+Item 2972's three parts, as they apply to the far-keyed group:
+
+- `endpointCompareOf` reads the `WHERE`, which skips the start / far gate split;
+- `endpointAdjust` turns the walk counts `u` into closed-walk-adjusted counts;
+- the group loop already skips `u[v] === 0`, so a far vertex with no surviving walk gets no group, as on the
+  general path.
+
+The START-keyed group is a different mechanism (prefix x suffix walk counts) and is not taken.
+
+### MEASURED (TS GQL, row ALONE in its own process)
+
+```text
+                                    PRE     POST
+    2h WHERE a <> z z.k, count(*)   485.6   37.7      the same groups (their ORDER differs: unspecified, 2026-11-22)
+```
+
+### TEETH
+
+`chain-endpoint-compare.test.ts` adds 40 grouped shapes: five chains, four comparisons, and two grouped returns
+(`count(*)`, and `sum` with `max`), compared as a MULTISET. All 40 fail with the grouped adjust off. The parity
+matrix's `z.k`-grouped `a <> z` forms, which declined to the general path before this item, now ride the rung and
+still match native (1426 shapes).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6540 / 0; gremlin 4028 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 2910 / 0. No Rust change.
+
 ## Item 2974: SHIPPED (1.7x, TS GQL) — item 2973's edge-variable chain walks an UNFILTERED segment over the cached `csrFor` tables: 2-hop `sum(r.w)` 74-80 -> 43-45 ms. The two-filter `count(*)` it does not touch measured BIMODAL afterwards, with equal medians — recorded, not called flat
 
 ### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)

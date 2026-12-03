@@ -1836,7 +1836,12 @@ export const detectChainGroupedFoldLevels = (
     return null;
   }
 
-  const gates = startAndFarGates(m, pattern.start.variable, farVar);
+  // Item 2975: `WHERE start <> far` / `start = far` adjusts the walk counts (item 2972's `endpointAdjust`).
+  const endpoint = endpointCompareOf(m, pattern.start.variable, farVar);
+  const gates =
+    endpoint === 'eq' || endpoint === 'neq'
+      ? { startGate: undefined, farGate: undefined }
+      : startAndFarGates(m, pattern.start.variable, farVar);
 
   if (gates === null) {
     return null;
@@ -1848,12 +1853,17 @@ export const detectChainGroupedFoldLevels = (
   const names = cret.projection.items.map((it) => it.name);
 
   return (graph: Graph, params: Params) => {
-    const { u, order } = levelWalk(
+    const walked = levelWalk(
       graph,
       levels,
       startLabel,
       startKeepOf(startGate, pattern.start.variable, params, graph),
     );
+    const { order } = walked;
+    const u =
+      endpoint === 'eq' || endpoint === 'neq'
+        ? endpointAdjust(graph, levels, startLabel, walked.u, order, endpoint)
+        : walked.u;
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const groupId = objectKeyInterner();

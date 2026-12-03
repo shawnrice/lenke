@@ -91,6 +91,25 @@ describe('chain WHERE start <> far / start = far from walk counts (item 2972)', 
     }
   }
 
+  // Item 2975: the FAR-keyed grouped fold, compared as a multiset (group order is unspecified, 2026-11-22).
+  const bag = (rows: readonly unknown[]): string[] => rows.map((r) => JSON.stringify(r)).toSorted();
+
+  for (const [pName, pattern] of patterns) {
+    for (const [cName, compare] of compares) {
+      for (const ret of [
+        'z.n % 3 AS g, count(*) AS c',
+        'z.n % 3 AS g, sum(z.n) AS s, max(z.n) AS m',
+      ]) {
+        test(`${pName} WHERE ${cName} RETURN ${ret} (grouped)`, () => {
+          const text = `${pattern} WHERE ${compare} RETURN ${ret}`;
+          const oracle = `${pattern} WHERE ${compare}${ORACLE_TAIL} RETURN ${ret}`;
+
+          expect(bag([...query(g, text)])).toEqual(bag([...query(g, oracle)]));
+        });
+      }
+    }
+  }
+
   test('not vacuous: walks DO return (eq > 0), and neq + eq is the whole count', () => {
     const p = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)';
     const [eq] = [...query(g, `${p} WHERE a = z RETURN count(*) AS c`)] as { c: number }[];
