@@ -460,7 +460,9 @@ const shapeOf = (
 
   if (
     tag?.kind !== 'as' ||
-    hops.length < 2 ||
+    // Item 3176: ONE hop under a `count()` tail too — the general recurrence below covers it (`f[0](s)` is the degree,
+    // `closedWalks` at depth 0 the self-loops); the other tails (`farTail`) stay at two hops and up.
+    hops.length < (tail?.kind === 'count' ? 1 : 2) ||
     hops.length > 4 ||
     where?.kind !== 'where' ||
     !('pred' in where) ||

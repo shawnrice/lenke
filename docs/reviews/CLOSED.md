@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3176: SHIPPED (~38x, TS Gremlin) — item 2960's tag-compare count takes ONE hop under a `count()` tail: `V().as(a).out(E).where(neq(a)).count()` 321-331 ms -> 8.1-8.8 warm (301-307 -> 185-211 cold), at 200,000 vertices / fanout 8; identical counts. Census 3174's row
+
+### THE CHANGE (`tagged-neq-count.ts`)
+
+Items 2960 / 2961 bounded the hop count at two to four. The general recurrence covers one hop as it stands:
+
+- `f[0](s)` is the start's degree;
+- `closedWalks` at depth 0 counts its self-loops;
+- so `neq` is the degree less the self-loops, and `eq` is the self-loops.
+
+Only the `count()` tail is admitted at one hop. The other tails (`farTail`) were built for two hops and up, and
+admitting them fails an existing test (mutant below).
+
+ITEM 2960'S PIN, UPDATED: its "declines … one hop" case was a one-hop `count()`, which now answers by design. It is
+replaced by a one-hop NON-count tail (`.dedup().count()`), which must still decline: the boundary this item keeps.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    as(a).out(E).where(neq(a)).count()       330.7/306.6 321.0/300.6   8.1/185.2  8.8/210.6
+    out().values(n).sum()  (ctl)               5.2/188.1   5.0/197.2   5.3/207.6  5.4/191.5
+```
+
+### TEETH (`packages/gremlin/src/executor/tagged-neq-one-hop.test.ts`, new, 12 tests)
+
+- {`out`, `in`, `both`} × {`neq`, `eq`} × {unlabelled, `hasLabel(Q)`} against an `identity()` after the `as`, which
+  breaks the shape.
+- Each asserts the rung ANSWERS and the oracle does not.
+- The fixture has SELF loops (which `both` emits twice), PARALLEL edges and two edge types.
+
+| Mutant                          | Failures (with item 2960's suites) |
+| ------------------------------- | ---------------------------------- |
+| one hop refused (the old bound) | 12                                 |
+| one hop for every tail          | 1                                  |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8649 / 0, after the pin update (the
+first full run read 8648 / 1 on that pin); `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0.
+No Rust change.
+
 ## Item 3175: SHIPPED (~19x / ~3.5x, TS Gremlin; an equivalent-spelling gap) — `group().by(<property or token key>).by(count())` is folded to `groupCount().by(<key>)` (`foldGroupByCount`, inside `normalizeValuesKeyBy`): `out().group().by(T.label).by(count())` 690-706 ms -> 37-38 warm, `out().group().by(k).by(count())` 103-140 -> 33, level with the `groupCount` spellings (37-40), at 200,000 vertices / fanout 8; identical maps, keys in the same order. Census 3174's row
 
 ### THE IDENTITY
@@ -134240,7 +134280,7 @@ Cold reads ~390, two CSR builds (one per branch direction), against the generic 
 ```text
     829.0 / 929.8   union(out(), in()).values(n).sum()                TAKEN here (10)
     682.7 / 751.4   out().group().by(label).by(count())               TAKEN item 3175 (38)
-    309.4 / 304.3   as(a).out().where(neq(a)).count()                 OPEN
+    309.4 / 304.3   as(a).out().where(neq(a)).count()                 TAKEN item 3176 (8.5)
      89.1 / 107.2   and(out(), in()).count()
      72.7 / 168.9   out().aggregate(x).cap(x).count(local)
      70.5 /  69.5   E().has(w, gt(2)).count()

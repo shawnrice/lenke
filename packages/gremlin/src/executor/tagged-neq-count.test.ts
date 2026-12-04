@@ -309,7 +309,7 @@ describe('tagged two-hop where(neq|eq) count from the adjacency (item 2960)', ()
     }
   });
 
-  test('declines: five hops, one hop, another tag, an ordering predicate, a local count, a step after count', () => {
+  test('declines: five hops, one hop under a non-count tail, another tag, an ordering predicate, a local count, a step after count', () => {
     for (const [i, plan] of [
       // FIVE hops (item 2961 admits two to four).
       traversal(
@@ -323,7 +323,8 @@ describe('tagged two-hop where(neq|eq) count from the adjacency (item 2960)', ()
         where(neq('a')),
         count(),
       ),
-      traversal(V(), as_('a'), out('E'), where(neq('a')), count()),
+      // ONE hop under a NON-count tail (item 3176 admits one hop under `count()` only).
+      traversal(V(), as_('a'), out('E'), where(neq('a')), dedupe(), count()),
       traversal(V(), as_('a'), out('E'), out('E'), where(neq('b')), count()),
       traversal(V(), as_('a'), out('E'), out('E'), where(gt('a')), count()),
       traversal(V(), as_('a'), out('E'), out('E'), where(neq('a')), count(Scope.local)),
