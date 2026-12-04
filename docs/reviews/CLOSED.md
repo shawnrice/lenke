@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3168: SHIPPED (~115x, TS Gremlin; an equivalent-spelling gap) + a NEW Gremlin census — `properties(k…).value()` is normalized to `values(k…)` (new pass `normalizePropertiesValue`, first in `normalizePlanForRun`): `out().properties(n).value().sum()` 617-644 ms -> 5.2-5.3 warm (611-615 -> 191-214 cold), the `values(n)` spelling's own cost, at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/gremlin-census-3168.ts`
+
+### THE IDENTITY (probed, not assumed)
+
+`properties(k…)` yields one `{key, value}` object per PRESENT key, in the order `values(k…)` reads the keys, and
+`value()` takes its `value`. Over each case, both spellings yielded the identical sequence:
+
+| Case                                          | Sequence             |
+| --------------------------------------------- | -------------------- |
+| a list-valued property                        | `[[1,2],5]`          |
+| a stored null                                 | `[null]`             |
+| a missing key                                 | `[]`                 |
+| two keys                                      | `[[1,2],"x",5]`      |
+| no keys (`properties().value()` / `values()`) | `[[1,2],"x",5,null]` |
+
+The pair hid every `values` rung behind property objects.
+
+NOT folded when the plan READS THE PATH: `properties()` puts its property objects into each traverser's path and
+`values()` does not. Both steps must be bare (no `as`, no modulator).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                             PRE warm / cold           POST warm / cold
+    out().properties(n).value().sum()       617.3/610.5 643.7/614.7     5.3/214.3   5.2/191.6
+    out().values(n).sum()  (ctl)              5.2/189.7   5.1/192.6     5.3/190.9   5.2/182.5
+```
+
+The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with identical answers.
+
+### TEETH (`packages/gremlin/src/executor/properties-value.test.ts`, new, 10 tests)
+
+- Eight shapes against an `identity()` between the steps (which keeps the oracle unfolded, asserted). They cover:
+  - vertices, one key, two keys and no keys;
+  - a missing key with `count`;
+  - `out()` with `sum`, an EDGE property with `sum`, and `limit`.
+- The fixture has list, null, string and missing values.
+- The folded plan equals the `values(k…)` plan step for step.
+- A path-reading plan stays unfolded.
+
+| Mutant                  | Failures (with the properties / value step suites) |
+| ----------------------- | -------------------------------------------------- |
+| pass off                | 9                                                  |
+| keys dropped            | 7                                                  |
+| first key only          | 2                                                  |
+| path guard off          | 1                                                  |
+| the `value()` step kept | 1                                                  |
+
+### THE NEW CENSUS (each row alone; warm / cold ms; 200,000 vertices / fanout 8, mixed schema)
+
+```text
+    625.2 / 595.8   out().properties(n).value().sum()                 TAKEN here (5)
+    393.5 / 333.1   local(out().values(n).sum()).mean()               OPEN
+    333.2 / 469.0   out().values(n).math(_ * 2).sum()                 OPEN
+    190.2 / 267.8   map(out().count()).sum()                          OPEN (local(out().count()).max() is 25)
+    172.2 / 170.1   out().skip(10).count()                            OPEN (range(5,105).count() is 0.1)
+    137.2 / 183.9   outE().values(w).groupCount()                     OPEN
+     52.5 / 103.3   outE().has(w, 3).count()
+     50.7 / 231.1   out().group().by(k).by(values(n).max())
+     50.5 / 248.2   out().group().by(k).by(values(n).sum())
+    < 34            coalesce(values(k), constant(-1)).sum(), order().by(n, desc).limit(10), local(out().count()).max(),
+                    choose(has(k), out(), in()).count(), where(out().count().is(gt(8))).count(), hasLabel(Q).in().values(n).max(),
+                    has(k, lt(10)).out().count(), group().by(k).by(out().count()), outE().inV().values(n).sum(),
+                    values(k).dedup().count(), values(n).is(gt(..)).count(), both().dedup().count(), range, elementMap
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8567 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3167: SHIPPED (~1.45x, TS GQL) — the quantified-hop rung's `count(DISTINCT <expr>)` (`runReach`) dedups through item 3165's `valueInterner` and reads a plain `<b>.k` straight off the vertex: `MATCH (a:Q)-[:F]->{1,2}(z) RETURN count(DISTINCT z.k)` 52.4 ms -> 35.9-36.5 warm (184-188 -> 170-171 cold), at 200,000 vertices; same answers. Census 3156's "vl 1..2 DISTINCT z.k count" row. Also re-priced, and NOT taken: "1h min + max by a.k" (66.5 ms)
 
 ### THE TERM

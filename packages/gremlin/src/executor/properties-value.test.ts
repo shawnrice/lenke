@@ -1,0 +1,121 @@
+/**
+ * Item 3168: `properties(k…).value()` is normalized to `values(k…)` (`normalizePropertiesValue`, first in
+ * `normalizePlanForRun`). ORACLE: an `identity()` between the two steps, which breaks the pair, so the stream runs as
+ * written. The fixture has a LIST value, a stored NULL, a MISSING key, edges with properties, and two keys at once.
+ * A path-reading plan must NOT be normalized.
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { Graph } from '@lenke/core';
+
+import {
+  V,
+  count,
+  identity,
+  limit,
+  normalizePlanForRun,
+  out,
+  outE,
+  path,
+  properties,
+  sum,
+  toArray,
+  traversal,
+  value,
+  values,
+} from '../index.js';
+import { normalizePropertiesValue } from './properties-value.js';
+
+const build = (): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 20; i += 1) {
+    const properties: Record<string, unknown> = { n: i * 3 - 10 };
+
+    if (i % 4 === 1) {
+      properties.m = [i, i + 1];
+    } else if (i % 4 === 2) {
+      properties.m = null;
+    } else if (i % 4 === 3) {
+      properties.m = `s${i}`;
+    }
+
+    g.addVertex({ id: `v${i}`, labels: ['P'], properties });
+  }
+
+  for (let i = 0; i < 20; i += 1) {
+    g.addEdge({
+      id: `e${i}`,
+      from: g.getVertexById(`v${i}`)!,
+      to: g.getVertexById(`v${(i * 7 + 3) % 20}`)!,
+      labels: ['E'],
+      properties: i % 3 === 0 ? {} : { w: i % 5 },
+    });
+  }
+
+  return g;
+};
+
+type Mk = (o: boolean) => ReturnType<typeof traversal>;
+
+const id = (o: boolean): unknown[] => (o ? [identity()] : []);
+
+const SHAPES: [string, Mk][] = [
+  [
+    'V().properties(n).value()',
+    (o) => traversal(V(), properties('n'), ...(id(o) as never[]), value()),
+  ],
+  [
+    'V().properties(m).value()',
+    (o) => traversal(V(), properties('m'), ...(id(o) as never[]), value()),
+  ],
+  [
+    'V().properties(n, m).value()',
+    (o) => traversal(V(), properties('n', 'm'), ...(id(o) as never[]), value()),
+  ],
+  ['V().properties().value()', (o) => traversal(V(), properties(), ...(id(o) as never[]), value())],
+  [
+    'V().properties(nope).value().count()',
+    (o) => traversal(V(), properties('nope'), ...(id(o) as never[]), value(), count()),
+  ],
+  [
+    'out().properties(n).value().sum()',
+    (o) => traversal(V(), out('E'), properties('n'), ...(id(o) as never[]), value(), sum()),
+  ],
+  [
+    'outE().properties(w).value().sum()',
+    (o) => traversal(V(), outE('E'), properties('w'), ...(id(o) as never[]), value(), sum()),
+  ],
+  [
+    'V().properties(m).value().limit(3)',
+    (o) => traversal(V(), properties('m'), ...(id(o) as never[]), value(), limit(3)),
+  ],
+];
+
+describe('properties(k).value() is values(k) (item 3168)', () => {
+  const g = build();
+
+  for (const [name, mk] of SHAPES) {
+    test(name, () => {
+      const plan = mk(false);
+
+      expect(normalizePropertiesValue(plan)).not.toBe(plan);
+      // The oracle keeps its `properties` step: it really is the unfolded stream.
+      expect(normalizePlanForRun(mk(true)).steps.some((s) => s.kind === 'properties')).toBe(true);
+      expect(toArray(plan, g)).toEqual(toArray(mk(true), g));
+    });
+  }
+
+  test('the folded plan is the values(k) spelling', () => {
+    expect(normalizePlanForRun(traversal(V(), properties('n', 'm'), value())).steps).toEqual(
+      normalizePlanForRun(traversal(V(), values('n', 'm'))).steps,
+    );
+  });
+
+  test('NOT folded: a path-reading plan (properties() puts property objects into the path)', () => {
+    const withPath = traversal(V(), properties('n'), value(), path());
+
+    expect(normalizePropertiesValue(withPath)).toBe(withPath);
+    expect(normalizePlanForRun(withPath).steps.some((s) => s.kind === 'properties')).toBe(true);
+  });
+});

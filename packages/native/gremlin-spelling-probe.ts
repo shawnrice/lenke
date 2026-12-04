@@ -64,12 +64,15 @@ import {
   order,
   otherV,
   out,
+  properties,
   outE,
   outV,
   toArray,
   traversal,
   union,
   V,
+  sum,
+  value,
   values,
   where,
   within,
@@ -264,6 +267,15 @@ const GROUPS: readonly Group[] = [
    * untyped case IS already covered for `count` is worth knowing, and it is exactly why a `count`
    * arm cannot test the WALK.
    */
+  // Item 3168: `properties(k).value()` IS `values(k)` (same stream, probed over list / null / missing / multi-key
+  // values). The property objects in between hid every `values` rung: 625 ms against 5 for `out().values(n).sum()`.
+  [
+    'properties(k).value() vs values(k): out().….sum()',
+    [
+      traversal(V(), out(), properties('k'), value(), sum()),
+      traversal(V(), out(), values('k'), sum()),
+    ],
+  ],
   [
     'untyped vs all-labels hop: out().values(k) vs out(T,U).values(k)',
     [traversal(V(), out(), values('k')), traversal(V(), out('T', 'U'), values('k'))],

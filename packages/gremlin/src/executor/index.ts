@@ -109,6 +109,7 @@ import {
   groupOverWeighted,
   tallyProjectedGroupCount,
 } from './projection.js';
+import { normalizePropertiesValue } from './properties-value.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
 import { repeatEmitCount } from './repeat-emit-count.js';
 import type { RunContext } from './runtime.js';
@@ -2774,7 +2775,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
           normalizeRepeatUnderReducer(
             normalizePathBeforeCount(
               normalizeSelectBeforeCount(
-                normalizeOneToOneLocalBeforeCount(normalizeFoldUnfold(normalizeValuesKeyBy(plan))),
+                normalizeOneToOneLocalBeforeCount(
+                  normalizeFoldUnfold(normalizeValuesKeyBy(normalizePropertiesValue(plan))),
+                ),
               ),
             ),
           ),
