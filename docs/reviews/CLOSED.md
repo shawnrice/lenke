@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3067: SHIPPED (14-44,000x, TS Gremlin) — `<pure prefix>.union(<pure branches>).count()` is the branches' counts summed, each counted as its own plan where the count rungs answer it: `union(out().out(), in()).count()` 3,673 ms -> 0.1, `out().union(outE(), in()).count()` 4,409 -> 0.1, `hasLabel(Q).union(out().has(k,1), both().both()).count()` 4,688 -> 336, at 200,000 vertices / fanout 8; identical counts. Item 3066's census row
+
+### THE EQUIVALENCE
+
+`union` feeds every prefix traverser through each branch and merges the outputs. A `count` reads only how many
+arrive, never their order or interleaving, so the total is Σ over the branches of `<prefix>.<branch>.count()`.
+Single-hop unions already fused (item 1311's `both` rewrite reads 0.0); a multi-step branch fell to the generic
+`union`, one traverser per walk.
+
+SOUND ONLY FOR PURE STEPS. The prefix runs once PER BRANCH here, so a side effect, a path read, a sack, a mutation
+or an aggregate would observe the split. The prefix and every branch must be made of a whitelist: sources, hops,
+edge-vertex moves, element filters (`hasLabel` / `has` / `hasKey` / `hasNot` / `hasId`), `values`, `is`. The count
+must be bare and last. A branch count that is not a safe integer, or a total past 2^53, declines.
+
+### THE CHANGE (new `packages/gremlin/src/executor/union-count-split.ts`; `run`)
+
+`unionCountSplit` builds each branch plan as the executor's `rewritten` builds a plan: `maskOfSteps`, `anyMayFault`, and
+the normalized / checked marks reset. A plan carrying the parent's `kinds` mask would mis-gate the rungs. It runs
+each through `run` itself, passed in to avoid an import cycle. It is wired with item 1986's `cyclicPathShortcut`
+through a helper, `wholePlanShortcut`, that answers a whole normalized plan before the path decision, keeping `run`
+under its complexity gate.
+
+A BUG CAUGHT BY THE GATE TEST: a hand-written "bare count" check (`Object.keys(last).length === 1`) declined EVERY plan,
+because a `count` step carries a `scope` key. The fifteen answer-matrix tests passed anyway, because the rung was
+silently off. The gate test asserting the rung is TAKEN is what found it. It now uses the shared `bare()`.
+
+### MEASURED (median of 3 warm reps, both arms in their own process)
+
+```text
+                                                               PRE        POST     count
+    union(out().out(), in()).count()                        3672.7        0.1     14,400,000
+    hasLabel(Q).union(out().has(k,1), both().both()).count() 4688.2      335.6     17,071,465
+    out().union(outE(), in()).count()                       4409.0        0.1     25,600,000
+    union(out(), in()).count()   (control, item 1311)          0.0        0.0      3,200,000
+```
+
+### TEETH (`union-count-split.test.ts`, new, 16 tests)
+
+Three prefixes × five branch sets (multi-step branches, an edge step, filters and `values`, three branches, one branch)
+against an oracle whose branches end in `identity()`, outside the whitelist. The fixture has a self-loop, parallel
+edges and a two-label edge. A gate test covers: taken for pure steps; declined for an `aggregate` in a branch, an impure
+prefix, and a non-count tail.
+
+Mutants, 16G cap:
+
+- only the first branch counted: 12 fail;
+- the prefix dropped from the branch plans: 10;
+- an impure branch admitted: 1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6703 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3066: SHIPPED (~126-1370x, TS Gremlin) — item 3030's `walkCountReduce` takes a `[has(k, p)…, count()]` tail: `both().both().has(n, gt(199000)).count()` 14,111 ms -> 10.3, `hasLabel(Q).in().both().has(k, neq(3)).count()` 3,188 -> 25, at 200,000 vertices / fanout 8; identical counts. Found by a NEW census of composite steps (priced below)
 
 ### THE CENSUS (`packages/native/gremlin-census-3066.ts`, 19 rows)
@@ -134158,7 +134210,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
     both().both().has(n, gt(199000)).count()          14758 ms   <- THIS ITEM (the out() spelling: ~11)
     out().local(out().values(n).max()).sum()           4524      (a local per traverser after a hop)
-    union(out().out(), in()).count()                   3603      (= the branch counts summed)
+    union(out().out(), in()).count()                   3603      (= the branch counts summed)  TAKEN item 3067 (0.1)
     union(out(), in()).values(n).sum()                  928
     out().coalesce(values(k), constant(0)).mean()       702
     project(a).by(out().values(n).sum()).count()        571      (the by() must still run: it may raise)

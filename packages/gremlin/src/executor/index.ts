@@ -120,6 +120,7 @@ import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
+import { unionCountSplit } from './union-count-split.js';
 import { walkCountReduce } from './walk-count-reduce.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
 
@@ -4001,6 +4002,14 @@ const scanResidualWalk = (
   return scanned === undefined ? undefined : fusedProjectedResidual(scanned, effective, ctx);
 };
 
+/**
+ * The rungs that answer a WHOLE normalized plan before the path decision: item 1986's one-hop `cyclicPath()`, and
+ * item 3067's `<pure prefix>.union(<pure branches>).count()` as the branches' counts summed, each its own plan. A
+ * helper only to keep `run` under its complexity gate.
+ */
+const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | undefined =>
+  cyclicPathShortcut(planned, graph) ?? unionCountSplit(planned, run, graph);
+
 export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Before anything runs: static faults the engine raises at parse time — a plan that
   // cannot succeed on any graph, and an aggregate/sort/vertex-move on the wrong frontier.
@@ -4036,7 +4045,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
    * bookkeeping to set up at all: 293.32 ms -> 30.25 on the screen's fixture, same rows in the same
    * order. See `cyclicPathShortcut`, which carries the measurement and the refusal it re-opens.
    */
-  const cyclic = cyclicPathShortcut(planned, graph);
+  const cyclic = wholePlanShortcut(planned, graph);
 
   if (cyclic !== undefined) {
     return cyclic;
