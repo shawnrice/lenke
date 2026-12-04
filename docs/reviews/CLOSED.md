@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3189: PRICED, NOT TAKEN — census 3183's last two rows are at known floors, so the census is EXHAUSTED: `inE(E).values(w).max()` (73 ms) is within ~1.3x of a plain edge scan, and `out().out().values(k).groupCount()` (46 ms) already runs item 3123's dense tally
+
+Measured alone, warm (median of 3), at 200,000 vertices / fanout 8:
+
+```text
+    inE(E).values(w).max()                   73.4    the row
+    E().values(w).max()                      56.8    every edge once, no adjacency walk: the FLOOR (item 3163's
+    E().hasLabel(E).values(w).max()          58.5    edge-property read through `Edge` objects)
+
+    out().out().values(k).groupCount()       46.1    the row
+    out().out().groupCount().by(k)           44.4    item 3123's dense keyed tally (107.7-111.9 -> 43.9-45.1 there)
+    out().values(k).groupCount()             36.2    one hop, for scale
+```
+
+WHY NOT TAKEN:
+
+- The edge row's best case is a rewrite to the edge scan, 73 -> 57 (~1.3x). That rewrite would also have to settle
+  two things the ~16 ms does not pay for:
+  - a `max` TIE between `-0` and `0`, where the scan order picks the representative (item 3162's open note);
+  - two-label edges, which an untyped `inE()` meets once per bucket.
+- The groupCount row already matches its `.by(k)` twin within noise, so it takes the same route at the same cost.
+  Its 228 ms cold figure is the shared CSR table build, which every hop row pays once (the `out().values(n).sum()`
+  control reads 183-227 cold).
+
+NEXT: a fresh census. The GQL one was last taken at item 3179.
+
 ## Item 3188: SHIPPED (~75x warm, ~27x cold, TS Gremlin) — `V()[.hasLabel(L…)].out|in|both(T…).tail(n)…` reads the walk BACKWARDS (`hopTail`, new `hop-tail.ts`, the last rung of `wholePlanShortcut`): `V().out(E).tail(5).values(n)` 154-169 ms -> 1.9-2.2 warm (156-158 -> 5.8-6.0 cold), at 200,000 vertices / fanout 8; the same rows in the same order. The last row of census 3183's OPEN list
 
 ### THE CHANGE

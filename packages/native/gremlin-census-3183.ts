@@ -5,6 +5,7 @@
 import { Graph } from '@lenke/core';
 import {
   Scope,
+  E,
   V,
   both,
   choose,
@@ -66,6 +67,10 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['X8 out().out().groupCount().by(k)', () => t(V(), out('E'), out('E'), groupCount().by('k'))],
+  ['X9 out().values(k).groupCount()', () => t(V(), out('E'), values('k'), groupCount())],
+  ['X6 E().values(w).max()', () => t(E(), values('w'), max())],
+  ['X7 E().hasLabel(E).values(w).max()', () => t(E(), hasLabel('E'), values('w'), max())],
   ['X3 out().values(k).dedup().count()', () => t(V(), out('E'), values('k'), dedupe(), count())],
   ['X4 out().has(n, gt(100000)).count()', () => t(V(), out('E'), has('n', gt(100000)), count())],
   [
