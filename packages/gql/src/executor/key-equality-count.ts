@@ -16,6 +16,11 @@ import { labelMask } from './two-hop-key-pairs.js';
 
 type FoldEnv = { binding: Map<string, unknown>; params: Params; graph: Graph };
 
+/** Item 3115's per-vertex key-id sentinels. */
+const NOT_YET_ID = -2;
+const NULL_ID = -1;
+const UNSUPPORTED_ID = -3;
+
 const readsOnly = (vars: ReadonlySet<string>, v: string | undefined): boolean =>
   vars.size === 1 && v !== undefined && vars.has(v);
 
@@ -79,13 +84,20 @@ const farAggregateOf = (
   return { name: agg.name, fn: compileExpr(agg.args[0]) };
 };
 
+const NOT_READ = Symbol('not read');
+
 const weightedFarFold = (
   { name }: FarAggregate,
   valueOf: (z: number) => unknown,
+  size: number,
 ): { add: (z: number, w: number) => boolean; finish: () => number | undefined } => {
-  const cache = new Map<number, unknown>();
-  let total = 0;
-  let magnitude = 0;
+  // Item 3115: a DENSE per-vertex cache, not a `Map` get per (middle, far) pair; and the weight ACCUMULATED per far
+  // vertex, folded once per vertex in `finish`. Each value is still EVALUATED at its first add, in walk order, so a
+  // raising far expression raises where it did; a non-integer still declines at that add. The magnitude check moves
+  // to `finish`, which declines exactly when the running check would have (the magnitude only grows), and an exact
+  // integer sum is the same in any order.
+  const cache: unknown[] = Array.from({ length: size }, () => NOT_READ);
+  const weights = new Float64Array(size);
   let count = 0;
 
   return {
@@ -94,11 +106,11 @@ const weightedFarFold = (
         return true;
       }
 
-      let x = cache.get(z);
+      let x = cache[z];
 
-      if (x === undefined && !cache.has(z)) {
+      if (x === NOT_READ) {
         x = valueOf(z);
-        cache.set(z, x);
+        cache[z] = x;
       }
 
       if (x === null || x === undefined) {
@@ -116,11 +128,10 @@ const weightedFarFold = (
         return false;
       }
 
-      magnitude += Math.abs(x) * w;
-      total += x * w;
+      weights[z] += w;
       count += w;
 
-      return magnitude <= 2 ** 53;
+      return true;
     },
     finish: () => {
       if (name === 'count') {
@@ -128,6 +139,24 @@ const weightedFarFold = (
       }
 
       if (count === 0) {
+        return undefined;
+      }
+
+      let total = 0;
+      let magnitude = 0;
+
+      for (let z = 0; z < size; z += 1) {
+        const w = weights[z];
+
+        if (w > 0) {
+          const x = cache[z] as number;
+
+          magnitude += Math.abs(x) * w;
+          total += x * w;
+        }
+      }
+
+      if (magnitude > 2 ** 53) {
         return undefined;
       }
 
@@ -205,24 +234,39 @@ export const detectChainKeyEqualityCount = (
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     // Dense per-vertex caches, `NOT_YET` until first read.
-    const NOT_YET = Symbol('not yet');
     const UNSUPPORTED = Symbol('unsupported');
-    const startKey: unknown[] = Array.from({ length: order.length }, () => NOT_YET);
-    const farKey: unknown[] = Array.from({ length: order.length }, () => NOT_YET);
-    const keyOf = (cache: unknown[], v: number, name: string, fn: CompiledExpr): unknown => {
+    // Item 3115: each vertex's key INTERNED once into a shared id (`-1` null, `-3` unsupported, `-2` not yet read), so
+    // the per-edge work is a typed-array read, not a `Map.get`. Far keys are interned too, not just looked up: a far
+    // key no start has yet may arrive with a later middle's starts.
+    const startIds = new Int32Array(order.length).fill(NOT_YET_ID);
+    const farIds = new Int32Array(order.length).fill(NOT_YET_ID);
+    const idOf = (cache: Int32Array, v: number, name: string, fn: CompiledExpr): number => {
       const known = cache[v];
 
-      if (known !== NOT_YET) {
+      if (known !== NOT_YET_ID) {
         return known;
       }
 
       binding.set(name, order[v]);
 
       const key = plainKey(fn(env), UNSUPPORTED);
+      let id = NULL_ID;
 
-      cache[v] = key;
+      if (key === UNSUPPORTED) {
+        id = UNSUPPORTED_ID;
+      } else if (key !== null) {
+        id = keyIds.get(key) ?? -1;
 
-      return key;
+        if (id < 0) {
+          id = keyIds.size;
+          keyIds.set(key, id);
+          counts.push(0);
+        }
+      }
+
+      cache[v] = id;
+
+      return id;
     };
     // Item 3036: ONE interned id per distinct key, a dense count array and its touched list, and one reused `ends`
     // scratch — a fresh `ends` array and a `Map.clear()` per middle were most of this rung's +237 MiB peak at 200,000
@@ -236,11 +280,15 @@ export const detectChainKeyEqualityCount = (
     const farFold =
       farAgg === undefined
         ? undefined
-        : weightedFarFold(farAgg, (z) => {
-            binding.set(farVar!, order[z]);
+        : weightedFarFold(
+            farAgg,
+            (z) => {
+              binding.set(farVar!, order[z]);
 
-            return farAgg.fn(env);
-          });
+              return farAgg.fn(env);
+            },
+            order.length,
+          );
 
     for (let b = 0; b < order.length; b += 1) {
       if (bMask?.[b] === 0) {
@@ -276,21 +324,13 @@ export const detectChainKeyEqualityCount = (
           continue;
         }
 
-        const key = keyOf(startKey, s, startVar!, startFn);
+        const id = idOf(startIds, s, startVar!, startFn);
 
-        if (key === UNSUPPORTED) {
+        if (id === UNSUPPORTED_ID) {
           return null;
         }
 
-        if (key !== null) {
-          let id = keyIds.get(key);
-
-          if (id === undefined) {
-            id = keyIds.size;
-            keyIds.set(key, id);
-            counts.push(0);
-          }
-
+        if (id >= 0) {
           if (counts[id] === 0) {
             touched.push(id);
           }
@@ -315,15 +355,14 @@ export const detectChainKeyEqualityCount = (
       }
 
       for (const z of ends) {
-        const key = keyOf(farKey, z, farVar!, farFn);
+        const id = idOf(farIds, z, farVar!, farFn);
 
-        if (key === UNSUPPORTED) {
+        if (id === UNSUPPORTED_ID) {
           return null;
         }
 
-        if (key !== null) {
-          const id = keyIds.get(key);
-          const eq = id === undefined ? 0 : counts[id];
+        if (id >= 0) {
+          const eq = counts[id];
 
           if (farFold === undefined) {
             total += eq;

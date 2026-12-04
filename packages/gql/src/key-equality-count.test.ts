@@ -7,7 +7,9 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { compileLinear } from './executor/rewrites.js';
+import type { Clause } from './ast.js';
+import { detectChainKeyEqualityCount } from './executor/key-equality-count.js';
+import { compileClause, compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
 
@@ -176,4 +178,37 @@ describe('item 3092: sum / avg / count of a FAR expression under a start-far key
       }
     }
   }
+});
+
+describe('the weighted far sum declines past 2^53 (item 3115)', () => {
+  // Item 3115 moved the magnitude check from each add to `finish`. A far value of 2^52 reached by 3 walks puts
+  // `Sum |x| * w` at 1.5 * 2^53: the rung must DECLINE (null), leaving the answer to a path that sums as the general
+  // one does. Asked directly, because a decline is answer-equivalent by construction.
+  test('null past the bound, a number inside it', () => {
+    const rowsOf = (n: number): unknown => {
+      const g = new Graph();
+      const z = g.addVertex({ id: 'z', labels: ['P'], properties: { k: 2, n } });
+      const b = g.addVertex({ id: 'b', labels: ['P'], properties: { k: 9 } });
+
+      for (let i = 0; i < 3; i += 1) {
+        const a = g.addVertex({ id: `a${i}`, labels: ['P'], properties: { k: 1 } });
+
+        g.addEdge({ id: `ab${i}`, from: a, to: b, labels: ['E'], properties: {} });
+      }
+
+      g.addEdge({ id: 'bz', from: b, to: z, labels: ['E'], properties: {} });
+
+      const text = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.k <> z.k RETURN sum(z.n) AS s';
+      const parsed = parse(text) as unknown as { parts: readonly { clauses: readonly Clause[] }[] };
+      const [{ clauses }] = parsed.parts;
+      const run = detectChainKeyEqualityCount(clauses, clauses.map(compileClause));
+
+      expect(run).not.toBeNull();
+
+      return run!(g, {});
+    };
+
+    expect(rowsOf(2 ** 52)).toBeNull();
+    expect(rowsOf(5)).toEqual([{ s: 15 }]);
+  });
 });

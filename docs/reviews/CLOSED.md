@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3115: SHIPPED (~1.4-1.6x warm, TS GQL; MIXED schema) — item 3092's two-hop key-equality rung interns each vertex's key ONCE into a typed-array id, and its weighted far fold accumulates per far vertex: `MATCH (a)-->(b)-->(z) WHERE a.k <> z.k RETURN avg(z.n)` 153-183 ms -> 110-120 warm, `count(z.n)` 157-182 -> 103-110, `WHERE a.k = z.k RETURN sum(z.n)` 160-163 -> 106-113, `count(*)` 121-125 -> 88-91, at 200,000 nodes / fanout 8; identical answers. Item 3089's census rows
+
+### THE CHANGE (`key-equality-count.ts`)
+
+- KEY IDS. Each vertex's key is evaluated once and interned into a shared id, cached in an `Int32Array` (`-2` not yet,
+  `-1` null, `-3` unsupported). A per-edge `keyIds.get` on both sides (about 3.2M) becomes a typed-array read. FAR keys
+  are interned too, not just looked up: a far key no start has yet may arrive with a later middle's starts. The mutant
+  that caches such a key as absent fails 111 tests.
+- WEIGHTED FOLD. The per-far cache is a dense array, not a `Map` get per (middle, far) pair, and the weight
+  accumulates per far vertex and folds once per vertex in `finish`.
+  - Each value is still EVALUATED at its first add, in walk order, so a raising far expression raises where it did,
+    and a non-integer still declines at that add.
+  - The `2^53` magnitude check moves to `finish`. It declines exactly when the running check would have, since the
+    magnitude only grows.
+  - An exact integer sum is the same in any order.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                    PRE cold / warm            POST cold / warm
+    WHERE a.k <> z.k RETURN avg(z.n)              543.7/182.7  549.7/153.2     502.1/119.5 520.6/110.5
+    WHERE a.k <> z.k RETURN count(z.n)            560.7/157.4  546.5/181.8     499.1/110.1 494.7/102.5
+    WHERE a.k = z.k  RETURN sum(z.n)              541.9/160.3  546.7/162.9     510.7/105.5 551.5/112.6
+    WHERE a.k = z.k  RETURN count(*)              494.3/120.8  502.3/125.0     499.5/88.0  530.7/91.0
+```
+
+Cold stays ~500 ms: three CSR builds (`out1`, `in1`, `out2`).
+
+### TEETH
+
+The related suites (388 tests) plus one new decline test in `key-equality-count.test.ts`: a far value of 2^52 over 3
+walks must return `null` from the rung, asked directly (a decline is answer-equivalent).
+
+| Mutant                           | Failures                          |
+| -------------------------------- | --------------------------------- |
+| far keys looked up, not interned | 111                               |
+| weights not accumulated          | 39                                |
+| `sum` returns the count          | 26                                |
+| magnitude check dropped          | 1 (0 before the new decline test) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8784 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3114: MEASURED, NOT TAKEN — a heap-retention audit across GQL, Gremlin and the core algorithms (`packages/native/heap-audit-3114.ts`, 15 shapes, one per process) found NO further per-element materialization after items 3112/3113: every query and traversal retains 0.0-1.0 MB after one run on 200,000 nodes / 1.6M edges, and four algorithms 7.8-8.4 MB, their live 200,000-row result
 
 ### THE ROWS (heap retained after one run, post-GC, settled baseline)
