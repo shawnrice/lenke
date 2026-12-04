@@ -99,7 +99,8 @@ describe('coalesce(values…) as a hop-chain projection (item 2911)', () => {
     ['coalesce(values(b), constant(null))', () => coalesce(values('b'), constant(null))],
   ];
 
-  for (const depth of [2, 3]) {
+  // Item 3070: ONE hop too, which reaches this walk only for a `coalesce` / `choose` projection.
+  for (const depth of [1, 2, 3]) {
     for (const [name, make] of FORMS) {
       test(`${depth} hops, ${name}: rows, sum-free count and groupCount match the generic path`, () => {
         const fused = toArray(traversal(V(), ...hops(depth), make() as never), g);
@@ -120,7 +121,8 @@ describe('coalesce(values…) as a hop-chain projection (item 2911)', () => {
   }
 
   test('a constant default under sum() equals the generic path (item 2971)', () => {
-    for (const depth of [2, 3]) {
+    // Item 3070: ONE hop too, which reaches this walk only for a `coalesce` / `choose` projection.
+    for (const depth of [1, 2, 3]) {
       const fused = toArray(
         traversal(V(), ...hops(depth), coalesce(values('a'), constant(-1)), sum()),
         g,
@@ -164,6 +166,11 @@ describe('coalesce(values…) as a hop-chain projection (item 2911)', () => {
     // the generic path emits it, while the walk drops an `undefined` pick.
     expect(route(coalesce(values('a'), constant(0)))).toBeDefined();
     expect(route(coalesce(values('a'), constant(undefined)))).toBeUndefined();
+    // Item 3070: ONE hop is taken for a `coalesce` projection, and still left to the one-hop rungs otherwise.
+    expect(
+      hopChainValuesShortcut(traversal(V(), out('E'), coalesce(values('a'), constant(0))), g),
+    ).toBeDefined();
+    expect(hopChainValuesShortcut(traversal(V(), out('E'), values('a')), g)).toBeUndefined();
     expect(route(coalesce(values('a', 'b')))).toBeUndefined();
     expect(route(coalesce(values('a'), values('b'), out('E')))).toBeUndefined();
     // A MULTI-STEP option that STARTS with `values` must decline too: fusing it would drop the `is`.

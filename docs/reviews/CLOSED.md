@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3070: SHIPPED (23-58x, TS Gremlin) — the hop-chain values walk takes ONE hop when a `coalesce` projection follows it, which only that walk answers: `out().coalesce(values(k), constant(0)).sum()` 650 -> 11 ms, `.mean()` 693 -> 19, `.max()` 688 -> 16, `.count()` 675 -> 20, the rows 737 -> 32, at 200,000 vertices / fanout 8; identical answers. Item 3066's census row
+
+### THE GAP
+
+Items 2911 / 2971 taught `hopChainValuesShortcut` the `coalesce(values(a), values(b), …)` / `coalesce(values(k),
+constant(default))` projection. That walk admits TWO hops or more ("one hop is `hopValuesShortcut`'s and
+`startFilteredHopValues`' shape"), but those one-hop rungs never learned the `coalesce` projection. So one hop,
+the commonest default-value spelling, fell to the generic `coalesceStep`, at ~6x the cost of TWO hops.
+
+### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+
+The hop floor admits ONE hop exactly when the step after it is a `coalesce`. Every other one-hop shape is still left to
+the one-hop rungs. A one-hop `choose` has its own rung (`choose-hop-values.ts`) and is deliberately NOT taken here.
+
+### MEASURED (median of 3 warm reps, both arms in their own process)
+
+```text
+                                                 PRE        POST
+    out().coalesce(values(k), constant(0)).mean() 693.3       19.3
+    ….sum()                                      649.9       11.2
+    ….max()                                      688.2       15.6
+    ….count()                                    675.3       20.4
+    … (1.6M rows)                                737.4       31.9
+    out().out().coalesce(…).sum()  (two hops, ctl) 118.5      97.6
+```
+
+### TEETH (`hop-chain-coalesce.test.ts`)
+
+Item 2911's form matrix (eight `coalesce` forms) and item 2971's constant-under-`sum` test now run at depth 1 as well as
+2 and 3, against an `identity()` before the `coalesce`. The route test gains two rows: one hop taken for a `coalesce`,
+and one hop still declined for a bare `values`.
+
+Mutants, 16G cap:
+
+| Mutant                           | Failures                                    |
+| -------------------------------- | ------------------------------------------- |
+| the one-hop admission turned off | 1 (route row; answers are equal either way) |
+| any one-hop shape admitted       | 1                                           |
+| a `constant` option dropped      | 14                                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6808 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3069: SHIPPED (19-175x, TS Gremlin) — (1) `walkCountReduce` takes ONE `both` hop, which the fused values walk declines: `both().values(n).sum()` 816 -> 17 ms, a labelled `both().values(k).mean()` 432 -> 23; (2) `fuseUnionBoth` admits a `values(k).min()` / `.max()` tail, so `union(out(), in()).values(n).max()` 1,853 -> 11 (at 200,000 vertices / fanout 8; identical answers). `union(…).values(n).sum()` deliberately STAYS on the union (1,910). Item 3066's census row
 
 ### (1) ONE `both` HOP (`afterHops`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
@@ -134307,7 +134350,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     out().local(out().values(n).max()).sum()           4524      (a local per traverser after a hop)
     union(out().out(), in()).count()                   3603      (= the branch counts summed)  TAKEN item 3067 (0.1)
     union(out(), in()).values(n).sum()                  928      (item 3069: the both() spelling 17; the union sum stays, by item 1311's rule)
-    out().coalesce(values(k), constant(0)).mean()       702
+    out().coalesce(values(k), constant(0)).mean()       702      TAKEN item 3070 (19)
     project(a).by(out().values(n).sum()).count()        571      (the by() must still run: it may raise)
     optional(out().has(k,1)).count()                    515      TAKEN item 3068 (43)
     local(out().fold()).count()                         189

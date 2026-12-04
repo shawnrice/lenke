@@ -132,8 +132,14 @@ export const hopChainValuesShortcut = (plan: Plan, graph: Graph): HopValues | un
     }
   }
 
-  if (at.length < 2) {
-    return undefined; // one hop is `hopValuesShortcut`'s and `startFilteredHopValues`' shape
+  // One hop is `hopValuesShortcut`'s and `startFilteredHopValues`' shape — EXCEPT a `coalesce` projection right after
+  // it (items 2911 / 2971), which only this walk knows: item 3070 measured `out().coalesce(values(k), constant(0)).sum()`
+  // at 672 ms on the generic stream against the two-hop form's 110 here. (A one-hop `choose` has its own rung,
+  // `choose-hop-values.ts`, and is left to it.)
+  const projectsHere = steps[at[0] + 1]?.kind === 'coalesce';
+
+  if (at.length === 0 || (at.length < 2 && !projectsHere)) {
+    return undefined;
   }
 
   const hops: (readonly [string, boolean])[] = [];
