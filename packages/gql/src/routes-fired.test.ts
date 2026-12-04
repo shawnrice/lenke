@@ -65,7 +65,13 @@ describe('every fast-path detector fires for its own shape', () => {
   const CASES: ReadonlyArray<readonly [string, string, readonly string[]]> = [
     // --- counts -------------------------------------------------------------------------
     ['node count', 'MATCH (n:L) RETURN count(*) AS c', ['countShortcut']],
-    ['hop count', 'MATCH (a:L)-[:R]->(b:L) RETURN count(*) AS c', ['countShortcut']],
+    // Item 3126: one hop compiles `chainStarCount` too; it declines at run time unless `oneLevelWalkWorth` says
+    // otherwise, so `countShortcut` still answers a one-shot query.
+    [
+      'hop count',
+      'MATCH (a:L)-[:R]->(b:L) RETURN count(*) AS c',
+      ['chainStarCount', 'countShortcut'],
+    ],
     [
       /*
        * TWO RUNGS COMPILE FOR THIS SHAPE SINCE ITEM 2087, and the ORDER of this list is

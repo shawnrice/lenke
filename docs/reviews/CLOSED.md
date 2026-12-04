@@ -103575,7 +103575,7 @@ this rung does not cover (it needs 2+ segments).
 GATES. `bun run fmt` 0; `bun run check` 0 read unpiped; `bun run test -- --skip-nx-cache` 21/21; 5,033
 GQL tests; all seven fuzzers green; 5/5 sweeps clean.
 
-## Item 2088 — **REFUTED: a ONE-segment level recurrence for `hopall` — 2.09x SLOWER at the default fanout, and it only wins past FANOUT≈6 by 1.07x.** The recurrence's advantage is about HOP COUNT, not labels, and item 2087's win is therefore not extensible downward
+## Item 2088 — **~~REFUTED~~ RE-MEASURED AND TAKEN BY ITEM 3126 behind a run-time policy (warm, fanout >= 2): a ONE-segment level recurrence for `hopall` — 2.09x SLOWER at the default fanout, and it only wins past FANOUT≈6 by 1.07x.** The recurrence's advantage is about HOP COUNT, not labels, and item 2087's win is therefore not extensible downward
 
 Item 2087 left `hopall` (`MATCH (a:P)-[:E]->(b:P) RETURN count(*)`) as the largest remaining MIXED
 cliff. Measured isolated at 200,000: **1.17 ms/rep vacuous against 6.26 real — 5.35x** — and the
@@ -134150,6 +134150,63 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3126: SHIPPED (~3.7x warm at fanout 8, ~1.5x at 3, TS GQL; MIXED schema) — item 2088's REFUTED one-segment recurrence, re-measured on today's engine and admitted behind a run-time policy: `MATCH (a:P)-[:E]->(z:Q) RETURN count(*)` 70-80 ms -> 19-21 warm at fanout 8, 26.5 -> 17.4 at fanout 3, unchanged at fanout 1 and cold, at 200,000 vertices; identical counts
+
+### WHY RE-OPEN A REFUTATION
+
+The new census (item 3124) showed a one-hop labelled count (70 ms) costing ~4x its own TWO-hop twin (18), the
+"equivalent spellings must cost the same" defect in its sharpest form. Item 2088 refused the one-level recurrence at
+100,000 vertices, where the per-edge tally won at fanout 1 (2.09x) and 3 (1.29x). Re-run on today's engine (label tests
+are `labelSet` since item 3112; the CSR is cached), at 200,000, MIXED, warm median / cold first run:
+
+```text
+    FANOUT   tally (countShortcut)   recurrence (levelWalk)
+      1          11.2 /  50              13.8 / 112        <- tally still wins
+      3          26.5 /  67              14.4 / 144
+      8          82.5 / 106              14.9 / 236
+```
+
+Warm, the recurrence now wins from fanout ~2. Cold, its CSR build loses everywhere.
+
+### THE CHANGE
+
+- `chain-fold-levels.ts`: `detectChainStarCount` admits ONE segment (`chainShapeOf(m, 1)`), and its closure returns
+  `undefined` (falling through to `countShortcut`) unless `oneLevelWalkWorth` admits it.
+- `chain-shape.ts`: `oneLevelWalkWorth` requires at least two edges per vertex, AND the CSR already built or this shape
+  asked a SECOND time (item 1889's policy). So a one-shot query keeps the tally's cold speed.
+
+### MEASURED (one query per process; cold = first run, warm = median of 5; PRE = item 3125)
+
+```text
+                PRE cold / warm      POST cold / warm
+    FANOUT 1    50.1 / 11.2          49.2 / 12.0        (tally kept: density gate)
+    FANOUT 3    69.7 / 26.5          68.5 / 17.4
+    FANOUT 8    107.3 / 69.5         121.7 / 18.6
+      +3 rounds 105.3 103.8 107.1 /  107.2 104.3 106.3 /
+                73.6 69.9 79.9       18.9 20.8 19.7
+```
+
+The first fanout-8 cold reading (121.7) did not reproduce over three alternated rounds (104-107 both arms). A first ask
+is the tally either way.
+
+### TEETH
+
+- `packages/gql/src/one-level-walk-worth.test.ts`, new, 4 tests. The policy's arithmetic gets its own test
+  (`perf-gate-needs-its-own-test`): sparse never, dense cold first-ask declines then admits, dense built admits. Plus
+  the answer on both sides of the policy (tally, then recurrence) equals a relationship-read oracle.
+- Two route pins updated to the new contract. `chain-level-detectors`' "DECLINES ONE hop" (item 2088's pin) now says
+  one hop COMPILES and declines on a fresh graph's first ask. `routes-fired`' hop count lists `chainStarCount` beside
+  `countShortcut`, as its two-hop case already does.
+
+| Mutant               | Failures |
+| -------------------- | -------- |
+| density gate dropped | 1        |
+| first ask admits     | 1        |
+| a built CSR ignored  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8833 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
 ## Item 3125: SHIPPED (~18x, TS GQL; MIXED schema) — a chain level may be UNDIRECTED, walked over a symmetric CSR, so every level-walk rung admits `-[:T]-` in chains of two segments or more: `MATCH (a:Q)-[:F]-(b)-[:F]-(z:Q) RETURN count(*)` 277-283 ms -> 15.6-15.7, at 200,000 nodes / fanout 8; identical answers. Item 3124's census row
 

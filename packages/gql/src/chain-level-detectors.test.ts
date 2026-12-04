@@ -118,13 +118,16 @@ describe('detectChainStarCount — two segments minimum', () => {
     }
   });
 
-  it('DECLINES ONE hop, which the source states as "TWO SEGMENTS MINIMUM"', () => {
-    // The contrast with the fold and distinct detectors below is the point: same clause shape, and
-    // two of the four admit it.
+  it('ONE hop compiles, and DECLINES at run time on a one-shot query (item 3126, after item 2088)', () => {
+    // Item 2088 refused one segment at compile time; item 3126 re-measured and admits it behind a RUN-TIME policy
+    // (`oneLevelWalkWorth`: two edges per vertex, and a built CSR or a second ask). A fresh graph's first ask declines,
+    // so `countShortcut` answers it, as before.
     const text = `${H1} RETURN count(*) AS n`;
     const compiled = routes(text);
+    const fresh = build();
 
-    expect(compiled.chainStarCount).toBeNull();
+    expect(compiled.chainStarCount).not.toBeNull();
+    expect(compiled.chainStarCount!(fresh, {})).toBeUndefined();
     expect(compiled.countShortcut).not.toBeNull();
     expect(query(g, text, {})).toStrictEqual([{ n: 4 }]);
   });

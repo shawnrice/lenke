@@ -6,7 +6,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, LabelExpr, NodePattern, PathPattern, RelPattern } from '../ast.js';
-import { csrFor } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import { plainNode, plainRel } from './hop-sides.js';
 
 export type Level = {
@@ -235,3 +235,22 @@ export const walksFromStart = (
 
   return { f, order: first.order };
 };
+
+/**
+ * Item 3126: is a ONE-level recurrence (`levelWalk`) worth taking over `countShortcut`'s per-edge tally for a lone
+ * labelled `count(*)`? Item 2088 refuted it at 100,000 vertices; re-measured on today's engine at 200,000, MIXED
+ * (warm median / cold first run, ms):
+ *
+ *     FANOUT   tally        recurrence
+ *       1      11.2 / 50    13.8 / 112      <- tally
+ *       3      26.5 / 67    14.4 / 144
+ *       8      82.5 / 106   14.9 / 236
+ *
+ * Warm, the recurrence wins from fanout ~2; cold, the CSR build loses it everywhere. So: at least two edges per
+ * vertex, AND the CSR already built or this shape asked a SECOND time (item 1889's policy), so a one-shot query keeps
+ * the tally's cold speed.
+ */
+export const oneLevelWalkWorth = (graph: Graph, level: Level): boolean =>
+  graph.edgeCount >= 2 * graph.vertexCount &&
+  (csrIsBuilt(graph, !level.forward, [level.type]) ||
+    csrAskedBefore(graph, `one-level-count:${level.forward ? '>' : '<'}${level.type}`));

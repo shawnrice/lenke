@@ -1,7 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr, PathPattern, Projection } from '../ast.js';
-import { chainShapeOf, walksFromStart } from './chain-shape.js';
+import { chainShapeOf, oneLevelWalkWorth, walksFromStart } from './chain-shape.js';
 import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
 import { closedWalkCounts } from './closed-walks.js';
@@ -381,7 +381,8 @@ export const detectChainStarCount = (
    * `Float64Array` allocations and two full |V| mask passes, which at FANOUT=1 is the SAME number of
    * label tests the tally does per endpoint. It only pulls ahead past FANOUT≈6 and then by 1.07x.
    */
-  const shape = endpoint === 'eq' || endpoint === 'neq' ? bare : chainShapeOf(m);
+  // Item 3126: ONE segment too, behind `oneLevelWalkWorth`'s run-time policy below.
+  const shape = endpoint === 'eq' || endpoint === 'neq' ? bare : chainShapeOf(m, 1);
 
   if (shape === null) {
     return null;
@@ -459,6 +460,10 @@ export const detectChainStarCount = (
       endpoint !== 'neq' &&
       chainLabelsAllVacuous(graph, startLabel, levels)
     ) {
+      return undefined;
+    }
+
+    if (levels.length === 1 && !oneLevelWalkWorth(graph, levels[0])) {
       return undefined;
     }
 
