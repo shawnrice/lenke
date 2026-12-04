@@ -245,6 +245,17 @@ export type RunContext = {
    * synchronous counter to invalidate on ([[graph-counters-are-async]]).
    */
   readonly keysStable?: boolean;
+  /**
+   * Item 3076: item 3075's dense neighbour min / max (`dense-neighbour-extremum.ts`), INJECTED by `run` because that
+   * module's imports (`count-shortcut`) close an `import/no-cycle` loop through this file. Absent in a context built
+   * elsewhere, which then reads the adjacency exactly as before.
+   */
+  readonly neighbourExtremum?: (
+    graph: Graph,
+    kind: 'out' | 'in' | 'both',
+    labels: readonly string[],
+    key: string,
+  ) => (v: Vertex, take: (x: number) => void) => boolean;
 };
 
 export const newContext = (tracksPath = true, keysStable = false): RunContext => ({

@@ -1,9 +1,10 @@
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { Plan, Step } from '../ast.js';
 import {
   finishGroupReducer,
+  type GroupReducerAcc,
   type GroupReducerKind,
   newGroupReducerAcc,
   stepGroupReducer,
@@ -381,9 +382,12 @@ const localEdgeShapeOf = (plan: Plan) => {
 };
 
 /** The per-value reduction, or `undefined` when the plan is not the shape; the function declines (`undefined`) on a non-vertex. */
+const DENSE_AFTER = 256;
+
 export const localEdgeReduceOf = (
   plan: Plan,
   graph: Graph,
+  ctx?: RunContext,
 ): ((value: unknown) => { value: unknown } | undefined) | undefined => {
   const shape = localEdgeShapeOf(plan);
 
@@ -392,14 +396,13 @@ export const localEdgeReduceOf = (
   }
 
   const { kind, labels, key, reducer } = shape;
-
-  return (value) => {
-    if (!isVertex(value)) {
-      return undefined;
-    }
-
-    const acc = newGroupReducerAcc();
-
+  const factory = ctx?.neighbourExtremum;
+  /*
+   * Item 3075's dense read for a vertex-hop min / max (see `dense-neighbour-extremum.ts` for why the order is free and
+   * when it declines a vertex), as a SEPARATE closure: every other shape keeps the exact closure it had, since a
+   * bigger closure measured ~3% on the untouched `sum` row ([[ts-closure-size-is-load-bearing]]).
+   */
+  const exact = (value: Vertex, acc: GroupReducerAcc): { value: unknown } => {
     // Item 3061: for a VERTEX hop the value is the NEIGHBOUR's, reached by `otherEndpoint` exactly as
     // `traverseToVertex` reaches it, over the same edges in the same order (so a float `sum` keeps its bits).
     for (const edge of adjacentEdges(kind, graph, value, labels)) {
@@ -415,6 +418,35 @@ export const localEdgeReduceOf = (
 
     return { value: finishGroupReducer(reducer, acc) };
   };
+
+  if (
+    factory === undefined ||
+    (reducer !== 'min' && reducer !== 'max') ||
+    (kind !== 'out' && kind !== 'in' && kind !== 'both')
+  ) {
+    return (value) => (isVertex(value) ? exact(value, newGroupReducerAcc()) : undefined);
+  }
+
+  // Item 3076: the tables cover the whole graph, so they are built only after DENSE_AFTER vertices — `V(id).local(…)`
+  // must not pay O(E) for one vertex. Which path a vertex takes never changes its value.
+  let dense: ((v: Vertex, take: (x: number) => void) => boolean) | undefined;
+  let seen = 0;
+
+  return (value) => {
+    if (!isVertex(value)) {
+      return undefined;
+    }
+
+    const acc = newGroupReducerAcc();
+
+    if (dense === undefined && (seen += 1) > DENSE_AFTER) {
+      dense = factory(graph, kind, labels, key);
+    }
+
+    return dense?.(value, (x) => stepGroupReducer(reducer, acc, x)) === true
+      ? { value: finishGroupReducer(reducer, acc) }
+      : exact(value, acc);
+  };
 };
 
 export const localStep = function* (
@@ -427,7 +459,7 @@ export const localStep = function* (
   // Item 2989: `local(<hop>.count())` over a vertex is its DEGREE; `count()` emits a FRESH traverser, as here.
   const degree = vertexDegreeOf(plan, graph);
   // Item 3021: `local(<edge step>.values(w).<reducer>())` from the vertex's own adjacency; it declines per traverser.
-  const reduced = degree === undefined ? localEdgeReduceOf(plan, graph) : undefined;
+  const reduced = degree === undefined ? localEdgeReduceOf(plan, graph, ctx) : undefined;
   /*
    * Item 3071: the reduction is a function of the VERTEX alone (its adjacency and its neighbours' properties), so it is
    * computed once per distinct vertex in this stream. After a hop the stream repeats vertices — 1.6M traversers over

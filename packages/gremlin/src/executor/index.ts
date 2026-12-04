@@ -63,6 +63,7 @@ import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
 import { degreeWhereCount } from './degree-where-count.js';
+import { denseNeighbourExtremum } from './dense-neighbour-extremum.js';
 import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
@@ -4122,10 +4123,14 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // `mutates` is carried by construction (item 2867); `planMutates` walked the whole tree on every call. `=== false`,
   // NOT `!`: a plan deserialized from JSON written before the flag existed has no `mutates`, and reading that as
   // "stable" would turn on the tree-key memo item 1922 proved is a WRONG ANSWER under mutation. Absent = not stable.
-  const ctx = newContext(
-    planReadsPath(planned),
-    (planned as { readonly mutates?: boolean }).mutates === false,
-  );
+  const ctx = {
+    ...newContext(
+      planReadsPath(planned),
+      (planned as { readonly mutates?: boolean }).mutates === false,
+    ),
+    // Item 3076: injected here, where the module can be imported without an `import/no-cycle` loop.
+    neighbourExtremum: denseNeighbourExtremum,
+  };
 
   // Peel leading source-configuration steps (`withSack`) — like TinkerPop's
   // GraphTraversalSource config they precede the actual source (V()/E()/…), so

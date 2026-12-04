@@ -232,3 +232,90 @@ describe('local(<edge step>.values(w).<reducer>()) from the adjacency (item 3021
     expect(memoOf(traversal(V(), hasLabel('Q'), sub(), max()))).toBeUndefined();
   });
 });
+
+describe('item 3076: local / project min / max past the dense threshold (256 vertices)', () => {
+  /*
+   * 900 vertices so the per-step dense read (item 3075's slot tables) switches on part-way: the first 256 take the
+   * iterator, the rest the tables, and both must equal the oracle. Values: numbers, signed zeros, nulls, strings and
+   * missing keys; edges include a two-label one and types created F-first.
+   */
+  const build = (): Graph => {
+    const g = new Graph();
+    const vals: unknown[] = [0, -0, 7, null, 'x', 3.5, -2, undefined, 0, -0, 11];
+
+    for (let i = 0; i < 900; i += 1) {
+      const x = vals[(i * 7) % vals.length];
+
+      g.addVertex({ id: `v${i}`, labels: ['P'], properties: x === undefined ? {} : { w: x } });
+    }
+
+    let e = 0;
+    const edge = (from: number, to: number, labels: string[]): void => {
+      e += 1;
+      g.addEdge({
+        id: `e${e}`,
+        from: g.getVertexById(`v${from}`)!,
+        to: g.getVertexById(`v${to}`)!,
+        labels,
+        properties: {},
+      });
+    };
+
+    for (let i = 0; i < 900; i += 1) {
+      edge(i, (i * 13 + 5) % 900, ['F']);
+      edge(i, (i * 31 + 7) % 900, ['E']);
+      edge(i, (i * i + 3) % 900, i % 9 === 0 ? ['E', 'F'] : ['E']);
+    }
+
+    return g;
+  };
+
+  const g = build();
+  const same = (a: unknown[], b: unknown[]): boolean =>
+    a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+
+  for (const [hn, hop] of [
+    ['out(E)', () => out('E')],
+    ['out()', () => out()],
+    ['in(E)', () => in_('E')],
+    ['both(E)', () => both('E')],
+    ['out(E,F)', () => out('E', 'F')],
+  ] as const) {
+    for (const [rn, reducer] of [
+      ['min', min],
+      ['max', max],
+    ] as const) {
+      for (const [sn, head] of [
+        ['V()', () => [V()]],
+        ['V().out(E)', () => [V(), out('E')]],
+      ] as const) {
+        test(`${sn}.local(${hn}.values(w).${rn}()) and project().by(…)`, () => {
+          const run = (t: ReturnType<typeof traversal>) => toArray(t, g);
+          const fast = run(traversal(...head(), local(traversal(hop(), values('w'), reducer()))));
+          const slow = run(
+            traversal(...head(), local(traversal(hop(), identity(), values('w'), reducer()))),
+          );
+
+          expect(same(fast, slow)).toBe(true);
+
+          const pf = run(
+            traversal(...head(), project('a').by(traversal(hop(), values('w'), reducer()))),
+          ) as { a?: unknown }[];
+          const ps = run(
+            traversal(
+              ...head(),
+              project('a').by(traversal(hop(), identity(), values('w'), reducer())),
+            ),
+          ) as { a?: unknown }[];
+
+          expect(
+            same(
+              pf.map((r) => r.a),
+              ps.map((r) => r.a),
+            ),
+          ).toBe(true);
+        });
+      }
+    }
+  }
+});

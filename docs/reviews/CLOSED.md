@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3076: SHIPPED (1.7-10x, TS Gremlin) — item 3075's dense neighbour `min` / `max` now serves `local(…)` and `project().by(…)` too (`localEdgeReduceOf`): `V().local(out().values(n).max()).sum()` 377-382 -> 64-73 ms, `project(a).by(both().values(n).min())` 984-1,006 -> 95-98, `out().local(out().values(n).max()).sum()` 953-991 -> 553-566, at 200,000 vertices / fanout 8; identical answers. A one-vertex `V(id).local(…)` stays 0.02 ms
+
+### THREE CONSTRAINTS, EACH MET SEPARATELY
+
+1. **IMPORT CYCLE.** `dense-neighbour-extremum.ts` imports `count-shortcut` (for `chainCsrFor`), and importing it into
+   `iteration.ts` closed `import/no-cycle` loops. The factory is INJECTED instead: `RunContext.neighbourExtremum`, typed
+   inline in `runtime.ts` (no new import edge), set by `run` in `index.ts`. A context built elsewhere has no factory
+   and reads the adjacency exactly as before.
+2. **O(E) FOR ONE VERTEX.** The slot tables cover the whole graph. So the read switches on only after `DENSE_AFTER` (256)
+   vertices in one step, and a seeded `V(id).local(…)` never builds them. Which path a vertex takes never changes its
+   value (item 3075's argument).
+3. **CLOSURE SIZE.** With the dense branch inside the one closure, the untouched `sum` control read ~+3% ALONE (post
+   383 / 371 / 368 / 369 / 382 against pre 359 / 343 / 368 / 360 / 356). The reducer is now two closures: every non
+   `min` / `max` shape gets back the closure it had, through a shared `exact` helper. After the split the control ALONE
+   is flat: post 361 / 385 / 373, pre 375 / 372 / 372.
+
+In-sweep, that control still reads +14% (359 -> 408). It runs after rows that built the slot tables in the same
+process, item 3075's process-state effect. Alone it is flat.
+
+### MEASURED (median of 7 warm reps; alternated arms, each in its own process)
+
+```text
+                                                       PRE              POST
+    V().local(out().values(n).max()).sum()          376.8 / 379.4    73.2 / 64.0 / 70.6
+    out().local(out().values(n).max()).sum()        975.7 / 990.9   556.9 / 565.8 / 553.0
+    project(a).by(both().values(n).min())          1005.5 / 1003.4   96.5 / 98.5 / 95.2
+    V(v5).local(out().values(n).max())  (1 vertex)    0.02              0.02
+```
+
+The `out().local(…)` row keeps ~550 ms: its 1.6M-traverser stream after the hop, which item 3071's memo already
+collapsed to 200,000 reductions.
+
+### TEETH (`local-edge-reduce.test.ts`, 20 new tests)
+
+A 900-vertex fixture, so the dense read switches on part-way: signed zeros, nulls, strings, missing keys, a two-label
+edge, types created F-first. Five hops × `min` / `max` × two heads, `local` and `project`, compared POSITIONALLY with
+`Object.is` against `identity()` oracles. (The 30-vertex fixtures never cross the threshold, so they could not see it.)
+
+Mutants, 16G cap:
+
+| Mutant                | Failures |
+| --------------------- | -------- |
+| dense values dropped  | 20       |
+| dense reducer flipped | 16       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7473 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3075: SHIPPED (5-13x, TS Gremlin) — `group().by(k).by(<out | in | both>(T…).values(n).min() | .max())` reads each member's neighbours from the CSR slot tables, with each neighbour's value read once per query: `out().values(n).max()` 327-395 -> 54-63 ms, `in().values(n).min()` 371-382 -> 51-72, `both().values(n).max()` 1,006-1,024 -> 80, at 200,000 vertices / fanout 8; identical answers. The `sum` control is unchanged measured ALONE
 
 ### THE LEVER
@@ -134205,7 +134253,7 @@ Mutants, 16G cap:
 | `both` reading one table                 | 12                   |
 | `-0` admitted                            | 0 (redundant, above) |
 
-NEXT: the same read serves `localEdgeReduceOf` (`local(…)` / `project().by(…)`, items 3061 / 3071 / 3072) for
+~~NEXT~~ TAKEN item 3076: the same read serves `localEdgeReduceOf` (`local(…)` / `project().by(…)`, items 3061 / 3071 / 3072) for
 `min` / `max`.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7453 / 0; `bun run fuzz` 57 / 0
