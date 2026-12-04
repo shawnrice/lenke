@@ -2199,6 +2199,26 @@ export const dropCountedProjection = (plan: Plan): Plan => {
     return plan;
   }
 
+  // Item 3152: `<element step>.id().dedup().count()` is `<element step>.dedup().count()`. An element's id is unique
+  // to it (within vertices, and within edges; one step emits only one kind), so `id()` is INJECTIVE over an element
+  // stream and the dedup keeps exactly as many values. Gated on `ELEMENT_STEPS` right before `id()`: over a
+  // non-element `id()` yields `undefined`, and the dedup would collapse every such value into one.
+  // `out().id().dedup().count()` read 255 ms at 200,000 vertices / fanout 8; its `dedup().count()` twin ~9.
+  const [before, idStep, dedup, end] = steps.slice(-4);
+
+  if (
+    steps.length >= 4 &&
+    ELEMENT_STEPS.has(before.kind) &&
+    idStep.kind === 'id' &&
+    ((idStep as { labels?: readonly string[] }).labels?.length ?? 0) === 0 &&
+    dedup.kind === 'dedupe' &&
+    bareStep(dedup) &&
+    end.kind === 'count' &&
+    end.scope !== 'local'
+  ) {
+    return withSteps(plan, [...steps.slice(0, -3), dedup, end]);
+  }
+
   const last = steps[steps.length - 1];
   const prev = steps[steps.length - 2];
 

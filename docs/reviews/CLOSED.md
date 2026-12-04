@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3152: SHIPPED (~27x warm, ~23x cold, TS Gremlin; an EQUIVALENT-SPELLING gap) — `<element step>.id().dedup().count()` drops the `id()`, so it reaches the `dedup().count()` rung: `V().out(E).id().dedup().count()` 246-261 ms -> 9.3-9.4 warm, 311-362 -> 14.5-14.6 cold, at 200,000 vertices / fanout 8, level with its twin; identical counts. Census 3150's row (and the second residual census's `id().dedupe.count 87.6 (open)`, item 2906's list)
+
+### THE CHANGE (`index.ts`, `dropCountedProjection`)
+
+Item 2170 drops an `id()` / `label()` right before `count()`, because both emit exactly one value per element.
+`id().dedup().count()` needs one more fact: an element's id is UNIQUE to it (within vertices, and within edges; one
+step emits only one kind), so `id()` is INJECTIVE over an element stream, and the dedup keeps exactly as many values
+as `dedup()` on the elements. The pass rewrites `[…, <element step>, id(), dedup(), count()]` to
+`[…, <element step>, dedup(), count()]`.
+
+- Gated on `ELEMENT_STEPS` (`V`, `E`, the hops, the edge-vertex moves) right before `id()`. Over a non-element `id()`
+  yields `undefined`, and the dedup would collapse every such value into one. (`id()` over a scalar frontier is
+  refused statically by `assertFrontierTypes`, so the gate guards streams that check cannot classify.)
+- Declined: a tagged `id`, a `dedup().by(…)`, and `count(local)`.
+- `label()` is NOT admitted: it is not injective.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    out().id().dedup().count()         246.2/362.0  260.7/310.6    9.3/14.6   9.4/14.5
+    out().dedup().count()  (ctl)         9.5/14.3     9.7/14.8      9.1/14.4   9.1/16.2
+```
+
+### TEETH (`packages/gremlin/src/executor/id-dedup-count.test.ts`, new, 5 tests)
+
+- Four admitted shapes (`out`, `both` with duplicates, `outE` edge ids, `V()`), each asserting the REWRITE (no `id`
+  step in the effective plan) and the answer against the generic pipeline (an `identity()` before `id()`, which the
+  gate excludes).
+- One test pins the declines (`dedup().by(k)`, `count(local)`), each keeping its `id` and agreeing.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| the rewrite never fires  | 4        |
+| `dedup().by(k)` admitted | 1        |
+| `count(local)` admitted  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8523 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3151: SHIPPED (~3,800x / ~57x warm, TS Gremlin) — item 3120's union sum split takes a branch ending in a bare `count()`: `V().union(out().count(), in().count()).sum()` 377-392 ms -> 0.1 (cold 398-401 -> 1.4), `V().hasLabel(Q).union(out().out().count(), in().count()).sum()` 1,164-1,207 -> 21 (cold 1,229-1,233 -> 206-207), at 200,000 vertices / fanout 8; identical answers. Census 3150's row
 
 ### THE CHANGE (`union-count-split.ts`)
@@ -134242,7 +134282,7 @@ insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token'
     473.9 / 415.7  out().hasNot(k).count()                           OPEN: same (`has(n, between)` twin 3.8)
     436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      OPEN
     389.4 / 408.6  union(out().count(), in().count()).sum()          TAKEN item 3151 (0.1)
-    255.3 / 319.7  out().id().dedup().count()                        OPEN
+    255.3 / 319.7  out().id().dedup().count()                        TAKEN item 3152 (9.3)
      88.7 / 91.1   hasNot(k).out().values(n).sum()
      75.3 / 78.6   aggregate(x).out().count()
     < 31            local(count), choose, without, otherV max, within, fold/unfold, dedup().by(k), where/between, valueMap
@@ -146642,7 +146682,7 @@ pipeline at ~1.2 s. Each needs a multi-emit or map-building projection, not a sc
     is(gt50) then: sum 124.2  dedupe.count 130.0  max 135.6  groupCount 129.3   <- this item
     element projections: ~~label().groupCount 1137~~ (2906: 44)  ~~values(k,n).sum 1224~~ (2907: 101)  ~~valueMap(k).count 1195~~ (2909: 130)
                          ~~project('a').by('k').count 1285~~ (2910: 180)                           <- OPEN, next
-    smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  id().dedupe.count 87.6   (open)
+    smaller: values(k).skip(10).count 119.7  constant(1).sum 141.5  ~~id().dedupe.count 87.6~~ item 3152   (open)
 ```
 
 ### THE CHANGE (`packages/gremlin/src/executor`)
