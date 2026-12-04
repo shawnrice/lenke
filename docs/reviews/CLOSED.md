@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3101: SHIPPED (~1.65x, TS GQL; the REAL-SCHEMA arm) + a MIXED-mode census — a start-keyed one-hop grouped count with a LIVE far label counts each start's matching edges, then gates, keys and adds once: `MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(*)` 319-331 ms -> 194-205 with `P` non-vacuous, at 200,000 nodes / fanout 8; rows identical IN ORDER to the pre-change engine
+
+### THE MIXED CENSUS (`gql-census-3089.ts`, new `MIXED=1`: one isolated vertex without `P`, no answer moves)
+
+Item 3100 found every census here measures the vacuous-label arm no real schema reaches. Re-run with `P` live, the
+top rows are:
+
+```text
+    1384.1  1h RETURN z ORDER BY z.n LIMIT 10      (vacuous: 1,242)
+     600.6  1h count(DISTINCT a.k + z.k)
+     595.8  1h WITH a, count(*) AS d RETURN avg(d)   (vacuous: 112)
+     544.9  undirected 1h z.k, count(*)
+     ~510   1h ORDER BY z.n LIMIT 10 projections
+     467.6  1h WHERE a.n > z.n a.k count            (vacuous after item 3097: 311)
+     346.6  1h a.k, count(*)                        (vacuous: 40)   <- THIS ITEM
+     335.3  1h r.w, count(*)                        (vacuous after item 3099: 78)
+```
+
+The basic one-hop start-keyed grouped count is 8.7x slower on the real arm than the screens showed.
+
+### THE CHANGE (`grouped-hop.ts`)
+
+With the far label live the tally cannot take the degree sum, so it took the per-edge walk. That walk re-ran the
+START's gate, key and group lookup on every edge. For a start key with no pair test, the far label is the only
+per-edge work, so the directed arm counts the start's matching edges (`countFarMatches`), then gates, keys and adds
+ONCE.
+
+Group order cannot move: a start's group is first touched by that start either way. The gate is still evaluated only
+when the start has a row, as the general path evaluates it only on a row.
+
+### MEASURED (MIXED, each row ALONE in its own process, two rounds)
+
+```text
+                                                       PRE (r1 / r2)      POST (r1 / r2)
+    (a:P)-[:E]->(z:P) RETURN a.k, count(*)            319.0 / 331.4      205.3 / 193.8
+    (a)-[:E]->(z:P)   RETURN a.k, count(*)            320.4 / 337.2      194.8 / 202.5
+    (a:P)-[:E]->(z:P) RETURN z.k, count(*)  (ctl)      33.4 /  34.3       33.6 /  33.9
+```
+
+NEXT, PRICED NOT TAKEN: the remaining ~195 ms is the per-edge `labels.has` on 1.6M far nodes. Per-start counts could
+come from the CSR with a far-label mask (the far-keyed twin's route, 34 ms), then be added walking starts in
+CANDIDATE order so first-seen order holds. Multi-type deduplication needs checking first.
+
+### TEETH (`packages/gql/src/grouped-hop-start-count.test.ts`, new, 7 tests)
+
+A MIXED fixture (some vertices lack `P`, others lack `Q`): two-label and single-label far ends, an unlabelled start, a
+start `WHERE`, an inline start property, an element key, an in-hop. Oracle: the relationship named and read. Rows are
+compared as MULTISETS, because the oracle's `WHERE` moves the general path's anchor (items 3096 / 3097). ORDER was
+checked separately: pre vs post on the identical query text, IDENTICAL for all six probed shapes, `LIMIT 2` included.
+
+Mutants, 16G cap:
+
+| Mutant            | Failures                                                                          |
+| ----------------- | --------------------------------------------------------------------------------- |
+| gate ignored      | 3 (it SURVIVED the existing suite, which has no start gate with a live far label) |
+| far label ignored | 7                                                                                 |
+| count added as 1  | 7                                                                                 |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8676 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3100: MEASURED, NOT TAKEN — a vacuous-label spelling audit (`packages/native/gql-vacuous-label-3100.ts`, 16 pairs, each one question spelled with the every-vertex label `P` and without it). Four gaps of 3.7-5.6x, 10-20 ms absolute, ALL on the VACUOUS arm that no real schema reaches. Item 3099's win is the same arm, and its entry is caveated accordingly
 
 ### THE PAIRS (median of 3, ms; ratio = labelled / bare; at 200,000 nodes / fanout 8, every vertex `P`)

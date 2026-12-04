@@ -26,6 +26,12 @@ for (let e = 0; e < N * 8; e++) {
   });
 }
 
+// MIXED=1 (item 3101): one ISOLATED vertex without `P` (no edges, so no answer moves) makes `P` non-vacuous: the arm a
+// real schema takes. Without it every label here is vacuous (see `label-vacuity-gates-fast-paths`).
+if (process.env.MIXED === '1') {
+  g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
+}
+
 const H1 = 'MATCH (a:P)-[:E]->(z:P) ';
 const H2 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
 const H3 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) ';
@@ -46,6 +52,10 @@ const rows: [string, string][] = [
   ['1h WHERE a.n > z.n a.k count', `${H1}WHERE a.n > z.n RETURN a.k AS k, count(*) AS c`],
   ['1h WHERE a.k = z.k z.k count', `${H1}WHERE a.k = z.k RETURN z.k AS k, count(*) AS c`],
   ['1h a.k count (ctl)', `${H1}RETURN a.k AS k, count(*) AS c`],
+  ['mx 1h a.k count far unlabelled', 'MATCH (a:P)-[:E]->(z) RETURN a.k AS k, count(*) AS c'],
+  ['mx 1h a.k count start unlabelled', 'MATCH (a)-[:E]->(z:P) RETURN a.k AS k, count(*) AS c'],
+  ['mx 1h a.k count none', 'MATCH (a)-[:E]->(z) RETURN a.k AS k, count(*) AS c'],
+  ['mx 1h z.k count both', 'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k, count(*) AS c'],
   ['1h per-edge Q z.k count (ctl)', 'MATCH (a:P)-[:E]->(z:Q) RETURN z.k AS k, count(*) AS c'],
   ['1h r.w, count(*)', 'MATCH (a:P)-[r:E]->(z:P) RETURN r.w AS w, count(*) AS c'],
   ['1h r.w unlabelled', 'MATCH (a)-[r:E]->(z) RETURN r.w AS w, count(*) AS c'],

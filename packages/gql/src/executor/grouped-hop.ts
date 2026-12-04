@@ -265,6 +265,26 @@ const sameOrNoFarLabel = (
   farLabel === undefined ||
   (farLabel.kind === 'label' && startLabel?.kind === 'label' && startLabel.name === farLabel.name);
 
+/** Item 3101: how many edges of a directed bucket lead to a far node carrying `farLabel` (any, when it is absent). */
+const countFarMatches = (
+  { set, forward }: { readonly set: ReadonlySet<Edge>; readonly forward: boolean },
+  farLabel: LabelExpr | undefined,
+): number => {
+  if (farLabel === undefined) {
+    return set.size;
+  }
+
+  let n = 0;
+
+  for (const edge of set) {
+    if (matchesLabel(forward ? edge.to : edge.from, farLabel)) {
+      n += 1;
+    }
+  }
+
+  return n;
+};
+
 export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | null => {
   const shape = groupedClauses(clauses);
 
@@ -585,6 +605,21 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
       const direct = directedBucket(v, adjacency);
 
       if (direct !== undefined) {
+        // Item 3101: keyed on the START with no pair test, a far label is the only per-edge work. So the start's
+        // matching edges are COUNTED, then gated, keyed and added ONCE. Per edge it re-ran the start's gate, key and
+        // group lookup, 320 ms against the degree sum's 39 when a live far label forced this walk. Group order
+        // cannot move: the start's group is first touched by this start either way, and a gate is still evaluated
+        // only when the start has a row.
+        if (onStart && pairHolds === undefined) {
+          const n = countFarMatches(direct, farPb);
+
+          if (n > 0 && (gate === undefined || gate(v, binding, params, graph))) {
+            add(keyOf(v), n, v);
+          }
+
+          continue;
+        }
+
         const { set, forward } = direct;
 
         for (const edge of set) {
