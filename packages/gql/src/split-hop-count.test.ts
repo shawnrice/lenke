@@ -6,7 +6,8 @@ import { describe, expect, test } from 'bun:test';
  *
  * - the ROUTE: on a fresh graph `splitHopCount` declines its first ask (cold tables) and answers its second, with
  *   the `WHERE` taken from the parsed query (the tally answers identically, so only a direct call can tell);
- * - the ANSWER: `query()` against the oracle `WHERE (<same>) = TRUE`, which does not split, so the tally answers.
+ * - the ANSWER: `query()` against the oracle `<same> AND (a.n IS NOT NULL OR z.n IS NOT NULL)`, an always-TRUE
+ *   conjunct reading both ends, which the split refuses, so the tally answers.
  *
  * The fixture has NULL / absent keys (UNKNOWN conjuncts), self-loops, a two-type edge, and labels on both ends.
  */
@@ -74,6 +75,16 @@ const CASES: Case[] = [
     type: 'E',
   },
   { text: 'MATCH (a)-[:F]->(z) WHERE a.k IS NULL AND z.k IS NOT NULL', out: true, type: 'F' },
+  // Item 3147: ONE-sided, under a live label on the OTHER end (which the degree walks cannot test).
+  { text: 'MATCH (a:P)-[:E]->(z:Q) WHERE a.k < 4', out: true, pa: 'P', pb: 'Q', type: 'E' },
+  {
+    text: 'MATCH (a:Q)-[:E]->(z:P) WHERE z.k > 5 AND z.n <> 7',
+    out: true,
+    pa: 'Q',
+    pb: 'P',
+    type: 'E',
+  },
+  { text: 'MATCH (a:Q)<-[:E]-(z:P) WHERE a.k = 3', out: false, pa: 'Q', pb: 'P', type: 'E' },
 ];
 
 const label = (name: string | undefined): LabelExpr | undefined =>
@@ -96,16 +107,48 @@ describe('one-hop start-AND-far filtered count (item 3146)', () => {
         types: [c.type],
         pred: { where: clauses[0].where, startVar: 'a', farVar: 'z' },
       };
+      // The direct calls come FIRST: the oracle's own route may ask the same shared CSR key, which would make the
+      // "first" call here a second ask.
+      const first = splitHopCount(scan);
+      const second = splitHopCount(scan);
+      // ORACLE: an always-TRUE conjunct reading BOTH ends (every vertex has `n`), which the split must refuse, so the
+      // per-edge tally answers. (`(…) = TRUE` stopped being independent at item 3147: it is a single one-sided
+      // conjunct, which the split now admits, and a surviving mutant showed the oracle agreeing with it.)
       const want = query(
         g,
-        `${c.text.replace(/ WHERE (.*)$/, ' WHERE ($1) = TRUE')} RETURN count(*) AS c`,
+        `${c.text} AND (a.n IS NOT NULL OR z.n IS NOT NULL) RETURN count(*) AS c`,
       );
 
-      expect(splitHopCount(scan)).toBeUndefined();
-      expect(splitHopCount(scan)).toBe((want[0] as { c: number }).c);
+      expect(first).toBeUndefined();
+      expect(second).toBe((want[0] as { c: number }).c);
       expect(query(g, `${c.text} RETURN count(*) AS c`)).toEqual(want);
     });
   }
+
+  test('item 3147: a one-sided WHERE with NO label on the other end declines (a degree walk answers it)', () => {
+    const g = build();
+
+    for (const [text, pa, pb] of [
+      ['MATCH (a:P)-[:E]->(z) WHERE a.k < 4', 'P', undefined],
+      ['MATCH (a)-[:E]->(z:P) WHERE z.k > 5', undefined, 'P'],
+    ] as const) {
+      const parsed = parse(`${text} RETURN count(*) AS c`) as {
+        parts: readonly { clauses: readonly { where?: Expr }[] }[];
+      };
+      const scan = {
+        graph: g,
+        params: {},
+        pa: label(pa),
+        pb: label(pb),
+        out: true,
+        types: ['E'],
+        pred: { where: parsed.parts[0].clauses[0].where, startVar: 'a', farVar: 'z' },
+      };
+
+      splitHopCount(scan);
+      expect(splitHopCount(scan), text).toBeUndefined();
+    }
+  });
 
   test('declined: a conjunct reading both ends, an OR, a relationship read, two types', () => {
     const g = build();

@@ -35,6 +35,7 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['1h start-only no far label (ctl)', 'MATCH (a:P)-[:E]->(z) WHERE a.k < 10 RETURN count(*) AS c'],
   ['1h start-only filter (ctl)', 'MATCH (a:P)-[:E]->(z:P) WHERE a.k < 10 RETURN count(*) AS c'],
   ['1h far-only filter (ctl)', 'MATCH (a:P)-[:E]->(z:P) WHERE z.k > 90 RETURN count(*) AS c'],
   ['WITH DISTINCT k count', 'MATCH (a:Q)-[:E]->(z) WITH DISTINCT a.k AS k RETURN count(*) AS c'],

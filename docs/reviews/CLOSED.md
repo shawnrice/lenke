@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3147: SHIPPED (~9x warm, cold level, TS GQL; MIXED schema) — item 3146's CSR mask takes a ONE-sided `WHERE` under a live label on the OTHER end: `MATCH (a:P)-[:E]->(z:P) WHERE a.k < 10 RETURN count(*)` 183-191 ms -> 18.5-19.7 warm, `… WHERE z.k > 90` 170-178 -> 20.5-21.3, at 200,000 nodes / fanout 8; identical counts. Item 3146's controls, now taken. And an ORACLE that silently stopped being independent (below)
+
+### WHY THESE WERE SLOW
+
+The start-only and far-only walks (items 129 / 137) sum DEGREES, so they cannot test a label on the other end.
+`startWalkFits` / `farWalkFits` refuse a live far / start label, and the query fell to `tallyHopCount` per edge (a
+`matchesLabel` and the predicate per edge).
+
+### THE CHANGE (`split-hop-count.ts` only; no `shortcuts.ts` change)
+
+- `startFarSplit` takes a lone predicate as one conjunct, and either group may be EMPTY.
+- A missing group passes every vertex its end's label admits.
+- `splitHopCount` needs a variable only for a group that exists. It DECLINES a missing group whose opposite end has
+  no live label, because the degree walks answer that shape in O(starts) and must keep it (the control: 13-14 ms,
+  unchanged).
+- The dispatch point is item 3146's, at the tally position, which this shape already reached.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = item 3146)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    (a:P)-[:E]->(z:P) WHERE a.k < 10          182.9/266.1  190.8/254.2   19.7/248.1  18.5/237.7
+    (a:P)-[:E]->(z:P) WHERE z.k > 90          170.2/255.9  177.8/263.1   21.3/278.8  20.5/265.2
+    WHERE a.k < 10 AND z.k > 90  (3146)        28.5/316.7   27.5/294.6   26.6/286.2  25.4/321.1
+    (a:P)-[:E]->(z) WHERE a.k < 10 (ctl, degree walk) 14.4/69.3 13.1/70.0  14.3/69.8  12.8/74.5
+```
+
+### AN ORACLE THAT STOPPED BEING INDEPENDENT
+
+Item 3146's tests checked answers against `WHERE (<same>) = TRUE`, which did not split. Once this item admits a
+single conjunct, `(…) = TRUE` IS one, a one-sided comparison, so the oracle went through the split too. A mutant that
+zeroed every count with a missing start group SURVIVED, because the oracle agreed with it (debug output: `0` against
+`0`, where the real count is 8).
+
+The oracle is now `<same> AND (a.n IS NOT NULL OR z.n IS NOT NULL)`, an always-TRUE conjunct reading BOTH ends,
+which the split refuses. LATENT, recorded: other test files that use a ONE-SIDED `(…) = TRUE` oracle for one-hop
+counts now compare this route with itself. They still pass, but no longer prove anything about it.
+
+### TEETH (`packages/gql/src/split-hop-count.test.ts`, now 9 tests)
+
+- Three one-sided cases under a live opposite label, with the route assertion (first ask declines, second answers),
+  with the direct calls made BEFORE the oracle query: the oracle's own route asks the same shared CSR key, and
+  running it first had made the "first" call a second ask.
+- One test that a one-sided `WHERE` with NO opposite label declines.
+
+| Mutant                                  | Failures                                                  |
+| --------------------------------------- | --------------------------------------------------------- |
+| a missing far group passes nothing      | 2                                                         |
+| far UNKNOWN counted (re-checked)        | 2                                                         |
+| a missing start group skips every start | 0 against the old oracle, then 1 with the independent one |
+| the no-label guard dropped, start side  | 1                                                         |
+| the no-label guard dropped, far side    | 1                                                         |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8939 / 0; gremlin 8498 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3146: SHIPPED (~6.7x warm, cold slightly better, TS GQL; MIXED schema) — a one-hop `count(*)` under `WHERE <start-only conjuncts> AND <far-only conjuncts>` reads a far-pass mask over the CSR (`split-hop-count.ts`): `MATCH (a:P)-[:E]->(z:P) WHERE a.k < 10 AND z.k > 90 RETURN count(*)` 185-201 ms -> 28-29 warm, 337-342 -> 287-308 cold, at 200,000 nodes / fanout 8; identical counts. Census 3144's row. ALSO PRICED: census 3144's dead-`collect(DISTINCT)` row (below)
 
 ### THE CHANGE
