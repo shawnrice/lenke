@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3104: SHIPPED (~16x two hops, ~70x three hops, warm, TS GQL; MIXED schema) — item 3103's value-pair `count(DISTINCT f(a.p, z.q))` extends to chains by propagating per-vertex START-KEY BITSETS level by level: two hops 2,033-2,148 ms -> 130-158 warm, three hops 14.7-15.3 s -> 212, at 200,000 nodes / fanout 8; identical answers. Item 3103's "OPEN, PRICED NOT TAKEN" two-hop row
+
+### THE CHANGE (`hop-value-pair-distinct.ts`, `reachedPairs`)
+
+Each vertex carries the SET of start-key ids with a walk to it, as `ceil(S / 32)` words. The set is propagated over
+each level's CSR (`walksFromStart`'s tables and direction) and cleared at a MIDDLE landing whose label the vertex
+lacks (a per-level `labelMask`). The far end's label is its `-1` intern id, as before. A fixed chain counts WALKS
+(edge reuse allowed), so "some walk reaches" is exactly "the bit arrives", and the (start id, far id) pairs read off
+the far end are the rows' value pairs. One hop keeps item 3103's direct CSR scan.
+
+- CAPPED at 16 words, 512 distinct start values. The start end is interned WITH that limit and stops at the 513th
+  distinct value, before the far end is touched. A too-wide key (`a.n`, unique per vertex) then declines to item
+  2998's node-pair fold at no added cost. The first draft interned both ends first and measured that decline ~5%
+  slower.
+- Repeated node variables never reach a rung (`compileLinear` empties the list; item 3091).
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; PRE = item 3103's one-hop module)
+
+```text
+                                                              PRE cold / warm             POST cold / warm
+    2h count(DISTINCT a.k + z.k)                          2212/2033   2281/2148        515-662/130-158 (4 runs)
+    3h count(DISTINCT a.k + z.k)                         13076/15315 12944/14682       639/212    630/213
+    1h count(DISTINCT a.k + z.k)  (ctl, item 3103)         266/62      277/55          269/49     271/51
+    2h count(DISTINCT a.n + z.k)  (cap decline, final)    2181/2207   2420/2465       2250/2188  2335/2317
+```
+
+The three-hop row was 15 s on the general path: the largest single gap this census has shown on the real-schema arm.
+
+### TEETH (`hop-value-pair-distinct.test.ts`, extended to 39 tests)
+
+- Six chain shapes on the mixed fixture: two and three hops, live middle labels, a reversed (converging) hop, a second
+  type, and a middle label nobody carries.
+- A 300-vertex fixture with a UNIQUE start key (10 words) and LCG-branching edges, its branching asserted
+  (`ends.size > N / 2`). It gives 228-1,289 distinct values per query.
+- The detector pin "two hops declines" flipped to admits; a middle read still declines.
+
+A SECOND TEST-ORACLE BUG, caught by the converging shape: `named()` gave BOTH hops the name `r`, and a repeated
+relationship variable binds one edge to both hops (14 against 25). The general path with two DISTINCT names agrees
+with the rung (25), and with `r1 <> r2` gives 16, confirming walk semantics. `named()` now names the FIRST hop only.
+
+Mutants, 16G cap:
+
+| Mutant                      | Failures                                                                  |
+| --------------------------- | ------------------------------------------------------------------------- |
+| no propagation              | 4                                                                         |
+| only the lowest bit read    | 3                                                                         |
+| middle label ignored        | 2                                                                         |
+| direction flipped           | 4                                                                         |
+| last level masked as middle | 1                                                                         |
+| bit word index wrong        | 3 (0 before the 10-word fixture)                                          |
+| one word copied             | 3                                                                         |
+| cap always declines         | 0, expected: the decline is answer-equivalent; the timing is its evidence |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8718 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3103: SHIPPED (~11x warm, TS GQL; MIXED schema) — a ONE-hop `count(DISTINCT f(a.p, z.q))` is counted from the distinct VALUE pairs `(a.p, z.q)`: `MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k)` 572-585 ms -> 53-54 warm, 695-719 -> 270-275 cold, at 200,000 nodes / fanout 8; identical answers. Item 3089's census row
 
 ### THE GAP
@@ -134186,7 +134242,7 @@ representatives bound.
     2h count(DISTINCT a.k + z.k)  (ctl, two hops)         2332/2183    2235/2219       2163/1995   2214/2063
 ```
 
-OPEN, PRICED NOT TAKEN: the TWO-hop row costs ~2.1 s on the mixed schema (item 2998's node-pair fold; ~4 ms on the
+~~OPEN, PRICED NOT TAKEN~~ TAKEN by item 3104 (2,090 -> 131 ms; three hops 15 s -> 212): the TWO-hop row costs ~2.1 s on the mixed schema (item 2998's node-pair fold; ~4 ms on the
 Rust engine via item 2736's key bitsets). Value pairs extend to k hops: propagate per-vertex sets of start-key ids
 level by level, as item 2736's bitsets do.
 

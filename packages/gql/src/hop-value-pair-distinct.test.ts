@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 /**
- * Item 3103: a one-hop `count(DISTINCT f(a.p, z.q))` is answered from the distinct VALUE pairs `(a.p, z.q)`. ORACLE: the
+ * Items 3103 / 3104: a chain `count(DISTINCT f(a.p, z.q))` is answered from the distinct VALUE pairs `(a.p, z.q)`. ORACLE: the
  * same text with the relationship named AND READ (`-[r:E]-> … WHERE r IS NOT NULL`); this rung takes no `WHERE`. The
  * fixture is MIXED (labels exclude), and carries absent and stored-NULL properties, strings, and duplicate edges.
  */
@@ -79,8 +79,8 @@ const run = (g: Graph, text: string, params: Record<string, unknown> = {}): unkn
 // NAMED relationship ride this very rung (caught by five surviving mutants).
 const named = (text: string): string =>
   text
-    .replace(/-\[:(\w+)\]->/, '-[r:$1]->')
-    .replace(/<-\[:(\w+)\]-/, '<-[r:$1]-')
+    // The FIRST relationship only: naming two hops `r` would force them onto ONE edge (item 3104 caught it).
+    .replace(/(<?)-\[:(\w+)\]-(>?)/, '$1-[r:$2]-$3')
     .replace(' RETURN ', ' WHERE r IS NOT NULL RETURN ');
 
 describe('a one-hop count(DISTINCT) over a value pair (item 3103)', () => {
@@ -101,6 +101,13 @@ describe('a one-hop count(DISTINCT) over a value pair (item 3103)', () => {
     ['MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT a.k) AS c'],
     ['MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k + a.n) AS c'],
     ['MATCH (a:Q)-[:G]->(z) RETURN count(DISTINCT a.k + z.k) AS c'],
+    // Item 3104: two and three hops, live MIDDLE labels, a reversed hop, a second type, a dead middle label.
+    ['MATCH (a:P)-[:E]->(b)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k) AS c'],
+    ['MATCH (a:P)-[:E]->(b:Q)-[:E]->(z) RETURN count(DISTINCT a.k * 10 + z.k) AS c'],
+    ['MATCH (a)-[:E]->(b:P)<-[:E]-(z:Q) RETURN count(DISTINCT a.n - z.k) AS c'],
+    ['MATCH (a:Q)-[:E]->(b)-[:F]->(z) RETURN count(DISTINCT a.s || z.s) AS c'],
+    ['MATCH (a:P)-[:E]->(b:P)-[:E]->(c:Q)-[:E]->(z:P) RETURN count(DISTINCT [a.k, z.k]) AS c'],
+    ['MATCH (a:P)-[:E]->(b:Nope)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k) AS c'],
   ];
 
   for (const [text, params] of cases) {
@@ -142,7 +149,11 @@ describe('a one-hop count(DISTINCT) over a value pair (item 3103)', () => {
     expect(
       fires('MATCH (a:P)-[:E]->(z:P) WHERE a.n > 1 RETURN count(DISTINCT a.k + z.k) AS c'),
     ).toBe(false);
+    // Item 3104: two hops and up ride it too, by start-key bitsets; a middle read still declines.
     expect(fires('MATCH (a:P)-[:E]->(b)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k) AS c')).toBe(
+      true,
+    );
+    expect(fires('MATCH (a:P)-[:E]->(b)-[:E]->(z:P) RETURN count(DISTINCT a.k + b.k) AS c')).toBe(
       false,
     );
     expect(fires('MATCH (a:P)-[:E]-(z:P) RETURN count(DISTINCT a.k + z.k) AS c')).toBe(false);
@@ -188,4 +199,57 @@ describe('readsOnlyEndProps (item 3103)', () => {
   ])('%s declines', (text) => {
     expect(readsOnlyEndProps(expr(text), 'a', 'z')).toBeNull();
   });
+});
+
+describe('multi-word start-key bitsets (item 3104)', () => {
+  // 300 vertices with a UNIQUE start key (`u`), so ids span 10 words; three branching out-edges per vertex from an
+  // integer LCG (each edge draws its own target; no `(a * k + b) % N` repeat-index collapse).
+  const g = new Graph();
+  const N = 300;
+  let seed = 12345;
+  const next = (): number => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+
+    return seed >>> 8;
+  };
+
+  for (let i = 0; i < N; i += 1) {
+    g.addVertex({
+      id: `w${i}`,
+      labels: i % 4 === 0 ? ['Q'] : ['P'],
+      properties: i % 9 === 5 ? { k: i % 6 } : { u: i, k: i % 6 },
+    });
+  }
+
+  const ends = new Set<number>();
+
+  for (let i = 0; i < N; i += 1) {
+    for (let j = 0; j < 3; j += 1) {
+      const to = next() % N;
+
+      ends.add(to);
+      g.addEdge({
+        id: `f${i}-${j}`,
+        from: g.getVertexById(`w${i}`)!,
+        to: g.getVertexById(`w${to}`)!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+  }
+
+  test('the fixture branches', () => {
+    expect(ends.size).toBeGreaterThan(N / 2);
+  });
+
+  for (const text of [
+    'MATCH (a)-[:E]->(b)-[:E]->(z) RETURN count(DISTINCT a.u * 10 + z.k) AS c',
+    'MATCH (a:P)-[:E]->(b:Q)-[:E]->(z:P) RETURN count(DISTINCT a.u * 10 + z.k) AS c',
+    'MATCH (a)<-[:E]-(b)-[:E]->(z:Q) RETURN count(DISTINCT a.u - z.k) AS c',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c:P)-[:E]->(z) RETURN count(DISTINCT [a.u, z.k]) AS c',
+  ]) {
+    test(text, () => {
+      expect(run(g, text)).toBe(run(g, named(text)));
+    });
+  }
 });
