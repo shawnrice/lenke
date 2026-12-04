@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3163: REFUTED, two levers on item 3014's end-keyed edge aggregate (`edge-key-grouped.ts`), for census 3156's "max(r.w) by a.k" row (`MATCH (a:Q)-[r:E]->(z) RETURN a.k, max(r.w)`, ~90-105 ms at 200,000 vertices / 1,200,000 E edges). Nothing shipped
+
+### WHAT THE ROW IS (varied one thing at a time, each row alone, warm ms)
+
+```text
+    (a:Q)-[r:E]->(z) RETURN a.k, max(r.w)     ~94-105
+    (a:Q)-[r:E]->(z) RETURN a.k, avg(r.w)     ~87-107   <- same cost: the aggregate is NOT the term
+    (a:Q)-[r:E]->(z) RETURN a.k, count(r.w)   ~86
+    (a:P)-[r:E]->(z) RETURN a.k, max(r.w)     ~154-179  (P is every vertex)
+```
+
+The row is the 1.2M-edge bucket scan with a per-edge start-label test and a per-edge `Map<Vertex, Group>` lookup.
+The census's 40 ms `avg(r.w) by a.k` reads the F edges, a third as many.
+
+### LEVER 1, FLAT: stream `min` / `max` through `extremumFold` instead of buffering a value list per group
+
+`aggregateOverValues` finishes `min` / `max` by running `extremumFold` over the list in arrival order, so stepping the
+same fold as values arrive is identical by construction. Measured 104.5 against ~94: no gain. The list push was never
+the cost.
+
+### LEVER 2, WORSE: walk the START vertices (label bucket, or every vertex) and read each one's own edges of the type from its adjacency set, computing the key once per vertex
+
+This removes the per-edge label test and the per-edge vertex-map lookup, and never resolves the far endpoint (item
+3162's slow term). It fired (instrumented), and measured two rounds against PRE:
+
+```text
+                                         PRE            WALK
+    (a:Q)… avg(r.w) by a.k (E)        106.6 /  89.6    86.9 / 86.7    flat within noise
+    (a:P)… avg(r.w) by a.k (F)         66.2 /  46.1    77.1 / 81.4    WORSE
+    (a:P)… max(r.w) by a.k (E)        163.3 / 169.9   176.0 / 178.6   worse
+```
+
+Iterating per-vertex `Set<Edge>` boxes costs more than the one big bucket iteration plus the lookups it saves. This
+is the same lesson as item 3162's first cut, now on the edge-property side.
+
+THE REMAINING TERM is reading an edge property for 1.2M edges through `Edge` objects. The cure would be a columnar
+edge-property store, which is a storage change and not a rung. OPEN, not priced.
+
+The census gained rows M1-M3 (this item), D1-D4 (item 3162) and G1-G4 (item 3161) for these comparisons.
+
 ## Item 3162: SHIPPED (~2.5-3.4x warm, cold better, TS GQL) — a new rung for ONE hop grouped by a key of one end, counting DISTINCT vertices at the other (`detectHopDistinctEndCount`, ahead of item 3019's start-grouped fold in the same slot): `MATCH (a:P)-[:E]->(z:Q) RETURN z.k, count(DISTINCT a)` 103-105 ms -> 40-41 warm (334-336 -> 281-292 cold), its mirror `(a:Q)-[:E]->(z:P) RETURN a.k, count(DISTINCT z)` 104 -> 31 (351-357 -> 252-260), at 200,000 vertices / 1,200,000 E edges; same rows. Census 3156's "1h count(DISTINCT a) by z.k" row
 
 ### THE CAUSE
@@ -134499,7 +134539,7 @@ not claimed flat.
     140.0 / 219.1   OPTIONAL MATCH … sum(coalesce(z.n, 0))                                                   TAKEN item 3160 (17)
     105.8 / 130.8   1h avg(r.w) by z.k                       ~78 after item 3161 (far key read directly)
     101.7 / 342.8   1h count(DISTINCT a) by z.k              TAKEN item 3162 (40)
-     93.5 / 155.8   max(r.w) by a.k
+     93.5 / 155.8   max(r.w) by a.k                          REFUTED item 3163 (two levers; edge-property reads are the term)
      87.5 / 183.9   COUNT{} > 0 filter
      78.1 / 293.1   two-key group WITH filter
      67.5 / 295.8   1h min + max by a.k

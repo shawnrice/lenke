@@ -35,6 +35,9 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['M1 avg(r.w) by a.k Q', 'MATCH (a:Q)-[r:E]->(z) RETURN a.k AS k, avg(r.w) AS m'],
+  ['M2 max(r.w) by a.k P', 'MATCH (a:P)-[r:E]->(z) RETURN a.k AS k, max(r.w) AS m'],
+  ['M3 count(r.w) by a.k Q', 'MATCH (a:Q)-[r:E]->(z) RETURN a.k AS k, count(r.w) AS m'],
   ['D1 count(a) by z.k', 'MATCH (a:P)-[:E]->(z:Q) RETURN z.k AS k, count(a) AS c'],
   ['D2 count(DISTINCT a) by z', 'MATCH (a:P)-[:E]->(z:Q) RETURN z, count(DISTINCT a) AS c'],
   [
