@@ -205,6 +205,95 @@ export const twoHopKeyPairCounts = (
   return out;
 };
 
+/**
+ * Item 3118: item 3007's two-key count over ONE hop, off the CSR. It went through `pairWalks` with a `Map` get per
+ * edge for each end's key id and a `Map` per group (185 ms at 200,000 nodes / fanout 8, mixed schema). A first pass
+ * interns the keys of the vertices that are in at least one row (the start's key, then its far keys, so nothing
+ * outside a row is evaluated); a second tallies `(start id, far id)` per edge into a dense `K x K` array (sparse past
+ * 2^22). Same encoding as `twoHopKeyPairCounts`: `[a * 2^26 + z, count]`.
+ */
+export const oneHopKeyPairCounts = (
+  graph: Graph,
+  level: Level,
+  startLabel: string | undefined,
+  ids: KeyIds,
+): [number, number][] => {
+  const { order, off, nbr } = csrFor(graph, !level.forward, [level.type]);
+  const sMask = labelMask(order, startLabel);
+  const zMask = labelMask(order, level.label);
+  const sid = new Int32Array(order.length).fill(-1);
+  const zid = new Int32Array(order.length).fill(-1);
+
+  for (let s = 0; s < order.length; s += 1) {
+    if (sMask?.[s] === 0) {
+      continue;
+    }
+
+    let any = false;
+
+    for (let k = off[s]; k < off[s + 1] && !any; k += 1) {
+      any = zMask === undefined || zMask[nbr[k]] === 1;
+    }
+
+    if (!any) {
+      continue;
+    }
+
+    sid[s] = ids.startKey(order[s]);
+
+    for (let k = off[s]; k < off[s + 1]; k += 1) {
+      const z = nbr[k];
+
+      if (zid[z] < 0 && (zMask === undefined || zMask[z] === 1)) {
+        zid[z] = ids.farKey(order[z]);
+      }
+    }
+  }
+
+  const K = ids.keyCount();
+  const SHIFT = 2 ** 26;
+  const dense = K * K <= 2 ** 22 ? new Float64Array(K * K) : undefined;
+  const sparse = new Map<number, number>();
+
+  for (let s = 0; s < order.length; s += 1) {
+    const a = sid[s];
+
+    if (a < 0) {
+      continue;
+    }
+
+    for (let k = off[s]; k < off[s + 1]; k += 1) {
+      const z = zid[nbr[k]];
+
+      if (z < 0) {
+        continue;
+      }
+
+      if (dense === undefined) {
+        const id = a * SHIFT + z;
+
+        sparse.set(id, (sparse.get(id) ?? 0) + 1);
+      } else {
+        dense[a * K + z] += 1;
+      }
+    }
+  }
+
+  if (dense === undefined) {
+    return [...sparse];
+  }
+
+  const out: [number, number][] = [];
+
+  for (let i = 0; i < dense.length; i += 1) {
+    if (dense[i] !== 0) {
+      out.push([Math.floor(i / K) * SHIFT + (i % K), dense[i]]);
+    }
+  }
+
+  return out;
+};
+
 /** One output row of item 3007's two-key count: `id` packs (start key id, far key id) as `a · 2^26 + z`. */
 export const twoKeyRow = (
   id: number,

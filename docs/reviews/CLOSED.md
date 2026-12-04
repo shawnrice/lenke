@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3118: SHIPPED (~2x warm, TS GQL; MIXED schema) — item 3007's two-key grouped count over ONE hop is tallied off the CSR (`oneHopKeyPairCounts`) instead of `pairWalks`: `MATCH (a:P)-[:E]->(z:P) RETURN a.k, z.k, count(*)` 183-189 ms -> 88-90 warm, 376-419 -> 265-302 cold, the in-hop spelling 170-176 -> 84-87, at 200,000 nodes / fanout 8 (5,239 groups); identical rows as a multiset (this rung's group order is unspecified). Item 3089's census row
+
+### THE CHANGE (`two-hop-key-pairs.ts`, `oneHopKeyPairCounts`; wired in `detectChainTwoKeyGroupCount`)
+
+One hop went through `pairWalks`, with a `Map` get per edge for each end's key id and a `Map` per group. Now:
+
+- a first pass over the hop's CSR, under per-vertex label masks, interns keys only for vertices in at least one row:
+  the start's key first, then its far keys, so nothing outside a row is evaluated;
+- a second pass tallies `(start id, far id)` per edge into a dense `K x K` array (sparse past 2^22), in the same
+  `a * 2^26 + z` encoding as item 3022's two-hop tally.
+
+The two-hop path is unchanged. The shared key-id callbacks moved into one `keyIds` object, which keeps
+`chain-fold-levels.ts` within its line cap.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                     PRE cold / warm            POST cold / warm
+    (a:P)-[:E]->(z:P) RETURN a.k, z.k, count(*)    418.9/182.8  375.9/189.4     301.9/88.2  265.1/89.6
+    (a:P)<-[:E]-(z) RETURN count(*), z.k, a.k      397.0/169.7  383.9/176.3     286.9/86.7  290.0/84.3
+    2h a.k, z.k, count(*)  (ctl, item 3022)        564.6/145.1  534.8/141.5     540.0/141.9 553.4/144.5
+```
+
+The remaining ~85 ms is evaluating and interning 400,000 keys and emitting 5,239 rows.
+
+### TEETH (`packages/gql/src/one-hop-key-pairs.test.ts`, new, 5 tests)
+
+A MIXED fixture (labels exclude) with absent keys, a self-loop, duplicate edges and LCG branching: labelled and
+unlabelled ends, an in-hop, a computed key, any item order. Oracle: the relationship named and read; rows compared as
+a multiset. Both label mutants SURVIVED item 3007's existing suite, which has no excluding label at one hop.
+
+| Mutant                                        | Failures                    |
+| --------------------------------------------- | --------------------------- |
+| pair index swapped                            | 5                           |
+| direction flipped                             | 5                           |
+| one count per (start, far) pair, not per edge | 5                           |
+| far label ignored                             | 3 (0 on the existing suite) |
+| start label ignored                           | 3 (0 on the existing suite) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8809 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3117: SHIPPED (~5x warm, TS GQL; MIXED schema) — item 3116's no-row WITH fold takes `sum(<other end>.p)` / `count(<other end>.p)` as the `WITH` aggregate, from the walk recurrence SEEDED with the property (item 2928): `MATCH (a:P)-[:E]->(z:P) WITH z, sum(a.n) AS s WHERE s > 5 RETURN count(*)` 290-301 ms -> 61 warm, `… WITH a, count(z.k) AS s RETURN avg(s)` (two hops) 293-304 -> 58-59, at 200,000 nodes / fanout 8; identical answers. Item 3116's "NEXT, PRICED NOT TAKEN"
 
 ### THE CHANGE (`with-count-fold.ts`)

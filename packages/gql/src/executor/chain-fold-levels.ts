@@ -19,7 +19,7 @@ import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } fro
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { labelMask } from './two-hop-key-pairs.js';
-import { twoHopKeyPairCounts, twoKeyRow } from './two-hop-key-pairs.js';
+import { oneHopKeyPairCounts, twoHopKeyPairCounts, twoKeyRow } from './two-hop-key-pairs.js';
 import { compileOrderedPairCount } from './two-hop-order-pairs.js';
 import { propOf } from './values.js';
 
@@ -4737,23 +4737,31 @@ export const detectChainTwoKeyGroupCount = (
     const groups = new Map<number, number>();
     const SHIFT = 2 ** 26;
     const emit = (id: number, n: number): Row => twoKeyRow(id, n, names, roles, values);
+    const keyIds = {
+      startKey: (v: Vertex): number => {
+        binding.set(startVar, v);
+
+        return internOf(startFn(env));
+      },
+      farKey: (v: Vertex): number => {
+        binding.set(farVar, v);
+
+        return internOf(farFn(env));
+      },
+      keyCount: (): number => values.length,
+    };
+
+    // Item 3118: ONE hop off the CSR, by the same key ids.
+    if (levels.length === 1) {
+      return oneHopKeyPairCounts(graph, levels[0], startLabel, keyIds).map(([id, n]) =>
+        emit(id, n),
+      );
+    }
 
     // Item 3022: EXACTLY two hops, per MIDDLE vertex — no (start, far) pair enumeration, which is O(pairs) and blew up
     // at scale (2955 ms at 200,000 nodes, fanout 8).
     if (levels.length === 2) {
-      return twoHopKeyPairCounts(graph, levels, startLabel, {
-        startKey: (v) => {
-          binding.set(startVar, v);
-
-          return internOf(startFn(env));
-        },
-        farKey: (v) => {
-          binding.set(farVar, v);
-
-          return internOf(farFn(env));
-        },
-        keyCount: () => values.length,
-      }).map(([id, n]) => emit(id, n));
+      return twoHopKeyPairCounts(graph, levels, startLabel, keyIds).map(([id, n]) => emit(id, n));
     }
 
     pairWalks(graph, levels, startLabel, (s, v, walks, order) => {
