@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3144: CENSUS (TS GQL; MIXED schema) — a fourth GQL census, `packages/native/gql-census-3144.ts` (item 3124's fixture plus a string property `s`), over 20 families the 3089 / 3124 / 3136 censuses never covered; and census 3136's last open row PRICED, not taken
+
+### PRICED: `MATCH (a:P)-[:E]->(z) RETURN z.n AS n ORDER BY n DESC LIMIT 10` (~52 ms)
+
+It already takes item 3105's ordered level page (`orderedLevelRows`), and its window SELECTS with a heap (item 701),
+so the sort is not the cost. The rest is the per-reached-vertex row build (`projectRow` plus a multiplicity `Map`
+entry, ~23 ms a run over ~200,000 vertices), the level walk (~9) and the comparator (~11). A specialization for a
+lone far-property column could save perhaps 15 ms (~30% of a 52 ms row). Not taken while larger rows are open.
+
+### THE CENSUS (each row alone; warm = median of 3, cold = first run; ms)
+
+```text
+     warm    cold
+    407.6   435.5  EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 } count     <- next (a selective inner WHERE)
+    296.2   331.9  WITH a.k, collect(DISTINCT z.k) … count(*)
+    201.0   297.9  1h WHERE a.k < 10 AND z.k > 90 count
+    131.0   133.2  1h DISTINCT z.n ORDER BY LIMIT 10
+    129.5   190.8  1h z.s CONTAINS 'b' count
+    125.5   172.7  1h sum(r.w) by z.k (edge property, far key)
+     50.2   281.9  2h max(z.n) by middle b.k
+     50.2   279.6  WITH a.k, collect(z.n) … size(ns)
+     48.6   283.9  1h sum(CASE …) by a.k
+     47.9   273.5  1h count by labels(z)
+     31.6    89.4  OPTIONAL MATCH grouped count
+    < 19            node min/max/avg, quantified {1,2} grouped, STARTS WITH, k IN list, undirected DISTINCT z, LIMIT 1
+```
+
+THREE ROWS WERE MY SPELLING, NOT ENGINE GAPS, and are recorded so they are not mistaken for findings:
+
+- `toUpper(…)`: ISO GQL's function is `UPPER` ("unknown or unimplemented function: toupper()" is correct).
+- `UNWIND`: not a GQL clause (ISO uses `FOR`), and the parser rejects it, correctly.
+- `MATCH (a:Q) MATCH (b:Q) WHERE a.k = b.k AND a.n < 3000`: a cross product of 66,667 × 66,667 bound by an
+  equality. It timed out at 300 s. A hash join on `k` would answer it, but whether TS should plan two independent
+  MATCHes as a join is a planner question, not this census's.
+
+GATES. A census and a pricing; no engine change.
+
 ## Item 3143: SHIPPED (~3x warm, TS GQL; MIXED schema) — item 2997's middle-node aggregate counts `count(DISTINCT b)`, where the argument IS the folded vertex, as one per reached index, with no `valueKey` string and `Symbol` per vertex: `MATCH (a:Q)-[:E]->(b)-[:E]->(z:Q) RETURN count(DISTINCT b)` 57-59 ms -> 18-20 warm, cold 282-286 -> 241-253, at 200,000 nodes / fanout 8, now level with its non-DISTINCT twin; identical counts. Census 3136's row
 
 ### THE CHANGE (`chain-fold-levels.ts`)
@@ -134559,7 +134596,7 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
      76.0  2h max(z.n) by a.k
      73.0  2h a.k = z.k count                 NEUTRAL item 3142 (intern cuts ~6%, reverted; floor ~66-70)
      57.5  2h count DISTINCT b                TAKEN item 3143 (19, no key per vertex)
-     52.4  1h z.n ORDER DESC LIMIT
+     52.4  1h z.n ORDER DESC LIMIT            PRICED item 3144 (row build ~23 of 52; heap already)
     < 33   the other eight rows (NOT EXISTS 9.9, OPTIONAL 2h 9.0, k IN list 3.4, UNION ALL 0.0, ...)
 ```
 
