@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3157: SHIPPED (~10-13x warm, TS GQL) + a NEW GQL census — item 3105's one-hop level page gets its OWN start-label coverage threshold, swept (0.75%), instead of the borrowed `EDGE_DRIVEN_MIN_COVERAGE` (0.4), behind a second-ask CSR gate in the newly admitted band: `MATCH (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5` 387-406 ms -> 30-39 warm, `… RETURN z.n AS n ORDER BY n LIMIT 5` 122-124 -> 31-32, at 200,000 nodes / fanout 8, where `Q` covers a third of the vertices; identical rows. Top row of census `packages/native/gql-census-3156.ts`
+
+### THE CAUSE: A BORROWED CONSTANT
+
+`detectHop1LevelPage` declined any start label under 40% coverage, to "the old rung, which walks only the label's
+bucket", on the evidence of an EMPTY bucket (0.0 ms there against 8.8 for the page). 0.4 is the crossover of two
+OTHER walks (items 1940 / 1941). A sweep of this one (`packages/native/gql-hop1-page-coverage-3157.ts`):
+
+```text
+    start coverage   0     0.1%   1%     5%     10%    33%    50%
+    bucket route     0.0   1.7    16.2   56.7   120.9  350.6  (41.6: already this page)
+    this page        8.6   12.0   11.9   23.1   25.8   33.9   39.3
+```
+
+The bucket route costs ~8 µs per start and the page a flat ~12 ms, so they cross near 1,500 starts: 0.75%. Every
+label between 0.75% and 40% took the slower route, up to 10x slower at a third. The new
+`HOP1_PAGE_MIN_COVERAGE = 0.0075` is this rung's own; the shared constant keeps serving the walks it was measured for.
+
+COLD, CHECKED (item 3135's rule), AND IT NEEDED A GATE. Ungated, the VALUE page regressed cold: its bucket route's
+first run is cheap (123-132 ms), while the page builds the CSR (~256). So inside the newly admitted band (0.75%-40%) a
+first ask in a topology generation keeps the bucket route, unless the level walk's table is already built
+(`csrIsBuilt`, `csrAskedBefore`: item 3127's policy). At and above 0.4 nothing changed.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5   387.1/427.1  405.6/428.2   29.8/461.8  38.8/447.9
+    (a:Q)-[:E]->(z) RETURN z.n … LIMIT 5            121.9/124.2  123.8/134.5   31.8/126.5  31.2/129.7
+    (a:P)-[:E]->(z:P) RETURN z …  (ctl, ≥ 0.4)        46.0/285.9   45.5/273.0   49.5/278.5  47.1/277.4
+    (ungated draft: value page cold 256.7 / 255.9 — the regression the gate removed)
+```
+
+The element page's cold reads 5-8% above PRE in both rounds, although its first ask takes the same route. Recorded,
+not claimed flat.
+
+### TEETH (`packages/gql/src/hop1-page-coverage.test.ts`, new, 6 tests)
+
+- Labels at 0.1% (below), 1% and 10% (inside the band) × the element and the value page, each on a FRESH graph.
+- The route is asserted by calling the rung directly: below the threshold both asks decline; inside the band the
+  first declines and the second answers.
+- Answers are checked against the general path (`WHERE z IS NOT NULL`, which the page refuses).
+
+| Mutant                    | Failures (with the existing hop1-level-page suites) |
+| ------------------------- | --------------------------------------------------- |
+| the threshold back to 0.4 | 4                                                   |
+| no second-ask policy      | 4                                                   |
+| the policy never opens    | 4                                                   |
+| a 0.05 threshold          | 2                                                   |
+
+### THE NEW CENSUS (each row alone; warm / cold, ms)
+
+```text
+    397.7 / 480.6   (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5    TAKEN here
+    210.1 / 267.8   top-k then expand (WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(z) RETURN count(z))   OPEN
+    140.0 / 219.1   OPTIONAL MATCH … sum(coalesce(z.n, 0))                                                   OPEN
+    105.8 / 130.8   1h avg(r.w) by z.k
+    101.7 / 342.8   1h count(DISTINCT a) by z.k
+     93.5 / 155.8   max(r.w) by a.k
+     87.5 / 183.9   COUNT{} > 0 filter
+     78.1 / 293.1   two-key group WITH filter
+     67.5 / 295.8   1h min + max by a.k
+    < 53            vl 1..2 DISTINCT z.k, UPPER grouped, 2h b.k = 1, CASE in WHERE, IN list, NOT EXISTS 2h,
+                    size(s), substring, coalesce grouped, ORDER BY two keys, chained MATCH (9.2)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8987 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3155: SHIPPED (~10-30x warm, cold better, TS Gremlin) — item 2951's walk-count reducer admits VERTEX FILTERS between the hops and `values(k).<reducer>` (`has(k, p)`, `hasKey(k…)`, `hasNot(k…)`, and `not(has(k))`, which normalizes to the last): `out().hasKey(k).values(n).sum()` 461-467 ms -> 14-22 warm (483-486 -> 192-200 cold), `out().has(k, gte(0)).values(n).sum()` 154-174 -> 13-16, `out().not(has(k)).values(n).mean()` 485-493 -> 16, at 200,000 vertices / fanout 8; identical answers. Closes census 3150's last absence row, which item 3154 had to leave open
 
 ### THE CHANGE (`walk-count-reduce.ts`)
@@ -136532,7 +136601,7 @@ declines the weights, so rows compare positionally.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8740 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3105: SHIPPED (~30x element page, ~11x output-column pages, warm, TS GQL; MIXED schema) — a ONE-hop ordered page is answered off the level walk (items 2920 / 2922 / 3094 at one segment): `MATCH (a:P)-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 10` 1,380-1,385 ms -> 39-45 warm, 1,574 -> 254-256 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3094's "ONE HOP IS NOT TAKEN" and item 3089's census row
+## Item 3105: SHIPPED (~30x element page, ~11x output-column pages, warm, TS GQL; MIXED schema) — a ONE-hop ordered page is answered off the level walk (items 2920 / 2922 / 3094 at one segment): `MATCH (a:P)-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 10` 1,380-1,385 ms -> 39-45 warm, 1,574 -> 254-256 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3094's "ONE HOP IS NOT TAKEN" and item 3089's census row **(Its start-label gate borrowed `EDGE_DRIVEN_MIN_COVERAGE` (0.4); item 3157 swept this rung's own crossover, 0.75%.)**
 
 ### THE CHANGE (`hop1-level-page.ts`, new; AHEAD of `detectHopProjection` in the `hopProjection` slot, via `orRows`)
 
