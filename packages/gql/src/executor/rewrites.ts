@@ -112,6 +112,7 @@ import {
 import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
 import { detectHopCompareCount } from './hop-compare-count.js';
+import { detectHopDistinctEndCount } from './hop-distinct-end-count.js';
 import {
   detectDistinctCount,
   detectHopDistinctProjection,
@@ -3773,7 +3774,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       chainGroupedLevels === null
         ? (groupedSortedOrPaged(
             // Item 3019: ONE hop where both one-hop grouped rungs decline (an aggregate over the OTHER end).
+            // Item 3162: a one-hop count(DISTINCT <the other end>) by an end key answers first, from the adjacency boxes.
             (c, cc) =>
+              detectHopDistinctEndCount(c, cc) ??
               detectChainStartGroupedFold(
                 c,
                 cc,

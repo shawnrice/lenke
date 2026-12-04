@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3162: SHIPPED (~2.5-3.4x warm, cold better, TS GQL) — a new rung for ONE hop grouped by a key of one end, counting DISTINCT vertices at the other (`detectHopDistinctEndCount`, ahead of item 3019's start-grouped fold in the same slot): `MATCH (a:P)-[:E]->(z:Q) RETURN z.k, count(DISTINCT a)` 103-105 ms -> 40-41 warm (334-336 -> 281-292 cold), its mirror `(a:Q)-[:E]->(z:P) RETURN a.k, count(DISTINCT z)` 104 -> 31 (351-357 -> 252-260), at 200,000 vertices / 1,200,000 E edges; same rows. Census 3156's "1h count(DISTINCT a) by z.k" row
+
+### THE CAUSE
+
+The far-keyed fold (`detectChainGroupedFoldLevels`, 28 ms for `count(a)`) folds WALK COUNTS and cannot express a
+set. So the DISTINCT twin fell to the multi-level start-grouped fold, `levelWalk` plus `distinctCounts`, a
+general-depth engine paying per group.
+
+### THE RUNG (`packages/gql/src/executor/hop-distinct-end-count.ts`)
+
+Visit each vertex D on the DISTINCT side once, in CSR order, and step along its CSR row. Count D once in each group
+its neighbours fall in, deduplicated by a per-group "last D" stamp: parallel edges, two neighbours in one group and a
+self loop each count D once. Since every D is visited exactly once, that IS `count(DISTINCT D)` per group. Each key
+vertex's group index is cached by CSR index in an `Int32Array`.
+
+The route it replaces builds the same CSR, so cold is no worse; it measured better.
+
+REFUTED FIRST CUT, recorded so it is not retried: walking the vertices' ADJACENCY BOXES (`adjFrom` / `adjTo`, a
+`Set<Edge>` per vertex, `edge.to` per edge) to avoid building a CSR read 225 ms. That is SLOWER than the 103 it was
+replacing.
+
+### ONE REPRESENTATIVE CHOICE, RECORDED
+
+`-0` and `0` are equal keys and form one group, labelled with whichever the walk meets FIRST. On one fixture shape,
+`(a)-[:E]->(z) RETURN z.k, count(DISTINCT a)`, the general path labelled the group `-0` where this rung labels it
+`0`: the counts agree, and only the sign of a zero key differs. Walk order is unspecified (`order-is-unspecified`), so
+the representative of a merged group is too, and the test folds `-0` to `0`. If the owner reads "the same numbers to
+the last bit" as covering a merged group's representative, then every rung that walks in a different order shares
+this, and that is a contract question rather than this rung's.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = rung unwired)
+
+```text
+                                                      PRE warm / cold          POST warm / cold
+    (a:P)-[:E]->(z:Q) z.k, count(DISTINCT a)         102.9/336.0 104.8/334.2    41.0/292.0  39.9/281.4
+    (a:Q)-[:E]->(z:P) a.k, count(DISTINCT z)         104.4/350.7 104.2/356.7    31.3/260.2  30.5/252.0
+    (a:P)-[:E]->(z:Q) z.k, count(a)  (ctl)            29.3/273.7  27.7/269.6    29.5/259.6  27.3/261.0
+```
+
+### TEETH (`packages/gql/src/hop-distinct-end-count.test.ts`, new, 10 tests)
+
+- Nine shapes, each asserted to take the rung, against the same query plus a vacuous `WHERE <end> IS NOT NULL` (which
+  the rung refuses), compared as sorted multisets. They cover:
+  - both mirror directions, `<-`, unlabelled ends, an untyped hop, a two-type hop and a computed key;
+  - a read-free edge variable and an empty label.
+- The fixture has PARALLEL edges, SELF loops, a missing key, a stored null, `-0` against `0` and `'1'` against `1`.
+- Six declined shapes: non-DISTINCT, a key over both ends, an edge-property key, undirected, two hops, and DISTINCT
+  over the key end itself.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| no dedup                    | 7        |
+| direction flipped           | 8        |
+| key label ignored           | 5        |
+| types ignored               | 6        |
+| key read off the wrong end  | 7        |
+| distinct label ignored      | 1        |
+| key may be the distinct end | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9071 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3161: SHIPPED (~1.3-1.5x, TS GQL) — item 3014's end-keyed edge aggregate reads a plain FAR-END property key straight off the vertex per edge and groups by its value, instead of caching a group per far vertex: `MATCH (a:P)-[r:F]->(z) RETURN z.k AS k, avg(r.w)` 99-113 ms -> 65-91 warm (median ~81; 128-135 -> 94-111 cold), `… sum(r.w)` 100-112 -> 67-70, at 200,000 vertices / 400,000 F edges, five alternated rounds, disjoint; identical rows. Census 3156's "1h avg(r.w) by z.k" row
 
 ### THE CAUSE: A PER-VERTEX CACHE FED IN RANDOM ORDER
@@ -134436,7 +134498,7 @@ not claimed flat.
     210.1 / 267.8   top-k then expand (WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(z) RETURN count(z))   76 after item 3159 (DESC heap worst case)
     140.0 / 219.1   OPTIONAL MATCH … sum(coalesce(z.n, 0))                                                   TAKEN item 3160 (17)
     105.8 / 130.8   1h avg(r.w) by z.k                       ~78 after item 3161 (far key read directly)
-    101.7 / 342.8   1h count(DISTINCT a) by z.k
+    101.7 / 342.8   1h count(DISTINCT a) by z.k              TAKEN item 3162 (40)
      93.5 / 155.8   max(r.w) by a.k
      87.5 / 183.9   COUNT{} > 0 filter
      78.1 / 293.1   two-key group WITH filter
