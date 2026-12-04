@@ -91418,7 +91418,7 @@ GATES. bun run check 0; bun run test --skip-nx-cache across 21 projects; all sev
 `bun run spelling:gremlin`; the workload screen at 200,000 vertices, all 42 rows compared before and
 after.
 
-## Item 1921 — asked what the screen does NOT ask, on the PATH-DEPENDENT family, and found **five shapes above everything else on the surface**. Took the spelling gap among them: `outE(T).otherV()` goes **328.12 ms to 48.71, 6.7x**, landing on its twin's 47.72 — and the fix is removing a FALSE path dependence, not adding a rung
+## Item 1921 — asked what the screen does NOT ask, on the PATH-DEPENDENT family, and found **five shapes above everything else on the surface**. Took the spelling gap among them: `outE(T).otherV()` goes **328.12 ms to 48.71, 6.7x**, landing on its twin's 47.72 — and the fix is removing a FALSE path dependence, not adding a rung **(Its `bothE(T).otherV()` refusal holds for `otherV` ALONE; the PAIR is folded to `both(T)` by item 3153.)**
 
 `ast.ts`'s `PATH_DEPENDENT_KINDS` lists ten step kinds that make `planReadsPath` TRUE, and every
 fused walk in this package is gated on `!tracksPath` — so each of them reaches no rung at all. The
