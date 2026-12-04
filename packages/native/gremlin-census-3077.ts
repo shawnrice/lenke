@@ -60,6 +60,12 @@ for (let e = 0; e < N * 8; e++) {
   });
 }
 
+// MIXED=1 (item 3120): one ISOLATED vertex without `P` (no edges, so no answer moves) makes `P` non-vacuous, the arm a
+// real schema takes (item 3101's census mode, `label-vacuity-gates-fast-paths`).
+if (process.env.MIXED === '1') {
+  g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
+}
+
 const t = traversal;
 const rows: [string, () => unknown][] = [
   ['out().order().by(n).range(5,15)', () => t(V(), out('E'), order().by('n'), range(5, 15))],

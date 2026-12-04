@@ -123,7 +123,7 @@ import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
-import { unionCountSplit } from './union-count-split.js';
+import { unionCountSplit, unionSumSplit } from './union-count-split.js';
 import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
@@ -4168,6 +4168,8 @@ const scanResidualWalk = (
 const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | undefined =>
   cyclicPathShortcut(planned, graph) ??
   unionCountSplit(planned, run, graph) ??
+  // Item 3120: the same split for a terminal `sum()`.
+  unionSumSplit(planned, run, graph) ??
   // Item 3082: a has-tested `choose` between vertex-hop branches, under count.
   chooseWalkCount(planned, graph);
 

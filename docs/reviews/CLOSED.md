@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3120: SHIPPED (~3.4x, TS Gremlin) + a MIXED Gremlin census + item 3119's twin priced and set aside — `<pure prefix>.union(<pure branches>).sum()` is the sum of each branch's own `<prefix>.<branch>.sum()` (item 3067's count split, for `sum`): `out().union(values(n), values(k)).sum()` 642-666 ms -> 188-201, at 200,000 vertices / fanout 8; identical answers. Item 3077's census row
+
+### THE CHANGE (`union-count-split.ts`, `unionSumSplit`; after `unionCountSplit` in `wholePlanShortcut`)
+
+The union interleaves its branches per traverser; each split branch is a shape the weighted rungs answer.
+
+- EMPTY: an empty `sum()` is `[null]` here (measured), so a `null` branch contributes nothing and an all-null union
+  is `[null]`, as the unsplit sum gives.
+- EXACT ONLY: every branch sum and the total must be safe integers. A float sum declines, so its summation order stays
+  the general path's.
+- A branch that RAISES declines, so the general path raises its own error. A string value raises on both paths.
+
+### MEASURED (each row alone, MIXED, two rounds)
+
+```text
+                                                  PRE            POST
+    out().union(values(n), values(k)).sum()      666.3 641.9    188.3 200.6
+    out().out().values(n).dedup().count() (ctl)   16.5  15.9     15.9  15.9
+```
+
+NEXT, PRICED NOT TAKEN: each branch, `out().values(x).sum()`, is ~95 ms on its own, and `outE().inV().values(n).sum()`
+(188) is the same sum through an edge step. A per-far weighted sum (walk weights x value) would take both.
+
+### THE GREMLIN MIXED CENSUS (`gremlin-census-3077.ts`, new `MIXED=1`, each row alone, ms)
+
+```text
+    633.7 out().union(values(n), values(k)).sum()       TAKEN here (194)
+    240.6 coalesce(out(), in()).values(n).max()
+    188.4 outE().inV().values(n).sum()
+    110.6 out().out().groupCount().by(k)
+    104.9 both().both().groupCount().by(k)
+    51.0 and below: the other 12 rows
+```
+
+ALSO PRICED THIS TICK, SET ASIDE: the GQL row `2h WHERE a.k IN [1, 2, 3] RETURN a.k, min(z.n)` (112 ms). It is item
+2931's start-keyed fold, whose whole-graph recurrences (one `levelWalk`, two `walksFromStart`, one `extremaFromStart`)
+apply a selective start gate only afterwards. A sparse forward walk from the admitted starts would need a fan-out
+budget inside a many-aggregate fold, a sizable rewrite for its size.
+
+### TEETH (`packages/gremlin/src/executor/union-sum-split.test.ts`, new, 6 tests)
+
+Prefixes `out()`, `both()`, `out().out()`, `has(k, 3)`; branches with absent keys and a walking branch; an all-empty
+union; a string value that raises. Oracle: `identity()` between the union and the sum, which breaks the adjacency the
+split needs.
+
+| Mutant                           | Failures |
+| -------------------------------- | -------- |
+| first branch only                | 5        |
+| prefix dropped from the branches | 4        |
+| all-empty gives 0                | 1        |
+| a raise swallowed as 0           | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8809 / 0; gremlin 8342 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3119: REFUTED, NOT TAKEN — driving item 2992's edge-keyed grouped count from a LABELLED side's vertex bucket (each vertex's own per-type edge set) instead of the edge type's bucket is SLOWER: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 246 -> 391 ms warm, the far-only spelling 179 -> 217, start-only flat (127 -> 123), at 200,000 nodes / fanout 8 (MIXED)
 
 ### THE IDEA
@@ -136155,7 +136210,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      167.9  outE().inV().values(n).sum()
      248.7  coalesce(out(), in()).values(n).max()
     3013.0  out().choose(has(k,1), out(), in()).count()       TAKEN item 3082 (39)
-     681.4  out().union(values(n), values(k)).sum()
+     681.4  out().union(values(n), values(k)).sum()          TAKEN item 3120 (194)
     3359.2  group().by(k).by(out().out().count())             TAKEN item 3080 (21)
     5296.2  out().local(out().values(n).fold()).count()     TAKEN item 3078 (0.02)
      308.6  out().group().by(k).by(values(n).mean())          TAKEN item 3087 (71)
