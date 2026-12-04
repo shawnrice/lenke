@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3167: SHIPPED (~1.45x, TS GQL) — the quantified-hop rung's `count(DISTINCT <expr>)` (`runReach`) dedups through item 3165's `valueInterner` and reads a plain `<b>.k` straight off the vertex: `MATCH (a:Q)-[:F]->{1,2}(z) RETURN count(DISTINCT z.k)` 52.4 ms -> 35.9-36.5 warm (184-188 -> 170-171 cold), at 200,000 vertices; same answers. Census 3156's "vl 1..2 DISTINCT z.k count" row. Also re-priced, and NOT taken: "1h min + max by a.k" (66.5 ms)
+
+### THE TERM
+
+The same route's plain `count(z)` reads 9 ms, so ~43 of the 52 were the per-reached-vertex distinct step:
+
+- a binding write;
+- the compiled `z.k` closure;
+- a `valueKey` STRING;
+- a `Set<string>` insert.
+
+Two steps, measured separately:
+
+- `valueInterner` (a number / string / boolean keyed by value; the rest through `valueKey`, item 3165's exact
+  partition) took it to 43-46 ms;
+- reading `propOf(v, k)` directly when the argument is `<b>.k` (`reachCount` now records `countProp`) took it to 36.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds each)
+
+```text
+                                              PRE warm / cold        INTERN ONLY         BOTH
+    {1,2} count(DISTINCT z.k)                50.8-52.4 / 184-190    46.1 / 42.9        35.9 / 36.5   (cold 170-171)
+    {1,2} count(z)  (ctl, same route)          8.9-9.4                9.5 / 9.5          9.2 / 9.2
+```
+
+"1h min + max by a.k" (`(a:Q)-[:E]->(z) RETURN a.k, min(z.n), max(z.n)`) is 66.5 ms against `sum(z.n)` at 48 and
+`max` alone at 56: the floor is the far-property reads, and at most 1.4x is on the table. NOT TAKEN.
+
+### TEETH (`packages/gql/src/reach-distinct-intern.test.ts`, new, 5 tests)
+
+- Five quantified shapes (`{1,2}`, `{1,3}`, `<-{0,2}`, a two-type hop with a far label, a computed key), on a fixture
+  whose keys mix `±0`, NaN, `'1'` / `1` / `true`, null, a missing key and LISTS.
+- Each count must equal the same pattern's `RETURN DISTINCT <expr>` row count, without its null row.
+  `RETURN DISTINCT` is the rung's OTHER arm, deduplicating rows by `valueKey`, so it is independent of the interner.
+- THE FIRST ORACLE WAS NOT ONE. A top-level `OPTIONAL MATCH` is taken by the same rung, so a mutant returning -999
+  passed on both sides. The `RETURN DISTINCT` oracle replaced it, and a drastic mutant was run to prove the
+  replacement.
+
+| Mutant                        | Failures (with `reachability.test.ts`)                             |
+| ----------------------------- | ------------------------------------------------------------------ |
+| drastic (-999)                | 4                                                                  |
+| nulls counted                 | 4                                                                  |
+| interner: lists by identity   | 4                                                                  |
+| interner: `-0` kept apart     | 3                                                                  |
+| direct read off the wrong key | 4                                                                  |
+| `countProp` on any variable   | EQUIVALENT: `reachCount` already requires `refsOnlyVar(arg, bVar)` |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3166: SHIPPED (~1.2-1.4x, TS GQL) — item 3165's key ids (`valueInterner` + `endKeyIds`) extended to item 3025's distinct key-pair count and to the `pairWalks` arms of both it and item 3007: `MATCH (a:Q)-[:E]->()-[:E]->(z) WITH DISTINCT a.k, z.k RETURN count(*)` 92-95 ms -> 67-68 warm (455-462 -> 423-431 cold), the three-hop `F` chain 100-104 -> 81-83 (233-250 -> 215-217), at 200,000 vertices / fanout 8; same answers
 
 ### WHAT IT IS

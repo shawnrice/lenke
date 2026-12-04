@@ -35,6 +35,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['R1 vl 1..2 count(z) (ctl)', 'MATCH (a:Q)-[:F]->{1,2}(z) RETURN count(z) AS c'],
+  ['X1 1h max(z.n) by a.k', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, max(z.n) AS hi'],
+  ['X2 1h sum(z.n) by a.k', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, sum(z.n) AS s'],
+  ['X3 1h sum+count by a.k', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, sum(z.n) AS s, count(*) AS c'],
   [
     'P1 distinct pair count 2h',
     'MATCH (a:Q)-[:E]->()-[:E]->(z) WITH DISTINCT a.k AS x, z.k AS y RETURN count(*) AS c',

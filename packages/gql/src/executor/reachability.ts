@@ -37,10 +37,10 @@ import { freePredicateVars, hasSubquery } from './expr-analysis.js';
 import { seedVertices } from './matching.js';
 import { sortRowsByColumns } from './ordered-rows.js';
 import type { ColSort } from './ordered-rows.js';
-import { resolveCount, valueKey } from './rows.js';
+import { resolveCount, valueInterner, valueKey } from './rows.js';
 import type { ReachFn } from './shortcuts.js';
 import { refsOnlyVar, sameGroupingExpr } from './shortcuts.js';
-import { isNullish } from './values.js';
+import { isNullish, propOf } from './values.js';
 
 /**
  * The window the `ReachSpec` may apply itself — NONE when a sort is active (item 1251).
@@ -205,6 +205,8 @@ export type ReachSpec = {
    *  arg to evaluate + dedup per reached vertex. Undefined = bare `count(DISTINCT
    *  b)`, whose distinct count is just the reached-set size. */
   countArg?: CompiledExpr;
+  /** Item 3167: the counted expression is `<bVar>.<this key>`, read straight off the vertex. */
+  countProp?: string;
   skip: CountValue;
   limit?: CountValue;
 };
@@ -680,32 +682,34 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
 
     // `count(DISTINCT <expr>)` (e.g. `b.k`): evaluate per reached vertex, skip
     // nulls, dedup values — mirrors the native `varlen_distinct_endpoint_count`.
-    const seenVals = new Set<string>();
+    // Item 3167: deduplicated by `valueInterner` (item 3165), which keys a number / string / boolean by the value
+    // itself — the same partition as `valueKey`, without building a key string per reached vertex.
+    const seen: unknown[] = [];
+    const intern = valueInterner(seen);
     // ONE BINDING, REUSED — `runReach`'s own `seedGate` note calls this "every walk in this
     // engine's habit", and `var-length-count.ts` carries the same idiom. A fresh `Map` per reached
     // vertex was 14.6% of this row's profile (item 2006).
     const countBinding = new Map<string, unknown>();
     const countEnv: EvalEnv = { binding: countBinding, params, graph };
-    let n = 0;
+
+    const { countArg, countProp } = spec;
 
     for (const v of kept) {
-      countBinding.set(bVar, v);
+      let cell: unknown;
 
-      const cell = spec.countArg(countEnv);
-
-      if (isNullish(cell)) {
-        continue;
+      if (countProp === undefined) {
+        countBinding.set(bVar, v);
+        cell = countArg(countEnv);
+      } else {
+        cell = propOf(v, countProp);
       }
 
-      const k = valueKey(cell);
-
-      if (!seenVals.has(k)) {
-        seenVals.add(k);
-        n += 1;
+      if (!isNullish(cell)) {
+        intern(cell);
       }
     }
 
-    return [{ [items[0].name]: n }];
+    return [{ [items[0].name]: seen.length }];
   }
 
   /*
@@ -789,7 +793,10 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
  * `count(DISTINCT b.k)` fell through to trail enumeration and faulted where native
  * answered via BFS).
  */
-export const reachCount = (proj: Projection, bVar: string): { countArg?: CompiledExpr } | null => {
+export const reachCount = (
+  proj: Projection,
+  bVar: string,
+): { countArg?: CompiledExpr; countProp?: string } | null => {
   const first = proj.items[0]?.expr;
 
   if (
@@ -808,7 +815,13 @@ export const reachCount = (proj: Projection, bVar: string): { countArg?: Compile
 
   // Bare `count(DISTINCT b)` → no arg (distinct endpoints = reached set); an
   // expression (`b.k`) → compile it to evaluate + dedup per reached vertex.
-  return arg.kind === 'var' && arg.name === bVar ? {} : { countArg: compileExpr(arg) };
+  if (arg.kind === 'var' && arg.name === bVar) {
+    return {};
+  }
+
+  return arg.kind === 'prop' && arg.variable === bVar
+    ? { countArg: compileExpr(arg), countProp: arg.key }
+    : { countArg: compileExpr(arg) };
 };
 /** A pattern that only the general scalar matcher handles — a path selector
  * (`ANY`/`ALL SHORTEST`), a non-default mode (`SIMPLE`/`ACYCLIC`/`WALK`), or a
@@ -1178,6 +1191,7 @@ export const detectReachableShortcut = (
     acyclic: isAcyclicMode(m.patterns[0]),
     isCount: count !== null,
     countArg: count?.countArg,
+    countProp: count?.countProp,
     ...specWindow(projection, ordered),
   };
 
