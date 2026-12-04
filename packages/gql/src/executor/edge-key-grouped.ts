@@ -19,7 +19,7 @@ import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { objectKeyInterner } from './rows.js';
 import { numArg } from './scalars.js';
-import { isNullish } from './values.js';
+import { isNullish, propOf } from './values.js';
 
 type EdgeHop = {
   readonly type: string;
@@ -288,6 +288,12 @@ export const detectEndKeyedEdgeAggregate = (
 
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const argFn = compileExpr(agg.args[0]);
+  const keyExpr = projection.items[keyAt].expr;
+  // Item 3161: a key that is a plain property of the END is read straight off the vertex per edge, and grouped by its
+  // VALUE (a few groups), instead of caching a group per end VERTEX: that per-vertex map grows to one entry per distinct
+  // end, and for the FAR end those arrive in random order (`(a:P)-[r:F]->(z) RETURN z.k, avg(r.w)` 107 ms against 42
+  // grouped by the start).
+  const directKey = !keyOnRel && !onStart && keyExpr.kind === 'prop' ? keyExpr.key : undefined;
   const { name } = agg;
   const names = cret.projection.items.map((it) => it.name);
 
@@ -322,9 +328,19 @@ export const detectEndKeyedEdgeAggregate = (
       }
 
       const end = onStart ? a : b;
-      let group = keyOnRel ? undefined : groupOf.get(end);
+      let group = keyOnRel || directKey !== undefined ? undefined : groupOf.get(end);
 
-      if (keyOnRel) {
+      if (directKey !== undefined) {
+        const key = propOf(end, directKey);
+        const id = groupId(key);
+
+        group = groups.get(id);
+
+        if (group === undefined) {
+          group = { key, values: [], sum: 0, n: 0 };
+          groups.set(id, group);
+        }
+      } else if (keyOnRel) {
         binding.set(hop.relVar, edge);
 
         const key = keyFn(env);

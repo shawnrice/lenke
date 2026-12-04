@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3161: SHIPPED (~1.3-1.5x, TS GQL) — item 3014's end-keyed edge aggregate reads a plain FAR-END property key straight off the vertex per edge and groups by its value, instead of caching a group per far vertex: `MATCH (a:P)-[r:F]->(z) RETURN z.k AS k, avg(r.w)` 99-113 ms -> 65-91 warm (median ~81; 128-135 -> 94-111 cold), `… sum(r.w)` 100-112 -> 67-70, at 200,000 vertices / 400,000 F edges, five alternated rounds, disjoint; identical rows. Census 3156's "1h avg(r.w) by z.k" row
+
+### THE CAUSE: A PER-VERTEX CACHE FED IN RANDOM ORDER
+
+`detectEndKeyedEdgeAggregate` computes the key once per end VERTEX and caches it in `groupOf: Map<Vertex, Group>`. For
+the start end, the edge bucket delivers vertices in insertion order, and the row reads 40-45 ms. For the FAR end they
+arrive in random order, so the map grows to one entry per distinct far vertex with no locality, and the row reads
+2.5x the start-keyed one. For a key that is a plain property (`z.k`), reading `propOf(end, k)` per edge and interning
+the VALUE (98 groups) is cheaper than the vertex-keyed lookup.
+
+FAR END ONLY, MEASURED. The same direct read applied to the START end measured mixed: `avg(r.w) by a.k` 40/45 ->
+48/37, and `max(r.w) by a.k` 95/96 -> 102/106, +8%. That is the case the cache serves well, so the arm is gated on
+`!onStart`, and start-keyed shapes run the old code by construction.
+
+REFUTED IN PASSING: also reading the ARGUMENT (`r.w`) directly off the edge, skipping the binding and the compiled
+closure, measured flat (75.5 against 74.7). Not shipped.
+
+### MEASURED (each row alone; warm = median of 3; PRE = no direct key)
+
+```text
+    round         PRE avg / sum         FAR-ONLY avg / sum
+    1             104.0 / —              90.7 / —
+    2             105.0 / —              64.9 / —
+    3             104.6 / 103.6          82.5 / 70.3
+    4              98.9 / 111.7          80.7 / 67.2
+    5             112.7 / 100.0          66.6 / 68.0
+    cold (avg)    128-135                94-111
+    controls (start-keyed): avg(r.w) by a.k 40.2/45.1 -> 43.7/42.2; max(r.w) by a.k 94.6/96.2 -> 93.3/95.5
+```
+
+The row stays well above its start-keyed twin: the far end's property reads are still random-access.
+
+### TEETH (`packages/gql/src/edge-far-key-direct.test.ts`, new, 6 tests)
+
+- Five shapes (`avg`, `sum`, `count`, `max` reversed, `min`; labelled ends) against two oracles: `coalesce(z.k, z.k)`
+  (the rung's per-vertex branch) and a top-level `OPTIONAL MATCH` (the general path), compared as sorted multisets.
+- Keys include a MISSING key, a stored null, `-0` against `0`, `'1'` against `1`, and a float. A start-keyed control
+  is also checked.
+
+| Mutant                 | Failures (with the rung's existing suites) |
+| ---------------------- | ------------------------------------------ |
+| key read off the start | 5                                          |
+| key read off the edge  | 5                                          |
+| null keys folded to 0  | 5                                          |
+| group never stored     | 5                                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9061 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3160: SHIPPED (~8x, TS GQL) — `sum(coalesce(e, 0))` is normalized to `sum(e)` (new pass `normalizeSumCoalesceZero`, wired just before `unoptionalizeForAggregate`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(z:Q) RETURN sum(coalesce(z.n, 0))` 137-147 ms -> 17-18 warm (214-217 -> 161 cold), at 200,000 vertices / fanout 8; identical answers. Census 3156's "OPTIONAL coalesce sum" row. Also re-priced: census 3156's "top-k then expand" fell 210 -> 76 under item 3159, and its remainder is the DESC heap's worst case on a monotone key (the same 68 ms item 3158 recorded)
 
 ### WHY IT IS AN IDENTITY (checked against the general path, not assumed)
@@ -134386,7 +134435,7 @@ not claimed flat.
     397.7 / 480.6   (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5    TAKEN here
     210.1 / 267.8   top-k then expand (WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(z) RETURN count(z))   76 after item 3159 (DESC heap worst case)
     140.0 / 219.1   OPTIONAL MATCH … sum(coalesce(z.n, 0))                                                   TAKEN item 3160 (17)
-    105.8 / 130.8   1h avg(r.w) by z.k
+    105.8 / 130.8   1h avg(r.w) by z.k                       ~78 after item 3161 (far key read directly)
     101.7 / 342.8   1h count(DISTINCT a) by z.k
      93.5 / 155.8   max(r.w) by a.k
      87.5 / 183.9   COUNT{} > 0 filter
