@@ -381,7 +381,7 @@ const localEdgeShapeOf = (plan: Plan) => {
 };
 
 /** The per-value reduction, or `undefined` when the plan is not the shape; the function declines (`undefined`) on a non-vertex. */
-const localEdgeReduceOf = (
+export const localEdgeReduceOf = (
   plan: Plan,
   graph: Graph,
 ): ((value: unknown) => { value: unknown } | undefined) | undefined => {

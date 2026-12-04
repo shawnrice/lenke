@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3072: SHIPPED (1.7-1.9x, TS Gremlin) — `project(…).by(<hop or edge step>.values(k).<reducer>())` reads item 3021 / 3061's per-vertex adjacency reduction instead of running the `by` sub-plan per traverser: `project(a).by(out().values(n).sum()).count()` 586 -> 335-349 ms, `project(a, b).by(outE().values(w).max()).by(n)` 492-494 -> 255-264, at 200,000 vertices / fanout 8; identical answers. Item 3066's census row
+
+### THE CHANGE (`projectStep`, `packages/gremlin/src/executor/projection.ts`)
+
+The per-key reducer (`localEdgeReduceOf`, now exported from `iteration.ts`) is resolved once per step. A `by` yields its
+sub-plan's first result. These reducers emit exactly one, the value `finishGroupReducer` gives, so the read is the same
+value (`null` for an empty `sum` / `mean` / `min` / `max`, as item 3021 pinned). A non-vertex value or another shape
+declines per traverser to `evalBy`. A string's raise is the reducer's own, as in `local`.
+
+A DEDICATED MODULE WAS TRIED FIRST AND REJECTED BY LINT: moving the reducer into its own file closed `import/no-cycle`
+cycles through `aggregation` / `movement` / `runtime`. `projection.ts` importing `iteration.ts` closes none.
+
+The remaining cost is the reduction itself: 1.6M neighbour reads through `adjacentEdges` (item 3032's finding), not
+the `by` stream around it.
+
+### MEASURED (median of 5 warm reps, two order-alternated rounds, each arm in its own process)
+
+```text
+                                                              PRE (r1 / r2)    POST (r1 / r2)
+    project(a).by(out().values(n).sum()).count()             587.1 / 585.9    348.5 / 334.7
+    project(a,b).by(outE().values(w).max()).by(n)   (rows)   492.1 / 494.2    255.3 / 264.0
+    project(a).by(out().identity().values(n).sum()) (ctl)    572.8 / 536.4    577.8 / 553.6
+```
+
+### TEETH (`local-edge-reduce.test.ts`, 200 new tests)
+
+Two fixtures (float weights with nulls, absent keys, empty vertices, a two-label edge; and a string weight that must
+raise) × ten hops × five reducers × two heads (`V()`, and `V().out(E)`, which repeats vertices). Each compares
+`project(a, b).by(<reduction>).by(n)` against an `identity()` inside the `by`.
+
+Mutants, 16G cap:
+
+| Mutant                                        | Failures |
+| --------------------------------------------- | -------- |
+| the first `by`'s reducer applied to every key | 160      |
+| the reduced value replaced by `null`          | 160      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7109 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3071: SHIPPED (~4-4.7x, TS Gremlin) — a `local(…)` that a HOP precedes memoizes its per-vertex reduction (items 3021 / 3061) within the step: `out().local(out().values(n).max()).sum()` 4,265-4,553 -> 950-969 ms, `in().local(outE().values(w).sum()).max()` 3,330-3,369 -> 818-834, at 200,000 vertices / fanout 8; identical answers. `V().local(…)` rows unchanged. Item 3066's census row
 
 ### THE GAP
@@ -134399,7 +134439,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     union(out().out(), in()).count()                   3603      (= the branch counts summed)  TAKEN item 3067 (0.1)
     union(out(), in()).values(n).sum()                  928      (item 3069: the both() spelling 17; the union sum stays, by item 1311's rule)
     out().coalesce(values(k), constant(0)).mean()       702      TAKEN item 3070 (19)
-    project(a).by(out().values(n).sum()).count()        571      (the by() must still run: it may raise)
+    project(a).by(out().values(n).sum()).count()        571      TAKEN item 3072 (~340, the by reads the per-vertex reduction)
     optional(out().has(k,1)).count()                    515      TAKEN item 3068 (43)
     local(out().fold()).count()                         189
     local(out().limit(1)).values(n).sum()               126

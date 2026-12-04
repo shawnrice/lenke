@@ -21,6 +21,7 @@ import {
   min,
   outE,
   out,
+  project,
   in_,
   both,
   sum,
@@ -118,6 +119,38 @@ const outcome = (g: Graph, t: ReturnType<typeof traversal>): unknown => {
     return `raised: ${String(error)}`;
   }
 };
+
+describe('project().by(<edge step>.values(w).<reducer>()) from the adjacency (item 3072)', () => {
+  for (const stringWeight of [false, true]) {
+    const g = build(stringWeight);
+
+    for (const [hn, hop] of hops) {
+      for (const [rn, reducer] of reducers) {
+        for (const [sn, head] of [
+          ['V()', () => [V()]],
+          ['V().out(E)', () => [V(), out('E')]],
+        ] as const) {
+          test(`${stringWeight ? '[string w] ' : ''}${sn}.project(a, b).by(${hn}.values(w).${rn}()).by(n)`, () => {
+            const fast = traversal(
+              ...head(),
+              project('a', 'b')
+                .by(traversal(hop(), values('w'), reducer()))
+                .by('n'),
+            );
+            const slow = traversal(
+              ...head(),
+              project('a', 'b')
+                .by(traversal(hop(), identity(), values('w'), reducer()))
+                .by('n'),
+            );
+
+            expect(outcome(g, fast)).toEqual(outcome(g, slow));
+          });
+        }
+      }
+    }
+  }
+});
 
 describe('local(<edge step>.values(w).<reducer>()) from the adjacency (item 3021)', () => {
   for (const stringWeight of [false, true]) {
