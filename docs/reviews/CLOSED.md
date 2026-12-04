@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3139: SHIPPED (1.14-1.5x, TS GQL; MIXED schema) — the grouped fold's backward recurrences run in ONE pass (`walksFromStartMany`): `MATCH (a:P)-[:E]->(z:P) RETURN a.k, avg(z.n)` 89-100 ms -> 63-66 warm, `2h max(z.n) by a.k` 73-82 -> 59-61, `count(DISTINCT z.k) by a.k` 90-92 -> 79-80, cold slightly better, at 200,000 nodes / fanout 8; results BIT-identical. Census 3136's ~90 ms rows. ALSO PRICED, NOT TAKEN: `r.w > 2` count (below)
+
+### THE CHANGE (`chain-shape.ts` `walksFromStartMany` / `batchedPasses`; `chain-fold-levels.ts`)
+
+Item 2928's seeded fold called `walksFromStart` once for the walk count, then per item once for Σ x and once for the
+non-null count: three passes for an `avg`. Each pass re-tested every vertex's label (`labelSet.has`, the largest
+frame in the profile) and re-walked the same CSR rows. `walksFromStartMany` carries K vectors through one pass:
+one label test per vertex per level, and K accumulations per CSR row. Per vector the additions are the single
+version's, in the same edge order, so every result is bit-identical. `batchedPasses` builds the request list and
+keeps `chain-fold-levels.ts` under its line cap. `min` / `max` keep `extremaFromStart`, and `count` / a swept
+DISTINCT request no sum.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                        PRE warm / cold         POST warm / cold
+    1h avg(z.n) by a.k                 100.5/346.2  89.0/326.6   65.5/296.5  63.1/303.0
+    2h max(z.n) by a.k                  73.0/317.7  82.0/312.0   59.4/312.9  61.1/297.2
+    1h count(DISTINCT z.k) by a.k       91.6/327.0  90.0/322.0   79.6/320.0  78.7/320.4
+    1h a.n < z.n count  (ctl)           21.3/244.5  21.5/253.6   25.9/274.0  22.7/256.9
+```
+
+### TEETH (`packages/gql/src/walks-from-start-many.test.ts`, new, 4 tests, plus the existing fold suites)
+
+`walksFromStartMany` is compared with one `walksFromStart` per seed, element by element with `Object.is`, over
+four level configurations with an `undefined` seed, integer seeds, and FLOAT seeds.
+
+| Mutant                             | Failures                                                       |
+| ---------------------------------- | -------------------------------------------------------------- |
+| an undefined seed defaults to 0    | 7 (with the fold suites)                                       |
+| `haves` read from the sums slot    | 1 (the fold suites)                                            |
+| vectors not cleared between levels | 0, then 1 after adding the "seeded then skipped" configuration |
+| accumulated in reverse edge order  | 0, then 1 after strengthening the float seeds                  |
+
+TWO SURVIVORS SHOWED THE FIXTURE WAS TOO KIND, NOT THE CODE:
+
+- "Not cleared" needs a vertex seeded at the LAST level and then SKIPPED by a label two iterations later. Every vertex
+  carried `P`, and no configuration seeded and then skipped. `P` is now not universal, and a two-level chain (last
+  `P`, start `Q`) was added.
+- "Reverse order" needs a reordered sum of THREE or more terms that cancel at large magnitude: a two-term float sum
+  is exactly commutative. The seeds are now `±1e16 + 0.37v + 0.001` (ulp 2), with out-degree up to 5.
+
+### PRICED, NOT TAKEN: `MATCH (a:P)-[r:E]->(z) WHERE r.w > 2 RETURN count(*)` (~100 ms)
+
+It already has a dedicated walk, `relOnlyHopCount` (items 1031-1033), and the inline spelling `{w: 3}` costs the
+same (106.7 against 102.9 for `WHERE r.w = 3`): there is no spelling gap. The profile is the near-end label test per
+edge (`matchesLabel` plus `Set`, about 70%) and `compareTruth` (about 18%, inside this row's noise). A cheaper label
+test per edge needs a dense vertex index, which was built and disqualified (`no-dense-vertex-ordinal`), and item 3119
+refuted the vertex-bucket drive. The row is at its floor on this design.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8906 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3138: SHIPPED (7-13x warm, cold level, TS GQL; MIXED schema) — a one-hop `count(*)` whose WHERE compares a start property with a far one, `MATCH (a:P)-[:E]->(z:P) WHERE a.n < z.n RETURN count(*)`, compares per-vertex NUMBER columns over the cached CSR: warm 153-158 ms -> 21-22, `(a:Q)<-[:E]-(z) WHERE z.n >= a.n` 169-171 -> 13, cold 245-266 -> 247-269 (level), at 200,000 nodes / fanout 8; identical counts. Census 3136's row
 
 ### THE CHANGE (`hop-compare-count.ts`, new; in the `chainStarCount` slot via `extraStarCount`)
@@ -134307,10 +134360,10 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
     761.0  1h sum(z.n) by r.w                 TAKEN here (267-309)
     274.9  3-cycle count                      TAKEN item 3137 (25 warm: opened to WHERE a = z)
     168.7  1h a.n < z.n count                 TAKEN item 3138 (21 warm, cold level)
-    119.5  1h r.w > 2 count                   OPEN: a relationship-property filter count
+    119.5  1h r.w > 2 count                   FLOOR, item 3139 (relOnlyHopCount; per-edge label test needs a dense index)
      90.7  1h count(DISTINCT z.k) by a.k
      90.5  collect DISTINCT size grouped
-     90.3  1h avg(z.n) by a.k
+     90.3  1h avg(z.n) by a.k                 TAKEN item 3139 (64, one-pass recurrences)
      83.1  WITH count then filter
      76.0  2h max(z.n) by a.k
      73.0  2h a.k = z.k count

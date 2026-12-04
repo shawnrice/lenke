@@ -1,7 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr, PathPattern, Projection } from '../ast.js';
-import { chainShapeOf, oneLevelWalkWorth, walksFromStart } from './chain-shape.js';
+import { chainShapeOf, batchedPasses, oneLevelWalkWorth, walksFromStart } from './chain-shape.js';
 import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
 import { closedWalkCounts } from './closed-walks.js';
@@ -2777,33 +2777,37 @@ export const detectChainStartGroupedFold = (
     const sufLevels = levels.slice(at);
     const sufLabel = at === 0 ? startLabel : levels[at - 1].label;
     const prefix = at === 0 ? undefined : levelWalk(graph, levels.slice(0, at), startLabel).u;
+    // Item 3139: every backward recurrence over the suffix in ONE pass (`batchedPasses`): the walk count, and per item
+    // its Σ x (a summing aggregate only) and non-null count. Bit-identical to one `walksFromStart` call each.
+    const summed = (name: StartFoldAgg['name']): boolean =>
+      name !== 'count' && !isSweptDistinct(name) && name !== 'min' && name !== 'max';
+    const batched = batchedPasses(
+      graph,
+      sufLevels,
+      sufLabel,
+      farOK,
+      seeds.map((seed, i) =>
+        seed === undefined
+          ? undefined
+          : { sum: summed(aggs[i]!.name) ? seed.sum : undefined, have: seed.have },
+      ),
+    );
     const walks = compared
-      ? endpointAdjust(
-          graph,
-          levels,
-          startLabel,
-          walksFromStart(graph, sufLevels, sufLabel, farOK).f,
-          order,
-          endpoint,
-        )
-      : walksFromStart(graph, sufLevels, sufLabel, farOK).f;
-    const foldSeed = (name: StartFoldAgg['name'], seed: Float64Array): Float64Array | undefined => {
-      if (name === 'count' || isSweptDistinct(name)) {
+      ? endpointAdjust(graph, levels, startLabel, batched.first, order, endpoint)
+      : batched.first;
+    const folded = seeds.map((seed, i) => {
+      if (seed === undefined) {
         return undefined;
       }
 
-      return name === 'min' || name === 'max'
-        ? extremaFromStart(graph, sufLevels, sufLabel, seed, name === 'min')
-        : walksFromStart(graph, sufLevels, sufLabel, seed).f;
-    };
-    const folded = seeds.map((seed, i) =>
-      seed === undefined
-        ? undefined
-        : {
-            sum: foldSeed(aggs[i]!.name, seed.sum),
-            have: walksFromStart(graph, sufLevels, sufLabel, seed.have).f,
-          },
-    );
+      const min = aggs[i]!.name === 'min';
+      const sum =
+        min || aggs[i]!.name === 'max'
+          ? extremaFromStart(graph, sufLevels, sufLabel, seed.sum, min)
+          : batched.sums[i];
+
+      return { sum, have: batched.haves[i]! };
+    });
     const groupId = objectKeyInterner();
     const groups = new Map<unknown, { key: unknown; acc: Float64Array; starts: number[] }>();
     // Per item: [walks, Σ x, non-null count]; only the slots an item reads are used.

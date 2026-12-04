@@ -237,6 +237,102 @@ export const walksFromStart = (
 };
 
 /**
+ * Item 3139: `walksFromStart` for SEVERAL seed vectors in ONE pass (`undefined` = 1 per far vertex, as there). The
+ * grouped fold asked for three over the same levels for one `avg` (walks, Σ x, non-null count), each re-testing every
+ * vertex's label and re-walking the CSR rows: the label test alone was the largest frame. Per seed the arithmetic is
+ * the single version's, in the same order, so every vector is BIT-identical to its own `walksFromStart`.
+ */
+export const walksFromStartMany = (
+  graph: Graph,
+  levels: readonly Level[],
+  startLabel: string | undefined,
+  seeds: readonly (Float64Array | undefined)[],
+): Float64Array[] => {
+  const k = seeds.length;
+  const first = csrFor(graph, !levels[0].forward, [levels[0].type]);
+  const n = first.order.length;
+  const last = levels[levels.length - 1].label;
+  let f = seeds.map(() => new Float64Array(n));
+  let prev = seeds.map(() => new Float64Array(n));
+
+  for (let v = 0; v < n; v += 1) {
+    if (last === undefined || first.order[v].labelSet.has(last)) {
+      for (let j = 0; j < k; j += 1) {
+        f[j][v] = seeds[j]?.[v] ?? 1;
+      }
+    }
+  }
+
+  for (let i = levels.length - 1; i >= 0; i -= 1) {
+    const level = levels[i];
+    const { off, nbr, order } = csrFor(graph, !level.forward, [level.type]);
+    const hereLabel = i === 0 ? startLabel : levels[i - 1].label;
+    const swap = prev;
+
+    prev = f;
+    f = swap;
+
+    for (const vec of f) {
+      vec.fill(0);
+    }
+
+    for (let v = 0; v < n; v += 1) {
+      if (hereLabel !== undefined && !order[v].labelSet.has(hereLabel)) {
+        continue;
+      }
+
+      const end = off[v + 1];
+
+      for (let j = 0; j < k; j += 1) {
+        const from = prev[j];
+        let acc = 0;
+
+        for (let e = off[v]; e < end; e += 1) {
+          acc += from[nbr[e]];
+        }
+
+        f[j][v] = acc;
+      }
+    }
+  }
+
+  return f;
+};
+
+/**
+ * Item 3139: the grouped fold's backward recurrences as ONE `walksFromStartMany` pass: the walk count (`first`), and per
+ * item an optional Σ x seed and a non-null-count seed. `sums[i]` / `haves[i]` are `undefined` where not requested.
+ */
+export const batchedPasses = (
+  graph: Graph,
+  levels: readonly Level[],
+  startLabel: string | undefined,
+  first: Float64Array | undefined,
+  items: readonly ({ sum: Float64Array | undefined; have: Float64Array } | undefined)[],
+): {
+  first: Float64Array;
+  sums: (Float64Array | undefined)[];
+  haves: (Float64Array | undefined)[];
+} => {
+  const requests: (Float64Array | undefined)[] = [first];
+  const slots = items.map((it) =>
+    it === undefined
+      ? undefined
+      : {
+          sumAt: it.sum === undefined ? -1 : requests.push(it.sum) - 1,
+          haveAt: requests.push(it.have) - 1,
+        },
+  );
+  const out = walksFromStartMany(graph, levels, startLabel, requests);
+
+  return {
+    first: out[0],
+    sums: slots.map((sl) => (sl === undefined || sl.sumAt === -1 ? undefined : out[sl.sumAt])),
+    haves: slots.map((sl) => (sl === undefined ? undefined : out[sl.haveAt])),
+  };
+};
+
+/**
  * Item 3126: is a ONE-level recurrence (`levelWalk`) worth taking over `countShortcut`'s per-edge tally for a lone
  * labelled `count(*)`? Item 2088 refuted it at 100,000 vertices; re-measured on today's engine at 200,000, MIXED
  * (warm median / cold first run, ms):
