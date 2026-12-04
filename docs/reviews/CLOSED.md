@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3068: SHIPPED (~10-12x, TS Gremlin) — `V()[.hasLabel(L)].optional(<hop>.has(k, p)…).count()` is Σ over the head of `max(1, passing neighbours)`: `optional(out().has(k,1)).count()` 552 -> 43 ms, a labelled `optional(both().has(n, gt(100000))).count()` 501 -> 48, `optional(in().has(k,5)).count()` 523 -> 43, at 200,000 vertices / fanout 8; identical counts. Item 3066's census row
+
+### THE EQUIVALENCE
+
+`optional(X)` emits X's results when there are any, and the input itself otherwise. So its count is Σ over the head
+vertices of `c > 0 ? c : 1`, where `c` is how many adjacent edges lead to a vertex passing the filters, each edge once
+(a parallel edge is two results). Item 2027 fused `optional(<bare hop>).count()`. With a `has` inside the `optional`, it
+ran the generic step per traverser.
+
+### THE CHANGE (`optionalFilteredCount` / `passingNeighbourCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
+
+A branch of `degreeWhereCount`, beside item 3064's zero-hop branch. The filters are item 3010's
+(`hopThenHasExistence`). The neighbour count reads `chainCsrFor`'s tables with a lazy per-vertex pass mask (item
+3063), but ONLY where the tables list each edge ONCE: a single label, or no multi-type edge in the graph. Otherwise it
+walks `adjacentEdges` + `otherEndpoint`, the hop step's own iterator, so an edge carrying two named labels is one
+result, as it is there. Unlike item 3063's existence test, a COUNT is duplicate-sensitive, so this guard is
+load-bearing.
+
+### MEASURED (median of 3 warm reps, both arms in their own process)
+
+```text
+                                                              PRE      POST     count
+    optional(out().has(k,1)).count()                        552.4     43.2     200,000
+    hasLabel(Q).optional(both().has(n,gt(100000))).count()  500.7     48.3     533,331
+    optional(in().has(k,5)).count()                         522.9     43.4     200,000
+    optional(out()).count()   (control, item 2027)            6.9      5.9   1,600,000
+```
+
+### TEETH (`degree-where-count.test.ts`, 60 new tests)
+
+Two heads × five hops (`out(E)`, `in(E)`, `both(E)`, untyped, `out(E,F)`) × three filter tails × two fixtures (one with a
+TWO-LABEL edge `10 -> 14`). Each is asserted to take the rung and compared against an `identity()` inside the
+`optional`, which declines it.
+
+Mutants, 16G cap:
+
+| Mutant                           | Failures                                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| an unmatched vertex counted as 0 | 40                                                                                                                                |
+| multiplicity dropped             | 30                                                                                                                                |
+| filters ignored                  | 32                                                                                                                                |
+| the per-edge fallback never used | 0 at first: no filter passed `v14`, the two-label edge's far end, so a doubled edge never showed. `has(n, within(14))` made it 2. |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6763 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3067: SHIPPED (14-44,000x, TS Gremlin) — `<pure prefix>.union(<pure branches>).count()` is the branches' counts summed, each counted as its own plan where the count rungs answer it: `union(out().out(), in()).count()` 3,673 ms -> 0.1, `out().union(outE(), in()).count()` 4,409 -> 0.1, `hasLabel(Q).union(out().has(k,1), both().both()).count()` 4,688 -> 336, at 200,000 vertices / fanout 8; identical counts. Item 3066's census row
 
 ### THE EQUIVALENCE
@@ -134214,7 +134260,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     union(out(), in()).values(n).sum()                  928
     out().coalesce(values(k), constant(0)).mean()       702
     project(a).by(out().values(n).sum()).count()        571      (the by() must still run: it may raise)
-    optional(out().has(k,1)).count()                    515
+    optional(out().has(k,1)).count()                    515      TAKEN item 3068 (43)
     local(out().fold()).count()                         189
     local(out().limit(1)).values(n).sum()               126
     everything else                                    < 35      (repeat x2 sums, union dedup, choose, as/select)

@@ -13,6 +13,7 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
+import { adjacentEdges, otherEndpoint } from './movement.js';
 import { vertexDegreeTestOf } from './runtime.js';
 import {
   hasAdjacency,
@@ -159,6 +160,103 @@ const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex
  * which evaluates the filters on `e.to` per edge; the test here is item 3063's CSR pass mask. A `not` keeps exactly the
  * vertices its sub-plan yields NOTHING for, which is the test's `false`.
  */
+/**
+ * Item 3068: `V()[.hasLabel(L)].optional(<hop>.has(k, p)…).count()`. `optional(X)` emits X's results when there are
+ * any and the input itself otherwise, so the count is Σ over the head vertices of `c > 0 ? c : 1`, where `c` is how many
+ * adjacent edges lead to a vertex passing the filters (each edge once: a parallel edge is two results). The filters are
+ * item 3010's (`hopThenHasExistence`). Item 2027 fused `optional(<bare hop>).count()`; with a filter inside, the
+ * generic `optional` ran per traverser: `optional(out().has(k, 1)).count()` read 515 ms at 200,000 vertices / fanout 8.
+ * The CSR is used only where it lists each edge ONCE (one label, or no multi-type edge in the graph); otherwise the
+ * per-edge buckets are walked.
+ */
+const optionalFilteredCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const [opt, last] = steps.slice(-2);
+
+  if (
+    head === undefined ||
+    steps.length !== head.next + 2 ||
+    last?.kind !== 'count' ||
+    !bare(last) ||
+    opt?.kind !== 'optional' ||
+    !('plan' in opt)
+  ) {
+    return undefined;
+  }
+
+  const check = hopThenHasExistence(opt.plan);
+
+  if (check === undefined) {
+    return undefined;
+  }
+
+  const count = passingNeighbourCount(check, graph);
+  let total = 0;
+
+  for (const v of head.label === undefined
+    ? graph.vertices
+    : (graph.verticesByLabel.get(head.label) ?? [])) {
+    total += Math.max(1, count(v));
+  }
+
+  return [total];
+};
+
+/** How many adjacent edges lead to a vertex passing `check`'s filters (multiplicity kept), per vertex. */
+const passingNeighbourCount = (check: HopHasExistence, graph: Graph): ((v: Vertex) => number) => {
+  const { kind, labels } = check.hop;
+  const passes = (u: Vertex): boolean => {
+    for (let i = 0; i < check.keys.length; i += 1) {
+      if (!check.tests[i](u.properties[check.keys[i]])) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  if (labels.length !== 1 && graph.multiTypeEdgeCount !== 0) {
+    // The hop step's OWN iterator and endpoint: an edge carrying two of the named labels is one result, as there.
+    return (v) => {
+      let c = 0;
+
+      for (const e of adjacentEdges(kind, graph, v, labels)) {
+        c += passes(otherEndpoint(kind, e, v)) ? 1 : 0;
+      }
+
+      return c;
+    };
+  }
+
+  const tables = [kind !== 'in', kind !== 'out']
+    .map((on, i) => (on ? chainCsrFor(graph, i === 0, labels) : undefined))
+    .filter((t) => t !== undefined);
+  const [{ slotOf, vtx }] = tables;
+  const pass = new Uint8Array(vtx.length);
+
+  return (v) => {
+    const slot = slotOf.get(v);
+    let c = 0;
+
+    for (const { memo } of tables) {
+      const { flat, off, len } = memo;
+
+      for (let i = off[slot!], end = off[slot!] + len[slot!]; i < end; i += 1) {
+        const u = flat[i];
+
+        if (pass[u] === 0) {
+          pass[u] = passes(vtx[u]) ? 1 : 2;
+        }
+
+        c += pass[u] === 1 ? 1 : 0;
+      }
+    }
+
+    return c;
+  };
+};
+
 const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
@@ -196,7 +294,7 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
 };
 
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
-  const zeroHop = zeroHopWhereCount(plan, graph);
+  const zeroHop = zeroHopWhereCount(plan, graph) ?? optionalFilteredCount(plan, graph);
 
   if (zeroHop !== undefined) {
     return zeroHop;

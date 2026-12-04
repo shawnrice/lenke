@@ -21,6 +21,7 @@ import {
   is,
   lt,
   neq,
+  optional,
   not,
   out,
   outE,
@@ -263,4 +264,41 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
       }
     }
   });
+
+  // Item 3068: `optional(<hop>.has(…)).count()`, Σ max(1, passing neighbours) over the head.
+  for (const twoType of [false, true]) {
+    const g = build(twoType);
+
+    for (const [hn, head] of [
+      ['V()', () => [V()]],
+      ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+    ] as const) {
+      for (const [on, hop] of [
+        ['out(E)', () => out('E')],
+        ['in(E)', () => in_('E')],
+        ['both(E)', () => both('E')],
+        ['out()', () => out()],
+        ['out(E,F)', () => out('E', 'F')],
+      ] as const) {
+        for (const [fn, filters] of [
+          ['has(n,gt(15))', () => [has('n', gt(15))]],
+          ['has(n,lt(4)).has(n,neq(2))', () => [has('n', lt(4)), has('n', neq(2))]],
+          // v14 is the far end of the TWO-LABEL edge 10 -> 14: a doubled edge would count 2 there, not 1.
+          ['has(n,within(14))', () => [has('n', within(14))]],
+        ] as const) {
+          test(`${twoType ? '[two-type] ' : ''}${hn}.optional(${on}.${fn}).count()`, () => {
+            const fast = traversal(...head(), optional(traversal(hop(), ...filters())), count());
+            const slow = traversal(
+              ...head(),
+              optional(traversal(hop(), identity(), ...filters())),
+              count(),
+            );
+
+            expect(degreeWhereCount(fast, g)).toBeDefined();
+            expect(toArray(fast, g)).toEqual(toArray(slow, g));
+          });
+        }
+      }
+    }
+  }
 });
