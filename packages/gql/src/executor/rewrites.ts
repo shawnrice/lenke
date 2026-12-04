@@ -1567,6 +1567,38 @@ export const inlineAggregateCall = (clauses: readonly Clause[]): readonly Clause
 
   return changed ? out : clauses;
 };
+/**
+ * Item 3180: item 2177's `normalizeCountOfBoundVar` run INSIDE each `CALL { … }` body. A body's `count(z)` of a variable
+ * its own non-optional MATCH binds is `count(*)` (that pass's proof, unchanged), and the aggregate-call rungs downstream
+ * of `inlineAggregateCall` recognise `count(*)` only: `MATCH (a:Q) CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) AS d }
+ * RETURN sum(d)` read 83 ms against the `count(*)` body's 6 at 200,000 vertices. The pipeline's own run of the pass sees
+ * only the OUTER clauses, which is why the body never got it.
+ */
+export const normalizeCallBodyCounts = (clauses: readonly Clause[]): readonly Clause[] => {
+  let changed = false;
+  const out = clauses.map((c): Clause => {
+    if (c.kind !== 'callInline') {
+      return c;
+    }
+
+    const parts = c.body.parts.map((part) => {
+      const inner = normalizeCountOfBoundVar(part.clauses);
+
+      return inner === part.clauses ? part : { ...part, clauses: inner };
+    });
+
+    if (parts.every((p, i) => p === c.body.parts[i])) {
+      return c;
+    }
+
+    changed = true;
+
+    return { ...c, body: { ...c.body, parts } };
+  });
+
+  return changed ? out : clauses;
+};
+
 const inlineCorrelatedCall = (clauses: readonly Clause[]): readonly Clause[] => {
   const asMatch = (c: Clause, tail: readonly Clause[]): readonly Clause[] | null => {
     if (c.kind !== 'callInline' || c.optional || c.scope.length === 0) {
@@ -3221,6 +3253,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // `inlineAggregateCall` runs BEFORE `inlineTrailingLet` so the `LET` it produces is itself
   // inlined when it is the last binding before the RETURN — the two compose into "a CALL with an
   // aggregate body is a projection subquery", which is where the rungs are.
+  // Item 3180: BEFORE `inlineAggregateCall`, so a body's `count(z)` of its own bound `z` reaches it as `count(*)`.
+  normalizeCallBodyCounts,
   inlineAggregateCall,
   /*
    * `inlineCorrelatedCall` RUNS BEFORE `inlineTrailingLet` FOR THE SAME REASON, AND IT RAN AFTER

@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3180: SHIPPED (~14x warm, TS GQL; an equivalent-spelling gap) — item 2177's `normalizeCountOfBoundVar` now also runs INSIDE each `CALL { … }` body (new pass `normalizeCallBodyCounts`, just before `inlineAggregateCall`): `MATCH (a:Q) CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) AS d } RETURN sum(d)` 77-89 ms -> 5.6-6.4 warm, `… RETURN max(d)` 86-94 -> 5.1-6.2, level with the `count(*)` body (5.4-6.8), at 200,000 vertices; identical answers. Census 3179's row
+
+### THE CAUSE
+
+A body's `count(z)` of a variable its own non-optional MATCH binds is `count(*)` (item 2177's proof). The
+aggregate-call rungs downstream of `inlineAggregateCall` recognise `count(*)` only. The pipeline's own run of
+`normalizeCountOfBoundVar` sees the OUTER clauses, so a `CALL` body never got it.
+
+The new pass maps the existing pass over each body part, unchanged. Whatever it refuses stays refused:
+
+- an OPTIONAL body, where `z` can be null;
+- `count(DISTINCT z)`.
+
+COLD: a first run now takes the `count(*)` route and costs what that route costs cold: 143-153 for the `sum` row (was
+126-155) and 140-142 for `max` (was 124-135, so slightly up). The control reads 141-147 cold either way. Recorded,
+not claimed flat.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    CALL (a) { … count(z) AS d } RETURN sum(d)   89.0/154.5  77.3/125.7   6.4/153.2  5.6/142.7
+    CALL (a) { … count(z) AS d } RETURN max(d)   86.1/134.7  93.6/123.7   6.2/140.6  5.1/142.1
+    CALL (a) { … count(*) AS d } … (ctl)          5.4/147.2   5.9/147.7   5.9/141.3  6.8/144.2
+```
+
+### TEETH (`packages/gql/src/call-body-count.test.ts`, new, 8 tests)
+
+- Six shapes against `count(coalesce(z, z))` (null exactly when `z` is; not folded). They cover:
+  - `sum` and `max`, a reversed hop, a two-hop body;
+  - an OPTIONAL body (with starts that have no edge), and a per-row projection.
+- Because the pass is answer-equivalent, its route has DIRECT tests: it folds a bound `count(z)` to `count(*)`, and
+  leaves an OPTIONAL body, a DISTINCT count and a query with no `CALL` untouched.
+- `rewrite-passes.test.ts` lists the pass: 23 passes.
+
+| Mutant       | Failures                                                                         |
+| ------------ | -------------------------------------------------------------------------------- |
+| pass unwired | 2 (the pin and the direct test)                                                  |
+| pass off     | 1 (the direct test; every answer test passes, as the route is answer-equivalent) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9152 / 0; gremlin 8661 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3179: SHIPPED (~8.5x, TS GQL) + a NEW GQL census — the quantified-hop rung (`runReach`) answers `min` / `max` of an expression over the REACHED SET: `MATCH (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)` 350-351 ms -> 39.5-42.4 warm (422 -> 184-186 cold), at 200,000 vertices; identical answers. Top row of census `packages/native/gql-census-3179.ts`
 
 ### THE IDENTITY
@@ -134192,7 +134235,7 @@ item 3162 recorded.
 
 ```text
     340.5 / 419.1   (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)             TAKEN here (40)
-     81.6 / —       CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) } … sum(d)   OPEN (first spelled WITH-style, which ISO does not admit: errored)
+     81.6 / —       CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) } … sum(d)   TAKEN item 3180 (6)
      54.7 / 127.2   (a:Q)-[:F]-(z) RETURN count(*)  (undirected)
      50.0 / 65.6    WITH a, count(z) AS d WITH d, count(a) AS c RETURN max(c)
      41.4 / 199.5   hop avg(z.n) by a.s

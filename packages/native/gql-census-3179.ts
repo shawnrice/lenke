@@ -35,6 +35,19 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['C1 hop count(z)', 'MATCH (a:Q)-[:F]->(z) RETURN count(z) AS s'],
+  [
+    'C2 CALL sum of sum',
+    'MATCH (a:Q) CALL (a) { MATCH (a)-[:F]->(z) RETURN sum(z.n) AS d } RETURN sum(d) AS s',
+  ],
+  [
+    'C3 CALL count(*)',
+    'MATCH (a:Q) CALL (a) { MATCH (a)-[:F]->(z) RETURN count(*) AS d } RETURN sum(d) AS s',
+  ],
+  [
+    'C4 CALL count max',
+    'MATCH (a:Q) CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) AS d } RETURN max(d) AS s',
+  ],
   ['R1 vl count(DISTINCT z) (ctl)', 'MATCH (a:Q)-[:F]->{1,2}(z) RETURN count(DISTINCT z) AS c'],
   ['STARTS WITH count', "MATCH (a:P) WHERE a.s STARTS WITH 'a' RETURN count(*) AS c"],
   ['CONTAINS hop count', "MATCH (a:Q)-[:E]->(z) WHERE z.s CONTAINS 'x' RETURN count(*) AS c"],
