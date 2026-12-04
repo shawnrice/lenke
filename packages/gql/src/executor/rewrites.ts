@@ -121,6 +121,7 @@ import {
 } from './hop-projection.js';
 import type { RowsFn } from './hop-projection.js';
 import { detectHopValuePairDistinctCount } from './hop-value-pair-distinct.js';
+import { detectHop1LevelPage } from './hop1-level-page.js';
 import {
   detectHop2FoldedAggregate,
   detectHop2GroupedCount,
@@ -3659,7 +3660,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // count once); the per-start degree walk keeps every shape the fold declines (a start key, a node key, ...).
     groupHopShortcut: farGroupedFold === null ? detectGroupedHopCount(fast) : null,
     reachShortcut: detectReachableShortcut(fast, clauses),
-    hopProjection: detectHopProjection(fast, clauses),
+    // Item 3105: a one-hop ORDERED page off the level walk first; a decline falls through to the edge-row rung.
+    hopProjection: orRows(detectHop1LevelPage(fast, clauses), detectHopProjection(fast, clauses)),
     // Item 3049: a two-hop `RETURN DISTINCT <start key>, <far key>` takes the per-middle pair rung, not the per-walk
     // projection (3.8 s -> see CLOSED.md); `hop2Projection` keeps every other shape.
     hop2Projection: keyPairProjection === null ? detectHop2Projection(fast, clauses) : null,

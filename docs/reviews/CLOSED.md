@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3105: SHIPPED (~30x element page, ~11x output-column pages, warm, TS GQL; MIXED schema) — a ONE-hop ordered page is answered off the level walk (items 2920 / 2922 / 3094 at one segment): `MATCH (a:P)-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 10` 1,380-1,385 ms -> 39-45 warm, 1,574 -> 254-256 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3094's "ONE HOP IS NOT TAKEN" and item 3089's census row
+
+### THE CHANGE (`hop1-level-page.ts`, new; AHEAD of `detectHopProjection` in the `hopProjection` slot, via `orRows`)
+
+Item 3094 left one hop "to the one-hop rungs", and `hopProjection` builds a row per EDGE, then sorts. The new detector
+is `detectHop2OrderedProjection`'s two branches at segments `[1, 1]`: a hidden element-property key through
+`hiddenKeyPage`, and an output-column key through `orderedLevelRows` + `sortedRows`. A decline at detection or run time
+falls through to the edge-row rung.
+
+TWO GUARDS, BOTH FROM A MEASURED REGRESSION. The level walk is O(|V| + |E|) whatever the start admits, and the edge-row
+rung walks only the starts it admits. The first draft measured (cold / warm):
+
+```text
+                                                             edge-row rung        level page (unguarded)
+    (a:P {n: 5})-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 10      82.3 / 26.4          238.6 / 14.5
+    (a:P)-…-(z:P) WHERE a.n = 5 RETURN z.n … LIMIT 10            18.6 /  5.8          224.6 / 14.1
+    (a:X)-[:E]->(z)   (an EMPTY start label)                     10.6 /  0.0          216.6 /  8.8
+```
+
+So the page declines a GATED start at detection (`gatedStart`: inline properties, a node `WHERE`, or a clause `WHERE`
+reading the start), and a NARROW start label at run time (coverage under `EDGE_DRIVEN_MIN_COVERAGE`, item 1941's
+constant). Guarded, those rows read 94.6/25.1, 18.4/5.7 and 10.8/0.0: the edge-row rung's own numbers. The 0.4
+threshold forfeits a measured win at 1/3 coverage (`(a:Q)`: 521 -> 33 warm unguarded). It stays as the repo's single
+conservative constant rather than a new one fitted to one fixture.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds; PRE = the slot without the page)
+
+```text
+                                                       PRE cold / warm              POST cold / warm
+    RETURN z ORDER BY z.n LIMIT 10                   1574.0/1379.8 1573.6/1385.0    255.7/43.0  253.9/39.0
+    RETURN z.n AS n ORDER BY n LIMIT 10               547.3/509.2   530.3/514.7     246.0/39.4  289.2/45.4
+    RETURN z, z.n AS n ORDER BY n DESC LIMIT 10       619.1/481.4   607.8/477.2     262.8/56.9  266.4/59.7
+    RETURN z.k ORDER BY z.n LIMIT 10   (ctl)          613.5/521.2   617.9/505.3     620.5/504.9 636.4/522.9
+```
+
+STILL OPEN: `RETURN z.k ORDER BY z.n` (a sort key that is NOT a property of an output element column; item 3094's own
+open line) stays ~510 ms.
+
+### TEETH (`packages/gql/src/hop1-level-page.test.ts`, new, 16 tests)
+
+- Nine pages on a mixed fixture, compared POSITIONALLY: far keys are unique, so a cut through a tie can only cut copies
+  of one vertex's row. Far vertices repeat (in-degree up to 4, duplicate edges, a self-loop), and some lack `n`. The
+  pages cover ASC/DESC, SKIP, output-column and element keys, an in-hop, far and start `WHERE`s, an oversized LIMIT and
+  a second type.
+- Oracle: the first relationship named AND READ, which the level walk refuses. A run-function throw proved the fast
+  text fires the page and the oracle does not. A detection-time throw fired on BOTH texts, because detection runs for
+  every query, so it proves nothing.
+- Six detection pins: admitted shapes, the two gated starts, no LIMIT, two hops.
+
+Mutants, 16G cap:
+
+| Mutant                                  | Failures                                                       |
+| --------------------------------------- | -------------------------------------------------------------- |
+| `orderedLevelRows` multiplicity dropped | 5                                                              |
+| `orderedLevelRows` one row short        | 8                                                              |
+| start gate ignored                      | 1                                                              |
+| coverage guard ignored                  | not run: answer-equivalent; the `(a:X)` timing is its evidence |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8734 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3104: SHIPPED (~16x two hops, ~70x three hops, warm, TS GQL; MIXED schema) — item 3103's value-pair `count(DISTINCT f(a.p, z.q))` extends to chains by propagating per-vertex START-KEY BITSETS level by level: two hops 2,033-2,148 ms -> 130-158 warm, three hops 14.7-15.3 s -> 212, at 200,000 nodes / fanout 8; identical answers. Item 3103's "OPEN, PRICED NOT TAKEN" two-hop row
 
 ### THE CHANGE (`hop-value-pair-distinct.ts`, `reachedPairs`)
@@ -134675,7 +134736,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8640 / 0; gremli
 No output column is a key, so every hidden page rides item 3093's run-time tie check (two DIFFERENT vertices tying
 decline to the general path).
 
-ONE HOP IS NOT TAKEN: one-hop pages belong to the one-hop rungs, not the level walk. `RETURN z ORDER BY z.n LIMIT 10`
+~~ONE HOP IS NOT TAKEN~~ TAKEN by item 3105 (1,382 -> 41 ms warm, mixed): one-hop pages belong to the one-hop rungs, not the level walk. `RETURN z ORDER BY z.n LIMIT 10`
 stays at 1,242 ms there, OPEN.
 
 ### THE VACUOUS ORACLE (`chain-ordered-level-rows.test.ts`)
@@ -134919,7 +134980,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
    39710.0  undirected 2h count(DISTINCT z)          TAKEN item 3090 (18)
     7568.4  2h avg(z.n) WHERE a.k <> z.k            TAKEN item 3092 (168)
     2030.3  2h sum(a.n + z.n)                        TAKEN here (55)
-    1220.5  1h RETURN z ORDER BY z.n LIMIT 10        OPEN
+    1220.5  1h RETURN z ORDER BY z.n LIMIT 10        TAKEN item 3105 (41, mixed)
      976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)
      913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433)
      836.8  1h WHERE a.n > z.n a.k count             TAKEN item 3097 (311)
