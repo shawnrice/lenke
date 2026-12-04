@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3129: SHIPPED (~6-7x, TS GQL) — the grouped node count (`detectGroupedNodeCount`) takes ANY key expression that reads only the matched node, not just one property: the degree histogram `MATCH (a:P) RETURN COUNT { (a)-[:E]->() } AS d, count(*) AS c` 82-87 ms -> 14 warm (297-318 -> 166-181 cold), `RETURN a.n % 7 AS d, count(*)` 54-60 -> 10.7 warm (148-161 -> 20-21 cold), at 200,000 vertices; identical rows IN ORDER. Item 3124's census row
+
+### THE CHANGE (`node-scan.ts`)
+
+The tally admitted a key only when it was ONE property of the node; any computed key (a COUNT subquery, `%`, CASE,
+`size(…)`) took the general grouping path. Now:
+
+- a key with no aggregate and no variable but the node's is compiled and evaluated per vertex (bind, evaluate, bump);
+- a plain property keeps its `propOf` fast path.
+
+It is sound for three reasons: the scan visits the label bucket in the general path's own order, so first-seen group
+order (a contract) is unchanged; `groupIndex` is the general grouping equivalence; and a raising key raises on the same
+vertex.
+
+A bare ELEMENT key (`GROUP BY n`) stays declined: it is not a value key and has its own one-column rules. Admitting it
+failed `one-column-grouped-count`'s decline pin, which is how the exclusion was found.
+
+### MEASURED (one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                       PRE cold / warm           POST cold / warm
+    RETURN COUNT { (a)-[:E]->() } AS d, count(*)     317.9/86.6  297.0/81.7     166.4/14.2  181.1/13.9
+    RETURN a.n % 7 AS d, count(*)                    161.1/54.1  148.2/59.9      20.4/10.7   21.1/10.7
+    RETURN a.k AS k, count(*)  (ctl, plain key)       13.9/4.1    15.0/4.9       14.4/4.0    14.1/4.2
+```
+
+### TEETH (`packages/gql/src/grouped-node-computed-key.test.ts`, new, 5 tests)
+
+COUNT subqueries in both directions, `%`, CASE, and a NULL-producing key over a mixed-label, mixed-degree fixture. The
+expected rows are computed IN THE TEST by scanning vertices in insertion order and compared POSITIONALLY, since
+first-seen group order is the contract.
+
+| Mutant                                              | Failures            |
+| --------------------------------------------------- | ------------------- |
+| the node not bound before the key (a stale binding) | 5                   |
+| count 2 per vertex on the computed branch           | 5                   |
+| an element key admitted                             | 1 (the decline pin) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3128: SHIPPED (~2x, TS GQL; MIXED schema) — a two-hop `sum(r.p ± s.q)` over the two RELATIONSHIPS' properties is distributed over the middle vertex: `MATCH (a:Q)-[r:F]->(b)-[s:F]->(z) RETURN sum(r.w + s.w)` 326-350 ms -> 161-167, at 200,000 nodes / fanout 8; identical answers. Item 3124's census row
 
 ### THE CHANGE (`edge-sum-distributed.ts`, new; AHEAD of `detectMultiHopAggregate` in the `multiHopAggregate` slot)
@@ -134358,7 +134399,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8829 / 0; gremli
     154.8  multi-type 1h count                  (not a level-walk shape; unchanged)
     126.1  vl 1..3 DISTINCT z count             TAKEN item 3127 (37 warm)
      90.4  1h min(a.n) by z.k
-     76.7  COUNT subquery grouped
+     76.7  COUNT subquery grouped               TAKEN item 3129 (14)
      64.0  1h DISTINCT a.k, z.k
      63.5  3h count DISTINCT z
      35.5 and below: CASE key, ORDER BY count LIMIT, var-length 1..2, collect, OPTIONAL, EXISTS, WITH filter, …

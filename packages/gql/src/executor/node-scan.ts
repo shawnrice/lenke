@@ -53,7 +53,7 @@ import {
 import type { SortPlan } from './ordered-rows.js';
 import { foldFor } from './projection.js';
 import { columnName, objectKeyInterner } from './rows.js';
-import { AGGREGATES, collectAggregates } from './scalars.js';
+import { AGGREGATES, collectAggregates, hasAggregate } from './scalars.js';
 import type { ReachFn } from './shortcuts.js';
 import {
   groupedAccs,
@@ -1708,11 +1708,25 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
     keySource = keyExpr.kind === 'var' && keyExpr.name === letName ? shape.let.expr : undefined;
   }
 
-  if (keySource?.kind !== 'prop' || keySource.variable !== start.variable) {
+  // Item 3129: ANY key expression that reads only the matched node (no aggregate), not just one property of it:
+  // `RETURN COUNT { (a)-[:E]->() } AS d, count(*)` (a degree histogram), `size(…)`, `CASE …`, arithmetic. The scan visits
+  // the label bucket in the general path's own order, so first-seen group order is unchanged, `groupIndex` is the
+  // general grouping equivalence, and a key that raises raises on the same vertex. A plain property keeps `propOf`.
+  // `MATCH (a:P) RETURN COUNT { (a)-[:E]->() } AS d, count(*)` read 75 ms at 200,000 vertices on the general path.
+  // A bare element key (`GROUP BY n`) is not a VALUE key and stays declined (element identity, its own one-column rules).
+  if (
+    keySource === undefined ||
+    keySource.kind === 'var' ||
+    hasAggregate(keySource) ||
+    [...freePredicateVars(keySource)].some((n) => n !== start.variable)
+  ) {
     return null;
   }
 
-  const { key } = keySource;
+  const key =
+    keySource.kind === 'prop' && keySource.variable === start.variable ? keySource.key : undefined;
+  const keyFn = key === undefined ? compileExpr(keySource) : undefined;
+  const keyVar = start.variable;
   const countCol = items[countAt].alias ?? columnName(items[countAt].expr);
   const countFirst = countAt === 0;
   const labelName = label?.name;
@@ -1738,7 +1752,12 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
         continue;
       }
 
-      groups.bump(propOf(v, key), 1, v);
+      if (keyFn === undefined) {
+        groups.bump(propOf(v, key!), 1, v);
+      } else {
+        binding.set(keyVar, v);
+        groups.bump(keyFn({ binding, params, graph }), 1, v);
+      }
     }
 
     return pageGroups(
