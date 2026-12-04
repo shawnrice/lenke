@@ -5,8 +5,13 @@
  *
  * SEMANTICS KEPT BY DECLINING, not re-derived: a NULL or absent value makes the comparison UNKNOWN, which `count(*)`
  * under `WHERE` drops, so such a vertex simply never counts. Any other non-number (a string, a boolean, a temporal, a
- * list) or a NaN DECLINES the whole query at run time, so the general path's own comparison rules answer it. `=` and
- * `<>` are not admitted (equality is item 3013's / 2972's ground, and NaN equality is a policy question).
+ * list) or a NaN DECLINES the whole query at run time, so the general path's own comparison rules answer it.
+ *
+ * Item 3194: `=` and `<>` too. This header refused them as "item 3013's / 2972's ground, and NaN equality is a policy
+ * question", but item 3013's rung is TWO hops (one hop fell to `countShortcut`'s interpreted tally: `WHERE a.k = z.k`
+ * 104-111 ms), and NaN never reaches the compare, because a NaN anywhere in either column declines the query. Over two
+ * non-NaN numbers GQL `=` is `===` (probed: `0 = -0` holds; item 3191 recorded the same) and `<>` its negation, with
+ * a null / absent side UNKNOWN (never counted) exactly as for the orderings.
  *
  * BUILDS A CSR, so it runs behind `csrIfWarm`'s second-ask policy (item 3127): a first ask in a topology generation
  * declines to the tally unchanged (bench-methodology: a rung that builds a cached index is A/B'd cold too).
@@ -19,11 +24,18 @@ import type { CClause, CProjection, Params, Row } from './core.js';
 import { csrIfWarm } from './csr-cache.js';
 import { plainNode, plainRel } from './hop-sides.js';
 
-type Op = '<' | '<=' | '>' | '>=';
+type Op = '<' | '<=' | '>' | '>=' | '=' | '<>';
 
-const FLIP: Readonly<Record<Op, Op>> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=' };
+const FLIP: Readonly<Record<Op, Op>> = {
+  '<': '>',
+  '<=': '>=',
+  '>': '<',
+  '>=': '<=',
+  '=': '=',
+  '<>': '<>',
+};
 
-const isOp = (op: CompareOp): op is Op => op === '<' || op === '<=' || op === '>' || op === '>=';
+const isOp = (op: CompareOp): op is Op => Object.hasOwn(FLIP, op);
 
 /** A column of `key` over `order`: `ok[v]` when the value is a non-NaN number; `null` to DECLINE. */
 const column = (
@@ -68,6 +80,12 @@ const holds = (op: Op, x: number, y: number): boolean => {
     }
     case '>': {
       return x > y;
+    }
+    case '=': {
+      return x === y;
+    }
+    case '<>': {
+      return x !== y;
     }
     default: {
       return x >= y;

@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3194: SHIPPED (~4-5x warm, cold level, TS GQL) — item 3138's one-hop start-vs-far property count admits `=` and `<>`: `MATCH (a:P)-[:F]->(z) WHERE a.k = z.k RETURN count(*)` 68-89 ms -> 17-18 warm (cold 111-142 against 110-121, level: the first ask in a topology generation declines by item 3127's second-ask policy), at 200,000 vertices / fanout 8; identical counts. Census 3190's X2 row, now level with its ordering twin X1 (16-18)
+
+### THE CHANGE (`hop-compare-count.ts`)
+
+Item 3138's header refused `=` / `<>` as "items 2972 / 3013's ground, and NaN equality is a policy question". Neither
+held for one hop:
+
+- Item 3013's key-equality rung is TWO hops, so a one-hop equality fell to `countShortcut`'s interpreted per-edge
+  tally.
+- NaN never reaches the compare: a NaN anywhere in either number column already declines the query.
+
+Over two non-NaN numbers, GQL `=` is `===`, and `<>` is its negation:
+
+- `0 = -0` holds, as probed here and at item 3191;
+- a null or absent side is UNKNOWN and never counted, exactly as for the orderings;
+- `FLIP` maps each to itself.
+
+`isOp` is now `Object.hasOwn(FLIP, op)`, not `in`, so no prototype key can pass.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                     PRE warm / cold        POST warm / cold
+    X2 a.k = z.k count(*)           88.7/110.2  68.2/120.9   18.0/111.1  17.3/141.7
+    X1 z.n > a.n count(*)  (ctl)    16.9/108.1  16.6/106.3   17.7/104.6  16.4/108.5
+    S6 avg node  (ctl)               5.6/19.2    7.0/18.6     5.8/18.8    5.1/18.8
+```
+
+### TEETH (`packages/gql/src/hop-compare-count.test.ts`, extended: 39 tests)
+
+- Four patterns × eight WHEREs, now including `a.n = z.n`, `z.m = a.n`, `a.m <> z.n` and `z.n <> a.m`, against the
+  `(…) = TRUE` oracle. Each case asserts the first-ask decline and the second-ask answer.
+- A targeted graph with a `-0` → `0` edge: `=` counts 1, and `<>` counts 1, the `0 → 1` edge.
+- The two `=` / `<>` lines were removed from the declined list.
+
+| Mutant                     | Failures                                                                                                  |
+| -------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `=` dropped (always false) | 7                                                                                                         |
+| `<>` as `=`                | 5                                                                                                         |
+| `<>` flipped to `=`        | 4 (it SURVIVED until a far-side-left `<>` case was added; `FLIP` was never read for it)                   |
+| `=` as `Object.is`         | 1 (it SURVIVED the fixture's `-0` variant, which never paired `-0` with `0`; caught by the targeted edge) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9231 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3193: SHIPPED (~4.8x, TS GQL) — a one-hop edge-filtered `EXISTS` under `count(*)` is NORMALIZED to item 3192's `count(DISTINCT a)` shape (`normalizeExistsEdgeCount`, new `exists-edge-count.ts`, the second of 24 `PASSES`): `MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c` 418-429 ms -> 86-90 warm (477-512 -> 114 cold), at 200,000 vertices / fanout 8; identical counts. Census 3190's Y1 row. Item 3192's OPEN EXISTS lead
 
 ### THE CHANGE
@@ -134438,7 +134483,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
     359.5 / 368.3   vl {1,2} sum z.n                           TAKEN here (34)
     288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         TAKEN item 3191 (192; ~1.4x of its read floor)
     197.8 / 238.3   E2 edge prop range count DISTINCT a        TAKEN item 3192 (89); ~~its EXISTS spelling (~410) OPEN~~ TAKEN item 3193 (88)
-    110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           OPEN
+    110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           TAKEN item 3194 (18)
      72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   OPEN
      58.3 / 59.6    E3 min(r.w) by z.k
      51.2 / 59.3    N1 NOT label count
@@ -136977,7 +137022,7 @@ predicate, 1.6M times. Now each call builds two `Float64Array` columns (start ke
 - SEMANTICS BY DECLINING, NOT RE-DERIVING:
   - a NULL or absent value never counts (the comparison is UNKNOWN, and `WHERE` drops it);
   - any other non-number or a NaN DECLINES at run time, so the general rules answer;
-  - `=` / `<>` are not admitted: they are items 2972 / 3013's ground, and NaN equality is a policy question.
+  - ~~`=` / `<>` are not admitted: they are items 2972 / 3013's ground, and NaN equality is a policy question.~~ ADMITTED at item 3194 (3013 is two hops; a NaN already declines).
 - SECOND-ASK POLICY (`csrIfWarm`, item 3127), because the rung builds a CSR: the first ask in a topology generation
   declines to the tally unchanged. This is the bench-methodology rule from item 3135, and cold stayed level.
 - Wiring: the item 3137 and item 3138 entries share one helper, `extraStarCount`, which keeps `compileLinear` under

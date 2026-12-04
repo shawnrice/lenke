@@ -67,7 +67,18 @@ const build = (extra?: unknown): Graph => {
 };
 
 const PATTERNS = ['(a)-[:E]->(z)', '(a:Q)-[:E]->(z)', '(a)<-[:F]-(z:Q)', '(a:P)-[:F]->(z:P)'];
-const WHERES = ['a.n < z.n', 'a.n <= z.n', 'z.n > a.n', 'a.n >= z.m', 'z.m <= a.n'];
+// Item 3194: `=` and `<>` too (ties come from the integer `n` and `m` columns).
+const WHERES = [
+  'a.n < z.n',
+  'a.n <= z.n',
+  'z.n > a.n',
+  'a.n >= z.m',
+  'z.m <= a.n',
+  'a.n = z.n',
+  'z.m = a.n',
+  'a.m <> z.n',
+  'z.n <> a.m',
+];
 
 describe('one-hop start-vs-far comparison count (item 3138)', () => {
   for (const pattern of PATTERNS) {
@@ -87,6 +98,38 @@ describe('one-hop start-vs-far comparison count (item 3138)', () => {
       });
     }
   }
+
+  test('item 3194: -0 equals 0 under =, and is not <> it (a targeted -0 to 0 edge)', () => {
+    const h = new Graph();
+
+    h.addVertex({ id: 'a', labels: ['P'], properties: { n: -0 } });
+    h.addVertex({ id: 'z', labels: ['P'], properties: { n: 0 } });
+    h.addVertex({ id: 'y', labels: ['P'], properties: { n: 1 } });
+
+    for (const to of ['z', 'y']) {
+      h.addEdge({
+        id: `a${to}`,
+        from: h.getVertexById('a')!,
+        to: h.getVertexById(to)!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+
+    for (const [where, c] of [
+      ['a.n = z.n', 1],
+      ['a.n <> z.n', 1],
+    ] as const) {
+      const text = `MATCH (a)-[:E]->(z) WHERE ${where} RETURN count(*) AS c`;
+      const slot = routes(text).chainStarCount;
+
+      slot?.(h, {});
+      expect(slot?.(h, {}), where).toEqual([{ c }]);
+      expect(query(h, `MATCH (a)-[:E]->(z) WHERE (${where}) = TRUE RETURN count(*) AS c`)).toEqual([
+        { c },
+      ]);
+    }
+  });
 
   test('a string or NaN value declines at run time; both routes agree', () => {
     for (const extra of ['x', Number.NaN, true]) {
@@ -116,10 +159,8 @@ describe('one-hop start-vs-far comparison count (item 3138)', () => {
     }
   });
 
-  test('declined by the slot: =, <>, a read relationship, LIMIT 0, a type alternation (two hops: item 2991)', () => {
+  test('declined by the slot: a read relationship, LIMIT 0, a type alternation (two hops: item 2991)', () => {
     for (const text of [
-      'MATCH (a)-[:E]->(z) WHERE a.n = z.n RETURN count(*) AS c',
-      'MATCH (a)-[:E]->(z) WHERE a.n <> z.n RETURN count(*) AS c',
       // A relationship variable the WHERE READS (an unused one is normalized away, so it is the anonymous form).
       'MATCH (a)-[r:E]->(z) WHERE a.n < z.n + r.w RETURN count(*) AS c',
       'MATCH (a)-[:E]->(z) WHERE a.n < z.n RETURN count(*) AS c LIMIT 0',
