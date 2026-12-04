@@ -289,7 +289,8 @@ export const countShortcut = (plan: Plan, graph: Graph): number | undefined => {
 
   // The SAME question past one hop (item 1855), by set expansion. Below the one-hop rung, which
   // answers its own width from an index key count and is strictly cheaper there.
-  const dedupedChain = dedupedHopChainCount(mid, graph);
+  // Item 3088: the same set, then the distinct VALUES of one key over it (`dedupedChainCount`, a wrapper for the complexity gate).
+  const dedupedChain = dedupedChainCount(mid, graph);
 
   if (dedupedChain !== undefined) {
     return dedupedChain;
@@ -328,6 +329,9 @@ export const countShortcut = (plan: Plan, graph: Graph): number | undefined => {
  * an edge carrying two named types is counted twice; this ADDS TO A SET, and adding a vertex twice
  * is adding it once. No `multiTypeEdgeCount` guard is needed or wanted.
  */
+const dedupedChainCount = (mid: readonly Step[], graph: Graph): number | undefined =>
+  dedupedHopChainCount(mid, graph) ?? hopValuesDedupeCount(mid, graph);
+
 const dedupedHopChainCount = (mid: readonly Step[], graph: Graph): number | undefined => {
   if (mid.length < 3) {
     return undefined; // two hops plus the `dedupe`; one hop is the rung above
@@ -359,6 +363,8 @@ const dedupedHopChainCount = (mid: readonly Step[], graph: Graph): number | unde
    * tables. That rung sits behind this one in `run`, so this rung now walks the same tables: a `Uint8Array`
    * frontier, `next[w] = 1` per reached slot. Still a SET, so the multi-type note above holds unchanged.
    */
+  // Item 3088 kept this loop INLINE: routing it through the shared `reachedFrontier` measured 1.7 -> 3.5-3.8 ms on
+  // `out().out().dedup().count()`.
   const { vtx } = chainCsrFor(graph, true, hops[0].labels);
   const n = vtx.length;
   let frontier = new Uint8Array(n).fill(1);
@@ -391,6 +397,96 @@ const dedupedHopChainCount = (mid: readonly Step[], graph: Graph): number | unde
   }
 
   return reached;
+};
+
+type FrontierHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
+
+/**
+ * The SET of vertices a hop chain from every vertex reaches, as a slot frontier over `chainCsrFor`'s tables (item
+ * 2965's expansion, shared by item 3088). `both` reads the out and the in table. A set, so a multi-type edge listed
+ * twice changes nothing.
+ */
+const reachedFrontier = (
+  hops: readonly FrontierHop[],
+  graph: Graph,
+): { readonly vtx: readonly Vertex[]; readonly frontier: Uint8Array } => {
+  const { vtx } = chainCsrFor(graph, true, hops[0].labels);
+  const n = vtx.length;
+  let frontier = new Uint8Array(n).fill(1);
+
+  for (const hop of hops) {
+    const tables =
+      hop.kind === 'both'
+        ? [chainCsrFor(graph, true, hop.labels), chainCsrFor(graph, false, hop.labels)]
+        : [chainCsrFor(graph, hop.kind === 'out', hop.labels)];
+    const next = new Uint8Array(n);
+
+    for (const { memo } of tables) {
+      const { flat, off, len } = memo;
+
+      for (let v = 0; v < n; v += 1) {
+        if (frontier[v] === 1) {
+          for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
+            next[flat[j]] = 1;
+          }
+        }
+      }
+    }
+
+    frontier = next;
+  }
+
+  return { vtx, frontier };
+};
+
+/**
+ * Item 3088: `V().<vertex hops>.values(k).dedupe().count()` — the distinct values over the SET of reached vertices
+ * (`reachedFrontier`), with `valuesDedupeCount`'s exact rules: an absent key contributes nothing, an explicit `null`
+ * (and a stored `undefined`) is a value, distinctness is `valueDedupeFilter`. A count of distinct values does not
+ * depend on the order they arrive in, nor on how many walks reach a vertex. `out().out().values(n).dedup().count()`
+ * read 204.5 ms at 200,000 vertices / fanout 8, against 1.9 for the element `dedup().count()`.
+ */
+const hopValuesDedupeCount = (mid: readonly Step[], graph: Graph): number | undefined => {
+  const proj = mid.at(-2);
+  const filter = mid.at(-1);
+  const hops: FrontierHop[] = [];
+
+  for (const step of mid.slice(0, -2)) {
+    if (step.kind !== 'out' && step.kind !== 'in' && step.kind !== 'both') {
+      return undefined;
+    }
+
+    hops.push(step);
+  }
+
+  if (
+    hops.length === 0 ||
+    proj?.kind !== 'values' ||
+    proj.keys.length !== 1 ||
+    filter?.kind !== 'dedupe' ||
+    (filter.labels?.length ?? 0) > 0 ||
+    (filter.bys?.length ?? 0) > 0
+  ) {
+    return undefined;
+  }
+
+  const [key] = proj.keys;
+  const { vtx, frontier } = reachedFrontier(hops, graph);
+  const keep = valueDedupeFilter();
+  let n = 0;
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    if (frontier[v] === 1) {
+      const { properties } = vtx[v];
+
+      // `key in properties`, raw value: `valuesDedupeCount`'s reasons, verbatim.
+      if (key in properties && keep(properties[key])) {
+        n += 1;
+      }
+    }
+  }
+
+  return n;
 };
 
 /**

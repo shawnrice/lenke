@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3088: SHIPPED (14-2,100x, TS Gremlin) — `V().<vertex hops>.values(k).dedupe().count()` counts the distinct values over the SET of reached vertices: `out().out().values(n).dedup().count()` 204-212 ms -> 15-17, `both().both().values(k).dedup().count()` 14,938-15,582 -> 7, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
+
+### THE CHANGE (`hopValuesDedupeCount`, `count-shortcut.ts`)
+
+A count of distinct values depends neither on the order values arrive nor on how many walks reach a vertex. So it is
+the distinct values of `k` over the reached SET. The set comes from a new `reachedFrontier`: item 2965's slot-frontier
+expansion, with `both` as the out and in tables. The values follow item 2169's `valuesDedupeCount` exactly:
+
+- `key in properties`, the raw value passed;
+- an absent key contributes nothing;
+- an explicit `null` and a stored `undefined` are values;
+- distinctness is `valueDedupeFilter`.
+
+Wired beside item 1855's `dedupedHopChainCount` through a wrapper (`dedupedChainCount`), because the caller sits at
+the complexity cap.
+
+A REGRESSION CAUGHT AND REVERTED. Routing item 2965's own loop through the shared helper measured its row
+(`out().out().dedup().count()`) 1.7 -> 3.5-3.8 ms in both rounds. That rung keeps its inline loop, now 1.8 / 1.9.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                  PRE (r1 / r2)        POST (r1 / r2)
+    out().out().values(n).dedup().count()         211.6 /   211.4      15.0 / 14.9
+    both().both().values(k).dedup().count()     15007.3 / 15111.6       7.2 /  6.8
+    out().out().dedup().count()  (ctl, 2965)        1.7 /     1.6       1.8 /  1.9
+```
+
+### TEETH (`hop-values-dedupe-count.test.ts`, new, 15 tests)
+
+Seven chains (`both`, untyped, multi-label, three hops) × two fixtures, over values with duplicates, `null`, a stored
+`undefined`, an absent key, two structurally equal arrays, and `1` beside `'1'`. Each is compared against an
+`identity()` before `values`, plus a non-vacuity check.
+
+The `both` mutant SURVIVED at first: with ten repeating values, every reached set held the same distinct values. A
+witness vertex with a unique value and no in-edges, reachable under `both` only through the in table, made it 4.
+
+Mutants, 16G cap:
+
+| Mutant                            | Failures |
+| --------------------------------- | -------- |
+| null treated as absent            | 12       |
+| frontier ignored                  | 2        |
+| `both` reading the out table only | 4        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3087: SHIPPED (4-23x, TS Gremlin) — `<vertex hop chain>.group().by(<property>).by(values(v).<reducer>())` folds each reached vertex ONCE with its walk count, in generic first-seen order, through item 2950's exact `groupOverWeighted`: `out().group().by(k).by(values(n).mean())` 303-334 ms -> 66-77, `out().out()….by(values(n).sum())` 1,719-1,734 -> 73-74, `….max()` 304-373 -> 63-78, at 200,000 vertices / fanout 8; identical maps. A float sum declines (329-345 either way). Item 3077's census row
 
 ### THE CHANGE (`fusedHopChainGroup`, `index.ts`; `orderedWalkWeights` exported from `element-group-count.ts`)
@@ -134567,7 +134615,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      365.7  out().order().by(n).range(5,15)                  TAKEN item 3086 (22)
     5327.2  out().out().order().by(k).by(n).limit(10)         TAKEN item 3079 (26)
       23.4  out().out().order().by(n,desc).limit(10).values(n)
-     207.5  out().out().values(n).dedup().count()
+     207.5  out().out().values(n).dedup().count()            TAKEN item 3088 (15)
    14046.4  both().both().groupCount().by(k)                  TAKEN here (1,600)
      979.4  out().where(out().count().is(gt(5))).values(n).sum()   TAKEN item 3084 (43)
       10.5  repeat(out()).times(3).values(n).max()
