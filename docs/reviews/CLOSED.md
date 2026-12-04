@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3188: SHIPPED (~75x warm, ~27x cold, TS Gremlin) — `V()[.hasLabel(L…)].out|in|both(T…).tail(n)…` reads the walk BACKWARDS (`hopTail`, new `hop-tail.ts`, the last rung of `wholePlanShortcut`): `V().out(E).tail(5).values(n)` 154-169 ms -> 1.9-2.2 warm (156-158 -> 5.8-6.0 cold), at 200,000 vertices / fanout 8; the same rows in the same order. The last row of census 3183's OPEN list
+
+### THE CHANGE
+
+The generic walk visits `graph.vertices` in order and, per start, `adjacentEdges` in order, so its last n traversers
+are the last n of the last starts' edge lists. Walking the starts from the end, and each one's edge list from the end,
+reaches them after n edges, plus however many starts have no edge. The rest of the plan then runs on those n
+traversers in walk order, through `applyPlanToStream`.
+
+- The traversers are built with `startTraverser` + `extend`, exactly as `applySource` and `traverseToVertex` build them.
+- It runs only when the run does not track paths. The context is the one `run` builds: `runContextFor` is now shared,
+  and `run` calls it too.
+- `n` is capped at 1024.
+- `graph.vertices` is iterable but not indexable, so it is copied once. That copy is what remains of the 2 ms.
+- Item 2082 had already put a ring in the generic `tail`. The cost here was producing 1.6M traversers to feed it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    out().tail(5).values(n)                    168.9/158.1 153.9/155.9   2.2/5.8   1.9/6.0
+    out().values(n).sum()  (ctl)                 5.2/194.7   4.7/190.5   5.4/195.0  5.3/226.5
+    out().order().by(n).range(10, 20)  (ctl)    12.0/200.2  11.0/215.3  12.4/194.9  11.6/207.4
+```
+
+### TEETH (`packages/gremlin/src/executor/hop-tail.test.ts`, new, 10 tests)
+
+Nine shapes are compared POSITIONALLY (JSON) against an `identity()` between the hop and `tail` (the generic walk
+and ring), asserting that the rung took one and declined the other:
+
+- `out(E)`, and untyped `out()` over two-label edges;
+- `in(F)`, and `both(E)` with self loops;
+- `hasLabel(Q, R)` with two labels;
+- tails of 0, 1 and 500 (more than the walk);
+- a `count()` after the tail.
+
+The fixture also has edgeless starts at the END of the order. A path-reading plan declines and agrees.
+
+| Mutant                           | Failures (with the tail step suites) |
+| -------------------------------- | ------------------------------------ |
+| seed not reversed                | 6                                    |
+| each start's edges read forwards | 6                                    |
+| the label filter ignored         | 1                                    |
+| only the first `hasLabel` label  | 1                                    |
+| path-reading plans admitted      | 1                                    |
+| the last start skipped           | 2                                    |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+Census 3183 now has NO open row at or above 70 ms. What is left: `inE().values(w).max()` 70,
+`out().out().values(k).groupCount()` 43 warm / 228 cold, and everything else under 24.
+
 ## Item 3187: SHIPPED (~38x warm, TS Gremlin) — item 3088's distinct-values set rung (`hopValuesDedupeCount`) admits `has(k, p)` filters between the LAST hop and `values`: `V().out(E).has(n, gt(100000)).values(k).dedup().count()` 223-226 ms -> 5.6-6.3 warm (225-247 -> 187-203 cold, now the table build), at 200,000 vertices / fanout 8; identical counts. Census 3183's row
 
 ### THE CHANGE (`count-shortcut.ts`)
@@ -134385,7 +134438,7 @@ TWO PROBES, recorded:
     249.7 / 433.0   out().values(n).fold().count(local)                            TAKEN item 3185 (3.3)
     229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() TAKEN item 3186 (18)
     214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            TAKEN item 3187 (6)
-    156.5 / 152.4   out().tail(5).values(n)                                        OPEN
+    156.5 / 152.4   out().tail(5).values(n)                                        TAKEN item 3188 (2)
      69.7 / 72.7    inE().values(w).max()
      42.9 / 227.9   out().out().values(k).groupCount()
     < 24            group().by(out().count()).by(count()), groupCount().by(out().count()), both().hasLabel(Q).count(),

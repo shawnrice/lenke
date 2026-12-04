@@ -76,6 +76,7 @@ import { edgeStepReduce } from './edge-step-reduce.js';
 import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
+import { hopTail } from './hop-tail.js';
 import { hopValuesCsr } from './hop-values-csr.js';
 import { hopValuesDedupe } from './hop-values-dedupe.js';
 import type { HopValues } from './hop-values.js';
@@ -4358,7 +4359,19 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   // Item 3154: a key-ABSENCE filter as the complement of its presence twin.
   absenceSplit(planned, run, graph) ??
   // Item 3170: `skip(n).count()` as the prefix's count less n.
-  skipCountSplit(planned, run, graph);
+  skipCountSplit(planned, run, graph) ??
+  // Item 3188: a one-hop walk's last n traversers, read backwards.
+  hopTail(planned, graph, runContextFor);
+
+/** The context `run` builds for a normalized plan (item 3188 shares it with `hopTail`). */
+const runContextFor = (planned: Plan): RunContext => ({
+  ...newContext(
+    planReadsPath(planned),
+    (planned as { readonly mutates?: boolean }).mutates === false,
+  ),
+  // Item 3076: injected here, where the module can be imported without an `import/no-cycle` loop.
+  neighbourExtremum: denseNeighbourExtremum,
+});
 
 export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Before anything runs: static faults the engine raises at parse time — a plan that
@@ -4406,14 +4419,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // `mutates` is carried by construction (item 2867); `planMutates` walked the whole tree on every call. `=== false`,
   // NOT `!`: a plan deserialized from JSON written before the flag existed has no `mutates`, and reading that as
   // "stable" would turn on the tree-key memo item 1922 proved is a WRONG ANSWER under mutation. Absent = not stable.
-  const ctx = {
-    ...newContext(
-      planReadsPath(planned),
-      (planned as { readonly mutates?: boolean }).mutates === false,
-    ),
-    // Item 3076: injected here, where the module can be imported without an `import/no-cycle` loop.
-    neighbourExtremum: denseNeighbourExtremum,
-  };
+  const ctx = runContextFor(planned);
 
   // Peel leading source-configuration steps (`withSack`) — like TinkerPop's
   // GraphTraversalSource config they precede the actual source (V()/E()/…), so
