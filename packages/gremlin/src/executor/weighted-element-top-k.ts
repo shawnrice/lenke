@@ -21,6 +21,7 @@ import type { Plan } from '../ast.js';
 import { compareTotal } from '../predicates.js';
 import { denseWeights } from './degree-where-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
+import { planOf } from './union-count-split.js';
 import { headOf } from './walk-count-reduce.js';
 
 type Page = {
@@ -92,6 +93,7 @@ export const weightedElementTopK = (
   plan: Plan,
   graph: Graph,
   tracksPath: boolean,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
 ): unknown[] | undefined => {
   const head = tracksPath ? undefined : headOf(plan.steps);
   const page = head === undefined ? undefined : pageOf(plan);
@@ -172,14 +174,45 @@ export const weightedElementTopK = (
     }
   }
 
-  return out.length === cap && last !== undefined && cutsATie(all, last, out) ? undefined : out;
+  const members = out.length === cap && last !== undefined ? tieMembers(all, last, out) : undefined;
+
+  if (members === undefined) {
+    return out;
+  }
+
+  /*
+   * Item 3074: THE CUT TIE, ANSWERED IN THE ENGINE'S OWN ARRIVAL ORDER. The generic order keeps the EARLIEST-arriving
+   * walks of the tied group, so the page is every strictly better entry, then the first `room` walks of the plan's own
+   * PREFIX (the steps before the `order`, run as the engine runs them) that end in the tied group. The prefix stream is
+   * consumed lazily and abandoned as soon as the page is full: with ~2,000 tied vertices in 200,000, ten picks read
+   * ~1,000 walks of 12.8M.
+   */
+  const lastKey = last?.k;
+  const better = out.filter((v) => compareTotal(v.properties[key], lastKey) !== 0);
+  const room = cap - better.length;
+
+  for (const v of room > 0 ? run(planOf(plan.steps.slice(0, page.at)), graph) : []) {
+    if (members.has(v as Vertex)) {
+      better.push(v as Vertex);
+
+      if (better.length >= cap) {
+        break;
+      }
+    }
+  }
+
+  return better;
 };
 
 /**
- * Does the page's LAST key group extend past the cap over two or more distinct vertices? Then which of them made the
- * page is the generic order's arrival tie-break, and the caller declines.
+ * The page's LAST key group, when it extends past the cap over two or more distinct vertices (then which of them make
+ * the page is the generic order's arrival tie-break); else `undefined`.
  */
-const cutsATie = (all: readonly Entry[], last: Entry, out: readonly Vertex[]): boolean => {
+const tieMembers = (
+  all: readonly Entry[],
+  last: Entry,
+  out: readonly Vertex[],
+): Set<Vertex> | undefined => {
   let inPage = 0;
   let total = 0;
   const members = new Set<Vertex>();
@@ -197,5 +230,5 @@ const cutsATie = (all: readonly Entry[], last: Entry, out: readonly Vertex[]): b
     }
   }
 
-  return members.size > 1 && total > inPage;
+  return members.size > 1 && total > inPage ? members : undefined;
 };

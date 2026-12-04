@@ -39,7 +39,8 @@ const PURE = new Set([
 const pure = (steps: readonly Step[]): boolean => steps.every((s) => PURE.has(s.kind));
 
 /** A fresh plan over `steps`, built as the executor's `rewritten` builds one; pure steps neither read a path nor mutate. */
-const planOf = (steps: readonly Step[]): Plan => ({
+/** A plan built as the executor's `rewritten` builds one (item 3073 runs a plan PREFIX through it too). */
+export const planOf = (steps: readonly Step[]): Plan => ({
   steps,
   readsPath: false,
   kinds: maskOfSteps(steps),

@@ -20,6 +20,7 @@ import {
   limit,
   order,
   out,
+  run,
   toArray,
   traversal,
 } from '../index.js';
@@ -129,7 +130,7 @@ describe('order().by(k).limit(n) over a hop chain from walk weights (item 3073)'
 
   test('THE ROUTE: taken on unique keys, declined where the cap cuts a tie, and on the declined shapes', () => {
     const route = (g: Graph, t: ReturnType<typeof traversal>) =>
-      weightedElementTopK(effectivePlan(t, g, false), g, false);
+      weightedElementTopK(effectivePlan(t, g, false), g, false, run);
     const unique = build('unique');
     const ties = build('ties');
 
@@ -137,7 +138,14 @@ describe('order().by(k).limit(n) over a hop chain from walk weights (item 3073)'
       route(unique, traversal(V(), out('E'), out('E'), order().by('n'), limit(5))),
     ).toHaveLength(5);
     // `ties` has keys 0..3 over 30 vertices: a cap of 1 cuts the key-0 group, which has several distinct vertices.
-    expect(route(ties, traversal(V(), out('E'), order().by('n'), limit(1)))).toBeUndefined();
+    // Item 3074 ANSWERS it from the prefix's own arrival order — the vertex the generic order keeps.
+    const cut = traversal(V(), out('E'), order().by('n'), limit(3));
+    const generic = toArray(traversal(V(), out('E'), identity(), order().by('n'), limit(3)), ties);
+
+    const ids = (rows: unknown) => (rows as Vertex[]).map((v) => v.id);
+
+    // Ids, not vertices: `toStrictEqual` calls any two vertices equal.
+    expect(ids(route(ties, cut))).toStrictEqual(ids(generic));
     // A cap past every walk cuts nothing.
     expect(route(ties, traversal(V(), out('E'), order().by('n'), limit(1000)))).toBeDefined();
     // Declined shapes: no hop, and a non-key by.

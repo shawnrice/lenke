@@ -134151,7 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3073: SHIPPED (~140-220x at two hops, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.order().by(k[, Order.desc]).limit(n)` ranks the DISTINCT reached vertices by key from walk weights: `out().out().order().by(n).limit(10)` 4,967-5,033 -> 23-31 ms, `.by(n, desc)` 5,198-5,238 -> 26-37, one hop 383-399 -> 21-23, at 200,000 vertices / fanout 8. Same page content; a cap that cuts a tie DECLINES (`order().by(k)` with ~2,000 vertices per key: ~5,000 either way)
+## Item 3074: SHIPPED (~180-220x, TS Gremlin) — item 3073's CUT TIE is answered in the engine's own arrival order instead of declining: `out().out().order().by(k).limit(10)` (97 key values over 200,000 vertices) 5,036-5,080 -> 23 ms, `.by(k, desc).limit(1000)` 5,278-5,309 -> 29, one hop 318-341 -> 18, at fanout 8; SAME VERTEX IDS as before, positionally. No contract question needed (item 3073's surfaced question is withdrawn)
+
+### THE IDEA
+
+When the cap cuts an equal-key group, `streamTopByBys` keeps the EARLIEST-ARRIVING walks of that group. The page is
+therefore:
+
+1. every strictly better entry, from the weights, as item 3073 already computes;
+2. then the first `room` walks of the plan's own PREFIX (the steps before the `order`, run through `run` as the engine
+   runs them) that end in a tied vertex.
+
+The prefix stream is lazy and abandoned once the page is full. With ~2,000 tied vertices in 200,000, ten picks read on
+the order of a thousand walks of 12.8M.
+
+THE ANSWER IS UNCHANGED, which is why no ruling is needed. The 337-test matrix (whose `ties` fixture cuts ties at
+almost every limit) still passes against the `identity()` oracle. At scale the first three ids of every row match PRE
+positionally.
+
+### THE CHANGE (`weighted-element-top-k.ts`; `union-count-split.ts` exports `planOf`; `run` is passed in, item 3067's pattern)
+
+`cutsATie` became `tieMembers`, which returns the tied group's vertex set. The rung now declines nothing it admits.
+
+### MEASURED (median of 5 warm reps, two order-alternated rounds, each arm in its own process)
+
+```text
+                                                         PRE (r1 / r2)      POST (r1 / r2)
+    out().out().order().by(k).limit(10)   (tie cut)     5035.5 / 5079.7     23.0 / 23.2
+    out().out().order().by(k, desc).limit(1000)          5277.7 / 5308.9     29.0 / 29.0
+    out().order().by(k).limit(10)         (1 hop)        317.7 /  341.1     17.7 / 18.5
+    out().out().order().by(n).limit(10)   (3073, ctl)     19.9 /   20.0     25.6 / 26.0
+```
+
+The control moved +6 ms in both rounds, on a path whose work is unchanged (unique keys: the tied group is one vertex,
+and `tieMembers` ran before as `cutsATie`). Not chased: the row is 200x under its pre-3073 cost, and a whole-function
+JIT shift of that size is item [[executor-edits-perturb]]'s class.
+
+### TEETH (`weighted-element-top-k.test.ts`)
+
+The answer matrix now runs the resolution path on every cut tie. The route test asserts a cut tie is ANSWERED, and
+equal by ids, positionally, to the generic page. That compare is by ids: `toStrictEqual` calls any two vertices equal,
+and the first draft compared vertices.
+
+Mutants, 16G cap:
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| tied group not filtered (any walk taken)        | 137      |
+| each tied vertex taken once (multiplicity lost) | 61       |
+| tie answered from the heap order                | 108      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7446 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3073: SHIPPED (~140-220x at two hops, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.order().by(k[, Order.desc]).limit(n)` ranks the DISTINCT reached vertices by key from walk weights: `out().out().order().by(n).limit(10)` 4,967-5,033 -> 23-31 ms, `.by(n, desc)` 5,198-5,238 -> 26-37, one hop 383-399 -> 21-23, at 200,000 vertices / fanout 8. Same page content; ~~a cap that cuts a tie DECLINES (`order().by(k)` with ~2,000 vertices per key: ~5,000 either way)~~ a cut tie is answered since item 3074 (23 ms, same ids)
 
 ### THE GAP
 
@@ -134181,7 +134234,7 @@ Declined:
 - zero hops;
 - anything after the page.
 
-OPEN, NOT TAKEN: the tie-cut case (low-cardinality keys) still takes the generic order at ~5 s. Answering it would mean
+~~OPEN, NOT TAKEN~~ TAKEN item 3074 (the prefix's own arrival order; no ruling needed): the tie-cut case (low-cardinality keys) still takes the generic order at ~5 s. Answering it would mean
 reproducing arrival order among the tied vertices, i.e. the first walks to reach each, or a contract ruling that a cut
 tie's membership is unspecified too.
 

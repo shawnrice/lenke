@@ -3659,7 +3659,7 @@ const taggedOrWeightedValues = (
   taggedHopValues(effective, graph)?.values ??
   weightedProjectedTopK(effective, graph, tracksPath) ??
   // Item 3073: the same page over the far VERTICES ordered by a key.
-  weightedElementTopK(effective, graph, tracksPath);
+  weightedElementTopK(effective, graph, tracksPath, run);
 
 const fusedProjectedResidual = (
   projected: HopValues,
