@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3066: SHIPPED (~126-1370x, TS Gremlin) — item 3030's `walkCountReduce` takes a `[has(k, p)…, count()]` tail: `both().both().has(n, gt(199000)).count()` 14,111 ms -> 10.3, `hasLabel(Q).in().both().has(k, neq(3)).count()` 3,188 -> 25, at 200,000 vertices / fanout 8; identical counts. Found by a NEW census of composite steps (priced below)
+
+### THE CENSUS (`packages/native/gremlin-census-3066.ts`, 19 rows)
+
+```text
+    both().both().has(n, gt(199000)).count()          14758 ms   <- THIS ITEM (the out() spelling: ~11)
+    out().local(out().values(n).max()).sum()           4524      (a local per traverser after a hop)
+    union(out().out(), in()).count()                   3603      (= the branch counts summed)
+    union(out(), in()).values(n).sum()                  928
+    out().coalesce(values(k), constant(0)).mean()       702
+    project(a).by(out().values(n).sum()).count()        571      (the by() must still run: it may raise)
+    optional(out().has(k,1)).count()                    515
+    local(out().fold()).count()                         189
+    local(out().limit(1)).values(n).sum()               126
+    everything else                                    < 35      (repeat x2 sums, union dedup, choose, as/select)
+    hasLabel(Q).repeat(out()).times(3)...              RAISES    the traversal budget (a guard, not a target)
+```
+
+### THE GAP AND THE CHANGE (`filteredCountOf` / `filteredTotal`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
+
+`walkCountReduce` already folds per-vertex walk counts `C(v)` over ANY hop chain, `both` included (`both` adds both
+buckets, so a self-loop counts twice, as `both()` emits it). It accepted only a `values(k).<reducer>()` tail. The `out`
+spelling of this row reached another count rung, which declines `both`. So `both().both().has(…).count()` ran the
+generic pipeline, one traverser per walk.
+
+A `[has(k, p)…, count()]` tail is now Σ `C(v)` over the reached vertices passing every filter. It is exact (integer
+walk counts), and it declines past 2^53. The filters are built exactly as item 3010's `hopThenHasExistence` builds them
+(`specializePredicate`, else `matches`, on the vertex's value for the key), which its tests hold equal to the `has`
+step, so the missing-key behaviour of `neq` (items 2488 / 2489's open question) is the `has` step's own. The
+rung's multi-type guard applies unchanged.
+
+### MEASURED (median of 3 warm reps, both arms in their own process)
+
+```text
+                                                      PRE        POST     count
+    both()x2.has(n, gt(199000)).count()            14111.3       10.3      255,744
+    hasLabel(Q).in().both().has(k, neq(3)).count()  3187.9       25.3    8,457,976
+    out()x3.has(n, gt(100000)).count()  (ctl)         26.3       26.0   51,199,488
+    out()x2.has(k, 1).count()           (ctl)         11.7       11.1      113,088
+```
+
+### TEETH (`walk-filtered-count.test.ts`, new, 121 tests)
+
+Six chains (one to three hops, `both` runs, untyped, multi-label) × five filter tails (`gt`, `eq`, `neq`, `within`, two
+filters) × two heads × two fixtures (one with a TWO-LABEL edge, which the multi-type guard must decline). Each is
+compared against an oracle with an `identity()` after the hops. The fixture has a self-loop, parallel edges, absent
+keys, stored nulls and a string. A gate test covers the shape, a non-`has` step, and the multi-type decline.
+
+Mutants, 16G cap:
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| filters ignored               | 50       |
+| weight 1 per vertex           | 50       |
+| only the first filter applied | 10       |
+| a non-`has` step admitted     | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6687 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3065: SHIPPED (6-254x, TS Gremlin) — a projected ordered PAGE over a hop chain, `<hops>.values(k).order()[.by(desc)].limit(n) | range(a, b)` (and `order().by(k).limit(n).values(k)`, which item 2942 normalizes to it), is read from WALK WEIGHTS with a bounded selection: two hops 159 -> 25 ms, three 1,204 -> 23, an untyped two-hop 5,407 -> 21, one hop 219 -> 13, at 200,000 vertices / fanout 8; identical pages. Item 3058's census's last row. A FIRST VERSION WAS SLOWER and was rebuilt
 
 ### THE GAP

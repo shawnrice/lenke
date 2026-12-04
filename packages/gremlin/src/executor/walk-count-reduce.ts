@@ -1,7 +1,7 @@
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
-import { compareTotal } from '../predicates.js';
+import { compareTotal, matches, specializePredicate } from '../predicates.js';
 import { chainCsrFor } from './count-shortcut.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
@@ -36,7 +36,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
-  const { label, hops, edgeHop, distinct, key, reducer } = shape;
+  const { label, hops, edgeHop, distinct, key, reducer, counted } = shape;
 
   // THE MULTI-TYPE GUARD (`hopChainShape`'s): a hop naming other than one label reads several buckets, and an edge
   // carrying two of them would be walked twice where the generic pipeline walks it once.
@@ -76,6 +76,13 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     }
 
     c = next;
+  }
+
+  if (counted !== undefined) {
+    const total = filteredTotal(vtx, c, counted);
+
+    // Past 2^53 the f64 walk counts stop being exact; the generic pipeline answers there.
+    return Number.isSafeInteger(total) ? [total] : undefined;
   }
 
   if (distinct) {
@@ -140,6 +147,34 @@ const edgeFold = (
 };
 
 /** EXPORTED for item 2962's tag-compare tails, which fold far vertices with the same gates. */
+/** Item 3066: Σ `C(v)` over the vertices passing every filter. */
+const filteredTotal = (
+  vtx: readonly Vertex[],
+  c: Float64Array,
+  { keys, tests }: FilteredCount,
+): number => {
+  let total = 0;
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    if (c[v] === 0) {
+      continue;
+    }
+
+    const props = vtx[v].properties;
+    let ok = true;
+
+    for (let i = 0; i < keys.length && ok; i += 1) {
+      ok = tests[i](props[keys[i]]);
+    }
+
+    if (ok) {
+      total += c[v];
+    }
+  }
+
+  return total;
+};
+
 export const fold = (
   vtx: readonly { properties: Readonly<Record<string, unknown>> }[],
   c: Float64Array,
@@ -271,6 +306,42 @@ const afterHops = (
   return { edgeHop: undefined, distinct: false, consumed: 0 };
 };
 
+/**
+ * Item 3066: a `[has(k, p)…, count()]` tail. `<hops>.has(…).count()` is Σ `C(v)` over the reached vertices passing
+ * every filter, exact because each `C(v)` is an integer walk count. The filters are built as item 3010's
+ * `hopThenHasExistence` builds them (`specializePredicate`, else `matches`, on the vertex's value for the key), which
+ * its tests hold equal to the `has` step. `both().both().has(n, gt(199000)).count()` read 14.8 s at 200,000 vertices /
+ * fanout 8 (the generic pipeline, one traverser per walk), against the `out` spelling's ~11 ms.
+ */
+type FilteredCount = {
+  readonly keys: readonly string[];
+  readonly tests: readonly ((value: unknown) => boolean)[];
+};
+
+const filteredCountOf = (tail: readonly Step[]): FilteredCount | undefined => {
+  const last = tail.at(-1);
+
+  if (tail.length < 2 || last?.kind !== 'count' || !bare(last)) {
+    return undefined;
+  }
+
+  const keys: string[] = [];
+  const tests: ((value: unknown) => boolean)[] = [];
+
+  for (const step of tail.slice(0, -1)) {
+    if (step.kind !== 'has') {
+      return undefined;
+    }
+
+    const { pred } = step;
+
+    keys.push(step.key);
+    tests.push(specializePredicate(pred) ?? ((x) => matches(pred, x)));
+  }
+
+  return { keys, tests };
+};
+
 const shapeOf = (
   plan: Plan,
 ):
@@ -280,6 +351,8 @@ const shapeOf = (
       edgeHop: EdgeHopStep | undefined;
       /** Item 2957: a bare `dedup()` after the vertex hops — each reached vertex counts ONCE. */
       distinct: boolean;
+      /** Item 3066: `has(...)* count()` after the hops — the walks reaching a vertex that passes every filter. */
+      counted?: FilteredCount;
       key: string;
       reducer: Reducer;
     }
@@ -321,7 +394,14 @@ const shapeOf = (
 
   i += after.consumed;
 
-  const [values, reduce, ...rest] = steps.slice(i);
+  const tail = steps.slice(i);
+  const counted = edgeHop === undefined && !distinct ? filteredCountOf(tail) : undefined;
+
+  if (counted !== undefined && hops.length > 0) {
+    return { label, hops, edgeHop, distinct, key: '', reducer: 'sum', counted };
+  }
+
+  const [values, reduce, ...rest] = tail;
 
   if (
     hops.length === 0 ||
