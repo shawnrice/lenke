@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3140: SHIPPED (TS GQL) — item 3116's with-count fold takes `count(<pattern node>)` / `count(<WITH key>)` as `count(*)` (`MATCH (a:P)-[:E]->(z) WITH a, count(z) AS d WHERE d > 9 RETURN count(a)` warm 92-97 ms -> 12.7, cold level), AND the fold now sits behind the SECOND-ASK policy, which FIXES A COLD REGRESSION item 3116 shipped with: its own `count(*)` spelling's first run 237-255 -> 97-122 (~2x), warm unchanged. Census 3136's row
+
+### TWO CHANGES (`with-count-fold.ts`)
+
+1. AN EQUIVALENT SPELLING. `chainShapeOf` admits only a non-optional `MATCH` with no relationship variable, so every
+   node variable of the pattern is bound on every row, and `count(z)` IS `count(*)`. After `WITH a, …` the key is a
+   bound vertex, so `count(a)` IS `count(*)`. A raw `countVar` aggregate is resolved against the chain's node
+   variables (`resolveAgg`); a name the pattern does not bind declines. `count(DISTINCT z)` is not admitted.
+2. A COLD REGRESSION FOUND BY THE ITEM 3135 RULE. The cold A/B of change 1 showed the fold's FIRST run at 239-267 ms
+   against the general path's 99-121. The control, item 3116's own `count(*)` spelling, read 235-247 cold: the fold
+   builds the level CSRs on its first call with no gate. It now declines while neither orientation of the first
+   level's table is built AND `csrAskedBefore` (item 3127's adaptive policy) has not seen the shape, so a one-shot
+   query keeps the general path.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = before both changes)
+
+```text
+                                                   PRE warm / cold        POST warm / cold
+    WITH a, count(z) … RETURN count(a)            97.4/127.8  92.2/106.2   12.7/118.6  12.8/100.7
+    WITH a, count(*) … RETURN count(*)  (3116)    12.8/254.5  12.7/236.9   12.6/122.2  12.5/96.8
+    (change 1 alone, ungated: count(z) cold 267.0 / 238.7)
+```
+
+### TEETH (`packages/gql/src/with-count-var-fold.test.ts`, new, 8 tests)
+
+- Each case asserts the ROUTE: on a fresh graph the fold's first call DECLINES and its second answers (or does not,
+  for the two DISTINCT cases). The answer is checked against the general path, via `WHERE a IS NOT NULL` on the
+  `MATCH`, which `chainShapeOf` refuses.
+- Shapes: start and far keys, a middle-node count over two hops, `sum` / `max` / `avg` of the count, and the
+  `count(DISTINCT …)` declines.
+- The first version asserted answers only. All three admission mutants SURVIVED it, because the change is
+  answer-equivalent (`perf-gate-needs-its-own-test`). The route assertion is what caught them.
+
+| Mutant                                | Failures                                                                                              |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| no gate (fold on the first ask)       | 6                                                                                                     |
+| the gate never opens                  | 6                                                                                                     |
+| `count(var)` never admitted           | 6                                                                                                     |
+| `RETURN count(key)` never admitted    | 3                                                                                                     |
+| `RETURN count(any var)` as `count(*)` | 0: EQUIVALENT (only the key and the count are in scope after the `WITH`, and the count is never null) |
+
+### ALSO PRICED THIS ITEM: `size(collect(DISTINCT x))` against `count(DISTINCT x)`
+
+They are the same value, but measured close enough that no rewrite is worth its column-naming risk (an unaliased
+item's name is its expression text):
+
+```text
+    1h size(collect(DISTINCT z.k)) by a.k    79.6    count(DISTINCT z.k) twin    64.1
+    2h size(collect(DISTINCT z.k)) by a.k    77.9    count(DISTINCT z.k) twin    79.0
+    1h size(collect(z.n)) by a.k             34.5    count(z.n) twin             35.7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8914 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3139: SHIPPED (1.14-1.5x, TS GQL; MIXED schema) — the grouped fold's backward recurrences run in ONE pass (`walksFromStartMany`): `MATCH (a:P)-[:E]->(z:P) RETURN a.k, avg(z.n)` 89-100 ms -> 63-66 warm, `2h max(z.n) by a.k` 73-82 -> 59-61, `count(DISTINCT z.k) by a.k` 90-92 -> 79-80, cold slightly better, at 200,000 nodes / fanout 8; results BIT-identical. Census 3136's ~90 ms rows. ALSO PRICED, NOT TAKEN: `r.w > 2` count (below)
 
 ### THE CHANGE (`chain-shape.ts` `walksFromStartMany` / `batchedPasses`; `chain-fold-levels.ts`)
@@ -134362,9 +134417,9 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
     168.7  1h a.n < z.n count                 TAKEN item 3138 (21 warm, cold level)
     119.5  1h r.w > 2 count                   FLOOR, item 3139 (relOnlyHopCount; per-edge label test needs a dense index)
      90.7  1h count(DISTINCT z.k) by a.k
-     90.5  collect DISTINCT size grouped
+     90.5  collect DISTINCT size grouped      PRICED item 3140: within its count(DISTINCT) twin, no rewrite
      90.3  1h avg(z.n) by a.k                 TAKEN item 3139 (64, one-pass recurrences)
-     83.1  WITH count then filter
+     83.1  WITH count then filter             TAKEN item 3140 (12.7 warm; + 3116 cold fix)
      76.0  2h max(z.n) by a.k
      73.0  2h a.k = z.k count
      57.5  2h count DISTINCT b
@@ -135244,7 +135299,7 @@ path, from two summation orders. CLAUDE.md's precision contract (item 2401) allo
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8804 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3116: SHIPPED (~5-9x warm, TS GQL; MIXED schema) — `MATCH <chain> WITH <end>, count(*) AS c [WHERE <test of c>] RETURN <fold of c>` is answered from per-vertex WALK COUNTS with no row: two hops `WITH z, count(*) AS c WHERE c > 50 RETURN count(*)` 145-148 ms -> 30-33 warm, one hop (`c > 5`) 195-206 -> 22, `WITH a, count(*) AS d RETURN avg(d)` 122-128 -> 20, at 200,000 nodes / fanout 8; identical answers. Item 3089's census rows
+## Item 3116: SHIPPED (~5-9x warm, TS GQL; MIXED schema) — `MATCH <chain> WITH <end>, count(*) AS c [WHERE <test of c>] RETURN <fold of c>` is answered from per-vertex WALK COUNTS with no row: two hops `WITH z, count(*) AS c WHERE c > 50 RETURN count(*)` 145-148 ms -> 30-33 warm, one hop (`c > 5`) 195-206 -> 22, `WITH a, count(*) AS d RETURN avg(d)` 122-128 -> 20, at 200,000 nodes / fanout 8; identical answers. Item 3089's census rows **(COLD REGRESSION: its first run built the CSRs ungated, 235-255 ms against the general path's ~110; gated by item 3140)**
 
 ### THE CHANGE (`with-count-fold.ts`, new; first in the `chainStartGroupedFold` slot through `orRows`)
 

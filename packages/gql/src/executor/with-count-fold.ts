@@ -24,7 +24,7 @@ import { chainShapeOf, walksFromStart } from './chain-shape.js';
 import type { ChainShape } from './chain-shape.js';
 import type { CClause, Params } from './core.js';
 import { compileExpr } from './core.js';
-import { csrFor } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { asTruth } from './scalars.js';
@@ -36,7 +36,7 @@ const isStarCount = (e: Expr): boolean =>
   e.kind === 'func' && e.name.toLowerCase() === 'count' && e.star;
 
 /** The `RETURN`'s one aggregate as a fold over `c`, or `null`. */
-const foldOf = (e: Expr, countVar: string): Fold | null => {
+const foldOf = (e: Expr, countVar: string, keyVar: string): Fold | null => {
   if (isStarCount(e)) {
     return 'count*';
   }
@@ -47,6 +47,11 @@ const foldOf = (e: Expr, countVar: string): Fold | null => {
 
   const [arg] = e.args;
   const name = e.name.toLowerCase();
+
+  // Item 3140: `count(<the WITH key>)` is `count(*)`: every `WITH` row's key is a bound vertex, never null.
+  if (name === 'count' && arg.kind === 'var' && arg.name === keyVar) {
+    return 'count*';
+  }
 
   if (arg.kind !== 'var' || arg.name !== countVar) {
     return null;
@@ -70,7 +75,19 @@ type WithAgg =
   | { readonly kind: 'star' }
   | { readonly kind: 'sum' | 'count'; readonly variable: string; readonly prop: string };
 
-const withAggOf = (e: Expr): WithAgg | null => {
+/** Item 3140: as parsed — also `count(<variable>)`, which is `count(*)` when the variable is a chain node. */
+type RawWithAgg = WithAgg | { readonly kind: 'countVar'; readonly variable: string };
+
+/** The raw aggregate resolved against the chain's node variables, or `null` (a name the pattern does not bind). */
+const resolveAgg = (raw: RawWithAgg, nodeVars: ReadonlySet<string | undefined>): WithAgg | null => {
+  if (raw.kind !== 'countVar') {
+    return raw;
+  }
+
+  return nodeVars.has(raw.variable) ? { kind: 'star' } : null;
+};
+
+const withAggOf = (e: Expr): RawWithAgg | null => {
   if (isStarCount(e)) {
     return { kind: 'star' };
   }
@@ -82,6 +99,10 @@ const withAggOf = (e: Expr): WithAgg | null => {
   const name = e.name.toLowerCase();
   const [arg] = e.args;
 
+  if (name === 'count' && arg.kind === 'var') {
+    return { kind: 'countVar', variable: arg.name };
+  }
+
   if ((name !== 'sum' && name !== 'count') || arg.kind !== 'prop') {
     return null;
   }
@@ -92,7 +113,7 @@ const withAggOf = (e: Expr): WithAgg | null => {
 /** The `WITH` as (end variable, aggregate alias, aggregate), or `null`. */
 const withCountOf = (
   w: Extract<Clause, { kind: 'with' }>,
-): { readonly key: string; readonly count: string; readonly agg: WithAgg } | null => {
+): { readonly key: string; readonly count: string; readonly agg: RawWithAgg } | null => {
   const { items } = w.projection;
 
   if (!plainProjection(w.projection) || items.length !== 2) {
@@ -234,7 +255,16 @@ export const detectWithCountFold = (
   }
 
   const shape = chainShapeOf(m, 1);
-  const wc = withCountOf(w);
+  const wc0 = withCountOf(w);
+  // Item 3140: `WITH a, count(z) AS d` is `count(*)`: `chainShapeOf` admits a non-optional MATCH with no relationship
+  // variable, so every node variable of the pattern is bound on every row. A name the pattern does not bind declines.
+  const nodeVars = new Set(
+    shape === null
+      ? []
+      : [shape.pattern.start.variable, ...shape.pattern.segments.map((seg) => seg.node.variable)],
+  );
+  const agg = wc0 === null ? null : resolveAgg(wc0.agg, nodeVars);
+  const wc = wc0 === null || agg === null ? null : { ...wc0, agg };
 
   if (
     shape === null ||
@@ -262,7 +292,7 @@ export const detectWithCountFold = (
   const reversedMatch = onStart || wc.agg.kind === 'star' ? null : reversedChainMatch(m);
   const reversed = reversedMatch === null ? null : chainShapeOf(reversedMatch, 1);
   const [item] = r.projection.items;
-  const fold = foldOf(item.expr, wc.count);
+  const fold = foldOf(item.expr, wc.count, wc.key);
   const { where } = w;
 
   if (
@@ -275,7 +305,23 @@ export const detectWithCountFold = (
   const test = where === undefined ? undefined : compileExpr(where);
   const outName = cr.projection.items[0].name;
 
+  const [first] = shape.levels;
+  const askKey = `withfold:${onStart ? 'S' : 'F'}${shape.startLabel ?? ''}:${shape.levels
+    .map((l) => `${l.forward ? '>' : '<'}${l.type}:${l.label ?? ''}`)
+    .join('|')}`;
+
   return (graph: Graph, params: Params) => {
+    // Item 3140: SECOND-ASK POLICY (item 3127's `csrAskedBefore`). This fold builds the level CSRs on its first call:
+    // cold it read 235-267 ms against the general path's 99-121 for a one-shot query, the regression item 3116 shipped
+    // with unmeasured. Tables already built, or a second ask in this topology generation, take the fold.
+    if (
+      !csrIsBuilt(graph, first.forward, [first.type]) &&
+      !csrIsBuilt(graph, !first.forward, [first.type]) &&
+      !csrAskedBefore(graph, askKey)
+    ) {
+      return null;
+    }
+
     const got = withValues(graph, shape, reversed, onStart, wc.agg);
 
     if (got === null) {

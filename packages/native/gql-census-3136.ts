@@ -32,6 +32,23 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'WITH count(*) then filter (ctl)',
+    'MATCH (a:P)-[:E]->(z) WITH a, count(*) AS d WHERE d > 9 RETURN count(*) AS c',
+  ],
+  [
+    '2h size(collect(DISTINCT)) by a.k',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(z) RETURN a.k AS k, size(collect(DISTINCT z.k)) AS s',
+  ],
+  [
+    '2h count(DISTINCT) by a.k',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(z) RETURN a.k AS k, count(DISTINCT z.k) AS s',
+  ],
+  [
+    '1h size(collect(z.n)) by a.k',
+    'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, size(collect(z.n)) AS s',
+  ],
+  ['1h count(z.n) by a.k', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, count(z.n) AS s'],
   ['1h r inline {w: 3} count', 'MATCH (a:P)-[r:E {w: 3}]->(z) RETURN count(*) AS c'],
   ['1h WHERE r.w = 3 count', 'MATCH (a:P)-[r:E]->(z) WHERE r.w = 3 RETURN count(*) AS c'],
   ['1h a.n >= z.n (Q,in) count', 'MATCH (a:Q)<-[:E]-(z) WHERE z.n >= a.n RETURN count(*) AS c'],
