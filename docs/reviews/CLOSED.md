@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3103: SHIPPED (~11x warm, TS GQL; MIXED schema) — a ONE-hop `count(DISTINCT f(a.p, z.q))` is counted from the distinct VALUE pairs `(a.p, z.q)`: `MATCH (a:P)-[:E]->(z:P) RETURN count(DISTINCT a.k + z.k)` 572-585 ms -> 53-54 warm, 695-719 -> 270-275 cold, at 200,000 nodes / fanout 8; identical answers. Item 3089's census row
+
+### THE GAP
+
+Item 2998 folds a two-end argument per distinct (start, far) NODE pair, and declines a single segment
+(`chainShapeOf(…, 2)`). Over one hop the node pairs ARE the edges, so a node-pair fold would still evaluate `f` 1.6M
+times. The general path did exactly that, building a row per edge.
+
+### THE CHANGE (`hop-value-pair-distinct.ts`, new; wired in `chainFoldedAggregate` beside item 3090)
+
+When `f` reads ONE property of each end and nothing else, `f` is a function of the VALUE pair. Each end's property
+is interned per vertex by `valueKey` (the DISTINCT equivalence), with one representative vertex per value. The pairs
+are marked over the hop type's CSR, and `f` is evaluated once per distinct pair (at most ~98² here) with the
+representatives bound.
+
+- ONLY `count(DISTINCT …)`. Its fold is a `valueKey` set, blind to multiplicity and order. Plain `count`, `sum` and
+  `avg` need multiplicities; `sum DISTINCT` and `avg DISTINCT` are order-sensitive in the last ulp; `min` / `max` keep
+  the first of two values that compare equal.
+- `readsOnlyEndProps` is a WHITELIST: literals, parameters, `prop` reads of one key per end, pure operators, CASE and
+  non-aggregate functions. GQL's function table has no nondeterministic function. A bare element variable, a
+  subquery, `PROPERTY_EXISTS`, a label or graph predicate, a `LET`, a second key on one end, or any other variable
+  declines.
+- RAISING: `f` raises on some pair iff it raises on some row, but WHICH error depends on order, so any raise declines
+  to the general path, which raises its own.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds; PRE = detector disabled)
+
+```text
+                                                              PRE cold / warm            POST cold / warm
+    (a:P)-[:E]->(z:P) count(DISTINCT a.k + z.k)            719.2/584.9  695.0/572.1     269.9/54.4  274.6/52.6
+    (a)-[:E]->(z)     count(DISTINCT a.k * 100 + z.k)      467.8/439.6  466.2/446.3     202.4/35.5  206.0/34.7
+    count(DISTINCT z.k)  (ctl, one end: declined)          237.7/19.9   231.3/18.9      226.5/19.2  232.6/19.8
+    2h count(DISTINCT a.k + z.k)  (ctl, two hops)         2332/2183    2235/2219       2163/1995   2214/2063
+```
+
+OPEN, PRICED NOT TAKEN: the TWO-hop row costs ~2.1 s on the mixed schema (item 2998's node-pair fold; ~4 ms on the
+Rust engine via item 2736's key bitsets). Value pairs extend to k hops: propagate per-vertex sets of start-key ids
+level by level, as item 2736's bitsets do.
+
+### TEETH (`packages/gql/src/hop-value-pair-distinct.test.ts`, new, 28 tests)
+
+A MIXED fixture with absent and stored-NULL properties, strings, a self-loop and duplicate edges. Thirteen shapes:
+sums, a product, string concatenation, CASE, a list, a parameter, an in-hop, `coalesce`, a boolean, one-end and
+two-key declines, an edge type with no edges. Plus a raise compared to the general path's, direct detector asks, and
+the walker's admit and decline lists.
+
+AN ORACLE TRAP, CAUGHT BY THE MUTANTS. The first oracle NAMED the relationship (`-[r:E]->`), as items 3096-3101 do.
+An unused `r` is normalized away before detection, so the oracle rode THIS rung: five of nine mutants survived (pair
+id collision, nulls counted, either label ignored, direction flipped), and a temporary throw in the run function
+fired on both texts. The oracle now READS it (`WHERE r IS NOT NULL`), which this rung declines.
+
+Mutants, 16G cap, with the fixed oracle:
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| pair id collides               | 6        |
+| nulls counted                  | 9        |
+| start label ignored            | 5        |
+| far label ignored              | 4        |
+| direction flipped              | 3        |
+| raise swallowed as 0           | 2        |
+| second key on one end admitted | 5        |
+| aggregate inside admitted      | 2        |
+| non-DISTINCT count admitted    | 2        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8707 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3102: SHIPPED (~4.3x warm, TS GQL; the REAL-SCHEMA arm) — item 3101's per-start far count is read off the single-type CSR with the far label folded into a per-vertex mask: `MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(*)` 183-188 ms -> 42-49 warm on a MIXED schema, at 200,000 nodes / fanout 8; `WITH a, count(*) AS d RETURN avg(d)` 292-300 -> 124-136 through item 2977's prefix; cold first runs not worse (264-278 -> 235-247); rows identical IN ORDER to the pre-change engine
 
 ### THE CHANGE (`grouped-hop.ts`, `csrFarCounts` / `farCounter`)
@@ -134799,7 +134867,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
      976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)
      913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433)
      836.8  1h WHERE a.n > z.n a.k count             TAKEN item 3097 (311)
-     418.0  1h count(DISTINCT a.k + z.k)             OPEN
+     418.0  1h count(DISTINCT a.k + z.k)             TAKEN item 3103 (54, mixed)
      387.8  2h middle WHERE b.k = 1 count            TAKEN item 3098 (33)
      359.2  1h r.w, count(*)                         TAKEN item 3099 (78)
      everything else                               < 200

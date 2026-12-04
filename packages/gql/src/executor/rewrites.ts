@@ -120,6 +120,7 @@ import {
   detectOptionalOrderedProjection,
 } from './hop-projection.js';
 import type { RowsFn } from './hop-projection.js';
+import { detectHopValuePairDistinctCount } from './hop-value-pair-distinct.js';
 import {
   detectHop2FoldedAggregate,
   detectHop2GroupedCount,
@@ -3693,7 +3694,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     chainFoldedAggregate: orRows(
       // Item 3090: `count(DISTINCT z)` over a chain with an UNDIRECTED segment is the reached SET's size.
       orRows(
-        detectUndirectedDistinctCount(fast, clauses),
+        orRows(
+          detectUndirectedDistinctCount(fast, clauses),
+          // Item 3103: a one-hop `count(DISTINCT f(a.p, z.q))` from the distinct VALUE pairs.
+          detectHopValuePairDistinctCount(fast, clauses),
+        ),
         // Item 3092: a FAR-expression sum / avg / count under a start-far key predicate, per middle vertex.
         orRows(detectChainKeyEqualityCount(fast, clauses), detectChainEndSum(fast, clauses)),
       ),
