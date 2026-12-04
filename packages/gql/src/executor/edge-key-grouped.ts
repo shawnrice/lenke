@@ -96,6 +96,12 @@ const edgeHopOf = (m: Clause): EdgeHop | null => {
   };
 };
 
+/** A label name, or `undefined` when every vertex carries it (the same test as `vacuousLabel`, on a plain name). */
+const liveLabel = (graph: Graph, label: string | undefined): string | undefined =>
+  label === undefined || (graph.verticesByLabel.get(label)?.size ?? 0) === graph.vertexCount
+    ? undefined
+    : label;
+
 export const detectEdgeKeyGroupedCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -147,13 +153,18 @@ export const detectEdgeKeyGroupedCount = (
     const groupId = objectKeyInterner();
     const groups = new Map<unknown, { key: unknown; n: number }>();
 
+    // Item 3099: a label every vertex carries is dropped ONCE per run (`liveLabel`), not tested per edge: on a
+    // vacuous schema the two `labels.has` per edge were most of this loop (76 ms unlabelled against 350 with both).
+    const startLabel = liveLabel(graph, hop.startLabel);
+    const farLabel = liveLabel(graph, hop.farLabel);
+
     for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
       const a = hop.out ? edge.from : edge.to;
       const b = hop.out ? edge.to : edge.from;
 
       if (
-        (hop.startLabel !== undefined && !a.labels.has(hop.startLabel)) ||
-        (hop.farLabel !== undefined && !b.labels.has(hop.farLabel))
+        (startLabel !== undefined && !a.labels.has(startLabel)) ||
+        (farLabel !== undefined && !b.labels.has(farLabel))
       ) {
         continue;
       }
@@ -287,13 +298,18 @@ export const detectEndKeyedEdgeAggregate = (
     const groups = new Map<unknown, Group>();
     const groupOf = new Map<Vertex, Group>();
 
+    // Item 3099: a label every vertex carries is dropped ONCE per run (`liveLabel`), not tested per edge: on a
+    // vacuous schema the two `labels.has` per edge were most of this loop (76 ms unlabelled against 350 with both).
+    const startLabel = liveLabel(graph, hop.startLabel);
+    const farLabel = liveLabel(graph, hop.farLabel);
+
     for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
       const a = hop.out ? edge.from : edge.to;
       const b = hop.out ? edge.to : edge.from;
 
       if (
-        (hop.startLabel !== undefined && !a.labels.has(hop.startLabel)) ||
-        (hop.farLabel !== undefined && !b.labels.has(hop.farLabel))
+        (startLabel !== undefined && !a.labels.has(startLabel)) ||
+        (farLabel !== undefined && !b.labels.has(farLabel))
       ) {
         continue;
       }

@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3099: SHIPPED (~4.6x, TS GQL) — item 2992's edge-keyed grouped rung drops a VACUOUS end label once per run instead of testing it per edge: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 358-369 ms -> 77-79, at 200,000 nodes / fanout 8; all four label spellings now cost the same (71-79). Item 3089's census row
+
+### THE GAP
+
+The rung (`edge-key-grouped.ts`, both its count loop and item 3039's streaming fold) tested
+`a.labels.has(startLabel)` and `b.labels.has(farLabel)` for every one of 1.6M edges. On this fixture every vertex
+carries `P`, so the tests always pass, and they were most of the loop:
+
+```text
+    (a)-[r:E]->(z)        76.4     (a:P)-[r:E]->(z)     206.1
+    (a)-[r:E]->(z:P)     178.5     (a:P)-[r:E]->(z:P)   349.6
+```
+
+That is four spellings of one question, up to 4.6x apart: this repo's named defect class.
+
+### THE CHANGE
+
+`liveLabel` resolves each end label once per run. A label whose vertex set is the whole graph is dropped (the same test
+as `vacuousLabel`, on the plain name the hop stores). A live label keeps its per-edge test.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                 PRE (r1 / r2)      POST (r1 / r2)
+    (a:P)-[r:E]->(z:P) RETURN r.w, count(*)     368.8 / 357.9      76.7 / 79.3
+    (a)-[r:E]->(z)     (unlabelled)              77.8 /  69.2      70.6 / 72.2
+    (a:P)-[r:E]->(z)                            219.3 / 130.6      71.5 / 72.0
+    (a)-[r:E]->(z:P)                            181.6 / 256.2      72.0 / 73.4
+```
+
+### TEETH
+
+Dropping a truly vacuous label cannot change an answer, so speed is the only evidence for that branch. The guard that
+matters is that a LIVE label is never dropped: a mutant dropping every label fails 9 of the existing 19 tests in
+`edge-key-grouped.test.ts`, whose fixtures carry non-vacuous labels.
+
+NOTE FOR AN AUDIT: the per-edge `labels.has` against a vacuous label is a pattern, not a one-off. Item 3023's label
+masks and `vacuousLabel` fixed it in other rungs; a grep for `labels.has(` inside per-edge loops would find any left.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8669 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3098: SHIPPED (~11x, TS GQL) — a chain `count(*)` with a MIDDLE-node `WHERE` is answered by the far fold as `count(<far>)`: `MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE b.k = 1 RETURN count(*)` 370-396 ms -> 33, at 200,000 nodes / fanout 8; identical counts. The `count(z)` spelling (normalized to `count(*)` by item 3042) gains the same: 385-390 -> 33-40 measured ALONE. Item 3089's census row
 
 ### THE CHANGE (`starAsFarCount`, `rewrites.ts`, end of the `chainStarCount` chain)
@@ -134611,7 +134653,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
      836.8  1h WHERE a.n > z.n a.k count             TAKEN item 3097 (311)
      418.0  1h count(DISTINCT a.k + z.k)             OPEN
      387.8  2h middle WHERE b.k = 1 count            TAKEN item 3098 (33)
-     359.2  1h r.w, count(*)                         OPEN
+     359.2  1h r.w, count(*)                         TAKEN item 3099 (78)
      everything else                               < 200
 ```
 
