@@ -9,6 +9,7 @@ import { addOneColumnKey, distinctRows, newOneColumnKeys } from './clauses.js';
 import type { CClause, CompiledExpr, CPath, CProjection, EvalEnv, Params, Row } from './core.js';
 import { cannotRaise } from './core.js';
 import { flattenAnd, freePredicateVars } from './expr-analysis.js';
+import { hiddenKeyPage } from './hidden-key-page.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import type { UnionHop } from './hop-sides.js';
 import { claimedByEarlierType, plainNode, plainRel, unionHopOf } from './hop-sides.js';
@@ -955,6 +956,12 @@ export const detectHop2OrderedProjection = (
 
   const cols = projection.items.map(sortableColumn);
   const plan = outputColumnSorts(ret, cols);
+
+  // Item 3094: a key that is a property of an ELEMENT output column (`RETURN z ORDER BY z.n`) — a hidden key on
+  // the level-walk page, where `outputColumnSorts` declines it.
+  if (plan === null) {
+    return hiddenKeyPage(clauses, compiled, ret, cols, [2, 2]);
+  }
 
   // `undefined` is "no sort" (impossible here, the orderBy is non-empty) and `null` is a DECLINE:
   // a key that does not name an output column cannot be answered by sorting the rung's rows.

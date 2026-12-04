@@ -64,6 +64,7 @@ const rows: [string, string][] = [
   ['1h RETURN z.n ORDER BY z.n LIMIT 10', `${H1}RETURN z.n AS y ORDER BY y LIMIT 10`],
   ['1h RETURN z, z.n ORDER BY z.n LIMIT 10', `${H1}RETURN z, z.n AS y ORDER BY y LIMIT 10`],
   ['2h RETURN z ORDER BY z.n LIMIT 10', `${H2}RETURN z ORDER BY z.n LIMIT 10`],
+  ['3h RETURN z ORDER BY z.n DESC LIMIT 10', `${H3}RETURN z ORDER BY z.n DESC LIMIT 10`],
   ['2h RETURN z.n ORDER BY y LIMIT 10', `${H2}RETURN z.n AS y ORDER BY y LIMIT 10`],
   ['2h RETURN z, z.n ORDER BY y LIMIT 10', `${H2}RETURN z, z.n AS y ORDER BY y LIMIT 10`],
   ['1h RETURN z.k ORDER BY z.n LIMIT 10', `${H1}RETURN z.k AS k ORDER BY z.n LIMIT 10`],

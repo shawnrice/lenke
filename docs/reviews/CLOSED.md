@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3094: SHIPPED (~210-1,340x, TS GQL) + A VACUOUS ORACLE FIXED — the level-walk ordered page takes a HIDDEN key, a property of an element output column: `MATCH (a)-->(b)-->(z) RETURN z ORDER BY z.n LIMIT 10` 11,203-11,230 ms -> 52-54, three hops (`… DESC`) 94,828-95,371 -> 71-72, at 200,000 nodes / fanout 8. AND item 2920's level-page tests compared the rung WITH ITSELF: a multiplicity mutant failed 1 test before, 47 after
+
+### THE CHANGE
+
+- `elementPropSorts` (`ordered-rows.ts`): `outputColumnSorts`' window and fault rules (asked through a twin with one
+  column key), plus a key that is a property of a BARE ELEMENT output column, as a hidden `ColSort.from` (item 3006).
+- `orderedLevelRows`: fills hidden keys per vertex row BEFORE ranking, so item 3093's tie check reads them, and
+  strips them from the output.
+- `hidden-key-page.ts` (new; both the two-hop and the three-hop-and-up callers): taken when `outputColumnSorts`
+  declines. Only a literal window, sliced there: `sortedRows` cannot re-sort on a column the rows no longer carry.
+
+No output column is a key, so every hidden page rides item 3093's run-time tie check (two DIFFERENT vertices tying
+decline to the general path).
+
+ONE HOP IS NOT TAKEN: one-hop pages belong to the one-hop rungs, not the level walk. `RETURN z ORDER BY z.n LIMIT 10`
+stays at 1,242 ms there, OPEN.
+
+### THE VACUOUS ORACLE (`chain-ordered-level-rows.test.ts`)
+
+The file forced its "general path" with `WHERE (a.n IS NULL OR a.n IS NOT NULL)`. That conjunct reads only the START,
+and `orderedLevelRows` ADMITS a start gate (`startAndFarGates`), so both arms rode this very rung. Found because all
+four item 3094 mutants SURVIVED. A route counter showed the rung running, and a direct call showed it answering. The
+oracle is now a MIDDLE-node conjunct (`b.n …`), which the level walk refuses.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| 2920 multiplicity dropped, OLD test file | 1        |
+| 2920 multiplicity dropped, NEW test file | 47       |
+
+It also CORRECTS ITEM 3093's ENTRY. Its "cut row not checked" mutant SURVIVED only because of this oracle; it now
+fails 2, so the `cap + 1` is NECESSARY, not "redundant or untested". Its "tie check off" now fails 8, not 1.
+
+A SECOND REASON A MUTANT CAN HIDE, recorded for the next rung: the first fixture's every-seventh-vertex NULL `n`
+ties at the head of a page, so every hidden page there DECLINED at run time. Hence a second fixture with every `n`
+present and unique.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                       PRE (r1 / r2)          POST (r1 / r2)
+    2h RETURN z ORDER BY z.n LIMIT 10                 11203.1 / 11229.8       52.4 / 53.6
+    3h RETURN z ORDER BY z.n DESC LIMIT 10            94828.3 / 95371.3       70.8 / 71.7
+    2h RETURN z, z.n AS y ORDER BY y LIMIT 10 (3093)     58.2 /    52.3       58.9 / 57.5
+```
+
+### TEETH (22 new tests, plus the oracle fix)
+
+Hidden-key cases at both depths on both fixtures: DESC, a SKIP, a tied hidden key, a mixed key plus hidden, null
+ties, two keys. Each is compared POSITIONALLY with elements reduced to ids, so a leaked hidden column shows.
+
+Mutants, 16G cap:
+
+| Mutant                     | Failures                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| hidden column not stripped | 20                                                                                                            |
+| hidden `DESC` ignored      | 12                                                                                                            |
+| skip not applied           | 2                                                                                                             |
+| 3093 tie check off         | 8                                                                                                             |
+| 3093 cut row unchecked     | 2                                                                                                             |
+| hidden key never filled    | 0: all-zero keys tie everywhere, so the tie check DECLINES and the general path answers. Safe by construction |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8640 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3093: SHIPPED (~65x, TS GQL) — items 2920 / 2922's level-walk ordered page admits a NON-key output column behind a run-time tie check: `MATCH (a)-->(b)-->(z) RETURN z, z.n AS y ORDER BY y LIMIT 10` 3,504-3,574 ms -> 54-55, at 200,000 nodes / fanout 8; the values-only page unchanged (50-61). Item 3089's census family
 
 ### THE GAP
@@ -134187,10 +134251,10 @@ arrangement of vertex vs walk order) are included. A run counter confirmed the r
 
 Mutants, 16G cap:
 
-| Mutant                                           | Failures                                                                                      |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| tie check off                                    | 1 (in `windowed-sort-answers.test.ts`: there the sweep's tie order differs from vertex order) |
-| cut row not checked (`cap` instead of `cap + 1`) | SURVIVES, so redundant or untested                                                            |
+| Mutant                                           | Failures                                                                                                                |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| tie check off                                    | 1 (in `windowed-sort-answers.test.ts`: there the sweep's tie order differs from vertex order)                           |
+| cut row not checked (`cap` instead of `cap + 1`) | ~~SURVIVES, so redundant or untested~~ CORRECTED item 3094: the oracle rode the rung; it fails 2, so `+ 1` is NECESSARY |
 
 On that survivor: neither witness arrangement discriminates. With the check off, the rung's tie choice matched the
 sweep in both, so this engine's sweep evidently resolves those ties as the vertex order does. The `+ 1` is kept as the

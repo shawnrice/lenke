@@ -50,13 +50,17 @@ const MATCHES: [string, string][] = [
 ];
 const [, [, MATCH3]] = MATCHES;
 const GENERAL = '(a.n IS NULL OR a.n IS NOT NULL)';
+// Item 3094: a MIDDLE-node conjunct, which `orderedLevelRows` refuses (its gates read only the start and the far node).
+const MIDDLE = '(b.n IS NULL OR b.n IS NOT NULL)';
 
 const run = (text: string): unknown[] => query(g as never, text);
 
 /** `[fused, general]` for `RETURN … ORDER BY …` with an optional far `WHERE`. */
 const pair = (ret: string, where?: string, match = MATCH3): [unknown[], unknown[]] => [
   run(`${match}${where === undefined ? '' : `WHERE ${where} `}RETURN ${ret}`),
-  run(`${match}WHERE ${where === undefined ? '' : `(${where}) AND `}${GENERAL} RETURN ${ret}`),
+  // Item 3094: the MIDDLE-node oracle. `GENERAL` reads only the start, which the level walk admits as a start gate,
+  // so this pair compared the rung with itself until item 3094 (a multiplicity mutant then survived every case).
+  run(`${match}WHERE ${where === undefined ? '' : `(${where}) AND `}${MIDDLE} RETURN ${ret}`),
 ];
 
 describe('a far-only ordered page from the level walk (item 2920)', () => {
@@ -196,12 +200,23 @@ describe('item 3093: a NON-key output column rides the page behind a run-time ti
     'z, z.k AS k ORDER BY k LIMIT 6',
     'z.n AS n, z.k AS k ORDER BY k DESC LIMIT 9',
     'z, z.n AS n ORDER BY n ASC LIMIT 100',
+    // Item 3094: a HIDDEN key, a property of the element column, which is no output column at all. A leaked hidden
+    // column would show in the positional entries.
+    'z ORDER BY z.n DESC LIMIT 5',
+    'z ORDER BY z.n SKIP 2 LIMIT 4',
+    'z ORDER BY z.k LIMIT 6',
+    'z, z.k AS k ORDER BY z.n DESC LIMIT 7',
+    'z ORDER BY z.n ASC LIMIT 100',
+    'z ORDER BY z.k DESC, z.n LIMIT 8',
   ];
 
   for (const [mn, match] of MATCHES) {
     for (const ret of CASES) {
       test(`${mn}: RETURN ${ret}`, () => {
-        const [fused, general] = pair(ret, undefined, match);
+        // ORACLE ON THE MIDDLE NODE: `GENERAL` reads only the start, which the level walk ADMITS as a start gate, so it
+        // rides this very rung and cannot discriminate (found at item 3094: every mutant survived it).
+        const fused = run(`${match}RETURN ${ret}`);
+        const general = run(`${match}WHERE ${MIDDLE} RETURN ${ret}`);
 
         expect(norm(fused)).toBe(norm(general));
       });
@@ -250,10 +265,48 @@ describe('item 3093: a NON-key output column rides the page behind a run-time ti
       const fused = query(t as never, `${head}RETURN z, z.n AS n ORDER BY n LIMIT 3`);
       const general = query(
         t as never,
-        `${head}AND ${GENERAL} RETURN z, z.n AS n ORDER BY n LIMIT 3`,
+        `${head}AND ${MIDDLE} RETURN z, z.n AS n ORDER BY n LIMIT 3`,
       );
 
       expect(norm(fused)).toBe(norm(general));
     });
+  }
+
+  // Item 3094: the fixture above gives every seventh vertex a NULL `n`, and those nulls TIE at the head of a page,
+  // so every hidden-key page there declines at run time and could prove nothing about the hidden path. Here every
+  // `n` is present and unique (`k` still ties), so the hidden path ANSWERS.
+  const u = new Graph();
+
+  for (let i = 0; i < M; i += 1) {
+    u.addVertex({ id: `u${i}`, labels: ['P'], properties: { k: i % 5, n: (i * 17) % 101 } });
+  }
+
+  for (let i = 0; i < M; i += 1) {
+    for (const d of [1, 2]) {
+      u.addEdge({
+        id: `f${i}-${d}`,
+        from: u.getVertexById(`u${i}`)!,
+        to: u.getVertexById(`u${(i * 7 + d * 11) % M}`)!,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+  }
+
+  for (const [mn, match] of MATCHES) {
+    for (const ret of [
+      'z ORDER BY z.n DESC LIMIT 5',
+      'z ORDER BY z.n SKIP 2 LIMIT 4',
+      'z, z.k AS k ORDER BY z.n DESC LIMIT 7',
+      'z ORDER BY z.n LIMIT 12',
+      'z ORDER BY z.k DESC, z.n LIMIT 8',
+    ]) {
+      test(`[unique n] ${mn}: RETURN ${ret}`, () => {
+        const fused = query(u as never, `${match}RETURN ${ret}`);
+        const general = query(u as never, `${match}WHERE ${MIDDLE} RETURN ${ret}`);
+
+        expect(norm(fused)).toBe(norm(general));
+      });
+    }
   }
 });

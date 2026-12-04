@@ -605,6 +605,77 @@ export const boundedTopKeyed = <T>(
  * from.prop)`, a property of an ELEMENT column, filled before the sort and deleted after, so the shared comparators
  * never see the field. Without such a sort it is `sortRowsByColumns` exactly.
  */
+/**
+ * Item 3094: `outputColumnSorts` plus HIDDEN keys — a key that is a property of a BARE ELEMENT output column
+ * (`RETURN z ORDER BY z.n`) becomes a `ColSort` with `from` (item 3006), filled from the element. The window and
+ * fault rules are `outputColumnSorts`' own, asked through a twin whose only key is the first output column. `null`
+ * for any other key.
+ */
+export const elementPropSorts = (
+  ret: Extract<Clause, { kind: 'return' }>,
+  cols: readonly string[],
+): SortPlan | null => {
+  const keys = ret.projection.orderBy;
+  const { items } = ret.projection;
+
+  if (keys === undefined || keys.length === 0 || cols.length === 0) {
+    return null;
+  }
+
+  const twin = outputColumnSorts(
+    {
+      ...ret,
+      projection: {
+        ...ret.projection,
+        orderBy: [{ expr: { kind: 'var', name: cols[0] }, descending: false }],
+      },
+    },
+    cols,
+  );
+
+  if (twin === null || twin === undefined) {
+    return null;
+  }
+
+  const sorts: ColSort[] = [];
+
+  for (const [i, k] of keys.entries()) {
+    const { expr, descending, nullsFirst } = k;
+
+    if (expr.kind === 'var' && cols.includes(expr.name)) {
+      sorts.push({ col: expr.name, descending, nullsFirst });
+      continue;
+    }
+
+    if (expr.kind !== 'prop') {
+      return null;
+    }
+
+    const same = items.findIndex(
+      (it) =>
+        it.expr.kind === 'prop' && it.expr.variable === expr.variable && it.expr.key === expr.key,
+    );
+    const element = items.findIndex(
+      (it) => it.expr.kind === 'var' && it.expr.name === expr.variable,
+    );
+
+    if (same >= 0) {
+      sorts.push({ col: items[same].alias ?? cols[same], descending, nullsFirst });
+    } else if (element >= 0) {
+      sorts.push({
+        col: `\u0000sort${i}`,
+        descending,
+        nullsFirst,
+        from: { col: cols[element], prop: expr.key },
+      });
+    } else {
+      return null;
+    }
+  }
+
+  return { ...twin, sorts };
+};
+
 export const sortRowsWithHidden = (rows: Row[], plan: SortPlan, params: Params): Row[] => {
   const hidden = plan.sorts.filter((s) => s.from !== undefined);
 

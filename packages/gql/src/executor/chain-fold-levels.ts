@@ -2908,6 +2908,15 @@ export const orderedLevelRows = (
     }
 
     const out: Row[] = [];
+    // Item 3094: HIDDEN keys (`ColSort.from`) are filled before ranking, so the tie check reads them too.
+    const hidden = plan.sorts.filter((sort) => sort.from !== undefined);
+
+    for (const row of hidden.length === 0 ? [] : vertexRows) {
+      for (const { col, from } of hidden) {
+        row[col] = propOf(row[from!.col], from!.prop);
+      }
+    }
+
     const ranked = sortRowsByColumns(vertexRows, window, params);
 
     if (tieChecked && anyKeyTie(ranked, cap, mult, plan.sorts, params)) {
@@ -2923,6 +2932,12 @@ export const orderedLevelRows = (
 
       if (out.length >= cap) {
         break;
+      }
+    }
+
+    for (const row of hidden.length === 0 ? [] : out) {
+      for (const { col } of hidden) {
+        delete row[col];
       }
     }
 
