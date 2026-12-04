@@ -134151,6 +134151,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3119: REFUTED, NOT TAKEN — driving item 2992's edge-keyed grouped count from a LABELLED side's vertex bucket (each vertex's own per-type edge set) instead of the edge type's bucket is SLOWER: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 246 -> 391 ms warm, the far-only spelling 179 -> 217, start-only flat (127 -> 123), at 200,000 nodes / fanout 8 (MIXED)
+
+### THE IDEA
+
+Over `edgesByLabel.get(type)` both endpoints of every edge are random accesses for their label tests. Driven from the
+start label's vertex bucket, each start's label is tested once and its edges are its own bucket, so only the far end is
+random. The group order is free (this rung's groups compare as multisets), and counts agree: a multi-label edge or a
+self-loop sits once in each per-type bucket.
+
+### WHY IT LOST
+
+Walking 200,000 small per-vertex `Set`s, a `Map.get(type)` and a set iteration per vertex, costs more than the random
+endpoint access it saves. The type bucket is ONE large set walked in sequence, and its edges' endpoints are where the
+time goes (item 3112's `labelSet` already removed the per-test allocation).
+
+A cheaper label test per edge needs an integer vertex index, which the engine does not have
+(`no-dense-vertex-ordinal`, built and disqualified), or a per-edge label cache. Not pursued.
+
+```text
+                                                   type bucket (kept)   labelled-side drive (reverted)
+    (a:P)-[r:E]->(z:P) RETURN r.w, count(*)         246 warm (census)    455.6 / 391.2 cold / warm
+    (a)-[r:E]->(z:P)                                179                  248.8 / 217.0
+    (a:P)-[r:E]->(z)                                127                  161.7 / 123.1
+```
+
+GATES. Reverted; no code change.
+
 ## Item 3118: SHIPPED (~2x warm, TS GQL; MIXED schema) — item 3007's two-key grouped count over ONE hop is tallied off the CSR (`oneHopKeyPairCounts`) instead of `pairWalks`: `MATCH (a:P)-[:E]->(z:P) RETURN a.k, z.k, count(*)` 183-189 ms -> 88-90 warm, 376-419 -> 265-302 cold, the in-hop spelling 170-176 -> 84-87, at 200,000 nodes / fanout 8 (5,239 groups); identical rows as a multiset (this rung's group order is unspecified). Item 3089's census row
 
 ### THE CHANGE (`two-hop-key-pairs.ts`, `oneHopKeyPairCounts`; wired in `detectChainTwoKeyGroupCount`)
