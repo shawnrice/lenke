@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3174: SHIPPED (~85x, TS Gremlin) + a NEW Gremlin census — item 3120's union sum split admits a PURE per-traverser TAIL between the union and the `sum`: `V().union(out(E), in(E)).values(n).sum()` 850-908 ms -> 10 warm (916-926 -> 387-395 cold), at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/gremlin-census-3174.ts`
+
+### THE IDENTITY
+
+Every step in item 3151's `PURE` set (hops, `has*`, `values`, `is`) is PER-TRAVERSER: a map or a filter with no state
+across traversers. So a pure tail distributes over a union's branches, and `union(b1, b2).<tail>.sum()` sums the same
+multiset as `Σ <prefix>.<b_i>.<tail>.sum()`. The existing safe-integer gate makes the sum order-free.
+
+Item 3151's count-branch arm (a branch ending in `count()` contributes its GLOBAL count) is admitted only when the tail
+is EMPTY. A count branch followed by `values(n)` feeds a number into `values`, which is not its count.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `union-count-split.ts`)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    union(out(), in()).values(n).sum()         849.7/926.1 908.0/916.2   10.2/395.1  10.0/386.8
+    union(out(), in()).count()  (ctl)            0.1/1.5     0.1/1.6      0.1/1.5    0.1/1.6
+    out().values(n).sum()  (ctl)                 5.1/185.6   6.4/188.0    5.2/189.5  6.0/190.8
+```
+
+Cold reads ~390, two CSR builds (one per branch direction), against the generic path's ~920.
+
+### TEETH (`packages/gremlin/src/executor/union-sum-tail.test.ts`, new, 12 tests)
+
+- Five shapes × {integers, with floats}, against an `identity()` right after the union, which is not `PURE`, so the
+  oracle runs as written. Compared with `Object.is`. They cover:
+  - two and three branches, under a label, with a `has` filter in the tail;
+  - edge branches, and an empty branch.
+- The integer fixtures assert the split ANSWERS; the float fixtures assert it declines.
+- A count branch followed by a tail declines, and the answers agree.
+- The no-tail form (item 3120) still splits.
+
+| Mutant                                | Failures (with the union suites) |
+| ------------------------------------- | -------------------------------- |
+| the tail dropped from the branch runs | 5                                |
+| tail purity unchecked                 | 6                                |
+| a count branch with a tail admitted   | 1                                |
+
+### THE NEW CENSUS (each row alone; warm / cold ms; 200,000 vertices / fanout 8, mixed schema)
+
+```text
+    829.0 / 929.8   union(out(), in()).values(n).sum()                TAKEN here (10)
+    682.7 / 751.4   out().group().by(label).by(count())               OPEN
+    309.4 / 304.3   as(a).out().where(neq(a)).count()                 OPEN
+     89.1 / 107.2   and(out(), in()).count()
+     72.7 / 168.9   out().aggregate(x).cap(x).count(local)
+     70.5 /  69.5   E().has(w, gt(2)).count()
+     51.7 /  69.0   E().values(w).sum()
+    < 41            not / filter / optional over a hop with has, where(out().count().is(0)), has(n, inside).values.sum,
+                    has(k, within).out().values.max, repeat().times(3).values.sum, V().order().by(n).limit, or(has, has),
+                    between count, repeat().times(2)[.dedup()].count(), inject().sum()
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8631 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3173: SHIPPED (~36x, TS Gremlin) — item 2951's walk-count reducer admits a bare `math(expr)` whose only variable is `_`, between `values(k)` and `sum` / `mean` / `min` / `max`, mapping each reached vertex's (or edge's) value before the weighting: `out().values(n).math('_ * 2').sum()` 304-331 ms -> 8.7 warm (474-557 -> 202-212 cold), at 200,000 vertices / fanout 8; identical answers. Census 3168's row
 
 ### THE CHANGE (`walk-count-reduce.ts`; `mathVars` exported from `misc.ts`)

@@ -114,21 +114,33 @@ export const unionSumSplit = (
 ): unknown[] | undefined => {
   const { steps } = plan;
   const n = steps.length;
-  const union = steps[n - 2];
+  /*
+   * Item 3174: the union need not sit right before the `sum`. Every `PURE` step is PER-TRAVERSER (a map or a filter
+   * with no state across traversers), so a pure TAIL between the union and the `sum` distributes over the branches:
+   * `union(b1, b2).<tail>.sum()` sums the same multiset as `Σ <b_i>.<tail>.sum()`, and the safe-integer gate below makes
+   * the sum order-free. `union(out(), in()).values(n).sum()` read 829 ms at 200,000 vertices / fanout 8.
+   */
+  const at = steps.findLastIndex((s) => s.kind === 'union');
+  const union = steps[at];
+  const tail = steps.slice(at + 1, n - 1);
   const last = steps[n - 1];
 
   if (
-    n < 3 ||
+    at < 1 ||
     union?.kind !== 'union' ||
     last?.kind !== 'sum' ||
     !bare(last) ||
-    !pure(steps.slice(0, n - 2)) ||
-    !union.plans.every((b) => pure(b.steps) || countBranch(b.steps) !== undefined)
+    !pure(steps.slice(0, at)) ||
+    !pure(tail) ||
+    // A count branch sums its GLOBAL count, which is only the branch's contribution when nothing follows the union.
+    !union.plans.every(
+      (b) => pure(b.steps) || (tail.length === 0 && countBranch(b.steps) !== undefined),
+    )
   ) {
     return undefined;
   }
 
-  const prefix = steps.slice(0, n - 2);
+  const prefix = steps.slice(0, at);
   let total = 0;
   let any = false;
 
@@ -138,7 +150,7 @@ export const unionSumSplit = (
 
     try {
       if (counted === undefined) {
-        out = [...run(planOf([...prefix, ...branch.steps, last]), graph)];
+        out = [...run(planOf([...prefix, ...branch.steps, ...tail, last]), graph)];
       } else {
         // Item 3151: a branch ending in a bare `count()` counts the WHOLE stream the union feeds it (measured: an empty
         // prefix gives `[0]`, not `[null]`), so its summed value is the global count of `<prefix>.<branch hops>`, and
