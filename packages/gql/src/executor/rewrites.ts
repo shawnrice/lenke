@@ -156,6 +156,7 @@ import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
+import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { detectUndirectedDistinctCount } from './undirected-distinct-count.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
@@ -3209,6 +3210,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
    * is unchanged.
    */
   foldPageIntoReturn,
+  // Item 3160: BEFORE `unoptionalizeForAggregate`, which refuses `sum(coalesce(z.n, 0))` and accepts `sum(z.n)`.
+  normalizeSumCoalesceZero,
   unoptionalizeForAggregate,
   inlineTrailingFilter,
   // `inlineAggregateCall` runs BEFORE `inlineTrailingLet` so the `LET` it produces is itself

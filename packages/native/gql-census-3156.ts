@@ -35,6 +35,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['O1 OPTIONAL sum z.n', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(z:Q) RETURN sum(z.n) AS s'],
+  ['O2 OPTIONAL count z', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(z:Q) RETURN count(z) AS c'],
+  ['O3 plain hop sum coalesce', 'MATCH (a:Q)-[:F]->(z:Q) RETURN sum(coalesce(z.n, 0)) AS s'],
+  ['O4 plain hop sum', 'MATCH (a:Q)-[:F]->(z:Q) RETURN sum(z.n) AS s'],
   ['H1 hop start page', 'MATCH (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100'],
   ['H2 hop start page Q', 'MATCH (a:Q)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100'],
   ['H3 hop start page + n (ctl)', 'MATCH (a:P)-[:E]->(z) RETURN a, a.n AS n ORDER BY n LIMIT 100'],

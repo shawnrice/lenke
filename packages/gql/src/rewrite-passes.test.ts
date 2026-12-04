@@ -49,6 +49,8 @@ const EXPECTED: readonly string[] = [
   'dropUnreadPathVar',
   'dropUnreadGroupBinds',
   'foldPageIntoReturn',
+  // Item 3160: BEFORE `unoptionalizeForAggregate`, which refuses `sum(coalesce(z.n, 0))` and accepts `sum(z.n)`.
+  'normalizeSumCoalesceZero',
   'unoptionalizeForAggregate',
   'inlineTrailingFilter',
   'inlineAggregateCall',
@@ -73,6 +75,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(20);
+    expect(REWRITE_PASS_NAMES.length).toBe(21);
   });
 });

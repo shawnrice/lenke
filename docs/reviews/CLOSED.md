@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3160: SHIPPED (~8x, TS GQL) — `sum(coalesce(e, 0))` is normalized to `sum(e)` (new pass `normalizeSumCoalesceZero`, wired just before `unoptionalizeForAggregate`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(z:Q) RETURN sum(coalesce(z.n, 0))` 137-147 ms -> 17-18 warm (214-217 -> 161 cold), at 200,000 vertices / fanout 8; identical answers. Census 3156's "OPTIONAL coalesce sum" row. Also re-priced: census 3156's "top-k then expand" fell 210 -> 76 under item 3159, and its remainder is the DESC heap's worst case on a monotone key (the same 68 ms item 3158 recorded)
+
+### WHY IT IS AN IDENTITY (checked against the general path, not assumed)
+
+- TS `sum` drops nulls and answers 0 for EMPTY and for ALL-NULL input; both spellings read 0 on `(x:None)` and on
+  `WHERE x.n IS NULL`. A null row adds nothing to `sum(e)` and an exact 0 to the coalesced sum, so the two agree.
+- `x + 0 === x` for every f64 the fold can hold. The fold starts at 0, so the accumulator is never `-0`; NaN and the
+  infinities pass through unchanged.
+- `e` is evaluated in both spellings, so the same inputs raise. A string `n` raises in both (tested).
+
+Only the literal 0 qualifies. `sum(coalesce(e, 1))` differs (tested), and so does `avg`.
+
+WHY IT WAS SLOW: `unoptionalizeForAggregate` drops OPTIONAL when the padded rows are invisible to every aggregate.
+`coalesce(z.n, 0)` makes them zeros, so the pass refused, and the OPTIONAL shape declines every aggregate rung.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = pass unwired)
+
+```text
+                                                      PRE warm / cold          POST warm / cold
+    OPTIONAL … sum(coalesce(z.n, 0))                 147.3/217.4 137.4/213.6    17.6/161.6  17.2/161.0
+    OPTIONAL … sum(z.n)  (ctl)                         19.5/161.2  17.6/166.5    17.8/160.9  18.2/162.2
+    plain hop sum(coalesce(z.n, 0))  (ctl)             18.9/161.5  18.4/162.9    17.3/162.6  17.6/161.1
+```
+
+### TEETH (`packages/gql/src/sum-coalesce-zero.test.ts`, new, 26 tests)
+
+Eleven shapes × {a fixture with a NaN, one without}:
+
+- OPTIONAL with misses (labelled and not);
+- a plain hop and a scan;
+- a `0.0` default;
+- grouped, with OPTIONAL plus grouping, `WITH`, and `ORDER BY` on the sum;
+- an empty label, an all-null input, and an OPTIONAL that never matches.
+
+Each asserts the pass fires, the oracle `sum(coalesce(e, 0) + 0)` is untouched by it, and the answers are equal. The
+fixture has OPTIONAL misses, MISSING keys, floats and `-0`.
+
+Further tests:
+
+- the un-aliased column name;
+- five shapes that must NOT normalize: a non-zero default, DISTINCT, three arguments, `avg`, a computed `-1 + 1`;
+- a non-zero default answering differently from `sum(e)`;
+- a string raising in both spellings.
+
+`rewrite-passes.test.ts` (item 2601's pipeline pin) now lists the new pass: 21 passes.
+
+| Mutant                                                    | Failures    |
+| --------------------------------------------------------- | ----------- |
+| pass off                                                  | 23          |
+| any literal default                                       | 2           |
+| DISTINCT admitted                                         | 1           |
+| `avg` too                                                 | 1           |
+| pass moved AFTER `unoptionalizeForAggregate` (speed only) | 1 (the pin) |
+
+Two mutants survived, both EQUIVALENT. An alias kept the column name, but `columnName` names every call `expr`, so it
+was redundant and was removed. A three-argument `coalesce(e, 0, …)` stops at the 0, so it is the same identity.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9055 / 0 (two pin failures fixed by listing the
+pass); gremlin 8557 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3159: SHIPPED (~4-6x, TS GQL; item 3158's HOP twin) — `orderNeedsOutput` no longer counts a key reading an IDENTITY output column (`RETURN a`, `RETURN a AS a`; one item, a bare variable under its own name, not duplicated) as reading the output, since that column overlays the binding with the same value: `MATCH (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100` 750-763 ms -> 123-125 warm (901-921 -> 160-162 cold), `(a:Q)` 268-300 -> 67-68, at 200,000 vertices / fanout 8; identical rows
 
 ### THE CAUSE
@@ -134324,8 +134384,8 @@ not claimed flat.
 
 ```text
     397.7 / 480.6   (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5    TAKEN here
-    210.1 / 267.8   top-k then expand (WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(z) RETURN count(z))   OPEN
-    140.0 / 219.1   OPTIONAL MATCH … sum(coalesce(z.n, 0))                                                   OPEN
+    210.1 / 267.8   top-k then expand (WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(z) RETURN count(z))   76 after item 3159 (DESC heap worst case)
+    140.0 / 219.1   OPTIONAL MATCH … sum(coalesce(z.n, 0))                                                   TAKEN item 3160 (17)
     105.8 / 130.8   1h avg(r.w) by z.k
     101.7 / 342.8   1h count(DISTINCT a) by z.k
      93.5 / 155.8   max(r.w) by a.k
