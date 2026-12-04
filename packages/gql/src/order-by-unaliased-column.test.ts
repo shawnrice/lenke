@@ -5,7 +5,7 @@
  *
  * The first cut of the fix resolved the key to the `__col<i>` placeholder some rungs used for an
  * unaliased column, read `undefined` from every row, and returned UNSORTED pages. So every case here is
- * compared POSITIONALLY against the general path (`AND (a.n IS NULL OR a.n IS NOT NULL)` in a `WHERE`,
+ * compared POSITIONALLY against the general path (`AND (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)` in a `WHERE`,
  * TRUE for every `a`). The pages are functions of the sort key (projected columns are all keys, `n` unique
  * per vertex), so the comparison is exact. Also pinned: an `ORDER BY` on a VARIABLE named `expr` beside a
  * COMPUTED unaliased item (whose compiled name is the generic `expr`) resolves as on the general path.
@@ -46,7 +46,7 @@ const CHAINS: [string, string][] = [
   ['2 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) '],
   ['3 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) '],
 ];
-const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL) ';
+const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) ';
 const run = (text: string): unknown[] => query(g as never, text);
 
 const routes = (src: string): string[] => {
@@ -116,7 +116,10 @@ describe('ORDER BY an unaliased item by its expression (item 2921)', () => {
     ]) {
       const tail = 'RETURN expr.n * -1 ORDER BY expr DESC';
       const fused = run(chain + tail);
-      const general = run(`${chain}WHERE (a.n IS NULL OR a.n IS NOT NULL) ${tail}`);
+      // The far node is `expr` here, so the two-node oracle conjunct reads `expr.n` (item 3095).
+      const general = run(
+        `${chain}WHERE (a.n IS NULL OR a.n IS NOT NULL OR expr.n IS NULL) ${tail}`,
+      );
 
       expect(fused.length).toBeGreaterThan(12);
       expect(fused).toStrictEqual(general);

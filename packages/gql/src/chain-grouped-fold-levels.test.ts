@@ -2,7 +2,7 @@
  * Item 2925 — `chainGroupedFoldLevels`: a grouped aggregate keyed and folded on the FAR node of a 3+-segment
  * chain, from the level walk (each far vertex's path count `u_v`, partitioned by key, folded per group).
  *
- * ORACLE: the general path, forced by `(a.n IS NULL OR a.n IS NOT NULL)` in the `WHERE`, TRUE for every `a`
+ * ORACLE: the general path, forced by `(a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)` in the `WHERE`, TRUE for every `a`
  * but reading `a`, which every level rung refuses. Groups compare as a MULTISET (group order and a merged
  * group's representative, `-0` against `0`, are walk order, unspecified since 2026-11-22). The fixture holds
  * every value the key or a fold might treat differently: a stored null, an absent key, a stored `undefined`,
@@ -53,7 +53,7 @@ for (let i = 0; i < M; i += 1) {
 
 const H3 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) ';
 const H4 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(d:P)-[:E]->(z:P) ';
-const GENERAL = '(a.n IS NULL OR a.n IS NOT NULL)';
+const GENERAL = '(a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)';
 
 type Row = Record<string, unknown>;
 

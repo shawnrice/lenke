@@ -3,7 +3,7 @@
  * items 2928-2931) take an `ORDER BY` and a window: the groups are built unsorted, then ranked and paged by the
  * output columns (`sortedRows`).
  *
- * ORACLE: the general path, forced by `WHERE (a.n IS NULL OR a.n IS NOT NULL)` (TRUE for every `a`; these rungs
+ * ORACLE: the general path, forced by `WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)` (TRUE for every `a`; these rungs
  * refuse a WHERE that reads `a`). Every sort ends on the GROUP KEY, unique per group, so the order is total and
  * the comparison is POSITIONAL. Also pinned: a window without `ORDER BY` and `LIMIT 0` decline, and an aggregate
  * that faults only in a group the window DISCARDS still raises, as on the general path (which evaluates every
@@ -44,7 +44,7 @@ for (let i = 0; i < M; i += 1) {
 
 const H2 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
 const H3 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) ';
-const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL) ';
+const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) ';
 
 type Row = Record<string, unknown>;
 

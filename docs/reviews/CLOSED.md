@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3095: TEST TEETH RESTORED (no code change) — five GQL test files forced their "general path" with a START-ONLY conjunct, which the level rungs have ADMITTED as a start gate since item 2936, so they compared each rung WITH ITSELF. A level-walk mutant failed 0 / 1 / 0 / 4 / 0 tests in them; with a two-node oracle it fails 7 / 4 / 34 / 58 / 19. No wrong answer was hiding: all pass against the real general path
+
+### THE CLASS (item 3094 found the first instance)
+
+`WHERE (a.n IS NULL OR a.n IS NOT NULL)` is TRUE for every `a` and reads only the START. When written, it forced
+the general path. Item 2936 then taught the level rungs a start-only `WHERE` (`levelWalk`'s `startKeep`, through
+`startAndFarGates`), and from then on the oracle rode the very rung under test. Nothing failed, because both arms
+answered alike. The memory note "an oracle of single-node conjuncts RIDES the gate split; use ONE conjunct reading two
+vars" already named the fix. These files predated it.
+
+### THE AUDIT
+
+Eleven files use a start-only vacuous conjunct.
+
+A GATE-ONLY seed mutant (start weight 2 only when `startKeep` is set, so the FAST queries are untouched) flags files
+whose oracle rides `levelWalk`. It is not proof: a fast query that itself carries a start gate also fails.
+
+The fix in five files is the two-node conjunct `(a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)`, or `expr.n` where
+the far node is named `expr` (item 2919's case).
+
+The proof is an ALWAYS-ON seed-2 mutant, which corrupts every level walk:
+
+| File                                        | Failures, old | Failures, new |
+| ------------------------------------------- | ------------- | ------------- |
+| `order-by-unaliased-column.test.ts`         | 0             | 7             |
+| `grouped-fold-ordered.test.ts`              | 1             | 4             |
+| `chain-grouped-levels-computed-key.test.ts` | 0             | 34            |
+| `chain-grouped-fold-levels.test.ts`         | 4             | 58            |
+| `chain-fold-far-where.test.ts`              | 0             | 19            |
+
+`chain-start-grouped-fold`, `chain-middle-fold` and `last-hop-pair-count` failed 0 under the gate-only mutant: their
+oracles do not ride `levelWalk`'s start gate. `chain-ordered-level-rows` was fixed at item 3094. The rest
+(`undirected-distinct-count`, `repeated-variable-chain`) use the conjunct as a one-hop or decline oracle, where no
+level rung takes it.
+
+THE RULE, now stated where an oracle is written: a "force the general path" conjunct must read TWO nodes (start and
+far) or a MIDDLE node. A one-node conjunct is a gate some rung admits today or will admit tomorrow.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8640 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No engine change.
+
 ## Item 3094: SHIPPED (~210-1,340x, TS GQL) + A VACUOUS ORACLE FIXED — the level-walk ordered page takes a HIDDEN key, a property of an element output column: `MATCH (a)-->(b)-->(z) RETURN z ORDER BY z.n LIMIT 10` 11,203-11,230 ms -> 52-54, three hops (`… DESC`) 94,828-95,371 -> 71-72, at 200,000 nodes / fanout 8. AND item 2920's level-page tests compared the rung WITH ITSELF: a multiplicity mutant failed 1 test before, 47 after
 
 ### THE CHANGE

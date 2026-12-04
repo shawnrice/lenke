@@ -3,7 +3,7 @@
  * `WHERE` is a per-far-vertex gate (a vertex it rejects contributes none of its `u_v` paths).
  *
  * THE ORACLE IS THE GENERAL PATH, forced without changing the question: appending
- * `AND (a.n IS NULL OR a.n IS NOT NULL)` — TRUE for every `a`, present, null or absent — makes the
+ * `AND (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)` — TRUE for every `a`, present, null or absent — makes the
  * `WHERE` read `a`, which the rung declines. Integer values, so `sum` / `avg` are exact either way.
  *
  * The fixture makes the gate's three-valued logic observable: numbers, strings (a cross-type `>` is
@@ -59,7 +59,7 @@ for (let i = 0; i < M; i += 1) {
 
 const MATCH3 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) ';
 const MATCH2 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
-const GENERAL = ' AND (a.n IS NULL OR a.n IS NOT NULL)';
+const GENERAL = ' AND (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)';
 
 const run = (text: string, params: Record<string, unknown> = {}): unknown =>
   query(g as never, text, params as never);

@@ -2,7 +2,7 @@
  * Item 2926 — `chainGroupedLevels` groups by a COMPUTED key on one chain node, not only a property:
  * `MATCH (a)-…->(z) RETURN a.n % 10 AS g, count(*)` from the walk counts instead of a per-path walk.
  *
- * ORACLE: the general path, forced by `WHERE (a.n IS NULL OR a.n IS NOT NULL)` (TRUE for every `a`; the level
+ * ORACLE: the general path, forced by `WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL)` (TRUE for every `a`; the level
  * rungs refuse any `WHERE`). Unordered results compare as MULTISETS (group order is walk order); an `ORDER BY`
  * on the key, unique per group, compares POSITIONALLY. Keys cover nulls (an absent `k`), booleans, strings and a
  * `CASE` that yields either the list `[1, 2]` or its look-alike string `'[n1,n2,]'`.
@@ -44,7 +44,7 @@ const CHAINS: [string, string][] = [
   ['2 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) '],
   ['3 hops', 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) '],
 ];
-const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL) ';
+const GENERAL = 'WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) ';
 
 type Row = Record<string, unknown>;
 
