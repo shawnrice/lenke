@@ -330,6 +330,106 @@ export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => 
   return { hop: { kind: first.kind, labels: first.labels }, keys, tests };
 };
 
+/**
+ * Item 3184: `where(outE|inE|bothE(T…).has(k, p)…)` — an EDGE hop followed only by `has` filters ON THE EDGE. A yes/no:
+ * does any adjacent edge pass every filter? Each test is the `has` step's own (`specializePredicate ?? matches`), read
+ * from the edge's properties, and stopping at the first passing edge hides nothing (Gremlin predicates filter rather
+ * than raise). An edge listed under two of the named labels is met twice, which existence cannot see.
+ */
+export const edgeHasExistence = (plan: Plan): HopHasExistence | undefined => {
+  const [first, ...rest] = plan.steps;
+  const kinds = { outE: 'out', inE: 'in', bothE: 'both' } as const;
+
+  if (
+    first === undefined ||
+    rest.length === 0 ||
+    (first.kind !== 'outE' && first.kind !== 'inE' && first.kind !== 'bothE')
+  ) {
+    return undefined;
+  }
+
+  const keys: string[] = [];
+  const tests: ((value: unknown) => boolean)[] = [];
+
+  for (const step of rest) {
+    if (step.kind !== 'has') {
+      return undefined;
+    }
+
+    const { pred } = step;
+
+    keys.push(step.key);
+    tests.push(specializePredicate(pred) ?? ((x) => matches(pred, x)));
+  }
+
+  return { hop: { kind: kinds[first.kind], labels: first.labels }, keys, tests };
+};
+
+/** Any edge in this bucket passing every filter? */
+const anyEdgePasses = (
+  bucket: ReadonlySet<{ readonly properties: Readonly<Record<string, unknown>> }> | undefined,
+  keys: readonly string[],
+  tests: HopHasExistence['tests'],
+): boolean => {
+  if (bucket === undefined) {
+    return false;
+  }
+
+  for (const e of bucket) {
+    let ok = true;
+
+    for (let i = 0; i < keys.length && ok; i += 1) {
+      ok = tests[i](e.properties[keys[i]]);
+    }
+
+    if (ok) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/** Any bucket of this box (`[]` labels: every bucket) holding a passing edge? No allocation per call. */
+const boxHasPassingEdge = (
+  box: ReadonlyMap<string, ReadonlySet<Edge>> | undefined,
+  labels: readonly string[],
+  keys: readonly string[],
+  tests: HopHasExistence['tests'],
+): boolean => {
+  if (box === undefined) {
+    return false;
+  }
+
+  if (labels.length === 0) {
+    for (const bucket of box.values()) {
+      if (anyEdgePasses(bucket, keys, tests)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  for (const label of labels) {
+    if (anyEdgePasses(box.get(label), keys, tests)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/** Item 3184: does any edge of `v` in the hop's direction(s) and labels pass every filter? */
+export const hasPassingEdge = (v: Vertex, check: HopHasExistence): boolean => {
+  const { hop, keys, tests } = check;
+
+  return (
+    (hop.kind !== 'in' && boxHasPassingEdge(v.adjFrom, hop.labels, keys, tests)) ||
+    (hop.kind !== 'out' && boxHasPassingEdge(v.adjTo, hop.labels, keys, tests))
+  );
+};
+
 const passesAll = (
   v: Vertex,
   keys: readonly string[],

@@ -71,6 +71,7 @@ import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount, optionalChainReduce } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
+import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
 import { edgeStepReduce } from './edge-step-reduce.js';
 import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
@@ -2890,7 +2891,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                   normalizeFoldUnfold(
                     normalizeValuesKeyBy(
                       normalizePropertiesValue(
-                        normalizeMapOneToLocal(normalizeAggregateCapCount(plan)),
+                        normalizeMapOneToLocal(
+                          normalizeAggregateCapCount(normalizeEdgeSourceDedup(plan)),
+                        ),
                       ),
                     ),
                   ),

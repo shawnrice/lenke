@@ -17,7 +17,9 @@ import { hopsOf, walkWeights } from './element-group-count.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { vertexDegreeTestOf } from './runtime.js';
 import {
+  edgeHasExistence,
   hasAdjacency,
+  hasPassingEdge,
   hasPassingNeighbour,
   type HopExistence,
   type HopHasExistence,
@@ -106,7 +108,14 @@ const vertexTestOf = (
 
   const passing = hopThenHasExistence(plan);
 
-  return passing === undefined ? undefined : passingNeighbourTest(passing, graph);
+  if (passing !== undefined) {
+    return passingNeighbourTest(passing, graph);
+  }
+
+  // Item 3184: an edge hop with `has` filters on the EDGE.
+  const edgeHas = edgeHasExistence(plan);
+
+  return edgeHas === undefined ? undefined : (v) => hasPassingEdge(v, edgeHas);
 };
 
 /**

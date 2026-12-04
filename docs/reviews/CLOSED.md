@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3184: SHIPPED (~3.6x, TS Gremlin) — an EDGE-filter existence test (`where(outE|inE|bothE(T).has(…))`) for item 3016 / 3177's per-vertex filters, plus a fold of `V()[filters].outE(T).has(…).outV().dedup().count()` (and `inE … inV`) to that `where`: the dedup spelling 326-332 ms -> 89-94 warm (315-335 -> 127-130 cold), `where(outE(E).has(w, 0)).count()` 316-322 -> 88-89, at 200,000 vertices / fanout 8; identical counts. Census 3183's row
+
+### THE CHANGE
+
+1. `edgeHasExistence` / `hasPassingEdge` (`sub-plan-existence.ts`). An edge hop followed only by `has` filters ON THE
+   EDGE: does any adjacent edge pass every filter?
+   - Each test is the `has` step's own (`specializePredicate ?? matches`), stopping at the first passing edge.
+   - Item 3010 had refused edge hops here on purpose ("a following `has` would read the EDGE's properties"), and this
+     is that edge question.
+   - It is allocation-free per vertex: a first cut building two small arrays per call read 104 ms, and 89 without them.
+2. `normalizeEdgeSourceDedup` (new `edge-source-dedup.ts`). Every edge's `outV()` (for `outE`) is the vertex it was
+   reached FROM, so the deduplicated set is exactly the starts with a passing edge, which the `where` counts once
+   each. It applies only from `V()` through vertex filters, with only edge `has` filters and the MATCHING endpoint
+   step. `bothE` / `otherV` reaches the far end, a different set, and stays as written.
+
+The remaining ~89 ms is reading edge properties through `Edge` objects, the floor item 3163 recorded.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's three files)
+
+```text
+                                                 PRE warm / cold        POST warm / cold
+    outE(E).has(w, 0).outV().dedup().count()    332.4/335.1 326.1/315.1   94.1/129.7  89.4/126.9
+    where(outE(E).has(w, 0)).count()            316.4/349.2 322.1/337.1   87.7/118.6  88.6/122.2
+    out().values(n).sum()  (ctl)                  5.2/183.4   5.2/199.5    4.9/194.2   5.1/196.9
+```
+
+### TEETH (`packages/gremlin/src/executor/edge-source-dedup.test.ts`, new, 9 tests)
+
+- Four `where` / `not` shapes (`outE`, `inE`, untyped `bothE`, and a two-label `outE`) against an `identity()` inside
+  the body.
+- Three folds (`outE`, labelled `inE`, two `has`) against an `identity()` after the endpoint step, asserting that the
+  fold happened.
+- Three shapes must not fold: `bothE … otherV`, a mismatched endpoint, and `dedup().by(…)`.
+- A targeted start whose only passing edge is `F`-ONLY.
+- The fixture has missing and null `w`, two-label and `F`-only edges, and self loops.
+
+| Mutant                        | Failures (with the existence / degree-where suites)                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| edge filters ignored          | 7                                                                                                           |
+| the in-box skipped            | 3                                                                                                           |
+| fold: endpoint unchecked      | 1                                                                                                           |
+| fold: `dedup().by()` admitted | 1                                                                                                           |
+| only the first label read     | 1 (it SURVIVED both random fixtures; every F-labelled passing edge also carried E, until the targeted case) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8676 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3183: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — item 3078's `local(P).count()` drop admits EDGE steps in `P`, by a FRONTIER WALK in place of an unordered allowlist (`oneToOneBody`): `V().local(outE(E).values(w).fold()).count()` 377-380 ms -> < 0.05 warm (387-407 -> 1.5 cold), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gremlin-census-3183.ts`
 
 ### THE CHANGE (`index.ts`)
@@ -134200,7 +134247,7 @@ TWO PROBES, recorded:
 
 ```text
     369.0 / 382.9   local(outE().values(w).fold()).count()                         TAKEN here (< 0.05)
-    323.7 / 315.7   outE().has(w, 0).outV().dedup().count()                        OPEN
+    323.7 / 315.7   outE().has(w, 0).outV().dedup().count()                        TAKEN item 3184 (92)
     249.7 / 433.0   out().values(n).fold().count(local)                            OPEN
     229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() OPEN
     214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            OPEN

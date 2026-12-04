@@ -35,6 +35,7 @@ import {
   tail,
   traversal,
   values,
+  where,
 } from '@lenke/gremlin';
 import { run } from '@lenke/gremlin';
 
@@ -65,6 +66,7 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['X1 where(outE().has(w, 0)).count()', () => t(V(), where(t(outE('E'), has('w', 0))), count())],
   ['out().values(n).sum() (ctl)', () => t(V(), out('E'), values('n'), sum())],
   ['groupCount().by(out().count())', () => t(V(), groupCount().by(t(out('E'), count())))],
   [
