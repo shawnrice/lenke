@@ -134151,7 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3099: SHIPPED (~4.6x, TS GQL) — item 2992's edge-keyed grouped rung drops a VACUOUS end label once per run instead of testing it per edge: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 358-369 ms -> 77-79, at 200,000 nodes / fanout 8; all four label spellings now cost the same (71-79). Item 3089's census row
+## Item 3100: MEASURED, NOT TAKEN — a vacuous-label spelling audit (`packages/native/gql-vacuous-label-3100.ts`, 16 pairs, each one question spelled with the every-vertex label `P` and without it). Four gaps of 3.7-5.6x, 10-20 ms absolute, ALL on the VACUOUS arm that no real schema reaches. Item 3099's win is the same arm, and its entry is caveated accordingly
+
+### THE PAIRS (median of 3, ms; ratio = labelled / bare; at 200,000 nodes / fanout 8, every vertex `P`)
+
+```text
+    labelled     bare   ratio
+        27.1      7.2    3.74   2h z.k, count(*)
+        19.4      4.3    4.52   1h sum(z.n)
+        24.8      4.5    5.56   1h RETURN DISTINCT z.k
+        13.8      2.5    5.57   EXISTS { (a)-[:E]->(:P) } count
+        28.6     16.0    1.79   1h z.k, count(*)
+     everything else         0.77-1.47 (1h a.k grouped, count DISTINCT z at 1h / 2h, r.w sum, a
+                                          WHERE'd count, OPTIONAL count, undirected grouped, ORDER LIMIT,
+                                          a node count)
+```
+
+(Some lines in the raw run were duplicates of a substring filter. These are the distinct rows.)
+
+### WHY NOT TAKEN
+
+`label-vacuity-gates-fast-paths` (memory): vacuity is `verticesByLabel(L).size === vertexCount`, a WHOLE-GRAPH cliff.
+One vertex without `L` makes it non-vacuous for good, so a realistic schema (`Person` / `Company`) never reaches this
+arm, while every screen in this repo, the census-3089 fixture included, is label-homogeneous. The bare spelling's
+speed IS the vacuous arm. On a real schema both spellings must test the label per element, and there is no gap to
+close. The four rows are 10-20 ms each on an arm real data cannot reach.
+
+THE SAME CAVEAT APPLIES TO ITEM 3099 (`edge-key-grouped`'s `liveLabel`). It removed a per-edge test of a label EVERY
+vertex carries; on a real schema the label is live and the per-edge test stays, correctly. That item's 4.6x is a
+homogeneous-graph number. It is kept (O(1) per run, and a homogeneous graph is a real case for a single-type
+dataset), but it is not a real-schema win.
+
+NEXT, the actionable conclusion: find targets on a MIXED fixture, adding one isolated off-label vertex as the
+coverage-screen's `MIXED=1` does, so that a census measures the arm real data takes.
+
+GATES. No engine change; the audit script lints clean. `bun run fmt:check` / `lint` / `check` 0.
+
+## Item 3099: SHIPPED (~4.6x, TS GQL; VACUOUS-label arm only, see item 3100) — item 2992's edge-keyed grouped rung drops a VACUOUS end label once per run instead of testing it per edge: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 358-369 ms -> 77-79, at 200,000 nodes / fanout 8; all four label spellings now cost the same (71-79). Item 3089's census row
 
 ### THE GAP
 
