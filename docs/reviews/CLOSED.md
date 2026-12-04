@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3106: SHIPPED (~18x warm, TS GQL; MIXED schema) — the UNDIRECTED one-hop grouped count keyed on the FAR end is filled from per-far-vertex WEIGHTS, its pinned first-seen group order from a short DISCOVERY walk: `MATCH (a:P)-[:E]-(z:P) RETURN z.k, count(*)` 526-572 ms -> 28-34 warm, 580-597 -> 431-458 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3089's census row
+
+### THE CHANGE (`undirected-far-tally.ts`, new; called by item 3096's tally in `grouped-hop.ts` ahead of its per-edge walk)
+
+Item 3096 bumped the far vertex's group once per edge, 1.6M bumps through `bothBuckets`.
+
+- WEIGHTS. `w[z]` = matches ending at `z`, over each admitted start `s`: `s`'s out-neighbours (the `>` CSR) plus its
+  in-neighbours (the `<` CSR) other than `s` itself. So an undirected self-loop counts ONCE, `expand`'s rule and item
+  3096's.
+- ORDER. First-seen group order is this tally's PINNED contract (item 1313; `paged-count`;
+  `grouped-hop-rel-variable`'s "IN ORDER" case), and a group's key value is its first-seen member. Weights carry no
+  order, so the groups are OPENED by a discovery walk: the same per-edge walk, in the same start order, opening groups
+  at weight 0 and stopping once every group with a non-zero weight is open (`G`, counted by a probe `groupIndex` over
+  the eligible far vertices). Then each far vertex's weight is bumped into its open group. A few starts see all 98
+  groups here.
+- DECLINED to the per-edge walk: a start-keyed tally, a pair test, a far INLINE GATE (it could raise, and which error
+  surfaces is an order question; a tally cannot decline mid-run), a type that is not exactly one, and a NARROW start on
+  a cold CSR (`EDGE_DRIVEN_MIN_COVERAGE`, item 2005's build rule).
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds; PRE = without the call)
+
+```text
+                                                      PRE cold / warm            POST cold / warm
+    (a:P)-[:E]-(z:P) RETURN z.k, count(*)          589.9/572.1  596.5/525.5     450.6/28.5  431.1/28.6
+    (a)-[:E]-(z:P)   RETURN z.k, count(*)          579.7/560.2  590.2/528.6     458.1/27.4  437.4/33.5
+    (a:P)-[:E]-(z)   RETURN a.k, count(*)  (ctl)   252.6/235.3  257.3/225.9     253.1/230.0 277.7/237.8
+    (a:X)-[:E]-(z:P)  (empty start: declined)        8.9/0.0      9.1/0.0         9.0/0.0     8.9/0.0
+```
+
+NEXT, PRICED NOT TAKEN: the START-keyed undirected twin (~230 ms, the control above) is item 3101/3102's count-then-add
+over the two tables, with the self-loop skipped in the in table.
+
+### TEETH
+
+The existing grouped suites (1,007 tests) already reach it:
+
+| Mutant                                       | Failures (existing suites) |
+| -------------------------------------------- | -------------------------- |
+| self-loop counted twice                      | 6                          |
+| in table skipped                             | 8                          |
+| no discovery (groups opened in vertex order) | 6, the order pins          |
+| far label ignored                            | 4                          |
+
+A new file, `undirected-far-tally.test.ts` (6 tests), runs on a MIXED fixture: self-loops, duplicate edges, a two-type
+edge, absent keys, a second type, a sorted page. Its IN-ORDER oracle is the same query with an always-true far inline
+gate (`z WHERE z.n IS NULL OR z.n IS NOT NULL`). That keeps the SAME tally (same anchor, same start order) but
+declines the weights, so rows compare positionally.
+
+| Mutant                          | Failures (new file)                                                                                                                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| self-loop counted twice         | 5                                                                                                                                                                  |
+| no discovery                    | 5                                                                                                                                                                  |
+| far label ignored               | 3                                                                                                                                                                  |
+| weights never used              | 0, expected: the route mutant, answer-equivalent; the timing is its evidence                                                                                       |
+| discovery stops one group short | 0, equivalent: the last group discovered is last in first-seen order either way; only its representative could differ, and value-equivalent keys print identically |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8740 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3105: SHIPPED (~30x element page, ~11x output-column pages, warm, TS GQL; MIXED schema) — a ONE-hop ordered page is answered off the level walk (items 2920 / 2922 / 3094 at one segment): `MATCH (a:P)-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 10` 1,380-1,385 ms -> 39-45 warm, 1,574 -> 254-256 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3094's "ONE HOP IS NOT TAKEN" and item 3089's census row
 
 ### THE CHANGE (`hop1-level-page.ts`, new; AHEAD of `detectHopProjection` in the `hopProjection` slot, via `orRows`)
@@ -134982,7 +135041,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
     2030.3  2h sum(a.n + z.n)                        TAKEN here (55)
     1220.5  1h RETURN z ORDER BY z.n LIMIT 10        TAKEN item 3105 (41, mixed)
      976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)
-     913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433)
+     913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433); item 3106 (30, mixed)
      836.8  1h WHERE a.n > z.n a.k count             TAKEN item 3097 (311)
      418.0  1h count(DISTINCT a.k + z.k)             TAKEN item 3103 (54, mixed)
      387.8  2h middle WHERE b.k = 1 count            TAKEN item 3098 (33)

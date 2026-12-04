@@ -61,6 +61,7 @@ import {
   refsOnlyVar,
   sortGroupRows,
 } from './shortcuts.js';
+import { tallyUndirectedFar } from './undirected-far-tally.js';
 import { isNullish, propOf } from './values.js';
 
 /**
@@ -531,6 +532,8 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
    * `MATCH (a:P)-[:E]-(z:P) RETURN z.k, count(*)` read 913 ms at 200,000 nodes / fanout 8.
    */
   const both = rel.direction === 'both';
+  // Item 3106: the undirected FAR-keyed count, with no pair test and no inline gate, can be weighted per far vertex.
+  const farTallyShape = both && !onStart && pair === undefined && gate === undefined;
   const farLabel = far.label;
 
   const adjacency: Adjacency = {
@@ -614,8 +617,18 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
 
       add(keyOf(keyedNode), 1, keyedNode);
     };
+    const tallied = tallyUndirectedFar({
+      graph,
+      types,
+      startLabel,
+      farLabel: farPb,
+      gated: !farTallyShape,
+      keyOf,
+      groups,
+      walk: (v, visit) => walkBothBuckets(v, adjacency, visit),
+    });
 
-    for (const v of candidateVertexSource(graph, startLabel)) {
+    for (const v of tallied ? [] : candidateVertexSource(graph, startLabel)) {
       const byType = both ? undefined : index.get(v.id);
 
       if (!both && byType === undefined) {
