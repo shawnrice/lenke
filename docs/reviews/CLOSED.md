@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3128: SHIPPED (~2x, TS GQL; MIXED schema) — a two-hop `sum(r.p ± s.q)` over the two RELATIONSHIPS' properties is distributed over the middle vertex: `MATCH (a:Q)-[r:F]->(b)-[s:F]->(z) RETURN sum(r.w + s.w)` 326-350 ms -> 161-167, at 200,000 nodes / fanout 8; identical answers. Item 3124's census row
+
+### THE CHANGE (`edge-sum-distributed.ts`, new; AHEAD of `detectMultiHopAggregate` in the `multiHopAggregate` slot)
+
+Each walk pairs one edge `r` into `b` with one edge `s` out of `b`, so
+`Σ (r.p ± s.q) = Σ_b [ R(b) · out(b) ± in(b) · S(b) ]`. Here `R` / `in` are the sum and count of `r.p` over `b`'s
+admitted first-hop edges, and `S` / `out` the same for `s.q` over its second-hop edges: one pass over each middle's two
+buckets, with labels tested on the ends. Also admitted: `sum(r.p)` or `sum(s.q)` alone, either hop direction, labels on
+any position. A `b` self-loop serves as both `r` and `s`, the engine's walk semantics (item 3104).
+
+- NULL: a NULL or absent value drops its edge from that side's sum AND count, which drops exactly the walks whose value
+  is NULL (`r.w + s.w` is NULL when either side is), as `sum` does.
+- Declined (`null`): any other non-safe-integer value, `Σ |terms| > 2^53`, and an EMPTY result, whose answer is the
+  general path's.
+
+PLACEMENT, FOUND THE HARD WAY. First wired in `chainFoldedAggregate` beside item 3089's node-end twin: never reached,
+because `multiHopAggregate`, consulted much earlier, answered the shape per walk.
+
+A PROBE THAT LIED. A `console.log` inserted to prove the rung fired was itself never inserted: the formatter had
+reflowed the anchor line, and the insertion had no assert. So "0 fired" read as "not reached" through three rounds of
+slot debugging. Printing the composed slot's SOURCE settled it. Every probe insertion now asserts its anchor.
+
+### MEASURED (census row alone, two rounds)
+
+```text
+                                        PRE           POST
+    2h sum(r.w + s.w) edge props       349.6 325.7   166.9 161.1
+    3h count DISTINCT z (ctl)           75.1  62.7    70.7  68.9
+```
+
+The remaining ~150 ms is `sideOf`: two bucket lookups and a set walk per middle over all 200,000 middles, plus a
+property read and label test per edge. A typed-array form needs a per-edge vertex index (`Map.get`), no cheaper, and
+item 3119 measured per-vertex bucket walks against the type bucket.
+
+### TEETH (`packages/gql/src/edge-sum-distributed.test.ts`, new, 8 tests)
+
+- Five shapes, each asserting the rung ANSWERS and equals the general path (oracle: the same text with
+  `WHERE r IS NOT NULL`, which the rung refuses).
+- A SOME-NULL graph the rung must answer; an ALL-NULL graph it must decline.
+- Four decline pins: a product, a node property, a WHERE, a group key.
+
+THE NULL RULE CHANGED UNDER A SURVIVING MUTANT. The first draft DECLINED any NULL. Its "NULL skipped" mutant survived
+because it is the correct semantics, not because the test was weak: dropping a NULL edge drops exactly its NULL walks.
+The rung now answers that case.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| cross terms swapped                    | 5        |
+| end label ignored                      | 5        |
+| first hop direction flipped            | 5        |
+| second term's sign ignored             | 2        |
+| a NULL edge still counted              | 2        |
+| NULL declines (the first draft's rule) | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8842 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3127: SHIPPED (~5x warm, TS GQL) — a narrow-seed reachability query builds the CSR on its SECOND ask (item 1889's policy) instead of staying on the per-vertex adjacency arm forever: `MATCH (a:P {k: 1})-[:E]->{1,3}(z) RETURN count(DISTINCT z)` 193-198 ms -> 37 warm, `{1,2}` 61-62 -> 32-36, first runs unchanged, at 200,000 vertices / fanout 8; identical answers. Item 3124's census row
 
 ### THE DEFECT
@@ -134296,7 +134353,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8829 / 0; gremli
 
 ```text
    3310.9  multi-type 2h z.k grouped            TAKEN here (20)
-    353.3  2h sum(r.w + s.w) edge props
+    353.3  2h sum(r.w + s.w) edge props         TAKEN item 3128 (164)
     273.3  undirected 2h count                  TAKEN item 3125 (16)
     154.8  multi-type 1h count                  (not a level-walk shape; unchanged)
     126.1  vl 1..3 DISTINCT z count             TAKEN item 3127 (37 warm)

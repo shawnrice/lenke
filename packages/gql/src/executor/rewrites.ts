@@ -94,6 +94,7 @@ import {
 import { detectCountShortcut } from './count-shortcut.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
+import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import {
@@ -3784,7 +3785,12 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     hop2PagedProjection: detectHop2PagedProjection(fast, clauses),
     chainPagedProjection: detectChainPagedProjection(fast, clauses),
     hopAggregate,
-    multiHopAggregate: detectMultiHopAggregate(fast, clauses),
+    // Item 3128: a two-hop sum over the two RELATIONSHIPS' properties, distributed over the middle vertex, ahead of the
+    // per-walk aggregate that answered it (353 ms); a run-time decline falls through to it.
+    multiHopAggregate: orRows(
+      detectEdgeSumDistributed(fast, clauses),
+      detectMultiHopAggregate(fast, clauses),
+    ),
     distinctProjection: detectDistinctProjection(fast, clauses),
     nodeDistinctProjection: detectNodeDistinctProjection(fast, clauses),
     distinctCount,
