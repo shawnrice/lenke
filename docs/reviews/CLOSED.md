@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3108: SHIPPED (~17x warm, TS GQL; MIXED schema) — the one-hop grouped count under `WHERE a.p = z.q` compares INTERNED key ids off the CSR instead of evaluating the `WHERE` per edge: `MATCH (a:P)-[:E]->(z:P) WHERE a.k = z.k RETURN z.k, count(*)` 430-440 ms -> 22-28 warm, 544-597 -> 195-206 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3089's census row
+
+### THE CHANGE (`key-equality-tally.ts`, new; tried by item 3096's tally after item 3106's far tally)
+
+Item 3097 evaluated the two-end `WHERE` per edge through the general evaluator. Here each end's property is read once
+per vertex and interned in ONE map shared by both ends. The single-type CSR is scanned in CANDIDATE-START order and a
+group is bumped only on a matching edge.
+
+FIRST-SEEN ORDER IS UNCHANGED (the tally's pinned contract): for one type, a start's CSR range lists its bucket in the
+bucket's own order (`buildCsr` reads the same set), so the matches are met exactly as the per-edge walk meets them.
+
+`=` AS ID EQUALITY, only where they agree. Interned: numbers, strings and booleans. `Map` keys by SameValueZero, so
+`0` and `-0` share an id (`0 = -0` is TRUE) and `1` and `'1'` do not (a cross-type `=` is never TRUE). A NULL or absent
+value gets no id (`null = x` is NULL), and NaN gets none (`NaN = NaN` is not TRUE). Any other value (a temporal, a list,
+a record) DECLINES the run to the per-edge walk, since structural `=` there is not id equality.
+
+DECLINED statically:
+
+- an undirected hop;
+- more than one type;
+- an inline gate on the keyed end. The walk evaluates it BEFORE the pair test, on edges this scan skips, so a raising
+  gate's error would move.
+
+DECLINED at run time: a cold CSR under a narrow start label (item 2005's rule with `EDGE_DRIVEN_MIN_COVERAGE`).
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                              PRE cold / warm            POST cold / warm
+    WHERE a.k = z.k RETURN z.k, count(*)                   597.0/438.3  543.6/436.5     198.2/23.6  194.5/27.9
+    WHERE a.k = z.k RETURN a.k, count(*)                   569.6/440.2  574.2/429.9     205.7/22.5  195.7/23.3
+    WHERE a.n > z.n RETURN a.k, count(*)  (ctl, declined)  557.5/445.7  547.6/437.4     553.9/466.5 564.7/455.9
+    (a:X) start, an empty label                             10.9/0.0     10.9/0.0        11.2/0.0    10.8/0.0
+```
+
+The control's +4% is inside this row's run-to-run spread. Its only new work is one declining call per run.
+
+STILL OPEN: `WHERE a.n > z.n` (an ORDER comparison per edge, ~450 ms mixed) is not an id test. A per-edge numeric compare
+off two `Float64Array`s, in the same CSR scan, would be its analogue.
+
+### TEETH (`packages/gql/src/key-equality-tally.test.ts`, new, 17 tests)
+
+Oracle, IN ORDER: `WHERE a.p = z.q AND a.p = a.p`. It means the same thing (a NULL or NaN start key makes both not
+TRUE), is not a bare equality, and so keeps the same tally on its per-edge pair test. A run-time throw showed every
+fast text reaching the scan except `(a)-[:E]->(z:Q)` (item 3097's `sameOrNoFarLabel` keeps that one off this tally),
+and no oracle reaching it. The fixture's keys mix numbers, numeric strings, booleans, `0` / `-0`, NaN, stored NULLs and
+absent keys; a second graph holds two EQUAL lists joined by edges.
+
+A DEGENERATE FIXTURE, CAUGHT BY A SURVIVING MUTANT. The first draft's edges ran `i -> (i + 11j) % 44` over a key table
+of length 11. Since 44 = 4 x 11, every edge stayed inside one key class, `a.k = z.k` held on every edge in BOTH
+directions, and a direction mutant survived. This is the functional-generator class CLAUDE.md warns about, in a test
+fixture. Edges are now LCG-drawn, plus same-key edges in one direction only.
+
+Mutants, 16G cap:
+
+| Mutant                       | Failures                                                                                                                                |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| NaN gets an id               | 7                                                                                                                                       |
+| wrong direction              | 6 (0 on the degenerate fixture)                                                                                                         |
+| objects interned by identity | 3 (0 before the equal-list pair)                                                                                                        |
+| far label ignored            | 3                                                                                                                                       |
+| keyed on the far end always  | 2 (0 before an ELEMENT key was tested)                                                                                                  |
+| separate maps per side       | 1                                                                                                                                       |
+| null / absent get an id      | 0, EQUIVALENT: `typeof null === 'object'` then fails the primitive test, so the run declines to the per-edge walk and answers correctly |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8763 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3107: SHIPPED (~5x / ~9.5x warm, TS GQL; MIXED schema) — the UNDIRECTED one-hop grouped count keyed on the START counts each start's matches, then gates, keys and adds once (item 3101's count-then-add); on a second ask the count comes off BOTH CSR tables with a far-label mask (item 3102's route): `MATCH (a:P)-[:E]-(z) RETURN a.k, count(*)` 228-236 ms -> 43 warm, `(a:P)-[:E]-(z:P)` 495-504 -> 53, at 200,000 nodes / fanout 8; cold first runs FASTER too (250-263 -> 176-213, 556-560 -> 440-460); rows identical IN ORDER. Item 3106's "NEXT, PRICED NOT TAKEN"
 
 ### THE CHANGE (`grouped-hop.ts`)

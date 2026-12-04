@@ -43,6 +43,7 @@ import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
+import { keyEquality, tallyKeyEquality } from './key-equality-tally.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { columnName, objectKeyInterner } from './rows.js';
 import { asTruth } from './scalars.js';
@@ -489,6 +490,16 @@ const countFarMatches = (
   return n;
 };
 
+/** Item 3108's static shape: a DIRECTED hop, no inline gate, and a `WHERE` that is exactly `a.p = z.q`. */
+const directedKeyEquality = (
+  both: boolean,
+  noGate: boolean,
+  where: Expr | undefined,
+  startVar: string | undefined,
+  farVar: string | undefined,
+): ReturnType<typeof keyEquality> =>
+  !both && noGate ? keyEquality(where, startVar, farVar) : undefined;
+
 /**
  * Which undirected arm an undirected tally takes: item 3106's far weights (far key, no pair test, no inline gate) or
  * item 3107's start count (start key, no pair test). Its own function for the detector's complexity gate.
@@ -673,6 +684,14 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     pair === undefined,
     gate === undefined,
   );
+  // Item 3108: a directed `WHERE a.p = z.q`, with no inline gate, is compared on interned ids off the CSR.
+  const eq = directedKeyEquality(
+    both,
+    gate === undefined,
+    shape.match.where,
+    start.variable,
+    far.variable,
+  );
   const farLabel = far.label;
 
   const adjacency: Adjacency = {
@@ -767,16 +786,28 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
           }
         }
       : undefined;
-    const tallied = tallyUndirectedFar({
-      graph,
-      types,
-      startLabel,
-      farLabel: farPb,
-      gated: !farTallyShape,
-      keyOf,
-      groups,
-      walk: (v, visit) => walkBothBuckets(v, adjacency, visit),
-    });
+    const tallied =
+      tallyUndirectedFar({
+        graph,
+        types,
+        startLabel,
+        farLabel: farPb,
+        gated: !farTallyShape,
+        keyOf,
+        groups,
+        walk: (v, visit) => walkBothBuckets(v, adjacency, visit),
+      }) ||
+      tallyKeyEquality({
+        graph,
+        eq,
+        forward: out,
+        types,
+        startLabel,
+        farLabel: farPb,
+        onStart,
+        keyOf,
+        add,
+      });
 
     for (const v of tallied ? [] : candidateVertexSource(graph, startLabel)) {
       const byType = both ? undefined : index.get(v.id);
