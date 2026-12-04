@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3081: SHIPPED (4-13x, TS Gremlin) — item 3080's suffix walk count takes ONE hop too, ahead of item 3062's per-member fold: `group().by(k).by(out().count())` 82-89 ms -> 18-20, `.by(both().count())` 239-251 -> 18-19, `.by(in().count())` 121-126 -> 18-29, at 200,000 vertices / fanout 8; identical maps. Item 3080's own NEXT
+
+### THE CHANGE (`groupEdgeValues`, `group-edge-values.ts`)
+
+`groupChainCount` is tried FIRST, with its floor lowered from two hops to one. Where it declines (a multi-type graph,
+a member without a slot), item 3062's fold answers exactly as before, so its multi-type exactness is kept. Edge steps
+(`outE().count()`) are not vertex hops and keep the fold: 82-90 ms either way.
+
+A per-vertex `outE(T).count()` equals `out(T).count()`, one walk per adjacent edge, so it could take the same table.
+Not taken here.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                   PRE (r1 / r2)     POST (r1 / r2)
+    group().by(k).by(out().count())                 88.8 /  82.4     17.5 / 19.7
+    group().by(k).by(both().count())               239.1 / 250.7     18.3 / 19.0
+    group().by(k).by(in().count())                 126.0 / 121.4     29.3 / 17.6
+    group().by(k).by(outE().count())  (ctl, fold)   85.5 /  82.5     90.1 / 88.4
+```
+
+### TEETH (`group-edge-values.test.ts`)
+
+Item 3080's matrix gains three one-hop chains (`out(E)`, `both(E)`, untyped `in()`). On the single-type fixture,
+`groupChainCount` itself is asserted to answer. "`groupEdgeValues` answers" could not tell the two routes apart: the
+FLOOR mutant SURVIVED that assertion, because the fold answers one hop too.
+
+Mutants, 16G cap:
+
+| Mutant                | Failures                                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| floor back at two     | 12                                                                                           |
+| chain not tried first | survives (the fold answers identically; a speed-only precedence, pinned by the timing above) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7820 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3080: SHIPPED (150-600x, TS Gremlin) — `group().by(<key>).by(<two or more vertex hops>.count())` sums each member's SUFFIX WALK COUNT from the slot tables: `group().by(k).by(out().out().count())` 3,325-3,330 ms -> 21-22, `.by(both().both().count())` 13,263-13,908 -> 22-23, at 200,000 vertices / fanout 8; identical maps. Item 3077's census row
 
 ### THE CHANGE
@@ -134175,7 +134212,7 @@ and sums `W_0(member)` per bucket. Item 3015's member loop is untouched.
     group().by(k).by(out().count())  (ctl)         93.6 /    86.0      92.7 / 98.6
 ```
 
-NEXT, CHEAP: the ONE-hop control (item 3062's per-member fold, ~93 ms) is now slower than the two-hop form. Lowering
+~~NEXT, CHEAP~~ TAKEN item 3081: the ONE-hop control (item 3062's per-member fold, ~93 ms) is now slower than the two-hop form. Lowering
 `groupChainCount`'s floor to one hop, ahead of that fold for a bare count, should take it.
 
 ### TEETH (`group-edge-values.test.ts`, 48 new tests)

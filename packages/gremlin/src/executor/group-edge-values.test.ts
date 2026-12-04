@@ -31,7 +31,7 @@ import {
   traversal,
   values,
 } from '../index.js';
-import { groupEdgeValues } from './group-edge-values.js';
+import { groupChainCount, groupEdgeValues } from './group-edge-values.js';
 import { newContext } from './runtime.js';
 
 // `twoLabel` (item 3080): without the two-label edge, the slot-table count routes take every hop shape.
@@ -375,6 +375,10 @@ describe('item 3075: a vertex-hop min / max from the dense neighbour table keeps
 
 describe('item 3080: group().by(key).by(<two or more vertex hops>.count()) from suffix walk counts', () => {
   const chains: [string, () => ReturnType<typeof out>[]][] = [
+    // Item 3081: ONE hop too.
+    ['out(E)', () => [out('E')]],
+    ['both(E)', () => [both('E')]],
+    ['in()', () => [in_()]],
     ['out(E).out(E)', () => [out('E'), out('E')]],
     ['out(E).in(E)', () => [out('E'), in_('E')]],
     ['both(E).both(E)', () => [both('E'), both('E')]],
@@ -410,6 +414,16 @@ describe('item 3080: group().by(key).by(<two or more vertex hops>.count()) from 
 
             if (!twoLabel) {
               expect(groupEdgeValues(effectivePlan(fast, g, false), g, newContext())).toBeDefined();
+              // Item 3081: the SUFFIX COUNT answers, one hop included (the fold would answer one hop too).
+              expect(
+                groupChainCount(
+                  traversal(...chain(), count()).steps,
+                  { kind: 'key', key: 'k' },
+                  undefined,
+                  g,
+                  newContext(),
+                ),
+              ).toBeDefined();
             }
           });
         }

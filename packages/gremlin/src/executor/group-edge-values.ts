@@ -129,12 +129,12 @@ const foldAdjacent = (
 };
 
 /**
- * Item 3080: `group().by(<key>).by(<two or more vertex hops>.count())` — each member's count is its suffix walk count
+ * Item 3080: `group().by(<key>).by(<vertex hops>.count())` (two or more; item 3081: one too) — each member's count is its suffix walk count
  * (`suffixWalkCounts`), summed per bucket. Keys, buckets and their order are `groupEdgeValues`' own; a member with no
  * slot, or a graph the counts decline, falls back to the generic pipeline (`undefined`). Exact integers, so the sum is
  * the generic count.
  */
-const groupChainCount = (
+export const groupChainCount = (
   steps: Plan['steps'],
   keyBy: By,
   label: string | undefined,
@@ -145,7 +145,7 @@ const groupChainCount = (
   const hops = steps.slice(0, -1);
 
   if (
-    hops.length < 2 ||
+    hops.length < 1 ||
     last?.kind !== 'count' ||
     !bare(last) ||
     !hops.every(
@@ -220,10 +220,18 @@ export const groupEdgeValues = (
     return undefined;
   }
 
+  // Item 3081: the suffix walk count FIRST, for one hop too: it measured 21 ms where item 3062's per-member fold read
+  // ~93 for `out().count()`. Where it declines (a multi-type graph, a member without a slot), the fold answers.
+  const chained = groupChainCount(valueBy.plan.steps, keyBy, head.label, graph, ctx);
+
+  if (chained !== undefined) {
+    return chained;
+  }
+
   const fold = valueFoldOf(valueBy.plan.steps);
 
   if (fold === undefined) {
-    return groupChainCount(valueBy.plan.steps, keyBy, head.label, graph, ctx);
+    return undefined;
   }
 
   const { reducer } = fold;
