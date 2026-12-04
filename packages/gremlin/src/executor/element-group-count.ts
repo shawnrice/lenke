@@ -13,7 +13,7 @@
  * order. By induction from the starts (scanned in candidate order, each once), each level `Map`'s insertion order is
  * the generic first-seen order, and the tally (`tallyWeightedGroupCount`, groupCount's own rules) keeps it.
  *
- * Declined: a `by`, a side-effect `groupCount('x')`, edge hops, any other step.
+ * Declined: a non-key or second `by` (item 3077 admits one `by(k)`), a side-effect `groupCount('x')`, edge hops, any other step.
  */
 import type { Graph, Vertex } from '@lenke/core';
 
@@ -21,6 +21,7 @@ import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { tallyWeightedGroupCount } from './projection.js';
+import { NO_VALUE } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 type VertexHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
@@ -151,11 +152,18 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
   const head = headOf(plan.steps);
   const last = plan.steps[plan.steps.length - 1];
 
+  const bys = last?.kind === 'groupCount' ? (last.bys ?? []) : [];
+  // Item 3077: ONE property `by(k)` too. A key first appears with the first-seen VERTEX carrying it (a vertex seen
+  // before carried the key before), so tallying each reached vertex's key in vertex first-seen order keeps the generic
+  // key order. A missing key is `evalBy`'s NO_VALUE (`Object.hasOwn`), which the tally drops.
+  const [by] = bys;
+  const key = by?.kind === 'key' && bys.length === 1 ? by.key : undefined;
+
   if (
     head === undefined ||
     last?.kind !== 'groupCount' ||
-    !bare(last) ||
-    (last.bys?.length ?? 0) !== 0 ||
+    !bare(last, ['bys']) ||
+    (bys.length !== 0 && key === undefined) ||
     last.by !== undefined
   ) {
     return undefined;
@@ -167,9 +175,19 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
     return undefined;
   }
 
-  return [
-    tallyWeightedGroupCount(
-      denseOrderedWeights(graph, head.label, hops) ?? walkWeights(graph, head.label, hops),
-    ),
-  ];
+  const weights =
+    denseOrderedWeights(graph, head.label, hops) ?? walkWeights(graph, head.label, hops);
+
+  return [tallyWeightedGroupCount(key === undefined ? weights : keyedWeights(weights, key))];
+};
+
+const keyedWeights = function* (
+  weights: Iterable<readonly [Vertex, number]>,
+  key: string,
+): Iterable<readonly [unknown, number]> {
+  for (const [v, ways] of weights) {
+    const props = v.properties;
+
+    yield [Object.hasOwn(props, key) ? props[key] : NO_VALUE, ways];
+  }
 };

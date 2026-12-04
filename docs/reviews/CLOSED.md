@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3077: SHIPPED (~9x, TS Gremlin) — item 3011's walk-weighted groupCount admits ONE property `by(k)`: `both().both().groupCount().by(k)` 13,963-14,071 -> 1,570-1,629 ms, `out().out().groupCount().by(k)` 136-144 -> 107-121, at 200,000 vertices / fanout 8; identical maps, keys in order. NEW CENSUS `packages/native/gremlin-census-3077.ts`
+
+### THE CENSUS (17 composite shapes near items 3066-3076; each row isolated, `ONLY=<substr>`, ms)
+
+```text
+     365.7  out().order().by(n).range(5,15)                  (item 3073 declines range)
+    5327.2  out().out().order().by(k).by(n).limit(10)         (item 3073 takes one by)
+      23.4  out().out().order().by(n,desc).limit(10).values(n)
+     207.5  out().out().values(n).dedup().count()
+   14046.4  both().both().groupCount().by(k)                  TAKEN here (1,600)
+     979.4  out().where(out().count().is(gt(5))).values(n).sum()
+      10.5  repeat(out()).times(3).values(n).max()
+     167.9  outE().inV().values(n).sum()
+     248.7  coalesce(out(), in()).values(n).max()
+    3013.0  out().choose(has(k,1), out(), in()).count()
+     681.4  out().union(values(n), values(k)).sum()
+    3359.2  group().by(k).by(out().out().count())
+    5296.2  out().local(out().values(n).fold()).count()
+     308.6  out().group().by(k).by(values(n).mean())
+     160.7  out().out().groupCount().by(k)
+      44.4  out().has(k,1).out().values(n).sum()
+     569.7  coalesce(out().has(k,1), constant(0)).count()
+```
+
+### THE EQUIVALENCE (`elementGroupCount`, `packages/gremlin/src/executor/element-group-count.ts`)
+
+Item 3011 tallies reached VERTICES from per-level walk weights in generic first-seen order. A key first appears in the
+generic stream with the first-seen vertex carrying it: a vertex seen earlier carried the key earlier. So tallying each
+reached vertex's key, in vertex first-seen order and weighted by its walks, gives the generic key order and counts.
+
+A missing key is `evalBy`'s `NO_VALUE` (`Object.hasOwn`), which `tallyWeightedGroupCount` drops. A null or a string is
+a key like any other. One key `by` only; a traversal `by` still declines.
+
+A BUG CAUGHT BY THE ROUTE ASSERTION: `bare(last)` declines a step with a populated `bys`, so the rung was silently off
+with every answer still equal. It is now `bare(last, ['bys'])`. Item 3067's lesson again: assert the rung is TAKEN, and
+on the EFFECTIVE plan, since the builder's raw plan differs.
+
+### WHAT IS LEFT ON THIS ROW
+
+`both` declines `denseOrderedWeights` and takes the `walkWeights` Map. Item 3075 measured that the table order equals
+the iterator order for `both` (out table, then in table), which is the premise a dense ordered `both` would need. Not
+taken here.
+
+### MEASURED (median of 3 warm reps, each row ALONE in its own process, two order-alternated rounds)
+
+```text
+                                          PRE (r1 / r2)        POST (r1 / r2)
+    both().both().groupCount().by(k)     14071.4 / 13963.0    1570.2 / 1629.0
+    out().out().groupCount().by(k)         136.0 /   144.1     120.8 /  107.3
+```
+
+### TEETH (`element-group-count.test.ts`, 33 new tests)
+
+A low-cardinality key `k` with missing values, nulls and a string. Eight chains (`both`, untyped, multi-label, three
+hops) × two heads × two fixtures, each asserting the rung is TAKEN (on the effective plan) and comparing ordered entries
+against an `identity()` oracle. The gate test's "declines a by" row now uses a traversal `by`.
+
+Mutants, 16G cap:
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| missing key kept as undefined | 31       |
+| weights ignored               | 31       |
+| key order reversed            | 30       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7506 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3076: SHIPPED (1.7-10x, TS Gremlin) — item 3075's dense neighbour `min` / `max` now serves `local(…)` and `project().by(…)` too (`localEdgeReduceOf`): `V().local(out().values(n).max()).sum()` 377-382 -> 64-73 ms, `project(a).by(both().values(n).min())` 984-1,006 -> 95-98, `out().local(out().values(n).max()).sum()` 953-991 -> 553-566, at 200,000 vertices / fanout 8; identical answers. A one-vertex `V(id).local(…)` stays 0.02 ms
 
 ### THREE CONSTRAINTS, EACH MET SEPARATELY

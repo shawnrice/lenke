@@ -7,7 +7,19 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { V, both, groupCount, hasLabel, identity, in_, out, toArray, traversal } from '../index.js';
+import {
+  V,
+  both,
+  effectivePlan,
+  groupCount,
+  hasLabel,
+  identity,
+  in_,
+  out,
+  toArray,
+  traversal,
+  values,
+} from '../index.js';
 import { elementGroupCount } from './element-group-count.js';
 
 const build = (twoType = true): Graph => {
@@ -15,7 +27,25 @@ const build = (twoType = true): Graph => {
 
   // Ids inserted in a SHUFFLED order, so candidate order is not id order.
   for (const i of Array.from({ length: 30 }, (_, j) => (j * 11) % 30)) {
-    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+    // Item 3077: `k` is a LOW-cardinality key (so key order is not vertex order) with missing values, nulls and a string.
+    const kOf = (): unknown => {
+      if (i % 5 === 2) {
+        return undefined;
+      }
+
+      if (i % 7 === 3) {
+        return null;
+      }
+
+      return i % 11 === 4 ? 'x' : i % 4;
+    };
+    const k = kOf();
+
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+      properties: k === undefined ? { n: i } : { n: i, k },
+    });
   }
 
   let e = 0;
@@ -99,12 +129,49 @@ describe('a vertex-keyed groupCount over vertex hops (item 3011)', () => {
 
   test('the gate declines a by(), a side-effect key, an edge hop, and another step', () => {
     for (const t of [
-      traversal(V(), out('E'), groupCount().by('n')),
+      traversal(V(), out('E'), groupCount().by(traversal(values('n')))),
       traversal(V(), out('E'), groupCount({ by: 'n' })),
       traversal(V(), out('E'), identity(), groupCount()),
       traversal(V(), groupCount()),
     ]) {
       expect(elementGroupCount(t, new Graph())).toBeUndefined();
     }
+  });
+});
+
+describe('a property-keyed groupCount().by(k) over vertex hops (item 3077)', () => {
+  const ordered = (rows: readonly unknown[]): [unknown, unknown][] => [
+    ...(rows[0] as Map<unknown, unknown>),
+  ];
+
+  for (const [gn, graph] of [
+    ['', build()],
+    ['[one type] ', build(false)],
+  ] as const) {
+    for (const [name, chain] of chains) {
+      for (const [hn, head] of [
+        ['V()', () => [V()]],
+        ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+      ] as const) {
+        test(`${gn}${hn}.${name}.groupCount().by(k): keys IN ORDER and counts`, () => {
+          const fast = traversal(...head(), ...chain(), groupCount().by('k'));
+          const slow = traversal(...head(), ...chain(), identity(), groupCount().by('k'));
+
+          expect(elementGroupCount(effectivePlan(fast, graph, false), graph)).toBeDefined();
+          expect(ordered(toArray(fast, graph))).toEqual(ordered(toArray(slow, graph)));
+        });
+      }
+    }
+  }
+
+  test('not vacuous: several keys including null and a string, a missing key dropped', () => {
+    const rows = ordered(
+      toArray(traversal(V(), out('E'), out('E'), groupCount().by('k')), build()),
+    );
+    const keys = rows.map(([k]) => k);
+
+    expect(keys).toContain(null);
+    expect(keys).toContain('x');
+    expect(keys.length).toBeGreaterThan(4);
   });
 });
