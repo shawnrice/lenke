@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3171: SHIPPED (~3.4x, TS Gremlin; an equivalent-spelling gap) — `<element step>.values(k).groupCount()` is folded to `<element step>.groupCount().by(k)` (`foldValuesGroupCount`, inside `normalizeValuesKeyBy`): `out().values(k).groupCount()` 106-123 ms -> 32.7-32.9 warm (242-244 -> 204-210 cold), level with the `by` spelling (31.7-32.2), at 200,000 vertices / fanout 8; identical maps, keys in the same order. Found under census 3168's `outE().values(w).groupCount()` row (137 ms), which item 3132 had already levelled with its `by` twin and which stays at the edge histogram's own cost
+
+### THE IDENTITY
+
+It is item 2958's identity, run in the other direction. Over an ELEMENT:
+
+- `values(k)` emits the stored value whole (a list is not unfolded, a stored null IS emitted) or nothing;
+- `by(k)` reads `hasOwn(bag, k) ? bag[k] : NO_VALUE`, and `groupCount` skips NO_VALUE.
+
+A probe over a list, `null`, `'1'` / `1` / `true`, `±0`, a float and a missing key gave the identical map in the
+same key order. The `by` spelling rides item 3150's CSR rung (`elementGroupCount`); the `values` spelling took item
+2898's adjacency tally.
+
+Same exclusions as 2958:
+
+- the step before must produce ELEMENTS (`ELEMENT_STEPS`), because over a MAP `by(k)` reads the entry where `values(k)`
+  does not;
+- a key on `Object.prototype` (`in` against `hasOwn`);
+- a multi-key `values`;
+- a modulated `groupCount`.
+
+FOUND IN PASSING, OPEN, not this item's: `elementMap().values('k')` crashes with a raw `TypeError`
+(`'single' in props`, `projection.ts:620`) instead of a `LenkeError`. TinkerPop rejects `values()` on a map too, so an
+error is right and its TYPE is not.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                                 PRE warm / cold        POST warm / cold
+    out().values(k).groupCount()                123.3/243.9 105.7/241.7   32.7/204.2  32.9/210.0
+    out().groupCount().by(k)  (ctl)              31.8/219.4  31.9/218.4   31.7/218.5  32.2/214.2
+    hasLabel(Q).outE().values(w).groupCount()    76.6/102.0  76.4/97.2    77.4/97.5   76.3/99.7    (also folds; flat)
+    outE().values(w).groupCount()               135.6/171.4 144.2/176.5  140.7/175.4 137.3/172.0   (also folds; flat)
+```
+
+### TEETH (`packages/gremlin/src/executor/values-group-count-fold.test.ts`, new, 5 tests)
+
+- Four shapes (one hop, a bare `V()`, a labelled two-hop chain, an edge property) against an `identity()` between the
+  steps, which blocks the fold.
+- Maps are compared WITH key order. Each asserts the folded plan has no `values` left and that the oracle keeps it.
+- Three must not fold: a prototype-named key (`toString`), a MAP frontier (`elementMap()`), and two keys.
+
+| Mutant              | Failures (with the groupCount step suites)                                                                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| fold off            | 4                                                                                                                                                   |
+| prototype guard off | 1                                                                                                                                                   |
+| multi-key admitted  | 1                                                                                                                                                   |
+| element guard off   | 1 (it SURVIVED while the non-element case was a second `values(k)`, which a `by(k)` misses too; the `elementMap()` frontier is what separates them) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8592 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3170: SHIPPED (>1000x, TS Gremlin) — `<pure prefix>.skip(n).count()`, and the open-ended `range(n, -1).count()`, answered as `max(0, <prefix>.count() - n)` (new `skipCountSplit` in `wholePlanShortcut`): `out().skip(10).count()` 161-166 ms -> < 0.05 warm (164-166 -> 1.4 cold), at 200,000 vertices / fanout 8; identical answers. Census 3168's row
 
 ### THE IDENTITY
@@ -134296,7 +134348,7 @@ The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with id
     333.2 / 469.0   out().values(n).math(_ * 2).sum()                 OPEN
     190.2 / 267.8   map(out().count()).sum()                          TAKEN item 3169 (25)
     172.2 / 170.1   out().skip(10).count()                            TAKEN item 3170 (< 0.05)
-    137.2 / 183.9   outE().values(w).groupCount()                     OPEN
+    137.2 / 183.9   outE().values(w).groupCount()                     at its rung's cost (item 3132); vertex twin TAKEN item 3171
      52.5 / 103.3   outE().has(w, 3).count()
      50.7 / 231.1   out().group().by(k).by(values(n).max())
      50.5 / 248.2   out().group().by(k).by(values(n).sum())

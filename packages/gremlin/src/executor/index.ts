@@ -2681,7 +2681,44 @@ const keyPositionBy = (by: By | undefined): By | undefined => {
  * entry, so the step right before must produce elements (`ELEMENT_STEPS`); and a prototype name differs (see
  * `valuesTraversalKey`). `group`'s VALUE `by` is a barrier over the members, a different thing, and is untouched.
  */
-export const normalizeValuesKeyBy = (plan: Plan): Plan => {
+export const normalizeValuesKeyBy = (plan: Plan): Plan => foldValuesGroupCount(valuesKeyBy(plan));
+
+/**
+ * Item 3171: `<element step>.values(k).groupCount()` IS `<element step>.groupCount().by(k)` — item 2958's identity in
+ * the other direction. Over an element, `values(k)` emits the stored value whole (a list is not unfolded, a stored
+ * null IS emitted) or nothing; `by(k)` reads `hasOwn(bag, k) ? bag[k] : NO_VALUE` and `groupCount` skips NO_VALUE. A
+ * probe over a list, `null`, `'1'` / `1` / `true`, `±0`, a float and a missing key gave the identical map with the
+ * same key order. The `by` spelling rides item 3150's CSR rung (`elementGroupCount`, 33 ms) where this one took item
+ * 2898's adjacency tally (111 ms) at 200,000 vertices / fanout 8. Same exclusions as 2958: the step before must
+ * produce ELEMENTS, and a key on `Object.prototype` differs (`in` against `hasOwn`).
+ */
+const foldValuesGroupCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex(
+    (s, i) =>
+      i > 0 &&
+      s.kind === 'values' &&
+      s.keys.length === 1 &&
+      !(s.keys[0] in Object.prototype) &&
+      bareStep(s, ['keys']) &&
+      ELEMENT_STEPS.has(steps[i - 1].kind) &&
+      steps[i + 1]?.kind === 'groupCount' &&
+      bareStep(steps[i + 1]),
+  );
+  const values = steps[at];
+
+  if (at === -1 || values.kind !== 'values') {
+    return plan;
+  }
+
+  return withSteps(plan, [
+    ...steps.slice(0, at),
+    { kind: 'groupCount', bys: [{ kind: 'key', key: values.keys[0] }] },
+    ...steps.slice(at + 2),
+  ]);
+};
+
+const valuesKeyBy = (plan: Plan): Plan => {
   const { steps } = plan;
   let changed = false;
   const next = steps.map((step, i): Step => {
