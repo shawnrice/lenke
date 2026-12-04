@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3185: SHIPPED (~80x warm, TS Gremlin) — a trailing bare `fold().count(local)` normalizes to `count()` (an arm of item 3178's `normalizeAggregateCapCount`): `V().out(E).values(n).fold().count(local)` 265-276 ms -> 3.3 warm (403-414 -> 71-89 cold), at 200,000 vertices / fanout 8; identical counts. Census 3183's row
+
+### THE CHANGE (`aggregate-cap-count.ts`, `foldCountLocal`)
+
+`fold()` collects the whole stream into ONE list, and `count(local)` is that list's length, so the pair is `count()`.
+A list-valued item stays one folded element, and an empty stream folds to `[]`, length 0. Both were probed equal
+before the change (`[4]` / `[4]` over list-valued properties, `[0]` / `[0]` over an empty stream). The old plan built
+a 1.6M-element array to measure it. A global `count()` after `fold()` is always 1 and stays as written.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    out().values(n).fold().count(local)    265.2/413.9 275.5/402.8   3.3/70.5  3.3/89.2
+    out().values(n).sum()  (ctl)             5.3/187.5   5.0/197.3   5.0/200.5  5.0/198.0
+```
+
+### TEETH (`packages/gremlin/src/executor/fold-count-local.test.ts`, new, 5 tests)
+
+- Four shapes against an `identity()` between `fold()` and `count(local)`, asserting that the rewrite happened or
+  not:
+  - a hop then `values`;
+  - list-valued properties;
+  - an empty stream;
+  - `unfold` before the fold.
+- A global `count()` after `fold()` is not rewritten and answers `[1]`.
+
+| Mutant                     | Failures (with the aggregate-cap-count suites) |
+| -------------------------- | ---------------------------------------------- |
+| a global count admitted    | 1                                              |
+| the fold arm disabled      | 4                                              |
+| the rewrite keeps the fold | 4                                              |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8681 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3184: SHIPPED (~3.6x, TS Gremlin) — an EDGE-filter existence test (`where(outE|inE|bothE(T).has(…))`) for item 3016 / 3177's per-vertex filters, plus a fold of `V()[filters].outE(T).has(…).outV().dedup().count()` (and `inE … inV`) to that `where`: the dedup spelling 326-332 ms -> 89-94 warm (315-335 -> 127-130 cold), `where(outE(E).has(w, 0)).count()` 316-322 -> 88-89, at 200,000 vertices / fanout 8; identical counts. Census 3183's row
 
 ### THE CHANGE
@@ -134248,7 +134284,7 @@ TWO PROBES, recorded:
 ```text
     369.0 / 382.9   local(outE().values(w).fold()).count()                         TAKEN here (< 0.05)
     323.7 / 315.7   outE().has(w, 0).outV().dedup().count()                        TAKEN item 3184 (92)
-    249.7 / 433.0   out().values(n).fold().count(local)                            OPEN
+    249.7 / 433.0   out().values(n).fold().count(local)                            TAKEN item 3185 (3.3)
     229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() OPEN
     214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            OPEN
     156.5 / 152.4   out().tail(5).values(n)                                        OPEN

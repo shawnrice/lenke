@@ -18,9 +18,34 @@ import type { Plan, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { bare } from './walk-count-reduce.js';
 
+/**
+ * Item 3185: a trailing bare `fold().count(local)` is `count()` too: `fold()` collects the whole stream into one list
+ * (a list-valued item stays ONE element) and `count(local)` is its length; an empty stream folds to `[]`, length 0.
+ * Probed equal: `[4]` / `[4]` over list-valued properties, `[0]` / `[0]` over an empty stream.
+ * `out().values(n).fold().count(local)` built a 1.6M-element list (250 ms at 200,000 vertices / fanout 8).
+ */
+const foldCountLocal = (steps: readonly Step[]): readonly Step[] | undefined => {
+  const n = steps.length;
+  const [fold, count] = steps.slice(n - 2);
+
+  return n >= 3 &&
+    fold.kind === 'fold' &&
+    bare(fold) &&
+    count.kind === 'count' &&
+    count.scope === 'local' &&
+    bare(count, ['scope'])
+    ? [...steps.slice(0, n - 2), { kind: 'count' }]
+    : undefined;
+};
+
 export const normalizeAggregateCapCount = (plan: Plan): Plan => {
   const { steps } = plan;
   const n = steps.length;
+  const folded = foldCountLocal(steps);
+
+  if (folded !== undefined) {
+    return withSteps(plan, folded);
+  }
 
   if (n < 4) {
     return plan;
