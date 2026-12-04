@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3083: SHIPPED (16-17x, TS Gremlin) — the dense walk weights (`denseWeights`, and the first-seen-ordered `denseOrderedWeights`) take `both` hops as the out table then the in table: `both().both().groupCount().by(k)` 1,600-1,652 ms -> 89-94, `both().choose(has(k,1), out().out(), both()).count()` 816-836 -> 51-53, at 200,000 vertices / fanout 8; identical answers, keys in order. The gap items 3077 and 3082 both left
+
+### THE CHANGE (`degree-where-count.ts`, `element-group-count.ts`)
+
+Each hop maps to its tables, `[out, in]` for `both`, and a level folds over all of them. That is `both()`'s own
+emission: the out bucket, then the in bucket. Item 3075 measured the tables in the iterator's order, so the ordered
+variant keeps generic first-seen order. A self-loop is in both tables, as `both()` emits it twice. The multi-type guard
+is unchanged.
+
+Every `denseWeights` caller gains it: items 3029 / 3065 / 3073 / 3082 and the degree-filtered count.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                            PRE (r1 / r2)      POST (r1 / r2)
+    both().both().groupCount().by(k)                       1599.5 / 1651.7     93.5 / 88.9
+    both().choose(has(k,1), out().out(), both()).count()    815.5 /  835.7     50.7 / 52.8
+    out().out().groupCount().by(k)  (ctl)                    98.4 /   91.0     83.0 / 93.8
+```
+
+### TEETH
+
+No new tests: the callers' suites (2,128 tests across `element-group-count`, `choose-walk-count`,
+`weighted-element-top-k`, `weighted-top-k` and `degree-where-count`) already run `both` chains against generic
+oracles. These chains now take the dense path.
+
+Mutants, 16G cap:
+
+| Mutant                                      | Failures       |
+| ------------------------------------------- | -------------- |
+| ordered `both` reading the in table first   | 10 (key order) |
+| unordered `both` reading the out table only | 199            |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7965 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3082: SHIPPED (14-75x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.choose(<has…>, <hops>[, <hops>]).count()` is `Σ C(v) · (test(v) ? W_then(v) : W_else(v))`: `out().choose(has(k,1), out(), in()).count()` 2,946-2,962 ms -> 39, `both().choose(has(k,1), out().out(), both()).count()` 11,627-11,645 -> 817-818, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
 
 ### THE EQUIVALENCE (new `packages/gremlin/src/executor/choose-walk-count.ts`, wired in item 3067's `wholePlanShortcut`)
@@ -134166,7 +134202,7 @@ vertex's value for the key; a missing key passes `undefined`, so `neq` meets it 
 other test or branch step, branch tables that decline (a multi-label hop over multi-type edges), and anything after the
 count.
 
-LEFT: a `both` PREFIX takes the `walkWeights` Map (817 ms), the dense-ordered-`both` gap item 3077 also notes.
+~~LEFT~~ TAKEN item 3083 (52 ms): a `both` PREFIX takes the `walkWeights` Map (817 ms), the dense-ordered-`both` gap item 3077 also notes.
 
 ### MEASURED (median of 3 warm reps, each row ALONE in its own process, two rounds)
 
@@ -134395,7 +134431,7 @@ A BUG CAUGHT BY THE ROUTE ASSERTION: `bare(last)` declines a step with a populat
 with every answer still equal. It is now `bare(last, ['bys'])`. Item 3067's lesson again: assert the rung is TAKEN, and
 on the EFFECTIVE plan, since the builder's raw plan differs.
 
-### WHAT IS LEFT ON THIS ROW
+### WHAT IS LEFT ON THIS ROW (TAKEN item 3083: 91 ms)
 
 `both` declines `denseOrderedWeights` and takes the `walkWeights` Map. Item 3075 measured that the table order equals
 the iterator order for `both` (out table, then in table), which is the premise a dense ordered `both` would need. Not

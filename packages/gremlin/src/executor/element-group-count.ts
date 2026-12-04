@@ -96,14 +96,18 @@ const denseOrderedWeights = (
   label: string | undefined,
   hops: readonly VertexHop[],
 ): Iterable<[Vertex, number]> | undefined => {
-  if (
-    hops.some((h) => h.kind === 'both' || (h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0))
-  ) {
+  if (hops.some((h) => h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)) {
     return undefined;
   }
 
-  const tables = hops.map((h) => chainCsrFor(graph, h.kind === 'out', h.labels));
-  const [{ vtx, slotOf }] = tables;
+  // Item 3083: `both` is the out table THEN the in table, per vertex: `both()`'s own emission order (out bucket, then
+  // in bucket; item 3075 measured the tables in the iterator's order), so first-seen order is kept.
+  const tables = hops.map((h) =>
+    h.kind === 'both'
+      ? [chainCsrFor(graph, true, h.labels), chainCsrFor(graph, false, h.labels)]
+      : [chainCsrFor(graph, h.kind === 'out', h.labels)],
+  );
+  const [[{ vtx, slotOf }]] = tables;
   let ways = new Float64Array(vtx.length);
   let seen: number[] = [];
 
@@ -116,22 +120,24 @@ const denseOrderedWeights = (
     }
   }
 
-  for (const { memo } of tables) {
-    const { flat, off, len } = memo;
+  for (const level of tables) {
+    const memos = level.map((t) => t.memo);
     const next = new Float64Array(vtx.length);
     const nextSeen: number[] = [];
 
     for (const slot of seen) {
       const m = ways[slot];
 
-      for (let i = off[slot], end = off[slot] + len[slot]; i < end; i += 1) {
-        const to = flat[i];
+      for (const { flat, off, len } of memos) {
+        for (let i = off[slot], end = off[slot] + len[slot]; i < end; i += 1) {
+          const to = flat[i];
 
-        if (next[to] === 0) {
-          nextSeen.push(to);
+          if (next[to] === 0) {
+            nextSeen.push(to);
+          }
+
+          next[to] += m;
         }
-
-        next[to] += m;
       }
     }
 
