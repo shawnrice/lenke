@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3179: SHIPPED (~8.5x, TS GQL) + a NEW GQL census — the quantified-hop rung (`runReach`) answers `min` / `max` of an expression over the REACHED SET: `MATCH (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)` 350-351 ms -> 39.5-42.4 warm (422 -> 184-186 cold), at 200,000 vertices; identical answers. Top row of census `packages/native/gql-census-3179.ts`
+
+### THE IDENTITY
+
+An extremum ignores multiplicity: how many walks reach a vertex cannot move a `min` or a `max`. The rung's `kept` set
+is the distinct reached vertices under each quantifier mode's own semantics (`minLen`, `acyclic`, the far label), the
+same set the `count(DISTINCT …)` arm uses. So `min` / `max` of an expression over `kept`, with nulls skipped and
+finished by the general path's `aggregateOverValues`, is the walk-by-walk answer.
+
+Admitted: one item, `min` / `max` (DISTINCT or not), one argument reading only the far variable. Not a DISTINCT
+projection, not grouped.
+
+A tie between equal-comparing distinct values (`0` / `-0`) shows the first met in walk order, the representative class
+item 3162 recorded.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `reachability.ts`)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)       350.3/421.8 351.3/421.8   42.4/185.5  39.5/183.6
+    … RETURN count(DISTINCT z)  (ctl)            23.0/154.9  21.3/153.4   22.5/162.5  21.1/152.8
+```
+
+### TEETH (`packages/gql/src/reach-extremum.test.ts`, new, 8 tests)
+
+- Eight shapes against `WHERE z IS NOT NULL` (always true; the rung carries only a start-only WHERE, so the general
+  path enumerates walks). They cover:
+  - the ranges `{1,2}`, `{1,3}`, `{0,2}` (the start included) and `{2,3}` (min length 2, over two edge types);
+  - a reversed hop to a labelled end, `min(DISTINCT …)`, an expression argument, and an empty start label (`null`).
+- Values mix numbers, strings, nulls and missing keys, and the fixture has SELF loops.
+
+| Mutant                | Failures (with `reachability.test.ts`) |
+| --------------------- | -------------------------------------- |
+| drastic (-999)        | 7                                      |
+| `min` / `max` swapped | 6                                      |
+| nulls kept            | 1                                      |
+
+### THE NEW CENSUS (each row alone; warm / cold ms)
+
+```text
+    340.5 / 419.1   (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)             TAKEN here (40)
+     81.6 / —       CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) } … sum(d)   OPEN (first spelled WITH-style, which ISO does not admit: errored)
+     54.7 / 127.2   (a:Q)-[:F]-(z) RETURN count(*)  (undirected)
+     50.0 / 65.6    WITH a, count(z) AS d WITH d, count(a) AS c RETURN max(c)
+     41.4 / 199.5   hop avg(z.n) by a.s
+     36.2 / 173.1   2h count(DISTINCT z)
+     34.9 / 184.5   size(collect(z.n)) grouped
+    < 32            ORDER BY aggregate LIMIT, EXISTS in a RETURN sum, CONTAINS, DISTINCT pair count, CASE in sum,
+                    2h sum where a.k, reverse hop count by z.k, IN list, label disjunction, two-pattern join,
+                    STARTS WITH, OPTIONAL 2h count(z), FOR list sum
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9144 / 0; gremlin 8661 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3178: SHIPPED (>1000x, TS Gremlin) — a trailing `aggregate(x).cap(x).count(local)` (or `store(x)`) is normalized to `count()` (new pass `normalizeAggregateCapCount`, first in `normalizePlanForRun`): `out().aggregate(x).cap(x).count(local)` 70-75 ms -> < 0.05 warm (168 -> 1.4 cold), at 200,000 vertices / fanout 8; identical counts. Census 3174's row
 
 ### THE IDENTITY

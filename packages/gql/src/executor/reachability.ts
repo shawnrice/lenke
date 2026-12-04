@@ -29,7 +29,7 @@ import { matchesLabel } from '../graph-queries.js';
 import { outNeighbors, relTypeNames } from './adjacency.js';
 import { matchNode, relHasPredicate } from './bindings.js';
 import { onePatternMatchReturn } from './clause-shape.js';
-import { compileExpr } from './core.js';
+import { aggregateOverValues, compileExpr } from './core.js';
 import type { CClause, CNode, CReturnItem, CompiledExpr, EvalEnv, Params, Row } from './core.js';
 import type { CsrTables } from './csr-cache.js';
 import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
@@ -205,6 +205,8 @@ export type ReachSpec = {
    *  arg to evaluate + dedup per reached vertex. Undefined = bare `count(DISTINCT
    *  b)`, whose distinct count is just the reached-set size. */
   countArg?: CompiledExpr;
+  /** Item 3179: `min` / `max` of an expression over the REACHED SET (multiplicity cannot move an extremum). */
+  extremum?: { name: 'min' | 'max'; fn: CompiledExpr };
   /** Item 3167: the counted expression is `<bVar>.<this key>`, read straight off the vertex. */
   countProp?: string;
   skip: CountValue;
@@ -674,6 +676,26 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
 
   const kept = reached.filter((v) => matchesLabel(v, bLabel));
 
+  if (spec.extremum !== undefined) {
+    const { name, fn } = spec.extremum;
+    const binding = new Map<string, unknown>();
+    const env: EvalEnv = { binding, params, graph };
+    const values: unknown[] = [];
+
+    for (const v of kept) {
+      binding.set(bVar, v);
+
+      const cell = fn(env);
+
+      if (!isNullish(cell)) {
+        values.push(cell);
+      }
+    }
+
+    // The general path's own finisher: its comparison, its first-of-equals rule, `null` for no value.
+    return [{ [items[0].name]: aggregateOverValues(name, values, 0) }];
+  }
+
   if (isCount) {
     // Bare `count(DISTINCT b)`: distinct endpoints = the reached set.
     if (spec.countArg === undefined) {
@@ -793,6 +815,31 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
  * `count(DISTINCT b.k)` fell through to trail enumeration and faulted where native
  * answered via BFS).
  */
+/**
+ * Item 3179: the projection is exactly `min(<expr over b>)` / `max(…)` (DISTINCT or not), answered over the REACHED
+ * SET: an extremum ignores how many walks reach a vertex, so the distinct reached vertices `kept` already computes (the
+ * count arm's set, with each quantifier mode's own semantics) give the same answer as every walk. `MATCH (a:Q)-[:F]->{1,2}(z)
+ * RETURN min(z.n)` enumerated walks: 340 ms at 200,000 vertices.
+ */
+const reachExtremum = (
+  proj: Projection,
+  bVar: string,
+): { name: 'min' | 'max'; fn: CompiledExpr } | undefined => {
+  const [first] = proj.items;
+  const e = first?.expr;
+
+  return proj.items.length === 1 &&
+    !proj.distinct &&
+    proj.groupBy === undefined &&
+    e?.kind === 'func' &&
+    (e.name === 'min' || e.name === 'max') &&
+    !e.star &&
+    e.args.length === 1 &&
+    refsOnlyVar(e.args[0], bVar)
+    ? { name: e.name, fn: compileExpr(e.args[0]) }
+    : undefined;
+};
+
 export const reachCount = (
   proj: Projection,
   bVar: string,
@@ -1170,9 +1217,10 @@ export const detectReachableShortcut = (
 
   const { projection } = ret;
   const count = reachCount(projection, bVar);
+  const extremum = count === null ? reachExtremum(projection, bVar) : undefined;
   const isRows = projection.distinct && projection.items.every((it) => refsOnlyVar(it.expr, bVar));
 
-  if (count === null && !isRows) {
+  if (count === null && extremum === undefined && !isRows) {
     return null;
   }
 
@@ -1190,6 +1238,7 @@ export const detectReachableShortcut = (
     minLen: quantMin(q),
     acyclic: isAcyclicMode(m.patterns[0]),
     isCount: count !== null,
+    ...(extremum === undefined ? {} : { extremum }),
     countArg: count?.countArg,
     countProp: count?.countProp,
     ...specWindow(projection, ordered),
