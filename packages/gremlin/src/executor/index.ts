@@ -66,7 +66,7 @@ import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
 import { degreeWhereCount } from './degree-where-count.js';
 import { denseNeighbourExtremum } from './dense-neighbour-extremum.js';
 import { applyStep } from './dispatch.js';
-import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
+import { edgeFilteredChainCount, optionalChainReduce } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
 import { edgeStepReduce } from './edge-step-reduce.js';
@@ -3598,7 +3598,9 @@ const fusedHopChainGroupCount = (
   // `values(k)` reducer, from forward walk counts. Its shape admits only those chains, so it takes nothing the
   // walk answers; handed on from here because `run`'s loop is at its complexity budget.
   // Item 3130: an edge step with no vertex hop (`V().bothE(E).values(w).mean()`), from one pass over the edge bucket.
-  const reduced = walkCountReduce(plan, graph) ?? edgeStepReduce(plan, graph);
+  // Item 3133: `optional(<hop>)` segments under a `values(k)` reducer, from item 2969's forward counts.
+  const reduced =
+    walkCountReduce(plan, graph) ?? edgeStepReduce(plan, graph) ?? optionalChainReduce(plan, graph);
 
   if (reduced !== undefined) {
     return reduced;

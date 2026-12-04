@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3133: SHIPPED (~15-20x, TS Gremlin) — `V()[.hasLabel(L)].<hops with an optional(<hop>)>.values(k).<sum|mean|min|max>()` folds item 2969's forward walk counts: `optional(out()).values(n).sum()` 113-124 ms -> 5.6-6.1, `.max()` 124-125 -> 7.4-8.3, at 200,000 vertices / fanout 8; identical answers. Census 3130's row
+
+### THE CHANGE (`edge-filtered-chain-count.ts`)
+
+Item 2969 computes per-vertex forward counts `C(v)` over a chain whose segments may be `optional(<hop>)`. A vertex
+the hop leaves empty-handed adds its count to ITSELF. It used them only under `count()` (their sum). A
+`values(k).<reducer>` tail is the same vector folded through `walkCountReduce`'s exact `fold`, which declines a float
+or non-number `sum` / `mean` and a `Σ|x|·C > 2^53`.
+
+- The walk is factored out as `forwardCounts(steps, end, graph)`. `edgeFilteredChainCount` sums it, unchanged in
+  behaviour, and the new `optionalChainReduce` folds it.
+- The new rung is tried after `walkCountReduce` and `edgeStepReduce`.
+- It is ADMITTED ONLY WITH AN `optional` SEGMENT. Item 2963's FILTERED chains without one also produce forward counts,
+  but their value shapes belong to other rungs and were not measured here, so this item does not take them. A
+  decline test pins that.
+- Item 2951's multi-type guard is inherited.
+
+DEGENERATE ROW NOTED. Census 3130's `where(out().count())` (194 ms) is ALWAYS TRUE: `count()` emits even for 0, so it
+passes every vertex, and nobody writes it. Its realistic forms were added to the census and are already fast:
+`where(out().count().is(gt(3))).count()` 17, `.values(n).sum()` 25, `where(out().count().is(eq(0))).count()` 27.
+
+### MEASURED (census rows alone, two rounds)
+
+```text
+                                        PRE           POST
+    optional(out()).values(n).sum()    123.5 112.9     6.1   5.6
+    optional(out()).values(n).max()    123.9 124.6     8.3   7.4
+    optional(out()).count()   (ctl)      6.4   5.6     5.1   4.7
+```
+
+### TEETH (`packages/gremlin/src/executor/optional-chain-reduce.test.ts`, new, 31 tests)
+
+- 28 shapes: four reducers × `optional(out|in|both)`, `hasLabel(Q).optional(out())`, `out().optional(out())`,
+  `optional(out()).out()`, and `optional(out()).optional(out())`.
+- The oracle has an `identity()` INSIDE the `optional` (a two-step body, refused). Each shape asserts the rung
+  ANSWERS.
+- The fixture has dead ends, self-loops, and null / absent / negative values.
+- A float or string on a dead end: the rung declines and both routes agree, errors included.
+- A two-type edge declines an unlabelled hop.
+- Decline pins: no `optional`, two keys, a filtered two-segment chain.
+
+| Mutant                                                | Failures                                      |
+| ----------------------------------------------------- | --------------------------------------------- |
+| `values` read one hop too early                       | 25                                            |
+| multi-type guard dropped (shared with the count rung) | 3                                             |
+| two keys admitted                                     | 1                                             |
+| `optional` not required                               | 0, then 1 after adding the filtered-chain pin |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8472 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3132: SHIPPED (~2.2x, TS Gremlin) — `V()[.hasLabel(L)].outE(T)|inE(T).values(k).groupCount()` takes item 2996's edge-histogram rung (`edgeKeyGroupCount`), which already answered the other spelling, `groupCount().by(k)`: 301-312 ms -> 132-146 at 1.6M edges, now level with the `by` spelling (139-155); identical maps, keys in the same first-seen order. Census 3130's row; item 3060 had left it because the edge-STORE scan reorders the keys
 
 ### WHY THIS ROUTE AND NOT THE EDGE STORE
@@ -134297,8 +134348,8 @@ and `min` / `max`.
     816.3  bothE().values(w).mean()                      TAKEN here (56-62)
     526.3  out().order().by(n).tail(5)                   TAKEN item 3131 (top-k: 322-349; fused element walk OPEN)
     318.5  outE().values(w).groupCount()                 TAKEN item 3132 (139: item 2996's rung, the by(k) spelling's)
-    181.0  where(out().count().is(gt))                   OPEN (spelled as where(out().count()); re-price with a predicate)
-    113.0  optional(out()).values(n).sum()               OPEN
+    181.0  where(out().count().is(gt))                   DEGENERATE (always true); realistic forms 17-27, item 3133
+    113.0  optional(out()).values(n).sum()               TAKEN item 3133 (5.6-6.1)
      82.1  hasLabel(Q).out().hasLabel(Q).count()
      60.7  inE().values(w).sum()                         already routed via E().hasLabel
      35.9  not(in()).count()

@@ -3,6 +3,8 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { compileEdgeTests } from './edge-filtered-hop-values.js';
+import type { Reducer } from './walk-count-reduce.js';
+import { fold } from './walk-count-reduce.js';
 
 type Direction = 'out' | 'in' | 'both';
 
@@ -40,11 +42,15 @@ const DIRECTION_OF: Readonly<Record<'outE' | 'inE' | 'bothE', Direction>> = {
  * At least one segment must carry a `has` (a filter-free chain is the count rungs' shape) and there must be two
  * segments or more (one is item 1956's `edgeFilteredHopValues`).
  */
-const segmentsOf = (steps: readonly Step[], from: number): Segment[] | undefined => {
+const segmentsOf = (
+  steps: readonly Step[],
+  from: number,
+  end = steps.length - 1,
+): Segment[] | undefined => {
   const segments: Segment[] = [];
   let i = from;
 
-  while (i < steps.length - 1) {
+  while (i < end) {
     const s = steps[i];
 
     const inner = s.kind === 'optional' && s.plan.steps.length === 1 ? s.plan.steps[0] : undefined;
@@ -114,10 +120,70 @@ const segmentsOf = (steps: readonly Step[], from: number): Segment[] | undefined
  */
 export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
-  const [source, maybeLabel] = steps;
   const last = steps.at(-1);
 
-  if (source?.kind !== 'V' || !bare(source) || last?.kind !== 'count' || last.scope === 'local') {
+  if (last?.kind !== 'count' || last.scope === 'local') {
+    return undefined;
+  }
+
+  const walked = forwardCounts(steps, steps.length - 1, graph);
+
+  if (walked === undefined) {
+    return undefined;
+  }
+
+  let total = 0;
+
+  for (const w of walked.c) {
+    total += w;
+  }
+
+  return [total];
+};
+
+/**
+ * Item 3133: the same forward counts under `values(k).<sum|mean|min|max>()` instead of `count()`, folded through
+ * `walkCountReduce`'s exact `fold` (safe integers and `Σ|x|·C ≤ 2^53` for sum / mean; it declines what it cannot
+ * answer exactly). Admitted only when a segment is an `optional`, the shape no other reducer rung takes: the
+ * filtered-chain value shapes are left to the rungs that own them. `V().optional(out(E)).values(n).sum()` read
+ * 114 ms at 200,000 vertices / fanout 8.
+ */
+export const optionalChainReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const last = steps.at(-1);
+  const read = steps.at(-2);
+
+  if (
+    last === undefined ||
+    !REDUCERS.has(last.kind) ||
+    !bare(last) ||
+    read?.kind !== 'values' ||
+    read.keys.length !== 1 ||
+    !bare(read, ['keys'])
+  ) {
+    return undefined;
+  }
+
+  const walked = forwardCounts(steps, steps.length - 2, graph);
+
+  if (walked === undefined || !walked.segments.some((g) => g.optional === true)) {
+    return undefined;
+  }
+
+  return fold(walked.vtx, walked.c, read.keys[0], last.kind as Reducer);
+};
+
+const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
+
+/** The forward walk counts of `V()[.hasLabel(L)].<segments>` over `steps[..end)`, or `undefined` off-shape. */
+const forwardCounts = (
+  steps: readonly Step[],
+  end: number,
+  graph: Graph,
+): { vtx: readonly Vertex[]; c: Float64Array; segments: readonly Segment[] } | undefined => {
+  const [source, maybeLabel] = steps;
+
+  if (source?.kind !== 'V' || !bare(source)) {
     return undefined;
   }
 
@@ -130,7 +196,7 @@ export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | un
     return undefined;
   }
 
-  const segments = segmentsOf(steps, label === undefined ? 1 : 2);
+  const segments = segmentsOf(steps, label === undefined ? 1 : 2, end);
 
   if (
     segments === undefined ||
@@ -154,13 +220,7 @@ export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | un
         : stepSegment(vtx, slotOf, c, segment);
   }
 
-  let total = 0;
-
-  for (const w of c) {
-    total += w;
-  }
-
-  return [total];
+  return { vtx, c, segments };
 };
 
 /**

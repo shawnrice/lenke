@@ -10,6 +10,9 @@ import {
   both,
   bothE,
   count,
+  eq,
+  gt,
+  is,
   dedupe,
   group,
   groupCount,
@@ -90,6 +93,8 @@ const rows: [string, () => unknown][] = [
       ),
   ],
   ['optional(out()).values(n).sum()', () => t(V(), optional(t(out('E'))), values('n'), sum())],
+  ['optional(out()).count()', () => t(V(), optional(t(out('E'))), count())],
+  ['optional(out()).values(n).max()', () => t(V(), optional(t(out('E'))), values('n'), max())],
   ['has(k,1).has(n,gt).out().count()', () => t(V(), has('k', 1), out('E'), count())],
   ['inE().values(w).sum()', () => t(V(), inE('E'), values('w'), sum())],
   ['bothE().values(w).mean()', () => t(V(), bothE('E'), values('w'), mean())],
@@ -101,6 +106,18 @@ const rows: [string, () => unknown][] = [
   ['out().values(k).dedup().count()', () => t(V(), out('E'), values('k'), dedupe(), count())],
   ['out().order().by(n).tail(5)', () => t(V(), out('E'), order().by('n'), tail(5))],
   ['where(out().count().is(gt))', () => t(V(), where(t(out('E'), count())), count())],
+  [
+    'where(out().count().is(gt(3))).count()',
+    () => t(V(), where(t(out('E'), count(), is(gt(3)))), count()),
+  ],
+  [
+    'where(out().count().is(gt(3))).values(n).sum()',
+    () => t(V(), where(t(out('E'), count(), is(gt(3)))), values('n'), sum()),
+  ],
+  [
+    'where(out().count().is(0)).count()',
+    () => t(V(), where(t(out('E'), count(), is(eq(0)))), count()),
+  ],
   ['not(in()).count()', () => t(V(), not(t(in_('E'))), count())],
   [
     'as(a).out().as(b).select(a,b) limit',
