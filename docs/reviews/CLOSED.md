@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3182: SHIPPED (~3.2x warm, cold at parity, TS GQL) — the degree HISTOGRAM and a fold over it, tallied from item 3116's per-start walk counts (new `with-count-histogram.ts`): `WITH a, count(*) AS d RETURN d, count(*)` 48-50 ms -> 15-16 warm, `… WITH d, count(*) AS c RETURN max(c)` 48-52 -> 15, at 200,000 vertices / 400,000 F edges; same rows. Census 3179's "WITH agg chain" row
+
+### THE CHANGE
+
+Each first-`WITH` row is a start vertex with a non-zero walk count `d` (`walksFromStart`'s `f[v]`). Grouping those
+rows by `d` is a tally of `f` by value:
+
+- form A (`RETURN d, count(*)`) is that tally;
+- form B (`WITH d, count(*) AS c RETURN <fold>`) folds `count` / `sum` / `min` / `max` / `avg` over its frequencies.
+
+`count(*)` may be spelled `count(<a chain node>)`, and the second count `count(a)`.
+
+- START-keyed `count`s only: every `d` is a positive safe integer, so grouping is exact and item 3162's `-0` / `0`
+  representative question cannot arise.
+- An empty `min` / `max` / `sum` / `avg` declines, as item 3116's fold does.
+- The same second-ask CSR gate as item 3140, so the cold first run is unchanged.
+- Wired as `detectWithCount` (item 3116's fold, else this) in the existing slot, adding no branch to `compileLinear`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    … WITH d, count(a) AS c RETURN max(c)        51.7/69.3   47.8/74.5    14.7/64.5  15.2/66.2
+    … RETURN d, count(a) AS c  (histogram)       49.6/69.6   48.2/64.1    15.0/68.0  16.1/65.7
+    … RETURN max(d)  (ctl, item 3116)            12.0/68.3   11.5/66.3    11.6/69.9  11.4/70.2
+```
+
+### TEETH (`packages/gql/src/with-count-histogram.test.ts`, new, 14 tests)
+
+- Thirteen shapes against a vacuous `WHERE d > 0` on the first `WITH` (refused by this rung and item 3116's), EACH
+  RUN TWICE for the second-ask gate, compared as sorted multisets. They cover:
+  - form A with `count(*)` / `count(z)` / `count(a)`, either item order, an aliased key, and two hops;
+  - form B with every fold;
+  - an empty label (`[]`, `null`, `0`).
+- A selective `WHERE d > 2` must be FILTERED, checked against the unfiltered histogram filtered in the test.
+- The fixture's degree buckets are UNEVEN.
+
+| Mutant                    | Failures (with item 3116's suites)                          |
+| ------------------------- | ----------------------------------------------------------- |
+| zero-count starts tallied | 10                                                          |
+| row key / value swapped   | 4                                                           |
+| an empty `max` answered 0 | 1                                                           |
+| `max` folded as `min`     | 1 (it SURVIVED on even buckets, every frequency 16)         |
+| a WITH WHERE admitted     | 1 (it SURVIVED while the only WHERE was the vacuous oracle) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8661 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3181: SHIPPED (~2.9x, TS GQL) — an undirected one-hop `count(*)` with a LABELLED start and an unconstrained far end sums the start bucket's degrees, less self-loops, when that bucket is smaller than the type's edges (`startDegreeSum`, new `undirected-start-degree.ts`): `MATCH (a:Q)-[:F]-(z) RETURN count(*)` 56-57 ms -> 19.5 warm (121-129 -> 50-51 cold), at 200,000 vertices / 400,000 F edges; identical counts. Census 3179's row
 
 ### THE ARITHMETIC
@@ -134285,7 +134333,7 @@ item 3162 recorded.
     340.5 / 419.1   (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)             TAKEN here (40)
      81.6 / —       CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) } … sum(d)   TAKEN item 3180 (6)
      54.7 / 127.2   (a:Q)-[:F]-(z) RETURN count(*)  (undirected)    TAKEN item 3181 (19.5)
-     50.0 / 65.6    WITH a, count(z) AS d WITH d, count(a) AS c RETURN max(c)
+     50.0 / 65.6    WITH a, count(z) AS d WITH d, count(a) AS c RETURN max(c)   TAKEN item 3182 (15)
      41.4 / 199.5   hop avg(z.n) by a.s
      36.2 / 173.1   2h count(DISTINCT z)
      34.9 / 184.5   size(collect(z.n)) grouped

@@ -164,7 +164,7 @@ import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
-import { detectWithCountFold } from './with-count-fold.js';
+import { detectWithCount } from './with-count-histogram.js';
 
 /**
  * Attribute a MULTI-PATTERN clause's `WHERE` conjuncts to the patterns they constrain, so the
@@ -3807,7 +3807,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
     // Item 3116: `WITH <end>, count(*) AS c [WHERE <c>] RETURN <fold of c>` from per-vertex walk counts, first.
     chainStartGroupedFold: orRows(
-      detectWithCountFold(fast, clauses),
+      detectWithCount(fast, clauses),
       chainGroupedLevels === null
         ? (groupedSortedOrPaged(
             // Item 3019: ONE hop where both one-hop grouped rungs decline (an aggregate over the OTHER end).

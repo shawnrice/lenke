@@ -35,6 +35,12 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['W1 degree histogram', 'MATCH (a:P)-[:F]->(z) WITH a, count(z) AS d RETURN d, count(a) AS c'],
+  ['W2 max degree', 'MATCH (a:P)-[:F]->(z) WITH a, count(z) AS d RETURN max(d) AS m'],
+  [
+    'W3 chain with count(*)',
+    'MATCH (a:P)-[:F]->(z) WITH a, count(*) AS d WITH d, count(*) AS c RETURN max(c) AS m',
+  ],
   ['D1 directed out count', 'MATCH (a:Q)-[:F]->(z) RETURN count(*) AS c'],
   ['D2 directed in count', 'MATCH (a:Q)<-[:F]-(z) RETURN count(*) AS c'],
   ['D3 undirected unlabelled start', 'MATCH (a)-[:F]-(z) RETURN count(*) AS c'],
