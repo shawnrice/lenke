@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3109: SHIPPED (~13x start-keyed, ~4.7x far-keyed, warm, TS GQL; MIXED schema) — item 3108's CSR scan takes the four ORDER comparisons (`WHERE a.n > z.n`, either spelling) on per-vertex doubles, and a start-keyed tally counts then adds once: `MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN a.k, count(*)` 468-473 ms -> 33-44 warm, `… RETURN z.k, count(*)` 450-487 -> 94-103, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3108's "STILL OPEN" and item 3089's census row
+
+### THE CHANGE (`key-equality-tally.ts`)
+
+- `keyComparison` replaces `keyEquality`. It admits `=`, `<`, `>`, `<=` and `>=` as `a.p <op> z.q` in either order, with
+  the operator made START-relative (`z.n < a.n` is `a.n > z.n`, `MIRROR`). `<>` is not admitted.
+- `sideValues` gives a `Float64Array` per end, with NaN as the never-TRUE sentinel:
+  - for `=`, item 3108's interned id;
+  - for an order comparison, the NUMBER itself. GQL's numeric model is f64, so JS `<` is GQL `<` on two numbers.
+- NULL / absent is NaN (`null < x` is NULL). A STORED NaN, or any non-number, DECLINES the run: NaN's ordering is
+  policy this scan does not decide, and strings and temporals order by rules a double does not carry.
+- Keyed on the START, matches are counted and added once per start (item 3101's count-then-add). Half the edges match
+  an order comparison, and a bump per match was most of the remaining cost (126 -> 105 ms).
+- For an order comparison the far label is folded into the far doubles once per vertex (item 3102's mask; 105 -> 33
+  ms). NOT for `=`: it matches 1 edge in 97 here, so |V| label tests cost more than testing the matches. Folded for
+  `=` too, item 3108's row measured 22 -> 28 ms warm, so `masked` is order-only.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds; PRE = item 3108)
+
+```text
+                                                           PRE cold / warm            POST cold / warm
+    WHERE a.n > z.n RETURN a.k, count(*)                550.5/468.2  570.1/470.1     240.8/34.0  240.6/43.7
+    WHERE a.n > z.n RETURN z.k, count(*)                599.2/486.6  577.7/449.6     289.3/103.0 284.5/94.1
+    WHERE a.n + 0 > z.n …  (ctl: not a prop compare)    618.2/472.6  636.7/471.5     593.1/449.1 622.5/466.3
+    WHERE a.k = z.k RETURN z.k  (item 3108, final)      193.1/23.9   201.3/22.6      206.7/25.2  205.4/26.5
+```
+
+The equality row's remaining +1-4 ms is inside its own spread: item 3108 measured it at 22.5-27.9.
+
+OPEN, PRICED NOT TAKEN: the FAR-keyed order count (94-103) still bumps a group per matching edge, about 800k. Item
+3106's weights (per far vertex: the number of starts passing the comparison) with a discovery walk for order would
+take it.
+
+### TEETH (`key-equality-tally.test.ts`, +15 tests, 32 in all)
+
+The numeric `n` mixes integers, floats, `0` / `-0`, +-Infinity, stored NULLs and absent values. Two variant graphs store
+a NaN and the string `'5'`, and both must decline.
+
+Oracle, IN ORDER: `(<comparison>) = TRUE`, the same truth table (NULL stays NULL) but not a property-to-property
+compare. Not `AND a.n = a.n`, whose `NaN = NaN` could disagree with the comparison on a stored NaN without either side
+being wrong. A log in the scan showed the admitted texts scanning (8 scans), the variants declining, and no oracle
+scanning. `(a)-[:E]->(z:P)` is outside this tally by item 3097's label rule.
+
+Mutants, 16G cap:
+
+| Mutant                     | Failures                                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| start count added as 1     | 6                                                                                                                                                       |
+| far mask skipped           | 5                                                                                                                                                       |
+| NULL is 0                  | 4                                                                                                                                                       |
+| string coerced to a number | 3                                                                                                                                                       |
+| mirror is identity         | 2                                                                                                                                                       |
+| `>` is `>=`                | 2                                                                                                                                                       |
+| stored NaN admitted        | 0, EQUIVALENT on this engine: its general path never makes a NaN comparison TRUE either; the decline is kept so the scan does not depend on that policy |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8778 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3108: SHIPPED (~17x warm, TS GQL; MIXED schema) — the one-hop grouped count under `WHERE a.p = z.q` compares INTERNED key ids off the CSR instead of evaluating the `WHERE` per edge: `MATCH (a:P)-[:E]->(z:P) WHERE a.k = z.k RETURN z.k, count(*)` 430-440 ms -> 22-28 warm, 544-597 -> 195-206 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3089's census row
 
 ### THE CHANGE (`key-equality-tally.ts`, new; tried by item 3096's tally after item 3106's far tally)
@@ -134188,7 +134246,7 @@ DECLINED at run time: a cold CSR under a narrow start label (item 2005's rule wi
 
 The control's +4% is inside this row's run-to-run spread. Its only new work is one declining call per run.
 
-STILL OPEN: `WHERE a.n > z.n` (an ORDER comparison per edge, ~450 ms mixed) is not an id test. A per-edge numeric compare
+~~STILL OPEN~~ TAKEN by item 3109 (470 -> 39 ms warm): `WHERE a.n > z.n` (an ORDER comparison per edge, ~450 ms mixed) is not an id test. A per-edge numeric compare
 off two `Float64Array`s, in the same CSR scan, would be its analogue.
 
 ### TEETH (`packages/gql/src/key-equality-tally.test.ts`, new, 17 tests)

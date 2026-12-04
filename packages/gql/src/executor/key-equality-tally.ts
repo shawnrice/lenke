@@ -28,32 +28,47 @@ import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage } from './labels.js';
 import { propOf } from './values.js';
 
 /** `a.p = z.q` (either order), as the start's and the far end's property names; `undefined` for anything else. */
-export const keyEquality = (
+/** The comparison as written START-on-the-left: `z.n < a.n` is `a.n > z.n`. `<>` is not admitted. */
+type StartOp = '=' | '<' | '>' | '<=' | '>=';
+
+const MIRROR: Readonly<Record<StartOp, StartOp>> = {
+  '=': '=',
+  '<': '>',
+  '>': '<',
+  '<=': '>=',
+  '>=': '<=',
+};
+
+/**
+ * `a.p <op> z.q` (either order) as the start's and the far end's property names and a START-relative operator;
+ * `undefined` for anything else. Item 3109 widened item 3108's `=` to the four order comparisons.
+ */
+export const keyComparison = (
   where: Expr | undefined,
   startVar: string | undefined,
   farVar: string | undefined,
-): { readonly startKey: string; readonly farKey: string } | undefined => {
+): { readonly startKey: string; readonly farKey: string; readonly op: StartOp } | undefined => {
   if (
     where?.kind !== 'compare' ||
-    where.op !== '=' ||
+    where.op === '<>' ||
     startVar === undefined ||
     farVar === undefined
   ) {
     return undefined;
   }
 
-  const { left, right } = where;
+  const { left, right, op } = where;
 
   if (left.kind !== 'prop' || right.kind !== 'prop' || startVar === farVar) {
     return undefined;
   }
 
   if (left.variable === startVar && right.variable === farVar) {
-    return { startKey: left.key, farKey: right.key };
+    return { startKey: left.key, farKey: right.key, op };
   }
 
   if (left.variable === farVar && right.variable === startVar) {
-    return { startKey: right.key, farKey: left.key };
+    return { startKey: right.key, farKey: left.key, op: MIRROR[op] };
   }
 
   return undefined;
@@ -61,7 +76,7 @@ export const keyEquality = (
 
 export type KeyEqualityTally = {
   readonly graph: Graph;
-  readonly eq: { readonly startKey: string; readonly farKey: string } | undefined;
+  readonly eq: ReturnType<typeof keyComparison>;
   readonly forward: boolean;
   readonly types: readonly string[] | undefined;
   readonly startLabel: LabelExpr | undefined;
@@ -91,25 +106,51 @@ const idOf = (ids: Map<unknown, number>, value: unknown): number | null => {
   return id;
 };
 
-/** Per-vertex ids of one property, or `null` when some value is one `=` would compare structurally. */
-const internSide = (
+/**
+ * Per-vertex comparable numbers of one property, NaN where the comparison can never be TRUE, or `null` when some
+ * value is one this scan cannot decide. For `=`, the interned id (`-1` becomes NaN). For an order comparison
+ * (item 3109), the NUMBER itself: GQL's numeric model is f64, so JS `<` is GQL `<` on two numbers. A NULL or absent
+ * value is NaN (`null < x` is NULL). A STORED NaN, or any non-number, declines: NaN's ordering is policy this scan
+ * does not decide, and a string or temporal orders by rules these doubles do not carry.
+ */
+const sideValues = (
   order: readonly Vertex[],
   key: string,
+  op: StartOp,
   ids: Map<unknown, number>,
-): Int32Array | null => {
-  const out = new Int32Array(order.length);
+): Float64Array | null => {
+  const out = new Float64Array(order.length);
 
   for (let i = 0; i < order.length; i += 1) {
-    const id = idOf(ids, propOf(order[i], key));
+    const value = propOf(order[i], key);
 
-    if (id === null) {
+    if (op === '=') {
+      const id = idOf(ids, value);
+
+      if (id === null) {
+        return null;
+      }
+
+      out[i] = id < 0 ? Number.NaN : id;
+    } else if (value === null || value === undefined) {
+      out[i] = Number.NaN;
+    } else if (typeof value === 'number' && !Number.isNaN(value)) {
+      out[i] = value;
+    } else {
       return null;
     }
-
-    out[i] = id;
   }
 
   return out;
+};
+
+/** The start-relative comparison as a predicate on two doubles; NaN on either side is never TRUE. */
+const COMPARE: Readonly<Record<StartOp, (a: number, b: number) => boolean>> = {
+  '=': (a, b) => a === b,
+  '<': (a, b) => a < b,
+  '>': (a, b) => a > b,
+  '<=': (a, b) => a <= b,
+  '>=': (a, b) => a >= b,
 };
 
 const worthBuilding = (
@@ -141,29 +182,57 @@ export const tallyKeyEquality = (t: KeyEqualityTally): boolean => {
 
   const { order, idx, off, nbr } = csrFor(graph, !t.forward, [types[0]]);
   const ids = new Map<unknown, number>();
-  const startIds = internSide(order, eq.startKey, ids);
-  const farIds = startIds === null ? null : internSide(order, eq.farKey, ids);
+  const startIds = sideValues(order, eq.startKey, eq.op, ids);
+  const farIds = startIds === null ? null : sideValues(order, eq.farKey, eq.op, ids);
 
   if (startIds === null || farIds === null) {
     return false;
   }
 
+  const holds = COMPARE[eq.op];
+
+  // An ORDER comparison matches about half the edges, so the far label is folded once per VERTEX into the far values
+  // as NaN (item 3102's mask). An equality matches few (1 in 97 here), where testing the label on a match is cheaper
+  // than |V| tests: folding it for `=` too measured 22 -> 28 ms warm.
+  const masked = farLabel !== undefined && eq.op !== '=';
+
+  if (masked) {
+    for (let z = 0; z < order.length; z += 1) {
+      if (!matchesLabel(order[z], farLabel)) {
+        farIds[z] = Number.NaN;
+      }
+    }
+  }
+
   for (const s of candidateVertexSource(graph, startLabel)) {
     const i = idx.get(s);
-    const want = i === undefined ? -1 : startIds[i];
+    const want = i === undefined ? Number.NaN : startIds[i];
 
-    if (i === undefined || want < 0) {
+    if (i === undefined || Number.isNaN(want)) {
       continue;
     }
+
+    // Item 3109: keyed on the START, the matches are COUNTED and added once (item 3101's count-then-add): an order
+    // comparison matches about half the edges, and a bump per match was most of the remaining cost.
+    let n = 0;
 
     for (let k = off[i]; k < off[i + 1]; k += 1) {
       const z = nbr[k];
 
-      if (farIds[z] === want && (farLabel === undefined || matchesLabel(order[z], farLabel))) {
-        const keyed = onStart ? s : order[z];
-
-        add(keyOf(keyed), 1, keyed);
+      if (
+        holds(want, farIds[z]) &&
+        (masked || farLabel === undefined || matchesLabel(order[z], farLabel))
+      ) {
+        if (onStart) {
+          n += 1;
+        } else {
+          add(keyOf(order[z]), 1, order[z]);
+        }
       }
+    }
+
+    if (n > 0) {
+      add(keyOf(s), n, s);
     }
   }
 

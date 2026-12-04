@@ -43,7 +43,7 @@ import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
-import { keyEquality, tallyKeyEquality } from './key-equality-tally.js';
+import { keyComparison, tallyKeyEquality } from './key-equality-tally.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { columnName, objectKeyInterner } from './rows.js';
 import { asTruth } from './scalars.js';
@@ -497,8 +497,8 @@ const directedKeyEquality = (
   where: Expr | undefined,
   startVar: string | undefined,
   farVar: string | undefined,
-): ReturnType<typeof keyEquality> =>
-  !both && noGate ? keyEquality(where, startVar, farVar) : undefined;
+): ReturnType<typeof keyComparison> =>
+  !both && noGate ? keyComparison(where, startVar, farVar) : undefined;
 
 /**
  * Which undirected arm an undirected tally takes: item 3106's far weights (far key, no pair test, no inline gate) or

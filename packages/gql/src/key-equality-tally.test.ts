@@ -120,3 +120,63 @@ describe('a key-equality grouped count on interned ids (item 3108)', () => {
     expect(out.some((r) => r.k === null || Number.isNaN(r.k))).toBe(false);
   });
 });
+
+describe('an ORDER comparison on interned doubles (item 3109)', () => {
+  // `n` mixes integers, floats, 0 / -0, +-Infinity, stored NULLs and absent values; two variants store a NaN and a
+  // string, which DECLINE the scan to the per-edge walk. ORACLE, IN ORDER: `(<comparison>) = TRUE`, the same truth table
+  // (NULL stays NULL), not a property-to-property compare, so the same tally walks it per edge.
+  const NS: readonly unknown[] = [
+    3,
+    -1,
+    0,
+    -0,
+    2.5,
+    Number.POSITIVE_INFINITY,
+    null,
+    7,
+    Number.NEGATIVE_INFINITY,
+    1,
+  ];
+  const numeric = (poison?: unknown): Graph => {
+    const g = build();
+
+    for (let i = 0; i < 44; i += 1) {
+      const v = g.getVertexById(`v${i}`)!;
+
+      if (i % 13 !== 7) {
+        v.setProperty('n', NS[(i * 7) % NS.length]);
+      }
+    }
+
+    if (poison !== undefined) {
+      g.getVertexById('v3')!.setProperty('n', poison);
+    }
+
+    return g;
+  };
+  const truthy = (text: string): string => {
+    const m = /WHERE (\w+\.\w+ (?:<=|>=|<|>|=) \w+\.\w+)/.exec(text);
+
+    return m === null ? text : text.replace(m[1], `(${m[1]}) = TRUE`);
+  };
+
+  for (const poison of [undefined, Number.NaN, '5']) {
+    for (const text of [
+      'MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN a.k AS k, count(*) AS c',
+      'MATCH (a:P)-[:E]->(z) WHERE z.n < a.n RETURN a AS a, count(*) AS c',
+      'MATCH (a)-[:E]->(z:P) WHERE a.n <= z.n RETURN z.k AS k, count(*) AS c',
+      'MATCH (a:P)<-[:E]-(z:P) WHERE z.n >= a.n RETURN count(*) AS c, a.k AS k',
+      'MATCH (a:P)-[:F]->(z) WHERE a.n >= z.n RETURN z AS z, count(*) AS c',
+    ]) {
+      test(`[${String(poison)}] ${text}`, () => {
+        const g = numeric(poison);
+        const fast = rows(g, text);
+
+        expect(truthy(text)).not.toBe(text);
+        expect(fast).not.toBe('[]');
+        expect(fast).toBe(rows(g, truthy(text)));
+        expect(rows(g, text)).toBe(fast);
+      });
+    }
+  }
+});
