@@ -73,6 +73,16 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'A1 filter(out()).filter(in()).count()',
+    () => t(V(), filter(t(out('E'))), filter(t(in_('E'))), count()),
+  ],
+  ['A2 where(out()).count()', () => t(V(), where(t(out('E'))), count())],
+  ['A3 filter(out()).count()', () => t(V(), filter(t(out('E'))), count())],
+  [
+    'A4 where(out()).where(in()).count()',
+    () => t(V(), where(t(out('E'))), where(t(in_('E'))), count()),
+  ],
   ['B1 out().groupCount().by(label)', () => t(V(), out('E'), groupCount().by(T.label))],
   ['B2 out().group().by(k).by(count())', () => t(V(), out('E'), group().by('k').by(t(count())))],
   ['B3 out().groupCount().by(k)', () => t(V(), out('E'), groupCount().by('k'))],

@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3177: SHIPPED (~15x warm, cold at parity, TS Gremlin) — item 3016's zero-hop filtered count takes a CHAIN of filters (`and(a, b, …)`, `where(a).where(b)`, `filter(a).not(b)`), and a chain of PLAIN hop existences reads the cached CSR once the tables are warm: `V().and(out(E), in(E)).count()` 87-90 ms -> 5.5-9.4 warm (cold 105 -> 106), `where(out(E)).where(in(E)).count()` 85-92 -> 4-5.6, and the single `where(out(E)).count()` 13-16 -> 3-4 (cold 35-44 -> 36-37), at 200,000 vertices / fanout 8; identical counts. Census 3174's row
+
+### THE CHANGE (`degree-where-count.ts`)
+
+1. THE CHAIN. Every test (degree, existence, existence with `has`) is a function of the vertex alone, so a traverser
+   survives the chain exactly when it passes each filter. `and(a, b)` is those tests in conjunction; `not` wants
+   false.
+2. THE DENSE PATH. When every filter is a plain hop existence (`singleHopExistence`), one pass over the CSR slots
+   counts the vertices whose slot is non-empty in each hop's table (`both`: either table).
+   - EXISTENCE is order- and duplicate-blind, so bucket order and multi-label edges change nothing (item 3063's
+     argument).
+   - It is used only when every table is WARM (`chainCsrWarm`, item 3134's second-ask policy): the first run takes
+     the closure path, the second builds, and later runs read the tables.
+
+### THREE THINGS THE MEASUREMENTS CAUGHT, EACH FIXED BEFORE SHIPPING
+
+- THE ASKS SHORT-CIRCUITED. `chainCsrWarm` records an "ask" as a side effect, and `every()` stopped at the first cold
+  table. So the `out` table built on run 2 and the `in` table on run 3, each run also paying the slow path: 201, 210,
+  190, then 4 ms. Every table is now asked before deciding: 154, 337 (the build), then 4-5.
+- A COLD REGRESSION ON THE SINGLE FILTER. The general loop's nested `every` closures read 49-55 ms against 35-44. One
+  filter with one test keeps item 3016's tight loop: 36-37.
+- A COLD REGRESSION ON A LONE `and`. Before this item a lone `and` ran the existing fused per-traverser path
+  (`allHopExistence`), which beat the closure loop on a first run (102-105 against 121-137). A lone `and` now
+  DECLINES while the tables are cold: 106.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file; final file)
+
+```text
+                                          PRE warm / cold        POST warm / cold
+    and(out(E), in(E)).count()           89.0/105.0  86.8/105.5   5.5/106.6  9.4/106.3
+    where(out(E)).where(in(E)).count()   91.5/147.4  86.0/130.9   5.6/132.4  5.5/133.2
+    where(out(E)).count()                13.1/35.2   15.4/44.1    4.1/36.0   3.9/37.0
+```
+
+### TEETH (`packages/gremlin/src/executor/existence-chain-count.test.ts`, new, 6 tests)
+
+- Six chains, EACH RUN THREE TIMES so the closure path, the build and the dense read are all compared, against an
+  `identity()` appended inside every sub-plan (no longer a plain existence, so the generic pipeline answers). They
+  cover:
+  - `and` of two and three hops, `where.where`, and `filter` with `not`;
+  - a labelled start with `both`, and `and` with `not`.
+- 400 vertices, two edge types and self loops.
+
+| Mutant                                     | Failures (with the degree-where, and / where step suites) |
+| ------------------------------------------ | --------------------------------------------------------- |
+| a `not` read as a `where`                  | 48                                                        |
+| dense: `want` ignored                      | 10                                                        |
+| closure: only the first `and` plan         | 1                                                         |
+| closure: the general loop's `want` ignored | 2                                                         |
+| dense: `both` reads one side               | 1                                                         |
+| dense: the start label ignored             | 1                                                         |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8655 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3176: SHIPPED (~38x, TS Gremlin) — item 2960's tag-compare count takes ONE hop under a `count()` tail: `V().as(a).out(E).where(neq(a)).count()` 321-331 ms -> 8.1-8.8 warm (301-307 -> 185-211 cold), at 200,000 vertices / fanout 8; identical counts. Census 3174's row
 
 ### THE CHANGE (`tagged-neq-count.ts`)
@@ -134281,7 +134336,7 @@ Cold reads ~390, two CSR builds (one per branch direction), against the generic 
     829.0 / 929.8   union(out(), in()).values(n).sum()                TAKEN here (10)
     682.7 / 751.4   out().group().by(label).by(count())               TAKEN item 3175 (38)
     309.4 / 304.3   as(a).out().where(neq(a)).count()                 TAKEN item 3176 (8.5)
-     89.1 / 107.2   and(out(), in()).count()
+     89.1 / 107.2   and(out(), in()).count()                        TAKEN item 3177 (6 warm)
      72.7 / 168.9   out().aggregate(x).cap(x).count(local)
      70.5 /  69.5   E().has(w, gt(2)).count()
      51.7 /  69.0   E().values(w).sum()

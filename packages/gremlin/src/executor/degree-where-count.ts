@@ -1,6 +1,6 @@
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Plan } from '../ast.js';
+import type { Plan, Step } from '../ast.js';
 /**
  * Item 3016: `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` — a walk count filtered by
  * the REACHED vertex's degree — as Σ over reached vertices of (walks reaching it) · [its degree passes], without a
@@ -12,13 +12,14 @@ import type { Plan } from '../ast.js';
  * builder returns `undefined`), and any other step.
  */
 import { coalesceHopReduce } from './coalesce-hop-reduce.js';
-import { chainCsrFor } from './count-shortcut.js';
+import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { vertexDegreeTestOf } from './runtime.js';
 import {
   hasAdjacency,
   hasPassingNeighbour,
+  type HopExistence,
   type HopHasExistence,
   hopThenHasExistence,
   singleHopExistence,
@@ -264,35 +265,175 @@ const passingNeighbourCount = (check: HopHasExistence, graph: Graph): ((v: Verte
   };
 };
 
+/** A filter step's plain hop EXISTENCES with the value they must give (`not` wants false), or `undefined`. */
+const hopExistences = (step: Step): { hops: HopExistence[]; want: boolean } | undefined => {
+  if ((step.kind === 'where' || step.kind === 'filter' || step.kind === 'not') && 'plan' in step) {
+    const hop = singleHopExistence(step.plan);
+
+    return hop === undefined ? undefined : { hops: [hop], want: step.kind !== 'not' };
+  }
+
+  if (step.kind === 'and' && step.plans.length > 0) {
+    const hops = step.plans.map(singleHopExistence);
+
+    return hops.every((h) => h !== undefined) ? { hops, want: true } : undefined;
+  }
+
+  return undefined;
+};
+
+/**
+ * Item 3177: a chain of PLAIN hop existences over the cached CSR — one pass over the slots, a vertex passing when each
+ * hop's slot in its table(s) is non-empty. The per-vertex closure path read each vertex's adjacency boxes per test
+ * (`and(out(), in()).count()` 67-89 ms at 200,000 vertices). EXISTENCE is order- and duplicate-blind, so the tables'
+ * bucket order and a multi-label edge listed per label change nothing (item 3063's argument); every chain table numbers
+ * vertices the same way (eager slots). ONLY when every table is already WARM (`chainCsrWarm`, item 3134's second-ask
+ * policy): building one costs ~180 ms, more than the closure path. `undefined` falls back to that path.
+ */
+const denseExistenceCount = (
+  filters: readonly Step[],
+  label: string | undefined,
+  graph: Graph,
+): number | undefined => {
+  const parsed = filters.map(hopExistences);
+
+  if (parsed.length === 0 || parsed.some((p) => p === undefined)) {
+    return undefined;
+  }
+
+  const all = (parsed as { hops: HopExistence[]; want: boolean }[]).flatMap(({ hops, want }) =>
+    hops.map(({ kind, labels }) => ({
+      labels,
+      want,
+      sides: kind === 'both' ? [true, false] : [kind === 'out'],
+    })),
+  );
+  /*
+   * EVERY table is ASKED before deciding, with no short-circuit. `chainCsrWarm` records the ask as a side effect, so an
+   * `every` stopping at the first cold table left the others unasked: the first cut built the `out` table on the
+   * second run and the `in` table on the third, each run also paying the slow path (201, 210, 190, then 4 ms).
+   */
+  const warm = all.flatMap(({ labels, sides }) =>
+    sides.map((forward) => chainCsrWarm(graph, forward, labels)),
+  );
+
+  if (!warm.every(Boolean)) {
+    return undefined;
+  }
+
+  const checks: { tables: readonly number[][]; want: boolean }[] = [];
+  let vtx: readonly Vertex[] | undefined;
+
+  for (const { labels, want, sides } of all) {
+    const tables = sides.map((forward) => chainCsrFor(graph, forward, labels));
+
+    vtx ??= tables[0].vtx;
+    checks.push({ tables: tables.map((t) => t.memo.len), want });
+  }
+
+  if (vtx === undefined) {
+    return undefined;
+  }
+
+  let total = 0;
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    if (
+      (label === undefined || vtx[v].labelSet.has(label)) &&
+      checks.every(({ tables, want }) => tables.some((len) => len[v] > 0) === want)
+    ) {
+      total += 1;
+    }
+  }
+
+  return total;
+};
+
+/** One filter step as `[its per-vertex tests, the value each must give]`, or `undefined`. */
+const filterTests = (
+  step: Step | undefined,
+  graph: Graph,
+): { tests: ((v: Vertex) => boolean | undefined)[]; want: boolean } | undefined => {
+  if (
+    (step?.kind === 'where' || step?.kind === 'filter' || step?.kind === 'not') &&
+    'plan' in step
+  ) {
+    const test = vertexTestOf(step.plan, graph);
+
+    return test === undefined ? undefined : { tests: [test], want: step.kind !== 'not' };
+  }
+
+  // Item 3177: `and(a, b, …)` keeps a traverser when EVERY sub-traversal yields, so it is those tests in conjunction.
+  if (step?.kind === 'and') {
+    const tests = step.plans.map((p) => vertexTestOf(p, graph));
+
+    return tests.every((t) => t !== undefined) ? { tests, want: true } : undefined;
+  }
+
+  return undefined;
+};
+
+/**
+ * Item 3177: a CHAIN of filters too — `where(out()).where(in())`, `filter(a).filter(b)`, `and(a, b)`, mixed with `not`.
+ * A traverser survives the chain exactly when it passes each filter in turn, and every test here is a function of the
+ * vertex alone, so the count is the vertices passing all of them. One filter is item 3016's shape unchanged.
+ * `and(out(), in()).count()` read 89 ms at 200,000 vertices / fanout 8, against one filter's 13.
+ */
 const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
-  const [filter, last] = steps.slice(-2);
+  const last = steps.at(-1);
 
-  if (
-    head === undefined ||
-    steps.length !== head.next + 2 ||
-    last?.kind !== 'count' ||
-    !bare(last) ||
-    (filter?.kind !== 'where' && filter?.kind !== 'filter' && filter?.kind !== 'not') ||
-    !('plan' in filter)
-  ) {
+  if (head === undefined || steps.length < head.next + 2 || last?.kind !== 'count' || !bare(last)) {
     return undefined;
   }
 
-  const test = vertexTestOf(filter.plan, graph);
+  const dense = denseExistenceCount(steps.slice(head.next, -1), head.label, graph);
 
-  if (test === undefined) {
+  if (dense !== undefined) {
+    return [dense];
+  }
+
+  const chain = steps.slice(head.next, -1);
+
+  // A lone `and` keeps its existing fused per-traverser path while the tables are cold: it measured 102-105 ms on a
+  // first run against this closure loop's 121-137.
+  if (chain.length === 1 && chain[0].kind === 'and') {
     return undefined;
   }
 
-  const want = filter.kind !== 'not';
+  const filters = chain.map((s) => filterTests(s, graph));
+
+  if (filters.some((f) => f === undefined)) {
+    return undefined;
+  }
+
+  const checks = filters as { tests: ((v: Vertex) => boolean | undefined)[]; want: boolean }[];
+  const starts =
+    head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
   let total = 0;
 
-  for (const v of head.label === undefined
-    ? graph.vertices
-    : (graph.verticesByLabel.get(head.label) ?? [])) {
-    if (test(v) === want) {
+  // ONE test keeps item 3016's tight loop: the general form's nested `every` closures read 49-55 ms cold for
+  // `where(out()).count()` against its 35-44.
+  if (checks.length === 1 && checks[0].tests.length === 1) {
+    const [
+      {
+        tests: [test],
+        want,
+      },
+    ] = checks;
+
+    for (const v of starts) {
+      if (test(v) === want) {
+        total += 1;
+      }
+    }
+
+    return [total];
+  }
+
+  for (const v of starts) {
+    if (checks.every(({ tests, want }) => tests.every((test) => test(v) === want))) {
       total += 1;
     }
   }
