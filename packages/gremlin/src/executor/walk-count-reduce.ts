@@ -3,6 +3,7 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { compareTotal, matches, specializePredicate } from '../predicates.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { evalMath, mathVars } from './misc.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
 type EdgeHopStep = Extract<Step, { kind: 'outE' | 'inE' | 'bothE' }>;
@@ -36,7 +37,11 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
-  const { label, hops, edgeHop, distinct, key, reducer, counted, gates } = shape;
+  const { label, hops, edgeHop, distinct, key, reducer, counted, gates, math } = shape;
+  const map =
+    math === undefined
+      ? undefined
+      : (x: unknown): number => evalMath(math, (name) => (name === '_' ? Number(x) : undefined));
 
   // THE MULTI-TYPE GUARD (`hopChainShape`'s): a hop naming other than one label reads several buckets, and an edge
   // carrying two of them would be walked twice where the generic pipeline walks it once.
@@ -101,8 +106,8 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   }
 
   return edgeHop === undefined
-    ? fold(vtx, c, key, reducer)
-    : edgeFold(vtx, c, edgeHop, key, reducer);
+    ? fold(vtx, c, key, reducer, map)
+    : edgeFold(vtx, c, edgeHop, key, reducer, map);
 };
 
 /**
@@ -119,6 +124,7 @@ const edgeFold = (
   edgeHop: EdgeHopStep,
   key: string,
   reducer: Reducer,
+  map?: (x: unknown) => number,
 ): unknown[] | undefined => {
   const edges: { properties: Readonly<Record<string, unknown>> }[] = [];
   const weights: number[] = [];
@@ -152,7 +158,7 @@ const edgeFold = (
     }
   }
 
-  return fold(edges, Float64Array.from(weights), key, reducer);
+  return fold(edges, Float64Array.from(weights), key, reducer, map);
 };
 
 /** EXPORTED for item 2962's tag-compare tails, which fold far vertices with the same gates. */
@@ -189,6 +195,7 @@ export const fold = (
   c: Float64Array,
   key: string,
   reducer: Reducer,
+  map?: (x: unknown) => number,
 ): unknown[] | undefined => {
   let total = 0;
   let magnitude = 0;
@@ -204,9 +211,16 @@ export const fold = (
       continue;
     }
 
-    const x = bag[key];
+    let x = bag[key];
 
-    if (x === null) {
+    if (map !== undefined) {
+      // A raise DECLINES, so the generic `math` step raises the same fault in its own order.
+      try {
+        x = map(x);
+      } catch {
+        return undefined;
+      }
+    } else if (x === null) {
       continue;
     }
 
@@ -370,6 +384,8 @@ const shapeOf = (
       counted?: FilteredCount;
       /** Item 3155: vertex filters between the hops and `values(k).<reducer>`: a failing vertex's weight is 0. */
       gates?: readonly ((props: Readonly<Record<string, unknown>>) => boolean)[];
+      /** Item 3173: a `math(expr)` over `_` applied to each value before the fold. */
+      math?: string;
       key: string;
       reducer: Reducer;
     }
@@ -434,7 +450,15 @@ const shapeOf = (
     gates.push(gate);
   }
 
-  const [values, reduce, ...rest] = tail.slice(g);
+  const [values, maybeMath, ...afterMath] = tail.slice(g);
+  /*
+   * Item 3173: a `math(expr)` over `_` alone between `values(k)` and the reducer is a per-VALUE function, so it maps each
+   * reached vertex's value before the weighting. Exactly the generic step's arithmetic: `_` resolves to `Number(value)`
+   * (`mathStep`'s identity `by`), so a stored null is `f(0)` and is NOT skipped. Any other variable (a tag, a map entry,
+   * a constant name), or a `by`, keeps the generic step.
+   */
+  const math = mathOf(maybeMath);
+  const [reduce, ...rest] = math === undefined ? [maybeMath, ...afterMath] : afterMath;
 
   if (
     hops.length === 0 ||
@@ -458,8 +482,15 @@ const shapeOf = (
     key: values.keys[0],
     reducer: reduce.kind,
     ...(gates.length === 0 ? {} : { gates }),
+    ...(math === undefined ? {} : { math }),
   };
 };
+
+/** Item 3173: a bare `math(expr)` whose only variable is `_`, as its expression, else `undefined`. */
+const mathOf = (step: Step | undefined): string | undefined =>
+  step?.kind === 'math' && bare(step, ['expr']) && mathVars(step.expr).every((v) => v === '_')
+    ? step.expr
+    : undefined;
 
 /** Item 3155: a `has` / `hasKey` / `hasNot` step as a test on a reached vertex's properties, else `undefined`. */
 const vertexGateOf = (

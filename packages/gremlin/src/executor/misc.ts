@@ -30,7 +30,7 @@ const IDENT = /[A-Za-z_][A-Za-z0-9_]*/g;
 // call, not an operand, and is excluded — so it neither consumes a by()
 // modulator nor is looked up as an unbound tag. Mirrors the variable handling in
 // `gremlin::Parser::parse_math_inner`.
-const mathVars = (expr: string): string[] => {
+export const mathVars = (expr: string): string[] => {
   const seen = new Set<string>();
   const out: string[] = [];
 

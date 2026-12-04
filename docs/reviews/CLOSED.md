@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3173: SHIPPED (~36x, TS Gremlin) — item 2951's walk-count reducer admits a bare `math(expr)` whose only variable is `_`, between `values(k)` and `sum` / `mean` / `min` / `max`, mapping each reached vertex's (or edge's) value before the weighting: `out().values(n).math('_ * 2').sum()` 304-331 ms -> 8.7 warm (474-557 -> 202-212 cold), at 200,000 vertices / fanout 8; identical answers. Census 3168's row
+
+### THE CHANGE (`walk-count-reduce.ts`; `mathVars` exported from `misc.ts`)
+
+A `math` over `_` alone is a per-VALUE function, so `fold` applies it to each value before the weight multiplies it.
+It is exactly the generic step's arithmetic: `_` resolves to `Number(value)` (`mathStep`'s identity `by`), so:
+
+- a stored null maps to `f(0)` and is COUNTED, where the plain reducer skips nulls;
+- a numeric string coerces;
+- a non-numeric one gives NaN, which the exactness gate declines.
+
+The mapped value then meets the reducer's existing gates: safe integers and `Σ|x|·C ≤ 2^53` for `sum` / `mean`, and
+no `-0` or object for `min` / `max`. A raise inside `math` DECLINES, so the generic step raises the same fault.
+
+Not admitted: any other variable (a tag, a map entry, a constant name such as `pi`) and any `by()`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    out().values(n).math(_ * 2).sum()        331.0/557.0 303.7/473.9   8.7/211.9  8.7/202.4
+    out().values(n).sum()  (ctl)               5.1/199.3   4.9/181.6   5.1/194.3  5.2/181.2
+```
+
+### TEETH (`packages/gremlin/src/executor/walk-count-math.test.ts`, new, 20 tests)
+
+- Nine shapes × {numbers only, with numeric and non-numeric strings}, against an `identity()` between the `math` and
+  the reducer, compared element by element with `Object.is`. They cover:
+  - `* 2` with `sum`, `+ 1` with `mean`, `* 3 - 4` with `max`, and `% 5` with `min`;
+  - two hops, `both()`, and an edge tail.
+- Two shapes the rung declines: `/ 3` (fractions) and `-_` (`-0`).
+- The admitted number-only shapes assert the rung ANSWERS. The `% 5` case is a decline, because `-50 % 5` is `-0`.
+- Three shapes must not be taken: a tag variable, `pi`, and a `by`.
+- A malformed `math('_ +')` raises in both spellings.
+
+| Mutant                                    | Failures (with the reducer's suites)                                                                                       |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `map` ignored                             | 7                                                                                                                          |
+| a null skipped under `math`               | 2                                                                                                                          |
+| a raise not declined                      | 1                                                                                                                          |
+| any variable admitted                     | EQUIVALENT: an unresolved name faults (so the rung declines) or falls back to the same constant the generic step finds     |
+| `_` as the raw value, not `Number(value)` | EQUIVALENT: JS arithmetic coerces numeric strings and null the same way, and a concatenated string is declined by the fold |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8619 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3172: SHIPPED (~6x, TS Gremlin) — `local(<vertex hop>(T).values(k).sum())` over exactly ONE named label takes item 3075's dense neighbour tables, when every value a vertex reaches is a safe integer with an absolute sum within 2^53: `V().local(out(E).values(n).sum()).mean()` 367-390 ms -> 63 warm (349-355 -> 245-249 cold), level with the `max` twin item 3076 built, at 200,000 vertices / fanout 8; identical answers. Census 3168's row
 
 ### THE CHANGE (`iteration.ts`, `localEdgeReduceOf`)
@@ -134405,7 +134451,7 @@ The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with id
 ```text
     625.2 / 595.8   out().properties(n).value().sum()                 TAKEN here (5)
     393.5 / 333.1   local(out().values(n).sum()).mean()               TAKEN item 3172 (63)
-    333.2 / 469.0   out().values(n).math(_ * 2).sum()                 OPEN
+    333.2 / 469.0   out().values(n).math(_ * 2).sum()                 TAKEN item 3173 (9)
     190.2 / 267.8   map(out().count()).sum()                          TAKEN item 3169 (25)
     172.2 / 170.1   out().skip(10).count()                            TAKEN item 3170 (< 0.05)
     137.2 / 183.9   outE().values(w).groupCount()                     at its rung's cost (item 3132); vertex twin TAKEN item 3171
