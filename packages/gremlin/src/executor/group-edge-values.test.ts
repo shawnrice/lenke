@@ -241,3 +241,128 @@ describe('group().by(key).by(<hop>.count()), a bare count of adjacent edges (ite
     ).toBeUndefined();
   });
 });
+
+describe('item 3075: a vertex-hop min / max from the dense neighbour table keeps the iterator answer', () => {
+  /*
+   * The dense read reorders a vertex's neighbours, which is invisible to min / max EXCEPT between distinct values that
+   * compare equal: `0` and `-0`. Each group here meets both, in both edge orders, so a dense path that took `-0` would
+   * keep the wrong zero for one of them. Compared with `Object.is`, because an equality matcher may not separate them.
+   */
+  const build = (): Graph => {
+    const g = new Graph();
+    const vals: unknown[] = [0, -0, 0, -0, 5, -3, null, 'x'];
+
+    for (let i = 0; i < 8; i += 1) {
+      g.addVertex({ id: `n${i}`, labels: ['N'], properties: { n: vals[i] } });
+    }
+
+    for (let i = 0; i < 6; i += 1) {
+      g.addVertex({ id: `s${i}`, labels: ['S'], properties: { k: i % 3 } });
+    }
+
+    let e = 0;
+    const edge = (from: string, to: string, labels = ['E']): void => {
+      e += 1;
+      g.addEdge({
+        id: `e${e}`,
+        from: g.getVertexById(from)!,
+        to: g.getVertexById(to)!,
+        labels,
+        properties: {},
+      });
+    };
+
+    // s0: 0 then -0; s1: -0 then 0; s2: numbers only (dense); s3: a string beside numbers; s4: null and 5; s5: none.
+    edge('s0', 'n0');
+    edge('s0', 'n1');
+    edge('s1', 'n1');
+    edge('s1', 'n0');
+    edge('s2', 'n4');
+    edge('s2', 'n5', ['E', 'F']);
+    edge('s3', 'n7');
+    edge('s3', 'n4');
+    edge('s4', 'n6');
+    edge('s4', 'n4');
+    // s5: an F edge to 0 BEFORE an E edge to -0. An untyped `out()` iterates in insertion order (0 first), while the
+    // slot table lists the E bucket first (-0 first), so this is where a reorder WOULD show.
+    edge('s5', 'n0', ['F']);
+    edge('s5', 'n1', ['E']);
+
+    return g;
+  };
+
+  const g = build();
+
+  for (const [rn, reducer] of [
+    ['min', min],
+    ['max', max],
+  ] as const) {
+    for (const [hn, hop] of [
+      ['out(E)', () => out('E')],
+      ['out()', () => out()],
+      ['out(E,F)', () => out('E', 'F')],
+    ] as const) {
+      test(`group().by(k).by(${hn}.values(n).${rn}()) over s-vertices with signed zeros`, () => {
+        const [fast] = toArray(
+          traversal(
+            V(),
+            hasLabel('S'),
+            group()
+              .by('k')
+              .by(traversal(hop(), values('n'), reducer())),
+          ),
+          g,
+        ) as [Map<unknown, unknown>];
+        const [slow] = toArray(
+          traversal(
+            V(),
+            hasLabel('S'),
+            group()
+              .by('k')
+              .by(traversal(hop(), identity(), values('n'), reducer())),
+          ),
+          g,
+        ) as [Map<unknown, unknown>];
+
+        expect([...fast.keys()]).toEqual([...slow.keys()]);
+
+        for (const [k, v] of slow) {
+          expect(Object.is(fast.get(k), v)).toBe(true);
+        }
+      });
+    }
+  }
+
+  test('per-member: each s-vertex alone keeps the zero its iterator meets first', () => {
+    for (const [hop, reducer] of [
+      [() => out('E'), max],
+      [() => out(), max],
+      [() => out(), min],
+    ] as const) {
+      const [m] = toArray(
+        traversal(
+          V(),
+          hasLabel('S'),
+          group()
+            .by(T.id)
+            .by(traversal(hop(), values('n'), reducer())),
+        ),
+        g,
+      ) as [Map<unknown, unknown>];
+      const [o] = toArray(
+        traversal(
+          V(),
+          hasLabel('S'),
+          group()
+            .by(T.id)
+            .by(traversal(hop(), identity(), values('n'), reducer())),
+        ),
+        g,
+      ) as [Map<unknown, unknown>];
+
+      for (const id of ['s0', 's1', 's5']) {
+        expect(Object.is(m.get(id), o.get(id))).toBe(true);
+      }
+    }
+  });
+});

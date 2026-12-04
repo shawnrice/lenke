@@ -29,6 +29,7 @@ import {
   newGroupReducerAcc,
   stepGroupReducer,
 } from './aggregation.js';
+import { denseNeighbourExtremum, type NeighbourExtremum } from './dense-neighbour-extremum.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { groupKey } from './projection.js';
 import { evalBy, NO_VALUE, type RunContext } from './runtime.js';
@@ -84,7 +85,8 @@ const valueFoldOf = (
  * it was.
  */
 const foldAdjacent = (
-  fold: NonNullable<ReturnType<typeof valueFoldOf>>,
+  // `dense` (item 3075): a vertex-hop min / max read from the slot tables; `false` hands the vertex to the iterator.
+  fold: NonNullable<ReturnType<typeof valueFoldOf>> & { readonly dense?: NeighbourExtremum },
   graph: Graph,
   v: Vertex,
   acc: GroupReducerAcc,
@@ -109,6 +111,10 @@ const foldAdjacent = (
       }
     }
 
+    return;
+  }
+
+  if (fold.dense?.(v, (x) => stepGroupReducer(reducer, acc, x)) === true) {
     return;
   }
 
@@ -153,6 +159,16 @@ export const groupEdgeValues = (
 
   const { reducer } = fold;
   const buckets = new Map<unknown, { key: unknown; acc: GroupReducerAcc }>();
+  const { kind, labels } = fold.hop;
+  const dense: NeighbourExtremum | undefined =
+    (reducer === 'min' || reducer === 'max') &&
+    fold.valueKey !== undefined &&
+    (kind === 'out' || kind === 'in' || kind === 'both')
+      ? denseNeighbourExtremum(graph, kind, labels, fold.valueKey)
+      : undefined;
+  // Item 3075: carried on the fold, and tested once per member inside the vertex-hop branch. Testing it in this loop
+  // instead cost the `sum` row (which never takes it) 329 -> 375 ms, measured.
+  const folded = dense === undefined ? fold : { ...fold, dense };
 
   for (const v of head.label === undefined
     ? graph.vertices
@@ -171,7 +187,7 @@ export const groupEdgeValues = (
       buckets.set(gk, bucket);
     }
 
-    foldAdjacent(fold, graph, v, bucket.acc);
+    foldAdjacent(folded, graph, v, bucket.acc);
   }
 
   const result = new Map<unknown, unknown>();

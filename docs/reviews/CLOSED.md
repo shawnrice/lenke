@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3075: SHIPPED (5-13x, TS Gremlin) — `group().by(k).by(<out | in | both>(T…).values(n).min() | .max())` reads each member's neighbours from the CSR slot tables, with each neighbour's value read once per query: `out().values(n).max()` 327-395 -> 54-63 ms, `in().values(n).min()` 371-382 -> 51-72, `both().values(n).max()` 1,006-1,024 -> 80, at 200,000 vertices / fanout 8; identical answers. The `sum` control is unchanged measured ALONE
+
+### THE LEVER
+
+Item 3032 priced the per-vertex `adjacentEdges` read (a generator, `otherEndpoint` and a `properties` getter per edge)
+as the whole cost of the per-vertex reductions. For `min` / `max`, the new `dense-neighbour-extremum.ts` replaces it with:
+
+- the `chainCsrFor` slot tables (`both` = the out table, then the in table);
+- a per-query dense cache classifying each neighbour once: number / absent / other.
+
+### WHY THE ORDER IS FREE, AND THE GATE THAT DOES NOT FIRE
+
+`stepGroupReducer`'s `min` / `max` never raise and keep the FIRST of two values comparing equal. A duplicate (the
+tables list a two-label edge twice) cannot change the answer. A reorder could, but only between distinct equal-comparing
+values, which among numbers is `0` / `-0` alone.
+
+So the dense read answers a vertex only when every neighbour value is a number other than `-0` (or absent). Otherwise
+it returns `false`, and that vertex takes the exact iterator. Members fold in their own order either way.
+
+THE `-0` GATE'S MUTANT SURVIVES, AND THAT IS REDUNDANCY, not a missing test (item 475's distinction). The generic
+iterator also walks per-type buckets in type-creation order. Measured: edges `F->a, E->b, F->c` iterate `a, c, b` under
+`out()`. So the table order EQUALS the iterator order for every admitted hop, and no reorder exists to expose. The gate
+stays, so the answer does not rest on that coincidence. `s5`'s witness (an `F` edge to `0` before an `E` edge to `-0`)
+pins it.
+
+### A CONTROL THAT LIED IN-SWEEP
+
+The `sum` row (which never takes the dense path) read 329 -> 375 and then 290 -> 390 IN-SWEEP, after the `min` / `max`
+rows had built the slot tables in the same process. ALONE, three rounds per arm, it reads PRE 354 / 314 / 322 against
+POST 338 / 305 / 358: no regression. The member loop was restored byte-for-byte anyway: the check now lives on the fold
+object (`fold.dense`), tested once per member inside `foldAdjacent`'s vertex-hop branch.
+
+### MEASURED (median of 5 warm reps, two order-alternated rounds, each arm in its own process)
+
+```text
+                                                  PRE (r1 / r2)       POST (r1 / r2)
+    group().by(k).by(out().values(n).max())      327.4 /  394.6      62.7 / 54.0
+    group().by(k).by(in().values(n).min())       381.5 /  370.9      71.5 / 51.0
+    group().by(k).by(both().values(n).max())    1023.9 / 1005.8      80.0 / 79.9
+```
+
+### TEETH (`group-edge-values.test.ts`, 7 new tests)
+
+Signed zeros in both edge orders, a string beside numbers, a null, and a two-label edge. Three hops × `min` / `max` over
+groups, plus a per-member `group().by(T.id)`, compared with `Object.is` against `identity()` oracles.
+
+Mutants, 16G cap:
+
+| Mutant                                   | Failures             |
+| ---------------------------------------- | -------------------- |
+| a non-number not refusing the dense read | 22                   |
+| `both` reading one table                 | 12                   |
+| `-0` admitted                            | 0 (redundant, above) |
+
+NEXT: the same read serves `localEdgeReduceOf` (`local(…)` / `project().by(…)`, items 3061 / 3071 / 3072) for
+`min` / `max`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7453 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3074: SHIPPED (~180-220x, TS Gremlin) — item 3073's CUT TIE is answered in the engine's own arrival order instead of declining: `out().out().order().by(k).limit(10)` (97 key values over 200,000 vertices) 5,036-5,080 -> 23 ms, `.by(k, desc).limit(1000)` 5,278-5,309 -> 29, one hop 318-341 -> 18, at fanout 8; SAME VERTEX IDS as before, positionally. No contract question needed (item 3073's surfaced question is withdrawn)
 
 ### THE IDEA
