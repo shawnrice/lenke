@@ -1513,3 +1513,38 @@ export const andExprOf = (items: readonly Expr[]): Expr =>
  */
 export const cannotFault = (e: Expr): boolean =>
   e.kind === 'lit' || e.kind === 'var' || e.kind === 'prop';
+
+/**
+ * Does `name` appear ANYWHERE in this AST fragment, in any position?
+ *
+ * A GENERIC structural walk rather than a per-variant match, for the reason `hasSubquery` in
+ * the executor is written the same way: `Expr` is a wide union, and a walk enumerating its arms
+ * would answer "not mentioned" for any arm added later — the unsafe direction here, since the
+ * caller admits a fast path on a negative answer.
+ *
+ * It compares every string in the fragment against `name`, which makes it DELIBERATELY
+ * over-broad: a projected string literal `'e'`, or an unrelated property key `e`, reports
+ * mentioned for the rel variable `e`. The cost of a false positive is a declined fast path and
+ * nothing else, while the cost of a false negative is a wrong answer — see item 444 on the
+ * correlated rel variable a free-variable check could not see.
+ */
+export const mentionsName = (node: unknown, name: string): boolean => {
+  if (typeof node === 'string') {
+    return node === name;
+  }
+
+  if (node === null || typeof node !== 'object') {
+    return false;
+  }
+
+  // The array arm is REDUNDANT — `Object.values` on an array returns its elements, so the
+  // object arm below already covers one, and mutation confirms removing this arm changes no
+  // answer. It stays because it matches `hasSubquery`'s shape and avoids the `Object.values`
+  // allocation on the common case; its redundancy is a property of JavaScript rather than of
+  // another function here, so unlike the `m.where` clause above it cannot quietly rot.
+  if (Array.isArray(node)) {
+    return node.some((child) => mentionsName(child, name));
+  }
+
+  return Object.values(node as Record<string, unknown>).some((child) => mentionsName(child, name));
+};

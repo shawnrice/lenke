@@ -29,10 +29,12 @@ import {
   sortsOnOutputOnly,
 } from './core.js';
 import { csrAskedBefore, csrFor, csrHopRoute, csrIsBuilt } from './csr-cache.js';
+import { distinctTopFor } from './distinct-top.js';
 import {
   flattenConjuncts,
   freePredicateVars,
   hasSubquery,
+  mentionsName,
   truthCannotRaise,
 } from './expr-analysis.js';
 import { primedEndpointExtremum, withPrimedEndpointExtremum } from './hop-endpoint-extremum.js';
@@ -679,41 +681,6 @@ const mergeFarPreds = (inline: CPredicate, clause: CPredicate): CPredicate => ({
   // spelling can see it. Added with the list itself (item 900), not left for a later reader.
   pathProps: mergeList(inline.pathProps, clause.pathProps),
 });
-
-/**
- * Does `name` appear ANYWHERE in this AST fragment, in any position?
- *
- * A GENERIC structural walk rather than a per-variant match, for the reason `hasSubquery` in
- * the executor is written the same way: `Expr` is a wide union, and a walk enumerating its arms
- * would answer "not mentioned" for any arm added later — the unsafe direction here, since the
- * caller admits a fast path on a negative answer.
- *
- * It compares every string in the fragment against `name`, which makes it DELIBERATELY
- * over-broad: a projected string literal `'e'`, or an unrelated property key `e`, reports
- * mentioned for the rel variable `e`. The cost of a false positive is a declined fast path and
- * nothing else, while the cost of a false negative is a wrong answer — see item 444 on the
- * correlated rel variable a free-variable check could not see.
- */
-const mentionsName = (node: unknown, name: string): boolean => {
-  if (typeof node === 'string') {
-    return node === name;
-  }
-
-  if (node === null || typeof node !== 'object') {
-    return false;
-  }
-
-  // The array arm is REDUNDANT — `Object.values` on an array returns its elements, so the
-  // object arm below already covers one, and mutation confirms removing this arm changes no
-  // answer. It stays because it matches `hasSubquery`'s shape and avoids the `Object.values`
-  // allocation on the common case; its redundancy is a property of JavaScript rather than of
-  // another function here, so unlike the `m.where` clause above it cannot quietly rot.
-  if (Array.isArray(node)) {
-    return node.some((child) => mentionsName(child, name));
-  }
-
-  return Object.values(node as Record<string, unknown>).some((child) => mentionsName(child, name));
-};
 
 /**
  * Can this projection be emitted row by row as the walk produces them?
@@ -6216,6 +6183,7 @@ export const detectDistinctProjection = (
     // `[...seen.values()]` copy the map needed.
     const seen = valueSet();
     const rows: Row[] = [];
+    let top = distinctTopFor(sort, skip, limit, params); // Item 3148: an ORDERED page keeps the best `skip + limit`.
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const take = (el: Vertex): void => {
@@ -6229,7 +6197,9 @@ export const detectDistinctProjection = (
 
       const value = directKey === undefined ? evalFn(env) : propOf(el, directKey);
 
-      if (seen.add(value)) {
+      if (top !== undefined) {
+        top.add(value);
+      } else if (seen.add(value)) {
         rows.push({ [outName]: value });
       }
     };
@@ -6246,12 +6216,21 @@ export const detectDistinctProjection = (
     //   `walkStartSide`            otherwise.
     const plan = planFor(graph, planParts);
 
-    if (farDrivenFits(graph, direct, onStart, startLabel)) {
-      walkFarSide(graph, plan, take);
-    } else if (dedupDrivesFar(graph, plan)) {
-      walkFarSideResolvingStart(graph, plan, take);
-    } else {
-      walkStartSide(graph, plan, take);
+    // A second pass only when the bounded one met a non-primitive value (`distinctTop`'s abort): the full path's turn.
+    for (let pass = 0; pass < 2 && (pass === 0 || top?.overflowed() === true); pass += 1) {
+      top = pass === 0 ? top : undefined;
+
+      if (farDrivenFits(graph, direct, onStart, startLabel)) {
+        walkFarSide(graph, plan, take);
+      } else if (dedupDrivesFar(graph, plan)) {
+        walkFarSideResolvingStart(graph, plan, take);
+      } else {
+        walkStartSide(graph, plan, take);
+      }
+    }
+
+    if (top !== undefined) {
+      return top.rows(outName);
     }
 
     if (sort !== undefined) {

@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3148: SHIPPED (SPEED ~1.5x warm / ~1.3x cold, and MEMORY: ≤ skip + limit values kept instead of every distinct row, TS GQL; MIXED schema) — an ordered DISTINCT page over one hop keeps only the best `skip + limit` distinct values (`distinct-top.ts`): `MATCH (a:Q)-[:E]->(z) RETURN DISTINCT z.n AS n ORDER BY n LIMIT 10` 124-126 ms -> 81-84 warm, 132-136 -> 98-109 cold, at 200,000 nodes / fanout 8, where the full path built 163,924 distinct rows to return 10; identical rows in order. Census 3144's row. Plus an AUDIT of `(…) = TRUE` oracles after item 3147 (clean)
+
+### THE CHANGE
+
+`detectDistinctProjection` kept every distinct value (a `valueSet` plus a row each), stable-sorted them all, then
+paged. With `ORDER BY` and a `LIMIT`, only the best `cap = skip + limit` can be emitted. `distinctTop` keeps a sorted
+list of at most `cap` values and drops any value no better than its last entry WITHOUT a dedup check.
+
+- Order is `compareSort`, the same comparator, with the same direction and NULLS placement.
+- A value tying an entry goes AFTER it, matching the stable sort of first-seen rows.
+- DISTINCT is `valueSet`'s equivalence on primitives (SameValueZero).
+- A NON-primitive value aborts, and the rung's walk runs a second pass on the full path.
+- `skip + limit > 4096`, or no `LIMIT`, keeps the full path.
+
+`hop-projection.ts` was at its 3,000-line cap: the rung's footprint is a `top` collector, a two-way branch in `take`,
+and the walk dispatch inside a two-pass loop. `mentionsName`, a pure AST helper, moved to `expr-analysis.ts` to pay
+for it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    DISTINCT z.n ORDER BY n LIMIT 10           126.4/136.4  124.2/131.6   80.9/109.0  84.0/97.9
+    DISTINCT z.n ORDER BY n DESC SKIP 20 LIMIT 10  128.1/141.5  126.1/137.6   84.5/105.2  80.4/96.9
+    DISTINCT z.n ORDER BY n  (ctl, no LIMIT)   123.9/132.6  133.3/132.1  126.6/132.4 127.9/135.8
+```
+
+WHAT IS LEFT (~80 ms) is `take` reading `z.n` off a random far vertex per EDGE (~533,000 reads, memory-bound) and
+the walk. Pruning those needs a per-far-vertex "seen" index. Not taken.
+
+### TEETH (`packages/gql/src/distinct-top.test.ts`, new, 42 tests)
+
+- 40 tests: four orders (ASC, DESC, `NULLS FIRST`, `DESC NULLS LAST`) × five pages (including `SKIP`), over two
+  graphs (one with a LIST value that must abort). The oracle is the same query without the page (the full path),
+  sliced, compared positionally.
+- The values include `0` / `-0`, `NaN`, nulls, absent keys, mixed numbers and strings, and repeats.
+- Unit tests: `NaN` is one value, `0` / `-0` are one, comparator ties keep FIRST-SEEN order, a list overflows.
+
+A PROBE SETTLED THE TIE RULE. `compareSort` calls exactly one pair of DISTINCT primitives equal: `null` and
+`undefined`. Through the rung an absent key arrives as `null` (`propOf`'s `?? null`), so the stability mutant was
+equivalent there, and the unit test pins the collector's own contract.
+
+| Mutant                            | Failures                                                          |
+| --------------------------------- | ----------------------------------------------------------------- |
+| no dedup                          | 32                                                                |
+| `skip` not applied                | 8                                                                 |
+| objects not aborting              | 1                                                                 |
+| ties inserted before (not stable) | 0 through the rung (equivalent, above), then 1 with the unit test |
+| `NaN` not one value               | 0 through the rung, then 1 with the unit test                     |
+
+### AUDIT: one-sided `(…) = TRUE` oracles after item 3147
+
+Item 3147 noted that a one-sided `(…) = TRUE` oracle on a one-hop count now routes through the split it meant to
+bypass. A sweep of every `= TRUE` in the GQL tests found none:
+
+- `hop-compare-count` and `key-equality-tally` wrap comparisons of BOTH ends, which the split refuses;
+- `exists-far-gate` wraps an outer `EXISTS` over a node scan;
+- the rest are comments.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8498 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3147: SHIPPED (~9x warm, cold level, TS GQL; MIXED schema) — item 3146's CSR mask takes a ONE-sided `WHERE` under a live label on the OTHER end: `MATCH (a:P)-[:E]->(z:P) WHERE a.k < 10 RETURN count(*)` 183-191 ms -> 18.5-19.7 warm, `… WHERE z.k > 90` 170-178 -> 20.5-21.3, at 200,000 nodes / fanout 8; identical counts. Item 3146's controls, now taken. And an ORACLE that silently stopped being independent (below)
 
 ### WHY THESE WERE SLOW
@@ -134328,7 +134390,7 @@ lone far-property column could save perhaps 15 ms (~30% of a 52 ms row). Not tak
     407.6   435.5  EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 } count     TAKEN item 3145 (21 warm)
     296.2   331.9  WITH a.k, collect(DISTINCT z.k) … count(*)             PRICED item 3146 (dead aggregate; natural spellings 13-18)
     201.0   297.9  1h WHERE a.k < 10 AND z.k > 90 count                   TAKEN item 3146 (29 warm)
-    131.0   133.2  1h DISTINCT z.n ORDER BY LIMIT 10
+    131.0   133.2  1h DISTINCT z.n ORDER BY LIMIT 10                        TAKEN item 3148 (82 warm; 10 values kept)
     129.5   190.8  1h z.s CONTAINS 'b' count
     125.5   172.7  1h sum(r.w) by z.k (edge property, far key)
      50.2   281.9  2h max(z.n) by middle b.k
