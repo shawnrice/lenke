@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3178: SHIPPED (>1000x, TS Gremlin) — a trailing `aggregate(x).cap(x).count(local)` (or `store(x)`) is normalized to `count()` (new pass `normalizeAggregateCapCount`, first in `normalizePlanForRun`): `out().aggregate(x).cap(x).count(local)` 70-75 ms -> < 0.05 warm (168 -> 1.4 cold), at 200,000 vertices / fanout 8; identical counts. Census 3174's row
+
+### THE IDENTITY
+
+The three steps compose to `count()`:
+
+- `aggregate(x)` collects EVERY traverser reaching it, duplicates kept;
+- `cap(x)` emits that collection once;
+- `count(local)` is its length, the number of traversers that reached the `aggregate`, which a global `count()` there
+  answers.
+
+An empty stream collects `[]`, whose length is 0. Probed: `[10]` for both spellings over parallel edges, and `[0]` for
+an empty stream.
+
+CONSERVATIVE ABOUT THE KEY:
+
+- the three must be the plan's last three steps, bare, on the same key;
+- the key must not appear anywhere earlier. Another `aggregate` into it adds to the collection (tested: the answer
+  then differs from `out().count()`), and a `select` / `where` reading it would see it. The check is a textual search,
+  so a false match only declines;
+- a GLOBAL count after `cap` counts the one emitted collection (1), and is left alone.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                                   PRE warm / cold        POST warm / cold
+    out().aggregate(x).cap(x).count(local)        69.8/167.6  75.0/167.8   0.0/1.4  0.0/1.5
+    out().values(n).sum()  (ctl)                   4.7/186.0   5.7/187.1   5.3/190.7  5.5/185.1
+```
+
+### TEETH (`packages/gremlin/src/executor/aggregate-cap-count.test.ts`, new, 6 tests)
+
+- Five shapes against an `identity()` between `cap` and `count`, asserting that the fold happened (and did not, for
+  the oracle):
+  - `aggregate` and `store`;
+  - an empty stream, a values stream with duplicates, and two hops with parallel edges.
+- Three shapes must not fold: the key used earlier, a global count, and a different `cap` key. The earlier-key shape's
+  answer is asserted to differ from `out().count()`.
+
+| Mutant                    | Failures (with the aggregate / cap step suites) |
+| ------------------------- | ----------------------------------------------- |
+| pass off                  | 5                                               |
+| the earlier-key guard off | 1                                               |
+| a global count admitted   | 1                                               |
+| the `cap` key unchecked   | 1                                               |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8661 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3177: SHIPPED (~15x warm, cold at parity, TS Gremlin) — item 3016's zero-hop filtered count takes a CHAIN of filters (`and(a, b, …)`, `where(a).where(b)`, `filter(a).not(b)`), and a chain of PLAIN hop existences reads the cached CSR once the tables are warm: `V().and(out(E), in(E)).count()` 87-90 ms -> 5.5-9.4 warm (cold 105 -> 106), `where(out(E)).where(in(E)).count()` 85-92 -> 4-5.6, and the single `where(out(E)).count()` 13-16 -> 3-4 (cold 35-44 -> 36-37), at 200,000 vertices / fanout 8; identical counts. Census 3174's row
 
 ### THE CHANGE (`degree-where-count.ts`)
@@ -134337,7 +134386,7 @@ Cold reads ~390, two CSR builds (one per branch direction), against the generic 
     682.7 / 751.4   out().group().by(label).by(count())               TAKEN item 3175 (38)
     309.4 / 304.3   as(a).out().where(neq(a)).count()                 TAKEN item 3176 (8.5)
      89.1 / 107.2   and(out(), in()).count()                        TAKEN item 3177 (6 warm)
-     72.7 / 168.9   out().aggregate(x).cap(x).count(local)
+     72.7 / 168.9   out().aggregate(x).cap(x).count(local)          TAKEN item 3178 (< 0.05)
      70.5 /  69.5   E().has(w, gt(2)).count()
      51.7 /  69.0   E().values(w).sum()
     < 41            not / filter / optional over a hop with has, where(out().count().is(0)), has(n, inside).values.sum,

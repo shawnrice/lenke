@@ -24,6 +24,7 @@ import {
 import { tagsObservedFrom, withSteps } from '../ast.js';
 import type { By, Plan, Predicate, Step } from '../ast.js';
 import { absenceSplit } from './absence-split.js';
+import { normalizeAggregateCapCount } from './aggregate-cap-count.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -2854,7 +2855,11 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
               normalizeSelectBeforeCount(
                 normalizeOneToOneLocalBeforeCount(
                   normalizeFoldUnfold(
-                    normalizeValuesKeyBy(normalizePropertiesValue(normalizeMapOneToLocal(plan))),
+                    normalizeValuesKeyBy(
+                      normalizePropertiesValue(
+                        normalizeMapOneToLocal(normalizeAggregateCapCount(plan)),
+                      ),
+                    ),
                   ),
                 ),
               ),
