@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3097: SHIPPED (~2.7x, TS GQL) — the one-hop grouped count tally takes a clause `WHERE` reading BOTH ends, as a per-edge pair test: `MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN a.k, count(*)` 799-839 ms -> 310-313, `WHERE a.k = z.k RETURN z.k, count(*)` 766-788 -> 270-277, at 200,000 nodes / fanout 8; rows identical IN ORDER to the pre-change engine on the probed shapes. Item 3089's census row
+
+### THE CHANGE (`grouped-hop.ts`)
+
+- `whereSplit` splits the clause `WHERE`. If it reads only the keyed end, it is an inline predicate as before. If it
+  reads exactly the two named ends, it is a pair test (`compileExpr`, kept when `asTruth(...) === true`), evaluated
+  per edge with both ends bound, after the label and the inline gate. That is the general path's order: matching, then
+  the clause `WHERE`.
+- The degree-sum shortcut is off when a pair test is present.
+- All three per-edge arms (`directedBucket`, item 3096's `walkBothBuckets`, `expand`) now call ONE body, `visitFar`.
+  The two inline copies had to go for the complexity gate. A directed per-edge control read 28.4 / 34.0 / 30.7 against
+  28.6 / 28.6 / 30.9, though that shape may be served by item 2807's far-keyed CSR rung and so is a weak control.
+
+### THE ANCHOR, AGAIN, AND THIS TIME IT WAS REAL
+
+A pair `WHERE` lets the general path anchor on a more selective FAR label. Measured: `(a:P)-[:E]->(z:Q) WHERE
+a.n > z.n` returned the same groups in a different order from the pre-change engine. Unlike item 3096, this was the
+RUNG's order changing, not the oracle's. So a pair test is taken only where that anchor cannot be preferred: the far
+end unlabelled, or carrying the start's very label. With that, the probed shapes are identical, rows and order,
+pre vs post.
+
+### THE ORACLE
+
+A conjunct over the two ends is exactly what the new pair test admits, so such an oracle would ride the rung (item
+3094's lesson, which a first draft here repeated with `size([a, z]) = 2`). The oracle instead names and reads the
+RELATIONSHIP (`-[r:E]->` … `AND r IS NOT NULL`), which the tally refuses outright (`relVarInert`).
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                  PRE (r1 / r2)     POST (r1 / r2)
+    1h WHERE a.n > z.n RETURN a.k, count(*)      798.8 / 839.3     312.6 / 310.4
+    1h WHERE a.k = z.k RETURN z.k, count(*)      766.0 / 788.0     276.5 / 270.1
+    1h RETURN a.k, count(*)  (ctl)                42.2 /  40.7      40.3 /  39.8
+```
+
+### TEETH (`packages/gql/src/grouped-hop-pair-where.test.ts`, new, 11 tests)
+
+`>`, `<=`, `=`, an arithmetic pair, a different far label (declined by the anchor rule), undirected, `-[:E|F]->` with
+an element key, `LIMIT 2`, and the start-keyed unlabelled-far degree-sum shape. The fixture has nulls, a string `n`,
+self-loops, parallel and two-type edges. Each is compared POSITIONALLY against the relationship-variable oracle.
+
+Mutants, 16G cap:
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| pair test ignored           | 9        |
+| degree sum with a pair test | 5        |
+| anchor restriction removed  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8663 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3096: SHIPPED (~2x, TS GQL) — the one-hop grouped count tally (`detectGroupedHopCount`) admits an UNDIRECTED hop, read from item 1803's two buckets: `MATCH (a:P)-[:E]-(z:P) RETURN z.k, count(*)` 914-935 ms -> 430-437, `MATCH (a:P)-[:E]-(z) RETURN a.k, count(*)` 508-517 -> 257-261, at 200,000 nodes / fanout 8; identical rows IN ORDER against the pre-change engine. Item 3089's census row
 
 ### THE CHANGE (`grouped-hop.ts`)
@@ -134507,7 +134560,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
     1220.5  1h RETURN z ORDER BY z.n LIMIT 10        OPEN
      976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)
      913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433)
-     836.8  1h WHERE a.n > z.n a.k count             OPEN
+     836.8  1h WHERE a.n > z.n a.k count             TAKEN item 3097 (311)
      418.0  1h count(DISTINCT a.k + z.k)             OPEN
      387.8  2h middle WHERE b.k = 1 count            OPEN
      359.2  1h r.w, count(*)                         OPEN

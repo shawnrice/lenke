@@ -36,7 +36,7 @@ import {
 } from '../graph-queries.js';
 import type { Adjacency } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
-import { aggregateOverValues, compilePredicate } from './core.js';
+import { aggregateOverValues, compileExpr, compilePredicate } from './core.js';
 import type { AggFold, CClause, CompiledExpr, Params, Row } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
@@ -44,6 +44,7 @@ import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
 import { columnName, objectKeyInterner } from './rows.js';
+import { asTruth } from './scalars.js';
 import type { ReachFn } from './shortcuts.js';
 import {
   bucketSumsAreSound,
@@ -221,6 +222,49 @@ const walkBothBuckets = (
   return true;
 };
 
+/**
+ * The tally's clause `WHERE`, split (item 3097): one reading only the KEYED end is an inline predicate on it, as
+ * before; one reading exactly the two named ends (`WHERE a.n > z.n`) is a PAIR test evaluated per edge. `null` for
+ * anything else (a third variable, an unnamed end, a self-named pair).
+ */
+const whereSplit = (
+  where: Expr | undefined,
+  keyedVar: string | undefined,
+  startVar: string | undefined,
+  farVar: string | undefined,
+): {
+  keyed?: InlinePred;
+  pair?: { test: CompiledExpr; startVar: string; farVar: string };
+} | null => {
+  if (where === undefined) {
+    return {};
+  }
+
+  const reads = [...freePredicateVars(where)];
+
+  if (reads.every((n) => n === keyedVar)) {
+    return { keyed: predFor(compilePredicate(undefined, where, keyedVar), keyedVar, true) };
+  }
+
+  if (
+    startVar === undefined ||
+    farVar === undefined ||
+    startVar === farVar ||
+    !reads.every((n) => n === startVar || n === farVar)
+  ) {
+    return null;
+  }
+
+  return { pair: { test: compileExpr(where), startVar, farVar } };
+};
+
+const sameOrNoFarLabel = (
+  startLabel: NodePattern['label'],
+  farLabel: NodePattern['label'],
+): boolean =>
+  farLabel === undefined ||
+  (farLabel.kind === 'label' && startLabel?.kind === 'label' && startLabel.name === farLabel.name);
+
 export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | null => {
   const shape = groupedClauses(clauses);
 
@@ -343,17 +387,20 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     preds.push(inKeyed);
   }
 
-  const { where } = shape.match;
+  const split = whereSplit(shape.match.where, keyed.variable, start.variable, far.variable);
 
-  if (where !== undefined) {
-    for (const nameRead of freePredicateVars(where)) {
-      if (nameRead !== keyed.variable) {
-        return null;
-      }
-    }
-
-    preds.push(predFor(compilePredicate(undefined, where, keyed.variable), keyed.variable, true));
+  // A PAIR `WHERE` lets the general path anchor on a more selective FAR label, which reorders the first-seen groups
+  // (measured: `(a:P)-->(z:Q) WHERE a.n > z.n` changed order against the pre-change engine). So a pair test is taken
+  // only where that anchor cannot be preferred: the far end unlabelled, or carrying the start's very label.
+  if (split === null || (split.pair !== undefined && !sameOrNoFarLabel(start.label, far.label))) {
+    return null;
   }
+
+  if (split.keyed !== undefined) {
+    preds.push(split.keyed);
+  }
+
+  const { pair } = split;
 
   const gate = composeInlineGate(preds);
 
@@ -431,7 +478,19 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     // emits `KZ` first, `edgesToByLabel` order gives `KZ` too, and far-vertex CREATION order gives
     // `KY`. So item 138's rejection generalises past its own source. Do not re-derive this a
     // fourth time.
-    // The per-edge body for item 3096's undirected arm (the directed arms keep theirs inline).
+    // Item 3097: the two-end `WHERE`, evaluated per edge with BOTH ends bound, after the label and the inline gate (the
+    // general path's order: matching, then the clause `WHERE`).
+    const env = { binding, params, graph };
+    const pairHolds =
+      pair === undefined
+        ? undefined
+        : (s: Vertex, f: Vertex): boolean => {
+            binding.set(pair.startVar, s);
+            binding.set(pair.farVar, f);
+
+            return asTruth(pair.test(env)) === true;
+          };
+    // The ONE per-edge body every arm calls (item 3097 folded the directed and `expand` arms' inline copies into it).
     const visitFar = (v: Vertex, node: Vertex): void => {
       if (farPb !== undefined && !matchesLabel(node, farPb)) {
         return;
@@ -440,6 +499,10 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
       const keyedNode = onStart ? v : node;
 
       if (gate !== undefined && !gate(keyedNode, binding, params, graph)) {
+        return;
+      }
+
+      if (pairHolds !== undefined && !pairHolds(v, node)) {
         return;
       }
 
@@ -453,7 +516,13 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
         continue;
       }
 
-      if (byType !== undefined && onStart && bucketSumSound && farPb === undefined) {
+      if (
+        byType !== undefined &&
+        pair === undefined &&
+        onStart &&
+        bucketSumSound &&
+        farPb === undefined
+      ) {
         let deg = 0;
 
         if (types === undefined) {
@@ -519,19 +588,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
         const { set, forward } = direct;
 
         for (const edge of set) {
-          const node = forward ? edge.to : edge.from;
-
-          if (farPb !== undefined && !matchesLabel(node, farPb)) {
-            continue;
-          }
-
-          const keyedNode = onStart ? v : node;
-
-          if (gate !== undefined && !gate(keyedNode, binding, params, graph)) {
-            continue;
-          }
-
-          add(keyOf(keyedNode), 1, keyedNode);
+          visitFar(v, forward ? edge.to : edge.from);
         }
 
         continue;
@@ -545,19 +602,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
       }
 
       for (const step of expand(graph, v, adjacency)) {
-        const { node } = step;
-
-        if (farPb !== undefined && !matchesLabel(node, farPb)) {
-          continue;
-        }
-
-        const keyedNode = onStart ? v : node;
-
-        if (gate !== undefined && !gate(keyedNode, binding, params, graph)) {
-          continue;
-        }
-
-        add(keyOf(keyedNode), 1, keyedNode);
+        visitFar(v, step.node);
       }
     }
 
