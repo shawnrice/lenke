@@ -2540,7 +2540,40 @@ const ONE_TO_ONE_PREFIX = new Set([
   'hasNot',
   'hasId',
 ]);
-const ONE_TO_ONE_BODY = new Set([...ONE_TO_ONE_PREFIX, 'values', 'is']);
+const FILTERS = new Set(['hasLabel', 'has', 'hasKey', 'hasNot', 'hasId']);
+
+/**
+ * Item 3183: the body's steps as a FRONTIER walk from a vertex, so EDGE steps are admitted where they cannot fault:
+ * vertex hops on vertices, `outE` / `inE` / `bothE` from vertices to edges, `inV` / `outV` / `otherV` from edges back,
+ * `has*` filters on either, `values` from either to plain values, and only `is` after that. Item 3078 admitted vertex
+ * hops, `has*`, `values` and `is` in any order, so `local(outE().values(w).fold()).count()` declined (369 ms at 200,000
+ * vertices / fanout 8). Anything outside these transitions declines, so a step that could fault is never removed.
+ */
+const oneToOneBody = (steps: readonly Step[]): boolean => {
+  let at: 'vertex' | 'edge' | 'value' = 'vertex';
+
+  for (const s of steps) {
+    if (at === 'value') {
+      if (s.kind !== 'is') {
+        return false;
+      }
+    } else if (FILTERS.has(s.kind)) {
+      // A filter keeps the frontier.
+    } else if (s.kind === 'values') {
+      at = 'value';
+    } else if (at === 'vertex' && (s.kind === 'out' || s.kind === 'in' || s.kind === 'both')) {
+      at = 'vertex';
+    } else if (at === 'vertex' && (s.kind === 'outE' || s.kind === 'inE' || s.kind === 'bothE')) {
+      at = 'edge';
+    } else if (at === 'edge' && (s.kind === 'inV' || s.kind === 'outV' || s.kind === 'otherV')) {
+      at = 'vertex';
+    } else {
+      return false;
+    }
+  }
+
+  return true;
+};
 
 export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
   const { steps } = plan;
@@ -2566,7 +2599,7 @@ export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
     last === undefined ||
     (last.kind !== 'fold' && last.kind !== 'count') ||
     !bareStep(last) ||
-    !body.slice(0, -1).every((s) => ONE_TO_ONE_BODY.has(s.kind))
+    !oneToOneBody(body.slice(0, -1))
   ) {
     return plan;
   }

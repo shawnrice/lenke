@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3183: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — item 3078's `local(P).count()` drop admits EDGE steps in `P`, by a FRONTIER WALK in place of an unordered allowlist (`oneToOneBody`): `V().local(outE(E).values(w).fold()).count()` 377-380 ms -> < 0.05 warm (387-407 -> 1.5 cold), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gremlin-census-3183.ts`
+
+### THE CHANGE (`index.ts`)
+
+Item 3078 drops a `local(P)` right before a global `count()` when `P` emits exactly one value per traverser (a bare
+`fold()` / `count()` last) and cannot fault. Its body test was an UNORDERED allowlist (vertex hops, `has*`, `values`,
+`is`), so `outE()` was refused. The test is now a walk over the frontier:
+
+- vertex hops on vertices;
+- `outE` / `inE` / `bothE` from vertices to edges, and `inV` / `outV` / `otherV` back;
+- `has*` filters on either;
+- `values` to plain values, after which only `is` is admitted.
+
+Anything outside these transitions declines. That is also STRICTER than the old allowlist, which admitted a hop after
+`values` in any order.
+
+TWO PROBES, recorded:
+
+- `local(outE().out().fold()).count()` (a vertex hop on edges) does NOT raise in TS. `out()` over an edge yields
+  nothing, `fold` gives `[]`, and the count is unchanged. The walk still refuses it.
+- `local(values(n).out().fold()).count()` likewise answers `[1]`. So the "only `is` after `values`" guard changes no
+  reachable answer, and its mutant is EQUIVALENT. It is kept as a conservative refusal.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    local(outE().values(w).fold()).count()     376.5/387.3 380.1/406.7   0.0/1.5  0.0/1.5
+    out().values(n).sum()  (ctl)                 5.1/215.6   4.9/188.8   5.2/184.0  5.1/191.9
+```
+
+### TEETH (`packages/gremlin/src/executor/one-to-one-local-edges.test.ts`, new, 6 tests)
+
+- Five bodies against an `identity()` inside the body (not a transition, so the `local` stays), asserting the drop
+  happened or not:
+  - `outE().values(w).fold()`, `inE().fold()`, and `bothE().has(w, 0).count()`;
+  - `outE().inV().values(n).fold()`, and `outE().otherV().out().fold()` after a hop.
+- A body outside the transitions keeps its `local` and agrees.
+
+| Mutant                            | Failures (with the local suites) |
+| --------------------------------- | -------------------------------- |
+| edge steps refused (the old rule) | 5                                |
+| a vertex hop on edges admitted    | 1                                |
+| anything after `values` admitted  | EQUIVALENT (the probe above)     |
+
+### THE NEW CENSUS (each row alone; warm / cold ms)
+
+```text
+    369.0 / 382.9   local(outE().values(w).fold()).count()                         TAKEN here (< 0.05)
+    323.7 / 315.7   outE().has(w, 0).outV().dedup().count()                        OPEN
+    249.7 / 433.0   out().values(n).fold().count(local)                            OPEN
+    229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() OPEN
+    214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            OPEN
+    156.5 / 152.4   out().tail(5).values(n)                                        OPEN
+     69.7 / 72.7    inE().values(w).max()
+     42.9 / 227.9   out().out().values(k).groupCount()
+    < 24            group().by(out().count()).by(count()), groupCount().by(out().count()), both().hasLabel(Q).count(),
+                    hasLabel(Q).out().out().dedup().values(n).max(), order().by(n).range(10, 20), id().dedup().count(),
+                    optional(out(F)).values(n).sum(), values(n).mean(), coalesce(out(F), out(E)).count(),
+                    out().in().count(), both().both().count()
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8667 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3182: SHIPPED (~3.2x warm, cold at parity, TS GQL) — the degree HISTOGRAM and a fold over it, tallied from item 3116's per-start walk counts (new `with-count-histogram.ts`): `WITH a, count(*) AS d RETURN d, count(*)` 48-50 ms -> 15-16 warm, `… WITH d, count(*) AS c RETURN max(c)` 48-52 -> 15, at 200,000 vertices / 400,000 F edges; same rows. Census 3179's "WITH agg chain" row
 
 ### THE CHANGE
