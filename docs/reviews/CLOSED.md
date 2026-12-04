@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3114: MEASURED, NOT TAKEN — a heap-retention audit across GQL, Gremlin and the core algorithms (`packages/native/heap-audit-3114.ts`, 15 shapes, one per process) found NO further per-element materialization after items 3112/3113: every query and traversal retains 0.0-1.0 MB after one run on 200,000 nodes / 1.6M edges, and four algorithms 7.8-8.4 MB, their live 200,000-row result
+
+### THE ROWS (heap retained after one run, post-GC, settled baseline)
+
+```text
+    0.8 gql labels(a) count          0.3 gql a.k grouped              0.3 gql r.w grouped (edge props)
+    1.0 gql type(r) grouped          0.3 gql a IS LABELED Q count     0.5 gql 1h general WHERE
+    0.1 grem V.label                 0.4 grem E.label                 0.3 grem V.hasLabel(Q).values(k)
+    0.4 grem V.valueMap              0.0 grem V.out.count
+    8.4 algo degree                  8.4 algo connectedComponents     7.8 algo pagerank
+    7.8 algo labelPropagation        (the result rows, still referenced)
+```
+
+(`properties(a)` is not a GQL function here, so that row errored out of the audit.)
+
+### THE BASELINE TRAP (recorded in the bench-methodology hub)
+
+The first run read about -37 MB on EVERY row. Right after a graph is built, `Bun.gc(true)` still sees ~37 MB of
+transient build state, released only after a microtask / timer turn (memory note
+`graph-pinned-until-microtask-drain`). A trivial query of each language first did NOT release it. An
+`await new Promise((r) => setTimeout(r, 0))` before the baseline (and before the after reading) did. Items 3112/3113's
+A/Bs are unaffected: both arms shared the same unyielded baseline. An absolute retention figure needs the yield.
+
+GATES. No engine change; the audit script lints and formats clean. `bun run fmt:check` / `lint` / `check` 0.
+
 ## Item 3113: SHIPPED (MEMORY ~55x / ~14x, SPEED ~1.5x / ~1.4x, core algorithms) + the Gremlin twin of item 3112 (neutral there) — the core algorithms' `edgeLabel` filter read `edge.labels`, which MATERIALIZES a mutable `Set` on every single-label edge it touches, kept for the graph's life: `connectedComponents({ edgeLabel: 'E' })` RETAINED 397.9 MB after one run, now 7.3 MB (604-628 ms -> 400-402); `pagerank({ edgeLabel: 'E' })` 420.9 MB -> 30.3 MB (1,004-1,021 ms -> 742-743), at 200,000 nodes / 1.6M edges
 
 ### THE CHANGE
