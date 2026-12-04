@@ -58,6 +58,7 @@ import type { GroupReducerKind } from './aggregation.js';
 import { branchValueHop } from './branch-value-hop.js';
 import { chooseHopValues } from './choose-hop-values.js';
 import { chooseTestValues } from './choose-test-values.js';
+import { chooseWalkCount } from './choose-walk-count.js';
 import { coalesceHopCount } from './coalesce-hop-count.js';
 import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
@@ -4132,7 +4133,10 @@ const scanResidualWalk = (
  * helper only to keep `run` under its complexity gate.
  */
 const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | undefined =>
-  cyclicPathShortcut(planned, graph) ?? unionCountSplit(planned, run, graph);
+  cyclicPathShortcut(planned, graph) ??
+  unionCountSplit(planned, run, graph) ??
+  // Item 3082: a has-tested `choose` between vertex-hop branches, under count.
+  chooseWalkCount(planned, graph);
 
 export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Before anything runs: static faults the engine raises at parse time — a plan that

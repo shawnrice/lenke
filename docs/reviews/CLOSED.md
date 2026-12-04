@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3082: SHIPPED (14-75x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.choose(<has…>, <hops>[, <hops>]).count()` is `Σ C(v) · (test(v) ? W_then(v) : W_else(v))`: `out().choose(has(k,1), out(), in()).count()` 2,946-2,962 ms -> 39, `both().choose(has(k,1), out().out(), both()).count()` 11,627-11,645 -> 817-818, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
+
+### THE EQUIVALENCE (new `packages/gremlin/src/executor/choose-walk-count.ts`, wired in item 3067's `wholePlanShortcut`)
+
+`choose(test, A, B)` sends each traverser through `A` when `test` yields anything, else through `B`. An ABSENT `B`
+passes the traverser through: one result. A `has…` test yields the vertex or nothing. So a traverser at `v` emits
+`W_A(v)` or `W_B(v)` results: the walks of that branch's hops from `v` (item 3080's `suffixWalkCounts`; an empty branch
+is 1). The prefix reaches `v` along `C(v)` walks (item 3029's dense weights, else the walk map). The count is exact in
+integers, and declines past 2^53.
+
+The test is applied as item 3066's `filteredCountOf` applies a `has`: `specializePredicate`, else `matches`, on the
+vertex's value for the key; a missing key passes `undefined`, so `neq` meets it as the `has` step does. Declined: any
+other test or branch step, branch tables that decline (a multi-label hop over multi-type edges), and anything after the
+count.
+
+LEFT: a `both` PREFIX takes the `walkWeights` Map (817 ms), the dense-ordered-`both` gap item 3077 also notes.
+
+### MEASURED (median of 3 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                              PRE (r1 / r2)        POST (r1 / r2)
+    out().choose(has(k,1), out(), in()).count()              2961.5 /  2946.4      39.2 / 39.4
+    both().choose(has(k,1), out().out(), both()).count()    11644.9 / 11626.8     818.2 / 817.2
+```
+
+### TEETH (`choose-walk-count.test.ts`, new, 145 tests)
+
+Four prefixes (none, `out`, `both`, two hops) × three tests (`neq` over a missing key, two `has` steps) × three branch
+pairs (an absent `else`, a two-hop branch, `both`) × two heads × fixtures with and without a two-label edge. Each is
+compared against an `identity()` between `choose` and `count`, and asserted TAKEN on the single-type fixture. A gate
+test covers declining a hop test and a non-hop branch.
+
+Mutants, 16G cap:
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| branches swapped           | 141      |
+| prefix weights ignored     | 108      |
+| an absent `else` counted 0 | 46       |
+| the test ignored           | 138      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7965 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3081: SHIPPED (4-13x, TS Gremlin) — item 3080's suffix walk count takes ONE hop too, ahead of item 3062's per-member fold: `group().by(k).by(out().count())` 82-89 ms -> 18-20, `.by(both().count())` 239-251 -> 18-19, `.by(in().count())` 121-126 -> 18-29, at 200,000 vertices / fanout 8; identical maps. Item 3080's own NEXT
 
 ### THE CHANGE (`groupEdgeValues`, `group-edge-values.ts`)
@@ -134328,7 +134372,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
       10.5  repeat(out()).times(3).values(n).max()
      167.9  outE().inV().values(n).sum()
      248.7  coalesce(out(), in()).values(n).max()
-    3013.0  out().choose(has(k,1), out(), in()).count()
+    3013.0  out().choose(has(k,1), out(), in()).count()       TAKEN item 3082 (39)
      681.4  out().union(values(n), values(k)).sum()
     3359.2  group().by(k).by(out().out().count())             TAKEN item 3080 (21)
     5296.2  out().local(out().values(n).fold()).count()     TAKEN item 3078 (0.02)
