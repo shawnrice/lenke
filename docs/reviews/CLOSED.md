@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3121: SHIPPED (~20-35x, TS Gremlin) — item 2951's walk-count reducer admits ONE directed hop, which item 3030 left to the fused values walk as an ownership rule: `out().values(n).sum()` 182-197 ms -> 5.0-5.8, `out().values(n).max()` 188-196 -> 8.0-8.2, `outE().inV().values(n).sum()` 179-181 -> 5.5-5.7, and item 3120's `out().union(values(n), values(k)).sum()` 182-197 -> 11.2-11.7, at 200,000 vertices / fanout 8; identical answers. Item 3120's "NEXT, PRICED NOT TAKEN" and item 3077's census row
+
+### THE CHANGE (`walk-count-reduce.ts`)
+
+`hops.length < 2 && hops[0]?.kind !== 'both'` became `hops.length === 0`. The fused values walk reads a value per EDGE
+(1.6M); the walk counts read each far vertex once, weighted by its in-count.
+
+Item 3030 recorded the one-hop exclusion as ownership, not correctness: this rung's exactness gate (safe integers with
+`Σ |x|·C ≤ 2^53` for `sum` / `mean`; primitives without `-0` for `min` / `max`) declines whatever it cannot answer
+exactly, and the fused walk answers that as before. The edge-step spelling normalizes to `out()` and gains with it.
+
+### MEASURED (each row alone, MIXED, two rounds; control three more alternated rounds)
+
+```text
+                                                  PRE             POST
+    out().values(n).sum()                        196.5 181.7     5.0 5.8
+    out().values(n).max()                        196.3 188.3     8.0 8.2
+    outE().inV().values(n).sum()                 181.3 179.4     5.5 5.7
+    out().union(values(n), values(k)).sum()      196.9 182.2     11.7 11.2
+    repeat(out()).times(3).values(n).max() (ctl) 10.9 10.6 11.2 10.5 11.5    12.4 11.3 11.7 10.1 11.0
+```
+
+The control's first two POST readings (12.4 / 11.3) settled into noise over three more alternated rounds.
+
+### TEETH (`walk-count-reduce.test.ts`)
+
+One-hop `out` and `in` join the matrix: every reducer, with and without a label, each against the generic path with
+`identity()` after the hop, exactly. The "declines: one hop" pin (an ownership pin) loses its one-hop row.
+
+| Mutant                                         | Failures |
+| ---------------------------------------------- | -------- |
+| one directed hop declined again (the old gate) | 17       |
+
+The fold's own exactness mutants are the existing matrix's.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8809 / 0; gremlin 8358 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3120: SHIPPED (~3.4x, TS Gremlin) + a MIXED Gremlin census + item 3119's twin priced and set aside — `<pure prefix>.union(<pure branches>).sum()` is the sum of each branch's own `<prefix>.<branch>.sum()` (item 3067's count split, for `sum`): `out().union(values(n), values(k)).sum()` 642-666 ms -> 188-201, at 200,000 vertices / fanout 8; identical answers. Item 3077's census row
 
 ### THE CHANGE (`union-count-split.ts`, `unionSumSplit`; after `unionCountSplit` in `wholePlanShortcut`)
@@ -134171,7 +134209,7 @@ The union interleaves its branches per traverser; each split branch is a shape t
     out().out().values(n).dedup().count() (ctl)   16.5  15.9     15.9  15.9
 ```
 
-NEXT, PRICED NOT TAKEN: each branch, `out().values(x).sum()`, is ~95 ms on its own, and `outE().inV().values(n).sum()`
+~~NEXT, PRICED NOT TAKEN~~ TAKEN by item 3121 (189 -> 5.4 ms): each branch, `out().values(x).sum()`, is ~95 ms on its own, and `outE().inV().values(n).sum()`
 (188) is the same sum through an edge step. A per-far weighted sum (walk weights x value) would take both.
 
 ### THE GREMLIN MIXED CENSUS (`gremlin-census-3077.ts`, new `MIXED=1`, each row alone, ms)
@@ -136207,7 +136245,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
    14046.4  both().both().groupCount().by(k)                  TAKEN here (1,600)
      979.4  out().where(out().count().is(gt(5))).values(n).sum()   TAKEN item 3084 (43)
       10.5  repeat(out()).times(3).values(n).max()
-     167.9  outE().inV().values(n).sum()
+     167.9  outE().inV().values(n).sum()                     TAKEN item 3121 (5.6)
      248.7  coalesce(out(), in()).values(n).max()
     3013.0  out().choose(has(k,1), out(), in()).count()       TAKEN item 3082 (39)
      681.4  out().union(values(n), values(k)).sum()          TAKEN item 3120 (194)

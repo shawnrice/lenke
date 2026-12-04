@@ -68,6 +68,11 @@ if (process.env.MIXED === '1') {
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3121: the per-branch cost of item 3120's split, and its edge-step twin's pieces.
+  ['out().values(n).sum()', () => t(V(), out('E'), values('n'), sum())],
+  ['out().count()', () => t(V(), out('E'), count())],
+  ['out().values(n).max()', () => t(V(), out('E'), values('n'), max())],
+  ['outE().inV().count()', () => t(V(), outE('E'), inV(), count())],
   ['out().order().by(n).range(5,15)', () => t(V(), out('E'), order().by('n'), range(5, 15))],
   [
     'out().out().order().by(k).by(n).limit(10)',

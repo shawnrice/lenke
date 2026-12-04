@@ -302,7 +302,10 @@ const afterHops = (
   // Item 3069: ONE `both` hop too — the fused values walk declines `both` (emission order), so `both().values(n).sum()`
   // took the generic pipeline (401 ms at 200,000 vertices / fanout 8, against `out()`'s 174). The exactness gate
   // below answers only what it can answer exactly, as for longer chains.
-  if (hops.length < 2 && hops[0]?.kind !== 'both') {
+  // Item 3121: ONE directed hop too. The fused values walk reads a value per EDGE (`out().values(n).sum()` 175 ms at
+  // 200,000 vertices / fanout 8); the counts read each far vertex once. The exactness gate still declines what it
+  // cannot answer exactly, and the fused walk answers that, as before.
+  if (hops.length === 0) {
     return undefined;
   }
 

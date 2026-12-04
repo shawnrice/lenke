@@ -101,6 +101,9 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
     ['out x3', () => [out('E'), out('E'), out('E')]],
     ['out.in', () => [out('E'), inV('E')]],
     ['in.out(F)', () => [inV('E'), out('F')]],
+    // Item 3121: ONE directed hop, which the fused values walk owned until the counts proved 30x cheaper.
+    ['out (one hop)', () => [out('E')]],
+    ['in (one hop)', () => [inV('E')]],
   ] as const;
   const reducers = [
     ['sum', () => sum()],
@@ -255,13 +258,11 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
     }
   });
 
-  test('declines: one hop, a filter between hops, V(id), local scope, two keys', () => {
+  test('declines: a filter between hops, V(id), local scope, two keys', () => {
     // (Plain two-hop chains such as `out('E').out('E')` were declined here until item 3030 admitted them: its exactness
     // gate makes the weighted fold equal to the fused walk wherever it answers. They are in the matrix above now.)
-    // (A ONE-hop `both` is admitted since item 3069, the fused values walk declining it; a one-hop `out` still
-    // belongs to that walk.)
+    // (A ONE-hop `both` is admitted since item 3069, and a one-hop `out` / `in` since item 3121.)
     for (const plan of [
-      traversal(V(), out('E'), values('n'), sum()),
       traversal(V(), both('E'), hasLabel('Q'), both('E'), values('n'), sum()),
       traversal(V('v1'), both('E'), both('E'), values('n'), sum()),
       traversal(V(), both('E'), both('E'), values('n'), sum(Scope.local)),
