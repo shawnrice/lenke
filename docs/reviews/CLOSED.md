@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3181: SHIPPED (~2.9x, TS GQL) — an undirected one-hop `count(*)` with a LABELLED start and an unconstrained far end sums the start bucket's degrees, less self-loops, when that bucket is smaller than the type's edges (`startDegreeSum`, new `undirected-start-degree.ts`): `MATCH (a:Q)-[:F]-(z) RETURN count(*)` 56-57 ms -> 19.5 warm (121-129 -> 50-51 cold), at 200,000 vertices / 400,000 F edges; identical counts. Census 3179's row
+
+### THE ARITHMETIC
+
+`undirectedHopCount` had two arms: item 482's O(1) one for VACUOUS endpoints, and an O(E) pass over the type's edges
+testing both ends. A labelled start with no far constraint took the O(E) pass. Instead, each start contributes its out-
+plus in-degree of the type, less its self-loops. A self-loop sits in both boxes and the walk emits it ONCE; probed: an
+`a -> a` loop plus `a -> b` counts 3 undirected, 2 out, 2 in.
+
+The arm requires:
+
+- per-type bucket sizes that sum soundly (one type, or no edge in two types);
+- no far label;
+- a start bucket SMALLER than the type's edges. Otherwise the edge pass is cheaper (a sparse type under a broad
+  label), and the arm declines.
+
+ITEM 482'S O(1) ARM MOVED INTO THE SAME HELPER, unchanged, because `shortcuts.ts` sits at its 3000-code-line cap. It
+now has mutation coverage from this item's tests.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `shortcuts.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    (a:Q)-[:F]-(z) RETURN count(*)           56.3/120.8  56.9/128.6   19.5/51.3  19.5/50.4
+    (a)-[:F]-(z) RETURN count(*)  (ctl, O(1)) 0.0/9.0     0.0/8.9      0.0/9.6    0.0/9.0
+    (a:Q)-[:F]->(z) RETURN count(*)  (ctl)    9.7/27.7    8.9/29.0     9.9/22.5  10.0/23.2
+```
+
+### TEETH (`packages/gql/src/undirected-start-degree.test.ts`, new, 13 tests)
+
+- Six shapes × {single-type edges, edges carrying BOTH types}, against `WHERE z IS NOT NULL` (which goes to
+  `undirectedTally`, an independent per-direction route). They cover:
+  - one type, the other type, an alternation, and the reversed spelling;
+  - a far label, and a broad label (P).
+- The fixture has SELF loops (two on one vertex) and PARALLEL edges.
+- The route is tested directly: the arm answers a small bucket and declines a large one, a far label, and unsound sums.
+
+| Mutant                                      | Failures (with the undirected suites) |
+| ------------------------------------------- | ------------------------------------- |
+| a far label ignored                         | 6                                     |
+| the vacuous arm's self-loops not subtracted | 6                                     |
+| in-degree dropped                           | 4                                     |
+| self-loops not subtracted                   | 3                                     |
+| `perType` ignored                           | 3                                     |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9165 / 0; gremlin 8661 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3180: SHIPPED (~14x warm, TS GQL; an equivalent-spelling gap) — item 2177's `normalizeCountOfBoundVar` now also runs INSIDE each `CALL { … }` body (new pass `normalizeCallBodyCounts`, just before `inlineAggregateCall`): `MATCH (a:Q) CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) AS d } RETURN sum(d)` 77-89 ms -> 5.6-6.4 warm, `… RETURN max(d)` 86-94 -> 5.1-6.2, level with the `count(*)` body (5.4-6.8), at 200,000 vertices; identical answers. Census 3179's row
 
 ### THE CAUSE
@@ -134236,7 +134284,7 @@ item 3162 recorded.
 ```text
     340.5 / 419.1   (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)             TAKEN here (40)
      81.6 / —       CALL (a) { MATCH (a)-[:F]->(z) RETURN count(z) } … sum(d)   TAKEN item 3180 (6)
-     54.7 / 127.2   (a:Q)-[:F]-(z) RETURN count(*)  (undirected)
+     54.7 / 127.2   (a:Q)-[:F]-(z) RETURN count(*)  (undirected)    TAKEN item 3181 (19.5)
      50.0 / 65.6    WITH a, count(z) AS d WITH d, count(a) AS c RETURN max(c)
      41.4 / 199.5   hop avg(z.n) by a.s
      36.2 / 173.1   2h count(DISTINCT z)

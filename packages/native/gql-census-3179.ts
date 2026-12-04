@@ -35,6 +35,9 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['D1 directed out count', 'MATCH (a:Q)-[:F]->(z) RETURN count(*) AS c'],
+  ['D2 directed in count', 'MATCH (a:Q)<-[:F]-(z) RETURN count(*) AS c'],
+  ['D3 undirected unlabelled start', 'MATCH (a)-[:F]-(z) RETURN count(*) AS c'],
   ['C1 hop count(z)', 'MATCH (a:Q)-[:F]->(z) RETURN count(z) AS s'],
   [
     'C2 CALL sum of sum',

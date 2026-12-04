@@ -95,6 +95,7 @@ import { AGGREGATES, asTruth } from './scalars.js';
 import { splitHopCount } from './split-hop-count.js';
 import { threeHopCsrCount, topologyMemo } from './three-hop-degree-product.js';
 import { twoHopFilteredCsrApplies, twoHopFilteredCsrCount } from './two-hop-filtered-csr.js';
+import { startDegreeSum } from './undirected-start-degree.js';
 
 export type CountFn = (graph: Graph, params: Params) => Row;
 
@@ -129,12 +130,11 @@ const undirectedHopCount = (
   // condition the directed arm uses, and one type can never collide with itself.
   const perType = types !== undefined && bucketSumsAreSound(types, graph.multiTypeEdgeCount);
 
-  if (a === undefined && b === undefined && perType) {
-    return types.reduce(
-      (n, t) =>
-        n + 2 * (graph.edgesByLabel.get(t)?.size ?? 0) - (graph.selfLoopsByLabel.get(t) ?? 0),
-      0,
-    );
+  // The VACUOUS-endpoints O(1) arm and item 3181's start-degree arm, both in `startDegreeSum`.
+  const viaStarts = startDegreeSum(graph, types, a, b, perType);
+
+  if (viaStarts !== undefined) {
+    return viaStarts;
   }
 
   // One pass over the candidate edges. `edgesByLabel` is per type, so a multi-type edge is
