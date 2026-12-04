@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3127: SHIPPED (~5x warm, TS GQL) — a narrow-seed reachability query builds the CSR on its SECOND ask (item 1889's policy) instead of staying on the per-vertex adjacency arm forever: `MATCH (a:P {k: 1})-[:E]->{1,3}(z) RETURN count(DISTINCT z)` 193-198 ms -> 37 warm, `{1,2}` 61-62 -> 32-36, first runs unchanged, at 200,000 vertices / fanout 8; identical answers. Item 3124's census row
+
+### THE DEFECT
+
+Item 2005 split reachability into a CSR arm and an adjacency arm. The CSR is used when the seed is WIDE, the tables are
+already built (`csrIsBuilt`), or the shape needs them. That was right for a ONE-shot narrow seed, where a build is pure
+overhead (item 2005: 7.35 -> 11.89 ms). But the adjacency arm never BUILDS the tables, so a REPEATED narrow-seed query
+stayed on it on every run, hashing a string per reached vertex (`adjReached` was the profile's top frame).
+
+### THE CHANGE (`reachability.ts`)
+
+`csrAskedBefore(graph, 'reach:…')` joins the gate as its last alternative. The first ask keeps the adjacency arm; the
+second builds the tables; every later ask reuses them.
+
+### MEASURED (one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                           PRE cold / warm            POST cold / warm
+    {1,3} count(DISTINCT z), seed k = 1   284.8/198.0  282.3/193.4   283.3/36.7  284.6/37.4
+    {1,2} count(DISTINCT z)               127.5/61.9   126.0/60.8    125.8/35.5  129.5/31.6
+```
+
+The warm median includes the second ask, which pays the build.
+
+### TEETH (`packages/gql/src/reach-second-ask.test.ts`, new)
+
+On a fresh graph: the first ask leaves the CSR unbuilt, the second builds it, and all three asks answer the same, against
+a plain-BFS expectation computed in the test, independently of the route.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the second ask never promotes | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8834 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3126: SHIPPED (~3.7x warm at fanout 8, ~1.5x at 3, TS GQL; MIXED schema) — item 2088's REFUTED one-segment recurrence, re-measured on today's engine and admitted behind a run-time policy: `MATCH (a:P)-[:E]->(z:Q) RETURN count(*)` 70-80 ms -> 19-21 warm at fanout 8, 26.5 -> 17.4 at fanout 3, unchanged at fanout 1 and cold, at 200,000 vertices; identical counts
 
 ### WHY RE-OPEN A REFUTATION
@@ -134263,7 +134299,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8829 / 0; gremli
     353.3  2h sum(r.w + s.w) edge props
     273.3  undirected 2h count                  TAKEN item 3125 (16)
     154.8  multi-type 1h count                  (not a level-walk shape; unchanged)
-    126.1  vl 1..3 DISTINCT z count
+    126.1  vl 1..3 DISTINCT z count             TAKEN item 3127 (37 warm)
      90.4  1h min(a.n) by z.k
      76.7  COUNT subquery grouped
      64.0  1h DISTINCT a.k, z.k

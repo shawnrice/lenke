@@ -32,7 +32,7 @@ import { onePatternMatchReturn } from './clause-shape.js';
 import { compileExpr } from './core.js';
 import type { CClause, CNode, CReturnItem, CompiledExpr, EvalEnv, Params, Row } from './core.js';
 import type { CsrTables } from './csr-cache.js';
-import { csrFor, csrIsBuilt } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import { freePredicateVars, hasSubquery } from './expr-analysis.js';
 import { seedVertices } from './matching.js';
 import { sortRowsByColumns } from './ordered-rows.js';
@@ -634,8 +634,19 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
    * difference — the one family it is NOT, since `a.n = $p0` cannot raise.
    */
   const needsCsr = spec.acyclic === true || spec.minLen >= 2;
+  /*
+   * Item 3127: a narrow seed on a cold topology keeps the adjacency arm on its FIRST ask, as item 2005 measured. But that
+   * arm never builds the tables, so a REPEATED query stayed on it forever: `MATCH (a:P {k: 1})-[:E]->{1,3}(z) RETURN
+   * count(DISTINCT z)` read 192 ms warm at 200,000 vertices / fanout 8, hashing a string per reached vertex. On the
+   * SECOND ask the tables are built (item 1889's policy), and every later ask reuses them.
+   */
   const csr =
-    needsCsr || wide || csrIsBuilt(graph, !out, types) ? csrFor(graph, !out, types) : undefined;
+    needsCsr ||
+    wide ||
+    csrIsBuilt(graph, !out, types) ||
+    csrAskedBefore(graph, `reach:${out ? '>' : '<'}${types?.join('\u0000') ?? '*'}`)
+      ? csrFor(graph, !out, types)
+      : undefined;
   const produce = (): Vertex[] => {
     /*
      * THE `min >= 2` ARM COMES FIRST AND REQUIRES THE TABLES, like the acyclic one: the BFS arms
