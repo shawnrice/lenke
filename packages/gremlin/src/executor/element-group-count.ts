@@ -21,7 +21,7 @@ import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { tallyWeightedGroupCount, tallyWeightedGroupCountIndexed } from './projection.js';
-import { NO_VALUE } from './runtime.js';
+import { labelOf, NO_VALUE } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 type VertexHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
@@ -193,18 +193,26 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
   // key order. A missing key is `evalBy`'s NO_VALUE (`Object.hasOwn`), which the tally drops.
   const [by] = bys;
   const key = by?.kind === 'key' && bys.length === 1 ? by.key : undefined;
+  // Item 3150: the reached vertex's LABEL as the key — `groupCount().by(T.label)` (item 2968 normalizes
+  // `by(traversal(label()))` to this token) or a bare `label()` step right before `groupCount()`. Both answer
+  // `labelOf(v) ?? null` over a vertex (`dispatch.ts`'s `case 'label'`; the token's `firstLabel` is the same label),
+  // and neither is ever NO_VALUE. `out().label().groupCount()` read 561 ms at 200,000 vertices / fanout 8.
+  const beforeLast = plan.steps[plan.steps.length - 2];
+  const labelStep = bys.length === 0 && beforeLast?.kind === 'label' && bare(beforeLast);
+  const byLabel =
+    bys.length === 1 && by?.kind === 'token' && by.token === 'label' && by.direction === undefined;
 
   if (
     head === undefined ||
     last?.kind !== 'groupCount' ||
     !bare(last, ['bys']) ||
-    (bys.length !== 0 && key === undefined) ||
+    (bys.length !== 0 && key === undefined && !byLabel) ||
     last.by !== undefined
   ) {
     return undefined;
   }
 
-  const hops = hopsOf(plan, head.next);
+  const hops = hopsOf(plan, head.next, plan.steps.length - (labelStep ? 2 : 1));
 
   if (hops === undefined) {
     return undefined;
@@ -212,15 +220,20 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
 
   // Item 3123: the KEYED tally straight off the dense arrays: no generator and no pair array per reached vertex
   // (two nested generators were ~25 ms of `out().out().groupCount().by(k)`'s 110).
-  const dense = key === undefined ? undefined : denseOrderedArrays(graph, head.label, hops);
+  const keyed = key !== undefined || byLabel || labelStep;
+  const dense = keyed ? denseOrderedArrays(graph, head.label, hops) : undefined;
 
-  if (dense !== undefined && key !== undefined) {
+  if (dense !== undefined && keyed) {
     const { vtx, seen, ways } = dense;
 
     return [
       tallyWeightedGroupCountIndexed(
         seen.length,
         (i) => {
+          if (key === undefined) {
+            return labelOf(vtx[seen[i]]) ?? null;
+          }
+
           const props = vtx[seen[i]].properties;
 
           return Object.hasOwn(props, key) ? props[key] : NO_VALUE;
@@ -228,6 +241,10 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
         (i) => ways[seen[i]],
       ),
     ];
+  }
+
+  if (key === undefined && keyed) {
+    return undefined;
   }
 
   const weights =

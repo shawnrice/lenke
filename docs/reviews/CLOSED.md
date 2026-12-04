@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3150: SHIPPED (~15-18x warm, ~2.5x cold, TS Gremlin) + a NEW Gremlin census — a one-hop-and-up `groupCount` keyed by the reached vertex's LABEL takes item 3011 / 3077's element tally: `out().label().groupCount()` 539-597 ms -> 38 warm (644-646 -> 258-292 cold), `out().groupCount().by(T.label)` 650-682 -> 37-38 (731-734 -> 258-272), at 200,000 vertices / fanout 8; identical Maps, keys in the same first-seen order. Census `packages/native/gremlin-census-3150.ts` (20 families the 3077 / 3130 censuses never covered)
+
+### THE CHANGE (`element-group-count.ts`)
+
+`elementGroupCount` tallies the reached vertices off dense first-seen walk arrays, keyed by the vertex itself or (item 3077) one property. All three LABEL spellings were generic: item 2968 routes `by(T.label)` to a `label()` projection on
+the fused values walk, and at one hop that walk does not take it. The rung now admits:
+
+- `groupCount().by(T.label)`, and `by(traversal(label()))`, which the run path normalizes to that token;
+- a bare `label()` right before `groupCount()`, with the hops ending before it.
+
+The key is `labelOf(v) ?? null`, `dispatch.ts`'s `case 'label'` contract: the cached sole label, else the FIRST in
+insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token's `firstLabel` is the same label.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    out().label().groupCount()         538.8/643.7  597.0/646.4   37.9/292.3  37.8/258.0
+    out().groupCount().by(T.label)     681.5/731.5  649.9/734.4   37.7/271.6  37.4/257.7
+    out().groupCount().by(k)  (ctl)     31.3/222.7   31.4/206.3   33.2/225.1  32.4/218.5
+```
+
+### TEETH (`packages/gremlin/src/executor/label-group-count.test.ts`, new, 15 tests)
+
+- Three spellings × five hop shapes (`out`, `in`, `both`, two hops, a `hasLabel` start), against the generic pipeline
+  (an `identity()` after the hops, which `hopsOf` refuses), with Map entries compared IN ORDER.
+- The fixture has multi-label vertices (the FIRST label must win), an unlabelled vertex (a `null` key) and
+  self-loops.
+- Each case asserts the rung ANSWERS on the RUN-normalized plan (`normalizePlanForRun`): `effectivePlan` alone leaves
+  `by(traversal(label()))` un-normalized, so the first draft's route assertion failed for that spelling only.
+
+| Mutant                                        | Failures (with the element-group-count suites) |
+| --------------------------------------------- | ---------------------------------------------- |
+| the LAST label as the key                     | 12                                             |
+| `by(T.label)` not admitted                    | 10                                             |
+| an unlabelled vertex dropped (NO_VALUE)       | 9                                              |
+| the `label()` step not excluded from the hops | 5                                              |
+
+### THE NEW CENSUS (each row alone; warm / cold, ms)
+
+```text
+    560.5 / 646.0  out().label().groupCount()                        TAKEN here (38)
+    489.5 / 483.4  out().not(has(k)).values(n).mean()                OPEN: key ABSENCE after a hop
+    473.9 / 415.7  out().hasNot(k).count()                           OPEN: same (`has(n, between)` twin 3.8)
+    436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      OPEN
+    389.4 / 408.6  union(out().count(), in().count()).sum()          OPEN
+    255.3 / 319.7  out().id().dedup().count()                        OPEN
+     88.7 / 91.1   hasNot(k).out().values(n).sum()
+     75.3 / 78.6   aggregate(x).out().count()
+    < 31            local(count), choose, without, otherV max, within, fold/unfold, dedup().by(k), where/between, valueMap
+    repeat(out()).until(has(k,1)): "exceeded the traversal budget" (the census row's own `until` never closes; not a gap)
+```
+
+The absence rows need a key-ABSENT far filter, which `farFilters` cannot express (`has` steps carry a predicate,
+and there is no absent predicate). That is its own item.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8513 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3149: REFUTED, NOT TAKEN — driving item 3014's end-keyed edge aggregate from a NARROW start label's vertex bucket (a third of the graph) instead of the type bucket: `MATCH (a:Q)-[r:E]->(z) RETURN z.k, sum(r.w)` 130 -> 125 ms, with 400,000 edges visited instead of 1,200,000. The skipped edges were never the cost. Also: census 3144's `CONTAINS` row was already taken by item 3147
 
 ### THE IDEA
