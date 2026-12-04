@@ -1,0 +1,149 @@
+/**
+ * Item 3073 — `V()[.hasLabel(L)].<vertex hops>.order().by(k[, Order.desc]).limit(n)` from walk weights. ORACLE: an
+ * `identity()` before the `order`, which no rung takes. A page of elements is compared as its KEY SEQUENCE (positional)
+ * plus the MULTISET of its vertex ids: the order inside an equal-key group is unspecified (the 2026-11-22 contract), its
+ * content is not. Fixtures: unique keys, low-cardinality keys (ties everywhere), and mixed keys (null, strings, a
+ * missing key, `-0` beside `0`), with a self-loop, parallel edges and a two-label edge.
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { Graph, type Vertex } from '@lenke/core';
+
+import {
+  V,
+  Order,
+  both,
+  effectivePlan,
+  hasLabel,
+  identity,
+  in_,
+  limit,
+  order,
+  out,
+  toArray,
+  traversal,
+} from '../index.js';
+import { weightedElementTopK } from './weighted-element-top-k.js';
+
+type Mode = 'unique' | 'ties' | 'mixed';
+
+const keyOf = (mode: Mode, i: number): unknown => {
+  if (mode === 'unique') {
+    return (i * 37) % 101;
+  }
+
+  if (mode === 'ties') {
+    return i % 4;
+  }
+
+  return [null, 'b', 3, -0, 0, 'a', 2.5, undefined][i % 8];
+};
+
+const build = (mode: Mode): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 30; i += 1) {
+    const k = keyOf(mode, i);
+
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+      properties: k === undefined ? {} : { n: k },
+    });
+  }
+
+  let e = 0;
+  const edge = (from: number, to: number, labels: string[]): void => {
+    e += 1;
+    g.addEdge({
+      id: `e${e}`,
+      from: g.getVertexById(`v${from}`)!,
+      to: g.getVertexById(`v${to}`)!,
+      labels,
+      properties: {},
+    });
+  };
+
+  for (let i = 0; i < 30; i += 1) {
+    edge(i, (i * 7 + 3) % 30, ['E']);
+    edge(i, (i * i + 5) % 30, i % 4 === 0 ? ['F'] : ['E']);
+  }
+
+  edge(4, 4, ['E']);
+  edge(6, 9, ['E']);
+  edge(6, 9, ['E']);
+  edge(10, 14, ['E', 'F']);
+
+  return g;
+};
+
+const page = (g: Graph, t: ReturnType<typeof traversal>): unknown => {
+  try {
+    const rows = toArray(t, g) as Vertex[];
+
+    return {
+      // `-0` and `0` are ONE equal-key group under `compareTotal`, so their interleaving is unspecified; which
+      // vertices made the page is pinned by `ids`.
+      keys: rows.map((v) => (v.properties.n === 0 ? 0 : v.properties.n)),
+      ids: rows.map((v) => v.id).sort(),
+    };
+  } catch (error) {
+    return `raised: ${String(error)}`;
+  }
+};
+
+const hops: [string, () => unknown[]][] = [
+  ['out(E)', () => [out('E')]],
+  ['in(E)', () => [in_('E')]],
+  ['both(E)', () => [both('E')]],
+  ['out()', () => [out()]],
+  ['out(E,F)', () => [out('E', 'F')]],
+  ['out(E).out(E)', () => [out('E'), out('E')]],
+  ['in(E).both(E)', () => [in_('E'), both('E')]],
+];
+
+describe('order().by(k).limit(n) over a hop chain from walk weights (item 3073)', () => {
+  for (const mode of ['unique', 'ties', 'mixed'] as const) {
+    const g = build(mode);
+
+    for (const [hn, hop] of hops) {
+      for (const [hd, head] of [
+        ['V()', () => [V()]],
+        ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+      ] as const) {
+        for (const desc of [false, true]) {
+          for (const n of [1, 3, 7, 200]) {
+            const by = () => (desc ? order().by('n', Order.desc) : order().by('n'));
+
+            test(`[${mode}] ${hd}.${hn}.order().by(n${desc ? ', desc' : ''}).limit(${n})`, () => {
+              const fast = traversal(...head(), ...(hop() as never[]), by(), limit(n));
+              const slow = traversal(...head(), ...(hop() as never[]), identity(), by(), limit(n));
+
+              expect(page(g, fast)).toStrictEqual(page(g, slow));
+            });
+          }
+        }
+      }
+    }
+  }
+
+  test('THE ROUTE: taken on unique keys, declined where the cap cuts a tie, and on the declined shapes', () => {
+    const route = (g: Graph, t: ReturnType<typeof traversal>) =>
+      weightedElementTopK(effectivePlan(t, g, false), g, false);
+    const unique = build('unique');
+    const ties = build('ties');
+
+    expect(
+      route(unique, traversal(V(), out('E'), out('E'), order().by('n'), limit(5))),
+    ).toHaveLength(5);
+    // `ties` has keys 0..3 over 30 vertices: a cap of 1 cuts the key-0 group, which has several distinct vertices.
+    expect(route(ties, traversal(V(), out('E'), order().by('n'), limit(1)))).toBeUndefined();
+    // A cap past every walk cuts nothing.
+    expect(route(ties, traversal(V(), out('E'), order().by('n'), limit(1000)))).toBeDefined();
+    // Declined shapes: no hop, and a non-key by.
+    expect(route(unique, traversal(V(), order().by('n'), limit(5)))).toBeUndefined();
+    expect(
+      route(unique, traversal(V(), out('E'), order().by(traversal(out('E'))), limit(5))),
+    ).toBeUndefined();
+  });
+});

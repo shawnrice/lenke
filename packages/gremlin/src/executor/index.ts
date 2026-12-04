@@ -122,6 +122,7 @@ import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { unionCountSplit } from './union-count-split.js';
 import { walkCountReduce } from './walk-count-reduce.js';
+import { weightedElementTopK } from './weighted-element-top-k.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
 
 /**
@@ -3655,7 +3656,10 @@ const taggedOrWeightedValues = (
   graph: Graph,
   tracksPath: boolean,
 ): Iterable<unknown> | undefined =>
-  taggedHopValues(effective, graph)?.values ?? weightedProjectedTopK(effective, graph, tracksPath);
+  taggedHopValues(effective, graph)?.values ??
+  weightedProjectedTopK(effective, graph, tracksPath) ??
+  // Item 3073: the same page over the far VERTICES ordered by a key.
+  weightedElementTopK(effective, graph, tracksPath);
 
 const fusedProjectedResidual = (
   projected: HopValues,

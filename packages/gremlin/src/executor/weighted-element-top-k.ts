@@ -1,0 +1,201 @@
+/**
+ * Item 3073: `V()[.hasLabel(L)].<vertex hops>.order().by(k[, asc | desc]).limit(n)` — the top VERTICES of a hop chain's
+ * far end, ordered by a key, from WALK WEIGHTS instead of the walks. The generic capped order (`streamTopByBys`) ingests
+ * every walk: 12.8M at two hops at 200,000 vertices / fanout 8, ~5 s, each one a property read, a key array and a heap
+ * compare. Each far vertex arrives exactly `ways(v)` times with the same key, so ranking the DISTINCT reached vertices
+ * by key and emitting each up to its multiplicity gives the same page from 200,000 reads.
+ *
+ * TIES ARE THE ONE THING A PAGE OF ELEMENTS CAN SHOW, unlike item 3065's page of values. `streamTopByBys` breaks a tie
+ * on ARRIVAL (walk order), so when the cap CUTS a group of distinct vertices with equal keys, which of them make the
+ * page is a walk-order fact. That case DECLINES, and the generic order answers it. Within the page, the order of an
+ * equal-key group is unspecified (the 2026-11-22 contract); its CONTENT is what this keeps.
+ *
+ * Semantics are `streamTopByBys`': `compareTotal` on the key, a missing key (`Object.hasOwn`, as `evalBy`) drops the
+ * vertex, and a stored null is a value. Declined: a path-reading plan, a local order, a legacy `key` / `desc` order, more
+ * than one `by`, a non-key `by`, an uncapped order, `range` (a skip boundary can cut a tie the same way), and anything
+ * after the page.
+ */
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { Plan } from '../ast.js';
+import { compareTotal } from '../predicates.js';
+import { denseWeights } from './degree-where-count.js';
+import { hopsOf, walkWeights } from './element-group-count.js';
+import { headOf } from './walk-count-reduce.js';
+
+type Page = {
+  readonly key: string;
+  readonly sign: number;
+  readonly cap: number;
+  readonly at: number;
+};
+
+const pageOf = (plan: Plan): Page | undefined => {
+  const { steps } = plan;
+  const at = steps.findIndex((s) => s.kind === 'order');
+  const order = steps[at];
+  const after = steps.slice(at + 1);
+
+  if (
+    order?.kind !== 'order' ||
+    order.scope === 'local' ||
+    order.key !== undefined ||
+    order.desc !== undefined ||
+    order.cap === undefined ||
+    order.bys?.length !== 1
+  ) {
+    return undefined;
+  }
+
+  const [by] = order.bys;
+  const [take] = after;
+
+  if (by.kind !== 'key' || after.length > 1) {
+    return undefined;
+  }
+
+  if (take !== undefined && (take.kind !== 'take' || take.scope === 'local')) {
+    return undefined;
+  }
+
+  const cap = take === undefined ? order.cap : Math.min(order.cap, take.n);
+
+  return { key: by.key, sign: by.direction === 'desc' ? -1 : 1, cap, at };
+};
+
+type Entry = { readonly v: Vertex; readonly k: unknown; readonly ways: number };
+
+/** Every reached vertex with its walk count, from the dense tables where they are exact, else the walk map. */
+const reached = (
+  graph: Graph,
+  label: string | undefined,
+  hops: NonNullable<ReturnType<typeof hopsOf>>,
+): Iterable<readonly [Vertex, number]> => {
+  const dense = denseWeights(graph, label, hops);
+
+  if (dense === undefined) {
+    return walkWeights(graph, label, hops);
+  }
+
+  const out: (readonly [Vertex, number])[] = [];
+
+  for (let slot = 0; slot < dense.vtx.length; slot += 1) {
+    if (dense.ways[slot] !== 0) {
+      out.push([dense.vtx[slot], dense.ways[slot]]);
+    }
+  }
+
+  return out;
+};
+
+export const weightedElementTopK = (
+  plan: Plan,
+  graph: Graph,
+  tracksPath: boolean,
+): unknown[] | undefined => {
+  const head = tracksPath ? undefined : headOf(plan.steps);
+  const page = head === undefined ? undefined : pageOf(plan);
+  const hops =
+    page === undefined || head === undefined ? undefined : hopsOf(plan, head.next, page.at);
+
+  if (head === undefined || page === undefined || hops === undefined || hops.length === 0) {
+    return undefined;
+  }
+
+  const { key, sign, cap } = page;
+  const cmp = (a: unknown, b: unknown): number => compareTotal(a, b) * sign;
+  // The `cap` best DISTINCT vertices, WORST at the root: each carries at least one walk, so the page lies among them.
+  const heap: Entry[] = [];
+  const all: Entry[] = [];
+  const down = (): void => {
+    for (let i = 0; ;) {
+      const l = i * 2 + 1;
+      const r = l + 1;
+      let top = i;
+
+      if (l < heap.length && cmp(heap[l].k, heap[top].k) > 0) {
+        top = l;
+      }
+
+      if (r < heap.length && cmp(heap[r].k, heap[top].k) > 0) {
+        top = r;
+      }
+
+      if (top === i) {
+        return;
+      }
+
+      [heap[i], heap[top]] = [heap[top], heap[i]];
+      i = top;
+    }
+  };
+
+  for (const [v, ways] of reached(graph, head.label, hops)) {
+    const props = v.properties;
+
+    if (!Object.hasOwn(props, key)) {
+      continue;
+    }
+
+    const entry = { v, k: props[key], ways };
+
+    all.push(entry);
+
+    if (heap.length < cap) {
+      heap.push(entry);
+
+      for (let i = heap.length - 1; i > 0;) {
+        const parent = (i - 1) >> 1;
+
+        if (cmp(heap[i].k, heap[parent].k) <= 0) {
+          break;
+        }
+
+        [heap[i], heap[parent]] = [heap[parent], heap[i]];
+        i = parent;
+      }
+    } else if (cap > 0 && cmp(heap[0].k, entry.k) > 0) {
+      heap[0] = entry;
+      down();
+    }
+  }
+
+  heap.sort((a, b) => cmp(a.k, b.k));
+
+  const out: Vertex[] = [];
+  let last: Entry | undefined;
+
+  for (const entry of heap) {
+    for (let i = 0; i < entry.ways && out.length < cap; i += 1) {
+      out.push(entry.v);
+      last = entry;
+    }
+  }
+
+  return out.length === cap && last !== undefined && cutsATie(all, last, out) ? undefined : out;
+};
+
+/**
+ * Does the page's LAST key group extend past the cap over two or more distinct vertices? Then which of them made the
+ * page is the generic order's arrival tie-break, and the caller declines.
+ */
+const cutsATie = (all: readonly Entry[], last: Entry, out: readonly Vertex[]): boolean => {
+  let inPage = 0;
+  let total = 0;
+  const members = new Set<Vertex>();
+
+  for (const e of all) {
+    if (compareTotal(e.k, last.k) === 0) {
+      total += e.ways;
+      members.add(e.v);
+    }
+  }
+
+  for (const v of out) {
+    if (members.has(v)) {
+      inPage += 1;
+    }
+  }
+
+  return members.size > 1 && total > inPage;
+};

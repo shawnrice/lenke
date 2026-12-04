@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3073: SHIPPED (~140-220x at two hops, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.order().by(k[, Order.desc]).limit(n)` ranks the DISTINCT reached vertices by key from walk weights: `out().out().order().by(n).limit(10)` 4,967-5,033 -> 23-31 ms, `.by(n, desc)` 5,198-5,238 -> 26-37, one hop 383-399 -> 21-23, at 200,000 vertices / fanout 8. Same page content; a cap that cuts a tie DECLINES (`order().by(k)` with ~2,000 vertices per key: ~5,000 either way)
+
+### THE GAP
+
+Item 3065 took the page of VALUES (`…values(k).order().limit(n)`). The page of ELEMENTS ordered by a key had no route:
+`fuseOrderTake` folds the `limit` into the order's `cap`, and the generic `streamTopByBys` then ingests every walk.
+That is 12.8M at two hops, each with a property read, a key array and a heap compare.
+
+### THE CHANGE (new `packages/gremlin/src/executor/weighted-element-top-k.ts`, wired after item 3065 in `taggedOrWeightedValues`)
+
+Walk weights come from `denseWeights` where exact (else `walkWeights`). A bounded heap of the `cap` best distinct
+vertices reads each key once. Each vertex is emitted up to its multiplicity.
+
+Semantics are `streamTopByBys`': `compareTotal`, a missing key (`Object.hasOwn`) drops the vertex, a stored null is a
+value.
+
+TIES ARE THE OBSERVABLE PART. `streamTopByBys` breaks a tie on ARRIVAL (walk order). So when the cap cuts an equal-key
+group of two or more distinct vertices, which of them make the page is a walk-order fact. `cutsATie` detects that,
+and the rung declines. Inside the page, an equal-key group's order is unspecified (2026-11-22 contract); its content is
+what is kept.
+
+Declined:
+
+- a path-reading plan;
+- a local, legacy `key` / `desc`, multi-`by` or non-key order;
+- an uncapped order;
+- `range` (a skip boundary cuts ties the same way);
+- zero hops;
+- anything after the page.
+
+OPEN, NOT TAKEN: the tie-cut case (low-cardinality keys) still takes the generic order at ~5 s. Answering it would mean
+reproducing arrival order among the tied vertices, i.e. the first walks to reach each, or a contract ruling that a cut
+tie's membership is unspecified too.
+
+PROBE NOTE: `order().by('n', 'desc')` with a STRING direction type-errors, but at runtime it is silently ascending
+(the builder takes `Order.desc`). An untyped caller gets the wrong direction with no error. This is not changed here.
+
+### MEASURED (median of 5 warm reps, two order-alternated rounds, each arm in its own process)
+
+```text
+                                                        PRE (r1 / r2)      POST (r1 / r2)
+    out().out().order().by(n).limit(10)                5033.2 / 4966.9     22.7 / 30.9
+    out().out().order().by(n, desc).limit(10)          5237.5 / 5197.7     36.9 / 25.7
+    out().order().by(n, desc).limit(10)                 398.5 /  383.4     21.1 / 23.2
+    out().out().order().by(k).limit(10)  (declines)    5012.4 / 4993.0   4963.3 / 5049.8
+```
+
+### TEETH (`weighted-element-top-k.test.ts`, new, 337 tests)
+
+Three fixtures (unique keys; four-valued keys with ties everywhere; mixed null / strings / numbers / a missing key /
+`-0` beside `0`) × seven hop chains (`both`, untyped, two-label, two-hop) × two heads × asc / desc × four limits.
+Each is compared against an `identity()` before the `order`: the key sequence positionally (`-0` normalized, being
+one tie group with `0`) and the vertex ids as a multiset. A route test covers: taken on unique keys; declined on a cut
+tie; taken when the cap cuts nothing; declined with no hop and with a traversal `by`.
+
+Mutants, 16G cap:
+
+| Mutant               | Failures |
+| -------------------- | -------- |
+| tie check off        | 108      |
+| multiplicity dropped | 129      |
+| direction ignored    | 86       |
+| missing key kept     | 29       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7446 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3072: SHIPPED (1.7-1.9x, TS Gremlin) — `project(…).by(<hop or edge step>.values(k).<reducer>())` reads item 3021 / 3061's per-vertex adjacency reduction instead of running the `by` sub-plan per traverser: `project(a).by(out().values(n).sum()).count()` 586 -> 335-349 ms, `project(a, b).by(outE().values(w).max()).by(n)` 492-494 -> 255-264, at 200,000 vertices / fanout 8; identical answers. Item 3066's census row
 
 ### THE CHANGE (`projectStep`, `packages/gremlin/src/executor/projection.ts`)
