@@ -30,6 +30,7 @@ import { detectChainMultiFarFold } from './chain-fold-levels.js';
 import { onePatternMatchReturn } from './clause-shape.js';
 import type { CClause } from './core.js';
 import { csrFor } from './csr-cache.js';
+import { detectEdgeExistsDistinct } from './edge-exists-distinct.js';
 import { detectEdgePairEqualCount } from './edge-pair-equal-count.js';
 import type { RowsFn } from './hop-projection.js';
 import { seedVertices } from './matching.js';
@@ -225,7 +226,7 @@ const levelSum = (graph: Graph, params: Parameters<RowsFn>[1], spec: Spec): Retu
 
 /**
  * The later chain folds sharing one slot in `rewrites.ts`: item 3012's several far-node aggregates, item 3190's
- * short-trail `sum`, and item 3191's two-hop edge-pair equality count.
+ * short-trail `sum`, item 3191's two-hop edge-pair equality count, and item 3192's edge-filtered `count(DISTINCT a)`.
  */
 export const laterChainFolds = (
   clauses: readonly Clause[],
@@ -233,4 +234,5 @@ export const laterChainFolds = (
 ): RowsFn | null =>
   detectChainMultiFarFold(clauses, compiled) ??
   detectTrailSum(clauses, compiled) ??
-  detectEdgePairEqualCount(clauses, compiled);
+  detectEdgePairEqualCount(clauses, compiled) ??
+  detectEdgeExistsDistinct(clauses, compiled);

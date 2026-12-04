@@ -35,6 +35,15 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'Y1 EXISTS edge filter',
+    'MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
+  ],
+  [
+    'Y2 inline edge WHERE DISTINCT a',
+    'MATCH (a:P)-[r:E WHERE r.w > 2]->(z) RETURN count(DISTINCT a) AS c',
+  ],
+  ['Y3 edge filter count(*)', 'MATCH (a:P)-[r:E]->(z) WHERE r.w > 2 RETURN count(*) AS c'],
   ['E1 edge prop filter count', 'MATCH (a:P)-[r:F WHERE r.w = 2]->(z) RETURN count(*) AS c'],
   [
     'E2 edge prop range count DISTINCT a',

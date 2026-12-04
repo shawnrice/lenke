@@ -1,0 +1,226 @@
+/**
+ * Item 3192: `MATCH (a…)-[r:T]->(z[:L]) WHERE <reads only r> RETURN count(DISTINCT a)` (the filter in the clause
+ * `WHERE` or inline on the relationship, either direction) is the number of starts with AT LEAST ONE passing edge, so
+ * each start stops at its first. `MATCH (a:P)-[r:E]->(z) WHERE r.w > 2 RETURN count(DISTINCT a)` built a row per
+ * passing edge and a distinct set over them (198 ms at 200,000 vertices / fanout 8; the inline spelling 177).
+ *
+ * STOPPING EARLY SKIPS EVALUATIONS, so the filter must not be able to RAISE: `truthCannotRaise`, the same gate that
+ * licenses reordering a `WHERE` (an edge the general path would have faulted on is then never different from one it
+ * merely rejected). The filter is the clause's own expression compiled by `compileExpr` and kept on `=== true`, as
+ * the general path keeps a row. Starts are `seedVertices` + `matchNode`, the start's own label and inline properties.
+ * `count(DISTINCT a)` counts each start vertex once, which is what one passing edge establishes.
+ */
+import type { Edge, Graph, Vertex } from '@lenke/core';
+
+import type { Clause, Expr } from '../ast.js';
+import { matchesLabel } from '../graph-queries.js';
+import { edgesOfTypes, relTypeNames } from './adjacency.js';
+import { matchNode } from './bindings.js';
+import { onePatternMatchReturn } from './clause-shape.js';
+import type { CClause, EvalEnv, Params } from './core.js';
+import { compileExpr } from './core.js';
+import { freePredicateVars, truthCannotRaise } from './expr-analysis.js';
+import type { RowsFn } from './hop-projection.js';
+import { seedVertices } from './matching.js';
+import { compareTruth } from './predicates.js';
+import { needsGeneralMatcher } from './reachability.js';
+import { COMPARE } from './scalars.js';
+import { propOf } from './values.js';
+
+type Shape = NonNullable<ReturnType<typeof onePatternMatchReturn>>;
+
+/** The one edge filter: the clause `WHERE` or the inline one (not both), reading only `r` and unable to raise. */
+const filterOf = (
+  clauseWhere: Expr | undefined,
+  inline: Expr | undefined,
+  r: string,
+): Expr | undefined => {
+  const pred = clauseWhere ?? inline;
+
+  if (pred === undefined || (clauseWhere !== undefined && inline !== undefined)) {
+    return undefined;
+  }
+
+  const reads = freePredicateVars(pred);
+
+  return reads.size === 1 && reads.has(r) && truthCannotRaise(pred) ? pred : undefined;
+};
+
+/** `count(DISTINCT <start var>)` as the only item of a bare single-row RETURN. */
+const countsDistinctStart = (projection: Shape['ret']['projection'], a: string): boolean => {
+  const [item] = projection.items;
+  const e = item?.expr;
+
+  return (
+    projection.items.length === 1 &&
+    !projection.distinct &&
+    projection.groupBy === undefined &&
+    projection.having === undefined &&
+    (projection.orderBy?.length ?? 0) === 0 &&
+    projection.skip === undefined &&
+    projection.limit === undefined &&
+    e?.kind === 'func' &&
+    e.name === 'count' &&
+    e.distinct &&
+    !e.star &&
+    e.args.length === 1 &&
+    e.args[0].kind === 'var' &&
+    e.args[0].name === a
+  );
+};
+
+/**
+ * `r.k <ordering op> <number>` (the number a literal or a parameter, the usual auto-param form) as a direct closure:
+ * a NUMBER property is compared with `COMPARE[op]` itself, anything else goes through `compareTruth`, exactly as core's
+ * `specializeSingleProp` does for an ordering `cmpProps` (item 1339, byte-identical NaN included). Equality is refused,
+ * as it is there. `undefined` keeps the compiled expression.
+ */
+const numericEdgeTest = (
+  pred: Expr,
+  r: string,
+  params: Params,
+): ((e: Edge) => boolean) | undefined => {
+  if (pred.kind !== 'compare' || pred.op === '=' || pred.op === '<>') {
+    return undefined;
+  }
+
+  const { op, left, right } = pred;
+  let bound: unknown;
+
+  if (right.kind === 'lit') {
+    bound = right.value;
+  } else if (right.kind === 'param') {
+    bound = params[right.name];
+  }
+
+  if (left.kind !== 'prop' || left.variable !== r || typeof bound !== 'number') {
+    return undefined;
+  }
+
+  const { key } = left;
+  const cmp = COMPARE[op];
+  const rhs = bound;
+
+  return (e) => {
+    const lhs = propOf(e, key);
+
+    return typeof lhs === 'number' ? cmp(lhs, rhs) : compareTruth(op, cmp, lhs, rhs) === true;
+  };
+};
+
+type Pattern = Shape['m']['patterns'][number];
+
+/** The single directed, unquantified segment with an edge variable and a bare far node, or `undefined`. */
+const segmentOf = (pattern: Pattern) => {
+  const [seg, ...more] = pattern.segments;
+  const rel = seg?.rel;
+  const z = seg?.node;
+  const a = pattern.start.variable;
+  const types = rel === undefined ? null : relTypeNames(rel.label);
+
+  if (
+    seg === undefined ||
+    rel === undefined ||
+    z === undefined ||
+    rel.variable === undefined ||
+    a === undefined ||
+    types === null ||
+    more.length > 0 ||
+    rel.quantifier !== undefined ||
+    (seg.unitRest?.length ?? 0) > 0 ||
+    seg.innerQ !== undefined ||
+    rel.direction === 'both' ||
+    (rel.properties?.length ?? 0) > 0 ||
+    needsGeneralMatcher(pattern) ||
+    pattern.pathVar !== undefined ||
+    (z.properties?.length ?? 0) > 0 ||
+    z.where !== undefined ||
+    z.variable === a ||
+    z.variable === rel.variable
+  ) {
+    return undefined;
+  }
+
+  return { rel, r: rel.variable, a, z, types };
+};
+
+/**
+ * The starts: a plain single label (or none) with no inline properties / node WHERE is EXACTLY its label bucket (or
+ * every vertex), so no per-seed test runs; anything else is `seedVertices` re-checked by the start's label and
+ * `matchNode`, since `seedVertices` may only narrow.
+ */
+const startsOf = (
+  graph: Graph,
+  pattern: Pattern,
+  cstart: Shape['cm']['patterns'][number]['start'],
+  params: Params,
+): Iterable<Vertex> => {
+  const { label } = pattern.start;
+  const plain = (pattern.start.properties?.length ?? 0) === 0 && pattern.start.where === undefined;
+
+  if (plain && label === undefined) {
+    return graph.vertices;
+  }
+
+  if (plain && label?.kind === 'label') {
+    return graph.verticesByLabel.get(label.name) ?? [];
+  }
+
+  return [...seedVertices(graph, cstart, new Map(), params)].filter(
+    (v) => matchesLabel(v, label) && matchNode(new Map(), cstart, v, params, graph) !== null,
+  );
+};
+
+export const detectEdgeExistsDistinct = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const shape = onePatternMatchReturn(clauses, compiled);
+  const pattern = shape?.m.patterns[0];
+  const segment = pattern === undefined ? undefined : segmentOf(pattern);
+
+  if (shape === null || pattern === undefined || segment === undefined) {
+    return null;
+  }
+
+  const { m, ret, cm, cret } = shape;
+  const { rel, r, a, z, types } = segment;
+  const pred = filterOf(m.where, rel.where, r);
+
+  if (pred === undefined || !countsDistinctStart(ret.projection, a)) {
+    return null;
+  }
+
+  const test = compileExpr(pred);
+  const cstart = cm.patterns[0].start;
+  const out = rel.direction === 'out';
+  const farLabel = z.label;
+  const [{ name }] = cret.projection.items;
+
+  return (graph: Graph, params) => {
+    const binding = new Map<string, unknown>();
+    const env: EvalEnv = { binding, params, graph };
+    const fast = numericEdgeTest(pred, r, params);
+    let total = 0;
+
+    for (const v of startsOf(graph, pattern, cstart, params)) {
+      for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
+        let kept: boolean;
+
+        if (fast === undefined) {
+          binding.set(r, e);
+          kept = test(env) === true;
+        } else {
+          kept = fast(e);
+        }
+
+        if (kept && (farLabel === undefined || matchesLabel(out ? e.to : e.from, farLabel))) {
+          total += 1;
+          break;
+        }
+      }
+    }
+
+    return [{ [name]: total }];
+  };
+};

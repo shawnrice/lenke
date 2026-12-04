@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3192: SHIPPED (~2.2x, TS GQL) — `MATCH (a…)-[r:T]->(z[:L]) WHERE <reads only r> RETURN count(DISTINCT a)` (clause or INLINE edge `WHERE`, either direction) as per-start EXISTENCE, stopping at the first passing edge (`detectEdgeExistsDistinct`, new `edge-exists-distinct.ts`): the clause spelling 195-248 ms -> 88-90 warm (215-247 -> 116-125 cold), the inline spelling 177-193 -> 89 (the two now cost the same); identical counts, at 200,000 vertices / fanout 8. Census 3190's E2 row. The EXISTS spelling (`MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*)`, 400-416 ms) is OPEN: the same question, a different AST
+
+### THE CHANGE
+
+`count(DISTINCT a)` over a one-hop match counts the starts with at least one passing edge, so each start stops at its
+first passing edge.
+
+STOPPING EARLY SKIPS EVALUATIONS. The filter must therefore not be able to raise: `truthCannotRaise`, the gate that
+already licenses reordering a `WHERE`. The filter is the clause's own expression through `compileExpr`, kept on
+`=== true`.
+
+Three speedups took it from a first cut's 179 ms, against a 43 ms hand floor (the `P` bucket, the `E` out-set, `w > 2`,
+first hit):
+
+1. **The start set.** A plain single label with no inline properties IS its label bucket. Anything else is
+   `seedVertices`, re-checked by the label (since `seedVertices` may only narrow) and by `matchNode`.
+2. **The per-seed check.** Dropping the per-seed `matchNode` with a fresh `Map` per start: 179 -> 141.
+3. **The comparison.** `r.k <ordering op> <number>`, with the number a literal or a parameter (the auto-param form),
+   is a direct closure. A number property goes through `COMPARE[op]`, anything else through `compareTruth`: core's
+   `specializeSingleProp` rule (item 1339). Equality is refused, as it is there. 141 -> 107 -> 88.
+
+The rung sits in `laterChainFolds` (`trail-sum.ts`).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `trail-sum.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    E2 r.w > 2 count(DISTINCT a)           248.4/246.8 194.9/215.3   89.6/115.9  88.4/124.7
+    Y2 inline [r WHERE r.w > 2] DISTINCT a 192.5/226.3 176.9/229.9   89.5/116.2  88.7/116.6
+    Y3 r.w > 2 count(*)  (ctl)             102.4/149.2  95.9/163.8   96.6/158.6  93.4/152.1
+    S6 avg node  (ctl)                       5.7/18.8    5.3/18.8     5.7/18.9    5.9/18.9
+```
+
+### TEETH (`packages/gql/src/edge-exists-distinct.test.ts`, new, 9 tests)
+
+Seven shapes, each against `… AND z IS NOT NULL` (a second variable, so refused), asserting that the rung took one
+and declined the other, each run with `$lo` set to -1, 2, 2.5 and `'a'`:
+
+- the clause `WHERE` and the inline `WHERE`;
+- an inward hop with a labelled far end;
+- `IS NOT NULL` (the generic arm);
+- a label disjunction with a multi-type hop and an equality;
+- an inline-property start (the `seedVertices` arm);
+- a parameter bound.
+
+The weights mix numbers, null, missing, NaN, `-0` and a string. Four refusals: a filter that can raise
+(`r.w + 1 > 2`), a filter reading the start, both `WHERE` forms at once, and `count(DISTINCT z)`. Plus an equality
+against `$lo` set to NaN, -0, 0 and 3.
+
+| Mutant                                    | Failures                                                                                                                                                                                                               |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| counts edges (no early stop)              | 4                                                                                                                                                                                                                      |
+| the non-number compare arm answering true | 4                                                                                                                                                                                                                      |
+| direction flipped                         | 3                                                                                                                                                                                                                      |
+| a raising filter admitted                 | 1                                                                                                                                                                                                                      |
+| far label ignored                         | 1                                                                                                                                                                                                                      |
+| `matchNode` skipped on the seed arm       | 1                                                                                                                                                                                                                      |
+| equality specialized too                  | EQUIVALENT: for number pairs `===` and `structuralEq` agree even at NaN / -0 / 0 (the targeted test shows it). The refusal is kept to match core's `specializeSingleProp`, whose own note records the same equivalence |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9207 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3191: SHIPPED (~1.5x, TS GQL) — `MATCH (a[:L])-[r:T1]-(b[:M])-[s:T2]-(c[:N]) WHERE r.k1 = s.k2 RETURN count(*)` as a per-MIDDLE tally (`detectEdgePairEqualCount`, new `edge-pair-equal-count.ts`): `(a:Q)-[r:F]->(b)-[s:F]->(c) WHERE r.w = s.w` 274-289 ms -> 187-198 warm (362-381 -> 288-324 cold), at 200,000 vertices / fanout 8; identical counts. Census 3190's E4 row, which is now at ~1.4x of its read FLOOR
 
 ### THE CHANGE
@@ -134310,7 +134372,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
 ```text
     359.5 / 368.3   vl {1,2} sum z.n                           TAKEN here (34)
     288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         TAKEN item 3191 (192; ~1.4x of its read floor)
-    197.8 / 238.3   E2 edge prop range count DISTINCT a        OPEN
+    197.8 / 238.3   E2 edge prop range count DISTINCT a        TAKEN item 3192 (89); its EXISTS spelling (~410) OPEN
     110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           OPEN
      72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   OPEN
      58.3 / 59.6    E3 min(r.w) by z.k
