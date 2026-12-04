@@ -14,6 +14,7 @@ import {
   V,
   bothE,
   count,
+  effectivePlan,
   group,
   hasLabel,
   identity,
@@ -31,8 +32,10 @@ import {
   values,
 } from '../index.js';
 import { groupEdgeValues } from './group-edge-values.js';
+import { newContext } from './runtime.js';
 
-const build = (stringWeight: boolean): Graph => {
+// `twoLabel` (item 3080): without the two-label edge, the slot-table count routes take every hop shape.
+const build = (stringWeight: boolean, twoLabel = true): Graph => {
   const g = new Graph();
 
   for (const i of Array.from({ length: 30 }, (_, j) => (j * 11) % 30)) {
@@ -86,7 +89,10 @@ const build = (stringWeight: boolean): Graph => {
 
   edge(4, 4, ['E']);
   edge(6, 9, ['E']);
-  edge(10, 14, ['E', 'F']);
+
+  if (twoLabel) {
+    edge(10, 14, ['E', 'F']);
+  }
 
   return g;
 };
@@ -365,4 +371,49 @@ describe('item 3075: a vertex-hop min / max from the dense neighbour table keeps
       }
     }
   });
+});
+
+describe('item 3080: group().by(key).by(<two or more vertex hops>.count()) from suffix walk counts', () => {
+  const chains: [string, () => ReturnType<typeof out>[]][] = [
+    ['out(E).out(E)', () => [out('E'), out('E')]],
+    ['out(E).in(E)', () => [out('E'), in_('E')]],
+    ['both(E).both(E)', () => [both('E'), both('E')]],
+    ['out(E).out(E).out(E)', () => [out('E'), out('E'), out('E')]],
+    ['out().out()', () => [out(), out()]],
+    ['out(E,F).in(F)', () => [out('E', 'F'), in_('F')]],
+  ];
+
+  for (const twoLabel of [false, true]) {
+    const g = build(false, twoLabel);
+
+    for (const [cn, chain] of chains) {
+      for (const [kn, keyBy] of [
+        ['k', () => group().by('k')],
+        ['T.id', () => group().by(T.id)],
+      ] as const) {
+        for (const [hn, head] of [
+          ['V()', () => [V()]],
+          ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+        ] as const) {
+          test(`${twoLabel ? '[two-label] ' : ''}${hn}.group().by(${kn}).by(${cn}.count())`, () => {
+            const fast = traversal(...head(), keyBy().by(traversal(...chain(), count())));
+            const slow = traversal(
+              ...head(),
+              keyBy().by(traversal(...chain(), identity(), count())),
+            );
+            const [f] = toArray(fast, g) as [Map<unknown, unknown>];
+            const [o] = toArray(slow, g) as [Map<unknown, unknown>];
+
+            expect([...f].map(([k, n]) => [String(k), n])).toEqual(
+              [...o].map(([k, n]) => [String(k), n]),
+            );
+
+            if (!twoLabel) {
+              expect(groupEdgeValues(effectivePlan(fast, g, false), g, newContext())).toBeDefined();
+            }
+          });
+        }
+      }
+    }
+  }
 });

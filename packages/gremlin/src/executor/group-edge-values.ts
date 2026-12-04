@@ -21,7 +21,7 @@
  */
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Plan } from '../ast.js';
+import type { By, Plan } from '../ast.js';
 import {
   finishGroupReducer,
   type GroupReducerAcc,
@@ -33,7 +33,8 @@ import { denseNeighbourExtremum, type NeighbourExtremum } from './dense-neighbou
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { groupKey } from './projection.js';
 import { evalBy, NO_VALUE, type RunContext } from './runtime.js';
-import { headOf } from './walk-count-reduce.js';
+import { suffixWalkCounts, type VertexHop } from './suffix-walk-counts.js';
+import { bare, headOf } from './walk-count-reduce.js';
 
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'max', 'min', 'mean', 'count']);
 
@@ -127,6 +128,74 @@ const foldAdjacent = (
   }
 };
 
+/**
+ * Item 3080: `group().by(<key>).by(<two or more vertex hops>.count())` — each member's count is its suffix walk count
+ * (`suffixWalkCounts`), summed per bucket. Keys, buckets and their order are `groupEdgeValues`' own; a member with no
+ * slot, or a graph the counts decline, falls back to the generic pipeline (`undefined`). Exact integers, so the sum is
+ * the generic count.
+ */
+const groupChainCount = (
+  steps: Plan['steps'],
+  keyBy: By,
+  label: string | undefined,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] | undefined => {
+  const last = steps.at(-1);
+  const hops = steps.slice(0, -1);
+
+  if (
+    hops.length < 2 ||
+    last?.kind !== 'count' ||
+    !bare(last) ||
+    !hops.every(
+      (h) => (h.kind === 'out' || h.kind === 'in' || h.kind === 'both') && bare(h, ['labels']),
+    )
+  ) {
+    return undefined;
+  }
+
+  const counts = suffixWalkCounts(graph, hops as readonly VertexHop[]);
+
+  if (counts === undefined) {
+    return undefined;
+  }
+
+  const { slotOf, walks } = counts;
+  const buckets = new Map<unknown, { key: unknown; n: number }>();
+
+  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
+    const k = evalBy(keyBy, v, graph, ctx);
+
+    if (k === NO_VALUE) {
+      continue;
+    }
+
+    const slot = slotOf.get(v);
+
+    if (slot === undefined) {
+      return undefined;
+    }
+
+    const gk = groupKey(k);
+    const bucket = buckets.get(gk);
+
+    if (bucket === undefined) {
+      buckets.set(gk, { key: k, n: walks[slot] });
+    } else {
+      bucket.n += walks[slot];
+    }
+  }
+
+  const result = new Map<unknown, unknown>();
+
+  for (const { key, n } of buckets.values()) {
+    result.set(key, n);
+  }
+
+  return [result];
+};
+
 export const groupEdgeValues = (
   plan: Plan,
   graph: Graph,
@@ -154,7 +223,7 @@ export const groupEdgeValues = (
   const fold = valueFoldOf(valueBy.plan.steps);
 
   if (fold === undefined) {
-    return undefined;
+    return groupChainCount(valueBy.plan.steps, keyBy, head.label, graph, ctx);
   }
 
   const { reducer } = fold;

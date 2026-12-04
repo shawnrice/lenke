@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3080: SHIPPED (150-600x, TS Gremlin) — `group().by(<key>).by(<two or more vertex hops>.count())` sums each member's SUFFIX WALK COUNT from the slot tables: `group().by(k).by(out().out().count())` 3,325-3,330 ms -> 21-22, `.by(both().both().count())` 13,263-13,908 -> 22-23, at 200,000 vertices / fanout 8; identical maps. Item 3077's census row
+
+### THE CHANGE
+
+New `suffix-walk-counts.ts` computes, per vertex, the number of walks of the hop chain STARTING there, backwards over
+`chainCsrFor`'s tables: `W = 1` past the last hop, then `W_i(v) = Σ W_{i+1}(u)` over `v`'s neighbours under hop `i`.
+`both` sums the out and in tables, so a self-loop counts twice, as `both()` emits it twice.
+
+A count is duplicate-sensitive, so the tables are used only where they list each edge once: a single label, or no
+multi-type edge in the graph (item 2951's guard). A total past 2^53 declines.
+
+`groupChainCount` (`group-edge-values.ts`) is the branch `groupEdgeValues` takes when its one-hop fold declines. It
+keys members exactly as that function does (`evalBy`, `groupKey`, first-seen buckets, an absent key drops the member)
+and sums `W_0(member)` per bucket. Item 3015's member loop is untouched.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                  PRE (r1 / r2)        POST (r1 / r2)
+    group().by(k).by(out().out().count())        3330.1 /  3325.4      20.9 / 21.9
+    group().by(k).by(both().both().count())     13907.8 / 13262.7      22.9 / 22.3
+    group().by(k).by(out().count())  (ctl)         93.6 /    86.0      92.7 / 98.6
+```
+
+NEXT, CHEAP: the ONE-hop control (item 3062's per-member fold, ~93 ms) is now slower than the two-hop form. Lowering
+`groupChainCount`'s floor to one hop, ahead of that fold for a bare count, should take it.
+
+### TEETH (`group-edge-values.test.ts`, 48 new tests)
+
+The fixture gains a `twoLabel` switch. Six chains (`both`, three hops, untyped, multi-label) × two key-bys (`k`,
+`T.id`) × two heads × both fixtures, ordered entries compared against an `identity()` before the `count`. On the
+single-type fixture each is asserted TAKEN on the effective plan.
+
+Mutants, 16G cap:
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| a hop skipped            | 40       |
+| `both` reading one table | 8        |
+| multi-type guard removed | 4        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (after a padding-line fix in the test, caught by the gate run);
+gql `bun test` 8403 / 0; gremlin 7796 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0.
+No Rust change.
+
 ## Item 3079: SHIPPED (~170-250x, TS Gremlin) — items 3073 / 3074's weighted element page admits SEVERAL key `by`s: `out().out().order().by(k).by(n).limit(10)` 5,324-5,363 -> 21-31 ms, `.by(k, desc).by(n)` 5,314-5,349 -> 23-31, at 200,000 vertices / fanout 8; the same ids. Item 3077's census row
 
 ### THE CHANGE (`weighted-element-top-k.ts`)
@@ -134248,7 +134293,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      248.7  coalesce(out(), in()).values(n).max()
     3013.0  out().choose(has(k,1), out(), in()).count()
      681.4  out().union(values(n), values(k)).sum()
-    3359.2  group().by(k).by(out().out().count())
+    3359.2  group().by(k).by(out().out().count())             TAKEN item 3080 (21)
     5296.2  out().local(out().values(n).fold()).count()     TAKEN item 3078 (0.02)
      308.6  out().group().by(k).by(values(n).mean())
      160.7  out().out().groupCount().by(k)
