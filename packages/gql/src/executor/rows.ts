@@ -121,6 +121,34 @@ export const temporalKey = (v: Temporal): string | undefined => {
 
   return undefined;
 };
+/**
+ * Item 3165: an interner from a value to a dense id that groups exactly as {@link valueKey} does, appending each new
+ * value to `values`. A NUMBER, STRING or BOOLEAN goes through a `Map` keyed by the value itself, skipping the key
+ * string: `Map`'s SameValueZero puts `-0` with `0` and `NaN` with `NaN`, as `valueKey` does, and keeps `1` apart from
+ * `'1'` and `true`, as `valueKey`'s type prefixes do. `null`, `undefined` and every object still go through `valueKey`.
+ * The two tables cannot collide: a value lands in exactly one of them by its type.
+ */
+export const valueInterner = (values: unknown[]): ((value: unknown) => number) => {
+  const prims = new Map<unknown, number>();
+  const keyed = new Map<unknown, number>();
+
+  return (value) => {
+    const t = typeof value;
+    const prim = t === 'number' || t === 'string' || t === 'boolean';
+    const key = prim ? value : valueKey(value);
+    const table = prim ? prims : keyed;
+    let id = table.get(key);
+
+    if (id === undefined) {
+      id = values.length;
+      table.set(key, id);
+      values.push(value);
+    }
+
+    return id;
+  };
+};
+
 export const valueKey = (v: unknown): string => {
   switch (typeof v) {
     case 'number':

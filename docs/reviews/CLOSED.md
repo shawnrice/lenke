@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3165: SHIPPED (~1.3-1.9x, TS GQL) — item 3007's two-key grouped count interns PRIMITIVE keys without a `valueKey` string (new `valueInterner`, `rows.ts`) and reads a plain `<end>.k` key straight off the vertex (new `end-key-ids.ts`): `MATCH (a:Q)-[:E]->(z) RETURN a.k, z.k, count(*)` 69-74 ms -> 37 warm (293-321 -> 262-282 cold), census 3156's `WITH a.k AS x, z.k AS y, count(*) AS c WHERE c > 5 RETURN count(*)` 70-84 -> 45-57, at 200,000 vertices / 1,200,000 E edges; same rows
+
+### WHAT THE ROW WAS
+
+Varying one thing at a time: the plain two-key count, the `WITH` without a filter, the `WITH … WHERE`, and `sum(c)`
+all read 69-76 ms. The `WITH` stage is free, and the row IS item 3118's one-hop pair walk. A profile put `farKey` at
+the top by self time (141 ms over the run). Per far vertex it wrote the binding, ran the compiled `z.k` closure, and
+built a `valueKey` STRING to intern the result.
+
+### THE CHANGE
+
+- `valueInterner(values)` sends a number, string or boolean through a `Map` keyed by the VALUE, and everything else
+  (null, undefined, objects) through `valueKey` as before. That is exact:
+  - `Map`'s SameValueZero joins `-0` with `0` and `NaN` with `NaN`, as `valueKey` does;
+  - a raw value keeps `1`, `'1'` and `true` apart, as `valueKey`'s type prefixes do;
+  - the two tables never meet, so a raw string spelled like a key (`'N'`, `'@v1'`) cannot merge with null or an
+    element;
+  - the first value seen stays the representative.
+- `endKeyIds` reads `propOf(v, k)` for a key that is a plain property of its own end, which is what the compiled
+  `prop` closure computes after the binding write it skips. Any other key binds and evaluates as before.
+- Moved out of `chain-fold-levels.ts`, which is at its line cap (3006 before the move).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                   PRE warm / cold        POST warm / cold
+    two-key count a.k, z.k (E, start Q)           74.2/320.5 69.2/292.9   37.5/262.2 36.9/281.5
+    WITH a.k, z.k, count(*) WHERE c > 5 …         84.0/300.5 70.2/309.5   45.4/260.8 56.8/261.2
+    count(a) by z.k (ctl, another rung)           27.8/258.8 27.3/254.5   26.3/262.7 27.0/269.1
+```
+
+### TEETH (`packages/gql/src/two-key-direct-intern.test.ts`, new, 7 tests)
+
+- `valueInterner` against `valueKey`, PAIRWISE, over a mixed list: `±0`, NaN, `±Infinity`, numbers, strings
+  (including `'N'`, `'@v1'`, `'n0'`, `'bT'`), booleans, null, undefined, lists and elements. The first value must be
+  each group's representative.
+- Six queries against the general path (a vacuous `WHERE a IS NOT NULL`): mixed key types, a missing key, direct and
+  computed keys, both directions, two hops, and the census `WITH` shape.
+
+| Mutant                                | Failures                                                                            |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| direct read off the wrong property    | 6                                                                                   |
+| one table for both kinds              | 1 (survived until `'N'` / `'@v1'` were added)                                       |
+| representative is the last value seen | 1 (survived until identity was asserted)                                            |
+| null / undefined keyed raw            | EQUIVALENT: `valueKey` already separates them (`'N'` / `'jundefined'`)              |
+| a `prop` on any variable              | EQUIVALENT: item 3007's detector already requires each key to read only its own end |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9128 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+LEAD, NOT TAKEN: `two-hop-key-pairs.ts` and `distinct-key-pair-projection.ts` intern through `valueKey` the same way,
+and so does the multi-hop `pairWalks` arm in this rung. `valueInterner` drops in; each needs its own row.
+
 ## Item 3164: SHIPPED (~6x, TS GQL; an equivalent-spelling gap) — `COUNT { p } <op> 0|1` is normalized to `EXISTS { p }` / `NOT EXISTS { p }` (new FIRST pass `normalizeCountSubqueryTest`), and auto-param no longer lifts a literal compared against a subquery: `MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } > 0 RETURN count(*)` 91 ms -> 14.5 warm (180-186 -> 155-158 cold), `… = 0` 87-88 -> 14.2-14.5, matching the `EXISTS` spelling's 14-15, at 200,000 vertices; identical answers. Census 3156's "COUNT{} > 0 filter" row
 
 ### THE IDENTITY
@@ -134608,7 +134661,7 @@ not claimed flat.
     101.7 / 342.8   1h count(DISTINCT a) by z.k              TAKEN item 3162 (40)
      93.5 / 155.8   max(r.w) by a.k                          REFUTED item 3163 (two levers; edge-property reads are the term)
      87.5 / 183.9   COUNT{} > 0 filter                       TAKEN item 3164 (14.5)
-     78.1 / 293.1   two-key group WITH filter
+     78.1 / 293.1   two-key group WITH filter                ~50 after item 3165 (primitive interning)
      67.5 / 295.8   1h min + max by a.k
     < 53            vl 1..2 DISTINCT z.k, UPPER grouped, 2h b.k = 1, CASE in WHERE, IN list, NOT EXISTS 2h,
                     size(s), substring, coalesce grouped, ORDER BY two keys, chained MATCH (9.2)

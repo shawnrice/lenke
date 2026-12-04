@@ -8,6 +8,7 @@ import { closedWalkCounts } from './closed-walks.js';
 import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr, repeatsNodeVariable } from './core.js';
 import { csrFor } from './csr-cache.js';
+import { endKeyIds } from './end-key-ids.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
@@ -15,7 +16,14 @@ import { plainNode, plainRel } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { elementColumn, sortRowsByColumns } from './ordered-rows.js';
-import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
+import {
+  columnName,
+  objectKeyInterner,
+  projectRow,
+  resolveCount,
+  valueInterner,
+  valueKey,
+} from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { labelMask } from './two-hop-key-pairs.js';
@@ -4808,38 +4816,28 @@ export const detectChainTwoKeyGroupCount = (
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const intern = new Map<string, number>();
     const values: unknown[] = [];
-    const internOf = (value: unknown): number => {
-      const key = valueKey(value);
-      let id = intern.get(key);
-
-      if (id === undefined) {
-        id = values.length;
-        intern.set(key, id);
-        values.push(value);
-      }
-
-      return id;
-    };
+    // Item 3165: primitives intern without a key string (`valueInterner`).
+    const internOf = valueInterner(values);
     const startIds = new Map<number, number>();
     const farIds = new Map<number, number>();
     const groups = new Map<number, number>();
     const SHIFT = 2 ** 26;
     const emit = (id: number, n: number): Row => twoKeyRow(id, n, names, roles, values);
-    const keyIds = {
-      startKey: (v: Vertex): number => {
-        binding.set(startVar, v);
-
-        return internOf(startFn(env));
+    // Item 3165: a plain `<end>.k` key is read straight off the vertex (`endKeyIds`).
+    const keyIds = endKeyIds(
+      {
+        start: {
+          expr: projection.items[roles.indexOf('start')].expr,
+          variable: startVar,
+          fn: startFn,
+        },
+        far: { expr: projection.items[roles.indexOf('far')].expr, variable: farVar, fn: farFn },
       },
-      farKey: (v: Vertex): number => {
-        binding.set(farVar, v);
-
-        return internOf(farFn(env));
-      },
-      keyCount: (): number => values.length,
-    };
+      env,
+      internOf,
+      values,
+    );
 
     // Item 3118: ONE hop off the CSR, by the same key ids.
     if (levels.length === 1) {

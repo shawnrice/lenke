@@ -35,6 +35,15 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['K1 two-key group count', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS x, z.k AS y, count(*) AS c'],
+  [
+    'K2 two-key WITH no filter',
+    'MATCH (a:Q)-[:E]->(z) WITH a.k AS x, z.k AS y, count(*) AS c RETURN count(*) AS g',
+  ],
+  [
+    'K3 two-key WITH filter sum',
+    'MATCH (a:Q)-[:E]->(z) WITH a.k AS x, z.k AS y, count(*) AS c WHERE c > 5 RETURN sum(c) AS s',
+  ],
   ['C1 EXISTS filter', 'MATCH (a:P) WHERE EXISTS { (a)-[:F]->(:Q) } RETURN count(*) AS c'],
   ['C2 COUNT >= 1 filter', 'MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } >= 1 RETURN count(*) AS c'],
   ['C3 COUNT = 0 filter', 'MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } = 0 RETURN count(*) AS c'],
