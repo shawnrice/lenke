@@ -38,7 +38,7 @@ import type { Adjacency } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
 import { aggregateOverValues, compileExpr, compilePredicate } from './core.js';
 import type { AggFold, CClause, CompiledExpr, Params, Row } from './core.js';
-import { csrFor, csrIsBuilt } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
@@ -196,6 +196,117 @@ const hopKeyName = (keySource: Expr | undefined): string | undefined => {
 };
 
 /**
+ * Item 3107: the matches of an undirected hop from one start, out bucket then in bucket, a self-loop once (`expand`'s
+ * rule), each far end tested against `farLabel` when there is one.
+ */
+const bothMatchCount = (
+  [outs, ins]: readonly [ReadonlySet<Edge>, ReadonlySet<Edge>],
+  farLabel: LabelExpr | undefined,
+): number => {
+  let n = farLabel === undefined ? outs.size : 0;
+
+  if (farLabel !== undefined) {
+    for (const edge of outs) {
+      if (matchesLabel(edge.to, farLabel)) {
+        n += 1;
+      }
+    }
+  }
+
+  for (const edge of ins) {
+    if (edge.from !== edge.to && (farLabel === undefined || matchesLabel(edge.from, farLabel))) {
+      n += 1;
+    }
+  }
+
+  return n;
+};
+
+/**
+ * Item 3107: an undirected start's match count off BOTH single-type CSR tables (item 3102's route): out-neighbours
+ * plus in-neighbours other than the start itself (a self-loop once), each far end read from a per-vertex label mask.
+ * `undefined` keeps `bothMatchCount` (a cold CSR under a narrow start label, item 2005's rule; or not one type).
+ */
+const csrBothCounts = (
+  graph: Graph,
+  types: readonly string[] | undefined,
+  startLabel: LabelExpr | undefined,
+  farLabel: LabelExpr | undefined,
+): ((v: Vertex) => number) | undefined => {
+  if (types?.length !== 1) {
+    return undefined;
+  }
+
+  const [type] = types;
+
+  if (!csrIsBuilt(graph, false, [type]) || !csrIsBuilt(graph, true, [type])) {
+    // Cold: two builds cost a ONE-SHOT query more than the bucket count saves (253 -> 409 ms on a first run when
+    // built at once), so they wait for the SECOND ask (item 1889's policy), and for a broad start.
+    const coverage = startLabel === undefined ? 1 : labelCoverage(graph, startLabel);
+
+    if (
+      !csrAskedBefore(graph, `both-start-count:${type}`) ||
+      coverage === undefined ||
+      coverage < EDGE_DRIVEN_MIN_COVERAGE
+    ) {
+      return undefined;
+    }
+  }
+
+  const outT = csrFor(graph, false, [type]);
+  const inT = csrFor(graph, true, [type]);
+  const mask = new Uint8Array(outT.order.length).fill(1);
+
+  if (farLabel !== undefined) {
+    for (let i = 0; i < mask.length; i += 1) {
+      mask[i] = matchesLabel(outT.order[i], farLabel) ? 1 : 0;
+    }
+  }
+
+  return (v) => {
+    const i = outT.idx.get(v);
+
+    if (i === undefined) {
+      return 0;
+    }
+
+    let n = 0;
+
+    for (let k = outT.off[i]; k < outT.off[i + 1]; k += 1) {
+      n += mask[outT.nbr[k]];
+    }
+
+    for (let k = inT.off[i]; k < inT.off[i + 1]; k += 1) {
+      const x = inT.nbr[k];
+
+      if (x !== i) {
+        n += mask[x];
+      }
+    }
+
+    return n;
+  };
+};
+
+/** Item 3107: the per-run start counter, its CSR built on first use (as `farCounter`). */
+const bothCounter = (
+  graph: Graph,
+  types: readonly string[] | undefined,
+  startLabel: LabelExpr | undefined,
+  farLabel: LabelExpr | undefined,
+): ((v: Vertex, pair: readonly [ReadonlySet<Edge>, ReadonlySet<Edge>]) => number) => {
+  let csr: ((v: Vertex) => number) | undefined | null = null;
+
+  return (v, pair) => {
+    if (csr === null) {
+      csr = csrBothCounts(graph, types, startLabel, farLabel);
+    }
+
+    return csr === undefined ? bothMatchCount(pair, farLabel) : csr(v);
+  };
+};
+
+/**
  * Item 3096: an UNDIRECTED single-type hop from `v` through item 1803's two buckets, out then in, skipping a self-loop
  * in the in pass (`expand`'s order and once-only rule); `false` when the shape needs `expand`. Its own function for the
  * tally's complexity gate.
@@ -204,11 +315,20 @@ const walkBothBuckets = (
   v: Vertex,
   adjacency: Adjacency,
   visit: (v: Vertex, node: Vertex) => void,
+  // Item 3107: a START-keyed tally with no pair test takes the start's match COUNT instead (item 3101's count-then-add,
+  // undirected): the far label is the only per-edge work, and the start's gate, key and group are per start.
+  addStart?: (v: Vertex, pair: readonly [ReadonlySet<Edge>, ReadonlySet<Edge>]) => void,
 ): boolean => {
   const pair = bothBuckets(v, adjacency);
 
   if (pair === undefined) {
     return false;
+  }
+
+  if (addStart !== undefined) {
+    addStart(v, pair);
+
+    return true;
   }
 
   for (const edge of pair[0]) {
@@ -368,6 +488,20 @@ const countFarMatches = (
 
   return n;
 };
+
+/**
+ * Which undirected arm an undirected tally takes: item 3106's far weights (far key, no pair test, no inline gate) or
+ * item 3107's start count (start key, no pair test). Its own function for the detector's complexity gate.
+ */
+const undirectedArms = (
+  both: boolean,
+  onStart: boolean,
+  noPair: boolean,
+  noGate: boolean,
+): { readonly farTallyShape: boolean; readonly startCountShape: boolean } => ({
+  farTallyShape: both && !onStart && noPair && noGate,
+  startCountShape: both && onStart && noPair,
+});
 
 export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | null => {
   const shape = groupedClauses(clauses);
@@ -533,7 +667,12 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
    */
   const both = rel.direction === 'both';
   // Item 3106: the undirected FAR-keyed count, with no pair test and no inline gate, can be weighted per far vertex.
-  const farTallyShape = both && !onStart && pair === undefined && gate === undefined;
+  const { farTallyShape, startCountShape } = undirectedArms(
+    both,
+    onStart,
+    pair === undefined,
+    gate === undefined,
+  );
   const farLabel = far.label;
 
   const adjacency: Adjacency = {
@@ -617,6 +756,17 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
 
       add(keyOf(keyedNode), 1, keyedNode);
     };
+    // Item 3107: the start's gate is evaluated only when it has a match, as the general path evaluates it only on a row.
+    const bothCount = bothCounter(graph, types, startLabel, farPb);
+    const addStart = startCountShape
+      ? (v: Vertex, buckets: readonly [ReadonlySet<Edge>, ReadonlySet<Edge>]): void => {
+          const n = bothCount(v, buckets);
+
+          if (n > 0 && (gate === undefined || gate(v, binding, params, graph))) {
+            add(keyOf(v), n, v);
+          }
+        }
+      : undefined;
     const tallied = tallyUndirectedFar({
       graph,
       types,
@@ -731,7 +881,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
       // Item 3096: an UNDIRECTED single-type hop reads item 1803's two buckets directly, out then in, skipping a
       // self-loop in the in pass: exactly `expand`'s order and once-only rule, without its generator and per-edge step
       // object (which kept this arm at the general path's cost, 852-927 ms against 897-921).
-      if (walkBothBuckets(v, adjacency, visitFar)) {
+      if (walkBothBuckets(v, adjacency, visitFar, addStart)) {
         continue;
       }
 

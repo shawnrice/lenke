@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3107: SHIPPED (~5x / ~9.5x warm, TS GQL; MIXED schema) — the UNDIRECTED one-hop grouped count keyed on the START counts each start's matches, then gates, keys and adds once (item 3101's count-then-add); on a second ask the count comes off BOTH CSR tables with a far-label mask (item 3102's route): `MATCH (a:P)-[:E]-(z) RETURN a.k, count(*)` 228-236 ms -> 43 warm, `(a:P)-[:E]-(z:P)` 495-504 -> 53, at 200,000 nodes / fanout 8; cold first runs FASTER too (250-263 -> 176-213, 556-560 -> 440-460); rows identical IN ORDER. Item 3106's "NEXT, PRICED NOT TAKEN"
+
+### THE CHANGE (`grouped-hop.ts`)
+
+Item 3096's undirected walk visited each edge with the start's gate, key and group lookup. For a start key with no
+pair test, `walkBothBuckets` takes an `addStart` that receives the start's two buckets, counts its matches, and adds
+once. Group order cannot move: a start's group is first touched by that start either way. The gate is evaluated only
+when the start has a match, as the general path evaluates it only on a row.
+
+The count (`bothCounter`, built per run on first use):
+
+- `csrBothCounts`: out-neighbours from the `>` CSR plus in-neighbours from the `<` CSR other than the start itself, so a
+  self-loop counts ONCE (`expand`'s rule). Each far end is read from a per-vertex `Uint8Array` label mask.
+- `bothMatchCount`: the same count off the buckets, with the out side `.size` when no far label applies.
+
+The CSR is used when warm, or on the SECOND ask (`csrAskedBefore`, item 1889's policy) under a broad start
+(`EDGE_DRIVEN_MIN_COVERAGE`). Built on the first ask, the unlabelled-far shape's first run measured 253 -> 409 ms:
+two O(|V| + |E|) builds cost a one-shot query more than they save.
+
+`undirectedArms` holds the two static shape tests (item 3106's far arm and this start arm), for the detector's
+complexity gate.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                       PRE cold / warm            POST cold / warm
+    (a:P)-[:E]-(z)   RETURN a.k, count(*)          249.5/228.2  262.8/236.1     176.2/43.2  212.6/42.7
+    (a:P)-[:E]-(z:P) RETURN a.k, count(*)          556.1/494.8  560.0/503.5     459.7/52.6  439.6/52.9
+    (a:P)-[:E]-(z:P) RETURN z.k ... (ctl, 3106)    449.5/29.2   442.4/30.0      447.9/28.9  438.1/27.4
+    (a:X)-[:E]-(z)   (empty start)                   8.7/0.0     29.1/0.0         9.0/0.0     9.4/0.0
+```
+
+### TEETH (`undirected-far-tally.test.ts`, +6 tests, 12 in all)
+
+- Oracle, IN ORDER: an always-true PAIR test (`a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL`) keeps the same tally
+  but declines the count arm. Item 3097 admits a pair test only where the far end is unlabelled or shares the start's
+  label; the one other shape compares as a multiset.
+- Each test builds a FRESH graph and runs the fast text three times: first the bucket count, then the CSR count. A
+  first draft shared one graph, so every run took the CSR (an earlier test had built the tables) and both bucket
+  mutants SURVIVED.
+
+Mutants, 16G cap:
+
+| Mutant                                  | Failures                         |
+| --------------------------------------- | -------------------------------- |
+| CSR: self-loop counted twice            | 3                                |
+| CSR: mask ignored                       | 2                                |
+| CSR: in table skipped                   | 6                                |
+| buckets: self-loop counted twice        | 3 (0 before the fresh-graph fix) |
+| buckets: out size ignores the far label | 2 (0 before the fresh-graph fix) |
+| gate ignored                            | 1                                |
+| count added as 1                        | 6                                |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8746 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3106: SHIPPED (~18x warm, TS GQL; MIXED schema) — the UNDIRECTED one-hop grouped count keyed on the FAR end is filled from per-far-vertex WEIGHTS, its pinned first-seen group order from a short DISCOVERY walk: `MATCH (a:P)-[:E]-(z:P) RETURN z.k, count(*)` 526-572 ms -> 28-34 warm, 580-597 -> 431-458 cold, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3089's census row
 
 ### THE CHANGE (`undirected-far-tally.ts`, new; called by item 3096's tally in `grouped-hop.ts` ahead of its per-edge walk)
@@ -134180,7 +134236,7 @@ Item 3096 bumped the far vertex's group once per edge, 1.6M bumps through `bothB
     (a:X)-[:E]-(z:P)  (empty start: declined)        8.9/0.0      9.1/0.0         9.0/0.0     8.9/0.0
 ```
 
-NEXT, PRICED NOT TAKEN: the START-keyed undirected twin (~230 ms, the control above) is item 3101/3102's count-then-add
+~~NEXT, PRICED NOT TAKEN~~ TAKEN by item 3107 (232 -> 43 ms warm): the START-keyed undirected twin (~230 ms, the control above) is item 3101/3102's count-then-add
 over the two tables, with the self-loop skipped in the in table.
 
 ### TEETH
