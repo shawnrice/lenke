@@ -134254,6 +134254,21 @@ passes every vertex, and nobody writes it. Its realistic forms were added to the
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8472 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
+COLD COST, CHECKED AFTER THE FACT (item 3135). The measurements above are warm only. Item 3134 then found a rung of
+the same kind (it builds `chainCsrFor`'s tables on its first call) that was 30-60 ms SLOWER cold, and gated it with a
+second-ask policy. Re-measured here with the census's new `COLD=1` (first run of a fresh process, two rounds):
+
+```text
+                                        PRE cold        POST cold
+    optional(out()).values(n).sum()    258.7 260.3     186.6 200.4
+    optional(out()).values(n).max()    258.7 272.2     191.7 224.8
+    optional(out()).count()   (ctl)    183.0 185.7     184.8 195.8
+```
+
+No regression: the generic route's first run already cost more than building the tables (the control, item 2969's
+route, pays the same ~180 ms build). No gate is needed. The general rule stands: a rung that builds a cached index
+must be measured COLD before it ships.
+
 ## Item 3132: SHIPPED (~2.2x, TS Gremlin) — `V()[.hasLabel(L)].outE(T)|inE(T).values(k).groupCount()` takes item 2996's edge-histogram rung (`edgeKeyGroupCount`), which already answered the other spelling, `groupCount().by(k)`: 301-312 ms -> 132-146 at 1.6M edges, now level with the `by` spelling (139-155); identical maps, keys in the same first-seen order. Census 3130's row; item 3060 had left it because the edge-STORE scan reorders the keys
 
 ### WHY THIS ROUTE AND NOT THE EDGE STORE
