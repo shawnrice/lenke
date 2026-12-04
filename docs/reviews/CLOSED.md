@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3137: SHIPPED (~11x warm, TS GQL; an EQUIVALENT-SPELLING gap) — a `count(*)` over a chain CLOSED on its start variable, `MATCH (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(a) RETURN count(*)`, is opened to its twin `… ->(z) WHERE a = z` and takes item 2972's endpoint reading: warm 272-293 ms -> 25, cold 380-383 -> 339-356, now level with the twin (26-28 warm); identical counts. Census 3136's row
+
+### WHY IT WAS SLOW: NOT A MISSING RUNG, A REFUSED SPELLING
+
+Rust has a closed-chain count (items 2730 / 2735). TS has item 2972, which reads `WHERE start = far` off the walk
+counts at 26 ms. But `compileLinear` gives EVERY detector an empty clause list when a pattern repeats a node variable
+(`repeatsNodeVariable`: a self-join the fast paths answer wrongly), and `(a)-…->(a)` is exactly such a repeat. So
+the closed spelling went to the general matcher at 10x its twin's cost. This is the project's
+"equivalent spellings must cost the same" rule, and no correctness test could catch it.
+
+### THE CHANGE
+
+- `openClosedChain` (`chain-fold-levels.ts`) rewrites `(a)-…->(a)` as `(a)-…->(<NUL>close) WHERE a = <NUL>close`.
+  The NUL name cannot be parsed, so it cannot collide.
+- It DECLINES, leaving the general path untouched, when:
+  - the clause already has a `WHERE` (overwriting it would drop a filter: a mutant proved this);
+  - the closing node carries a label, properties or an inline `WHERE` (dropping `(a:Q)` would be a wrong answer: a
+    mutant proved this);
+  - the start name is used anywhere else in the pattern.
+- `openClosedChainClauses` returns the opened list only when no other node variable still repeats.
+- `compileLinear` offers that list to `detectChainStarCount` ALONE (`closedChainStarCount`, after the normal probe
+  declines). Every other detector still sees the empty list. A wider pass would have changed the general path, and
+  any detector reading its `WHERE` from the still-closed COMPILED clause would have counted every walk.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    3-cycle count                      293.4/380.1  271.6/382.7    25.5/338.6  25.2/355.5
+    3-cycle as WHERE a = z  (ctl)       26.8/347.2   26.1/336.1    26.8/346.9  28.1/334.0
+```
+
+### TEETH (`packages/gql/src/closed-chain-count.test.ts`, new, 8 tests)
+
+- Seven closed shapes, each asserted to be ANSWERED by the slot: a triangle, a 2-cycle, a middle label, a reversed
+  middle hop, a 4-cycle, an undirected triangle, and a type alternation.
+- ORACLE: the same pattern with `(b WHERE b IS NOT NULL)`, which `chainShapeOf` refuses, so the general matcher
+  answers the closed chain itself. That makes it INDEPENDENT of item 2972's rung, which `WHERE a = z` would not be.
+- The fixture is dense with self-loops, 2-cycles and triangles, where walk and trail counts would differ. The two
+  routes agree on all of them.
+- One test pins the declines: a closing label, a `WHERE`, a second repeat, and `count(DISTINCT …)`.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| opened as `<>` instead of `=`   | 7        |
+| an existing `WHERE` overwritten | 1        |
+| a closing label dropped         | 1        |
+| a second repeat not re-checked  | 1        |
+
+Census 3136 gained `COLD=1`, as the Gremlin census has.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8880 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3136: SHIPPED (~2.7x, TS GQL; MIXED schema) — item 3014's edge-bucket rung takes its MIRROR shape, an END aggregate grouped by the RELATIONSHIP: `MATCH (a:P)-[r:E]->(z) RETURN r.w AS w, sum(z.n) AS s` 796-813 ms -> 267-309 at 200,000 nodes / fanout 8; identical rows as a multiset (this rung's group order is unspecified). Top row of a NEW GQL census (`packages/native/gql-census-3136.ts`, 20 shapes the 3089 / 3124 censuses never covered)
 
 ### THE CHANGE (`edge-key-grouped.ts`, `detectEndKeyedEdgeAggregate`)
@@ -134196,7 +134250,7 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
 
 ```text
     761.0  1h sum(z.n) by r.w                 TAKEN here (267-309)
-    274.9  3-cycle count                      OPEN: (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(a)
+    274.9  3-cycle count                      TAKEN item 3137 (25 warm: opened to WHERE a = z)
     168.7  1h a.n < z.n count                 OPEN: a cross-end comparison over one hop
     119.5  1h r.w > 2 count                   OPEN: a relationship-property filter count
      90.7  1h count(DISTINCT z.k) by a.k

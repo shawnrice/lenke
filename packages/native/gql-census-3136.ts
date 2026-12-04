@@ -32,6 +32,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    '3-cycle as WHERE a = z',
+    'MATCH (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(z) WHERE a = z RETURN count(*) AS c',
+  ],
   ['1h count by r.w (2992)', 'MATCH (a:P)-[r:E]->(z) RETURN r.w AS w, count(*) AS c'],
   ['1h avg(z.n) by a.k', 'MATCH (a:P)-[:E]->(z:P) RETURN a.k AS k, avg(z.n) AS m'],
   ['count DISTINCT a.k', 'MATCH (a:P) RETURN count(DISTINCT a.k) AS c'],
@@ -83,7 +87,9 @@ for (const [name, text] of rows) {
   }
 
   try {
+    const c0 = performance.now();
     const out = [...query(g, text)];
+    const cold = performance.now() - c0;
     const ts: number[] = [];
 
     for (let r = 0; r < 3; r++) {
@@ -94,7 +100,12 @@ for (const [name, text] of rows) {
     }
 
     ts.sort((x, y) => x - y);
-    console.log(ts[1].toFixed(1).padStart(9), String(out.length).padStart(7), name);
+    console.log(
+      ts[1].toFixed(1).padStart(9),
+      process.env.COLD === '1' ? `cold ${cold.toFixed(1).padStart(7)}` : '',
+      String(out.length).padStart(7),
+      name,
+    );
   } catch (error) {
     console.log('    ERROR', String(error).slice(0, 80).padStart(7), name);
   }

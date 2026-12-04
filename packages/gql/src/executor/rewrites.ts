@@ -36,6 +36,7 @@ import type {
 } from '../ast.js';
 import { isSyntheticParam } from '../auto-param.js';
 import {
+  openClosedChainClauses,
   detectChainDistinctLevels,
   detectChainEdgeFold,
   detectChainFoldLevels,
@@ -3505,6 +3506,20 @@ const starAsFarCount = (clauses: readonly Clause[]): RowsFn | null => {
   return detectChainFoldLevels(both, both.map(compileClause));
 };
 
+/**
+ * Item 3137: the one exception to `compileLinear`'s empty list for a repeated node variable, for `chainStarCount`
+ * only: a chain closed on its start, opened by `openClosedChainClauses`. `null` when `fast` was not emptied.
+ */
+const closedChainStarCount = (
+  fast: readonly Clause[],
+  source: readonly Clause[],
+  clauses: readonly CClause[],
+): ReturnType<typeof detectChainStarCount> => {
+  const opened = fast.length === 0 && source.length !== 0 ? openClosedChainClauses(source) : null;
+
+  return opened === null ? null : detectChainStarCount(opened, clauses);
+};
+
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
 const declineAsUndefined = (
   rung: RowsFn | null,
@@ -3526,7 +3541,6 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
   // they are not offered the clause list at all — every detector begins by checking its shape
   // and an empty list matches none of them.
   const fast = repeatsNodeVariable(source) ? [] : source;
-
   // EVERY detector RUNS — this is twenty-one independent compile-time probes, not a ladder, and
   // the field order below carries no precedence whatsoever. PRECEDENCE LIVES IN ONE PLACE:
   // `runLinear`'s `if (linear.…)` chain in `executor/clauses.ts`, which is lazy and therefore
@@ -3680,8 +3694,10 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 2991: a chain `count(*)` whose WHERE reads only the start and far nodes, per distinct pair.
     // Item 3013: an equality of a start key and a far key over two hops, per middle vertex; a run-time decline (a key
     // that is not a plain scalar) falls back to the per-pair rung, not past it.
+    // Item 3137: a chain closed on its start (`(a)-…->(a)`) is offered here ALONE, opened to `… WHERE a = <far>`.
     chainStarCount:
       detectChainStarCount(fast, clauses) ??
+      closedChainStarCount(fast, source, clauses) ??
       keyEqualityOrPairCount(
         detectChainKeyEqualityCount(fast, clauses),
         detectChainPairPredicateCount(fast, clauses),

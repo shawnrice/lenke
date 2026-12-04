@@ -6,7 +6,7 @@ import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
 import { closedWalkCounts } from './closed-walks.js';
 import type { CompiledExpr, CClause, Params, Row } from './core.js';
-import { compileExpr } from './core.js';
+import { compileExpr, repeatsNodeVariable } from './core.js';
 import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
@@ -210,6 +210,82 @@ export const levelWalk = (
  * A `WHERE` that is EXACTLY `start <> far` / `start = far` (either operand order), item 2972: `'neq'` / `'eq'`;
  * `undefined` when there is no `WHERE`; `null` for any other `WHERE` (the caller's own gates decide those).
  */
+/** The fresh far-node name a closed chain is opened with: a NUL cannot appear in a parsed identifier. */
+const CLOSE_VAR = '\u0000close';
+
+/**
+ * Item 3137: `(a)-…->(a)` as `(a)-…->(<fresh>) WHERE a = <fresh>`, or `m` unchanged when the chain is not closed, or
+ * `null` (decline) when it is closed in a form this does not open: a `WHERE` already present, a constrained closing
+ * node (label, properties, inline `WHERE`), or the start name used anywhere else in the pattern.
+ */
+const openClosedChain = (m: Clause): Clause | null => {
+  if (m.kind !== 'match' || m.patterns.length !== 1) {
+    return m;
+  }
+
+  const [pattern] = m.patterns;
+  const startVar = pattern.start.variable;
+  const last = pattern.segments.at(-1);
+
+  if (startVar === undefined || last === undefined || last.node.variable !== startVar) {
+    return m;
+  }
+
+  const inner = pattern.segments.slice(0, -1);
+
+  if (
+    m.where !== undefined ||
+    last.node.label !== undefined ||
+    !plainNode(last.node) ||
+    last.rel.variable === startVar ||
+    inner.some((seg) => seg.node.variable === startVar || seg.rel.variable === startVar)
+  ) {
+    return null;
+  }
+
+  return {
+    ...m,
+    patterns: [
+      {
+        ...pattern,
+        segments: [...inner, { ...last, node: { ...last.node, variable: CLOSE_VAR } }],
+      },
+    ],
+    where: {
+      kind: 'compare',
+      op: '=',
+      left: { kind: 'var', name: startVar },
+      right: { kind: 'var', name: CLOSE_VAR },
+    },
+  };
+};
+
+/**
+ * Item 3137: the clause list with its ONE closed chain opened (`openClosedChain`), or `null` when there is none, or it
+ * cannot be opened, or another node variable still repeats. `compileLinear` hands every detector an EMPTY list for a
+ * pattern repeating a node variable (a self-join the fast paths answer wrongly), so `(a)-[:F]->(b)-[:F]->(c)-[:F]->(a)
+ * RETURN count(*)` took the general matcher at 275 ms while `… ->(z) WHERE a = z` read 28 on item 2972's rung. This list
+ * is offered to `detectChainStarCount` ALONE: its `WHERE start = far` reading is the one route whose admission was
+ * written for exactly this equality. Every other detector still sees the empty list.
+ */
+export const openClosedChainClauses = (clauses: readonly Clause[]): Clause[] | null => {
+  const opened: Clause[] = [];
+  let changed = false;
+
+  for (const c of clauses) {
+    const o = openClosedChain(c);
+
+    if (o === null) {
+      return null;
+    }
+
+    changed ||= o !== c;
+    opened.push(o);
+  }
+
+  return changed && !repeatsNodeVariable(opened) ? opened : null;
+};
+
 const endpointCompareOf = (
   m: Clause,
   startVar: string | undefined,
