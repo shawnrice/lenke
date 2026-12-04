@@ -128,7 +128,7 @@ describe('EXISTS over a chain, counted from walk counts (item 2985)', () => {
 
   // THE ROUTE (item 2986): a route choice is answer-equivalent, so only a direct ask can pin it. The rung must ACCEPT
   // a one-hop labelled far end and the multi-hop chains, and refuse a subquery WHERE.
-  test('the rung admits one hop and up, and refuses a subquery WHERE', () => {
+  test('the rung admits one hop and up, and a far-only subquery WHERE (item 3145) but no other', () => {
     const admits = (text: string): boolean => {
       const parsed = parse(text) as unknown as {
         parts: readonly {
@@ -152,8 +152,17 @@ describe('EXISTS over a chain, counted from walk counts (item 2985)', () => {
     expect(
       admits('MATCH (a:P) WHERE NOT EXISTS { (a)-[:E]->()-[:E]->(:Q) } RETURN count(*) AS c'),
     ).toBe(true);
+    // Item 3145: a FAR-ONLY inner WHERE is now admitted (it seeds the walk); a middle-node or correlated one is not.
     expect(
       admits('MATCH (a:P) WHERE EXISTS { (a)-[:E]->(z:Q) WHERE z.n > 1 } RETURN count(*) AS c'),
+    ).toBe(true);
+    expect(
+      admits(
+        'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(b)-[:E]->(z) WHERE b.n > 1 } RETURN count(*) AS c',
+      ),
+    ).toBe(false);
+    expect(
+      admits('MATCH (a:P) WHERE EXISTS { (a)-[:E]->(z:Q) WHERE z.n > a.n } RETURN count(*) AS c'),
     ).toBe(false);
   });
 });

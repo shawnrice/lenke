@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3145: SHIPPED (~19x / ~56x warm, ~1.7x / ~5.7x cold, TS GQL; MIXED schema) — `MATCH (a[:L]) WHERE [NOT] EXISTS { <chain from a> WHERE <far-only predicate> } RETURN count(*)` seeds item 2985's backward walk with the predicate: one hop `WHERE z.n > 199000` 392-401 ms -> 21 warm (433-436 -> 243-253 cold), two hops `NOT EXISTS { … WHERE z.k = 3 }` 1,182-1,224 -> 21-22 warm (1,373-1,403 -> 238-244 cold), at 200,000 nodes / fanout 8; identical counts. Census 3144's top row
+
+### THE CHANGE (`exists-chain-count.ts`)
+
+Item 2985 counts `EXISTS { <chain> }` as the starts with `f(a) > 0` from `walksFromStart`, but declined any inner
+`WHERE`, so the general path ran the subquery per candidate.
+
+- An inner `WHERE` reading ONLY the chain's last node is now a per-far-vertex SEED: 1 where the predicate is TRUE,
+  0 for FALSE and UNKNOWN (the general path's filter rule). `walksFromStart` takes a seed already (item 2928), and
+  `f(a) > 0` is then "a qualifying walk exists". `NOT` inverts it, as before.
+- Declined: a `WHERE` reading a middle node, or the OUTER `a` (correlated). Item 3002's group-key form keeps
+  declining a gated `EXISTS`.
+- The predicate is evaluated for every far-label vertex, not only for reached ones. That is the accepted raise
+  asymmetry of a reordered filter (`conjunct-order-chosen-for-speed`).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                              PRE warm / cold          POST warm / cold
+    EXISTS { (a)-[:E]->(z) WHERE z.n > … }    401.2/432.7  392.3/436.4    20.8/253.4  20.5/243.0
+    NOT EXISTS { 2h … WHERE z.k = 3 }        1224.0/1373.1 1181.9/1402.6   21.9/238.3  21.3/243.5
+    EXISTS { (a)-[:E]->(z) }  (ctl)           16.7/28.6    13.7/28.4      16.4/30.8   16.3/28.6
+```
+
+### TEETH (`packages/gql/src/exists-far-gate.test.ts`, new, 10 tests)
+
+- Seven admitted shapes: one and two hops, `NOT`, labels on either end, an UNKNOWN-producing gate (`z.m` absent on
+  some vertices), an `OR` gate, and a reversed hop.
+- Two refused shapes: a middle-node gate and a correlated gate.
+- The oracle is the predicate wrapped as `(EXISTS {…}) = TRUE`, which the rung refuses, so the general path answers.
+- Item 3002's group key with an inner `WHERE` still agrees.
+
+ITEM 2985'S SCOPE PIN, UPDATED. `exists-chain-count.test.ts` asserted the rung refuses `WHERE z.n > 1`, which is the
+shape now admitted. It now asserts that one is admitted, and that a middle-node and a correlated `WHERE` are refused.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| the gate ignored (an unseeded walk) | 9        |
+| UNKNOWN treated as TRUE             | 4        |
+| a correlated inner `WHERE` admitted | 3        |
+| the seed loop's label test dropped  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8930 / 0 (after the pin update); gremlin 8498 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3144: CENSUS (TS GQL; MIXED schema) — a fourth GQL census, `packages/native/gql-census-3144.ts` (item 3124's fixture plus a string property `s`), over 20 families the 3089 / 3124 / 3136 censuses never covered; and census 3136's last open row PRICED, not taken
 
 ### PRICED: `MATCH (a:P)-[:E]->(z) RETURN z.n AS n ORDER BY n DESC LIMIT 10` (~52 ms)
@@ -134164,7 +134209,7 @@ lone far-property column could save perhaps 15 ms (~30% of a 52 ms row). Not tak
 
 ```text
      warm    cold
-    407.6   435.5  EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 } count     <- next (a selective inner WHERE)
+    407.6   435.5  EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 } count     TAKEN item 3145 (21 warm)
     296.2   331.9  WITH a.k, collect(DISTINCT z.k) … count(*)
     201.0   297.9  1h WHERE a.k < 10 AND z.k > 90 count
     131.0   133.2  1h DISTINCT z.n ORDER BY LIMIT 10

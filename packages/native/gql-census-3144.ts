@@ -35,6 +35,11 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['EXISTS plain (ctl)', 'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(z) } RETURN count(*) AS c'],
+  [
+    'NOT EXISTS 2h inner WHERE',
+    'MATCH (a:Q) WHERE NOT EXISTS { (a)-[:E]->(b)-[:E]->(z) WHERE z.k = 3 } RETURN count(*) AS c',
+  ],
   ['node STARTS WITH count', "MATCH (a:P) WHERE a.s STARTS WITH 'ab' RETURN count(*) AS c"],
   ['1h z.s CONTAINS count', "MATCH (a:Q)-[:E]->(z) WHERE z.s CONTAINS 'b' RETURN count(*) AS c"],
   ['node toUpper grouped', 'MATCH (a:P) RETURN toUpper(a.s) AS u, count(*) AS c'],

@@ -14,22 +14,31 @@ import type { Graph } from '@lenke/core';
 import type { Clause, Expr, NodePattern } from '../ast.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
+import { compileExpr } from './core.js';
 import type { CClause, Params, Row } from './core.js';
+import { csrFor } from './csr-cache.js';
+import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import type { InlinePred } from './inline-gate.js';
+import { asTruth } from './scalars.js';
 
 type CountOf<T> = (graph: Graph, params: Params) => T;
 
-/** The chain an `EXISTS` (peeled of one `NOT`) asks about from `startVar`, or `undefined`. */
+/**
+ * The chain an `EXISTS` (peeled of one `NOT`) asks about from `startVar`, or `undefined`. Item 3145: an inner `WHERE`
+ * reading ONLY the chain's last node is returned as `farGate`; any other inner `WHERE` declines.
+ */
 const existsChainOf = (
   where: Expr | undefined,
   startVar: string,
-): { chain: NonNullable<ReturnType<typeof chainShapeOf>>; negated: boolean } | undefined => {
+):
+  | { chain: NonNullable<ReturnType<typeof chainShapeOf>>; negated: boolean; farGate?: Expr }
+  | undefined => {
   const negated = where?.kind === 'not';
   const inner = negated ? where.expr : where;
 
-  if (inner?.kind !== 'exists' || inner.where !== undefined || inner.patterns.length !== 1) {
+  if (inner?.kind !== 'exists' || inner.patterns.length !== 1) {
     return undefined;
   }
 
@@ -47,12 +56,22 @@ const existsChainOf = (
     return undefined;
   }
 
+  const farVar = pattern.segments.at(-1)?.node.variable;
+  const farGate = inner.where;
+
+  if (
+    farGate !== undefined &&
+    (farVar === undefined || [...freePredicateVars(farGate)].some((v) => v !== farVar))
+  ) {
+    return undefined;
+  }
+
   const match: Clause = { kind: 'match', optional: false, patterns: [pattern] };
   // ONE hop and up since item 2986. `existsHopNodeCount` runs FIRST and keeps every one-hop shape its closed form
   // answers (an unlabelled far end); what reaches here at one hop is the LABELLED far end it declines (15.9 ms).
   const chain = chainShapeOf(match, 1);
 
-  return chain === null ? undefined : { chain, negated };
+  return chain === null ? undefined : { chain, negated, farGate };
 };
 
 export const existsChainNodeCount = <T>(
@@ -79,11 +98,41 @@ export const existsChainNodeCount = <T>(
     return undefined;
   }
 
-  const { chain, negated } = found;
+  const { chain, negated, farGate } = found;
   const outer = label?.name;
+  // Item 3145: a far-only inner `WHERE` SEEDS the backward walk: 1 at a far vertex whose predicate is TRUE (the
+  // general path's filter rule: UNKNOWN and FALSE both drop), 0 elsewhere, so `f(a) > 0` is "a qualifying walk
+  // exists". `EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 }` read 408 ms on the per-candidate subquery. The predicate is
+  // evaluated for every far-label vertex, not only reached ones: the accepted raise asymmetry of a reordered filter.
+  const gateFn = farGate === undefined ? undefined : compileExpr(farGate);
+  const farVar = chain.pattern.segments.at(-1)?.node.variable;
+  const lastLabel = chain.levels.at(-1)?.label;
 
-  return (graph) => {
-    const { f, order } = walksFromStart(graph, chain.levels, chain.startLabel);
+  return (graph, params) => {
+    let seed: Float64Array | undefined;
+
+    if (gateFn !== undefined && farVar !== undefined) {
+      const [first] = chain.levels;
+      const { order: all } = csrFor(graph, !first.forward, [first.type]);
+      const binding = new Map<string, unknown>();
+      const env = { binding, params, graph };
+
+      seed = new Float64Array(all.length);
+
+      for (let v = 0; v < all.length; v += 1) {
+        if (lastLabel !== undefined && !all[v].labelSet.has(lastLabel)) {
+          continue;
+        }
+
+        binding.set(farVar, all[v]);
+
+        if (asTruth(gateFn(env)) === true) {
+          seed[v] = 1;
+        }
+      }
+    }
+
+    const { f, order } = walksFromStart(graph, chain.levels, chain.startLabel, seed);
     let n = 0;
 
     for (let v = 0; v < order.length; v += 1) {
@@ -152,7 +201,8 @@ export const detectExistsKeyGroupCount = (
 
   const found = existsChainOf(projection.items[keyAt].expr, variable);
 
-  if (found === undefined) {
+  // Item 3145's inner-WHERE gate is the COUNT rung's; the group-key form keeps declining it.
+  if (found === undefined || found.farGate !== undefined) {
     return null;
   }
 
