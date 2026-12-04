@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3134: SHIPPED (~7-8x warm, cold level, TS Gremlin) — a one-hop count whose far side is LABEL TESTS ONLY (`hasLabel(Q).out(E).hasLabel(Q).count()`) reads a per-call slot mask over the cached CSR from the SECOND ask of a shape: warm 77-85 ms -> 10.9-11.4, cold 166-172 -> 172-180 (first ask unchanged in route), at 200,000 vertices / fanout 8; identical counts. Census 3130's row
+
+### THE CHANGE (`count-shortcut.ts`, inside `bothFilteredHopCount`)
+
+The profile put nearly all of the 82 ms in `tallyFarEnds` reading each far vertex's `labelSet` per EDGE.
+
+- `maskedHopCount` builds a `Uint8Array` over `chainCsrFor`'s slots from the first far label set's buckets. Each
+  candidate is tested by the same `passesLabels`, so label semantics cannot drift.
+- It then sums `mask[flat[j]]` over each passing start's CSR row. Start filters use the walk's own written-order
+  test.
+- The mask is built PER CALL. No label-keyed cache exists to go stale: labels can change without a topology write,
+  and the memory notes record version-keyed caches producing wrong answers. The CSR depends on topology only, and
+  every chain rung already trusts it.
+- The caller's multi-type guard still applies.
+
+COLD REGRESSION FOUND, THEN GATED. The first version used the mask on every call. Warm 82 -> 9.4, but a one-shot
+query paid the CSR build: cold 166-171 -> 196-235. Item 3127 (GQL) met the same trade and used a SECOND-ASK policy.
+The new `chainCsrWarm(graph, forward, labels)` says yes when the tables already exist in this topology generation,
+or when the same shape was asked for once before in it, and records the ask. A write starts a new generation. The
+first ask takes the per-edge walk unchanged.
+
+### MEASURED (census row alone, cold = the first run, warm = median of 3 after it; two rounds)
+
+```text
+                                                  PRE warm / cold     POST warm / cold
+    hasLabel(Q).out().hasLabel(Q).count()        77.0/165.9  85.1/171.8     10.9/171.9  11.4/179.8
+    has(k,1).has(n,gt).out().count()  (ctl)       6.9/13.3    5.2/10.0       5.6/10.2    5.7/10.4
+    (first, ungated version: warm 9.4 / cold 234.5 and 195.8)
+```
+
+### TEETH (`packages/gremlin/src/executor/masked-hop-count.test.ts`, new, 25 tests)
+
+- 24 shapes: `out` / `in` / `both` × typed / untyped × four filter combinations (start label, start `has`, an OR far
+  label `hasLabel(Q, R)`, two ANDed far labels).
+- Each runs twice (the first ask, then the mask), then again twice after a write, against the oracle: an
+  `identity()` after the hop, which the rung refuses.
+- The fixture has multi-label vertices, self-loops, two edge types and dead ends.
+- One test pins `chainCsrWarm`: false, true, another shape is its own ask, a write resets.
+
+| Mutant                                        | Failures |
+| --------------------------------------------- | -------- |
+| start filters ignored on the mask arm         | 6        |
+| the mask ignores later label sets             | 4        |
+| the mask uses the opposite direction's tables | 2        |
+| the ask never reset by a write                | 1        |
+| warm on the first ask                         | 1        |
+
+The census probe also gained `COLD=1`, which prints each row's first-run time.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3133: SHIPPED (~15-20x, TS Gremlin) — `V()[.hasLabel(L)].<hops with an optional(<hop>)>.values(k).<sum|mean|min|max>()` folds item 2969's forward walk counts: `optional(out()).values(n).sum()` 113-124 ms -> 5.6-6.1, `.max()` 124-125 -> 7.4-8.3, at 200,000 vertices / fanout 8; identical answers. Census 3130's row
 
 ### THE CHANGE (`edge-filtered-chain-count.ts`)
@@ -134350,7 +134402,7 @@ and `min` / `max`.
     318.5  outE().values(w).groupCount()                 TAKEN item 3132 (139: item 2996's rung, the by(k) spelling's)
     181.0  where(out().count().is(gt))                   DEGENERATE (always true); realistic forms 17-27, item 3133
     113.0  optional(out()).values(n).sum()               TAKEN item 3133 (5.6-6.1)
-     82.1  hasLabel(Q).out().hasLabel(Q).count()
+     82.1  hasLabel(Q).out().hasLabel(Q).count()     TAKEN item 3134 (11 warm, cold level)
      60.7  inE().values(w).sum()                         already routed via E().hasLabel
      35.9  not(in()).count()
      31.0  out().groupCount().by(k)

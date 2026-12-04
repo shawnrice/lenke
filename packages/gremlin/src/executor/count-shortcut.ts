@@ -3335,6 +3335,42 @@ const buildChainCsr = (graph: Graph, forward: boolean, labels: readonly string[]
  * direction or labels, so two CSRs for two different hop shapes agree on which slot is which vertex.
  * A lazily-numbered memo could not be shared this way, which is the reason item 1678 made it eager.
  */
+const chainCsrAsked = new WeakMap<Graph, { tv: number; keys: Set<string> }>();
+
+/**
+ * Item 3134: are `chainCsrFor`'s tables for this shape worth using NOW — already built in this topology generation, or
+ * asked for once before in it (the second ask builds them)? Records the ask. A write starts a new generation, so a
+ * stale ask never counts.
+ */
+export const chainCsrWarm = (
+  graph: Graph,
+  forward: boolean,
+  labels: readonly string[],
+): boolean => {
+  const tv = graph.topologyVersion;
+  const key = `${forward ? '>' : '<'}${labels.join('\u0000')}`;
+  const built = chainCsrCache.get(graph);
+
+  if (built?.tv === tv && built.byShape.has(key)) {
+    return true;
+  }
+
+  let asked = chainCsrAsked.get(graph);
+
+  if (asked === undefined || asked.tv !== tv) {
+    asked = { tv, keys: new Set() };
+    chainCsrAsked.set(graph, asked);
+  }
+
+  if (asked.keys.has(key)) {
+    return true;
+  }
+
+  asked.keys.add(key);
+
+  return false;
+};
+
 export const chainCsrFor = (
   graph: Graph,
   forward: boolean,
@@ -3750,6 +3786,66 @@ const tallyFarEnds = (
  * `rows.filter(start).flatMap(expand).filter(far)` evaluates. Nothing gains or loses an evaluation,
  * so no fault can appear or disappear (and per item 930, `matches` cannot fault anyway).
  */
+/** Does `v` pass a run of start-side `hasLabel` / `has` filters (the walk's own test, in written order)? */
+const passesStart = (v: Vertex, rest: readonly Step[]): boolean => {
+  for (const step of rest) {
+    const ok =
+      step.kind === 'hasLabel'
+        ? step.labels.some((l) => v.labelSet.has(l))
+        : step.kind === 'has' && matches(step.pred, v.properties[step.key]);
+
+    if (!ok) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
+ * Item 3134: `bothFilteredHopCount`'s walk when the far side is LABEL TESTS ONLY — the far test becomes a slot-mask
+ * read over `chainCsrFor`'s cached tables (one edge per entry for the hop's types; the caller's multi-type guard
+ * still applies). The mask is built per call, never cached.
+ */
+const maskedHopCount = (
+  graph: Graph,
+  source: Iterable<Vertex>,
+  rest: readonly Step[],
+  forward: boolean,
+  types: readonly string[],
+  farLabels: readonly (readonly string[])[],
+): number => {
+  const { slotOf, vtx, memo } = chainCsrFor(graph, forward, types);
+  const { flat, off, len } = memo;
+  const mask = new Uint8Array(vtx.length);
+
+  for (const l of farLabels[0]) {
+    for (const v of graph.verticesByLabel.get(l) ?? EMPTY_VERTICES) {
+      const s = slotOf.get(v);
+
+      if (s !== undefined && passesLabels(v, farLabels)) {
+        mask[s] = 1;
+      }
+    }
+  }
+
+  let n = 0;
+
+  for (const v of source) {
+    const s = slotOf.get(v);
+
+    if (s === undefined || !passesStart(v, rest)) {
+      continue;
+    }
+
+    for (let j = off[s], end = off[s] + len[s]; j < end; j += 1) {
+      n += mask[flat[j]];
+    }
+  }
+
+  return n;
+};
+
 const bothFilteredHopCount = (mid: readonly Step[], graph: Graph): number | undefined => {
   const at = soleHopAt(mid);
 
@@ -3822,6 +3918,23 @@ const bothFilteredHopCount = (mid: readonly Step[], graph: Graph): number | unde
   const farKeys = fars.filters.map((f) => f.key);
   const farPreds = fars.filters.map((f) => f.pred);
   const farLabels = fars.labelSets;
+
+  // Item 3134: a far side of LABEL TESTS ONLY reads a per-query slot mask over the cached CSR instead of the far
+  // vertex's `labelSet` per EDGE. `hasLabel(Q).out(E).hasLabel(Q).count()` read 82 ms at 200,000 vertices / fanout 8,
+  // nearly all of it the per-edge label lookup. The mask is built THIS CALL (no label cache to go stale) from the
+  // first label set's buckets, each candidate tested by the same `passesLabels`.
+  //
+  // SECOND-ASK POLICY (item 3127's, GQL): building the CSR costs a one-shot query more than the mask saves (cold
+  // 166-171 -> 196-235 ms), so the mask runs only once the tables exist or the same shape is asked a second time in
+  // one topology generation. A first ask takes the per-edge walk below, unchanged.
+  if (
+    fars.filters.length === 0 &&
+    farLabels.length !== 0 &&
+    chainCsrWarm(graph, forward, hop.labels)
+  ) {
+    return maskedHopCount(graph, source, rest, forward, hop.labels, farLabels);
+  }
+
   let n = 0;
 
   for (const v of source) {

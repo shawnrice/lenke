@@ -140,7 +140,9 @@ for (const [name, mk] of rows) {
 
   try {
     const tr = mk();
+    const c0 = performance.now();
     const out0 = [...run(tr as never, g)];
+    const cold = performance.now() - c0;
     const ts: number[] = [];
 
     for (let r = 0; r < 3; r++) {
@@ -151,7 +153,12 @@ for (const [name, mk] of rows) {
     }
 
     ts.sort((x, y) => x - y);
-    console.log(ts[1].toFixed(1).padStart(9), String(out0.length).padStart(7), name);
+    console.log(
+      ts[1].toFixed(1).padStart(9),
+      process.env.COLD === '1' ? `cold ${cold.toFixed(1).padStart(7)}` : '',
+      String(out0.length).padStart(7),
+      name,
+    );
   } catch (error) {
     console.log('    ERROR', String(error).slice(0, 70), name);
   }
