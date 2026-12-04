@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3158: SHIPPED (~2.5-8x, TS GQL; an equivalent-spelling gap) — a node scan's deferred sort route admits a key that reads the scan variable when the output column of that name IS the variable: `MATCH (a:P) RETURN a ORDER BY a.n LIMIT 100` 116-122 ms -> 15 warm (189-194 -> 29-30 cold), `(a:Q)` 69-74 -> 27-28, the DESC page 192-195 -> 68, at 200,000 vertices; identical rows. Found under census 3156's "top-k then expand" row. The HOP twin is still OPEN (below)
+
+### THE CAUSE
+
+`deferredSortKeys` refuses a key whose free name is also an OUTPUT name, because in the sort scope the output columns
+overlay the binding, so `RETURN a.k AS a ORDER BY a.n` reads `.n` off a NUMBER. The rule did not tell that case from
+`RETURN a`, whose column `a` holds the SAME vertex as the binding. So the element page fell to the general path (106
+ms), while `RETURN a, a.n AS n ORDER BY n LIMIT 100` took the rung (6.7). Same question, 16x apart.
+
+### THE CHANGE (`node-scan.ts`, `deferredSortKeys`)
+
+A name is still shadowed unless:
+
+- it is the scan variable;
+- some item is exactly that variable, aliased to its own name (`RETURN a` or `RETURN a AS a`);
+- the name appears ONCE among the columns. Duplicates are accepted by the general path: `RETURN a, a.k AS a` returns
+  `[{"a": 2}]`, so the guard is reachable, and it is tested.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                      PRE warm / cold          POST warm / cold
+    (a:P) RETURN a ORDER BY a.n LIMIT 100           116.0/189.3 121.6/193.5    15.1/30.4  15.5/28.8
+    (a:P) RETURN a ORDER BY a.n DESC LIMIT 100      192.4/247.7 195.1/251.4    68.2/71.3  67.8/82.8
+    (a:Q) RETURN a ORDER BY a.n DESC LIMIT 100       69.3/128.1  74.1/124.3    27.2/32.1  28.2/33.7
+    (a:P) RETURN a, a.n AS n ORDER BY n … (ctl)       8.0/21.5    8.2/21.4      8.1/21.6   7.8/21.3
+```
+
+The DESC page stays at 68 because `n` rises with insertion order in this fixture, so every vertex enters the heap: the
+worst case for a bounded top-k, not a route problem.
+
+The TS spelling probe gained the pair `RETURN n ORDER BY n.k LIMIT 10` / `RETURN m AS n ORDER BY m.k LIMIT 10`. It
+reads 0.67 against 0.62 ms and the answers agree.
+
+### TEETH (`packages/gql/src/node-identity-sort-key.test.ts`, new, 31 tests)
+
+- Six admitted shapes × five windows (`LIMIT`, `SKIP … LIMIT`, an over-wide `LIMIT`, none, `SKIP` alone).
+- The shapes cover ties, a missing key, a float key, DESC, two keys, an expression key, `NULLS FIRST`, and an
+  unlabelled scan.
+- Each is asserted to take the rung, and its rows are compared positionally against a top-level `OPTIONAL MATCH`
+  (refused by the detector; over a non-empty label it binds the same rows).
+- Three shadowing columns must still DECLINE and agree: `a.k AS a`; `a.k AS a, a AS b`; the duplicate `a, a.k AS a`.
+
+| Mutant                                      | Failures |
+| ------------------------------------------- | -------- |
+| identity exemption off (the old rule)       | 30       |
+| shadow check off                            | 1        |
+| identity test ignores the item's expression | 1        |
+| duplicate-name guard off                    | 1        |
+
+### OPEN: THE HOP TWIN (measured here, 200,000 vertices / 400,000 edges)
+
+```text
+    (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100            339.6 ms
+    (a:P)-[:E]->(z) RETURN a, a.n AS n ORDER BY n LIMIT 100     32.9
+    (a:P)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 100             27.7   (the far end is not affected)
+```
+
+That is 10x for the START element. The census's "top-k then expand" row (`WITH a ORDER BY a.n DESC LIMIT 100 MATCH …`,
+210 ms) is a different shape and also still OPEN.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9018 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3157: SHIPPED (~10-13x warm, TS GQL) + a NEW GQL census — item 3105's one-hop level page gets its OWN start-label coverage threshold, swept (0.75%), instead of the borrowed `EDGE_DRIVEN_MIN_COVERAGE` (0.4), behind a second-ask CSR gate in the newly admitted band: `MATCH (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5` 387-406 ms -> 30-39 warm, `… RETURN z.n AS n ORDER BY n LIMIT 5` 122-124 -> 31-32, at 200,000 nodes / fanout 8, where `Q` covers a third of the vertices; identical rows. Top row of census `packages/native/gql-census-3156.ts`
 
 ### THE CAUSE: A BORROWED CONSTANT

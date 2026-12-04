@@ -35,6 +35,14 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['W8 node page + n (ctl)', 'MATCH (a:P) RETURN a, a.n AS n ORDER BY n LIMIT 100'],
+  ['W4 node page 5', 'MATCH (a:P) RETURN a ORDER BY a.n DESC LIMIT 5'],
+  ['W5 node page asc', 'MATCH (a:P) RETURN a ORDER BY a.n LIMIT 100'],
+  ['W6 node value page', 'MATCH (a:P) RETURN a.n AS n ORDER BY n DESC LIMIT 100'],
+  ['W7 node page Q', 'MATCH (a:Q) RETURN a ORDER BY a.n DESC LIMIT 100'],
+  ['W1 node page', 'MATCH (a:P) RETURN a ORDER BY a.n DESC LIMIT 100'],
+  ['W2 WITH page count', 'MATCH (a:P) WITH a ORDER BY a.n DESC LIMIT 100 RETURN count(a) AS c'],
+  ['W3 WITH page key', 'MATCH (a:P) WITH a.n AS n ORDER BY n DESC LIMIT 100 RETURN count(n) AS c'],
   ['V1 (a:P)->(z:P) RETURN z ORDER', 'MATCH (a:P)-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 5'],
   ['V2 (a:Q)->(z:P) RETURN z ORDER', 'MATCH (a:Q)-[:E]->(z:P) RETURN z ORDER BY z.n LIMIT 5'],
   ['V3 (a:P)->(z) RETURN z ORDER', 'MATCH (a:P)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5'],

@@ -519,6 +519,16 @@ const GROUPS: [string, readonly string[]][] = [
     ],
   ],
   [
+    // Item 3158: a sort key reading the RETURNED element. `RETURN n ORDER BY n.k` names the column `n` after the
+    // variable the key reads, and the node rung's deferred sort declined that as shadowing (the general path, 106 ms at
+    // 200,000 vertices); renaming the variable and aliasing it back is the same question and took the rung (6.7).
+    'a sort key reading the returned element vs a renamed variable (item 3158)',
+    [
+      'MATCH (n:P) RETURN n ORDER BY n.k LIMIT 10',
+      'MATCH (m:P) RETURN m AS n ORDER BY m.k LIMIT 10',
+    ],
+  ],
+  [
     // THE SEEDED VAR-LENGTH PAIR (item 1906), and its absence is why an 8.75x survived: the
     // probe has clause-vs-inline groups for the node and hop shapes and none for a QUANTIFIED one.
     // `reachShortcut` refused any clause `WHERE` outright, so the inline spelling took the rung and

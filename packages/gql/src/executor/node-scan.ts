@@ -498,6 +498,18 @@ export const deferredSortKeys = (
   nodeVar: string,
 ): DeferredKey[] | null => {
   const outNames = new Set(cols);
+  // Item 3158: an output column that IS the scan variable (`RETURN a`, `RETURN a AS a`) overlays the binding with the
+  // SAME vertex, so a key reading `a` means the same thing in either scope. Declining it sent `RETURN a ORDER BY a.n
+  // LIMIT 100` to the general path at 106 ms while `RETURN a, a.n AS n ORDER BY n LIMIT 100` took a rung at 6.7.
+  const identityCol = proj.items.some(
+    (it) =>
+      it.expr.kind === 'var' &&
+      it.expr.name === nodeVar &&
+      (it.alias ?? columnName(it.expr)) === nodeVar,
+  );
+  const shadowed = (name: string): boolean =>
+    outNames.has(name) &&
+    !(name === nodeVar && identityCol && cols.filter((c) => c === name).length === 1);
   const out: DeferredKey[] = [];
 
   for (const [i, k] of keys.entries()) {
@@ -516,7 +528,7 @@ export const deferredSortKeys = (
     }
 
     for (const nameRead of freePredicateVars(expr)) {
-      if (nameRead !== nodeVar || outNames.has(nameRead)) {
+      if (nameRead !== nodeVar || shadowed(nameRead)) {
         return null;
       }
     }
