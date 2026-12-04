@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3155: SHIPPED (~10-30x warm, cold better, TS Gremlin) — item 2951's walk-count reducer admits VERTEX FILTERS between the hops and `values(k).<reducer>` (`has(k, p)`, `hasKey(k…)`, `hasNot(k…)`, and `not(has(k))`, which normalizes to the last): `out().hasKey(k).values(n).sum()` 461-467 ms -> 14-22 warm (483-486 -> 192-200 cold), `out().has(k, gte(0)).values(n).sum()` 154-174 -> 13-16, `out().not(has(k)).values(n).mean()` 485-493 -> 16, at 200,000 vertices / fanout 8; identical answers. Closes census 3150's last absence row, which item 3154 had to leave open
+
+### THE CHANGE (`walk-count-reduce.ts`)
+
+The reducer weights each reached vertex by its walk count and folds `values(k)` with those weights. A filter between
+the hops and the reducer is a per-vertex 0/1 on that weight, so `shapeOf` collects a run of filter steps
+(`vertexGateOf`), and a reached vertex failing one gets weight 0 before the fold. Each gate is the generic step's own
+test:
+
+- `has(k, p)` is `specializePredicate`, else `matches`, on `props[k]`, as item 3066 builds it;
+- `hasKey(keys)` is `keys.some(k => k in props)` and `hasNot(keys)` is `keys.every(k => !(k in props))`, as
+  `dispatch.ts` writes them, `in` and all.
+
+The exactness gate (safe integers, `Σ|x|·C ≤ 2^53`) still declines what it cannot answer exactly.
+
+`not(has(k))` came along for free: an earlier normalization folds `not(hasKey(k))` to `hasNot(k)`. So item 3154's
+built-and-cut sum / mean complement is not needed after all.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    out().hasKey(k).values(n).sum()          466.5/483.1  460.6/486.4   21.6/199.7  14.4/192.1
+    out().has(k, gte(0)).values(n).sum()     154.0/282.5  173.9/269.9   13.3/204.5  16.3/223.8
+    out().not(has(k)).values(n).mean()       484.5/506.9  493.3/470.9   16.3/205.5  15.7/198.4
+    out().values(n).sum()  (ctl)               4.8/189.5    5.1/188.8    5.0/226.9   4.8/202.0
+```
+
+The control's COLD first run read 7-20% higher in both rounds, with warm flat. That is recorded as the executor-edit
+perturbation this repo has measured before (`executor-edits-perturb`), not claimed flat.
+
+### TEETH (`packages/gremlin/src/executor/walk-count-gates.test.ts`, new, 11 tests)
+
+- Ten shapes against the generic pipeline (an `identity()` after the filters, which breaks the shape), each asserting
+  the rung ANSWERS: `hasKey`, `hasNot`, `not(has(k))`, `has(k, gte)` with `min`, `has(k, within)` plus `hasKey(m)`,
+  multi-key `hasKey(m, k)` and `hasNot(m, k)`, `both()`, a two-hop `hasLabel` start, and `dedup()` before the filter.
+- The fixture has ABSENT keys and STORED NULLS.
+- A float column must decline `sum` / `mean`, with the answers agreeing.
+
+| Mutant                                               | Failures (with `walk-count-reduce.test.ts`) |
+| ---------------------------------------------------- | ------------------------------------------- |
+| gates not applied                                    | 9                                           |
+| `hasKey` as a non-null test (a stored null is a key) | 4                                           |
+| `hasKey` as `every`                                  | 1                                           |
+| `hasNot` as `some`                                   | 1                                           |
+| the `has` predicate ignored                          | 1                                           |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3154: SHIPPED, COUNT ONLY (~140x warm, ~7x cold, TS Gremlin) — a key-ABSENCE count after a pure prefix is the complement of its presence twin: `V().out(E).hasNot(k).count()` (and `not(has(k))`) 485-489 ms -> 3.4-3.6 warm, 435-487 -> 64-67 cold, at 200,000 vertices / fanout 8; identical counts. The `values(n).sum()` / `.mean()` complements were built and REMOVED on measurement. Census 3150's row
 
 ### THE CHANGE (`absence-split.ts`, new; in `wholePlanShortcut` after `chooseWalkCount`)
@@ -134368,7 +134418,7 @@ insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token'
 
 ```text
     560.5 / 646.0  out().label().groupCount()                        TAKEN here (38)
-    489.5 / 483.4  out().not(has(k)).values(n).mean()                OPEN: needs out().hasKey(k).values(n).sum() (500, item 3154)
+    489.5 / 483.4  out().not(has(k)).values(n).mean()                TAKEN item 3155 (16, vertex gates)
     473.9 / 415.7  out().hasNot(k).count()                           TAKEN item 3154 (3.5, complement)
     436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      TAKEN item 3153 (9.7)
     389.4 / 408.6  union(out().count(), in().count()).sum()          TAKEN item 3151 (0.1)

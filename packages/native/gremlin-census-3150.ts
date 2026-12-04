@@ -15,6 +15,7 @@ import {
   fold,
   groupCount,
   gt,
+  gte,
   has,
   hasLabel,
   hasNot,
@@ -71,6 +72,15 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['out().values(n).sum() (ctl)', () => t(V(), out('E'), values('n'), sum())],
+  [
+    'out().has(k, gte(0)).values(n).sum()',
+    () => t(V(), out('E'), has('k', gte(0)), values('n'), sum()),
+  ],
+  [
+    'out().has(k, within(..)).values(n).sum()',
+    () => t(V(), out('E'), has('k', within(1, 2, 3)), values('n'), sum()),
+  ],
   ['SUB out().values(n).count()', () => t(V(), out('E'), values('n'), count())],
   ['SUB out().hasKey(k).values(n).count()', () => t(V(), out('E'), has('k'), values('n'), count())],
   ['SUB out().values(n).sum()', () => t(V(), out('E'), values('n'), sum())],

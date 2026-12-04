@@ -36,7 +36,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
-  const { label, hops, edgeHop, distinct, key, reducer, counted } = shape;
+  const { label, hops, edgeHop, distinct, key, reducer, counted, gates } = shape;
 
   // THE MULTI-TYPE GUARD (`hopChainShape`'s): a hop naming other than one label reads several buckets, and an edge
   // carrying two of them would be walked twice where the generic pipeline walks it once.
@@ -88,6 +88,15 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   if (distinct) {
     for (let v = 0; v < n; v += 1) {
       c[v] = c[v] === 0 ? 0 : 1;
+    }
+  }
+
+  // Item 3155: a reached vertex failing a gate carries no walks into the fold.
+  if (gates !== undefined) {
+    for (let v = 0; v < n; v += 1) {
+      if (c[v] !== 0 && !gates.every((gate) => gate(vtx[v].properties))) {
+        c[v] = 0;
+      }
     }
   }
 
@@ -359,6 +368,8 @@ const shapeOf = (
       distinct: boolean;
       /** Item 3066: `has(...)* count()` after the hops — the walks reaching a vertex that passes every filter. */
       counted?: FilteredCount;
+      /** Item 3155: vertex filters between the hops and `values(k).<reducer>`: a failing vertex's weight is 0. */
+      gates?: readonly ((props: Readonly<Record<string, unknown>>) => boolean)[];
       key: string;
       reducer: Reducer;
     }
@@ -407,7 +418,23 @@ const shapeOf = (
     return { label, hops, edgeHop, distinct, key: '', reducer: 'sum', counted };
   }
 
-  const [values, reduce, ...rest] = tail;
+  // Item 3155: `has(k, p)` / `hasKey(k…)` / `hasNot(k…)` between the vertex hops and the reducer, each the generic step's
+  // own test on the reached vertex (`has` as item 3066 builds it; `hasKey` / `hasNot` as `dispatch.ts`, `in` and all).
+  // `out().hasKey(k).values(n).sum()` read 500 ms at 200,000 vertices / fanout 8, `out().has(k, gte(0))…` 161.
+  const gates: ((props: Readonly<Record<string, unknown>>) => boolean)[] = [];
+  let g = 0;
+
+  for (; edgeHop === undefined && g < tail.length; g += 1) {
+    const gate = vertexGateOf(tail[g]);
+
+    if (gate === undefined) {
+      break;
+    }
+
+    gates.push(gate);
+  }
+
+  const [values, reduce, ...rest] = tail.slice(g);
 
   if (
     hops.length === 0 ||
@@ -423,5 +450,39 @@ const shapeOf = (
     return undefined;
   }
 
-  return { label, hops, edgeHop, distinct, key: values.keys[0], reducer: reduce.kind };
+  return {
+    label,
+    hops,
+    edgeHop,
+    distinct,
+    key: values.keys[0],
+    reducer: reduce.kind,
+    ...(gates.length === 0 ? {} : { gates }),
+  };
+};
+
+/** Item 3155: a `has` / `hasKey` / `hasNot` step as a test on a reached vertex's properties, else `undefined`. */
+const vertexGateOf = (
+  step: Step | undefined,
+): ((props: Readonly<Record<string, unknown>>) => boolean) | undefined => {
+  if (step?.kind === 'has' && bare(step, ['key', 'pred'])) {
+    const { key, pred } = step;
+    const test = specializePredicate(pred) ?? ((x: unknown): boolean => matches(pred, x));
+
+    return (props) => test(props[key]);
+  }
+
+  if (step?.kind === 'hasKey' && bare(step, ['keys'])) {
+    const { keys } = step;
+
+    return (props) => keys.some((k) => k in props);
+  }
+
+  if (step?.kind === 'hasNot' && bare(step, ['keys'])) {
+    const { keys } = step;
+
+    return (props) => keys.every((k) => !(k in props));
+  }
+
+  return undefined;
 };
