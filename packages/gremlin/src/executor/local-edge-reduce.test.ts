@@ -28,6 +28,7 @@ import {
   traversal,
   values,
 } from '../index.js';
+import { markLocalMemo } from './index.js';
 
 const build = (stringWeight: boolean): Graph => {
   const g = new Graph();
@@ -127,6 +128,8 @@ describe('local(<edge step>.values(w).<reducer>()) from the adjacency (item 3021
         for (const [sn, head] of [
           ['V()', () => [V()]],
           ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+          // Item 3071: after a hop the stream REPEATS vertices, which the per-vertex memo answers once each.
+          ['V().out(E)', () => [V(), out('E')]],
         ] as const) {
           test(`${stringWeight ? '[string w] ' : ''}${sn}.local(${hn}.values(w).${rn}())`, () => {
             const fast = traversal(...head(), local(traversal(hop(), values('w'), reducer())));
@@ -183,5 +186,16 @@ describe('local(<edge step>.values(w).<reducer>()) from the adjacency (item 3021
       expect(`${rn} ${JSON.stringify(generic)}`).toBe(`${rn} ${JSON.stringify(want)}`);
       expect(`${rn} ${JSON.stringify(rung)}`).toBe(`${rn} ${JSON.stringify(want)}`);
     }
+  });
+
+  test('item 3071: a local after a HOP is marked for the per-vertex memo; one fed by the source is not', () => {
+    const memoOf = (t: ReturnType<typeof traversal>): unknown =>
+      (markLocalMemo(t).steps.find((x) => x.kind === 'local') as { memo?: boolean }).memo;
+    const sub = () => local(traversal(out('E'), values('w'), sum()));
+
+    expect(memoOf(traversal(V(), out('E'), sub(), max()))).toBe(true);
+    expect(memoOf(traversal(V(), hasLabel('Q'), in_('E'), sub(), max()))).toBe(true);
+    expect(memoOf(traversal(V(), sub(), max()))).toBeUndefined();
+    expect(memoOf(traversal(V(), hasLabel('Q'), sub(), max()))).toBeUndefined();
   });
 });

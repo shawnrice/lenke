@@ -1554,6 +1554,46 @@ export const vertexEdgeScanAsEdgeScan = (plan: Plan): Plan => {
   return rewritten(plan, [...scan, vals, last]);
 };
 
+/**
+ * Item 3071: mark each top-level `local` that a HOP precedes, so `localStep` memoizes its per-vertex reduction (the
+ * stream can repeat a vertex there: 1.6M traversers over 200,000 vertices after one hop at fanout 8). A `local` fed
+ * by the source alone is left unmarked, where a memo would only cost.
+ */
+const HOP_KINDS = new Set([
+  'out',
+  'in',
+  'both',
+  'outE',
+  'inE',
+  'bothE',
+  'outV',
+  'inV',
+  'otherV',
+  'bothV',
+]);
+
+export const markLocalMemo = (plan: Plan): Plan => {
+  if ((plan.kinds & KIND_BITS.local) === 0) {
+    return plan;
+  }
+
+  let hopSeen = false;
+  let changed = false;
+  const steps = plan.steps.map((step) => {
+    if (step.kind === 'local' && hopSeen && step.memo !== true) {
+      changed = true;
+
+      return { ...step, memo: true };
+    }
+
+    hopSeen ||= HOP_KINDS.has(step.kind);
+
+    return step;
+  });
+
+  return changed ? rewritten(plan, steps) : plan;
+};
+
 export const fuseEdgeTailCount = (plan: Plan): Plan => {
   if ((plan.kinds & (KIND_BITS.outE | KIND_BITS.inE | KIND_BITS.bothE)) === 0) {
     return plan;
@@ -1897,7 +1937,7 @@ const graphFreePrefix = (plan: Plan): Plan => {
     fuseEdgeHop(
       flattenFilterWrappers(
         vertexEdgeScanAsEdgeScan(
-          fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(fuseLocal(plan)))),
+          fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(markLocalMemo(fuseLocal(plan))))),
         ),
       ),
     ),

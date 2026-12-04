@@ -330,7 +330,8 @@ export type Step =
   | { kind: 'sideEffect'; plan: Plan }
   // Run a sub-plan as a "barrier": the body sees only the current traverser,
   // not the whole stream. Useful for `local(out().count())` semantics.
-  | { kind: 'local'; plan: Plan }
+  // `memo` (item 3071): set by `markLocalMemo` when a hop precedes this step, so the stream may repeat a vertex.
+  | { kind: 'local'; plan: Plan; memo?: boolean }
   // Side-effect: collect each traverser into a named bag in the run's
   // sideEffects map. Pass the traverser through unchanged.
   | { kind: 'aggregate'; key: string }

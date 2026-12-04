@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3071: SHIPPED (~4-4.7x, TS Gremlin) — a `local(…)` that a HOP precedes memoizes its per-vertex reduction (items 3021 / 3061) within the step: `out().local(out().values(n).max()).sum()` 4,265-4,553 -> 950-969 ms, `in().local(outE().values(w).sum()).max()` 3,330-3,369 -> 818-834, at 200,000 vertices / fanout 8; identical answers. `V().local(…)` rows unchanged. Item 3066's census row
+
+### THE GAP
+
+Items 3021 / 3061 answer `local(<hop or edge step>.values(k).<reducer>())` from the vertex's own adjacency, per
+traverser. After a hop the stream REPEATS vertices (1.6M traversers over 200,000 vertices at fanout 8), so every
+vertex's reduction ran ~8 times. The reduction is a function of the vertex alone, so computing it once is exact.
+
+### THE CHANGE
+
+- `localStep` (`iteration.ts`) takes a `memoize` flag and keeps a `Map<vertex, result | undefined>` for the step's
+  lifetime. A declined vertex (`undefined`) is memoized too and still falls to the generic plan per traverser.
+- `markLocalMemo` (`index.ts`, wired into `effectivePlan` after `fuseLocal`) sets `memo: true` on each top-level `local`
+  that a hop or edge-vertex move precedes. `ast.ts` gains the optional field; `dispatch.ts` passes it.
+
+REJECTED FIRST, both measured:
+
+- An always-on memo cost +3-26% on `V().local(…)` rows, which never repeat.
+- An ADAPTIVE memo (probe 1,024 traversers, switch off if none repeated) lost the whole win. On this fixture the first
+  thousand traversers after the hop were all distinct, so it switched itself off: 4,482 vs 4,709 PRE. A plan-time flag
+  does not guess.
+
+### MEASURED (median of 5 warm reps, two order-alternated rounds, each arm in its own process)
+
+```text
+                                                       PRE (r1 / r2)     POST (r1 / r2)
+    out().local(out().values(n).max()).sum()          4264.8 / 4552.7   950.4 / 968.5
+    in().local(outE().values(w).sum()).max()          3330.3 / 3368.5   818.4 / 834.0
+    V().local(out().values(n).max()).sum()  (ctl)      378.9 /  400.5   383.0 / 368.3
+    V().local(outE().values(w).sum()).max() (ctl)      249.7 /  254.4   252.3 / 254.7
+```
+
+### TEETH (`local-edge-reduce.test.ts`)
+
+Item 3061's answer matrix gains a `V().out(E)` head, whose stream repeats vertices. A plan test pins the mark: set
+after `out` / `hasLabel.in`, unset after `V()` / `V().hasLabel`.
+
+Mutants, 16G cap:
+
+| Mutant                                      | Failures                     |
+| ------------------------------------------- | ---------------------------- |
+| the memo returns one value for every vertex | 302                          |
+| every `local` marked                        | 1                            |
+| no `local` marked                           | 1 (answers equal either way) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6909 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3070: SHIPPED (23-58x, TS Gremlin) — the hop-chain values walk takes ONE hop when a `coalesce` projection follows it, which only that walk answers: `out().coalesce(values(k), constant(0)).sum()` 650 -> 11 ms, `.mean()` 693 -> 19, `.max()` 688 -> 16, `.count()` 675 -> 20, the rows 737 -> 32, at 200,000 vertices / fanout 8; identical answers. Item 3066's census row
 
 ### THE GAP
@@ -134347,7 +134395,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ```text
     both().both().has(n, gt(199000)).count()          14758 ms   <- THIS ITEM (the out() spelling: ~11)
-    out().local(out().values(n).max()).sum()           4524      (a local per traverser after a hop)
+    out().local(out().values(n).max()).sum()           4524      TAKEN item 3071 (~960, per-vertex memo)
     union(out().out(), in()).count()                   3603      (= the branch counts summed)  TAKEN item 3067 (0.1)
     union(out(), in()).values(n).sum()                  928      (item 3069: the both() spelling 17; the union sum stays, by item 1311's rule)
     out().coalesce(values(k), constant(0)).mean()       702      TAKEN item 3070 (19)

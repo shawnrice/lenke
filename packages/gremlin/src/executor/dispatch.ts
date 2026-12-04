@@ -518,7 +518,7 @@ export const applyStep = (
       return sideEffectStep(stream, step.plan, graph, ctx);
 
     case 'local':
-      return localStep(stream, step.plan, graph, ctx);
+      return localStep(stream, step.plan, graph, ctx, step.memo === true);
 
     case 'none':
       if (step.pred === undefined) {

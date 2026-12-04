@@ -422,15 +422,43 @@ export const localStep = function* (
   plan: Plan,
   graph: Graph,
   ctx: RunContext,
+  memoize = false,
 ): Iterable<Traverser<unknown>> {
   // Item 2989: `local(<hop>.count())` over a vertex is its DEGREE; `count()` emits a FRESH traverser, as here.
   const degree = vertexDegreeOf(plan, graph);
   // Item 3021: `local(<edge step>.values(w).<reducer>())` from the vertex's own adjacency; it declines per traverser.
   const reduced = degree === undefined ? localEdgeReduceOf(plan, graph) : undefined;
+  /*
+   * Item 3071: the reduction is a function of the VERTEX alone (its adjacency and its neighbours' properties), so it is
+   * computed once per distinct vertex in this stream. After a hop the stream repeats vertices — 1.6M traversers over
+   * 200,000 vertices at fanout 8 — and `out().local(out().values(n).max()).sum()` read 4524 ms doing every one. A
+   * raise happens at the first traverser that reaches the faulting vertex, as before.
+   */
+  //
+  // ONLY WHEN THE STREAM CAN REPEAT A VERTEX (`memoize`, set by `markLocalMemo` when a hop precedes this step): a stream
+  // fed straight from the source never repeats, and the memo then only costs (+3-26% on `V().local(…)` rows, measured).
+  // An adaptive probe was tried first and rejected: on a structured graph the first thousand traversers after a hop
+  // can all be distinct, which switched the memo off where it was worth 4.5x.
+  const memo = memoize ? new Map<unknown, { value: unknown } | undefined>() : undefined;
+  const reduceOnce = (value: unknown): { value: unknown } | undefined => {
+    if (memo === undefined) {
+      return reduced?.(value);
+    }
+
+    if (memo.has(value)) {
+      return memo.get(value);
+    }
+
+    const r = reduced?.(value);
+
+    memo.set(value, r);
+
+    return r;
+  };
 
   for (const t of stream) {
     const d = degree?.(t.value);
-    const r = d === undefined ? reduced?.(t.value) : undefined;
+    const r = d === undefined && reduced !== undefined ? reduceOnce(t.value) : undefined;
 
     if (d !== undefined) {
       yield startTraverser(d);
