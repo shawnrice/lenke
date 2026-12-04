@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3117: SHIPPED (~5x warm, TS GQL; MIXED schema) — item 3116's no-row WITH fold takes `sum(<other end>.p)` / `count(<other end>.p)` as the `WITH` aggregate, from the walk recurrence SEEDED with the property (item 2928): `MATCH (a:P)-[:E]->(z:P) WITH z, sum(a.n) AS s WHERE s > 5 RETURN count(*)` 290-301 ms -> 61 warm, `… WITH a, count(z.k) AS s RETURN avg(s)` (two hops) 293-304 -> 58-59, at 200,000 nodes / fanout 8; identical answers. Item 3116's "NEXT, PRICED NOT TAKEN"
+
+### THE CHANGE (`with-count-fold.ts`)
+
+`withValues` gives each end vertex's `WITH` value:
+
+- `count(*)` is the walk count (item 3116);
+- `sum(x)` / `count(x)` over the OTHER end's property is `walksFromStart` seeded with `x` (and with 1 where `x` is
+  non-null) at that end. That runs forward for a START key and over the REVERSED chain (item 2983's
+  `reversedChainMatch`) for a FAR key. A FAR key is cold-flat, because it builds the reversed chain's CSR.
+
+Guards:
+
+- Seeds must be safe integers. A float or any other value declines (item 1311's rung rule for float `sum` / `avg`).
+- `max |x| * Σ walks ≤ 2^53` bounds every sum.
+- The keyed end's OWN property (`WITH z, sum(z.n)`) declines at detection: it is not the seeded walk's.
+
+A GUARD REMOVED, MEASURED. The first draft declined a vertex with walks but no non-null `x` ("`sum` over all-NULL is
+the general path's to answer"). Asked, the general path answers 0 (`WITH z, sum(a.m)` over m-less starts reads `[0]`),
+which the seeded sum already gives. Its mutant survived for that reason, so the guard was dead and is gone.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds; PRE = item 3116)
+
+```text
+                                                          PRE cold / warm            POST cold / warm
+    1h WITH z, sum(a.n) AS s WHERE s > 5 RETURN count(*) 484.0/300.6  530.1/290.0     482.7/60.9  478.7/60.7
+    2h WITH a, count(z.k) AS s RETURN avg(s)            481.3/303.6  456.2/292.9     264.2/59.4  258.9/57.9
+    2h WITH z, count(*) AS c … (item 3116)              236.1/30.4   241.5/29.2      225.6/25.6  226.2/25.7
+```
+
+### TEETH (`with-count-fold.test.ts`, +11 tests, 20 in all)
+
+Sum and count of the other end at one to three hops, start and far keys, a property absent on every fifth vertex
+(all-NULL groups sum to 0 on both paths), a float property, and the keyed end's own property. A seeded-walk throw fired
+on 7 of the 8 new admitted texts; the float one declines before it.
+
+FLOAT SUMS COMPARE TO THE CONTRACT. A float `sum` over the general path read differently against its oracle's general
+path, from two summation orders. CLAUDE.md's precision contract (item 2401) allows that, so float cases compare within
+1e-9 relative.
+
+| Mutant                           | Failures                                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| far key seeded forward           | 6                                                                                                                                                            |
+| `count` reads the walks          | 3                                                                                                                                                            |
+| the same end's property admitted | 3                                                                                                                                                            |
+| floats admitted                  | 0, EXPECTED: a seeded float sum is within the precision contract too; the guard is item 1311's rung policy, which no contract-respecting answer test can see |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8804 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3116: SHIPPED (~5-9x warm, TS GQL; MIXED schema) — `MATCH <chain> WITH <end>, count(*) AS c [WHERE <test of c>] RETURN <fold of c>` is answered from per-vertex WALK COUNTS with no row: two hops `WITH z, count(*) AS c WHERE c > 50 RETURN count(*)` 145-148 ms -> 30-33 warm, one hop (`c > 5`) 195-206 -> 22, `WITH a, count(*) AS d RETURN avg(d)` 122-128 -> 20, at 200,000 nodes / fanout 8; identical answers. Item 3089's census rows
 
 ### THE CHANGE (`with-count-fold.ts`, new; first in the `chainStartGroupedFold` slot through `orRows`)
@@ -134182,7 +134232,7 @@ prefix's rows (200,000) and ran the suffix over them. The ONE-hop form was SLOWE
     1h WITH z, sum(a.n) AS s WHERE s > 5 … (ctl: declined)  482.7/280.2  462.4/281.5     461.8/284.2 467.1/297.4
 ```
 
-NEXT, PRICED NOT TAKEN: the control, a WITH over a weighted aggregate (`WITH z, sum(a.n) AS s`, ~280 ms). Its per-far `s`
+~~NEXT, PRICED NOT TAKEN~~ TAKEN by item 3117 (295 -> 61 ms warm): the control, a WITH over a weighted aggregate (`WITH z, sum(a.n) AS s`, ~280 ms). Its per-far `s`
 is `levelWalk` seeded with `a.n` (item 2928's seeded recurrence), the same no-row fold.
 
 ### TEETH (`packages/gql/src/with-count-fold.test.ts`, new, 9 tests)

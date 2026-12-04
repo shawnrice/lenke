@@ -14,7 +14,14 @@ const build = (): Graph => {
   const g = new Graph();
 
   for (let i = 0; i < 60; i += 1) {
-    g.addVertex({ id: `v${i}`, labels: i % 7 === 0 ? ['Q'] : ['P'], properties: { n: i } });
+    // Item 3117: `m` is absent on every fifth vertex (so `count(m)` differs from the walks, and a vertex reached only
+    // from m-less starts has an all-NULL `sum`, which declines); `f` is a float, which declines a `sum`.
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 7 === 0 ? ['Q'] : ['P'],
+      // `m` absent on every fifth vertex: an all-NULL group sums to 0 on both paths.
+      properties: i % 5 === 0 ? { n: i, f: i * 0.1 } : { n: i, m: i * 3 - 70, f: i * 0.1 },
+    });
   }
 
   let seed = 11;
@@ -67,10 +74,35 @@ describe('a WITH count fold from walk counts (item 3116)', () => {
     'MATCH (a)-[:E]->(b)-[:E]->(c2)-[:E]->(z:Q) WITH z, count(*) AS c RETURN avg(c) AS m',
     'MATCH (a:P)-[:E]->(z:P) WITH z, count(*) AS c WHERE c > 1000 RETURN count(*) AS n',
     'MATCH (a:P)-[:E]->(z:P) WITH z, count(*) AS c WHERE c > 1000 RETURN sum(c) AS s',
+    // Item 3117: sum / count of the OTHER end's property, start and far keys, one to three hops.
+    'MATCH (a:P)-[:E]->(z:P) WITH z, sum(a.n) AS s WHERE s > 40 RETURN count(*) AS n',
+    'MATCH (a)-[:E]->(z) WITH z, sum(a.m) AS s RETURN sum(s) AS t',
+    'MATCH (a)-[:E]->(z) WITH z, count(a.m) AS s WHERE s >= 2 RETURN count(*) AS n',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(z) WITH a, sum(z.m) AS s RETURN min(s) AS x',
+    'MATCH (a)-[:E]->(b)-[:E]->(z:P) WITH a, count(z.m) AS s RETURN avg(s) AS m',
+    'MATCH (a:P)<-[:E]-(z) WITH z, sum(a.n) AS s RETURN max(s) AS x',
+    'MATCH (a)-[:E]->(b)-[:E]->(c2)-[:E]->(z) WITH z, sum(a.n) AS s WHERE s % 2 = 0 RETURN count(*) AS n',
+    'MATCH (a)-[:E]->(z) WITH z, sum(a.f) AS s RETURN max(s) AS x',
+    'MATCH (a)-[:E]->(b)-[:E]->(z) WITH z, sum(a.f) AS s RETURN sum(s) AS x',
+    // The keyed end's OWN property is not the seeded walk's (declined at detection).
+    'MATCH (a)-[:E]->(z) WITH z, sum(z.n) AS s RETURN max(s) AS x',
+    'MATCH (a)-[:E]->(z) WITH a, count(a.m) AS s RETURN sum(s) AS x',
   ]) {
     test(text, () => {
       expect(oracle(text)).not.toBe(text);
-      expect(JSON.stringify(query(g, text))).toBe(JSON.stringify(query(g, oracle(text))));
+      const fast = query(g, text);
+      const slow = query(g, oracle(text));
+
+      // A FLOAT `sum` (`a.f`) carries item 2401's PRECISION contract, not bit identity: two paths add in different
+      // orders. 1e-9 relative sits far above reassociation noise and far below a dropped or doubled row.
+      if (text.includes('.f)')) {
+        const [x] = Object.values(fast[0] as Record<string, number>);
+        const [y] = Object.values(slow[0] as Record<string, number>);
+
+        expect(Math.abs(x - y)).toBeLessThanOrEqual(1e-9 * Math.max(1, Math.abs(y)));
+      } else {
+        expect(JSON.stringify(fast)).toBe(JSON.stringify(slow));
+      }
     });
   }
 });

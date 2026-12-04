@@ -16,16 +16,19 @@
  * but the bare end variable, a `WITH` with DISTINCT, a sort or a page, a `WHERE` reading anything but `c`, and a
  * `RETURN` with more than one item, a group key, DISTINCT, a sort or a page.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr } from '../ast.js';
-import { levelWalk } from './chain-fold-levels.js';
+import { levelWalk, reversedChainMatch } from './chain-fold-levels.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
+import type { ChainShape } from './chain-shape.js';
 import type { CClause, Params } from './core.js';
 import { compileExpr } from './core.js';
+import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { asTruth } from './scalars.js';
+import { propOf } from './values.js';
 
 type Fold = 'count*' | 'count' | 'sum' | 'avg' | 'min' | 'max';
 
@@ -62,10 +65,34 @@ const plainProjection = (p: Extract<Clause, { kind: 'with' }>['projection']): bo
   p.skip === undefined &&
   p.limit === undefined;
 
-/** The `WITH` as (end variable, count alias), or `null`. */
+/** The `WITH`'s aggregate: `count(*)`, or item 3117's `sum` / `count` of ONE property of a named variable. */
+type WithAgg =
+  | { readonly kind: 'star' }
+  | { readonly kind: 'sum' | 'count'; readonly variable: string; readonly prop: string };
+
+const withAggOf = (e: Expr): WithAgg | null => {
+  if (isStarCount(e)) {
+    return { kind: 'star' };
+  }
+
+  if (e.kind !== 'func' || e.distinct || e.star || e.args.length !== 1) {
+    return null;
+  }
+
+  const name = e.name.toLowerCase();
+  const [arg] = e.args;
+
+  if ((name !== 'sum' && name !== 'count') || arg.kind !== 'prop') {
+    return null;
+  }
+
+  return { kind: name, variable: arg.variable, prop: arg.key };
+};
+
+/** The `WITH` as (end variable, aggregate alias, aggregate), or `null`. */
 const withCountOf = (
   w: Extract<Clause, { kind: 'with' }>,
-): { readonly key: string; readonly count: string } | null => {
+): { readonly key: string; readonly count: string; readonly agg: WithAgg } | null => {
   const { items } = w.projection;
 
   if (!plainProjection(w.projection) || items.length !== 2) {
@@ -73,17 +100,105 @@ const withCountOf = (
   }
 
   const [k, c] = items;
+  const agg = withAggOf(c.expr);
 
   if (
     k.expr.kind !== 'var' ||
     (k.alias !== undefined && k.alias !== k.expr.name) ||
-    !isStarCount(c.expr) ||
+    agg === null ||
     c.alias === undefined
   ) {
     return null;
   }
 
-  return { key: k.expr.name, count: c.alias };
+  return { key: k.expr.name, count: c.alias, agg };
+};
+
+/**
+ * Item 3117: per-vertex seeds of one property for the seeded walk (`walksFromStart`'s `seed`): the value where it is a
+ * safe integer, a 1 where it is non-null (for `count`), and the largest magnitude. `null` for any other value, which
+ * the general path's `sum` would type-check: the run declines.
+ */
+const seedsOf = (
+  order: readonly Vertex[],
+  prop: string,
+): { readonly x: Float64Array; readonly nn: Float64Array; readonly maxAbs: number } | null => {
+  const x = new Float64Array(order.length);
+  const nn = new Float64Array(order.length);
+  let maxAbs = 0;
+
+  for (let i = 0; i < order.length; i += 1) {
+    const value = propOf(order[i], prop);
+
+    if (value === null || value === undefined) {
+      continue;
+    }
+
+    if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+      return null;
+    }
+
+    x[i] = value;
+    nn[i] = 1;
+    maxAbs = Math.max(maxAbs, Math.abs(value));
+  }
+
+  return { x, nn, maxAbs };
+};
+
+/**
+ * Item 3117: each end vertex's `WITH` value, or `null` to decline. `count(*)` is the walk count. `sum(x)` / `count(x)`
+ * over the OTHER end's property are the walk recurrence SEEDED with `x` (and with 1 where `x` is non-null) at that end:
+ * forward for a START key, over the REVERSED chain (item 2983) for a FAR key. A vertex with walks but no non-null `x`
+ * gets `sum` 0, as the general path's `sum` over all-NULL does (measured, item 3117). A sum past 2^53 declines, bounded
+ * by `max |x| * Σ walks`.
+ */
+const withValues = (
+  graph: Graph,
+  shape: ChainShape,
+  reversed: ChainShape | null,
+  onStart: boolean,
+  agg: WithAgg,
+): { readonly walks: Float64Array; readonly values: Float64Array } | null => {
+  const { levels, startLabel } = shape;
+  const walks = onStart
+    ? walksFromStart(graph, levels, startLabel).f
+    : levelWalk(graph, levels, startLabel).u;
+
+  if (agg.kind === 'star') {
+    return { walks, values: walks };
+  }
+
+  const seeded = onStart ? shape : reversed;
+
+  if (seeded === null) {
+    return null;
+  }
+
+  const { order } = csrFor(graph, !seeded.levels[0].forward, [seeded.levels[0].type]);
+  const seeds = seedsOf(order, agg.prop);
+
+  if (seeds === null) {
+    return null;
+  }
+
+  let total = 0;
+
+  for (const w of walks) {
+    total += w;
+  }
+
+  if (seeds.maxAbs * total > Number.MAX_SAFE_INTEGER) {
+    return null;
+  }
+
+  const nonNull = walksFromStart(graph, seeded.levels, seeded.startLabel, seeds.nn).f;
+
+  if (agg.kind === 'count') {
+    return { walks, values: nonNull };
+  }
+
+  return { walks, values: walksFromStart(graph, seeded.levels, seeded.startLabel, seeds.x).f };
 };
 
 const valueOf = (fold: Fold, sum: number, rows: number, min: number, max: number): number => {
@@ -130,7 +245,7 @@ export const detectWithCountFold = (
     return null;
   }
 
-  const { levels, startLabel, pattern } = shape;
+  const { pattern } = shape;
   const startVar = pattern.start.variable;
   const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
   const onStart = wc.key === startVar;
@@ -139,6 +254,13 @@ export const detectWithCountFold = (
     return null;
   }
 
+  // Item 3117: a `sum` / `count` reads the OTHER end's property, and a far key needs the reversed chain.
+  if (wc.agg.kind !== 'star' && wc.agg.variable !== (onStart ? farVar : startVar)) {
+    return null;
+  }
+
+  const reversedMatch = onStart || wc.agg.kind === 'star' ? null : reversedChainMatch(m);
+  const reversed = reversedMatch === null ? null : chainShapeOf(reversedMatch, 1);
   const [item] = r.projection.items;
   const fold = foldOf(item.expr, wc.count);
   const { where } = w;
@@ -154,9 +276,13 @@ export const detectWithCountFold = (
   const outName = cr.projection.items[0].name;
 
   return (graph: Graph, params: Params) => {
-    const counts = onStart
-      ? walksFromStart(graph, levels, startLabel).f
-      : levelWalk(graph, levels, startLabel).u;
+    const got = withValues(graph, shape, reversed, onStart, wc.agg);
+
+    if (got === null) {
+      return null;
+    }
+
+    const { walks, values } = got;
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     let rows = 0;
@@ -164,10 +290,12 @@ export const detectWithCountFold = (
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
 
-    for (const c of counts) {
-      if (c === 0) {
+    for (let v = 0; v < walks.length; v += 1) {
+      if (walks[v] === 0) {
         continue;
       }
+
+      const c = values[v];
 
       if (test !== undefined) {
         binding.set(wc.count, c);
