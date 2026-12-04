@@ -114,9 +114,15 @@ describe('a one-hop count grouped by the relationship (item 2992)', () => {
       'MATCH (a)-[r:E]-(b) RETURN r.w AS w, count(*) AS c',
       'MATCH (a)-[r:E|F]->(b) RETURN r.w AS w, count(*) AS c',
       'MATCH (a)-[r:E]->(b) RETURN b.n + r.w AS w, count(*) AS c',
-      'MATCH (a)-[r:E]->(b) RETURN r.w AS w, sum(b.n) AS c',
     ]) {
       expect(`${text} ${routes(text).chainGroupedFoldLevels === null}`).toBe(`${text} true`);
     }
+
+    // Item 3136: an END aggregate grouped by the relationship is now TAKEN by the same slot, through item 3014's
+    // rung (its mirror shape). It was declined here only because nothing took it; its answers are pinned in
+    // `rel-keyed-end-aggregate.test.ts`.
+    expect(
+      routes('MATCH (a)-[r:E]->(b) RETURN r.w AS w, sum(b.n) AS c').chainGroupedFoldLevels,
+    ).not.toBeNull();
   });
 });

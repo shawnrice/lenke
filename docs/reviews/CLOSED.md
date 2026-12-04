@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3136: SHIPPED (~2.7x, TS GQL; MIXED schema) — item 3014's edge-bucket rung takes its MIRROR shape, an END aggregate grouped by the RELATIONSHIP: `MATCH (a:P)-[r:E]->(z) RETURN r.w AS w, sum(z.n) AS s` 796-813 ms -> 267-309 at 200,000 nodes / fanout 8; identical rows as a multiset (this rung's group order is unspecified). Top row of a NEW GQL census (`packages/native/gql-census-3136.ts`, 20 shapes the 3089 / 3124 censuses never covered)
+
+### THE CHANGE (`edge-key-grouped.ts`, `detectEndKeyedEdgeAggregate`)
+
+Item 3014 admitted a key reading ONE END and an aggregate argument reading `r`. The mirror, a key reading `r` and an
+argument reading one end, took the general path, which built a binding per edge.
+
+- The mirror walks the same edge bucket. It evaluates the key per EDGE (it is a function of the edge, so item 3014's
+  per-vertex key cache does not apply), binds the argument's end, and folds through the same streaming / finisher
+  code. Null skipping, the non-number decline and `min` / `max` lists are therefore shared, not re-derived.
+- `edgeHopOf`'s refusals are inherited: equal end variables, a relationship named like an end, undirected,
+  alternation, `WHERE`.
+- `keyOnRel ? undefined : groupOf.get(end)` is an EQUIVALENT-by-mutant speed choice: the rel-keyed branch overwrites
+  `group`, and the ternary only skips a `Map.get` per edge that can never hit.
+
+A ROUTE PIN MOVED, DELIBERATELY. `edge-key-grouped.test.ts` (item 2992) asserted that `r.w AS w, sum(b.n)` was
+declined by the slot. That held only because nothing took the shape. It now asserts the shape is TAKEN, with the
+reason in a comment, and item 2992's own declines (undirected, alternation, a key mixing `r` and an end) are kept.
+
+### MEASURED (census row alone, two rounds; warm median of 3)
+
+```text
+                                          PRE           POST
+    1h sum(z.n) by r.w                   813.2 795.9   266.7 309.3
+    1h count by r.w  (ctl, item 2992)    108.3 107.6   116.5 113.5   (+6%, code untouched: executor-edit perturbation)
+```
+
+### TEETH (`packages/gql/src/rel-keyed-end-aggregate.test.ts`, new, 25 tests)
+
+- 24 shapes: four patterns (labels on either end, `<-`, type `F`) × six returns (`sum` / `avg` / `min` / `max` /
+  `count` of `z.n`, and `sum(a.n)` keyed by `r.w % 2`).
+- The oracle is the same text with `WHERE r IS NOT NULL`, which `edgeHopOf` refuses, and rows compare as a multiset.
+- The fixture has null and absent end values, a null key, a two-type edge, self-loops and an off-label end.
+- One test checks that mixed shapes keep their own routes.
+
+| Mutant                             | Failures                 |
+| ---------------------------------- | ------------------------ |
+| the end not bound for the argument | 25                       |
+| the argument's end swapped         | 24                       |
+| the per-vertex key cache used      | 0: EQUIVALENT, see above |
+
+### THE NEW CENSUS (each row alone, median of 3, ms)
+
+```text
+    761.0  1h sum(z.n) by r.w                 TAKEN here (267-309)
+    274.9  3-cycle count                      OPEN: (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(a)
+    168.7  1h a.n < z.n count                 OPEN: a cross-end comparison over one hop
+    119.5  1h r.w > 2 count                   OPEN: a relationship-property filter count
+     90.7  1h count(DISTINCT z.k) by a.k
+     90.5  collect DISTINCT size grouped
+     90.3  1h avg(z.n) by a.k
+     83.1  WITH count then filter
+     76.0  2h max(z.n) by a.k
+     73.0  2h a.k = z.k count
+     57.5  2h count DISTINCT b
+     52.4  1h z.n ORDER DESC LIMIT
+    < 33   the other eight rows (NOT EXISTS 9.9, OPTIONAL 2h 9.0, k IN list 3.4, UNION ALL 0.0, ...)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8872 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3134: SHIPPED (~7-8x warm, cold level, TS Gremlin) — a one-hop count whose far side is LABEL TESTS ONLY (`hasLabel(Q).out(E).hasLabel(Q).count()`) reads a per-call slot mask over the cached CSR from the SECOND ask of a shape: warm 77-85 ms -> 10.9-11.4, cold 166-172 -> 172-180 (first ask unchanged in route), at 200,000 vertices / fanout 8; identical counts. Census 3130's row
 
 ### THE CHANGE (`count-shortcut.ts`, inside `bothFilteredHopCount`)

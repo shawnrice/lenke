@@ -266,15 +266,22 @@ export const detectEndKeyedEdgeAggregate = (
   const argReads = freePredicateVars(agg.args[0]);
   const keyReads = freePredicateVars(projection.items[keyAt].expr);
   const [keyVar] = keyReads;
-  const onStart = keyVar !== undefined && keyVar === hop.startVar;
+  const [argVar] = argReads;
+  const isEnd = (v: string | undefined): boolean =>
+    v !== undefined && (v === hop.startVar || v === hop.farVar);
+  // Item 3136: the MIRROR shape too — keyed by the RELATIONSHIP, aggregating an END
+  // (`RETURN r.w AS w, sum(z.n) AS s`, 761 ms on the general path at 200,000 nodes / fanout 8). The key is then a
+  // function of the edge, computed per edge (no per-vertex key cache); the argument reads the bound end.
+  const keyOnRel = keyVar === hop.relVar && isEnd(argVar);
+  const onStart = keyOnRel ? argVar === hop.startVar : keyVar === hop.startVar;
 
   if (
     argReads.size !== 1 ||
-    !argReads.has(hop.relVar) ||
     cret.projection.items[keyAt].isAgg ||
     keyReads.size !== 1 ||
     keyVar === undefined ||
-    (keyVar !== hop.startVar && keyVar !== hop.farVar)
+    argVar === undefined ||
+    !(keyOnRel || (argVar === hop.relVar && isEnd(keyVar)))
   ) {
     return null;
   }
@@ -315,9 +322,23 @@ export const detectEndKeyedEdgeAggregate = (
       }
 
       const end = onStart ? a : b;
-      let group = groupOf.get(end);
+      let group = keyOnRel ? undefined : groupOf.get(end);
 
-      if (group === undefined) {
+      if (keyOnRel) {
+        binding.set(hop.relVar, edge);
+
+        const key = keyFn(env);
+        const id = groupId(key);
+
+        group = groups.get(id);
+
+        if (group === undefined) {
+          group = { key, values: [], sum: 0, n: 0 };
+          groups.set(id, group);
+        }
+
+        binding.set(argVar, end);
+      } else if (group === undefined) {
         binding.set(keyVar, end);
 
         const key = keyFn(env);
