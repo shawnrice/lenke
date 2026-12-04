@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3086: SHIPPED (14-200x, TS Gremlin) — the weighted element page (items 3073 / 3074 / 3079) takes a global `range(a, b)`: `out().order().by(n).range(5,15)` 326-332 ms -> 21-24, `out().out().order().by(k).range(5,15)` (ties) 4,963-5,037 -> 24-32, at 200,000 vertices / fanout 8; the same ids in the same order. Item 3077's census row
+
+### THE CHANGE (`weighted-element-top-k.ts`)
+
+`pageOf` admits a global `range(a, b)` with `b` bounded: the top `b`, then the first `a` are skipped. Item 3073
+declined it because the SKIP boundary can cut an equal-key group the same way the cap can, and which tied vertices are
+skipped is then an arrival fact. `skipped` resolves it with item 3074's technique:
+
+- In the generic order an equal-key group's members sit in ARRIVAL order.
+- So when position `a` falls inside a group of two or more distinct vertices, that group is re-laid in the order the
+  plan's own prefix emits its walks, read lazily until all of them are seen.
+- If that group is the one item 3074 resolved at the cap, it is already in arrival order and is kept.
+
+A range past the page's end is empty, as the generic slice is.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                       PRE (r1 / r2)      POST (r1 / r2)
+    out().order().by(n).range(5,15)                    331.9 /  326.0     23.7 / 20.8
+    out().out().order().by(k).range(5,15)  (ties)     5037.0 / 4962.7     31.8 / 24.2
+    out().out().order().by(n).limit(10)  (ctl)          23.5 /   30.9     23.4 / 22.7
+```
+
+### TEETH (`weighted-element-top-k.test.ts`, 180 new tests)
+
+Three fixtures (the `ties` one cuts groups at almost every boundary) × six hop chains × asc / desc × five ranges
+(`range(7, 7)` empty, `range(1, 200)` past the end). Each is compared against the `identity()` oracle: keys
+positionally, ids as a multiset. A route test asserts a tied `range(3, 9)` is taken and equals the generic page by ids
+IN ORDER.
+
+Mutants, 16G cap:
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| skip ignored                        | 145      |
+| the skip-boundary group not re-laid | 30       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 8291 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3085: SHIPPED (13-15x, TS Gremlin) — before a bare global `count()`, `coalesce(X, <one-result arm>)` is `optional(X)`: `coalesce(out().has(k,1), constant(0)).count()` 561-573 ms -> 37-38, `coalesce(out().has(k,1), fold()).count()` 560-567 -> 36-37, `coalesce(out(), constant(0)).count()` 86-92 -> 6-7, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
 
 ### THE EQUIVALENCE (`normalizeCoalesceIdentity`, `packages/gremlin/src/executor/index.ts`)
@@ -134478,7 +134519,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 ### THE CENSUS (17 composite shapes near items 3066-3076; each row isolated, `ONLY=<substr>`, ms)
 
 ```text
-     365.7  out().order().by(n).range(5,15)                  (item 3073 declines range)
+     365.7  out().order().by(n).range(5,15)                  TAKEN item 3086 (22)
     5327.2  out().out().order().by(k).by(n).limit(10)         TAKEN item 3079 (26)
       23.4  out().out().order().by(n,desc).limit(10).values(n)
      207.5  out().out().values(n).dedup().count()

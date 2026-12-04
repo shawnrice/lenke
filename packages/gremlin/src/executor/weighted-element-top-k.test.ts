@@ -20,6 +20,7 @@ import {
   limit,
   order,
   out,
+  range,
   run,
   toArray,
   traversal,
@@ -209,5 +210,44 @@ describe('several key bys (item 3079)', () => {
         run,
       ),
     ).toHaveLength(5);
+  });
+});
+
+describe('range(a, b) pages (item 3086)', () => {
+  for (const mode of ['unique', 'ties', 'mixed'] as const) {
+    const g = build(mode);
+
+    for (const [hn, hop] of hops.slice(0, 6)) {
+      for (const desc of [false, true]) {
+        for (const [a, b] of [
+          [0, 3],
+          [2, 5],
+          [5, 15],
+          [1, 200],
+          [7, 7],
+        ] as const) {
+          const by = () => (desc ? order().by('n', Order.desc) : order().by('n'));
+
+          test(`[${mode}] V().${hn}.order().by(n${desc ? ', desc' : ''}).range(${a}, ${b})`, () => {
+            const fast = traversal(V(), ...(hop() as never[]), by(), range(a, b));
+            const slow = traversal(V(), ...(hop() as never[]), identity(), by(), range(a, b));
+
+            expect(page(g, fast)).toStrictEqual(page(g, slow));
+          });
+        }
+      }
+    }
+  }
+
+  test('THE ROUTE: a range page is taken, and agrees with the generic page by ids IN ORDER', () => {
+    const g = build('ties');
+    const t = traversal(V(), out('E'), out('E'), order().by('n'), range(3, 9));
+    const ids = (rows: unknown) => (rows as Vertex[]).map((v) => v.id);
+    const routed = weightedElementTopK(effectivePlan(t, g, false), g, false, run);
+
+    expect(routed).toBeDefined();
+    expect(ids(routed)).toStrictEqual(
+      ids(toArray(traversal(V(), out('E'), out('E'), identity(), order().by('n'), range(3, 9)), g)),
+    );
   });
 });

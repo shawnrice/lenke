@@ -29,6 +29,8 @@ type Page = {
   readonly keys: readonly string[];
   readonly signs: readonly number[];
   readonly cap: number;
+  /** Item 3086: the `a` of a `range(a, b)`; 0 for a `limit`. */
+  readonly skip: number;
   readonly at: number;
 };
 
@@ -57,16 +59,29 @@ const pageOf = (plan: Plan): Page | undefined => {
     return undefined;
   }
 
-  if (take !== undefined && (take.kind !== 'take' || take.scope === 'local')) {
+  // Item 3086: a global `range(a, b)` too (`b` bounded): the top `b`, less the first `a`.
+  const isRange =
+    take?.kind === 'range' && take.scope !== 'local' && take.start >= 0 && take.end >= take.start;
+
+  if (take !== undefined && !isRange && (take.kind !== 'take' || take.scope === 'local')) {
     return undefined;
   }
 
-  const cap = take === undefined ? order.cap : Math.min(order.cap, take.n);
+  let cap = order.cap ?? 0;
+  let skip = 0;
+
+  if (take?.kind === 'range') {
+    cap = Math.min(cap, take.end);
+    skip = take.start;
+  } else if (take?.kind === 'take') {
+    cap = Math.min(cap, take.n);
+  }
 
   return {
     keys: bys.map((by) => (by as { key: string }).key),
     signs: bys.map((by) => (by.direction === 'desc' ? -1 : 1)),
     cap,
+    skip,
     at,
   };
 };
@@ -218,7 +233,7 @@ export const weightedElementTopK = (
     out.length === cap && last !== undefined ? tieMembers(all, last, out, signs) : undefined;
 
   if (members === undefined) {
-    return out;
+    return skipped(out, page, plan, graph, run, undefined);
   }
 
   /*
@@ -242,7 +257,61 @@ export const weightedElementTopK = (
     }
   }
 
-  return better;
+  return skipped(better, page, plan, graph, run, lastKey);
+};
+
+/**
+ * Item 3086: the `range(a, b)` slice of a page already ordered by key. The generic order lays out an equal-key group in
+ * ARRIVAL order, so when position `a` falls INSIDE a group of two or more distinct vertices, which of them are skipped
+ * is an arrival fact. If that group is the one item 3074 resolved at the cap (`resolved`), it is already in arrival
+ * order. Otherwise the whole group lies inside the page, and its walks are re-laid in the order the plan's own prefix
+ * emits them, read lazily until all of them are seen.
+ */
+const skipped = (
+  page: readonly Vertex[],
+  { keys, signs, skip, at }: Page,
+  plan: Plan,
+  graph: Graph,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  resolved: readonly unknown[] | undefined,
+): Vertex[] => {
+  if (skip === 0 || skip >= page.length) {
+    return skip === 0 ? [...page] : [];
+  }
+
+  const keyAt = keysOf(page[skip], keys) ?? [];
+  const same = (v: Vertex): boolean => compareKeys(keysOf(v, keys) ?? [], keyAt, signs) === 0;
+  let lo = skip;
+  let hi = skip;
+
+  while (lo > 0 && same(page[lo - 1])) {
+    lo -= 1;
+  }
+
+  while (hi < page.length && same(page[hi])) {
+    hi += 1;
+  }
+
+  const group = new Set(page.slice(lo, hi));
+  const alreadyArrival = resolved !== undefined && compareKeys(resolved, keyAt, signs) === 0;
+
+  if (lo === skip || group.size < 2 || alreadyArrival) {
+    return page.slice(skip);
+  }
+
+  const arrivals: Vertex[] = [];
+
+  for (const v of run(planOf(plan.steps.slice(0, at)), graph)) {
+    if (group.has(v as Vertex)) {
+      arrivals.push(v as Vertex);
+
+      if (arrivals.length >= hi - lo) {
+        break;
+      }
+    }
+  }
+
+  return [...page.slice(0, lo), ...arrivals, ...page.slice(hi)].slice(skip);
 };
 
 /**
