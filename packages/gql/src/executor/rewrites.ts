@@ -158,6 +158,7 @@ import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
+import { detectWithCountFold } from './with-count-fold.js';
 
 /**
  * Attribute a MULTI-PATTERN clause's `WHERE` conjuncts to the patterns they constrain, so the
@@ -3738,7 +3739,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
         : null,
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
-    chainStartGroupedFold:
+    // Item 3116: `WITH <end>, count(*) AS c [WHERE <c>] RETURN <fold of c>` from per-vertex walk counts, first.
+    chainStartGroupedFold: orRows(
+      detectWithCountFold(fast, clauses),
       chainGroupedLevels === null
         ? (groupedSortedOrPaged(
             // Item 3019: ONE hop where both one-hop grouped rungs decline (an aggregate over the OTHER end).
@@ -3751,29 +3754,30 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
             fast,
             clauses,
           ) ??
-          // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
-          groupedSortedOrPaged(
-            (c, cc) =>
-              detectReversedStartGroupedFold(
-                c,
-                cc,
-                // Item 3053: item 3019's one-hop gate, so a one-hop shape either grouped rung answers keeps it.
-                hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
-              ),
-            fast,
-            clauses,
-          ) ??
-          // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of
-          // the reversed chain.
-          groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??
-          detectOptionalChainGroupedCount(fast, clauses) ??
-          // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
-          detectChainDistinctPairCount(fast, clauses) ??
-          // Item 3003: distinct (start key, far key) VALUE pairs.
-          detectChainDistinctKeyPairCount(fast, clauses) ??
-          // Item 3049: the same pairs over two hops as ROWS (`RETURN DISTINCT <start key>, <far key>`).
-          keyPairProjection)
+            // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
+            groupedSortedOrPaged(
+              (c, cc) =>
+                detectReversedStartGroupedFold(
+                  c,
+                  cc,
+                  // Item 3053: item 3019's one-hop gate, so a one-hop shape either grouped rung answers keeps it.
+                  hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
+                ),
+              fast,
+              clauses,
+            ) ??
+            // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of
+            // the reversed chain.
+            groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??
+            detectOptionalChainGroupedCount(fast, clauses) ??
+            // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
+            detectChainDistinctPairCount(fast, clauses) ??
+            // Item 3003: distinct (start key, far key) VALUE pairs.
+            detectChainDistinctKeyPairCount(fast, clauses) ??
+            // Item 3049: the same pairs over two hops as ROWS (`RETURN DISTINCT <start key>, <far key>`).
+            keyPairProjection)
         : null,
+    ),
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
     hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),
     chainOrderedProjection: detectChainOrderedProjection(fast, clauses),

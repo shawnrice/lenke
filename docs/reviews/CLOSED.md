@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3116: SHIPPED (~5-9x warm, TS GQL; MIXED schema) — `MATCH <chain> WITH <end>, count(*) AS c [WHERE <test of c>] RETURN <fold of c>` is answered from per-vertex WALK COUNTS with no row: two hops `WITH z, count(*) AS c WHERE c > 50 RETURN count(*)` 145-148 ms -> 30-33 warm, one hop (`c > 5`) 195-206 -> 22, `WITH a, count(*) AS d RETURN avg(d)` 122-128 -> 20, at 200,000 nodes / fanout 8; identical answers. Item 3089's census rows
+
+### THE CHANGE (`with-count-fold.ts`, new; first in the `chainStartGroupedFold` slot through `orRows`)
+
+Each `WITH` row is one end vertex with a non-zero walk count, and its `c` IS that count: `levelWalk`'s `u[v]` for the
+FAR end, `walksFromStart`'s `f[v]` for the START. The `WHERE` is tested on `c` alone, once per vertex, and the `RETURN`
+folds over the survivors: `count(*)`, `count`, `sum`, `avg`, `min` or `max` of `c`. Item 2977's `withPrefix` built the
+prefix's rows (200,000) and ran the suffix over them. The ONE-hop form was SLOWER than two hops on that path (195 against
+146), though its counts are in-degrees.
+
+- EXACT. Walk counts are integers in f64; a `sum` above `MAX_SAFE_INTEGER` declines; `avg` divides the exact sum by
+  the exact count, as the general path does.
+- An EMPTY `sum` / `avg` / `min` / `max` declines (`null`): the general path's answer for it (`sum` of nothing reads 0
+  here) stays its to give.
+- Declined at detection:
+  - a `WHERE` on the `MATCH`;
+  - a `WITH` key that is a middle node or not the bare end variable;
+  - a `WITH` with DISTINCT, a sort or a page;
+  - a `WHERE` reading anything but `c`;
+  - a `RETURN` with more than one item, a key, DISTINCT, a sort or a page.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                               PRE cold / warm            POST cold / warm
+    2h WITH z, count AS c WHERE c > 50 RETURN count(*)      334.6/145.4  326.9/147.5     235.5/32.6  241.0/30.0
+    1h WITH z, count AS c WHERE c > 5  RETURN count(*)      354.9/206.4  355.7/194.6     215.4/22.4  215.2/22.2
+    1h WITH a, count AS d RETURN avg(d)                     345.0/121.6  323.3/128.3     219.1/20.3  219.6/20.4
+    1h WITH z, sum(a.n) AS s WHERE s > 5 … (ctl: declined)  482.7/280.2  462.4/281.5     461.8/284.2 467.1/297.4
+```
+
+NEXT, PRICED NOT TAKEN: the control, a WITH over a weighted aggregate (`WITH z, sum(a.n) AS s`, ~280 ms). Its per-far `s`
+is `levelWalk` seeded with `a.n` (item 2928's seeded recurrence), the same no-row fold.
+
+### TEETH (`packages/gql/src/with-count-fold.test.ts`, new, 9 tests)
+
+Start and far keys at one, two and three hops, `c` tests including an EMPTY survivor set, every fold, labels, a
+reversed hop, a self-loop and duplicate edges, on LCG-branching edges. Oracle: the first relationship named and READ in
+the MATCH, which the rung refuses at detection. A run-function throw fired on all 9 fast texts.
+
+| Mutant              | Failures |
+| ------------------- | -------- |
+| `WHERE` ignored     | 5        |
+| start / far swapped | 4        |
+| zero counts kept    | 2        |
+| min / max swapped   | 2        |
+| `avg` over rows + 1 | 2        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8793 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3115: SHIPPED (~1.4-1.6x warm, TS GQL; MIXED schema) — item 3092's two-hop key-equality rung interns each vertex's key ONCE into a typed-array id, and its weighted far fold accumulates per far vertex: `MATCH (a)-->(b)-->(z) WHERE a.k <> z.k RETURN avg(z.n)` 153-183 ms -> 110-120 warm, `count(z.n)` 157-182 -> 103-110, `WHERE a.k = z.k RETURN sum(z.n)` 160-163 -> 106-113, `count(*)` 121-125 -> 88-91, at 200,000 nodes / fanout 8; identical answers. Item 3089's census rows
 
 ### THE CHANGE (`key-equality-count.ts`)
