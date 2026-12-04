@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3124: SHIPPED (~165x, TS GQL; MIXED schema) + a NEW GQL CENSUS — a chain level may carry an edge TYPE SET, so every level-walk rung admits multi-type hops: `MATCH (a:P)-[:E|F]->(b)-[:E|F]->(z:Q) RETURN z.k, count(*)` 3,260-3,293 ms -> 19-22, at 200,000 nodes / fanout 8; identical rows as a multiset
+
+### THE NEW CENSUS (`packages/native/gql-census-3124.ts`, MIXED, 20 shapes the 3089 census never covered, each row alone, ms)
+
+```text
+   3310.9  multi-type 2h z.k grouped            TAKEN here (20)
+    353.3  2h sum(r.w + s.w) edge props
+    273.3  undirected 2h count
+    154.8  multi-type 1h count                  (not a level-walk shape; unchanged)
+    126.1  vl 1..3 DISTINCT z count
+     90.4  1h min(a.n) by z.k
+     76.7  COUNT subquery grouped
+     64.0  1h DISTINCT a.k, z.k
+     63.5  3h count DISTINCT z
+     35.5 and below: CASE key, ORDER BY count LIMIT, var-length 1..2, collect, OPTIONAL, EXISTS, WITH filter, …
+```
+
+(`UNWIND` is not GQL here; GQL's analogue is `FOR`. That row errored out of the census.)
+
+### THE CHANGE
+
+- `chain-shape.ts`: `levelOf` accepts a label UNION of plain names (`E|F|G`) and carries it in `Level.type`, joined by
+  `TYPE_SEPARATOR` (`\u0000`, the separator `csr-cache.ts`' shape key already uses).
+- `csr-cache.ts`: `csrFor` splits that back before `buildCsr`. `csrIsBuilt` needs no change: its shape key is the
+  same either way.
+
+Every reader of a level's `.type` hands it to `csrFor` as `[level.type]`: 39 call sites, all of them, checked by grep.
+That is why one field carries the set without a type change. A multi-type CSR lists a multi-label edge ONCE
+(`edgesOfManyTypes`), as `-[:E|F]->` matches it once. Before this, `levelOf` refused any union, and the shape took the
+general path.
+
+### MEASURED (each row alone, MIXED)
+
+```text
+                                       PRE                                   POST
+    multi-type 2h z.k grouped          3293.3 3260.2                          21.5 18.8
+    3h count DISTINCT z (ctl,          66.2 73.8 64.5 69.5 63.2 (med 66.2)    82.6 75.1 71.2 61.9 78.8 (med 75.1)
+      single type)
+```
+
+The control's run-time path is unchanged for one type: `splitTypes` runs only on a CSR cache MISS, and `unionNames` at
+detection, microseconds. Its two ranges overlap almost entirely (62-83). Read as this row's noise, which CLAUDE.md puts
+at ~10% for rows like it; recorded as measured rather than as zero.
+
+NEXT, PRICED NOT TAKEN: `2h sum(r.w + s.w)` over edge properties (353 ms), `undirected 2h count` (273), and
+`multi-type 1h count` (155), which is not a level-walk shape.
+
+### TEETH (`packages/gql/src/multi-type-levels.test.ts`, new, 10 tests)
+
+Ten level-walk shapes over unions: count, a far-keyed and a start-keyed group, three hops, `sum`, `count(DISTINCT z)`, an
+ordered page, a WITH count fold, a value-pair DISTINCT, and a two-key count. The fixture has MULTI-LABEL edges (`E` and
+`F` both) and a multi-label self-loop. Oracle: the first relationship named and read in the MATCH, which the chain shape
+refuses. A first draft's oracle mis-placed the read after a `WITH`'s own `WHERE`, a test bug, fixed.
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| type buckets concatenated WITHOUT deduplication | 7        |
+| only the first type kept                        | 7        |
+| the union keeps its left name only              | 6        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8819 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3123: SHIPPED (~2.4x / ~1.9x, TS Gremlin) — item 3077's keyed `groupCount().by(k)` tallies straight off the dense walk arrays, with no generator and no pair array per reached vertex: `out().out().groupCount().by(k)` 108-112 ms -> 44-45, `both().both().groupCount().by(k)` 103-105 -> 55-57, at 200,000 vertices / fanout 8; identical maps, keys in order. Item 3077's census rows
 
 ### THE CHANGE

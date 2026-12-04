@@ -178,6 +178,10 @@ const shapeKey = (inward: boolean, types: string[] | undefined): string =>
  * 1979's lesson is the reason it is checked at all: **benchmark the UNHELPED case, which is usually
  * the common one.**
  */
+/** Item 3124: a level's `\u0000`-joined type set (`chain-shape.ts`' `TYPE_SEPARATOR`) as its list of names. */
+const splitTypes = (types: string[] | undefined): string[] | undefined =>
+  types?.some((t) => t.includes('\u0000')) ? types.flatMap((t) => t.split('\u0000')) : types;
+
 export const csrIsBuilt = (graph: Graph, inward: boolean, types: string[] | undefined): boolean => {
   const entry = csrCache.get(graph);
 
@@ -218,7 +222,7 @@ export const csrFor = (graph: Graph, inward: boolean, types: string[] | undefine
     entry.byShape.clear();
   }
 
-  const built = buildCsr(graph, inward, types);
+  const built = buildCsr(graph, inward, splitTypes(types));
   entry.byShape.set(key, built);
 
   return built;

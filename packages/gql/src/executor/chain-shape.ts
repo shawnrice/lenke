@@ -5,7 +5,7 @@
  */
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, NodePattern, PathPattern, RelPattern } from '../ast.js';
+import type { Clause, LabelExpr, NodePattern, PathPattern, RelPattern } from '../ast.js';
 import { csrFor } from './csr-cache.js';
 import { plainNode, plainRel } from './hop-sides.js';
 
@@ -16,6 +16,30 @@ export type Level = {
 };
 
 /** One named edge type in one direction with nothing else on it — `chain-projection`'s own rule. */
+/**
+ * Item 3124: a level's edge TYPE SET, carried in `Level.type` as its names joined by `TYPE_SEPARATOR` (the separator
+ * `csr-cache.ts`' shape key already uses). Every reader of `Level.type` hands it to `csrFor` / `csrIsBuilt`, which split
+ * it back, and a multi-type CSR lists a multi-label edge ONCE (`edgesOfManyTypes`), as `-[:E|F]->` matches it once.
+ * `MATCH (a:P)-[:E|F]->(b)-[:E|F]->(z:Q) RETURN z.k, count(*)` took the general path: 3,311 ms at 200,000 nodes.
+ */
+export const TYPE_SEPARATOR = '\u0000';
+
+/** The plain names of a label UNION (`E`, `E|F`, `E|F|G`), or `undefined` for anything else. */
+const unionNames = (e: LabelExpr): string[] | undefined => {
+  if (e.kind === 'label') {
+    return [e.name];
+  }
+
+  if (e.kind !== 'or') {
+    return undefined;
+  }
+
+  const left = unionNames(e.left);
+  const right = unionNames(e.right);
+
+  return left === undefined || right === undefined ? undefined : [...new Set([...left, ...right])];
+};
+
 export const levelOf = (rel: RelPattern, node: NodePattern): Level | null => {
   if (!plainRel(rel) || rel.variable !== undefined || !plainNode(node)) {
     return null;
@@ -34,13 +58,13 @@ export const levelOf = (rel: RelPattern, node: NodePattern): Level | null => {
     return null;
   }
 
-  const types = rel.label;
+  const names = rel.label === undefined ? undefined : unionNames(rel.label);
 
-  if (types?.kind !== 'label') {
+  if (names === undefined) {
     return null;
   }
 
-  return { type: types.name, forward: dir === 'out', label: label?.name };
+  return { type: names.join(TYPE_SEPARATOR), forward: dir === 'out', label: label?.name };
 };
 
 /**
