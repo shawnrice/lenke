@@ -158,7 +158,7 @@ import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
-import { multiFarOrTrailSum } from './trail-sum.js';
+import { laterChainFolds } from './trail-sum.js';
 import { detectUndirectedDistinctCount } from './undirected-distinct-count.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
@@ -3678,7 +3678,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 2997: one aggregate over a MIDDLE node, weighted by the walks through it.
     detectChainMiddleFold(fast, clauses) ??
     // Item 3012: several far-node aggregates in one RETURN, over one walk; item 3190: a short trail's `sum(b.k)`.
-    multiFarOrTrailSum(fast, clauses);
+    laterChainFolds(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   /*
    * Item 3045: the far-keyed grouped level fold now takes a ONE-hop shape even where `groupedHopAggregate` would answer

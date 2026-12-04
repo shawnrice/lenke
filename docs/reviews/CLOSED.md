@@ -134151,6 +134151,86 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3191: SHIPPED (~1.5x, TS GQL) — `MATCH (a[:L])-[r:T1]-(b[:M])-[s:T2]-(c[:N]) WHERE r.k1 = s.k2 RETURN count(*)` as a per-MIDDLE tally (`detectEdgePairEqualCount`, new `edge-pair-equal-count.ts`): `(a:Q)-[r:F]->(b)-[s:F]->(c) WHERE r.w = s.w` 274-289 ms -> 187-198 warm (362-381 -> 288-324 cold), at 200,000 vertices / fanout 8; identical counts. Census 3190's E4 row, which is now at ~1.4x of its read FLOOR
+
+### THE CHANGE
+
+For each middle vertex `b`:
+
+1. Tally the first hop's edges at `b` by `r.k1`, counting only those whose other end passes the start label.
+2. Each second-hop edge whose far end passes its label adds the tally of its own `s.k2`.
+
+The three probes this rests on, run before the change:
+
+- A written-out chain is a WALK, with or without edge variables: one self-loop plus one edge gives 2, so `r` and `s`
+  may be the same edge, and a per-middle product counts exactly that.
+- `=` matches a `Map`'s SameValueZero keying, except NaN:
+  - `0 = -0`, `'1' = '1'`, `true = true` and `Infinity = Infinity` hold;
+  - `1 = '1'` does not;
+  - `NaN` equals nothing.
+
+  So null, missing and NaN are skipped. Any other value (list, map, temporal) hands the query back.
+
+- Lists compare STRUCTURALLY: two separately built `[1, 2]` values match (count 1). That is why they cannot be map
+  keys.
+
+Small non-negative integers (`< 64`) tally in a typed array, since a `Map` operation per edge was most of a first cut's
+205 ms. That brought it to 192.
+
+The rung admits only that one conjunct, distinct variables, label-only node tests, no quantifier, and a bare
+`count(*)`. It shares `rewrites.ts`'s later-chain-fold slot through `laterChainFolds` (renamed from
+`multiFarOrTrailSum`, in `trail-sum.ts`).
+
+THE FLOOR, measured by splitting the same loop on the census graph (warm, median of 3):
+
+```text
+    iterate vertices only                       0.4
+    + the F in-set per vertex                  33.5
+    + the F out-set too                        48.5
+    + read w on both sides                     96.5
+    + the start-label test through r.from     139.3
+```
+
+So ~140 of the ~190 is reading what the question needs. The residual lever is a dense-slot form that avoids
+`r.from`, priced at ~43 ms, which is NOT taken here.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `trail-sum.ts` / `rewrites.ts`)
+
+```text
+                                    PRE warm / cold        POST warm / cold
+    E4 2h edge props equal       289.1/381.0 274.0/361.5   197.9/288.3 187.0/323.7
+    V2 vl {1,2} sum z.n  (ctl)    33.3/165.7  34.9/183.5    32.7/165.6  31.6/163.8
+    S6 avg node  (ctl)             6.1/18.5    5.3/18.6      5.3/19.0    5.3/18.9
+```
+
+### TEETH (`packages/gql/src/edge-pair-equal-count.test.ts`, new, 9 tests)
+
+- Five shapes against the same query with a vacuous `AND b IS NOT NULL` (refused, so the general matcher runs),
+  asserting that the rung took one and declined the other:
+  - labelled start and far end;
+  - swapped operands;
+  - an inward first hop through a labelled middle;
+  - a multi-type hop and an untyped one.
+- The weights cover `0` / `-0`, `1` / `'1'`, booleans, NaN, Infinity, `70` (past the typed-array range), null and
+  missing, over self loops and two-label edges.
+- The self-loop walk: 2.
+- Five refusals: a second conjunct, an edge-to-node compare, a repeated variable, a third hop, and `count(DISTINCT)`.
+- A list weight declines and agrees.
+- Two EQUAL lists, a targeted case.
+
+| Mutant                         | Failures                                                                                                             |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| first-hop direction flipped    | 6                                                                                                                    |
+| typed-array slots not cleared  | 5                                                                                                                    |
+| NaN tallied                    | 2                                                                                                                    |
+| start label ignored            | 2                                                                                                                    |
+| a string keyed as a number     | 2                                                                                                                    |
+| far label ignored              | 1                                                                                                                    |
+| lists admitted (identity keys) | 1 (it SURVIVED the random fixture, where a single list meets no equal list; caught by the targeted equal-lists case) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9198 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3190: SHIPPED (~10.5x warm, ~2.6x cold, TS GQL) + a NEW GQL census — `MATCH (a…)-[:T]->{lo,hi}(b[:L]) RETURN sum(b.k)` with `hi <= 2`, from per-vertex LEVEL SUMS with the trail correction (`detectTrailSum`, new `trail-sum.ts`): `MATCH (a:Q)-[:F]->{1,2}(z) RETURN sum(z.n)` 357-360 ms -> 34 warm (438-444 -> 169-170 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/gql-census-3190.ts`
 
 ### THE SEMANTICS, PROBED BEFORE THE CHANGE
@@ -134229,7 +134309,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
 
 ```text
     359.5 / 368.3   vl {1,2} sum z.n                           TAKEN here (34)
-    288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         OPEN
+    288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         TAKEN item 3191 (192; ~1.4x of its read floor)
     197.8 / 238.3   E2 edge prop range count DISTINCT a        OPEN
     110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           OPEN
      72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   OPEN
