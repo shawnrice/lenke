@@ -98,6 +98,7 @@ import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-k
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
+import { normalizeExistsEdgeCount } from './exists-edge-count.js';
 import {
   andExprOf,
   asLabelTest,
@@ -3214,6 +3215,9 @@ export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Claus
 const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3164: FIRST, so every pass and rung below sees `EXISTS { p }` where `COUNT { p } > 0` was written.
   normalizeCountSubqueryTest,
+  // Item 3193: right after it, so `COUNT { (a)-[r]->() WHERE f } > 0` reaches it as `EXISTS` too: a one-hop edge-filtered
+  // EXISTS under `count(*)` becomes item 3192's `count(DISTINCT a)` shape.
+  normalizeExistsEdgeCount,
   dropPassThroughWith,
   spliceChainedPatterns,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's

@@ -134151,7 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3192: SHIPPED (~2.2x, TS GQL) — `MATCH (a…)-[r:T]->(z[:L]) WHERE <reads only r> RETURN count(DISTINCT a)` (clause or INLINE edge `WHERE`, either direction) as per-start EXISTENCE, stopping at the first passing edge (`detectEdgeExistsDistinct`, new `edge-exists-distinct.ts`): the clause spelling 195-248 ms -> 88-90 warm (215-247 -> 116-125 cold), the inline spelling 177-193 -> 89 (the two now cost the same); identical counts, at 200,000 vertices / fanout 8. Census 3190's E2 row. The EXISTS spelling (`MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*)`, 400-416 ms) is OPEN: the same question, a different AST
+## Item 3193: SHIPPED (~4.8x, TS GQL) — a one-hop edge-filtered `EXISTS` under `count(*)` is NORMALIZED to item 3192's `count(DISTINCT a)` shape (`normalizeExistsEdgeCount`, new `exists-edge-count.ts`, the second of 24 `PASSES`): `MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c` 418-429 ms -> 86-90 warm (477-512 -> 114 cold), at 200,000 vertices / fanout 8; identical counts. Census 3190's Y1 row. Item 3192's OPEN EXISTS lead
+
+### THE CHANGE
+
+`MATCH (a…) WHERE EXISTS { [MATCH] (a)-[r…]-(z…) WHERE f } RETURN count(*) AS c` and
+`MATCH (a…)-[r…]-(z…) WHERE f RETURN count(DISTINCT a) AS c` both count the starts with at least one matching edge.
+
+The pass sits right after `normalizeCountSubqueryTest`, so `COUNT { … } > 0` reaches it as EXISTS too. The rewritten
+query is then admitted or declined by item 3192's own gates (`truthCannotRaise`, a filter reading only `r`), exactly
+as if it had been written that way.
+
+A RUNG WAS TRIED FIRST AND NEVER RAN. A `detectEdgeExistsCount` in the `laterChainFolds` slot (with a `NOT EXISTS`
+complement) was admitted at compile time: a probe printed every admission condition true. But a run-time probe never
+fired, because an earlier `runLinear` rung answers a node-only match with an EXISTS `WHERE` before that slot, and that
+list is at its complexity budget. The rung was reverted rather than shipped dead. `NOT EXISTS` has no
+`count(DISTINCT)` spelling, so it stays OPEN.
+
+ONLY:
+
+- exactly `[match, return]`, with a node-only outer pattern;
+- a `WHERE` that is exactly the `exists`, carrying only its pattern and `WHERE`;
+- an inner start that is the outer variable with no label, properties or `WHERE`, then one hop and an inner `WHERE`;
+- inner variables distinct from the outer one;
+- a bare `RETURN count(*)` WITH an alias, so the column keeps its name.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    Y1 EXISTS { (a)-[r:E]->() WHERE r.w > 2 }  417.5/477.2 428.9/512.1   86.3/114.6  90.2/114.2
+    E2 r.w > 2 count(DISTINCT a)  (ctl)          85.6/113.4  88.8/117.0   90.3/121.0  90.3/116.7
+    S6 avg node  (ctl)                            5.8/19.0    6.0/19.0     6.4/18.6    5.6/18.6
+```
+
+Spelling probe, a new group `starts with a passing edge` (clause / inline `count(DISTINCT n)`, `EXISTS`, `COUNT > 0`):
+1.82-2.04 ms, every member the same answer.
+
+### TEETH (`packages/gql/src/exists-edge-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 24)
+
+- Five shapes against the SAME query WITHOUT the alias (refused, so the subquery runs per start), comparing values:
+  - the `MATCH`-inner form and the bare-pattern form;
+  - an inward hop with a labelled far end;
+  - an untyped hop from an inline-property start;
+  - the `COUNT { } > 0` form.
+- The pass's output shape, asserted directly.
+- Eight shapes left alone:
+  - no alias, or a second return item;
+  - `NOT EXISTS`, or no inner `WHERE`;
+  - two hops;
+  - a labelled inner start;
+  - a second conjunct;
+  - an uncorrelated subquery.
+
+| Mutant                         | Failures (with the pass pin)                          |
+| ------------------------------ | ----------------------------------------------------- |
+| `count(a)` not DISTINCT        | 3                                                     |
+| alias unchecked                | 1                                                     |
+| inner label admitted           | 1                                                     |
+| two hops admitted              | 1                                                     |
+| no inner `WHERE` admitted      | 1                                                     |
+| inner start variable unchecked | 1 (it SURVIVED until the uncorrelated case was added) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9214 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3192: SHIPPED (~2.2x, TS GQL) — `MATCH (a…)-[r:T]->(z[:L]) WHERE <reads only r> RETURN count(DISTINCT a)` (clause or INLINE edge `WHERE`, either direction) as per-start EXISTENCE, stopping at the first passing edge (`detectEdgeExistsDistinct`, new `edge-exists-distinct.ts`): the clause spelling 195-248 ms -> 88-90 warm (215-247 -> 116-125 cold), the inline spelling 177-193 -> 89 (the two now cost the same); identical counts, at 200,000 vertices / fanout 8. Census 3190's E2 row. ~~The EXISTS spelling (`MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*)`, 400-416 ms) is OPEN: the same question, a different AST~~ TAKEN at item 3193 (normalized onto this rung, 88 ms)
 
 ### THE CHANGE
 
@@ -134372,7 +134437,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
 ```text
     359.5 / 368.3   vl {1,2} sum z.n                           TAKEN here (34)
     288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         TAKEN item 3191 (192; ~1.4x of its read floor)
-    197.8 / 238.3   E2 edge prop range count DISTINCT a        TAKEN item 3192 (89); its EXISTS spelling (~410) OPEN
+    197.8 / 238.3   E2 edge prop range count DISTINCT a        TAKEN item 3192 (89); ~~its EXISTS spelling (~410) OPEN~~ TAKEN item 3193 (88)
     110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           OPEN
      72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   OPEN
      58.3 / 59.6    E3 min(r.w) by z.k

@@ -540,6 +540,18 @@ const GROUPS: [string, readonly string[]][] = [
     ],
   ],
   [
+    // Items 3192 / 3193: starts with at least one PASSING edge. The clause and inline `count(DISTINCT n)` spellings take
+    // item 3192's per-start existence rung; the EXISTS and COUNT-subquery spellings are normalized onto it (item 3193).
+    // 400-416 ms against 89 for the EXISTS spelling at 200,000 vertices / fanout 8 before.
+    'starts with a passing edge: count(DISTINCT n) vs EXISTS vs COUNT > 0 (items 3192 / 3193)',
+    [
+      'MATCH (n:P)-[r:E]->(z) WHERE r.w > 2 RETURN count(DISTINCT n) AS c',
+      'MATCH (n:P)-[r:E WHERE r.w > 2]->(z) RETURN count(DISTINCT n) AS c',
+      'MATCH (n:P) WHERE EXISTS { (n)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
+      'MATCH (n:P) WHERE COUNT { (n)-[r:E]->() WHERE r.w > 2 } > 0 RETURN count(*) AS c',
+    ],
+  ],
+  [
     // Item 3159, the HOP twin: `orderNeedsOutput` counted the identity column `n` as an output read, so every hop rung
     // refused the first spelling (763 ms against 125 at 200,000 vertices / fanout 8 once fixed).
     'a hop sort key reading the returned start element vs a renamed variable (item 3159)',
