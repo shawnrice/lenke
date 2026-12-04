@@ -197,6 +197,22 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
       'in(E).has(n, lt(4))',
       () => [in_('E'), has('n', lt(4))],
       () => [in_('E'), identity(), has('n', lt(4))],
+    ], // Item 3063 (the CSR pass-mask test): `both` must read BOTH directions (a vertex whose only passing neighbour is
+    // INCOMING), and an untyped / two-type hop must find a multi-label edge's far end once or twice alike.
+    [
+      'both(E).has(n, lt(3))',
+      () => [both('E'), has('n', lt(3))],
+      () => [both('E'), identity(), has('n', lt(3))],
+    ],
+    [
+      'out().has(n, gt(20))',
+      () => [out(), has('n', gt(20))],
+      () => [out(), identity(), has('n', gt(20))],
+    ],
+    [
+      'out(E,F).has(n, within(14))',
+      () => [out('E', 'F'), has('n', within(14))],
+      () => [out('E', 'F'), identity(), has('n', within(14))],
     ],
   ];
 

@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3063: SHIPPED (4-7.7x, TS Gremlin) — item 3028's `<hops>.where(<hop>.has(k, p)).count()` existence test reads the cached CSR with a LAZY per-vertex pass mask instead of running `has` on `e.to` / `e.from` per edge: `out().where(out().has(k,1)).count()` 178 -> 36 ms, `out().out().where(in().has(n,gt(190000))).count()` 190 -> 48, `hasLabel(Q).in().where(both().has(k,5)).count()` 471 -> 61, at 200,000 vertices / fanout 8; identical counts. The ZERO-hop census row is NOT this rung (priced below)
+
+### THE CHANGE (`passingNeighbourTest`, `packages/gremlin/src/executor/degree-where-count.ts`)
+
+`vertexTestOf`'s existence-with-filters case builds the test once per query from `chainCsrFor` (both directions for
+`both`). A vertex passes when any slot in its dense neighbour range passes the filters. Each slot's verdict is computed
+at most ONCE, LAZILY (0 unknown / 1 pass / 2 fail), so a small frontier does not pay for every vertex. The per-edge
+path evaluated the filters on `e.to` / `e.from`, a string-keyed lookup, for every adjacent edge.
+
+EXISTENCE IS ORDER-BLIND AND DUPLICATE-BLIND. So `chainCsrFor`'s per-type bucket order, and a multi-label edge appended
+once per label (what kept item 3061 from using these tables for a float sum), change nothing here. A vertex the
+tables do not know falls back to the per-edge `hasPassingNeighbour`.
+
+### MEASURED (median of 5 warm reps, both arms in their own process)
+
+```text
+                                                              PRE      POST     count
+    out().where(out().has(k,1)).count()                     178.4     35.5     113,088
+    out().out().where(in().has(n,gt(190000))).count()       189.8     48.0   5,119,488
+    hasLabel(Q).in().where(both().has(k,5)).count()         471.0     61.4      72,627
+    where(out().has(k,1)).count()   (NO hop; control)       209.9    179.8      14,136
+    not(out().has(k,1)).count()     (control)               211.5    178.2     185,864
+```
+
+THE CENSUS ROW ITSELF (no hop before the `where`) IS NOT THIS RUNG. `degreeWhereCount` requires a hop, and a bare
+`V().where(…).count()` runs through item 3010's per-traverser `hopHasExistenceStep`, as does the `not(…)` twin. Giving
+that step the same mask is the priced follow-up: the step has no `graph` today, so it needs one threaded in.
+
+### TEETH (`degree-where-count.test.ts`)
+
+The existence matrix gains three rows:
+
+- `both(E).has(n, lt(3))`: a vertex whose only passing neighbour is INCOMING;
+- `out().has(n, gt(20))`: untyped;
+- `out(E,F).has(n, within(14))`: a multi-label edge's far end.
+
+Each runs over six chains × `where` / `filter` × two fixtures (the second with an `E|F` edge), against the oracle
+with an `identity()` inside the sub-plan. 698 pass. A zero-hop row was tried and dropped: the rung's gate declines it,
+which is what exposed the census-row scope above.
+
+Mutants, 16G cap, on this file plus `hop-has-existence.test.ts`:
+
+| Mutant                | Failures                                           |
+| --------------------- | -------------------------------------------------- |
+| filters ignored       | 49                                                 |
+| direction flipped     | 49                                                 |
+| labels ignored        | 25                                                 |
+| `both` reads one side | 0 at first, then 24 after the `both(E).has(…)` row |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 5962 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3062: SHIPPED (1.5-3.3x, TS Gremlin) — item 3015's `group().by(<key>).by(<edge step>.values(w).<reducer>())` fold takes VERTEX hops (reading the neighbour's property) and a bare `<hop>.count()`: `group().by(k).by(out().count())` 272-274 -> 82-84 ms, `.by(out().values(n).max())` 542 -> 354-361, `.by(in().values(n).sum())` 587 -> 392, at 200,000 vertices / fanout 8; identical answers. A first draft REGRESSED item 3015's own row and was restructured
 
 ### THE CHANGE (`valueFoldOf` / `foldAdjacent`, `packages/gremlin/src/executor/group-edge-values.ts`)

@@ -17,6 +17,7 @@ import { vertexDegreeTestOf } from './runtime.js';
 import {
   hasAdjacency,
   hasPassingNeighbour,
+  type HopHasExistence,
   hopThenHasExistence,
   singleHopExistence,
 } from './sub-plan-existence.js';
@@ -96,7 +97,59 @@ const vertexTestOf = (
 
   const passing = hopThenHasExistence(plan);
 
-  return passing === undefined ? undefined : (v) => hasPassingNeighbour(v, passing);
+  return passing === undefined ? undefined : passingNeighbourTest(passing, graph);
+};
+
+/**
+ * Item 3063: item 3010's `where(<hop>.has(k, p))` test over the cached CSR. The filters are evaluated ONCE PER VERTEX
+ * into a mask, and a vertex passes when any neighbour slot in its dense range is set. The per-edge path ran
+ * `passesAll` on `e.to` / `e.from` (a string-keyed lookup each) for every adjacent edge: `where(out().has(k, 1)).count()`
+ * read 190 ms at 200,000 vertices / fanout 8. EXISTENCE is order-blind and duplicate-blind, so `chainCsrFor`'s
+ * per-type bucket order and a multi-label edge appended once per label (which item 3061 could not accept for a sum)
+ * change nothing here. `both` reads both directions. A vertex the tables do not know falls back to the per-edge test.
+ */
+const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex) => boolean) => {
+  const { kind, labels } = check.hop;
+  const tables = [kind !== 'in', kind !== 'out']
+    .map((on, i) => (on ? chainCsrFor(graph, i === 0, labels) : undefined))
+    .filter((t) => t !== undefined);
+  const [{ slotOf, vtx }] = tables;
+  // LAZY: 0 unknown, 1 passes, 2 fails. A small frontier must not pay for every vertex in the graph.
+  const pass = new Uint8Array(vtx.length);
+  const passes = (s: number): boolean => {
+    if (pass[s] === 0) {
+      const props = vtx[s].properties;
+      let ok = true;
+
+      for (let i = 0; i < check.keys.length && ok; i += 1) {
+        ok = check.tests[i](props[check.keys[i]]);
+      }
+
+      pass[s] = ok ? 1 : 2;
+    }
+
+    return pass[s] === 1;
+  };
+
+  return (v) => {
+    const slot = slotOf.get(v);
+
+    if (slot === undefined) {
+      return hasPassingNeighbour(v, check);
+    }
+
+    for (const { memo } of tables) {
+      const { flat, off, len } = memo;
+
+      for (let i = off[slot], end = off[slot] + len[slot]; i < end; i += 1) {
+        if (passes(flat[i])) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  };
 };
 
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
