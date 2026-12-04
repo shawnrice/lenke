@@ -20,7 +20,7 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
-import { tallyWeightedGroupCount } from './projection.js';
+import { tallyWeightedGroupCount, tallyWeightedGroupCountIndexed } from './projection.js';
 import { NO_VALUE } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -91,11 +91,17 @@ export const walkWeights = (
  * `walkWeights`. SOUND only where those tables are — `out` / `in` hops, and one named type or no two-type edge — so
  * anything else answers `undefined` and the caller keeps `walkWeights`.
  */
-const denseOrderedWeights = (
+type DenseWeights = {
+  readonly vtx: readonly Vertex[];
+  readonly seen: readonly number[];
+  readonly ways: Float64Array;
+};
+
+const denseOrderedArrays = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],
-): Iterable<[Vertex, number]> | undefined => {
+): DenseWeights | undefined => {
   if (hops.some((h) => h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)) {
     return undefined;
   }
@@ -145,11 +151,26 @@ const denseOrderedWeights = (
     seen = nextSeen;
   }
 
-  const finalWays = ways;
+  return { vtx, seen, ways };
+};
+
+/** The dense weights as `[vertex, ways]` pairs in first-seen order, for the callers that fold an iterable. */
+const denseOrderedWeights = (
+  graph: Graph,
+  label: string | undefined,
+  hops: readonly VertexHop[],
+): Iterable<[Vertex, number]> | undefined => {
+  const dense = denseOrderedArrays(graph, label, hops);
+
+  if (dense === undefined) {
+    return undefined;
+  }
+
+  const { vtx, seen, ways } = dense;
 
   return (function* () {
     for (const slot of seen) {
-      yield [vtx[slot], finalWays[slot]] as [Vertex, number];
+      yield [vtx[slot], ways[slot]] as [Vertex, number];
     }
   })();
 };
@@ -187,6 +208,26 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
 
   if (hops === undefined) {
     return undefined;
+  }
+
+  // Item 3123: the KEYED tally straight off the dense arrays: no generator and no pair array per reached vertex
+  // (two nested generators were ~25 ms of `out().out().groupCount().by(k)`'s 110).
+  const dense = key === undefined ? undefined : denseOrderedArrays(graph, head.label, hops);
+
+  if (dense !== undefined && key !== undefined) {
+    const { vtx, seen, ways } = dense;
+
+    return [
+      tallyWeightedGroupCountIndexed(
+        seen.length,
+        (i) => {
+          const props = vtx[seen[i]].properties;
+
+          return Object.hasOwn(props, key) ? props[key] : NO_VALUE;
+        },
+        (i) => ways[seen[i]],
+      ),
+    ];
   }
 
   const weights =

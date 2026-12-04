@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3123: SHIPPED (~2.4x / ~1.9x, TS Gremlin) — item 3077's keyed `groupCount().by(k)` tallies straight off the dense walk arrays, with no generator and no pair array per reached vertex: `out().out().groupCount().by(k)` 108-112 ms -> 44-45, `both().both().groupCount().by(k)` 103-105 -> 55-57, at 200,000 vertices / fanout 8; identical maps, keys in order. Item 3077's census rows
+
+### THE CHANGE
+
+- `element-group-count.ts`: `denseOrderedArrays` returns item 3029's dense walk as arrays (vertices, first-seen slots,
+  ways). `denseOrderedWeights` wraps it in the old generator for every other caller.
+- The keyed path loops the first-seen slots directly into `tallyWeightedGroupCountIndexed`.
+- `projection.ts`: `tallyWeightedGroupCountIndexed` is the iterator-free twin of `tallyWeightedGroupCount`, the SAME
+  `tallyGroupCount` / `groupCountResult` rules (NO_VALUE drops, `groupKey` equality, original keys, first-seen
+  order).
+
+The profile had two nested generators (dense weights, then keys) at ~25 ms per run, plus a fresh `[v, w]` and
+`[key, w]` array per reached vertex.
+
+### MEASURED (each row alone, MIXED, two rounds)
+
+```text
+                                                  PRE           POST
+    out().out().groupCount().by(k)               107.7 111.9   43.9 45.1
+    both().both().groupCount().by(k)             104.8 103.2   56.5 54.5
+    out().out().values(n).dedup().count() (ctl)   16.1  16.4   17.3 16.3
+```
+
+### TEETH (item 3077's `element-group-count.test.ts`, 67 tests, which pin keys IN ORDER)
+
+| Mutant                                           | Failures |
+| ------------------------------------------------ | -------- |
+| an absent key kept as `undefined` (not NO_VALUE) | 25       |
+| weight 1 per vertex                              | 25       |
+| slots in slot order, not first-seen              | 25       |
+
+THE GATE RUN LOGGED ONE DIFFERENTIAL DIVERGENCE, NOT THIS ITEM'S. Seed 1942101681:
+`MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ((upper(1e-7) IS UNKNOWN) AND (…))) RETURN …`. TS answers (its `AND`
+short-circuits before `upper(1e-7)` raises); native raises `E_INVALID_VALUE`. The fuzzer files it as
+"evaluation-order, no registry entry covers this shape", retried it (attempt 1 of 3), and the run passed 57 / 0. This
+item changed only Gremlin files. It belongs to the evaluation-order class behind the OPEN owner decision on item
+2980/2987's fuzz mismatch, and is surfaced there, not acted on.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8809 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(one divergence logged and retried, above); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3122: SHIPPED (~24x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hop>, …).values(k).<sum|mean|min|max>()`, each branch ONE vertex hop with one label, is a weighted fold off the chain CSR: `coalesce(out(), in()).values(n).max()` 242-266 ms -> 9.9-10.6, at 200,000 vertices / fanout 8; identical answers. Item 3077's census row
 
 ### THE CHANGE (`coalesce-hop-reduce.ts`, new; after `degreeWhereReduce` in `degreeWhereCount`)
