@@ -2884,14 +2884,28 @@ export const normalizeKeyedOrderAndDedupe = (plan: Plan): Plan => {
 export const normalizeCoalesceIdentity = (plan: Plan): Plan => {
   let changed = false;
 
-  const steps = plan.steps.map((step): Step => {
+  const steps = plan.steps.map((step, i): Step => {
     if (step.kind !== 'coalesce' || step.plans.length !== 2) {
       return step;
     }
 
     const [first, second] = step.plans;
+    const next = plan.steps[i + 1];
+    // Item 3085: before a bare global `count()`, ANY second arm emitting exactly one result per traverser counts as
+    // `identity()` does: a `constant` (any value, an `undefined` included: the generic path emits it as a row), a bare
+    // `fold()` or a bare `count()`. So `coalesce(out().has(k, 1), constant(0)).count()` reaches item 3068's
+    // `optional(<hop>.has(...)).count()` rung.
+    const counted = next?.kind === 'count' && bareStep(next);
+    const [only] = second.steps;
+    const oneToOne =
+      only !== undefined &&
+      second.steps.length === 1 &&
+      (only.kind === 'identity' ||
+        (counted &&
+          (only.kind === 'constant' ||
+            ((only.kind === 'fold' || only.kind === 'count') && bareStep(only)))));
 
-    if (second.steps.length !== 1 || second.steps[0].kind !== 'identity') {
+    if (!oneToOne) {
       return step;
     }
 

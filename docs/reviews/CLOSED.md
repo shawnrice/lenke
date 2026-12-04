@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3085: SHIPPED (13-15x, TS Gremlin) — before a bare global `count()`, `coalesce(X, <one-result arm>)` is `optional(X)`: `coalesce(out().has(k,1), constant(0)).count()` 561-573 ms -> 37-38, `coalesce(out().has(k,1), fold()).count()` 560-567 -> 36-37, `coalesce(out(), constant(0)).count()` 86-92 -> 6-7, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
+
+### THE EQUIVALENCE (`normalizeCoalesceIdentity`, `packages/gremlin/src/executor/index.ts`)
+
+Item 1990 rewrites `coalesce(X, identity())` to `optional(X)`. A count reads only HOW MANY results each traverser
+contributes: X's results when there are any, otherwise the second arm's. So any second arm that emits exactly one
+result per traverser counts as `identity()` does:
+
+- a `constant` (any value, `undefined` included: the generic path emits it as a row, item 2971);
+- a bare `fold()`;
+- a bare `count()`.
+
+The rewrite applies only when the NEXT step is a bare global `count()`, where the emitted values cannot be seen. The
+`optional(<hop>.has(...)).count()` form then reaches item 3068's rung, and `optional(<hop>).count()` item 2027's.
+
+### MEASURED (median of 3 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                       PRE (r1 / r2)     POST (r1 / r2)
+    coalesce(out().has(k,1), constant(0)).count()      561.0 / 572.7     38.0 / 37.2
+    coalesce(out(), constant(0)).count()                85.6 /  92.1      6.9 /  6.0
+    coalesce(out().has(k,1), fold()).count()           559.5 / 567.4     35.9 / 37.1
+```
+
+### TEETH (`coalesce-constant-count.test.ts`, new, 49 tests)
+
+Three heads × four first arms (`values(n)` among them) × four second arms (`constant(undefined)` among them). The
+fixture has edgeless vertices, where the second arm answers. Each is compared against an `identity()` between
+`coalesce` and `count`, and asserted rewritten. A plan test covers NOT rewriting before `sum`, `count(Scope.local)`,
+`values(n).count()`, the end of the plan, and a multi-result second arm.
+
+Mutants, 16G cap:
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| count check dropped     | 1        |
+| any single-step arm     | 1        |
+| `count(local)` admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 8110 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3084: SHIPPED (~22x, TS Gremlin) — `<vertex hops>.where|filter(<per-vertex test>).values(k).sum|mean|min|max()` folds the reached vertices' values, each weighted by its walks when it passes the test, through `walkCountReduce`'s exact `fold`: `out().where(out().count().is(gt(5))).values(n).sum()` 957-996 ms -> 41-45, `.mean()` 960-974 -> 41-44, `.max()` 980-1,004 -> 41-46, at 200,000 vertices / fanout 8; identical values. A float sum DECLINES (984-1,016 either way). Item 3077's census row
 
 ### THE CHANGE (`degreeWhereReduce`, `packages/gremlin/src/executor/degree-where-count.ts`)
@@ -134452,7 +134494,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      308.6  out().group().by(k).by(values(n).mean())
      160.7  out().out().groupCount().by(k)
       44.4  out().has(k,1).out().values(n).sum()
-     569.7  coalesce(out().has(k,1), constant(0)).count()
+     569.7  coalesce(out().has(k,1), constant(0)).count()     TAKEN item 3085 (38)
 ```
 
 ### THE EQUIVALENCE (`elementGroupCount`, `packages/gremlin/src/executor/element-group-count.ts`)
