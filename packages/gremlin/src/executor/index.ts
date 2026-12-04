@@ -122,7 +122,7 @@ import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { unionCountSplit } from './union-count-split.js';
-import { walkCountReduce } from './walk-count-reduce.js';
+import { bare as bareStep, walkCountReduce } from './walk-count-reduce.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
 
@@ -2492,6 +2492,61 @@ export const normalizeSelectBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3078: a `local(P)` RIGHT BEFORE a global `count()` is removed when `P` emits EXACTLY ONE result per traverser
+ * and cannot fault: `P` ends in a bare global `fold()` or `count()` (each emits one value, an empty input included),
+ * and every step before that is a vertex hop, a `has*` filter, `values` or `is`. The count of the `local`'s output is
+ * then the count of its input. `out().local(out().values(n).fold()).count()` built 1.6M lists to return one number
+ * (5,296 ms).
+ *
+ * THE FRONTIER MUST BE VERTICES, because a vertex hop on an EDGE faults and removing the `local` would remove the
+ * fault. So the prefix is `V()` followed only by vertex hops and vertex filters. Nothing here reads a path or a sack,
+ * so `readsPath` is inherited.
+ */
+const ONE_TO_ONE_PREFIX = new Set([
+  'out',
+  'in',
+  'both',
+  'hasLabel',
+  'has',
+  'hasKey',
+  'hasNot',
+  'hasId',
+]);
+const ONE_TO_ONE_BODY = new Set([...ONE_TO_ONE_PREFIX, 'values', 'is']);
+
+export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex((s, i) => {
+    const next = steps[i + 1];
+
+    return s.kind === 'local' && next?.kind === 'count' && next.scope !== 'local';
+  });
+  const local = steps[at];
+
+  if (at < 1 || local?.kind !== 'local' || steps[0].kind !== 'V' || !bareStep(steps[0])) {
+    return plan;
+  }
+
+  if (!steps.slice(1, at).every((s) => ONE_TO_ONE_PREFIX.has(s.kind))) {
+    return plan;
+  }
+
+  const body = local.plan.steps;
+  const last = body.at(-1);
+
+  if (
+    last === undefined ||
+    (last.kind !== 'fold' && last.kind !== 'count') ||
+    !bareStep(last) ||
+    !body.slice(0, -1).every((s) => ONE_TO_ONE_BODY.has(s.kind))
+  ) {
+    return plan;
+  }
+
+  return rewritten(plan, [...steps.slice(0, at), ...steps.slice(at + 1)]);
+};
+
+/**
  * A bare `path()` RIGHT BEFORE a global `count()` is removed (item 2955): `path()` maps each traverser to exactly one
  * path, so the count of paths IS the count of traversers. `out()x3.path().count()` built 3.2M path objects to
  * return one number (1108 ms); without them it is the count shortcut's closed form. Native did this at item 2659.
@@ -2694,7 +2749,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
         normalizeKeyedOrderAndDedupe(
           normalizeRepeatUnderReducer(
             normalizePathBeforeCount(
-              normalizeSelectBeforeCount(normalizeFoldUnfold(normalizeValuesKeyBy(plan))),
+              normalizeSelectBeforeCount(
+                normalizeOneToOneLocalBeforeCount(normalizeFoldUnfold(normalizeValuesKeyBy(plan))),
+              ),
             ),
           ),
         ),

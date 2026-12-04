@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3078: SHIPPED (TS Gremlin) — `normalizeOneToOneLocalBeforeCount` drops a `local(P)` right before a global `count()` when `P` emits exactly one result per traverser and cannot fault: `out().local(out().values(n).fold()).count()` 5,228-5,284 ms -> 0.02, `V().local(out().fold()).count()` 190-192 -> 0.01 (the count shortcut's closed form), at 200,000 vertices / fanout 8; identical counts. Item 3077's census row, and item 3066's `local(out().fold()).count()` row
+
+### THE EQUIVALENCE
+
+A global `fold()` or `count()` emits exactly ONE value for its input, an empty input included (`[]`, `0`). So a
+`local(P)` whose `P` ENDS in one emits one result per incoming traverser, and a following global `count()` counts the
+`local`'s input. That holds only if nothing in `P` can fault or have an effect. So `P`'s other steps are vertex hops,
+`has*` filters, `values` and `is`.
+
+THE FRONTIER MUST BE VERTICES. A vertex hop on an EDGE faults, and removing the `local` would remove the fault. So the
+prefix is a bare `V()` followed only by vertex hops and vertex filters. Not taken: a reducing tail other than
+fold / count (`sum` / `max` of an empty input), a side effect, and `count(local)`.
+
+Wired first in `normalizePlanForRun` (inside `normalizeSelectBeforeCount`), so the count rungs see the bare chain.
+`readsPath` is inherited: nothing removed reads a path.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                      PRE (r1 / r2)      POST
+    out().local(out().values(n).fold()).count()      5228.4 / 5284.0    0.02 / 0.02
+    V().local(out().fold()).count()                   190.5 /  191.7    0.01 / 0.01
+```
+
+### TEETH (`local-one-to-one-count.test.ts`, new, 25 tests)
+
+Four heads × six bodies (a missing key's empty fold, a `has` before `count`, two hops), each compared against an
+`identity()` between the `local` and the `count` and asserted REWRITTEN. A gate test checks the plan is NOT rewritten
+for an edge frontier (its outcome compared too), a `sum` tail, an `aggregate` in the body, and `count(Scope.local)`.
+
+The first draft wrote `count('local')`: a string, which is NOT the local scope. So that row WAS rewritten, and the test
+failed correctly. It now uses `Scope.local`.
+
+Mutants, 16G cap:
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| prefix unchecked        | 1        |
+| any tail                | 1        |
+| body unchecked          | 1        |
+| `count(local)` admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7531 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3077: SHIPPED (~9x, TS Gremlin) — item 3011's walk-weighted groupCount admits ONE property `by(k)`: `both().both().groupCount().by(k)` 13,963-14,071 -> 1,570-1,629 ms, `out().out().groupCount().by(k)` 136-144 -> 107-121, at 200,000 vertices / fanout 8; identical maps, keys in order. NEW CENSUS `packages/native/gremlin-census-3077.ts`
 
 ### THE CENSUS (17 composite shapes near items 3066-3076; each row isolated, `ONLY=<substr>`, ms)
@@ -134168,7 +134213,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
     3013.0  out().choose(has(k,1), out(), in()).count()
      681.4  out().union(values(n), values(k)).sum()
     3359.2  group().by(k).by(out().out().count())
-    5296.2  out().local(out().values(n).fold()).count()
+    5296.2  out().local(out().values(n).fold()).count()     TAKEN item 3078 (0.02)
      308.6  out().group().by(k).by(values(n).mean())
      160.7  out().out().groupCount().by(k)
       44.4  out().has(k,1).out().values(n).sum()
@@ -134737,7 +134782,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     out().coalesce(values(k), constant(0)).mean()       702      TAKEN item 3070 (19)
     project(a).by(out().values(n).sum()).count()        571      TAKEN item 3072 (~340, the by reads the per-vertex reduction)
     optional(out().has(k,1)).count()                    515      TAKEN item 3068 (43)
-    local(out().fold()).count()                         189
+    local(out().fold()).count()                         189      TAKEN item 3078 (0.01)
     local(out().limit(1)).values(n).sum()               126
     everything else                                    < 35      (repeat x2 sums, union dedup, choose, as/select)
     hasLabel(Q).repeat(out()).times(3)...              RAISES    the traversal budget (a guard, not a target)
