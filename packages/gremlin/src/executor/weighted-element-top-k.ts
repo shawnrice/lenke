@@ -12,7 +12,7 @@
  *
  * Semantics are `streamTopByBys`': `compareTotal` on the key, a missing key (`Object.hasOwn`, as `evalBy`) drops the
  * vertex, and a stored null is a value. Declined: a path-reading plan, a local order, a legacy `key` / `desc` order, more
- * than one `by`, a non-key `by`, an uncapped order, `range` (a skip boundary can cut a tie the same way), and anything
+ * a non-key `by` (item 3079 admits SEVERAL key `by`s), an uncapped order, `range` (a skip boundary can cut a tie the same way), and anything
  * after the page.
  */
 import type { Graph, Vertex } from '@lenke/core';
@@ -25,8 +25,9 @@ import { planOf } from './union-count-split.js';
 import { headOf } from './walk-count-reduce.js';
 
 type Page = {
-  readonly key: string;
-  readonly sign: number;
+  // Item 3079: one or MORE key `by`s, compared lexicographically, each with its own direction (`streamTopByBys`' rule).
+  readonly keys: readonly string[];
+  readonly signs: readonly number[];
   readonly cap: number;
   readonly at: number;
 };
@@ -43,15 +44,16 @@ const pageOf = (plan: Plan): Page | undefined => {
     order.key !== undefined ||
     order.desc !== undefined ||
     order.cap === undefined ||
-    order.bys?.length !== 1
+    order.bys === undefined ||
+    order.bys.length === 0
   ) {
     return undefined;
   }
 
-  const [by] = order.bys;
+  const { bys } = order;
   const [take] = after;
 
-  if (by.kind !== 'key' || after.length > 1) {
+  if (!bys.every((by) => by.kind === 'key') || after.length > 1) {
     return undefined;
   }
 
@@ -61,10 +63,48 @@ const pageOf = (plan: Plan): Page | undefined => {
 
   const cap = take === undefined ? order.cap : Math.min(order.cap, take.n);
 
-  return { key: by.key, sign: by.direction === 'desc' ? -1 : 1, cap, at };
+  return {
+    keys: bys.map((by) => (by as { key: string }).key),
+    signs: bys.map((by) => (by.direction === 'desc' ? -1 : 1)),
+    cap,
+    at,
+  };
 };
 
-type Entry = { readonly v: Vertex; readonly k: unknown; readonly ways: number };
+type Entry = { readonly v: Vertex; readonly k: readonly unknown[]; readonly ways: number };
+
+/** Lexicographic `compareTotal` over the key tuple, each position signed by its direction. */
+const compareKeys = (
+  a: readonly unknown[],
+  b: readonly unknown[],
+  signs: readonly number[],
+): number => {
+  for (let i = 0; i < signs.length; i += 1) {
+    const c = compareTotal(a[i], b[i]) * signs[i];
+
+    if (c !== 0) {
+      return c;
+    }
+  }
+
+  return 0;
+};
+
+/** The vertex's key tuple, or `undefined` when a key is missing (`evalBy`'s NO_VALUE, which drops it from the order). */
+const keysOf = (v: Vertex, keys: readonly string[]): unknown[] | undefined => {
+  const props = v.properties;
+  const out: unknown[] = [];
+
+  for (const key of keys) {
+    if (!Object.hasOwn(props, key)) {
+      return undefined;
+    }
+
+    out.push(props[key]);
+  }
+
+  return out;
+};
 
 /** Every reached vertex with its walk count, from the dense tables where they are exact, else the walk map. */
 const reached = (
@@ -104,8 +144,8 @@ export const weightedElementTopK = (
     return undefined;
   }
 
-  const { key, sign, cap } = page;
-  const cmp = (a: unknown, b: unknown): number => compareTotal(a, b) * sign;
+  const { keys, signs, cap } = page;
+  const cmp = (a: readonly unknown[], b: readonly unknown[]): number => compareKeys(a, b, signs);
   // The `cap` best DISTINCT vertices, WORST at the root: each carries at least one walk, so the page lies among them.
   const heap: Entry[] = [];
   const all: Entry[] = [];
@@ -133,13 +173,13 @@ export const weightedElementTopK = (
   };
 
   for (const [v, ways] of reached(graph, head.label, hops)) {
-    const props = v.properties;
+    const k = keysOf(v, keys);
 
-    if (!Object.hasOwn(props, key)) {
+    if (k === undefined) {
       continue;
     }
 
-    const entry = { v, k: props[key], ways };
+    const entry = { v, k, ways };
 
     all.push(entry);
 
@@ -174,7 +214,8 @@ export const weightedElementTopK = (
     }
   }
 
-  const members = out.length === cap && last !== undefined ? tieMembers(all, last, out) : undefined;
+  const members =
+    out.length === cap && last !== undefined ? tieMembers(all, last, out, signs) : undefined;
 
   if (members === undefined) {
     return out;
@@ -187,8 +228,8 @@ export const weightedElementTopK = (
    * consumed lazily and abandoned as soon as the page is full: with ~2,000 tied vertices in 200,000, ten picks read
    * ~1,000 walks of 12.8M.
    */
-  const lastKey = last?.k;
-  const better = out.filter((v) => compareTotal(v.properties[key], lastKey) !== 0);
+  const lastKey = last?.k ?? [];
+  const better = out.filter((v) => compareKeys(keysOf(v, keys) ?? [], lastKey, signs) !== 0);
   const room = cap - better.length;
 
   for (const v of room > 0 ? run(planOf(plan.steps.slice(0, page.at)), graph) : []) {
@@ -212,13 +253,14 @@ const tieMembers = (
   all: readonly Entry[],
   last: Entry,
   out: readonly Vertex[],
+  signs: readonly number[],
 ): Set<Vertex> | undefined => {
   let inPage = 0;
   let total = 0;
   const members = new Set<Vertex>();
 
   for (const e of all) {
-    if (compareTotal(e.k, last.k) === 0) {
+    if (compareKeys(e.k, last.k, signs) === 0) {
       total += e.ways;
       members.add(e.v);
     }

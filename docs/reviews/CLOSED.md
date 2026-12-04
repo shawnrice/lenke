@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3079: SHIPPED (~170-250x, TS Gremlin) — items 3073 / 3074's weighted element page admits SEVERAL key `by`s: `out().out().order().by(k).by(n).limit(10)` 5,324-5,363 -> 21-31 ms, `.by(k, desc).by(n)` 5,314-5,349 -> 23-31, at 200,000 vertices / fanout 8; the same ids. Item 3077's census row
+
+### THE CHANGE (`weighted-element-top-k.ts`)
+
+The page carries a key TUPLE and a per-`by` direction. Entries compare lexicographically with `compareTotal`, each
+position signed by its own direction: `streamTopByBys`' rule, whose `dirs[i]` is `by.direction` with the order's
+legacy `desc` declined here. A vertex missing ANY key drops, as `streamTopByBys` skips an entry with any `NO_VALUE`. A
+tie is all keys equal. Item 3074's cut-tie resolution (the prefix's own arrival order) is unchanged and now runs on
+tuples.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                       PRE (r1 / r2)       POST (r1 / r2)
+    out().out().order().by(k).by(n).limit(10)         5362.7 / 5323.9     30.9 / 21.3
+    out().out().order().by(k, desc).by(n).limit(10)   5313.5 / 5349.0     22.7 / 30.8
+    out().out().order().by(n).limit(10)  (3073 ctl)     22.8 /   20.1     23.1 / 35.9
+```
+
+### TEETH (`weighted-element-top-k.test.ts`, 216 new tests)
+
+The fixture gains `m`, a second low-cardinality key missing on every seventh vertex. Four two-key orders (mixed
+directions, both key orders) × six hop chains × three fixtures × three limits are compared against an `identity()`
+oracle: key tuples positionally, ids as a multiset. A route test covers the two-`by` page being taken.
+
+Mutants, 16G cap:
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| only the first key compared | 186      |
+| per-`by` direction ignored  | 144      |
+| a missing key kept          | 224      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7748 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3078: SHIPPED (TS Gremlin) — `normalizeOneToOneLocalBeforeCount` drops a `local(P)` right before a global `count()` when `P` emits exactly one result per traverser and cannot fault: `out().local(out().values(n).fold()).count()` 5,228-5,284 ms -> 0.02, `V().local(out().fold()).count()` 190-192 -> 0.01 (the count shortcut's closed form), at 200,000 vertices / fanout 8; identical counts. Item 3077's census row, and item 3066's `local(out().fold()).count()` row
 
 ### THE EQUIVALENCE
@@ -134202,7 +134238,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ```text
      365.7  out().order().by(n).range(5,15)                  (item 3073 declines range)
-    5327.2  out().out().order().by(k).by(n).limit(10)         (item 3073 takes one by)
+    5327.2  out().out().order().by(k).by(n).limit(10)         TAKEN item 3079 (26)
       23.4  out().out().order().by(n,desc).limit(10).values(n)
      207.5  out().out().values(n).dedup().count()
    14046.4  both().both().groupCount().by(k)                  TAKEN here (1,600)

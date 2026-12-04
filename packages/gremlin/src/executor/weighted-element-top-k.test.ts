@@ -49,7 +49,11 @@ const build = (mode: Mode): Graph => {
     g.addVertex({
       id: `v${i}`,
       labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
-      properties: k === undefined ? {} : { n: k },
+      // Item 3079: `m`, a second LOW-cardinality key, missing on every 7th vertex (a missing key drops the vertex).
+      properties: {
+        ...(k === undefined ? {} : { n: k }),
+        ...(i % 7 === 5 ? {} : { m: i % 3 }),
+      },
     });
   }
 
@@ -153,5 +157,57 @@ describe('order().by(k).limit(n) over a hop chain from walk weights (item 3073)'
     expect(
       route(unique, traversal(V(), out('E'), order().by(traversal(out('E'))), limit(5))),
     ).toBeUndefined();
+  });
+});
+
+describe('several key bys (item 3079)', () => {
+  const orders: [string, () => ReturnType<typeof order>][] = [
+    ['by(m).by(n)', () => order().by('m').by('n')],
+    ['by(m, desc).by(n)', () => order().by('m', Order.desc).by('n')],
+    ['by(n, desc).by(m)', () => order().by('n', Order.desc).by('m')],
+    ['by(m).by(n, desc)', () => order().by('m').by('n', Order.desc)],
+  ];
+  const keysPage = (g: Graph, t: ReturnType<typeof traversal>): unknown => {
+    try {
+      const rows = toArray(t, g) as Vertex[];
+      const norm = (x: unknown) => (x === 0 ? 0 : x);
+
+      return {
+        keys: rows.map((v) => [norm(v.properties.m), norm(v.properties.n)]),
+        ids: rows.map((v) => v.id).sort(),
+      };
+    } catch (error) {
+      return `raised: ${String(error)}`;
+    }
+  };
+
+  for (const mode of ['unique', 'ties', 'mixed'] as const) {
+    const g = build(mode);
+
+    for (const [hn, hop] of hops.slice(0, 6)) {
+      for (const [on, ord] of orders) {
+        for (const n of [1, 4, 200]) {
+          test(`[${mode}] V().${hn}.order().${on}.limit(${n})`, () => {
+            const fast = traversal(V(), ...(hop() as never[]), ord(), limit(n));
+            const slow = traversal(V(), ...(hop() as never[]), identity(), ord(), limit(n));
+
+            expect(keysPage(g, fast)).toStrictEqual(keysPage(g, slow));
+          });
+        }
+      }
+    }
+  }
+
+  test('THE ROUTE: two key bys are taken', () => {
+    const g = build('unique');
+
+    expect(
+      weightedElementTopK(
+        effectivePlan(traversal(V(), out('E'), order().by('m').by('n'), limit(5)), g, false),
+        g,
+        false,
+        run,
+      ),
+    ).toHaveLength(5);
   });
 });
