@@ -69,7 +69,7 @@ import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
-import { elementGroupCount } from './element-group-count.js';
+import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopValuesCsr } from './hop-values-csr.js';
@@ -104,6 +104,7 @@ import {
   fusableProjectedGroupCount,
   groupCountShortcut,
   groupOverWalk,
+  groupOverWeighted,
   tallyProjectedGroupCount,
 } from './projection.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
@@ -123,7 +124,7 @@ import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { unionCountSplit } from './union-count-split.js';
-import { bare as bareStep, walkCountReduce } from './walk-count-reduce.js';
+import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
 
@@ -3502,6 +3503,24 @@ export const fusedHopChainGroup = (
     (reduce as { scope?: unknown }).scope !== undefined
   ) {
     return undefined;
+  }
+
+  // Item 3087: a PROPERTY key over a plain vertex-hop chain folds each reached vertex ONCE with its walk count
+  // (item 2950's `groupOverWeighted`, exact or `undefined`), in generic first-seen order; the walk answers otherwise.
+  const head = keyBy.kind === 'key' ? headOf(plan.steps) : undefined;
+  const hops = head === undefined ? undefined : hopsOf(plan, head.next);
+  const weighted =
+    head === undefined || hops === undefined || keyBy.kind !== 'key'
+      ? undefined
+      : groupOverWeighted(
+          orderedWalkWeights(graph, head.label, hops),
+          keyBy.key,
+          read.keys[0],
+          reduce.kind as GroupReducerKind,
+        );
+
+  if (weighted !== undefined) {
+    return [weighted];
   }
 
   const walked = fusedProjectedValues(withSteps(plan, plan.steps.slice(0, -1)), graph, false, ctx);

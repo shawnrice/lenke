@@ -14,7 +14,10 @@ import { Graph } from '@lenke/core';
 import {
   Scope,
   V,
+  both,
   count,
+  hasLabel,
+  in_,
   group,
   identity,
   max,
@@ -189,4 +192,89 @@ describe('a fused hop chain group with a values reducer (item 2940)', () => {
       ).toBeUndefined();
     });
   });
+});
+
+describe('item 3087: a property key over a plain hop chain folds each vertex once with its walk count', () => {
+  // Integers only (so sum / mean take the weighted fold), signed zeros for min / max, absent keys and values.
+  const intGraph = (): Graph => {
+    const g = new Graph();
+
+    for (let i = 0; i < 30; i += 1) {
+      const props: Record<string, unknown> = {};
+
+      if (i % 7 !== 3) {
+        props.k = i % 4;
+      }
+
+      if (i % 5 !== 2) {
+        props.n = i * 3 - 40;
+
+        if (i % 6 === 0) {
+          props.n = i % 12 === 0 ? 0 : -0;
+        }
+      }
+
+      g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: props });
+    }
+
+    let e = 0;
+
+    for (let i = 0; i < 26; i += 1) {
+      for (const to of [(i * 7 + 3) % 26, (i * i + 5) % 26]) {
+        e += 1;
+        g.addEdge({
+          id: `e${e}`,
+          from: g.getVertexById(`v${i}`)!,
+          to: g.getVertexById(`v${to}`)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+    }
+
+    return g;
+  };
+  const g = intGraph();
+  const show = (plan: Parameters<typeof toArray>[0]): string => {
+    try {
+      const [m] = toArray(plan, g) as Map<unknown, unknown>[];
+
+      return JSON.stringify([...m].map(([k, v]) => [k, Object.is(v, -0) ? '-0' : v]));
+    } catch (error) {
+      return `raised: ${String(error)}`;
+    }
+  };
+
+  for (const [cn, chain] of [
+    ['out(E)', () => [out('E')]],
+    ['out(E).out(E)', () => [out('E'), out('E')]],
+    ['both(E).in(E)', () => [both('E'), in_('E')]],
+  ] as const) {
+    for (const [hn, head] of [
+      ['V()', () => [V()]],
+      ['V().hasLabel(Q)', () => [V(), hasLabel('Q')]],
+    ] as const) {
+      for (const [rn, reducer] of Object.entries(REDUCERS)) {
+        test(`${hn}.${cn}.group().by(k).by(values(n).${rn}())`, () => {
+          const fast = traversal(
+            ...head(),
+            ...chain(),
+            group()
+              .by('k')
+              .by(traversal(values('n'), reducer())),
+          );
+          const slow = traversal(
+            ...head(),
+            ...chain(),
+            identity(),
+            group()
+              .by('k')
+              .by(traversal(values('n'), reducer())),
+          );
+
+          expect(show(fast)).toBe(show(slow));
+        });
+      }
+    }
+  }
 });

@@ -154,6 +154,14 @@ const denseOrderedWeights = (
   })();
 };
 
+/** Item 3087: the reached vertices with their walk counts, in generic FIRST-SEEN order (dense where exact). */
+export const orderedWalkWeights = (
+  graph: Graph,
+  label: string | undefined,
+  hops: readonly VertexHop[],
+): Iterable<readonly [Vertex, number]> =>
+  denseOrderedWeights(graph, label, hops) ?? walkWeights(graph, label, hops);
+
 export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const head = headOf(plan.steps);
   const last = plan.steps[plan.steps.length - 1];

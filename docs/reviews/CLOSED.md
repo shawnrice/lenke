@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3087: SHIPPED (4-23x, TS Gremlin) — `<vertex hop chain>.group().by(<property>).by(values(v).<reducer>())` folds each reached vertex ONCE with its walk count, in generic first-seen order, through item 2950's exact `groupOverWeighted`: `out().group().by(k).by(values(n).mean())` 303-334 ms -> 66-77, `out().out()….by(values(n).sum())` 1,719-1,734 -> 73-74, `….max()` 304-373 -> 63-78, at 200,000 vertices / fanout 8; identical maps. A float sum declines (329-345 either way). Item 3077's census row
+
+### THE CHANGE (`fusedHopChainGroup`, `index.ts`; `orderedWalkWeights` exported from `element-group-count.ts`)
+
+Item 2940 streams every walk through `groupOverWalk`. For a PROPERTY key over a plain vertex-hop chain, the walk
+weights in generic first-seen order (item 3083's dense ordered weights where exact, else `walkWeights`) go to
+`groupOverWeighted` first. That fold reproduces `groupOverWalk`'s rules (an absent key drops, a stored null key is a
+bucket, `groupKey` equality, first-seen buckets, a stored null value emitted but not folded) and returns `undefined`
+wherever a weighted fold would not be bit-identical:
+
+- a non-safe-integer `sum` / `mean` value, or a total past 2^53;
+- a non-primitive `min` / `max` value;
+- a stored `undefined`.
+
+The walk then answers as before.
+
+`min` / `max` over signed zeros stay exact. Each vertex folds at its FIRST-SEEN position, which is where the generic
+walk first meets its value, and later meetings repeat the same value.
+
+### MEASURED (median of 5 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                              PRE (r1 / r2)      POST (r1 / r2)
+    out().group().by(k).by(values(n).mean())                  303.3 /  334.4     65.5 / 76.8
+    out().out().group().by(k).by(values(n).sum())            1734.4 / 1718.9     74.1 / 72.9
+    out().group().by(k).by(values(n).max())                  372.8 /  303.9     78.1 / 63.4
+    out().group().by(k).by(values(f).sum())  (float: declines) 329.0 / 340.2    330.2 / 345.2
+```
+
+### TEETH (`fused-hop-chain-group.test.ts`, 30 new tests)
+
+An integer fixture with signed zeros, absent keys and absent values. Three chains (`both`, two hops) × two heads × five
+reducers, map entries IN ORDER (`-0` spelled out) compared against an `identity()` oracle. Item 2940's 23 tests
+(decimals, a raising string, array keys) still pass.
+
+Mutants, 16G cap:
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| weights as 1               | 22       |
+| pairs reversed (key order) | 42       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 8321 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3086: SHIPPED (14-200x, TS Gremlin) — the weighted element page (items 3073 / 3074 / 3079) takes a global `range(a, b)`: `out().order().by(n).range(5,15)` 326-332 ms -> 21-24, `out().out().order().by(k).range(5,15)` (ties) 4,963-5,037 -> 24-32, at 200,000 vertices / fanout 8; the same ids in the same order. Item 3077's census row
 
 ### THE CHANGE (`weighted-element-top-k.ts`)
@@ -134532,7 +134577,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      681.4  out().union(values(n), values(k)).sum()
     3359.2  group().by(k).by(out().out().count())             TAKEN item 3080 (21)
     5296.2  out().local(out().values(n).fold()).count()     TAKEN item 3078 (0.02)
-     308.6  out().group().by(k).by(values(n).mean())
+     308.6  out().group().by(k).by(values(n).mean())          TAKEN item 3087 (71)
      160.7  out().out().groupCount().by(k)
       44.4  out().has(k,1).out().values(n).sum()
      569.7  coalesce(out().has(k,1), constant(0)).count()     TAKEN item 3085 (38)
