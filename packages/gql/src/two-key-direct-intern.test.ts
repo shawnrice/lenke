@@ -114,6 +114,11 @@ describe('two-key grouped count: primitive interning and direct key reads (item 
     'MATCH (a:P)-[:E]->(z) RETURN a.n % 3 AS x, z.k AS y, count(*) AS c',
     'MATCH (a:P)-[:E]->()-[:E]->(z) RETURN a.k AS x, z.k AS y, count(*) AS c',
     'MATCH (a:Q)-[:E]->(z) WITH a.k AS x, z.k AS y, count(*) AS c WHERE c > 1 RETURN count(*) AS g',
+    // Item 3166: item 3025's distinct pair count (two hops, and the `pairWalks` arm at three), and item 3007's
+    // three-hop arm, on the shared key ids.
+    'MATCH (a:Q)-[:E]->()-[:E]->(z) WITH DISTINCT a.k AS x, z.k AS y RETURN count(*) AS c',
+    'MATCH (a)-[:E]->()-[:E]->()-[:E]->(z) WITH DISTINCT a.k AS x, z.n % 5 AS y RETURN count(*) AS c',
+    'MATCH (a:P)-[:E]->()-[:E]->()-[:E]->(z) RETURN a.k AS x, z.k AS y, count(*) AS c',
   ]) {
     test(text, () => {
       const oracle = text.replace(/\) (RETURN|WITH) /, ') WHERE a IS NOT NULL $1 ');

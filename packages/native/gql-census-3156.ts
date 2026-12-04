@@ -35,6 +35,18 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'P1 distinct pair count 2h',
+    'MATCH (a:Q)-[:E]->()-[:E]->(z) WITH DISTINCT a.k AS x, z.k AS y RETURN count(*) AS c',
+  ],
+  [
+    'P2 distinct pair count 3h',
+    'MATCH (a:Q)-[:F]->()-[:F]->()-[:F]->(z) WITH DISTINCT a.k AS x, z.k AS y RETURN count(*) AS c',
+  ],
+  [
+    'P3 two-key count 2h',
+    'MATCH (a:Q)-[:E]->()-[:E]->(z) RETURN a.k AS x, z.k AS y, count(*) AS c',
+  ],
   ['K1 two-key group count', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS x, z.k AS y, count(*) AS c'],
   [
     'K2 two-key WITH no filter',

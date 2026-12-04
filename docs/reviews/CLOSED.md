@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3166: SHIPPED (~1.2-1.4x, TS GQL) — item 3165's key ids (`valueInterner` + `endKeyIds`) extended to item 3025's distinct key-pair count and to the `pairWalks` arms of both it and item 3007: `MATCH (a:Q)-[:E]->()-[:E]->(z) WITH DISTINCT a.k, z.k RETURN count(*)` 92-95 ms -> 67-68 warm (455-462 -> 423-431 cold), the three-hop `F` chain 100-104 -> 81-83 (233-250 -> 215-217), at 200,000 vertices / fanout 8; same answers
+
+### WHAT IT IS
+
+Item 3165's lead said `two-hop-key-pairs.ts` and `distinct-key-pair-projection.ts` interned through `valueKey`. They do
+not: neither calls it, and that half of the lead was WRONG. The real remaining sites were in `chain-fold-levels.ts`
+itself:
+
+- item 3025's distinct pair count kept its own `valueKey` interner and bind-and-evaluate key callbacks, for its
+  two-hop cell count and its `pairWalks` arm;
+- item 3007's `pairWalks` arm (three hops and up) bound and interned by hand rather than through the `keyIds` item
+  3165 built.
+
+All three now take the shared key ids.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds, then three more on the controls)
+
+```text
+                                                       PRE warm / cold        POST warm / cold
+    2h WITH DISTINCT a.k, z.k RETURN count(*)         92.1/461.5 94.6/455.3   67.6/422.9 66.7/431.0
+    3h (F) WITH DISTINCT a.k, z.k RETURN count(*)     99.8/233.2 103.8/249.8  80.9/215.2 83.2/216.9
+    2h a.k, z.k, count(*)  (ctl: unchanged code)      67.8 / 71.2              74.0 / 84.7     <- round 1-2
+                                                      67.3 68.3 68.0           71.2 66.8 68.1  <- rounds 3-5
+    1h a.k, z.k, count(*)  (ctl)                      39.9 40.9 38.4           38.8 45.0 39.3
+```
+
+The two-hop control's 84.7 in round 2 runs code byte-identical in both arms, and three alternated rounds read it flat.
+It is noise, recorded rather than dropped.
+
+### TEETH (`two-key-direct-intern.test.ts`, three cases added, 10 tests)
+
+- The distinct pair count at two hops (labelled) and three (unlabelled, a computed far key).
+- Item 3007's three-hop two-key count.
+- All against the general path.
+
+| Mutant                                         | Failures |
+| ---------------------------------------------- | -------- |
+| distinct two-hop: start and far keys swapped   | 2        |
+| distinct `pairWalks`: far keyed off the start  | 1        |
+| item 3007 `pairWalks`: far keyed off the start | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9131 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3165: SHIPPED (~1.3-1.9x, TS GQL) — item 3007's two-key grouped count interns PRIMITIVE keys without a `valueKey` string (new `valueInterner`, `rows.ts`) and reads a plain `<end>.k` key straight off the vertex (new `end-key-ids.ts`): `MATCH (a:Q)-[:E]->(z) RETURN a.k, z.k, count(*)` 69-74 ms -> 37 warm (293-321 -> 262-282 cold), census 3156's `WITH a.k AS x, z.k AS y, count(*) AS c WHERE c > 5 RETURN count(*)` 70-84 -> 45-57, at 200,000 vertices / 1,200,000 E edges; same rows
 
 ### WHAT THE ROW WAS
@@ -134201,7 +134245,7 @@ built a `valueKey` STRING to intern the result.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9128 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-LEAD, NOT TAKEN: `two-hop-key-pairs.ts` and `distinct-key-pair-projection.ts` intern through `valueKey` the same way,
+~~LEAD, NOT TAKEN~~ TAKEN by item 3166, which found the two named files do NOT call `valueKey` (the real sites were item 3025's rung and the `pairWalks` arms): `two-hop-key-pairs.ts` and `distinct-key-pair-projection.ts` intern through `valueKey` the same way,
 and so does the multi-hop `pairWalks` arm in this rung. `valueInterner` drops in; each needs its own row.
 
 ## Item 3164: SHIPPED (~6x, TS GQL; an equivalent-spelling gap) — `COUNT { p } <op> 0|1` is normalized to `EXISTS { p }` / `NOT EXISTS { p }` (new FIRST pass `normalizeCountSubqueryTest`), and auto-param no longer lifts a literal compared against a subquery: `MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } > 0 RETURN count(*)` 91 ms -> 14.5 warm (180-186 -> 155-158 cold), `… = 0` 87-88 -> 14.2-14.5, matching the `EXISTS` spelling's 14-15, at 200,000 vertices; identical answers. Census 3156's "COUNT{} > 0 filter" row

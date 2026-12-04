@@ -4678,37 +4678,22 @@ export const detectChainDistinctKeyPairCount = (
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const intern = new Map<string, number>();
-    const internOf = (value: unknown): number => {
-      const key = valueKey(value);
-      let id = intern.get(key);
-
-      if (id === undefined) {
-        id = intern.size;
-        intern.set(key, id);
-      }
-
-      return id;
-    };
+    const values: unknown[] = [];
+    // Item 3166: item 3165's interning and direct key reads, shared with item 3007's rung.
+    const keyIds = endKeyIds(
+      {
+        start: { expr: wp.items[sides.indexOf(startVar)].expr, variable: startVar, fn: startFn },
+        far: { expr: wp.items[sides.indexOf(farVar)].expr, variable: farVar, fn: farFn },
+      },
+      env,
+      valueInterner(values),
+      values,
+    );
 
     // Item 3025: EXACTLY two hops, per middle (item 3022's outer product): a key pair is reached exactly when its cell
     // is non-zero, so the distinct count is the number of cells — no (start, far) pair enumeration (2869 ms at 200k).
     if (levels.length === 2) {
-      const cells = twoHopKeyPairCounts(graph, levels, startLabel, {
-        startKey: (v) => {
-          binding.set(startVar, v);
-
-          return internOf(startFn(env));
-        },
-        farKey: (v) => {
-          binding.set(farVar, v);
-
-          return internOf(farFn(env));
-        },
-        keyCount: () => intern.size,
-      });
-
-      return [{ [outName]: cells.length }];
+      return [{ [outName]: twoHopKeyPairCounts(graph, levels, startLabel, keyIds).length }];
     }
 
     const startIds = new Map<number, number>();
@@ -4721,16 +4706,14 @@ export const detectChainDistinctKeyPairCount = (
       let a = startIds.get(s);
 
       if (a === undefined) {
-        binding.set(startVar, order[s]);
-        a = internOf(startFn(env));
+        a = keyIds.startKey(order[s]);
         startIds.set(s, a);
       }
 
       let z = farIds.get(v);
 
       if (z === undefined) {
-        binding.set(farVar, order[v]);
-        z = internOf(farFn(env));
+        z = keyIds.farKey(order[v]);
         farIds.set(v, z);
       }
 
@@ -4856,16 +4839,14 @@ export const detectChainTwoKeyGroupCount = (
       let a = startIds.get(s);
 
       if (a === undefined) {
-        binding.set(startVar, order[s]);
-        a = internOf(startFn(env));
+        a = keyIds.startKey(order[s]);
         startIds.set(s, a);
       }
 
       let z = farIds.get(v);
 
       if (z === undefined) {
-        binding.set(farVar, order[v]);
-        z = internOf(farFn(env));
+        z = keyIds.farKey(order[v]);
         farIds.set(v, z);
       }
 
