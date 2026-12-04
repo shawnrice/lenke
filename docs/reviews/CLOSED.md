@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3091: REFUTED (a suspected wrong answer) + PINNED — chain rungs and a REPEATED node variable: `chainShapeOf` has no variable-distinctness check, but no rung ever sees such a query through `run`. Correctness only, no speed change
+
+### THE SUSPICION (raised by item 3090)
+
+`(a)-->(b)-->(a)` constrains the walk to CLOSE. `chainShapeOf`, the shared admission of the level rungs, checks no
+distinctness of node variables, so a rung could answer such a pattern as an OPEN chain.
+
+### THE FINDING
+
+- Eight shapes, probed against the general path (a vacuous `WHERE` no chain rung takes), are ALL EQUAL: count,
+  `count(DISTINCT)`, sum, grouped, a three-hop closed chain, a repeat at the end (a self-loop), `DISTINCT` rows, a
+  middle `max`.
+- The protection is UPSTREAM and whole-query. `rewrites.ts` builds the rungs' input as
+  `fast = repeatsNodeVariable(source) ? [] : source`. That gate in `core.ts` was added when eight of ten such shapes
+  were found diverging from native, deliberately so that "no rung has to be audited for a hazard it was never written
+  for".
+- A rung CALLED DIRECTLY has no such cover. Item 3090's set rung with its own explicit check removed answers
+  `(a)-[:E]-(b)-[:E]-(c)-[:E]-(a) RETURN count(DISTINCT a)` as 30 against the true 4. Its explicit check stays, and
+  item 3090's route test pins it.
+
+### TEETH (`packages/gql/src/repeated-variable-chain.test.ts`, new, 11 tests)
+
+The eight shapes, plus two undirected closed chains, plus a non-vacuity row (closing changes the answer). The
+two-hop undirected row alone cannot show anything: with edge reuse every vertex with an edge closes `a-b-a`, so the
+closed set IS the reached set. The three-hop row can.
+
+| Mutant                                             | Failures                                   |
+| -------------------------------------------------- | ------------------------------------------ |
+| `repeatsNodeVariable` gate removed (`rewrites.ts`) | 2                                          |
+| item 3090's own repeat check removed               | 0 (redundant through `query`, by the gate) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8484 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3090: SHIPPED (~2,100x, TS GQL) — `MATCH <plain chain with an UNDIRECTED segment> RETURN count(DISTINCT z)` is the reached SET's size, by level-wise set expansion over the CSR tables: `MATCH (a:P)-[:E]-(b:P)-[:E]-(z:P) RETURN count(DISTINCT z)` 37,334-38,329 ms -> 18, at 200,000 nodes / fanout 8; identical counts at full scale. Item 3089's census row
 
 ### WHY A SET, AND NOT A `both` LEVEL
@@ -134173,8 +134207,8 @@ Admitted:
 - AT LEAST ONE undirected segment (all-directed chains keep their rungs);
 - one named type per segment, no edge variable;
 - plain nodes with at most one label name;
-- every named node DISTINCT. `chainShapeOf` does not visibly check this, and a repeated variable constrains the walk.
-  Worth a look in the level rungs;
+- every named node DISTINCT. `chainShapeOf` does not check this, and a repeated variable constrains the walk.
+  ~~Worth a look in the level rungs~~ REFUTED item 3091: `repeatsNodeVariable` keeps every rung off such a query;
 - `RETURN count(DISTINCT <far variable>)` exactly.
 
 ### MEASURED (each row ALONE in its own process)
