@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3130: SHIPPED (~13x, TS Gremlin; MIXED schema) — an edge reduction with NO vertex hop, `V()[.hasLabel(L)].<outE|inE|bothE>(T).values(k).<sum|mean|min|max>()`, from one pass over the type's edge bucket: `V().bothE(E).values(w).mean()` 789-801 ms -> 56-62 at 200,000 vertices / 1.6M edges; identical answers. Found by a NEW census of families the item 3077 census never covered (`packages/native/gremlin-census-3130.ts`)
+
+### THE CHANGE (`edge-step-reduce.ts`, new; tried right after `walkCountReduce` in `run`)
+
+Item 2951's `walkCountReduce` refuses a chain with zero vertex hops, so an edge step directly off `V()` took the
+generic pipeline: two buckets per vertex and a traverser per edge. Now one pass over `edgesByLabel(T)` weights each
+edge by how many times the start set reaches it:
+
+- `outE`: once when its source passes the start label;
+- `inE`: once when its target does;
+- `bothE`: both, so a SELF-LOOP twice, as `bothE()` emits it.
+
+The weighted values go through `walkCountReduce`'s exact `fold`, which declines a float or non-number `sum` / `mean`
+and a `Σ|x|·w > 2^53`. A multi-type edge step is declined, because one bucket would drop the other type.
+
+REACH. An unlabelled `outE(T)` / `inE(T)` is rewritten to `E().hasLabel(T)` before `run` sees it, and that route was
+already fast (`V().inE(E).values(w).sum()` read 61 ms). So the new rung takes `bothE`, any `hasLabel`-started chain,
+and `min` / `max`.
+
+### MEASURED (census row alone, two rounds)
+
+```text
+                                        PRE           POST
+    V().bothE(E).values(w).mean()      801.2 789.4    55.7  61.8
+    out().out().values(n).max() (ctl)    8.7   8.5     8.7   8.8
+```
+
+### TEETH (`packages/gremlin/src/executor/edge-step-reduce.test.ts`, new, 26 tests)
+
+- 24 shapes (3 edge steps × 4 reducers × with / without `hasLabel(Q)`) against the generic pipeline (oracle: an
+  `identity()` after the edge step). Each asserts the rung ANSWERS wherever the plan reaches it.
+- The fixture has self-loops, two edge types, an edge carrying both, a second vertex label, and null / absent /
+  negative values.
+- A float or string value: the rung declines and the two routes agree, errors included.
+- A two-type edge step declines.
+
+| Mutant                               | Failures                                 |
+| ------------------------------------ | ---------------------------------------- |
+| start label ignored                  | 11                                       |
+| label tested on the wrong end        | 7                                        |
+| self-loop counted once under `bothE` | 4                                        |
+| `outE` treated as `bothE`            | 3                                        |
+| a multi-type edge step admitted      | 0, then 1 after adding the two-type test |
+
+### THE REST OF THE NEW CENSUS (each row alone, median of 3, ms)
+
+```text
+    816.3  bothE().values(w).mean()                      TAKEN here (56-62)
+    526.3  out().order().by(n).tail(5)                   OPEN: a full sort for a bounded tail (cf. limit's top-k)
+    318.5  outE().values(w).groupCount()                 OPEN: edge-bucket value tally
+    181.0  where(out().count().is(gt))                   OPEN (spelled as where(out().count()); re-price with a predicate)
+    113.0  optional(out()).values(n).sum()               OPEN
+     82.1  hasLabel(Q).out().hasLabel(Q).count()
+     60.7  inE().values(w).sum()                         already routed via E().hasLabel
+     35.9  not(in()).count()
+     31.0  out().groupCount().by(k)
+     <16   the other eleven rows
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8417 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3129: SHIPPED (~6-7x, TS GQL) — the grouped node count (`detectGroupedNodeCount`) takes ANY key expression that reads only the matched node, not just one property: the degree histogram `MATCH (a:P) RETURN COUNT { (a)-[:E]->() } AS d, count(*) AS c` 82-87 ms -> 14 warm (297-318 -> 166-181 cold), `RETURN a.n % 7 AS d, count(*)` 54-60 -> 10.7 warm (148-161 -> 20-21 cold), at 200,000 vertices; identical rows IN ORDER. Item 3124's census row
 
 ### THE CHANGE (`node-scan.ts`)

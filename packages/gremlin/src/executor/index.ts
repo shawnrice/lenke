@@ -69,6 +69,7 @@ import { applyStep } from './dispatch.js';
 import { edgeFilteredChainCount } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
+import { edgeStepReduce } from './edge-step-reduce.js';
 import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
@@ -3581,7 +3582,8 @@ const fusedHopChainGroupCount = (
   // Item 2951: a hop chain the fused values walk DECLINES (a `both`, or a multi-label hop) under a global
   // `values(k)` reducer, from forward walk counts. Its shape admits only those chains, so it takes nothing the
   // walk answers; handed on from here because `run`'s loop is at its complexity budget.
-  const reduced = walkCountReduce(plan, graph);
+  // Item 3130: an edge step with no vertex hop (`V().bothE(E).values(w).mean()`), from one pass over the edge bucket.
+  const reduced = walkCountReduce(plan, graph) ?? edgeStepReduce(plan, graph);
 
   if (reduced !== undefined) {
     return reduced;
