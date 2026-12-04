@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 /**
- * Item 3101: the one-hop grouped count keyed on the START with a LIVE far label counts each start's matching edges,
+ * Items 3101 / 3102: the one-hop grouped count keyed on the START with a LIVE far label counts each start's matching edges,
  * then gates, keys and adds once. The fixture is MIXED (some vertices lack `P`, others lack `Q`), so no label is
  * vacuous and this arm, not the degree sum, answers. ORACLE: the relationship named and read (`r IS NOT NULL`), which
  * the tally refuses (`relVarInert`).
@@ -13,6 +13,12 @@ import { query } from './index.js';
 const labelsOf = (i: number): string[] => {
   if (i % 5 === 0) {
     return ['Q'];
+  }
+
+  // Item 3102: a NARROW start label (3 of 40 vertices, under `EDGE_DRIVEN_MIN_COVERAGE`), so a cold CSR is declined and
+  // item 3101's bucket walk answers. The broad labels take the CSR arm.
+  if (i === 6 || i === 13 || i === 22) {
+    return ['P', 'R'];
   }
 
   return i % 3 === 0 ? ['P', 'Q'] : ['P'];
@@ -73,6 +79,9 @@ describe('a start-keyed grouped count with a live far label (item 3101)', () => 
     ['MATCH (a:P {k: 1})-[:E]->(z:Q)', undefined, 'a.k AS k, count(*) AS c'],
     ['MATCH (a:P)-[:E]->(z:Q)', undefined, 'a AS a, count(*) AS c'],
     ['MATCH (a:P)<-[:E]-(z:Q)', 'a.n IS NULL', 'a.k AS k, count(*) AS c'],
+    ['MATCH (a:R)-[:E]->(z:Q)', undefined, 'a.k AS k, count(*) AS c'],
+    ['MATCH (a:R)-[:E]->(z:P)', undefined, 'a AS a, count(*) AS c'],
+    ['MATCH (a:P|R)-[:E]->(z:Q)', undefined, 'a.k AS k, count(*) AS c'],
   ];
 
   for (const [match, where, ret] of cases) {

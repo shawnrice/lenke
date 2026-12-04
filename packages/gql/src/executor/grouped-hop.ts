@@ -38,11 +38,12 @@ import type { Adjacency } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
 import { aggregateOverValues, compileExpr, compilePredicate } from './core.js';
 import type { AggFold, CClause, CompiledExpr, Params, Row } from './core.js';
+import { csrFor, csrIsBuilt } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
-import { vacuousLabel } from './labels.js';
+import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { columnName, objectKeyInterner } from './rows.js';
 import { asTruth } from './scalars.js';
 import type { ReachFn } from './shortcuts.js';
@@ -264,6 +265,88 @@ const sameOrNoFarLabel = (
 ): boolean =>
   farLabel === undefined ||
   (farLabel.kind === 'label' && startLabel?.kind === 'label' && startLabel.name === farLabel.name);
+
+/**
+ * Item 3102: item 3101's per-start far count, off the single-type CSR (`csr-cache.ts`) with the far label folded into a
+ * per-vertex mask, so the label is tested |V| times rather than |E|. `undefined` (keep item 3101's bucket walk) when
+ * the far label is absent (that walk is then `set.size`), or when the CSR is cold and the start label is too narrow to
+ * pay for building it: an O(|V| + |E|) build for a few starts is the regression `csrIsBuilt` exists to avoid
+ * (item 2005), and `EDGE_DRIVEN_MIN_COVERAGE` is this file's existing threshold for "broad enough" (item 1941).
+ *
+ * The CSR lists an edge once under its one type, a directed self-loop once, as the bucket does, so the counts agree.
+ */
+const csrFarCounts = (
+  graph: Graph,
+  inward: boolean,
+  types: readonly string[] | undefined,
+  startLabel: LabelExpr | undefined,
+  farLabel: LabelExpr | undefined,
+): { count: (v: Vertex) => number } | undefined => {
+  if (farLabel === undefined || types?.length !== 1) {
+    return undefined;
+  }
+
+  const [type] = types;
+
+  if (!csrIsBuilt(graph, inward, [type])) {
+    const coverage = startLabel === undefined ? 1 : labelCoverage(graph, startLabel);
+
+    if (coverage === undefined || coverage < EDGE_DRIVEN_MIN_COVERAGE) {
+      return undefined;
+    }
+  }
+
+  const { order, idx, off, nbr } = csrFor(graph, inward, [type]);
+  const mask = new Uint8Array(order.length);
+
+  for (let i = 0; i < order.length; i += 1) {
+    mask[i] = matchesLabel(order[i], farLabel) ? 1 : 0;
+  }
+
+  return {
+    count: (v) => {
+      const i = idx.get(v);
+
+      if (i === undefined) {
+        return 0;
+      }
+
+      let n = 0;
+      const end = off[i + 1];
+
+      for (let k = off[i]; k < end; k += 1) {
+        n += mask[nbr[k]];
+      }
+
+      return n;
+    },
+  };
+};
+
+/**
+ * Item 3102: the per-start far count item 3101's arm asks for, built on first use so a run that never reaches that arm
+ * (a far key, a pair test, an undirected hop) never pays for the CSR or the mask.
+ */
+const farCounter = (
+  graph: Graph,
+  inward: boolean,
+  types: readonly string[] | undefined,
+  startLabel: LabelExpr | undefined,
+  farLabel: LabelExpr | undefined,
+): ((
+  v: Vertex,
+  direct: { readonly set: ReadonlySet<Edge>; readonly forward: boolean },
+) => number) => {
+  let csr: { count: (v: Vertex) => number } | undefined | null = null;
+
+  return (v, direct) => {
+    if (csr === null) {
+      csr = csrFarCounts(graph, inward, types, startLabel, farLabel);
+    }
+
+    return csr === undefined ? countFarMatches(direct, farLabel) : csr.count(v);
+  };
+};
 
 /** Item 3101: how many edges of a directed bucket lead to a far node carrying `farLabel` (any, when it is absent). */
 const countFarMatches = (
@@ -501,6 +584,9 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     // Item 3097: the two-end `WHERE`, evaluated per edge with BOTH ends bound, after the label and the inline gate (the
     // general path's order: matching, then the clause `WHERE`).
     const env = { binding, params, graph };
+    // Item 3102: item 3101's per-start count, read off the CSR with the far label tested once per VERTEX (a mask)
+    // rather than once per edge.
+    const farCount = farCounter(graph, !out, types, startLabel, farPb);
     const pairHolds =
       pair === undefined
         ? undefined
@@ -611,7 +697,7 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
         // cannot move: the start's group is first touched by this start either way, and a gate is still evaluated
         // only when the start has a row.
         if (onStart && pairHolds === undefined) {
-          const n = countFarMatches(direct, farPb);
+          const n = farCount(v, direct);
 
           if (n > 0 && (gate === undefined || gate(v, binding, params, graph))) {
             add(keyOf(v), n, v);

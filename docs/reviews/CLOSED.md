@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3102: SHIPPED (~4.3x warm, TS GQL; the REAL-SCHEMA arm) — item 3101's per-start far count is read off the single-type CSR with the far label folded into a per-vertex mask: `MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(*)` 183-188 ms -> 42-49 warm on a MIXED schema, at 200,000 nodes / fanout 8; `WITH a, count(*) AS d RETURN avg(d)` 292-300 -> 124-136 through item 2977's prefix; cold first runs not worse (264-278 -> 235-247); rows identical IN ORDER to the pre-change engine
+
+### THE CHANGE (`grouped-hop.ts`, `csrFarCounts` / `farCounter`)
+
+Item 3101 left ~185 ms of `labels.has` on 1.6M far endpoints, testing one far label once per EDGE. The CSR for the
+hop's one type (`csrFor`, already cached per topology) gives each start's neighbours as an `Int32Array` range. A
+`Uint8Array` mask of the far label is built once per run, so the label is tested |V| times instead of |E|, and a
+start's count is the sum of the mask over its range.
+
+- The CSR lists an edge once under its one type, and a directed self-loop once, exactly as the bucket does, so the
+  counts agree.
+- Starts are still visited in `candidateVertexSource` order and gated, keyed and added exactly as in item 3101, so
+  group order cannot move.
+- The counter is built on FIRST USE (`farCounter`), so a run that never reaches the arm (a far key, a pair test, an
+  undirected hop) pays nothing.
+
+GUARDED ON THE BUILD, NOT THE STRUCTURE (item 2005's rule). A cold CSR is an O(|V| + |E|) build, a loss for a narrow
+start. So it is taken cold only when the start label's coverage is at least `EDGE_DRIVEN_MIN_COVERAGE` (0.4, item
+1941's constant), and warm (`csrIsBuilt`) always. `(a:Q)`, at 1/3 coverage and cold, keeps the bucket walk at 72-81 ms
+in BOTH arms.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                       PRE cold / warm             POST cold / warm
+    (a:P)-[:E]->(z:P) RETURN a.k, count(*)          263.6/186.6  270.7/183.2     234.6/41.6  245.3/43.1
+    (a)-[:E]->(z:P)   RETURN a.k, count(*)          264.8/184.6  277.7/188.2     238.2/48.5  246.7/46.4
+    (a:Q)-[:E]->(z:P) ... (narrow start, declined)  147.9/74.7   148.9/72.4      155.0/75.4  150.6/81.0
+    (a:P)-[:E]->(z:P) RETURN z.k, ...  (ctl)        254.0/35.6   268.7/35.1      247.4/30.3  270.3/35.7
+    ... WITH a, count(*) AS d RETURN avg(d)         369.2/292.4  390.5/299.8     365.9/135.9 304.4/124.4
+```
+
+Each arm was asserted by counting `csrFarCounts` in the file: 0 in PRE, 2 in POST.
+
+### TEETH (`grouped-hop-start-count.test.ts`, extended to 10 tests)
+
+Adds a NARROW start label `R` (3 of 40 vertices), a narrow label to an element key, and a disjunction `P|R`. Mutants,
+16G cap:
+
+| Mutant             | Failures                                                                   |
+| ------------------ | -------------------------------------------------------------------------- |
+| mask ignored       | 9                                                                          |
+| range short by one | 9                                                                          |
+| wrong direction    | 9                                                                          |
+| CSR never used     | 0, expected: answer-equivalent by design; the timing above is its evidence |
+
+ORDER: pre vs post on 9 identical query texts (item 3101's six plus the three new shapes), IDENTICAL.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8679 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3101: SHIPPED (~1.65x, TS GQL; the REAL-SCHEMA arm) + a MIXED-mode census — a start-keyed one-hop grouped count with a LIVE far label counts each start's matching edges, then gates, keys and adds once: `MATCH (a:P)-[:E]->(z:P) RETURN a.k, count(*)` 319-331 ms -> 194-205 with `P` non-vacuous, at 200,000 nodes / fanout 8; rows identical IN ORDER to the pre-change engine
 
 ### THE MIXED CENSUS (`gql-census-3089.ts`, new `MIXED=1`: one isolated vertex without `P`, no answer moves)
@@ -134190,7 +134241,7 @@ when the start has a row, as the general path evaluates it only on a row.
     (a:P)-[:E]->(z:P) RETURN z.k, count(*)  (ctl)      33.4 /  34.3       33.6 /  33.9
 ```
 
-NEXT, PRICED NOT TAKEN: the remaining ~195 ms is the per-edge `labels.has` on 1.6M far nodes. Per-start counts could
+~~NEXT, PRICED NOT TAKEN~~ TAKEN by item 3102 (185 -> 45 ms warm): the remaining ~195 ms is the per-edge `labels.has` on 1.6M far nodes. Per-start counts could
 come from the CSR with a far-label mask (the far-keyed twin's route, 34 ms), then be added walking starts in
 CANDIDATE order so first-seen order holds. Multi-type deduplication needs checking first.
 
