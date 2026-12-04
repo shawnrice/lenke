@@ -22,7 +22,7 @@ import {
   hopThenHasExistence,
   singleHopExistence,
 } from './sub-plan-existence.js';
-import { bare, headOf } from './walk-count-reduce.js';
+import { bare, fold, headOf, type Reducer } from './walk-count-reduce.js';
 
 type Hops = NonNullable<ReturnType<typeof hopsOf>>;
 
@@ -299,8 +299,72 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   return [total];
 };
 
+/**
+ * Item 3084: `<hops>.where|filter(<per-vertex test>).values(k).sum|mean|min|max()` — the reached vertices' values, each
+ * weighted by its walks `C(v)` when it passes the test, through `walkCountReduce`'s exact `fold`: safe integers with
+ * `Σ|x|·C ≤ 2^53` for sum / mean, primitives without `-0` for min / max, and `undefined` (the generic pipeline)
+ * for anything it cannot answer exactly. `out().where(out().count().is(gt(5))).values(n).sum()` read 979 ms at 200,000
+ * vertices / fanout 8.
+ */
+const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
+
+const degreeWhereReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const [filter, read, last] = steps.slice(-3);
+
+  if (
+    head === undefined ||
+    steps.length < head.next + 4 ||
+    last === undefined ||
+    !REDUCERS.has(last.kind) ||
+    !bare(last) ||
+    read?.kind !== 'values' ||
+    read.keys.length !== 1 ||
+    (filter?.kind !== 'where' && filter?.kind !== 'filter') ||
+    !('plan' in filter)
+  ) {
+    return undefined;
+  }
+
+  const hops = hopsOf(plan, head.next, steps.length - 3);
+  const test = hops === undefined ? undefined : vertexTestOf(filter.plan, graph);
+
+  if (hops === undefined || test === undefined) {
+    return undefined;
+  }
+
+  const dense = denseWeights(graph, head.label, hops);
+  const vtx: Vertex[] = [];
+  const kept: number[] = [];
+  const pairs = dense === undefined ? walkWeights(graph, head.label, hops) : denseEntries(dense);
+
+  for (const [v, w] of pairs) {
+    if (test(v) === true) {
+      vtx.push(v);
+      kept.push(w);
+    }
+  }
+
+  return fold(vtx, Float64Array.from(kept), read.keys[0], last.kind as Reducer);
+};
+
+const denseEntries = function* (dense: {
+  vtx: readonly Vertex[];
+  ways: Float64Array;
+}): Iterable<readonly [Vertex, number]> {
+  for (let slot = 0; slot < dense.vtx.length; slot += 1) {
+    if (dense.ways[slot] !== 0) {
+      yield [dense.vtx[slot], dense.ways[slot]];
+    }
+  }
+};
+
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
-  const zeroHop = zeroHopWhereCount(plan, graph) ?? optionalFilteredCount(plan, graph);
+  const zeroHop =
+    zeroHopWhereCount(plan, graph) ??
+    optionalFilteredCount(plan, graph) ??
+    degreeWhereReduce(plan, graph);
 
   if (zeroHop !== undefined) {
     return zeroHop;

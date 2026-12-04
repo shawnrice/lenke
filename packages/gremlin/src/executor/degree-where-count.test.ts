@@ -14,19 +14,25 @@ import {
   filter,
   gt,
   gte,
+  effectivePlan,
   has,
   hasLabel,
   identity,
   in_,
   is,
   lt,
+  max,
+  mean,
+  min,
   neq,
   optional,
   not,
   out,
   outE,
+  sum,
   toArray,
   traversal,
+  values,
   where,
   within,
 } from '../index.js';
@@ -296,6 +302,103 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
 
             expect(degreeWhereCount(fast, g)).toBeDefined();
             expect(toArray(fast, g)).toEqual(toArray(slow, g));
+          });
+        }
+      }
+    }
+  }
+});
+
+describe('item 3084: <hops>.where(<per-vertex test>).values(k).<reducer>() from walk weights', () => {
+  const graphOf = (mode: 'int' | 'float' | 'string' | 'zero'): Graph => {
+    const g = new Graph();
+
+    for (let i = 0; i < 30; i += 1) {
+      const props: Record<string, unknown> = { k: i % 3 };
+
+      if (i % 7 !== 3) {
+        if (mode === 'int') {
+          props.n = i * 5 - 40;
+        } else if (mode === 'float') {
+          props.n = 0.1 * i + 1e15 * ((i % 3) - 1);
+        } else if (mode === 'string') {
+          props.n = i % 4 === 0 ? `s${i}` : i;
+        } else {
+          props.n = i % 2 === 0 ? 0 : -0;
+        }
+      }
+
+      if (i % 11 === 5) {
+        props.n = null;
+      }
+
+      g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: props });
+    }
+
+    let e = 0;
+    const edge = (from: number, to: number): void => {
+      e += 1;
+      g.addEdge({
+        id: `e${e}`,
+        from: g.getVertexById(`v${from}`)!,
+        to: g.getVertexById(`v${to}`)!,
+        labels: ['E'],
+        properties: {},
+      });
+    };
+
+    for (let i = 0; i < 26; i += 1) {
+      edge(i, (i * 7 + 3) % 26);
+
+      if (i % 3 !== 0) {
+        edge(i, (i * i + 5) % 26);
+      }
+    }
+
+    edge(4, 4);
+    edge(6, 9);
+    edge(6, 9);
+
+    return g;
+  };
+
+  const filters: [string, () => ReturnType<typeof out>][] = [
+    ['where(out(E).count().is(gt(1)))', () => where(traversal(out('E'), count(), is(gt(1))))],
+    ['where(out(E))', () => where(traversal(out('E')))],
+    ['filter(in(E).has(k,1))', () => filter(traversal(in_('E'), has('k', 1)))],
+  ];
+  const reducers = [
+    ['sum', sum],
+    ['mean', mean],
+    ['min', min],
+    ['max', max],
+  ] as const;
+  const outcome = (g: Graph, t: ReturnType<typeof traversal>): unknown => {
+    try {
+      return toArray(t, g).map((x) => (Object.is(x, -0) ? '-0' : x));
+    } catch (error) {
+      return `raised: ${String(error)}`;
+    }
+  };
+
+  for (const mode of ['int', 'float', 'string', 'zero'] as const) {
+    const g = graphOf(mode);
+
+    for (const [pn, prefix] of [
+      ['out(E)', () => [out('E')]],
+      ['both(E).out(E)', () => [both('E'), out('E')]],
+    ] as const) {
+      for (const [fn, f] of filters) {
+        for (const [rn, reducer] of reducers) {
+          test(`[${mode}] V().${pn}.${fn}.values(n).${rn}()`, () => {
+            const fast = traversal(V(), ...prefix(), f(), values('n'), reducer());
+            const slow = traversal(V(), ...prefix(), f(), identity(), values('n'), reducer());
+
+            expect(outcome(g, fast)).toStrictEqual(outcome(g, slow));
+
+            if (mode === 'int') {
+              expect(degreeWhereCount(effectivePlan(fast, g, false), g)).toBeDefined();
+            }
           });
         }
       }

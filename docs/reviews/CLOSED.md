@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3084: SHIPPED (~22x, TS Gremlin) — `<vertex hops>.where|filter(<per-vertex test>).values(k).sum|mean|min|max()` folds the reached vertices' values, each weighted by its walks when it passes the test, through `walkCountReduce`'s exact `fold`: `out().where(out().count().is(gt(5))).values(n).sum()` 957-996 ms -> 41-45, `.mean()` 960-974 -> 41-44, `.max()` 980-1,004 -> 41-46, at 200,000 vertices / fanout 8; identical values. A float sum DECLINES (984-1,016 either way). Item 3077's census row
+
+### THE CHANGE (`degreeWhereReduce`, `packages/gremlin/src/executor/degree-where-count.ts`)
+
+Item 3016's `degreeWhereCount` summed `C(v)` over the reached vertices passing item 3028's per-vertex test
+(`vertexTestOf`: a degree test, an adjacency existence, an existence with `has` filters) under a `count()` tail. A
+`values(k).<reducer>()` tail is now that same test masking the walk weights, handed to `walkCountReduce`'s exported
+`fold`. `fold` carries the exactness gate: safe integers with `Σ|x|·C ≤ 2^53` for sum / mean, primitives without `-0`
+for min / max, and `undefined` otherwise. On `undefined` the generic pipeline answers, so a float sum is never
+re-associated (item 1311's rule).
+
+### MEASURED (median of 3 warm reps, each row ALONE in its own process, two rounds)
+
+```text
+                                                               PRE (r1 / r2)     POST (r1 / r2)
+    out().where(out().count().is(gt(5))).values(n).sum()       995.6 / 956.5     45.3 / 40.7
+    out().where(...).values(n).mean()                          974.3 / 959.5     40.9 / 43.6
+    out().where(...).values(n).max()                          1004.0 / 979.6     41.0 / 46.1
+    out().where(...).values(f).sum()  (float: declines)        992.5 / 1010.9  1015.6 / 983.9
+```
+
+### TEETH (`degree-where-count.test.ts`, 96 new tests)
+
+Four fixtures: integers (asserted TAKEN), floats (must decline), strings beside numbers (`sum` raises, `min` / `max`
+compare), and signed zeros (must decline). Two prefixes × three filters (a degree test, an existence, `in().has(...)`)
+× four reducers. Each is compared against an `identity()` before `values`, the `-0` spelled out.
+
+Mutants, 16G cap:
+
+| Mutant               | Failures |
+| -------------------- | -------- |
+| test ignored         | 18       |
+| walk weights ignored | 12       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 8061 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3083: SHIPPED (16-17x, TS Gremlin) — the dense walk weights (`denseWeights`, and the first-seen-ordered `denseOrderedWeights`) take `both` hops as the out table then the in table: `both().both().groupCount().by(k)` 1,600-1,652 ms -> 89-94, `both().choose(has(k,1), out().out(), both()).count()` 816-836 -> 51-53, at 200,000 vertices / fanout 8; identical answers, keys in order. The gap items 3077 and 3082 both left
 
 ### THE CHANGE (`degree-where-count.ts`, `element-group-count.ts`)
@@ -134404,7 +134441,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
       23.4  out().out().order().by(n,desc).limit(10).values(n)
      207.5  out().out().values(n).dedup().count()
    14046.4  both().both().groupCount().by(k)                  TAKEN here (1,600)
-     979.4  out().where(out().count().is(gt(5))).values(n).sum()
+     979.4  out().where(out().count().is(gt(5))).values(n).sum()   TAKEN item 3084 (43)
       10.5  repeat(out()).times(3).values(n).max()
      167.9  outE().inV().values(n).sum()
      248.7  coalesce(out(), in()).values(n).max()
