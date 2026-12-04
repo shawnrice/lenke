@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3110: SHIPPED (~2.3x warm, TS GQL; MIXED schema) — item 3108/3109's CSR scan, keyed on the FAR end, turns matches into per-far-vertex WEIGHTS plus a FIRST-MATCH list, and bumps each group once per listed vertex: `MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN z.k, count(*)` 99-102 ms -> 43-44 warm, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3109's "OPEN, PRICED NOT TAKEN"
+
+### THE CHANGE (`key-equality-tally.ts`)
+
+The far-keyed scan bumped a group per matching edge, about 800k for an order comparison. Now each match adds to
+`weights[z]`, and a far vertex is appended to `firstSeen` on its first match. The scan meets matches in the per-edge
+walk's order, so a group's first-seen member is its EARLIEST entry in `firstSeen`. One bump per entry, in that order,
+opens every group first-seen (the pinned contract) with its first-seen representative and adds the weight.
+
+No discovery walk is needed, unlike item 3106: there the counts came from CSR sums with no order, while here the
+scan itself is the walk.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; PRE = item 3109)
+
+```text
+                                                       PRE cold / warm            POST cold / warm
+    WHERE a.n > z.n RETURN z.k, count(*)            303.6/102.4  290.1/99.0      250.1/42.7  239.0/44.3
+    WHERE a.k = z.k RETURN z.k, count(*)            231.4/24.8   209.8/25.0      201.1/26.3  198.4/26.7
+    WHERE a.n > z.n RETURN a.k  (start-keyed)        34.4 32.3 42.5 34.9 32.1    43.6 36.9 35.4 36.1 36.0   (5 alternated rounds, warm)
+```
+
+The start-keyed row's loop work is unchanged. Its first two rounds read 37-44 against 32-34, and three more
+alternated rounds put PRE at 32.1-42.5 and POST at 35.4-36.1: noise, as item 3109's own 34-44 spread for this row
+already showed.
+
+### TEETH (`key-equality-tally.test.ts`, its far-keyed in-order cases)
+
+| Mutant                                    | Failures |
+| ----------------------------------------- | -------- |
+| groups opened in vertex order             | 3        |
+| groups opened in reverse first-seen order | 3        |
+| weight 1 per far vertex                   | 3        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8778 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3109: SHIPPED (~13x start-keyed, ~4.7x far-keyed, warm, TS GQL; MIXED schema) — item 3108's CSR scan takes the four ORDER comparisons (`WHERE a.n > z.n`, either spelling) on per-vertex doubles, and a start-keyed tally counts then adds once: `MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN a.k, count(*)` 468-473 ms -> 33-44 warm, `… RETURN z.k, count(*)` 450-487 -> 94-103, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3108's "STILL OPEN" and item 3089's census row
 
 ### THE CHANGE (`key-equality-tally.ts`)
@@ -134180,7 +134216,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
 The equality row's remaining +1-4 ms is inside its own spread: item 3108 measured it at 22.5-27.9.
 
-OPEN, PRICED NOT TAKEN: the FAR-keyed order count (94-103) still bumps a group per matching edge, about 800k. Item
+~~OPEN, PRICED NOT TAKEN~~ TAKEN by item 3110 (100 -> 44 ms warm): the FAR-keyed order count (94-103) still bumps a group per matching edge, about 800k. Item
 3106's weights (per far vertex: the number of starts passing the comparison) with a discovery walk for order would
 take it.
 

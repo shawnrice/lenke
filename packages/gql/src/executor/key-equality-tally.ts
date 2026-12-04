@@ -204,6 +204,13 @@ export const tallyKeyEquality = (t: KeyEqualityTally): boolean => {
     }
   }
 
+  // Item 3110: keyed on the FAR end, matches become per-far-vertex WEIGHTS plus the far vertices in FIRST-MATCH order.
+  // The scan meets matches in the per-edge walk's order, so a group's first-seen member is its earliest entry in
+  // `firstSeen`: one bump per entry, in that order, opens every group first-seen with its first-seen representative
+  // and adds its weight. A bump per matching edge (about 800k for an order comparison) was most of the cost.
+  const weights = onStart ? undefined : new Int32Array(order.length);
+  const firstSeen: number[] = [];
+
   for (const s of candidateVertexSource(graph, startLabel)) {
     const i = idx.get(s);
     const want = i === undefined ? Number.NaN : startIds[i];
@@ -223,10 +230,14 @@ export const tallyKeyEquality = (t: KeyEqualityTally): boolean => {
         holds(want, farIds[z]) &&
         (masked || farLabel === undefined || matchesLabel(order[z], farLabel))
       ) {
-        if (onStart) {
+        if (weights === undefined) {
           n += 1;
         } else {
-          add(keyOf(order[z]), 1, order[z]);
+          if (weights[z] === 0) {
+            firstSeen.push(z);
+          }
+
+          weights[z] += 1;
         }
       }
     }
@@ -234,6 +245,10 @@ export const tallyKeyEquality = (t: KeyEqualityTally): boolean => {
     if (n > 0) {
       add(keyOf(s), n, s);
     }
+  }
+
+  for (const z of weights === undefined ? [] : firstSeen) {
+    add(keyOf(order[z]), weights![z], order[z]);
   }
 
   return true;
