@@ -31,6 +31,8 @@ const H2 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) ';
 const H3 = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)-[:E]->(z:P) ';
 const rows: [string, string][] = [
   ['2h middle WHERE b.k = 1 count', `${H2}WHERE b.k = 1 RETURN count(*) AS c`],
+  ['2h middle WHERE b.k = 1 count(z)', `${H2}WHERE b.k = 1 RETURN count(z) AS c`],
+  ['2h far WHERE z.k = 1 count', `${H2}WHERE z.k = 1 RETURN count(*) AS c`],
   ['3h count(*)', `${H3}RETURN count(*) AS c`],
   ['3h z.k, count(*)', `${H3}RETURN z.k AS k, count(*) AS c`],
   ['1h a.k, z.k, count(*)', `${H1}RETURN a.k AS j, z.k AS k, count(*) AS c`],

@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3098: SHIPPED (~11x, TS GQL) — a chain `count(*)` with a MIDDLE-node `WHERE` is answered by the far fold as `count(<far>)`: `MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE b.k = 1 RETURN count(*)` 370-396 ms -> 33, at 200,000 nodes / fanout 8; identical counts. The `count(z)` spelling (normalized to `count(*)` by item 3042) gains the same: 385-390 -> 33-40 measured ALONE. Item 3089's census row
+
+### THE CHANGE (`starAsFarCount`, `rewrites.ts`, end of the `chainStarCount` chain)
+
+Over a NON-OPTIONAL `MATCH` the far node is bound in every row and a node is never null, so `count(*)` equals
+`count(<far>)`. The far fold takes a middle-node gate (items 2999 / 3000); the star rungs do not. The rewrite swaps the
+item and hands the clauses to `detectChainFoldLevels`, keeping the column name through an alias.
+
+TWO PLACEMENTS FAILED FIRST:
+
+- In `chainFoldLevels`, it was never consulted: `countShortcut` answers `count(*)` before that slot, slowly (still 384
+  ms).
+- In `chainStarCount` with no narrowing, it took EVERY chain `count(*)`, including the unfiltered, gated and index-seeded
+  counts that `countShortcut` serves with seeding and selectivity this fold lacks. That broke 24 GQL tests (items
+  179 / 181 / 2194's route pins, grouped `GROUP BY` counts) and 2 native ones.
+
+It is now narrowed to exactly its case: two segments or more, no `GROUP BY` / sort / window, and a `WHERE` reading a
+MIDDLE node.
+
+A MISREAD CONTROL: the `count(z)` twin first read 8 ms, so it looked as if the fold already served it. That was
+in-sweep warm state left by the preceding row. ALONE it read 385-390 before this item, because item 3042 normalizes
+`count(z)` to `count(*)`.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                PRE (r1 / r2)     POST (r1 / r2)
+    2h WHERE b.k = 1 RETURN count(*)           395.6 / 369.5      33.4 / 33.0
+    2h WHERE b.k = 1 RETURN count(z)           384.9 / 390.2      32.5 / 39.9   (3 rounds; also 385.8 / 34.0)
+    3h RETURN count(*)  (ctl, unfiltered)       15.3 /  14.3      14.6 / 15.3
+```
+
+### TEETH (`packages/gql/src/star-as-far-count.test.ts`, new, 6 tests)
+
+Middle gates at two and three hops, a middle plus far gate, a null-testing gate, a reversed hop, and an UNALIASED
+`count(*)`. The oracle reads a relationship variable, which the level rungs refuse.
+
+Mutants, 16G cap:
+
+| Mutant                               | Failures                                                                                                                                                                           |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `count(DISTINCT far)`                | 5                                                                                                                                                                                  |
+| the middle-`WHERE` narrowing dropped | 0 in this file, 24 in the gql suite (the broad first draft)                                                                                                                        |
+| alias not kept                       | 0, redundant: an unaliased computed item is named `expr` either way (item 2919's rule), so `count(*)` and `count(z)` share the column name. The alias stays as the stated contract |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8669 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3097: SHIPPED (~2.7x, TS GQL) — the one-hop grouped count tally takes a clause `WHERE` reading BOTH ends, as a per-edge pair test: `MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN a.k, count(*)` 799-839 ms -> 310-313, `WHERE a.k = z.k RETURN z.k, count(*)` 766-788 -> 270-277, at 200,000 nodes / fanout 8; rows identical IN ORDER to the pre-change engine on the probed shapes. Item 3089's census row
 
 ### THE CHANGE (`grouped-hop.ts`)
@@ -134562,7 +134610,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
      913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433)
      836.8  1h WHERE a.n > z.n a.k count             TAKEN item 3097 (311)
      418.0  1h count(DISTINCT a.k + z.k)             OPEN
-     387.8  2h middle WHERE b.k = 1 count            OPEN
+     387.8  2h middle WHERE b.k = 1 count            TAKEN item 3098 (33)
      359.2  1h r.w, count(*)                         OPEN
      everything else                               < 200
 ```

@@ -3425,6 +3425,88 @@ const propertySortedRows = (
 // time its only production caller was unreachable. An export-for-testing keeps a function's
 // COVERAGE alive independently of whether anything still calls it.)
 /** Two rows functions tried in order: the second runs when the first is absent or declines at run time (`null`). */
+/**
+ * Item 3098: `MATCH <chain> [WHERE …] RETURN count(*)` handed to the far fold as `count(<far variable>)`. Over a NON-
+ * OPTIONAL `MATCH` the far node is bound in every row and a node is never null, so the two counts are equal. The fold
+ * takes a middle-node `WHERE` (items 2999 / 3000), which the star count declines: `WHERE b.k = 1 RETURN count(*)`
+ * read 388 ms at two hops over 200,000 nodes / fanout 8 while the `count(z)` spelling read 8.4. The column keeps the
+ * `count(*)` item's own name through an alias.
+ */
+const starAsFarCount = (clauses: readonly Clause[]): RowsFn | null => {
+  const [m, ret] = clauses;
+
+  if (
+    clauses.length !== 2 ||
+    m.kind !== 'match' ||
+    m.optional ||
+    m.patterns.length !== 1 ||
+    ret.kind !== 'return'
+  ) {
+    return null;
+  }
+
+  const { items, groupBy, orderBy, skip, limit } = ret.projection;
+  const [item] = items;
+  const [pattern] = m.patterns;
+  const far = pattern.segments.at(-1)?.node.variable;
+  // ONLY a `WHERE` reading a MIDDLE node: every other chain `count(*)` (unfiltered, start- or far-gated, seeded by an
+  // index) has its own rung through `countShortcut`, with seeding and selectivity this fold does not have (items 179,
+  // 181, 2194). A first draft without this took them all and broke 24 of their tests.
+  const middles = new Set(
+    pattern.segments
+      .slice(0, -1)
+      .flatMap((seg) => (seg.node.variable === undefined ? [] : [seg.node.variable])),
+  );
+  const readsMiddle =
+    m.where !== undefined && [...freePredicateVars(m.where)].some((name) => middles.has(name));
+
+  if (
+    items.length !== 1 ||
+    !readsMiddle ||
+    pattern.segments.length < 2 ||
+    groupBy !== undefined ||
+    (orderBy?.length ?? 0) > 0 ||
+    skip !== undefined ||
+    limit !== undefined ||
+    far === undefined ||
+    item.expr.kind !== 'func' ||
+    item.expr.name !== 'count' ||
+    !item.expr.star ||
+    item.expr.distinct
+  ) {
+    return null;
+  }
+
+  const swapped: Clause = {
+    ...ret,
+    projection: {
+      ...ret.projection,
+      items: [
+        {
+          ...item,
+          alias: item.alias ?? columnName(item.expr),
+          expr: {
+            kind: 'func',
+            name: 'count',
+            args: [{ kind: 'var', name: far }],
+            distinct: false,
+            star: false,
+          },
+        },
+      ],
+    },
+  };
+  const both = [m, swapped];
+
+  return detectChainFoldLevels(both, both.map(compileClause));
+};
+
+/** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
+const declineAsUndefined = (
+  rung: RowsFn | null,
+): ((...args: Parameters<RowsFn>) => NonNullable<ReturnType<RowsFn>> | undefined) | null =>
+  rung === null ? null : (graph, params) => rung(graph, params) ?? undefined;
+
 const orRows = (first: RowsFn | null, second: RowsFn | null): RowsFn | null => {
   if (first === null) {
     return second;
@@ -3600,7 +3682,10 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
         detectChainPairPredicateCount(fast, clauses),
       ) ??
       // Item 3018: a WHERE reading only the last hop's two endpoints, per weighted last-hop edge.
-      detectLastHopPairCount(fast, clauses),
+      detectLastHopPairCount(fast, clauses) ??
+      // Item 3098: a lone `count(*)` the rungs above decline (a middle-node `WHERE`) as the fold's `count(<far>)`.
+      // HERE, not in `chainFoldLevels`: `countShortcut` is consulted before that slot and answered it slowly.
+      declineAsUndefined(starAsFarCount(fast)),
     // Item 2998: one aggregate over an expression of BOTH ends, per distinct (start, far) pair, AHEAD of the path-walk
     // twin that answered it; a run-time bail (a non-number) falls back to that twin, not past it. In this slot, not
     // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep
