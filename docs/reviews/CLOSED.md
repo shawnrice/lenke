@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3169: SHIPPED (~7.6x, TS Gremlin; an equivalent-spelling gap) — `map(P)` is normalized to `local(P)` when `P` ends in a bare `count()` or `fold()` (new pass `normalizeMapOneToLocal`, first in `normalizePlanForRun`): `map(out().count()).sum()` 188-190 ms -> 24.5-25.2 warm (194-241 -> 53-64 cold), and `.max()` 190-192 -> 24-25, the `local` spelling's cost, at 200,000 vertices / fanout 8; identical answers. Census 3168's row
+
+### THE IDENTITY
+
+`mapStep` runs `P` over the one traverser and keeps its FIRST result; `localStep` keeps ALL of them. A bare `count()`
+or `fold()` emits exactly ONE value per input (an empty sub-stream counts 0 and folds to `[]`), so "first" and "all"
+are the same value.
+
+Every other ending is left alone. `values(n).sum()` over an empty stream, a bare `out()`, or a reducer followed by
+another step may emit zero or several values.
+
+The `local(<degree>)` rungs key on `local`, so the `map` spelling reached none of them. Census 3168's note compared it
+with `local(…).max()` (25), and the like-for-like `local(out().count()).sum()` reads 24.5-25.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                         PRE warm / cold          POST warm / cold
+    map(out().count()).sum()            188.4/193.8 190.3/240.8   24.5/52.5  25.2/63.8
+    map(out().count()).max()            190.3/195.8 191.9/193.0   24.7/54.2  24.0/53.4
+    local(out().count()).sum()  (ctl)    24.5/51.3   25.0/51.2    24.7/52.1  24.9/60.2
+```
+
+The Gremlin spelling probe gained the pair; it reads 62.6 against 62.8 ms, with identical answers.
+
+### TEETH (`packages/gremlin/src/executor/map-one-to-local.test.ts`, new, 6 tests)
+
+- Five shapes against an `identity()` after the reducer, which keeps `map` (asserted): `count` with `sum` / `max`,
+  bare, two hops under a label, and `fold`.
+- Each asserts that the normalized plan has no `map` left.
+- The fixture has vertices with NO out edges, two edge types and self loops.
+- Three shapes must not normalize.
+
+| Mutant        | Failures                                                                                                  |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| any `map`     | 7                                                                                                         |
+| any last step | 7                                                                                                         |
+| pass off      | 5 (it SURVIVED the first cut: `not.toBe(mk(false))` compared two freshly built plans and was always true) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8573 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3168: SHIPPED (~115x, TS Gremlin; an equivalent-spelling gap) + a NEW Gremlin census — `properties(k…).value()` is normalized to `values(k…)` (new pass `normalizePropertiesValue`, first in `normalizePlanForRun`): `out().properties(n).value().sum()` 617-644 ms -> 5.2-5.3 warm (611-615 -> 191-214 cold), the `values(n)` spelling's own cost, at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/gremlin-census-3168.ts`
 
 ### THE IDENTITY (probed, not assumed)
@@ -134205,7 +134247,7 @@ The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with id
     625.2 / 595.8   out().properties(n).value().sum()                 TAKEN here (5)
     393.5 / 333.1   local(out().values(n).sum()).mean()               OPEN
     333.2 / 469.0   out().values(n).math(_ * 2).sum()                 OPEN
-    190.2 / 267.8   map(out().count()).sum()                          OPEN (local(out().count()).max() is 25)
+    190.2 / 267.8   map(out().count()).sum()                          TAKEN item 3169 (25)
     172.2 / 170.1   out().skip(10).count()                            OPEN (range(5,105).count() is 0.1)
     137.2 / 183.9   outE().values(w).groupCount()                     OPEN
      52.5 / 103.3   outE().has(w, 3).count()

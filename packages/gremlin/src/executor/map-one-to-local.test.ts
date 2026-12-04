@@ -1,0 +1,100 @@
+/**
+ * Item 3169: `map(P)` is normalized to `local(P)` when `P` ends in a bare `count()` / `fold()` (exactly one value per
+ * input). ORACLE: an `identity()` after the reducer, so `P` no longer ends in one and `map` runs as written. The fixture
+ * has vertices with NO out edges (an empty sub-stream counts 0 and folds to `[]`), two edge types, and self loops.
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { Graph } from '@lenke/core';
+
+import {
+  V,
+  count,
+  fold,
+  hasLabel,
+  identity,
+  map,
+  max,
+  normalizePlanForRun,
+  out,
+  sum,
+  toArray,
+  traversal,
+  values,
+} from '../index.js';
+import { normalizeMapOneToLocal } from './map-one-to-local.js';
+
+const build = (): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 24; i += 1) {
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+  }
+
+  for (let i = 0; i < 24; i += 1) {
+    for (let j = 0; j < i % 4; j += 1) {
+      g.addEdge({
+        id: `e${i}-${j}`,
+        from: g.getVertexById(`v${i}`)!,
+        to: g.getVertexById(j === 2 ? `v${i}` : `v${(i * 5 + j * 7 + 1) % 24}`)!,
+        labels: [j === 1 ? 'F' : 'E'],
+        properties: {},
+      });
+    }
+  }
+
+  return g;
+};
+
+type Mk = (o: boolean) => ReturnType<typeof traversal>;
+
+const id = (o: boolean): unknown[] => (o ? [identity()] : []);
+
+const SHAPES: [string, Mk][] = [
+  [
+    'map(out().count()).sum()',
+    (o) => traversal(V(), map(traversal(out('E'), count(), ...(id(o) as never[]))), sum()),
+  ],
+  [
+    'map(out().count()).max()',
+    (o) => traversal(V(), map(traversal(out(), count(), ...(id(o) as never[]))), max()),
+  ],
+  [
+    'map(out().count())',
+    (o) => traversal(V(), map(traversal(out('E'), count(), ...(id(o) as never[])))),
+  ],
+  [
+    'hasLabel(Q).map(out().out().count())',
+    (o) =>
+      traversal(V(), hasLabel('Q'), map(traversal(out(), out(), count(), ...(id(o) as never[])))),
+  ],
+  [
+    'map(out().values(n).fold())',
+    (o) => traversal(V(), map(traversal(out('E'), values('n'), fold(), ...(id(o) as never[])))),
+  ],
+];
+
+describe('map(P) is local(P) when P ends in count() / fold() (item 3169)', () => {
+  const g = build();
+
+  for (const [name, mk] of SHAPES) {
+    test(name, () => {
+      const plan = mk(false);
+
+      expect(normalizeMapOneToLocal(plan)).not.toBe(plan);
+      expect(normalizePlanForRun(plan).steps.some((s) => s.kind === 'map')).toBe(false);
+      expect(normalizePlanForRun(mk(true)).steps.some((s) => s.kind === 'map')).toBe(true);
+      expect(toArray(mk(false), g)).toEqual(toArray(mk(true), g));
+    });
+  }
+
+  test('NOT normalized: a sub-plan that can emit zero or several values', () => {
+    for (const plan of [
+      traversal(V(), map(traversal(out('E')))),
+      traversal(V(), map(traversal(out('E'), values('n'), sum()))),
+      traversal(V(), map(traversal(out('E'), count(), identity()))),
+    ]) {
+      expect(normalizeMapOneToLocal(plan)).toBe(plan);
+    }
+  });
+});

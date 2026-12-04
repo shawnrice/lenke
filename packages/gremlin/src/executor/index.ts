@@ -80,6 +80,7 @@ import type { HopValues } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { localRangeCount } from './local-range-count.js';
+import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
 import type { NodeValues } from './node-values.js';
 import {
@@ -2776,7 +2777,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
             normalizePathBeforeCount(
               normalizeSelectBeforeCount(
                 normalizeOneToOneLocalBeforeCount(
-                  normalizeFoldUnfold(normalizeValuesKeyBy(normalizePropertiesValue(plan))),
+                  normalizeFoldUnfold(
+                    normalizeValuesKeyBy(normalizePropertiesValue(normalizeMapOneToLocal(plan))),
+                  ),
                 ),
               ),
             ),

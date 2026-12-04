@@ -57,7 +57,9 @@ import {
   inE,
   inV,
   is,
+  local,
   lt,
+  map,
   not,
   or,
   Order,
@@ -267,6 +269,14 @@ const GROUPS: readonly Group[] = [
    * untyped case IS already covered for `count` is worth knowing, and it is exactly why a `count`
    * arm cannot test the WALK.
    */
+  // Item 3169: `map(P)` IS `local(P)` when `P` ends in `count()` (exactly one value per input); 188 ms against 25.
+  [
+    'map(out().count()) vs local(out().count()): .sum()',
+    [
+      traversal(V(), map(traversal(out(), count())), sum()),
+      traversal(V(), local(traversal(out(), count())), sum()),
+    ],
+  ],
   // Item 3168: `properties(k).value()` IS `values(k)` (same stream, probed over list / null / missing / multi-key
   // values). The property objects in between hid every `values` rung: 625 ms against 5 for `out().values(n).sum()`.
   [
