@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3142: MEASURED NEUTRAL, REVERTED — item 3115's two-hop key-equality intern (`idOf`) with a DIRECT property read and a DENSE small-integer intern: `MATCH (a:P)-[:E]->(b)-[:E]->(z) WHERE a.k = z.k RETURN count(*)` medians 70.5 -> 66.2 ms over five alternated rounds (~6%, inside this row's noise). The tests had teeth; the lever did not pay. Census 3136's row
+
+### THE IDEA
+
+The profile put the per-run intern on top: `idOf` (a binding write, a compiled-closure call, `plainKey`, a `Map.get`
+per vertex) plus a large `Set` frame. Two cuts were tried:
+
+- a key that is a plain `var.prop` read via `propOf`, with no binding or closure;
+- a non-negative integer key below 65,536 interned through an `Int32Array`, not the `Map` (`-0` indexes slot 0,
+  SameValueZero's rule).
+
+A key-id CACHE across runs was NOT tried: it needs a property-version counter, and `graph-counters-are-async`
+records version-keyed caches giving wrong answers.
+
+### MEASURED (census row alone, warm median of 3; five rounds alternated)
+
+```text
+    PRE    73.5  77.0  66.1  66.8  70.5     median 70.5
+    POST   58.9  69.6  66.2  60.1  67.5     median 66.2
+    3-cycle count (ctl, rounds 1-2)  25.3 25.8 -> 26.7 25.8;  cold 501-519 both arms
+```
+
+The first two rounds read 20% and 10%. Three more put the medians 6% apart, with overlapping ranges. Under ~10% this
+instrument cannot separate a change from noise (CLAUDE.md, "Know the noise floor"), so the change is reverted rather
+than shipped on the flattering rounds.
+
+### THE TEETH IT HAD (recorded so a re-attempt can reuse them)
+
+Against `key-equality-count.test.ts` plus `key-equality-tally.test.ts`, with keys 65,535 / 65,536 / 70,000 added
+either side of the bound:
+
+| Mutant                                              | Failures (of 276) |
+| --------------------------------------------------- | ----------------- |
+| small ids not deduplicated                          | 124               |
+| the small id is the raw key (collides with Map ids) | 100               |
+| the bound off by one (`<=`)                         | 99 (of 244)       |
+| start key read off the far key                      | 88                |
+| the direct read used for a non-property key         | 79                |
+
+GATES. Reverted; no code change ships. The row's warm floor stays ~66-70 ms. Its cold is ~510 ms (three CSR builds:
+`out1`, `in1`, `out2`), against the general path's per-pair rung, which item 3115 measured as answering it. An
+ungated cold over a multi-hop shape is the item 3141 audit's "safe" class.
+
 ## Item 3141: SHIPPED (cold fix, TS Gremlin) + a COLD AUDIT of every CSR-building rung — item 3122's coalesce reducer built its chain tables on the first ask: `V().coalesce(out(E), in(E)).values(n).max()` cold 397-420 ms against the generic route's 263-296; now 267-272 (level), warm unchanged (10-18). The audit found one other mild case, left open
 
 ### THE AUDIT (item 3140's TODO)
@@ -134473,7 +134516,7 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
      90.3  1h avg(z.n) by a.k                 TAKEN item 3139 (64, one-pass recurrences)
      83.1  WITH count then filter             TAKEN item 3140 (12.7 warm; + 3116 cold fix)
      76.0  2h max(z.n) by a.k
-     73.0  2h a.k = z.k count
+     73.0  2h a.k = z.k count                 NEUTRAL item 3142 (intern cuts ~6%, reverted; floor ~66-70)
      57.5  2h count DISTINCT b
      52.4  1h z.n ORDER DESC LIMIT
     < 33   the other eight rows (NOT EXISTS 9.9, OPTIONAL 2h 9.0, k IN list 3.4, UNION ALL 0.0, ...)
