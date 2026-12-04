@@ -21,6 +21,7 @@ import {
   is,
   lt,
   neq,
+  not,
   out,
   outE,
   toArray,
@@ -99,12 +100,14 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
   for (const twoType of [false, true]) {
     const g = build(twoType);
 
-    for (const [cn, chain] of chains) {
+    // Item 3064: also with NO hop before the filter.
+    for (const [cn, chain] of [['(no hop)', () => []] as [string, () => Hop[]], ...chains]) {
       for (const [dn, degree] of degrees) {
         for (const [pn, pred] of preds) {
           for (const [wn, wrap] of [
             ['where', where],
             ['filter', filter],
+            ['not', not],
           ] as const) {
             test(`${twoType ? '[two-type] ' : ''}V().${cn}.${wn}(${dn}.count().is(${pn})).count()`, () => {
               const fast = traversal(
@@ -159,14 +162,15 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
     expect(run(gt(3)) as number).toBeLessThan(all);
   });
 
-  test('the gate: taken for the shape; declined with no hop, another step, and an unsound multi-type degree', () => {
+  test('the gate: taken for the shape (and, since item 3064, with no hop); declined with another step and an unsound multi-type degree', () => {
     const g = build(false);
     const g2 = build(true);
     const shape = (...hops: Hop[]) =>
       traversal(V(), ...hops, where(traversal(in_('E', 'F'), count(), is(gt(1)))), count());
 
     expect(degreeWhereCount(shape(out('E')), g)).toBeDefined();
-    expect(degreeWhereCount(shape(), g)).toBeUndefined();
+    // Item 3064 REVERSES this row: with no hop, each head vertex weighs 1 and the zero-hop branch answers.
+    expect(degreeWhereCount(shape(), g)).toBeDefined();
     expect(degreeWhereCount(shape(out('E')), g2)).toBeUndefined();
     expect(
       degreeWhereCount(
@@ -219,21 +223,44 @@ describe('a hop chain count filtered by the reached vertex degree (item 3016)', 
   for (const twoType of [false, true]) {
     const g = build(twoType);
 
-    for (const [cn, chain] of chains) {
+    // Item 3064: also with NO hop before the filter.
+    for (const [cn, chain] of [['(no hop)', () => []] as [string, () => Hop[]], ...chains]) {
       for (const [xn, sub, subSlow] of exists) {
         for (const [wn, wrap] of [
           ['where', where],
           ['filter', filter],
+          ['not', not],
         ] as const) {
           test(`${twoType ? '[two-type] ' : ''}V().${cn}.${wn}(${xn}).count()`, () => {
             const fast = traversal(V(), ...chain(), wrap(traversal(...sub())), count());
             const slow = traversal(V(), ...chain(), wrap(traversal(...subSlow())), count());
 
-            expect(degreeWhereCount(fast, g)).toBeDefined();
+            // A `not` after a hop is not this rung's shape (only the zero-hop branch takes it); the answer must match.
+            if (wn !== 'not' || cn === '(no hop)') {
+              expect(degreeWhereCount(fast, g)).toBeDefined();
+            }
+
             expect(toArray(fast, g)).toEqual(toArray(slow, g));
           });
         }
       }
     }
   }
+
+  test('item 3064: a zero-hop filter count over a LABELLED head counts only that label', () => {
+    const g = build(false);
+
+    for (const wrap of [where, not]) {
+      for (const [sub, subSlow] of [
+        [() => [out('E'), has('n', gt(15))], () => [out('E'), identity(), has('n', gt(15))]],
+        [() => [in_('E'), count(), is(gt(1))], () => [in_('E'), identity(), count(), is(gt(1))]],
+      ] as const) {
+        const fast = traversal(V(), hasLabel('Q'), wrap(traversal(...sub())), count());
+        const slow = traversal(V(), hasLabel('Q'), wrap(traversal(...subSlow())), count());
+
+        expect(degreeWhereCount(fast, g)).toBeDefined();
+        expect(toArray(fast, g)).toEqual(toArray(slow, g));
+      }
+    }
+  });
 });

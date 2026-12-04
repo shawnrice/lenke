@@ -152,7 +152,56 @@ const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex
   };
 };
 
+/**
+ * Item 3064: NO hop before the filter, `V()[.hasLabel(L)].where|filter|not(<sub-plan>).count()`: each head vertex
+ * weighs 1, so the count is how many pass (or, under `not`, FAIL) the same per-vertex test. These ran item 3010's
+ * per-traverser `hopHasExistenceStep` (180 ms for `where(out().has(k, 1)).count()` at 200,000 vertices / fanout 8),
+ * which evaluates the filters on `e.to` per edge; the test here is item 3063's CSR pass mask. A `not` keeps exactly the
+ * vertices its sub-plan yields NOTHING for, which is the test's `false`.
+ */
+const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const [filter, last] = steps.slice(-2);
+
+  if (
+    head === undefined ||
+    steps.length !== head.next + 2 ||
+    last?.kind !== 'count' ||
+    !bare(last) ||
+    (filter?.kind !== 'where' && filter?.kind !== 'filter' && filter?.kind !== 'not') ||
+    !('plan' in filter)
+  ) {
+    return undefined;
+  }
+
+  const test = vertexTestOf(filter.plan, graph);
+
+  if (test === undefined) {
+    return undefined;
+  }
+
+  const want = filter.kind !== 'not';
+  let total = 0;
+
+  for (const v of head.label === undefined
+    ? graph.vertices
+    : (graph.verticesByLabel.get(head.label) ?? [])) {
+    if (test(v) === want) {
+      total += 1;
+    }
+  }
+
+  return [total];
+};
+
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const zeroHop = zeroHopWhereCount(plan, graph);
+
+  if (zeroHop !== undefined) {
+    return zeroHop;
+  }
+
   const { steps } = plan;
   const head = headOf(steps);
   const filter = steps.at(-2);

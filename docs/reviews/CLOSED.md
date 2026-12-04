@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3064: SHIPPED (2.2-5.5x, TS Gremlin) — item 3063's per-vertex test with NO hop before the filter, and `not(…)` too: `where(out().has(k,1)).count()` 180 -> 37 ms, `not(out().has(k,1)).count()` 176 -> 32, a labelled `where(in().has(n, gt(100000))).count()` 52 -> 23, at 200,000 vertices / fanout 8; identical counts. Item 3058's census rows, which item 3063 found were not its rung
+
+### THE CHANGE (`zeroHopWhereCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
+
+`V()[.hasLabel(L)].where|filter|not(<sub-plan>).count()`: with no hop, each head vertex weighs 1, so the count is how
+many vertices `vertexTestOf` passes (`where` / `filter`) or fails (`not`). A `not` keeps exactly the vertices its
+sub-plan yields nothing for, which is the test's `false`. These ran item 3010's per-traverser `hopHasExistenceStep`,
+which evaluates the filters on `e.to` per edge. The test here is item 3063's CSR pass mask (or item 2989's degree
+read, or item 1915's adjacency existence, whichever the sub-plan is). `degreeWhereCount` tries this branch first.
+`hopsOf` returns `undefined` for an empty hop list, which is why the hop-chain path could not simply admit zero hops.
+
+### MEASURED (median of 5 warm reps, both arms in their own process)
+
+```text
+                                                       PRE      POST     count
+    where(out().has(k,1)).count()                    180.3     37.1     14,136
+    not(out().has(k,1)).count()                      176.1     31.8    185,864
+    hasLabel(Q).where(in().has(n,gt(100000))).count() 51.5     23.3     66,667
+    where(in().count().is(gt(9))).count()             56.4     52.7          0   (degree read either way)
+```
+
+### TEETH (`degree-where-count.test.ts`)
+
+Both matrices (degree and existence) now run the zero-hop chain and `not` as a third wrapper, against the
+`identity()` oracle. The gate test's "declined with no hop" row is REVERSED with a comment, and a labelled-head
+zero-hop test was added. 1221 pass.
+
+Mutants, 16G cap:
+
+| Mutant                 | Failures                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| `not` not negated      | 53                                                                                        |
+| the branch unwired     | 55                                                                                        |
+| the head label ignored | 0 at first: every zero-hop row started at a bare `V()`. The labelled-head test made it 1. |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6485 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3063: SHIPPED (4-7.7x, TS Gremlin) — item 3028's `<hops>.where(<hop>.has(k, p)).count()` existence test reads the cached CSR with a LAZY per-vertex pass mask instead of running `has` on `e.to` / `e.from` per edge: `out().where(out().has(k,1)).count()` 178 -> 36 ms, `out().out().where(in().has(n,gt(190000))).count()` 190 -> 48, `hasLabel(Q).in().where(both().has(k,5)).count()` 471 -> 61, at 200,000 vertices / fanout 8; identical counts. The ZERO-hop census row is NOT this rung (priced below)
 
 ### THE CHANGE (`passingNeighbourTest`, `packages/gremlin/src/executor/degree-where-count.ts`)
@@ -134408,7 +134446,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)
     group().by(k).by(out().count())                 292      TAKEN item 3062 (83)
     out()x2.order().by(n,desc).limit(10)            200
-    where(out().has(k,1)).count()                   190      not(...) twin 177
+    where(out().has(k,1)).count()                   190      not(...) twin 177  TAKEN item 3064 (37 / 32)
 ```
 
 ### THE FOLD (`valuesWrapperFold`, `packages/gremlin/src/executor/index.ts`)
