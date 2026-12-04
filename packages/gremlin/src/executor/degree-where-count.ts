@@ -1,3 +1,6 @@
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { Plan } from '../ast.js';
 /**
  * Item 3016: `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` — a walk count filtered by
  * the REACHED vertex's degree — as Σ over reached vertices of (walks reaching it) · [its degree passes], without a
@@ -8,9 +11,7 @@
  * Declined: no hop before the filter, a sub-plan that is not `[hop, count(), is(pred)]`, an unsound degree (the test
  * builder returns `undefined`), and any other step.
  */
-import type { Graph, Vertex } from '@lenke/core';
-
-import type { Plan } from '../ast.js';
+import { coalesceHopReduce } from './coalesce-hop-reduce.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
@@ -364,7 +365,9 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
   const zeroHop =
     zeroHopWhereCount(plan, graph) ??
     optionalFilteredCount(plan, graph) ??
-    degreeWhereReduce(plan, graph);
+    degreeWhereReduce(plan, graph) ??
+    // Item 3122: a `coalesce` of single vertex hops under a values reducer, as a weighted fold.
+    coalesceHopReduce(plan, graph);
 
   if (zeroHop !== undefined) {
     return zeroHop;

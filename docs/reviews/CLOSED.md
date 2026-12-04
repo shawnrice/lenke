@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3122: SHIPPED (~24x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hop>, …).values(k).<sum|mean|min|max>()`, each branch ONE vertex hop with one label, is a weighted fold off the chain CSR: `coalesce(out(), in()).values(n).max()` 242-266 ms -> 9.9-10.6, at 200,000 vertices / fanout 8; identical answers. Item 3077's census row
+
+### THE CHANGE (`coalesce-hop-reduce.ts`, new; after `degreeWhereReduce` in `degreeWhereCount`)
+
+Per start, `coalesce` emits the FIRST branch with any output, and a one-label hop has output exactly when the start has
+an edge of that label in its direction. So each far vertex's weight is the number of times it is emitted: the chosen
+branch's edges, one per edge (a `both` self-loop twice, from both tables, as `both()` emits it). The weights scatter
+into a `Float64Array` by slot over item 2964's cached chain CSR (`chainCsrFor`, an out table and/or an in table per
+branch). `walkCountReduce`'s exact `fold` answers, or declines what it cannot answer exactly.
+
+A FIRST DRAFT BUMPED A `Map<Vertex, number>` per emitted edge: 148 ms. Over the CSR's typed arrays it is 10.
+
+Declined: a branch that is not exactly one hop with exactly one label (an unlabelled hop spans every type bucket, where a
+multi-label edge would need deduplication), any step between the `coalesce` and the `values`, and a scoped reducer.
+
+### MEASURED (each row alone, MIXED, two rounds)
+
+```text
+                                                              PRE           POST
+    coalesce(out(), in()).values(n).max()                    266.0 241.8   9.9 10.6
+    out().where(out().count().is(gt(5))).values(n).sum() (ctl) 38.1 40.6   38.8 40.8
+```
+
+### TEETH (`packages/gremlin/src/executor/coalesce-hop-reduce.test.ts`, new, 33 tests)
+
+Four branch sets (`out, in`; `in, out`; `out(F), both(E)`; a branch on a label no edge carries first) x four reducers x
+with and without `hasLabel(P)`. Each case asserts the rung ANSWERS, and equals the generic path, made so by an
+`identity()` after the `coalesce`. The fixture has SINKS (vertices with no out-edge, so a later branch fires), a
+self-loop, a multi-label edge and excluding labels. Two decline pins cover a two-step branch and an unlabelled hop.
+
+| Mutant                            | Failures |
+| --------------------------------- | -------- |
+| the in table ignored              | 20       |
+| weight capped at 1                | 16       |
+| every branch emitted (no `break`) | 12       |
+| start label ignored               | 8        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8809 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3121: SHIPPED (~20-35x, TS Gremlin) — item 2951's walk-count reducer admits ONE directed hop, which item 3030 left to the fused values walk as an ownership rule: `out().values(n).sum()` 182-197 ms -> 5.0-5.8, `out().values(n).max()` 188-196 -> 8.0-8.2, `outE().inV().values(n).sum()` 179-181 -> 5.5-5.7, and item 3120's `out().union(values(n), values(k)).sum()` 182-197 -> 11.2-11.7, at 200,000 vertices / fanout 8; identical answers. Item 3120's "NEXT, PRICED NOT TAKEN" and item 3077's census row
 
 ### THE CHANGE (`walk-count-reduce.ts`)
@@ -136246,7 +136286,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      979.4  out().where(out().count().is(gt(5))).values(n).sum()   TAKEN item 3084 (43)
       10.5  repeat(out()).times(3).values(n).max()
      167.9  outE().inV().values(n).sum()                     TAKEN item 3121 (5.6)
-     248.7  coalesce(out(), in()).values(n).max()
+     248.7  coalesce(out(), in()).values(n).max()            TAKEN item 3122 (10)
     3013.0  out().choose(has(k,1), out(), in()).count()       TAKEN item 3082 (39)
      681.4  out().union(values(n), values(k)).sum()          TAKEN item 3120 (194)
     3359.2  group().by(k).by(out().out().count())             TAKEN item 3080 (21)
