@@ -339,7 +339,10 @@ export const applyStep = (
 
       return step.scope === 'local'
         ? orderLocalStep(stream, bys, desc, graph, ctx)
-        : orderStep(stream, bys, desc, graph, ctx, step.cap);
+        : orderStep(stream, bys, desc, graph, ctx, {
+            cap: step.cap,
+            tailCap: step.tailCap,
+          });
     }
 
     case 'fail':

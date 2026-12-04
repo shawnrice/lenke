@@ -2030,25 +2030,28 @@ const streamTopByKey = <T>(
   stream: Iterable<T>,
   project: (item: T) => unknown,
   by: By,
-  opts: { readonly desc: boolean; readonly cap: number },
+  opts: { readonly desc: boolean; readonly cap: number; readonly lateTies?: boolean },
   graph: Graph,
   ctx: RunContext,
 ): T[] => {
   const { desc, cap } = opts;
   const sign = desc ? -1 : 1;
+  // Item 3131: among EQUAL keys the LATER arrival ranks first, which is what `order().by(k).tail(n)` keeps (the
+  // flipped order, reversed after). The same switch as `topKProjectedWalk`'s (item 2914).
+  const tie = opts.lateTies === true ? -1 : 1;
 
   type Entry = { item: T; key: unknown; at: number };
 
   const cmp = (a: Entry, b: Entry): number => {
     const c = compareTotal(a.key, b.key) * sign;
 
-    return c !== 0 ? c : a.at - b.at;
+    return c !== 0 ? c : (a.at - b.at) * tie;
   };
   /** Does `(key, at)` belong above the root — i.e. is the root the worse entry? */
   const beatsRoot = (root: Entry, key: unknown, at: number): boolean => {
     const c = compareTotal(root.key, key) * sign;
 
-    return c !== 0 ? c > 0 : root.at > at;
+    return c !== 0 ? c > 0 : (root.at - at) * tie > 0;
   };
   const heap: Entry[] = [];
   const swap = (x: number, y: number): void => {
@@ -2278,9 +2281,33 @@ export const orderStep = function* (
   desc: boolean,
   graph: Graph,
   ctx: RunContext,
-  /** The fused `take(n)` bound, if `fuseOrderTake` set one (item 1574). */
-  cap?: number,
+  /**
+   * `cap`: the fused `take(n)` bound, if `fuseOrderTake` set one (item 1574). `tailCap`: the fused `tail(n)` bound
+   * (item 3131). One object because the step is at the parameter budget.
+   */
+  bound: { readonly cap?: number; readonly tailCap?: number } = {},
 ): Iterable<Traverser<unknown>> {
+  const { cap, tailCap } = bound;
+
+  // Item 3131: the LAST `n` of a stable sort are the first `n` of the FLIPPED order with later arrivals winning
+  // ties, reversed. One `by` only; anything else sorts in full. A `by`'s OWN direction overrides the step's, as
+  // `sortByBys`' `dirs` does, so with one `by` it is simply the direction (`order().by(k, desc).tail(n)`).
+  if (cap === undefined && tailCap !== undefined && bys.length === 1) {
+    const own = bys[0].direction;
+    const down = own === undefined ? desc : own === 'desc';
+
+    yield* streamTopByKey(
+      stream,
+      (t) => t.value,
+      bys[0],
+      { desc: !down, cap: tailCap, lateTies: true },
+      graph,
+      ctx,
+    ).toReversed();
+
+    return;
+  }
+
   if (cap === undefined) {
     yield* sortByBys([...stream], (t) => t.value, bys, { desc }, graph, ctx);
 

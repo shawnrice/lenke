@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3131: SHIPPED (~1.6x, TS Gremlin) — `order().by(k).tail(n)` takes a bounded top-k instead of sorting everything: `V().out(E).order().by(n).tail(5)` 530-538 ms -> 322-349 at 200,000 vertices / 1.6M edges; identical rows in identical order. Census 3130's top open row
+
+### THE CHANGE
+
+Item 1574's `fuseOrderTake` gave `order()…take(n)` / `range` a head bound; a following `tail(n)` had none, so the
+step sorted all 1.6M traversers to keep 5.
+
+- `fuseOrderTake` marks an order followed by a global `tail(n)` with a NEW field, `tailCap`. It is not `cap`, so
+  nothing that reads `cap` as a head bound can misread it, and code that ignores the field still sorts in full,
+  which is correct. The `tail` step is KEPT, as the `take` is.
+- `orderStep`, for one `by`, answers it as item 2914's identity-order construction does: the top `n` of the FLIPPED
+  order with LATER arrivals winning ties, reversed. A stable sort keeps arrival order among equal keys, so its last
+  `n` are the latest arrivals at the cut.
+- `streamTopByKey` takes a `lateTies` switch for that (both its comparator and its `beatsRoot` fast reject).
+- A `by`'s own `asc` / `desc` overrides the step's, as `sortByBys`' `dirs` does, so `by(k, desc)` is admitted.
+- `orderStep`'s two bounds are one object parameter, because of the `max-params` budget.
+
+A FINDING FROM THE FIRST MUTANT RUN. The first draft refused a `by` with its own direction, so the test's `desc` arm
+(`by('k', Order.desc)`) never reached the top-k: "desc not flipped" failed only the six ascending tests. Admitting the
+`by`'s direction made both arms reach it (13 failures under the same mutant).
+
+### MEASURED (census row alone, two rounds)
+
+```text
+                                                     PRE           POST
+    out().order().by(n).tail(5)                     529.6 538.1   348.5 321.7
+    out().order().by(n, desc).limit(3).values(n)     20.2  17.8    15.7  16.9   (ctl)
+```
+
+OPEN, AND WHY THE CONTROL IS 20x FASTER. The rest is the generic `out()` traverser stream and an `evalBy` per
+traverser (~128 ms a run in the profile). The head control ends in `values(n)`, so a rewrite orders the projected
+VALUES on the fused walk; this row returns the vertices, so it cannot. A fused ELEMENT walk ordered by a key is the
+lever, and a bigger item.
+
+### TEETH (`packages/gremlin/src/executor/order-tail-topk.test.ts`, new, 15 tests)
+
+- Fourteen tests: asc and desc × `tail(0, 1, 2, 5, 17, 40, 500)`, against the full stable sort. Oracle: an
+  `identity()` between the order and the `tail`, which is not fused. Each asserts the fusion fired (`tailCap === n`).
+- The fixture has `k` tied over ~70 traversers so every cut lands inside a tie, missing keys (filtered), `null` and a
+  string.
+- One test for shapes left to the full sort: two `by`s, and an identity order over values (item 2914's route).
+
+| Mutant                           | Failures                                                                                        |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| desc not flipped                 | 13                                                                                              |
+| early arrivals win ties          | 12                                                                                              |
+| cap minus one                    | 11                                                                                              |
+| not reversed                     | 10                                                                                              |
+| `beatsRoot` ignores `lateTies`   | 10                                                                                              |
+| the `by`'s own direction ignored | 6                                                                                               |
+| cap plus one                     | 0: EQUIVALENT (the kept `tail(n)` trims the extra entry, the safety net the kept `take` is for) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8432 / 0; native `bun test` 3051 / 0.
+`bun run fuzz` 57 / 0, but it logged one RETRIED GQL differential divergence: seed 4196625463, `OPTIONAL MATCH (t)-[:E]->(n WHERE (n.m.zz >= 1) AND ((1e21 % n.x) = …))`, where TS short-circuits the AND and native raises
+`E_INVALID_VALUE`. It is the evaluation-order class of seed 1942101681 (item 3123), awaiting the same owner decision,
+and is unrelated to this Gremlin-only change. No Rust change.
+
 ## Item 3130: SHIPPED (~13x, TS Gremlin; MIXED schema) — an edge reduction with NO vertex hop, `V()[.hasLabel(L)].<outE|inE|bothE>(T).values(k).<sum|mean|min|max>()`, from one pass over the type's edge bucket: `V().bothE(E).values(w).mean()` 789-801 ms -> 56-62 at 200,000 vertices / 1.6M edges; identical answers. Found by a NEW census of families the item 3077 census never covered (`packages/native/gremlin-census-3130.ts`)
 
 ### THE CHANGE (`edge-step-reduce.ts`, new; tried right after `walkCountReduce` in `run`)
@@ -134199,7 +134256,7 @@ and `min` / `max`.
 
 ```text
     816.3  bothE().values(w).mean()                      TAKEN here (56-62)
-    526.3  out().order().by(n).tail(5)                   OPEN: a full sort for a bounded tail (cf. limit's top-k)
+    526.3  out().order().by(n).tail(5)                   TAKEN item 3131 (top-k: 322-349; fused element walk OPEN)
     318.5  outE().values(w).groupCount()                 OPEN: edge-bucket value tally
     181.0  where(out().count().is(gt))                   OPEN (spelled as where(out().count()); re-price with a predicate)
     113.0  optional(out()).values(n).sum()               OPEN

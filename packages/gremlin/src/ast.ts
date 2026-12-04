@@ -235,6 +235,9 @@ export type Step =
       bys?: readonly By[];
       scope?: 'local' | 'global';
       cap?: number;
+      // Item 3131: set only by `fuseOrderTake`, from a global `tail(n)` right after the order: the LAST `n` of the
+      // stable sort. A separate field so nothing that reads `cap` as a head bound can misread it.
+      tailCap?: number;
     }
   // Stop the stream with an error.
   | { kind: 'fail'; message?: string }

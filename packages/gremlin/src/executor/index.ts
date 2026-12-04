@@ -3175,6 +3175,21 @@ export const fuseOrderTake = (plan: Plan): Plan => {
       continue;
     }
 
+    // Item 3131: a global `tail(n)` right after the order. The `tail` is kept, as the `take` is.
+    if (
+      step.kind === 'order' &&
+      step.scope !== 'local' &&
+      step.cap === undefined &&
+      step.tailCap === undefined &&
+      next?.kind === 'tail' &&
+      next.scope !== 'local' &&
+      next.n >= 0
+    ) {
+      changed = true;
+      out.push({ ...step, tailCap: next.n });
+      continue;
+    }
+
     out.push(step);
   }
 
