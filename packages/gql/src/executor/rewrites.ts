@@ -111,6 +111,7 @@ import {
 } from './expr-analysis.js';
 import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
+import { detectHopCompareCount } from './hop-compare-count.js';
 import {
   detectDistinctCount,
   detectHopDistinctProjection,
@@ -3507,17 +3508,23 @@ const starAsFarCount = (clauses: readonly Clause[]): RowsFn | null => {
 };
 
 /**
- * Item 3137: the one exception to `compileLinear`'s empty list for a repeated node variable, for `chainStarCount`
- * only: a chain closed on its start, opened by `openClosedChainClauses`. `null` when `fast` was not emptied.
+ * Two `chainStarCount` entries kept in one helper so `compileLinear`'s chain stays under its complexity cap:
+ *
+ * - Item 3137: the one exception to `compileLinear`'s empty list for a repeated node variable — a chain closed on its
+ *   start, opened by `openClosedChainClauses` (`null` when `fast` was not emptied).
+ * - Item 3138: a one-hop `count(*)` whose WHERE compares a start property with a far one, over CSR columns.
  */
-const closedChainStarCount = (
+const extraStarCount = (
   fast: readonly Clause[],
   source: readonly Clause[],
   clauses: readonly CClause[],
 ): ReturnType<typeof detectChainStarCount> => {
   const opened = fast.length === 0 && source.length !== 0 ? openClosedChainClauses(source) : null;
 
-  return opened === null ? null : detectChainStarCount(opened, clauses);
+  return (
+    (opened === null ? null : detectChainStarCount(opened, clauses)) ??
+    detectHopCompareCount(fast, clauses)
+  );
 };
 
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
@@ -3697,7 +3704,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 3137: a chain closed on its start (`(a)-…->(a)`) is offered here ALONE, opened to `… WHERE a = <far>`.
     chainStarCount:
       detectChainStarCount(fast, clauses) ??
-      closedChainStarCount(fast, source, clauses) ??
+      // Items 3137 / 3138: a closed chain opened to `WHERE a = z`, and a one-hop start-vs-far property comparison.
+      extraStarCount(fast, source, clauses) ??
       keyEqualityOrPairCount(
         detectChainKeyEqualityCount(fast, clauses),
         detectChainPairPredicateCount(fast, clauses),

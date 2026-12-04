@@ -32,6 +32,7 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['1h a.n >= z.n (Q,in) count', 'MATCH (a:Q)<-[:E]-(z) WHERE z.n >= a.n RETURN count(*) AS c'],
   [
     '3-cycle as WHERE a = z',
     'MATCH (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(z) WHERE a = z RETURN count(*) AS c',

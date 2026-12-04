@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3138: SHIPPED (7-13x warm, cold level, TS GQL; MIXED schema) — a one-hop `count(*)` whose WHERE compares a start property with a far one, `MATCH (a:P)-[:E]->(z:P) WHERE a.n < z.n RETURN count(*)`, compares per-vertex NUMBER columns over the cached CSR: warm 153-158 ms -> 21-22, `(a:Q)<-[:E]-(z) WHERE z.n >= a.n` 169-171 -> 13, cold 245-266 -> 247-269 (level), at 200,000 nodes / fanout 8; identical counts. Census 3136's row
+
+### THE CHANGE (`hop-compare-count.ts`, new; in the `chainStarCount` slot via `extraStarCount`)
+
+`countShortcut`'s `tallyHopCount` answered this per EDGE: two label lookups, two binding writes and the interpreted
+predicate, 1.6M times. Now each call builds two `Float64Array` columns (start key and far key, label-masked) over
+`csrFor`'s vertex order, and counts `op(val_a[v], val_z[u])` over each CSR row.
+
+- ADMITTED: one directed hop of one type, no relationship read, plain ends, `<` / `<=` / `>` / `>=` between
+  `<start>.k1` and `<far>.k2` in either side order (flipped to start-on-the-left).
+- SEMANTICS BY DECLINING, NOT RE-DERIVING:
+  - a NULL or absent value never counts (the comparison is UNKNOWN, and `WHERE` drops it);
+  - any other non-number or a NaN DECLINES at run time, so the general rules answer;
+  - `=` / `<>` are not admitted: they are items 2972 / 3013's ground, and NaN equality is a policy question.
+- SECOND-ASK POLICY (`csrIfWarm`, item 3127), because the rung builds a CSR: the first ask in a topology generation
+  declines to the tally unchanged. This is the bench-methodology rule from item 3135, and cold stayed level.
+- Wiring: the item 3137 and item 3138 entries share one helper, `extraStarCount`, which keeps `compileLinear` under
+  its complexity cap.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                        PRE warm / cold          POST warm / cold
+    1h a.n < z.n count                 157.7/245.7  152.8/265.2   21.7/268.8  21.2/255.3
+    (a:Q)<-[:E]-(z) z.n >= a.n          169.1/249.3  170.8/265.9   12.9/246.5  12.8/250.7
+    1h r.w > 2 count   (ctl)            97.5/156.3   97.5/160.6   108.0/155.7  97.6/153.6
+```
+
+### TEETH (`packages/gql/src/hop-compare-count.test.ts`, new, 22 tests)
+
+- 20 shapes: four patterns (labels on either end, `<-`, type `F`) × five comparisons (`<`, `<=`, flipped `>`, a second
+  key, flipped `<=`).
+- Each asserts the policy on a fresh graph (the first call DECLINES, the second ANSWERS) against the oracle, the
+  comparison wrapped as `(…) = TRUE`, which the rung refuses, so the per-edge tally answers.
+- The fixture has ties at the `<` / `<=` boundary, floats, negatives, null and absent values, self-loops, a two-type
+  edge, and labels on both ends.
+- A string, NaN or boolean value declines and both routes agree, errors included.
+- Slot declines: `=`, `<>`, a READ relationship, `LIMIT 0`, a type alternation. Two findings while writing them:
+  - A two-hop comparison is ANSWERED by the same slot through item 2991's rung, which is correct, so it is not a
+    decline.
+  - An UNUSED `[r:E]` is normalized away, so it is the anonymous form and rightly answered. The pin uses `r.w` in the
+    `WHERE` instead.
+
+| Mutant                                                                                        | Failures |
+| --------------------------------------------------------------------------------------------- | -------- |
+| no second-ask policy (`csrFor` directly; first run failed to COMPILE, re-run with the import) | 20       |
+| side swap not flipped                                                                         | 8        |
+| far label ignored                                                                             | 5        |
+| `<=` treated as `<`                                                                           | 4        |
+| direction ignored                                                                             | 3        |
+| NaN admitted                                                                                  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8902 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3137: SHIPPED (~11x warm, TS GQL; an EQUIVALENT-SPELLING gap) — a `count(*)` over a chain CLOSED on its start variable, `MATCH (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(a) RETURN count(*)`, is opened to its twin `… ->(z) WHERE a = z` and takes item 2972's endpoint reading: warm 272-293 ms -> 25, cold 380-383 -> 339-356, now level with the twin (26-28 warm); identical counts. Census 3136's row
 
 ### WHY IT WAS SLOW: NOT A MISSING RUNG, A REFUSED SPELLING
@@ -134251,7 +134306,7 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
 ```text
     761.0  1h sum(z.n) by r.w                 TAKEN here (267-309)
     274.9  3-cycle count                      TAKEN item 3137 (25 warm: opened to WHERE a = z)
-    168.7  1h a.n < z.n count                 OPEN: a cross-end comparison over one hop
+    168.7  1h a.n < z.n count                 TAKEN item 3138 (21 warm, cold level)
     119.5  1h r.w > 2 count                   OPEN: a relationship-property filter count
      90.7  1h count(DISTINCT z.k) by a.k
      90.5  collect DISTINCT size grouped
