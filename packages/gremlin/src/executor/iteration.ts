@@ -419,9 +419,15 @@ export const localEdgeReduceOf = (
     return { value: finishGroupReducer(reducer, acc) };
   };
 
+  // Item 3172: a `sum` takes the dense read too, over exactly ONE named label. The tables list an edge carrying two
+  // labels once per label it matches, which `min` / `max` ignore and a sum counts twice — for a two-label hop AND for
+  // an UNTYPED one (the untyped table holds every label's bucket). Caught by this item's own test before it shipped:
+  // `local(out().values(n).sum())` diverged on two-label edges with the first cut's `labels.length <= 1`.
+  const denseSum = reducer === 'sum' && labels.length === 1;
+
   if (
     factory === undefined ||
-    (reducer !== 'min' && reducer !== 'max') ||
+    (reducer !== 'min' && reducer !== 'max' && !denseSum) ||
     (kind !== 'out' && kind !== 'in' && kind !== 'both')
   ) {
     return (value) => (isVertex(value) ? exact(value, newGroupReducerAcc()) : undefined);
@@ -441,6 +447,31 @@ export const localEdgeReduceOf = (
 
     if (dense === undefined && (seen += 1) > DENSE_AFTER) {
       dense = factory(graph, kind, labels, key);
+    }
+
+    /*
+     * Item 3172: the dense `sum` answers only when every value it reaches is a SAFE INTEGER and their absolute sum stays
+     * within 2^53, where integer addition is exact and so ORDER-FREE (the tables read neighbours in bucket order, the
+     * exact iterator in adjacency order). A probe found the two orders IDENTICAL for every hop tried, so the two gates
+     * guard a reorder nothing reaches today; mutating them changes no answer, and they are kept as a guard on a future
+     * table order. Otherwise the vertex goes to the exact iterator (`acc` is untouched here: the walk feeds the locals).
+     * No value reached is `null`, as `finishGroupReducer` answers.
+     */
+    if (denseSum) {
+      let total = 0;
+      let magnitude = 0;
+      let n = 0;
+      let integral = true;
+      const answered = dense?.(value, (x) => {
+        integral &&= Number.isSafeInteger(x);
+        total += x;
+        magnitude += Math.abs(x);
+        n += 1;
+      });
+
+      return answered === true && integral && magnitude <= Number.MAX_SAFE_INTEGER
+        ? { value: n === 0 ? null : total }
+        : exact(value, acc);
     }
 
     return dense?.(value, (x) => stepGroupReducer(reducer, acc, x)) === true

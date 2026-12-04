@@ -69,6 +69,10 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'S1 local(out().values(n).max()).mean() (ctl)',
+    () => t(V(), local(t(out('E'), values('n'), max())), mean()),
+  ],
   ['G1 outE().groupCount().by(w)', () => t(V(), outE('E'), groupCount().by('w'))],
   ['G2 out().values(k).groupCount()', () => t(V(), out('E'), values('k'), groupCount())],
   ['G3 out().groupCount().by(k)', () => t(V(), out('E'), groupCount().by('k'))],

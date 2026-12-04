@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3172: SHIPPED (~6x, TS Gremlin) — `local(<vertex hop>(T).values(k).sum())` over exactly ONE named label takes item 3075's dense neighbour tables, when every value a vertex reaches is a safe integer with an absolute sum within 2^53: `V().local(out(E).values(n).sum()).mean()` 367-390 ms -> 63 warm (349-355 -> 245-249 cold), level with the `max` twin item 3076 built, at 200,000 vertices / fanout 8; identical answers. Census 3168's row
+
+### THE CHANGE (`iteration.ts`, `localEdgeReduceOf`)
+
+`sum` ran item 3061's exact per-vertex iterator: per edge, an `adjacentEdges` generator, an `otherEndpoint` and a
+`properties` read. Only `min` / `max` had the dense tables. The dense `sum`:
+
+- accumulates in locals and answers `null` when no value was reached, as `finishGroupReducer` does;
+- falls back to the exact iterator for a vertex reaching any non-number, `-0`, a non-safe-integer, or an absolute sum
+  past 2^53.
+
+### A WRONG ANSWER THE TEST CAUGHT BEFORE IT SHIPPED
+
+The first cut admitted `labels.length <= 1`. The tables list an edge carrying two labels once per label it matches,
+which `min` / `max` ignore and a sum counts twice. That happens for a two-label hop AND for an UNTYPED one, since the
+untyped table holds every label's bucket.
+
+The fixture first had no two-label edges, so the "two labels admitted" mutant SURVIVED. When they were added,
+`local(out().values(n).sum())` (untyped) diverged under the shipped condition itself. The exact iterator is right:
+`V(a).out().count()` is 1 for an `[E, F]` edge.
+
+The condition is now `labels.length === 1`. An untyped or multi-label `sum` keeps the exact iterator.
+
+### TWO GATES THAT GUARD NOTHING REACHABLE TODAY, KEPT
+
+The integer and magnitude gates make the sum ORDER-FREE, since the tables read bucket order and the iterator reads
+adjacency order. A probe with both gates OFF and order-sensitive values (`1e16`, `1`, `-1e16`) found ZERO differing
+vertices of 600 over `out` and `both`: the two orders coincide for every hop tried. Their mutants therefore change no
+answer. They stay as a guard on a future table order, at negligible cost, and are recorded here as EQUIVALENT ON
+EVERY REACHABLE ORDER rather than as tested.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `iteration.ts`)
+
+```text
+                                                    PRE warm / cold        POST warm / cold
+    local(out(E).values(n).sum()).mean()           390.4/349.2 366.7/355.1   63.1/248.7  62.8/245.1
+    local(out(E).values(n).max()).mean()  (ctl)     66.8/243.7  64.9/262.9   68.9/236.9  64.0/245.7
+```
+
+### TEETH (`packages/gremlin/src/executor/dense-neighbour-sum.test.ts`, new, 7 tests)
+
+- 600 vertices (the dense path starts after 256).
+- Six shapes against an `identity()` inside the local plan, compared element by element with `Object.is`: `out(E)`,
+  untyped `out()`, `in(E)`, `both(E)`, `out(E, F)`, and `.mean()`.
+- Values: integers, floats, `-0`, nulls, missing keys, values near 2^53, vertices with no out edges, and edges
+  carrying BOTH labels.
+- A fixture test asserts that floats, nulls and huge sums are reached.
+
+| Mutant                                     | Failures (with the local step suites)                   |
+| ------------------------------------------ | ------------------------------------------------------- |
+| an empty neighbourhood answers 0, not null | 4                                                       |
+| two labels admitted                        | 2                                                       |
+| untyped admitted (the first cut)           | 1                                                       |
+| integer gate off                           | EQUIVALENT on reachable orders (probe above)            |
+| magnitude gate off                         | EQUIVALENT on reachable orders (probe above)            |
+| dense sum off                              | answer-equivalent by design; the route is the A/B above |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8599 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3171: SHIPPED (~3.4x, TS Gremlin; an equivalent-spelling gap) — `<element step>.values(k).groupCount()` is folded to `<element step>.groupCount().by(k)` (`foldValuesGroupCount`, inside `normalizeValuesKeyBy`): `out().values(k).groupCount()` 106-123 ms -> 32.7-32.9 warm (242-244 -> 204-210 cold), level with the `by` spelling (31.7-32.2), at 200,000 vertices / fanout 8; identical maps, keys in the same order. Found under census 3168's `outE().values(w).groupCount()` row (137 ms), which item 3132 had already levelled with its `by` twin and which stays at the edge histogram's own cost
 
 ### THE IDENTITY
@@ -134344,7 +134404,7 @@ The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with id
 
 ```text
     625.2 / 595.8   out().properties(n).value().sum()                 TAKEN here (5)
-    393.5 / 333.1   local(out().values(n).sum()).mean()               OPEN
+    393.5 / 333.1   local(out().values(n).sum()).mean()               TAKEN item 3172 (63)
     333.2 / 469.0   out().values(n).math(_ * 2).sum()                 OPEN
     190.2 / 267.8   map(out().count()).sum()                          TAKEN item 3169 (25)
     172.2 / 170.1   out().skip(10).count()                            TAKEN item 3170 (< 0.05)
