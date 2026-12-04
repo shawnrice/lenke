@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3146: SHIPPED (~6.7x warm, cold slightly better, TS GQL; MIXED schema) — a one-hop `count(*)` under `WHERE <start-only conjuncts> AND <far-only conjuncts>` reads a far-pass mask over the CSR (`split-hop-count.ts`): `MATCH (a:P)-[:E]->(z:P) WHERE a.k < 10 AND z.k > 90 RETURN count(*)` 185-201 ms -> 28-29 warm, 337-342 -> 287-308 cold, at 200,000 nodes / fanout 8; identical counts. Census 3144's row. ALSO PRICED: census 3144's dead-`collect(DISTINCT)` row (below)
+
+### THE CHANGE
+
+`countShortcut`'s one-hop dispatch had dedicated walks for a start-only, a far-only and a relationship-only `WHERE`
+(items 129 / 137 / 1034). A conjunction of BOTH ends fell to `tallyHopCount`, which bound both ends and evaluated the
+whole `AND` per EDGE.
+
+- `splitHopCount` splits the top-level `AND` into a start-only group and a far-only group (`startFarSplit`, cached
+  per `WHERE` AST in a `WeakMap`).
+- It tests each far vertex's group ONCE into a `Uint8Array`, then sums each passing start's CSR row against it.
+- An `AND` is TRUE exactly when every group is TRUE, and the tally keeps only TRUE, so the counts agree.
+- It declines (and the tally answers) on an inline constraint, a relationship read, a type count other than one,
+  and cold tables (`csrIfWarm`, item 3127's second-ask policy).
+- The far group runs on far vertices no passing start reaches: the accepted raise asymmetry.
+
+A SEPARATE MODULE, NOT A BRANCH IN `tallyHopCount`, because item 1033 measured a branch inside that per-edge body
+regressing three controls ~2x. `shortcuts.ts` was at exactly its 3,000-line cap, so its footprint is three lines: a
+`where` field on `HopPred`, its assignment, and the dispatch line, which replaces the old `rowOf(tallyHopCount(scan))`.
+`requestedTypeCount` moved to `adjacency.ts` (its natural home, an edge-bucket helper) to pay for the import.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    WHERE a.k < 10 AND z.k > 90 count        185.3/336.9  200.6/342.1   28.1/307.5  29.3/287.3
+    WHERE a.k < 10 count  (ctl, start-only)  173.7/260.7  165.8/236.3  191.0/249.1 183.2/252.2
+    WHERE z.k > 90 count  (ctl, far-only)    157.5/258.1  175.7/258.7  167.0/257.1 182.5/258.1
+```
+
+The controls read 5-10% slower after, inside their own PRE spread (158-176). That is recorded, not claimed flat. They
+are also the NEXT TARGET: the single-conjunct start-only and far-only counts cost ~170 ms each despite their dedicated
+walks, which the same CSR mask would serve.
+
+### TEETH (`packages/gql/src/split-hop-count.test.ts`, new, 5 tests)
+
+- Four admitted shapes (labels on either end, `<-`, three conjuncts, `IS NULL` / `IS NOT NULL` over absent keys),
+  each asserting the ROUTE: `splitHopCount`, called directly with the parsed `WHERE` on a fresh graph, declines its
+  first ask and answers its second. The answer is checked against `(…) = TRUE`, which does not split.
+- One test pins the declines: a conjunct reading both ends, an `OR`, a relationship read, two types.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| far UNKNOWN counted as TRUE | 1        |
+| far label ignored           | 1        |
+| direction ignored           | 1        |
+| `OR` admitted as `AND`      | 1        |
+| two types admitted          | 1        |
+
+### PRICED: `WITH a.k AS k, collect(DISTINCT z.k) AS ks RETURN count(*)` (279-305 ms)
+
+`ks` is never read: the query counts groups. Its natural spellings are already fast: `WITH DISTINCT a.k AS k RETURN
+count(*)` 12.8 ms, and `WITH a.k AS k, count(*) AS n RETURN count(*)` 18.2. The READ forms (`RETURN k, size(ks)`) are
+85-90. A dead-aggregate rewrite (replace an unread non-raising aggregate with `count(*)`) would win only this
+artificial spelling. Not taken. Note: `count(DISTINCT a.k)` is NOT a twin, because a null `k` forms a group but
+`count(DISTINCT)` skips it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8935 / 0; gremlin 8498 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3145: SHIPPED (~19x / ~56x warm, ~1.7x / ~5.7x cold, TS GQL; MIXED schema) — `MATCH (a[:L]) WHERE [NOT] EXISTS { <chain from a> WHERE <far-only predicate> } RETURN count(*)` seeds item 2985's backward walk with the predicate: one hop `WHERE z.n > 199000` 392-401 ms -> 21 warm (433-436 -> 243-253 cold), two hops `NOT EXISTS { … WHERE z.k = 3 }` 1,182-1,224 -> 21-22 warm (1,373-1,403 -> 238-244 cold), at 200,000 nodes / fanout 8; identical counts. Census 3144's top row
 
 ### THE CHANGE (`exists-chain-count.ts`)
@@ -134210,8 +134270,8 @@ lone far-property column could save perhaps 15 ms (~30% of a 52 ms row). Not tak
 ```text
      warm    cold
     407.6   435.5  EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 } count     TAKEN item 3145 (21 warm)
-    296.2   331.9  WITH a.k, collect(DISTINCT z.k) … count(*)
-    201.0   297.9  1h WHERE a.k < 10 AND z.k > 90 count
+    296.2   331.9  WITH a.k, collect(DISTINCT z.k) … count(*)             PRICED item 3146 (dead aggregate; natural spellings 13-18)
+    201.0   297.9  1h WHERE a.k < 10 AND z.k > 90 count                   TAKEN item 3146 (29 warm)
     131.0   133.2  1h DISTINCT z.n ORDER BY LIMIT 10
     129.5   190.8  1h z.s CONTAINS 'b' count
     125.5   172.7  1h sum(r.w) by z.k (edge property, far key)

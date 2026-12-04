@@ -51,7 +51,13 @@ import type {
   SortItem,
 } from '../ast.js';
 import { candidateCount, candidateVertexSource, matchesLabel } from '../graph-queries.js';
-import { countEdges, degreeOfTypes, edgesOfTypes, relTypeNames } from './adjacency.js';
+import {
+  countEdges,
+  degreeOfTypes,
+  edgesOfTypes,
+  relTypeNames,
+  requestedTypeCount,
+} from './adjacency.js';
 import { relHasPredicate } from './bindings.js';
 import { bothLabelledHopCount } from './both-labelled-hop.js';
 // The shortcuts read shared primitives + compiled types out of the executor
@@ -86,6 +92,7 @@ import { satisfies } from './predicates.js';
 import { foldFor } from './projection.js';
 import { columnName, resolveCount, valueKey } from './rows.js';
 import { AGGREGATES, asTruth } from './scalars.js';
+import { splitHopCount } from './split-hop-count.js';
 import { threeHopCsrCount, topologyMemo } from './three-hop-degree-product.js';
 import { twoHopFilteredCsrApplies, twoHopFilteredCsrCount } from './two-hop-filtered-csr.js';
 
@@ -898,6 +905,7 @@ type HopPred = {
    * walk, exactly as the other two positions are.
    */
   relLifted?: CPredicate;
+  where?: Expr;
 };
 
 /** Everything a filtered 1-hop walk needs, resolved for one call: the graph and
@@ -1331,29 +1339,6 @@ const undirectedStartOnlyCount = (scan: HopScan, startVar: string | undefined): 
   }
 
   return forward + backward - over;
-};
-
-/**
- * How many of `types` one edge carries — `m` in {@link undirectedStartOnlyCount}'s arithmetic, and
- * the number of per-type buckets a degree sum therefore met it in.
- *
- * `undefined` types means EVERY type, which is what the adjacency buckets were summed over, so the
- * edge's own label count is the answer.
- */
-const requestedTypeCount = (edge: Edge, types: string[] | undefined): number => {
-  if (types === undefined) {
-    return edge.labelSet.size;
-  }
-
-  let n = 0;
-
-  for (const t of types) {
-    if (edge.labelSet.has(t)) {
-      n += 1;
-    }
-  }
-
-  return n;
 };
 
 const startOnlyHopCount = (scan: HopScan, startVar: string | undefined): number => {
@@ -2486,7 +2471,7 @@ const buildOneHopCount = <T>(
         return rowOf(relOnlyHopCount(scan, pred.relLifted));
       }
 
-      return rowOf(tallyHopCount(scan));
+      return rowOf(splitHopCount(scan) ?? tallyHopCount(scan)); // Item 3146: a start-AND-far `WHERE`.
     }
 
     // An inline endpoint constraint with NO clause `WHERE` still has to be applied,
@@ -3883,6 +3868,7 @@ export const patternCountOf = <T>(
       farLifted: liftedOwnPred(where, free, farName),
       startLifted: liftedOwnPred(where, free, start.variable),
       relLifted: liftedOwnPred(where, free, seg.rel.variable),
+      where,
     };
   }
 

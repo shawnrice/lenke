@@ -282,3 +282,26 @@ export const degreeOfTypes = (
 
   return deg;
 };
+
+/**
+ * How many of `types` one edge carries — `m` in {@link undirectedStartOnlyCount}'s arithmetic, and
+ * the number of per-type buckets a degree sum therefore met it in.
+ *
+ * `undefined` types means EVERY type, which is what the adjacency buckets were summed over, so the
+ * edge's own label count is the answer.
+ */
+export const requestedTypeCount = (edge: Edge, types: string[] | undefined): number => {
+  if (types === undefined) {
+    return edge.labelSet.size;
+  }
+
+  let n = 0;
+
+  for (const t of types) {
+    if (edge.labelSet.has(t)) {
+      n += 1;
+    }
+  }
+
+  return n;
+};

@@ -35,6 +35,22 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['1h start-only filter (ctl)', 'MATCH (a:P)-[:E]->(z:P) WHERE a.k < 10 RETURN count(*) AS c'],
+  ['1h far-only filter (ctl)', 'MATCH (a:P)-[:E]->(z:P) WHERE z.k > 90 RETURN count(*) AS c'],
+  ['WITH DISTINCT k count', 'MATCH (a:Q)-[:E]->(z) WITH DISTINCT a.k AS k RETURN count(*) AS c'],
+  [
+    'WITH k, count(*) count',
+    'MATCH (a:Q)-[:E]->(z) WITH a.k AS k, count(*) AS n RETURN count(*) AS c',
+  ],
+  [
+    'WITH collect DISTINCT read',
+    'MATCH (a:Q)-[:E]->(z) WITH a.k AS k, collect(DISTINCT z.k) AS ks RETURN k, size(ks) AS s',
+  ],
+  [
+    'RETURN collect DISTINCT size',
+    'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, size(collect(DISTINCT z.k)) AS s',
+  ],
+  ['RETURN count DISTINCT twin', 'MATCH (a:Q)-[:E]->(z) RETURN a.k AS k, count(DISTINCT z.k) AS s'],
   ['EXISTS plain (ctl)', 'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(z) } RETURN count(*) AS c'],
   [
     'NOT EXISTS 2h inner WHERE',
