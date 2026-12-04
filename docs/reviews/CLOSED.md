@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3154: SHIPPED, COUNT ONLY (~140x warm, ~7x cold, TS Gremlin) — a key-ABSENCE count after a pure prefix is the complement of its presence twin: `V().out(E).hasNot(k).count()` (and `not(has(k))`) 485-489 ms -> 3.4-3.6 warm, 435-487 -> 64-67 cold, at 200,000 vertices / fanout 8; identical counts. The `values(n).sum()` / `.mean()` complements were built and REMOVED on measurement. Census 3150's row
+
+### THE CHANGE (`absence-split.ts`, new; in `wholePlanShortcut` after `chooseWalkCount`)
+
+`X.hasNot(k).count() = X.count() - X.hasKey(k).count()`, because every element either has `k` or lacks it. Both
+halves are count rungs, while `farFilters` can express presence and has no ABSENT predicate.
+
+- `not(has(k))` (the builder makes `not([hasKey(k)])`) is the same filter, admitted as the same shape.
+- The prefix must be PURE, item 3067's whitelist (`pure`, now exported), because it runs twice.
+- A part that raises, or a non-safe-integer count, declines.
+
+THE SUM / MEAN FORMS, MEASURED AND CUT. `X.hasNot(k).values(n).sum()` = `X.values(n).sum()` minus
+`X.hasKey(k).values(n).sum()`, with the value COUNTS deciding emptiness (`null`). It was built that way, and timing the
+sub-plans found the presence half generic: `out().hasKey(k).values(n).sum()` 500.7 ms, against 3-5 for the other
+three. So the split made `out().not(has(k)).values(n).mean()` SLOWER (cold 483 -> 918). It was removed, and the row is
+back at 480-490. NEXT: a key-PRESENCE filter in the fused values walk, which serves that sub-plan and re-opens these
+forms.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    out().hasNot(k).count()                  484.6/434.8  489.1/486.5    3.6/63.8   3.4/66.8
+    out().not(has(k)).values(n).mean() (ctl) 476.2/481.2  449.4/477.7  486.0/467.8 480.0/489.5
+```
+
+### TEETH (`packages/gremlin/src/executor/absence-split.test.ts`, new, 7 tests)
+
+- Six admitted shapes (`out`, `not(has(k))`, `in`, `both`, a two-hop `hasLabel` prefix, `V()`), each asserting the
+  split ANSWERS, against the generic pipeline (an `identity()` in the prefix, which `pure()` refuses).
+- The fixture has ABSENT keys and STORED NULLS (the complement holds only if `hasNot` is exactly "not `hasKey`" for a
+  stored null too; it agrees), self-loops and two edge types.
+- One test pins the declines: a value tail, two keys, a non-pure prefix.
+
+| Mutant                           | Failures |
+| -------------------------------- | -------- |
+| the presence twin not subtracted | 6        |
+| `not(has(k))` not admitted       | 1        |
+| a two-key `hasNot` admitted      | 1        |
+| a non-pure prefix admitted       | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8546 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3153: SHIPPED (~46x warm, TS Gremlin; an EQUIVALENT-SPELLING gap) — the PAIR `bothE(T).otherV()` is normalized to `both(T)`: `V().hasLabel(Q).bothE(E).otherV().dedup().count()` 440-450 ms -> 9.6-9.8 warm (cold 464-469 -> 419-427, the twin's own CSR-build cold), at 200,000 vertices / fanout 8, level with `both(E)`; identical answers, positionally. Census 3150's row. SUPERSEDES the "bothE refused" half of item 1921 (below)
 
 ### WHY IT WAS SLOW
@@ -134324,8 +134368,8 @@ insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token'
 
 ```text
     560.5 / 646.0  out().label().groupCount()                        TAKEN here (38)
-    489.5 / 483.4  out().not(has(k)).values(n).mean()                OPEN: key ABSENCE after a hop
-    473.9 / 415.7  out().hasNot(k).count()                           OPEN: same (`has(n, between)` twin 3.8)
+    489.5 / 483.4  out().not(has(k)).values(n).mean()                OPEN: needs out().hasKey(k).values(n).sum() (500, item 3154)
+    473.9 / 415.7  out().hasNot(k).count()                           TAKEN item 3154 (3.5, complement)
     436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      TAKEN item 3153 (9.7)
     389.4 / 408.6  union(out().count(), in().count()).sum()          TAKEN item 3151 (0.1)
     255.3 / 319.7  out().id().dedup().count()                        TAKEN item 3152 (9.3)

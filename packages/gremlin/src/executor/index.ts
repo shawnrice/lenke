@@ -23,6 +23,7 @@ import {
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
 import type { By, Plan, Predicate, Step } from '../ast.js';
+import { absenceSplit } from './absence-split.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -4230,7 +4231,9 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   // Item 3120: the same split for a terminal `sum()`.
   unionSumSplit(planned, run, graph) ??
   // Item 3082: a has-tested `choose` between vertex-hop branches, under count.
-  chooseWalkCount(planned, graph);
+  chooseWalkCount(planned, graph) ??
+  // Item 3154: a key-ABSENCE filter as the complement of its presence twin.
+  absenceSplit(planned, run, graph);
 
 export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Before anything runs: static faults the engine raises at parse time — a plan that

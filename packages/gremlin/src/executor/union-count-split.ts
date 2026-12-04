@@ -36,7 +36,7 @@ const PURE = new Set([
   'is',
 ]);
 
-const pure = (steps: readonly Step[]): boolean => steps.every((s) => PURE.has(s.kind));
+export const pure = (steps: readonly Step[]): boolean => steps.every((s) => PURE.has(s.kind));
 
 const COUNT: Step = { kind: 'count' };
 
