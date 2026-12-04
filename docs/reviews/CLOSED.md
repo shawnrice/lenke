@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3132: SHIPPED (~2.2x, TS Gremlin) — `V()[.hasLabel(L)].outE(T)|inE(T).values(k).groupCount()` takes item 2996's edge-histogram rung (`edgeKeyGroupCount`), which already answered the other spelling, `groupCount().by(k)`: 301-312 ms -> 132-146 at 1.6M edges, now level with the `by` spelling (139-155); identical maps, keys in the same first-seen order. Census 3130's row; item 3060 had left it because the edge-STORE scan reorders the keys
+
+### WHY THIS ROUTE AND NOT THE EDGE STORE
+
+Item 3060 priced the edge-store rewrite, `E().hasLabel(T)` (77 ms in item 3058's census). It declined `groupCount`
+because first-seen key order is pinned (items 2958, 2996) and the store visits edges in a different order. The
+pinned order is already solved elsewhere: item 2996's rung tallies each start's adjacency bucket in the generic walk's
+order. It admitted only the `by(k)` spelling, and `values(k)` drops an absent key exactly as the `by` does (a stored
+null and a list each tally as one key in both). So only the gate changed: a `histogramKey(tail)` reads either tail.
+
+EQUIVALENT SPELLINGS. This is the project's "equivalent spellings must cost the same" rule. The `values` spelling
+cost 2.1x the `by` spelling, and now the two measure level.
+
+### MEASURED (census row alone, two rounds)
+
+```text
+                                        PRE           POST
+    outE().values(w).groupCount()      312.0 301.1   146.1 132.0
+    outE().groupCount().by(w)  (ctl)   152.9 155.5   148.2 138.7
+```
+
+### TEETH (`packages/gremlin/src/executor/edge-values-group-count.test.ts`, new, 9 tests)
+
+- Eight shapes: `outE` / `inE` × with / without `hasLabel(Q)` × types `E` / `F`. The oracle is an `identity()` after
+  the edge step, and the map ENTRIES are compared in order. Each asserts the rung ANSWERS.
+- The values cover integers, a stored null, a list, a string, absent keys, and edges with two labels.
+- One test pins the declines: two keys, two types, a step after, and a `by` on the values form.
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| an absent key tallied as null                   | 21       |
+| direction flipped                               | 13       |
+| start label ignored                             | 10       |
+| two keys admitted                               | 1        |
+| a `by` on the values-form `groupCount` admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremlin 8441 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3131: SHIPPED (~1.6x, TS Gremlin) — `order().by(k).tail(n)` takes a bounded top-k instead of sorting everything: `V().out(E).order().by(n).tail(5)` 530-538 ms -> 322-349 at 200,000 vertices / 1.6M edges; identical rows in identical order. Census 3130's top open row
 
 ### THE CHANGE
@@ -134257,7 +134296,7 @@ and `min` / `max`.
 ```text
     816.3  bothE().values(w).mean()                      TAKEN here (56-62)
     526.3  out().order().by(n).tail(5)                   TAKEN item 3131 (top-k: 322-349; fused element walk OPEN)
-    318.5  outE().values(w).groupCount()                 OPEN: edge-bucket value tally
+    318.5  outE().values(w).groupCount()                 TAKEN item 3132 (139: item 2996's rung, the by(k) spelling's)
     181.0  where(out().count().is(gt))                   OPEN (spelled as where(out().count()); re-price with a predicate)
     113.0  optional(out()).values(n).sum()               OPEN
      82.1  hasLabel(Q).out().hasLabel(Q).count()
@@ -137719,7 +137758,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     out().inE().count()                            1682      (in().out().count() is ~0)  TAKEN item 3059 (~0)
     group().by(k).by(out().values(n).max())         566      (item 3062: 1.5x)
     local(out().values(n).max()).sum()              499      (item 3061: 1.3x; the CSR neighbour read is priced)
-    outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)
+    outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)  TAKEN item 3132 (139, order kept)
     group().by(k).by(out().count())                 292      TAKEN item 3062 (83)
     out()x2.order().by(n,desc).limit(10)            200      TAKEN item 3065 (25)
     where(out().has(k,1)).count()                   190      not(...) twin 177  TAKEN item 3064 (37 / 32)

@@ -94,6 +94,7 @@ const rows: [string, () => unknown][] = [
   ['inE().values(w).sum()', () => t(V(), inE('E'), values('w'), sum())],
   ['bothE().values(w).mean()', () => t(V(), bothE('E'), values('w'), mean())],
   ['outE().values(w).groupCount()', () => t(V(), outE('E'), values('w'), groupCount())],
+  ['outE().groupCount().by(w)', () => t(V(), outE('E'), groupCount().by('w'))],
   ['group().by(k).by(count())', () => t(V(), group().by('k').by(t(count())))],
   ['out().groupCount().by(k) order by values', () => t(V(), out('E'), groupCount().by('k'))],
   ['out().dedup().count()', () => t(V(), out('E'), dedupe(), count())],

@@ -5,43 +5,67 @@
  * pair for `tallyWeightedGroupCount`, which applies the general rules (an absent key drops, `groupKey` equality, the
  * original key in the output). The generic pipeline built a traverser per edge (34 ms for 200,000 edges).
  *
+ * Item 3132: the OTHER spelling of the same histogram, `outE(T)|inE(T).values(k).groupCount()` (one key, a bare
+ * `groupCount`), is admitted too: `values(k)` drops an absent key exactly as the `by` does. It read 342 ms at 1.6M edges.
+ *
  * ONE named type only: a per-type bucket holds each of that type's edges once, a two-type edge included. Declined: a
  * `bothE` (an edge meets each fitting end), a side-effect `groupCount('x')`, a non-key `by`, and any step after.
  */
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Plan } from '../ast.js';
+import type { Plan, Step } from '../ast.js';
 import { tallyWeightedGroupCount } from './projection.js';
 import { NO_VALUE } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
+
+/** The tallied key of `groupCount().by(k)` or `values(k).groupCount()` as the plan's whole tail, else `undefined`. */
+const histogramKey = (tail: readonly Step[]): string | undefined => {
+  const [first, second] = tail;
+
+  if (tail.length === 2) {
+    return first.kind === 'values' &&
+      bare(first, ['keys']) &&
+      first.keys.length === 1 &&
+      second.kind === 'groupCount' &&
+      bare(second)
+      ? first.keys[0]
+      : undefined;
+  }
+
+  const [by] = first?.kind === 'groupCount' ? (first.bys ?? []) : [];
+
+  return tail.length === 1 &&
+    first.kind === 'groupCount' &&
+    bare(first, ['bys']) &&
+    first.bys?.length === 1 &&
+    by?.kind === 'key' &&
+    by.direction === undefined
+    ? by.key
+    : undefined;
+};
 
 export const edgeKeyGroupCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
 
-  if (head === undefined || steps.length !== head.next + 2) {
+  if (head === undefined) {
     return undefined;
   }
 
   const hop = steps[head.next];
-  const group = steps[head.next + 1];
-  const [by] = group.kind === 'groupCount' ? (group.bys ?? []) : [];
+  const key = histogramKey(steps.slice(head.next + 1));
 
   if (
+    hop === undefined ||
     (hop.kind !== 'outE' && hop.kind !== 'inE') ||
     !bare(hop, ['labels']) ||
     hop.labels.length !== 1 ||
-    group.kind !== 'groupCount' ||
-    !bare(group, ['bys']) ||
-    group.bys?.length !== 1 ||
-    by?.kind !== 'key' ||
-    by.direction !== undefined
+    key === undefined
   ) {
     return undefined;
   }
 
   const [type] = hop.labels;
-  const { key } = by;
   const out = hop.kind === 'outE';
   const starts: Iterable<Vertex> =
     head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
