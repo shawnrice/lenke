@@ -94,6 +94,7 @@ import {
 import { detectCountShortcut } from './count-shortcut.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
+import { detectChainEndSum } from './end-sum-distributed.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import {
   andExprOf,
@@ -3604,8 +3605,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep
     // testing that fold's own guard.
     chainFoldedAggregate: orRows(
-      detectChainPairAggregate(fast, clauses),
-      detectChainFoldedAggregate(fast, clauses),
+      // Item 3089: `sum(a.p ± z.q)` distributes over the walks; a run-time decline falls to item 2998's pair walk.
+      detectChainEndSum(fast, clauses),
+      orRows(detectChainPairAggregate(fast, clauses), detectChainFoldedAggregate(fast, clauses)),
     ),
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),
     // Item 3056: a one-hop DISTINCT start-key / far-key pair projection takes the pair cells (`keyPairProjection`).

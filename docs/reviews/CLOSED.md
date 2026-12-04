@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3089: SHIPPED (35-160x, TS GQL) — `MATCH <plain chain> RETURN sum(a.p ± z.q)` DISTRIBUTES over the walks, O(V + E): `2h sum(a.n + z.n)` 2,142-2,190 ms -> 55-57, `2h sum(z.n - a.k)` 2,084-2,236 -> 62-65, `3h sum(a.n + z.n)` 12,758-12,821 -> 79-80, at 200,000 nodes / fanout 8; identical values at scale. NEW CENSUS `packages/native/gql-census-3089.ts`
+
+### THE CENSUS (20 shapes beside the fast rungs, each row ALONE under `timeout 150`, ms)
+
+```text
+   39710.0  undirected 2h count(DISTINCT z)          OPEN (see below)
+    7568.4  2h avg(z.n) WHERE a.k <> z.k            OPEN
+    2030.3  2h sum(a.n + z.n)                        TAKEN here (55)
+    1220.5  1h RETURN z ORDER BY z.n LIMIT 10        OPEN
+     976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)
+     913.0  undirected 1h z.k, count(*)              OPEN
+     836.8  1h WHERE a.n > z.n a.k count             OPEN
+     418.0  1h count(DISTINCT a.k + z.k)             OPEN
+     387.8  2h middle WHERE b.k = 1 count            OPEN
+     359.2  1h r.w, count(*)                         OPEN
+     everything else                               < 200
+```
+
+### THE CHANGE (new `packages/gql/src/executor/end-sum-distributed.ts`, ahead of item 2998 in the `chainFoldedAggregate` slot)
+
+A walk contributes `a.p ± z.q` when BOTH ends hold a value (`+` / `-` with a null is null, which `sum` skips). So the
+total is `Σ_a a.p · N(a) ± Σ_z z.q · M(z)`:
+
+- `M(z)`: the walks into `z` from starts holding `p` (`levelWalk` with that start keep);
+- `N(a)`: the walks from fars holding `q` back to `a` (the same walk over the REVERSED chain: far label first, each
+  hop flipped, each node label shifted).
+
+The result is exact only in safe integers with `Σ |x| · walks ≤ 2^53`. A fractional value, a non-number (`+` would not
+simply add it), an oversized total or an empty sum makes it return `null`, and `orRows` falls to item 2998's pair walk
+as before. A separate module, because `chain-fold-levels.ts` is at its 3,000-line cap.
+
+### TWO THINGS FOUND, NEITHER CHANGED
+
+- **PRE-EXISTING, item 2998:** past 2^53, the pair walk and the general path disagree in the last digits:
+  `22517998136852410` against `…400`, a relative 4e-16, inside item 2401's precision contract. This rung declines
+  there. The `huge` test mode compares under the contract and pins that this rung declines.
+- **WALK SEMANTICS on fixed chains:** `MATCH (a)-[:E]-(b)-[:E]-(z)` over a single edge `a-b` counts 2: the edge
+  is REUSED (`a-b-a`). `trail` is applied only to quantified segments (`core.ts`, `pattern.mode ?? 'trail'`). An
+  undirected self-loop matches ONCE, so a "both = out + in table" level would double-count it. That is why the 39.7 s
+  undirected `count(DISTINCT z)` row is OPEN rather than taken: a `both` `Level` has 58 readers across 15 modules. A
+  narrow set-only rung (duplicates are harmless to a set) is the cheaper route.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                               PRE (r1 / r2)          POST (r1 / r2)
+    2h sum(a.n + z.n)         2190.3 /  2141.7        56.7 / 54.9
+    2h sum(z.n - a.k)         2083.9 /  2235.7        62.4 / 65.1
+    3h sum(a.n + z.n)        12821.3 / 12758.2        79.6 / 78.7
+```
+
+### TEETH (`packages/gql/src/end-sum-distributed.test.ts`, new, 61 tests)
+
+Four modes (integers with nulls and absent keys; a fraction; a string; a value pushing past 2^53) × three chains (a
+reversed hop, a three-hop labelled chain, item 3055's triangle) × five sum spellings, against item 2998's vacuous
+middle-node oracle. A route test checks: answers on integers; `null` on a fraction and past 2^53; refuses a middle
+read, `*`, `DISTINCT` and a `WHERE`.
+
+Mutants, 16G cap:
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| reversed hop not flipped | 48       |
+| null starts kept         | 12       |
+| minus sign ignored       | 30       |
+| magnitude gate removed   | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8464 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0 (item 2937's chain-fold parity matrix included). No Rust change.
+
 ## Item 3088: SHIPPED (14-2,100x, TS Gremlin) — `V().<vertex hops>.values(k).dedupe().count()` counts the distinct values over the SET of reached vertices: `out().out().values(n).dedup().count()` 204-212 ms -> 15-17, `both().both().values(k).dedup().count()` 14,938-15,582 -> 7, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
 
 ### THE CHANGE (`hopValuesDedupeCount`, `count-shortcut.ts`)
