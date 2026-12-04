@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3186: SHIPPED (~13x, TS Gremlin) — `V()[.hasLabel(L)].choose(<per-vertex test>, constant(a), constant(b)).sum()` as `a·P + b·(N − P)` from item 3028's per-vertex test (`chooseConstantSum`, new `choose-constant-sum.ts`, in `degreeWhereCount`'s chain): `choose(out().count().is(gt(5)), constant(1), constant(0)).sum()` 237-240 ms -> 18-19 warm (250-262 -> 40 cold), at 200,000 vertices / fanout 8; identical sums. Census 3183's row
+
+### THE CHANGE
+
+`choose` takes its `then` branch exactly when the test sub-traversal yields, which is what `where(<test>)` keeps. So
+the test is the same closure `vertexTestOf` hands `where`: a degree test, adjacency existence, a hop with `has`
+filters, or item 3184's edge filter. It is passed in as a parameter, to avoid an import cycle.
+
+It is EXACT, and declines otherwise:
+
+- only safe-integer constants, and not `-0`;
+- only when both products and the total are safe integers, so the product form equals the left fold bit for bit;
+- a missing `else` declines (the traverser passes through).
+
+PROBED before the change: an EMPTY start set sums to `[null]`, not `[0]`, so a plain rewrite to a filtered
+`count()` would have been WRONG there. The shortcut returns `[null]` when N = 0.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `degree-where-count.ts`)
+
+```text
+                                                       PRE warm / cold        POST warm / cold
+    choose(out().count().is(gt(5)), constant(1), constant(0)).sum()
+                                                    239.7/249.7 237.0/261.7   18.9/40.1  17.8/40.1
+    out().values(n).sum()  (ctl)                      5.1/188.7   5.3/202.6    4.7/191.6   5.1/216.6
+```
+
+### TEETH (`packages/gremlin/src/executor/choose-constant-sum.test.ts`, new, 6 tests)
+
+- Four cases against an `identity()` before the `then` constant (refused, so the generic `choose` runs), asserting
+  that the shortcut took one and declined the other:
+  - a degree test with 1/0;
+  - existence from a labelled start with 3/-2;
+  - an edge filter with 0/7;
+  - an empty start set.
+- The empty set answers `[null]`.
+- Declines for a `0.5` constant and for a missing `else`.
+
+| Mutant                    | Failures (with the degree-where suites) |
+| ------------------------- | --------------------------------------- |
+| then / else swapped       | 3                                       |
+| empty gives 0             | 2                                       |
+| the else term dropped     | 2                                       |
+| a float constant admitted | 1                                       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8687 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3185: SHIPPED (~80x warm, TS Gremlin) — a trailing bare `fold().count(local)` normalizes to `count()` (an arm of item 3178's `normalizeAggregateCapCount`): `V().out(E).values(n).fold().count(local)` 265-276 ms -> 3.3 warm (403-414 -> 71-89 cold), at 200,000 vertices / fanout 8; identical counts. Census 3183's row
 
 ### THE CHANGE (`aggregate-cap-count.ts`, `foldCountLocal`)
@@ -134285,7 +134332,7 @@ TWO PROBES, recorded:
     369.0 / 382.9   local(outE().values(w).fold()).count()                         TAKEN here (< 0.05)
     323.7 / 315.7   outE().has(w, 0).outV().dedup().count()                        TAKEN item 3184 (92)
     249.7 / 433.0   out().values(n).fold().count(local)                            TAKEN item 3185 (3.3)
-    229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() OPEN
+    229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() TAKEN item 3186 (18)
     214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            OPEN
     156.5 / 152.4   out().tail(5).values(n)                                        OPEN
      69.7 / 72.7    inE().values(w).max()

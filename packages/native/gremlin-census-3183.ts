@@ -66,6 +66,10 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'X2 where(out().count().is(gt(5))).count()',
+    () => t(V(), where(t(out('E'), count(), is(gt(5)))), count()),
+  ],
   ['X1 where(outE().has(w, 0)).count()', () => t(V(), where(t(outE('E'), has('w', 0))), count())],
   ['out().values(n).sum() (ctl)', () => t(V(), out('E'), values('n'), sum())],
   ['groupCount().by(out().count())', () => t(V(), groupCount().by(t(out('E'), count())))],

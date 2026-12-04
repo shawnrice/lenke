@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { chooseConstantSum } from './choose-constant-sum.js';
 /**
  * Item 3016: `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` — a walk count filtered by
  * the REACHED vertex's degree — as Σ over reached vertices of (walks reaching it) · [its degree passes], without a
@@ -517,7 +518,9 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     optionalFilteredCount(plan, graph) ??
     degreeWhereReduce(plan, graph) ??
     // Item 3122: a `coalesce` of single vertex hops under a values reducer, as a weighted fold.
-    coalesceHopReduce(plan, graph);
+    coalesceHopReduce(plan, graph) ??
+    // Item 3186: `choose(<per-vertex test>, constant(a), constant(b)).sum()` from the passing count.
+    chooseConstantSum(plan, graph, vertexTestOf);
 
   if (zeroHop !== undefined) {
     return zeroHop;
