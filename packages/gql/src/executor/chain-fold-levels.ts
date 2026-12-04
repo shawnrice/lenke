@@ -1477,7 +1477,8 @@ type FoldPass = {
   readonly u: Float64Array;
   readonly order: readonly Vertex[];
   readonly name: 'min' | 'max' | 'count' | 'sum' | 'avg';
-  readonly distinct: boolean;
+  /** Item 3143: `'identity'` when the argument IS the folded vertex — one per index, never equal, so no key. */
+  readonly distinct: boolean | 'identity';
   readonly argFn: (env: FoldEnv) => unknown;
   readonly env: FoldEnv;
   readonly binding: Map<string, unknown>;
@@ -1580,6 +1581,9 @@ const foldLevel = (pass: FoldPass): unknown => {
       if (seen === undefined) {
         // MULTIPLICITY, NOT ONE PER VERTEX: `count(x)` tallies one per PATH.
         total += mult;
+      } else if (distinct === 'identity') {
+        // Item 3143: no `valueKey` string and `Symbol` per vertex (the interner was this row's largest frame).
+        total += 1;
       } else {
         const key = distinctKey(cell);
 
@@ -4372,6 +4376,7 @@ export const detectChainMiddleFold = (
   }
 
   const argFn = compileExpr(agg.args[0]);
+  const mode = distinct && agg.args[0].kind === 'var' ? 'identity' : distinct;
   const outName = cret.projection.items[0].name;
 
   return (graph: Graph, params: Params) => {
@@ -4387,7 +4392,7 @@ export const detectChainMiddleFold = (
 
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar: only });
+    const value = foldLevel({ u, order, name, distinct: mode, argFn, env, binding, farVar: only });
 
     return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
   };

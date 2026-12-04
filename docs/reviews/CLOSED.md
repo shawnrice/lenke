@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3143: SHIPPED (~3x warm, TS GQL; MIXED schema) — item 2997's middle-node aggregate counts `count(DISTINCT b)`, where the argument IS the folded vertex, as one per reached index, with no `valueKey` string and `Symbol` per vertex: `MATCH (a:Q)-[:E]->(b)-[:E]->(z:Q) RETURN count(DISTINCT b)` 57-59 ms -> 18-20 warm, cold 282-286 -> 241-253, at 200,000 nodes / fanout 8, now level with its non-DISTINCT twin; identical counts. Census 3136's row
+
+### THE CHANGE (`chain-fold-levels.ts`)
+
+The profile was the `objectKeyInterner` (item 3048's DISTINCT keying), run on VERTICES: a `valueKey` string and a
+fresh `Symbol` for every reached middle (the `Set` / `Symbol` frames, ~60 ms a run). `foldLevel` visits each vertex at
+exactly one index, so when the argument is the bare folded variable every cell is a different vertex and no key is
+needed. `FoldPass.distinct` is now `boolean | 'identity'`. The middle rung passes `'identity'` only when its
+argument's AST is a bare `var` (with `reads.size === 1`, that is the folded node itself), and `foldLevel`'s DISTINCT
+count adds 1 for it. Every other caller and argument keeps the keyed path.
+
+WHY A COMPILE-TIME FLAG, NOT `cell === order[v]` AT RUN TIME. A MIXED argument such as `coalesce(b.m, b)` yields
+vertices for some indexes and values for others. Two DIFFERENT middles with equal `m` must merge under DISTINCT, and a
+per-cell identity count would count them twice. (The case first suspected, a stored map `{id: …}` colliding with a
+vertex's `@id` key, does not arise: a probe showed stored maps do not take that key.)
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    2h count(DISTINCT b)               58.9/285.8  57.0/281.7   18.1/252.5  19.7/240.8
+    2h count(b)   (ctl)                18.2/238.6  18.4/241.9   19.0/237.8  19.7/244.8
+```
+
+### TEETH (`packages/gql/src/middle-identity-distinct.test.ts`, new, 6 tests)
+
+The shapes are `count(DISTINCT b)` over two hops (both label placements), both middles of a three-hop chain, a
+non-DISTINCT control, and a MIXED `coalesce(b.m, b)` where several middles share `m = 7`. The oracle is
+`WHERE a IS NOT NULL`, which `chainShapeOf` refuses.
+
+| Mutant                                   | Failures                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------- |
+| the identity count adds the multiplicity | 2                                                                    |
+| identity for ANY argument (mixed too)    | 0 with distinct `m` maps, then 1 once several middles shared `m = 7` |
+
+The surviving mutant showed the fixture never made a mixed argument produce EQUAL values from different vertices,
+which is the only thing that mutant can get wrong.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8920 / 0; gremlin 8498 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3142: MEASURED NEUTRAL, REVERTED — item 3115's two-hop key-equality intern (`idOf`) with a DIRECT property read and a DENSE small-integer intern: `MATCH (a:P)-[:E]->(b)-[:E]->(z) WHERE a.k = z.k RETURN count(*)` medians 70.5 -> 66.2 ms over five alternated rounds (~6%, inside this row's noise). The tests had teeth; the lever did not pay. Census 3136's row
 
 ### THE IDEA
@@ -134517,7 +134558,7 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
      83.1  WITH count then filter             TAKEN item 3140 (12.7 warm; + 3116 cold fix)
      76.0  2h max(z.n) by a.k
      73.0  2h a.k = z.k count                 NEUTRAL item 3142 (intern cuts ~6%, reverted; floor ~66-70)
-     57.5  2h count DISTINCT b
+     57.5  2h count DISTINCT b                TAKEN item 3143 (19, no key per vertex)
      52.4  1h z.n ORDER DESC LIMIT
     < 33   the other eight rows (NOT EXISTS 9.9, OPTIONAL 2h 9.0, k IN list 3.4, UNION ALL 0.0, ...)
 ```
