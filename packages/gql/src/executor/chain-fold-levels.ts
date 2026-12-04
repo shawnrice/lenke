@@ -2860,10 +2860,10 @@ export const orderedLevelRows = (
   // but equally valid choice of tie members; the walk-order contract allows that, but nothing is won by
   // leaving it open, and `windowed-sort-answers.test.ts` pins the sweep's sequence on exactly that shape.
   const keyed = new Set(plan.sorts.map((sort) => sort.col));
-
-  if (!proj.items.every((item) => keyed.has(item.name))) {
-    return null;
-  }
+  // Item 3093: a NON-key output column (`RETURN z, z.n AS y ORDER BY y`) is admitted too, behind a RUN-TIME
+  // check: if two DIFFERENT vertices tie on the keys anywhere in the page or at its cut, `null` (the general
+  // path answers). With no tie, the page is fully determined by the keys and equals the sweep's.
+  const tieChecked = !proj.items.every((item) => keyed.has(item.name));
 
   const gates = startAndFarGates(m, pattern.start.variable, farVar);
 
@@ -2873,7 +2873,7 @@ export const orderedLevelRows = (
 
   const { startGate, farGate: gate } = gates;
 
-  const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: cap };
+  const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: tieChecked ? cap + 1 : cap };
 
   return (graph: Graph, params: Params) => {
     levelRowsRuns += 1;
@@ -2908,8 +2908,13 @@ export const orderedLevelRows = (
     }
 
     const out: Row[] = [];
+    const ranked = sortRowsByColumns(vertexRows, window, params);
 
-    for (const row of sortRowsByColumns(vertexRows, window, params)) {
+    if (tieChecked && anyKeyTie(ranked, cap, mult, plan.sorts, params)) {
+      return null;
+    }
+
+    for (const row of ranked) {
       const times = mult.get(row) ?? 1;
 
       for (let k = 0; k < times && out.length < cap; k += 1) {
@@ -2923,6 +2928,37 @@ export const orderedLevelRows = (
 
     return out;
   };
+};
+
+/**
+ * Item 3093: do two ADJACENT ranked vertex rows tie on the sort keys, among those that fill `cap` rows (each counted
+ * `mult` times) plus the first one past them? Equality is the ENGINE'S comparator, read off its stable sort: `a` and
+ * `b` tie exactly when sorting `[a, b]` and `[b, a]` each leaves the order as given.
+ */
+const anyKeyTie = (
+  ranked: readonly Row[],
+  cap: number,
+  mult: ReadonlyMap<Row, number>,
+  sorts: SortPlan['sorts'],
+  params: Params,
+): boolean => {
+  const all: SortPlan = { sorts, skip: 0, limit: undefined };
+  let filled = 0;
+
+  for (let i = 0; i + 1 < ranked.length && filled < cap; i += 1) {
+    filled += mult.get(ranked[i]) ?? 1;
+
+    const [a, b] = [ranked[i], ranked[i + 1]];
+
+    if (
+      sortRowsByColumns([b, a], all, params)[0] === b &&
+      sortRowsByColumns([a, b], all, params)[0] === a
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 };
 
 /** One segment of an edge-variable chain (item 2973): its type, direction, far label, variable and edge filter. */

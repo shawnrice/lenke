@@ -175,3 +175,85 @@ describe('a 2-hop far-only ordered page runs the level walk (items 2922, 2945)',
     expect(orderedLevelRowsRunsForTest()).toBe(afterFarOnly);
   });
 });
+
+describe('item 3093: a NON-key output column rides the page behind a run-time tie check', () => {
+  // Positional, with an element reduced to its id: the page must equal the sweep row for row.
+  const norm = (rows: unknown[]): string =>
+    JSON.stringify(
+      rows.map((r) =>
+        Object.entries(r as Record<string, unknown>).map(([k, v]) => [
+          k,
+          v !== null && typeof v === 'object' && 'id' in v ? v.id : v,
+        ]),
+      ),
+    );
+  const CASES = [
+    // Unique `n` in the page: the rung answers.
+    'z, z.n AS n ORDER BY n DESC LIMIT 5',
+    'z.k AS k, z.n AS n ORDER BY n LIMIT 7',
+    'z, z.n AS n ORDER BY n DESC SKIP 2 LIMIT 6',
+    // Ties on `k` (and on null `n` at the far end of an ASC page): the rung must decline at run time.
+    'z, z.k AS k ORDER BY k LIMIT 6',
+    'z.n AS n, z.k AS k ORDER BY k DESC LIMIT 9',
+    'z, z.n AS n ORDER BY n ASC LIMIT 100',
+  ];
+
+  for (const [mn, match] of MATCHES) {
+    for (const ret of CASES) {
+      test(`${mn}: RETURN ${ret}`, () => {
+        const [fused, general] = pair(ret, undefined, match);
+
+        expect(norm(fused)).toBe(norm(general));
+      });
+    }
+  }
+
+  // Both arrangements: each tied vertex is first in VERTEX order in one and first in WALK order in the other, so a
+  // rung that answers instead of declining must disagree with the sweep in at least one, whatever its tie-break.
+  for (const flip of [false, true]) {
+    test(`a tie ONLY at the cut declines to the sweep (${flip ? 'z3' : 'z4'} created first)`, () => {
+      const t = new Graph();
+      const tied = flip ? (['z3', 'z4'] as const) : (['z4', 'z3'] as const);
+
+      for (const [id, n] of [
+        ['s', 0],
+        ['m', 1],
+        ['z1', 1],
+        ['z2', 2],
+        [tied[0], 3],
+        [tied[1], 3],
+      ] as const) {
+        t.addVertex({ id, labels: ['P'], properties: { n } });
+      }
+
+      let e = 0;
+
+      for (const [from, to] of [
+        ['s', 'm'],
+        ['m', 'z1'],
+        ['m', 'z2'],
+        ['m', tied[1]],
+        ['m', tied[0]],
+      ] as const) {
+        e += 1;
+        t.addEdge({
+          id: `t${e}`,
+          from: t.getVertexById(from)!,
+          to: t.getVertexById(to)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+
+      // No inline `{n: 0}`: `chainShapeOf` refuses inline properties, which would keep the rung off entirely.
+      const head = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.n = 0 ';
+      const fused = query(t as never, `${head}RETURN z, z.n AS n ORDER BY n LIMIT 3`);
+      const general = query(
+        t as never,
+        `${head}AND ${GENERAL} RETURN z, z.n AS n ORDER BY n LIMIT 3`,
+      );
+
+      expect(norm(fused)).toBe(norm(general));
+    });
+  }
+});

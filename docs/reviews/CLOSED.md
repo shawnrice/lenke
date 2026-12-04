@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3093: SHIPPED (~65x, TS GQL) — items 2920 / 2922's level-walk ordered page admits a NON-key output column behind a run-time tie check: `MATCH (a)-->(b)-->(z) RETURN z, z.n AS y ORDER BY y LIMIT 10` 3,504-3,574 ms -> 54-55, at 200,000 nodes / fanout 8; the values-only page unchanged (50-61). Item 3089's census family
+
+### THE GAP
+
+`orderedLevelRows` required EVERY output column to be a sort key, so that rows tied on the keys are identical and the
+choice of tied vertices is unobservable. A projected element (`RETURN z, z.n AS y ORDER BY y`) is not a key, so the
+rung declined and the query materialized and sorted all 12.8M walk rows.
+
+### THE CHANGE (`orderedLevelRows`, `chain-fold-levels.ts`)
+
+A non-key column is admitted. When one is present, the vertex rows are ranked to `cap + 1`, and `anyKeyTie` checks
+every ADJACENT pair among those filling the page plus the first past it. If two DIFFERENT vertices tie, the function
+returns `null` and the general path answers. Equality is the engine's own comparator, read off its stable sort: `a`
+and `b` tie exactly when sorting `[a, b]` and `[b, a]` each leaves the given order. So a tie is never missed through
+a stand-in equality. With no tie, the page is fully determined by the keys. The key-only path is unchanged.
+
+STILL OPEN: `RETURN z ORDER BY z.n` (a HIDDEN sort key, not an output column) is declined earlier, by
+`outputColumnSorts`: 1,242 ms at one hop, 11,080 at two. Item 3006's `ColSort.from` hidden-column machinery is the
+likely route.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                   PRE (r1 / r2)      POST (r1 / r2)
+    2h RETURN z, z.n AS y ORDER BY y LIMIT 10     3574.0 / 3504.2     54.1 / 54.8
+    2h RETURN z.n AS y ORDER BY y LIMIT 10 (ctl)    53.9 /   60.6     49.7 / 51.8
+```
+
+### TEETH (`chain-ordered-level-rows.test.ts`, 14 new tests)
+
+Six non-key cases × two depths: unique keys (taken), ties on `k`, null-`n` ties at an ASC page's end. Each is compared
+POSITIONALLY with elements reduced to ids, against the general-path oracle. Two cut-only tie witnesses (one per
+arrangement of vertex vs walk order) are included. A run counter confirmed the rung runs on every one of them.
+
+Mutants, 16G cap:
+
+| Mutant                                           | Failures                                                                                      |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| tie check off                                    | 1 (in `windowed-sort-answers.test.ts`: there the sweep's tie order differs from vertex order) |
+| cut row not checked (`cap` instead of `cap + 1`) | SURVIVES, so redundant or untested                                                            |
+
+On that survivor: neither witness arrangement discriminates. With the check off, the rung's tie choice matched the
+sweep in both, so this engine's sweep evidently resolves those ties as the vertex order does. The `+ 1` is kept as the
+conservative reading. Item 475's rule: a survivor means "redundant" as readily as "untested", and this one could not
+be told apart here.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8618 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3092: SHIPPED (~45x, TS GQL) — item 3013 / 3052's two-hop key-predicate rung answers `sum` / `avg` / `count` of a FAR expression, not only `count(*)`: `WHERE a.k <> z.k RETURN avg(z.n)` 7,530-7,750 ms -> 168, `WHERE a.k = z.k RETURN sum(z.n)` 6,721-6,736 -> 144-226, `WHERE a.k <> z.k RETURN count(z.n)` 7,377-7,439 -> 156-168, at 200,000 nodes / fanout 8; bit-identical at full scale. Item 3089's census row
 
 ### THE CHANGE (`key-equality-count.ts`; wired into the `chainFoldedAggregate` slot too)

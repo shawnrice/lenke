@@ -61,6 +61,12 @@ const rows: [string, string][] = [
   ['1h count(DISTINCT a.k + z.k)', `${H1}RETURN count(DISTINCT a.k + z.k) AS c`],
   ['2h sum(z.n - a.k)', `${H2}RETURN sum(z.n - a.k) AS s`],
   ['2h sum(z.n) WHERE a.k = z.k', `${H2}WHERE a.k = z.k RETURN sum(z.n) AS s`],
+  ['1h RETURN z.n ORDER BY z.n LIMIT 10', `${H1}RETURN z.n AS y ORDER BY y LIMIT 10`],
+  ['1h RETURN z, z.n ORDER BY z.n LIMIT 10', `${H1}RETURN z, z.n AS y ORDER BY y LIMIT 10`],
+  ['2h RETURN z ORDER BY z.n LIMIT 10', `${H2}RETURN z ORDER BY z.n LIMIT 10`],
+  ['2h RETURN z.n ORDER BY y LIMIT 10', `${H2}RETURN z.n AS y ORDER BY y LIMIT 10`],
+  ['2h RETURN z, z.n ORDER BY y LIMIT 10', `${H2}RETURN z, z.n AS y ORDER BY y LIMIT 10`],
+  ['1h RETURN z.k ORDER BY z.n LIMIT 10', `${H1}RETURN z.k AS k ORDER BY z.n LIMIT 10`],
   ['2h count(z.n) WHERE a.k <> z.k', `${H2}WHERE a.k <> z.k RETURN count(z.n) AS s`],
   ['3h sum(a.n + z.n)', `${H3}RETURN sum(a.n + z.n) AS s`],
 ];
