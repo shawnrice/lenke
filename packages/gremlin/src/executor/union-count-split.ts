@@ -38,6 +38,16 @@ const PURE = new Set([
 
 const pure = (steps: readonly Step[]): boolean => steps.every((s) => PURE.has(s.kind));
 
+const COUNT: Step = { kind: 'count' };
+
+/** Item 3151: a union branch of pure steps ending in a bare global `count()`, as those pure steps, else `undefined`. */
+const countBranch = (steps: readonly Step[]): readonly Step[] | undefined => {
+  const end = steps.at(-1);
+  const body = steps.slice(0, -1);
+
+  return end?.kind === 'count' && bare(end) && body.length > 0 && pure(body) ? body : undefined;
+};
+
 /** A fresh plan over `steps`, built as the executor's `rewritten` builds one; pure steps neither read a path nor mutate. */
 /** A plan built as the executor's `rewritten` builds one (item 3073 runs a plan PREFIX through it too). */
 export const planOf = (steps: readonly Step[]): Plan => ({
@@ -113,7 +123,7 @@ export const unionSumSplit = (
     last?.kind !== 'sum' ||
     !bare(last) ||
     !pure(steps.slice(0, n - 2)) ||
-    !union.plans.every((b) => pure(b.steps))
+    !union.plans.every((b) => pure(b.steps) || countBranch(b.steps) !== undefined)
   ) {
     return undefined;
   }
@@ -124,9 +134,17 @@ export const unionSumSplit = (
 
   for (const branch of union.plans) {
     let out: unknown[];
+    const counted = countBranch(branch.steps);
 
     try {
-      out = [...run(planOf([...prefix, ...branch.steps, last]), graph)];
+      if (counted === undefined) {
+        out = [...run(planOf([...prefix, ...branch.steps, last]), graph)];
+      } else {
+        // Item 3151: a branch ending in a bare `count()` counts the WHOLE stream the union feeds it (measured: an empty
+        // prefix gives `[0]`, not `[null]`), so its summed value is the global count of `<prefix>.<branch hops>`, and
+        // it always makes the sum numeric.
+        out = [...run(planOf([...prefix, ...counted, COUNT]), graph)];
+      }
     } catch {
       return undefined;
     }

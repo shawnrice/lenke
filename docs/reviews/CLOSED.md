@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3151: SHIPPED (~3,800x / ~57x warm, TS Gremlin) — item 3120's union sum split takes a branch ending in a bare `count()`: `V().union(out().count(), in().count()).sum()` 377-392 ms -> 0.1 (cold 398-401 -> 1.4), `V().hasLabel(Q).union(out().out().count(), in().count()).sum()` 1,164-1,207 -> 21 (cold 1,229-1,233 -> 206-207), at 200,000 vertices / fanout 8; identical answers. Census 3150's row
+
+### THE CHANGE (`union-count-split.ts`)
+
+`unionSumSplit` admitted only PURE branches, so a branch ending in `count()` sent the plan generic. Such a branch
+counts the whole stream the union feeds it, so its contribution is the GLOBAL count of `<prefix>.<branch hops>`, a
+plan the count rungs answer, often in O(1). `countBranch` admits pure steps plus a bare global `count()`.
+`count(local)` is refused.
+
+THE EMPTY CASE WAS MEASURED, NOT ASSUMED, AND MY FIRST VERSION HAD IT WRONG. I first read a count branch as per
+traverser, which would make an empty prefix give `[null]`, as item 3120 measured for VALUE branches. A probe showed the
+generic pipeline answers `[0]`: each count branch emits its 0 even for an empty prefix, while `union(values(n), …)`
+over an empty prefix is `[null]`. The pin test caught the difference. The split now always counts a count branch,
+which also removed a special case.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                                 PRE warm / cold         POST warm / cold
+    union(out().count(), in().count()).sum()                     392.0/400.6  377.1/398.3    0.1/1.4    0.1/1.4
+    hasLabel(Q).union(out().out().count(), in().count()).sum()  1207.2/1233.0 1164.3/1228.5  20.9/206.4  20.7/207.4
+    out().union(values(n), values(k)).sum()  (ctl, item 3120)     11.2/188.7   10.3/194.2    18.3/188.6  10.7/208.7
+```
+
+The control's 18.3 is a single round-1 reading against 10-11 in every other round. It is recorded, not explained away.
+
+### TEETH (`packages/gremlin/src/executor/union-count-branch-sum.test.ts`, new, 5 tests)
+
+- Four admitted shapes against the generic pipeline (an `identity()` inside each branch, which `pure()` refuses):
+  two one-hop count branches, a two-hop branch under `hasLabel(Q)`, a value branch mixed with a count branch, and an
+  EMPTY prefix (`[0]`).
+- The fixture has vertices with no out-edge, so a branch counts 0 for some vertices. Each case asserts the split
+  ANSWERS.
+- One test pins that `count(local)` is refused.
+
+| Mutant                               | Failures (with `union-sum-split.test.ts`) |
+| ------------------------------------ | ----------------------------------------- |
+| a count branch never admitted        | 4                                         |
+| a count branch drops its last hop    | 3                                         |
+| a zero count treated as empty (null) | 1                                         |
+| `count(local)` admitted              | 1                                         |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8518 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3150: SHIPPED (~15-18x warm, ~2.5x cold, TS Gremlin) + a NEW Gremlin census — a one-hop-and-up `groupCount` keyed by the reached vertex's LABEL takes item 3011 / 3077's element tally: `out().label().groupCount()` 539-597 ms -> 38 warm (644-646 -> 258-292 cold), `out().groupCount().by(T.label)` 650-682 -> 37-38 (731-734 -> 258-272), at 200,000 vertices / fanout 8; identical Maps, keys in the same first-seen order. Census `packages/native/gremlin-census-3150.ts` (20 families the 3077 / 3130 censuses never covered)
 
 ### THE CHANGE (`element-group-count.ts`)
@@ -134196,7 +134241,7 @@ insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token'
     489.5 / 483.4  out().not(has(k)).values(n).mean()                OPEN: key ABSENCE after a hop
     473.9 / 415.7  out().hasNot(k).count()                           OPEN: same (`has(n, between)` twin 3.8)
     436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      OPEN
-    389.4 / 408.6  union(out().count(), in().count()).sum()          OPEN
+    389.4 / 408.6  union(out().count(), in().count()).sum()          TAKEN item 3151 (0.1)
     255.3 / 319.7  out().id().dedup().count()                        OPEN
      88.7 / 91.1   hasNot(k).out().values(n).sum()
      75.3 / 78.6   aggregate(x).out().count()
