@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3065: SHIPPED (6-254x, TS Gremlin) — a projected ordered PAGE over a hop chain, `<hops>.values(k).order()[.by(desc)].limit(n) | range(a, b)` (and `order().by(k).limit(n).values(k)`, which item 2942 normalizes to it), is read from WALK WEIGHTS with a bounded selection: two hops 159 -> 25 ms, three 1,204 -> 23, an untyped two-hop 5,407 -> 21, one hop 219 -> 13, at 200,000 vertices / fanout 8; identical pages. Item 3058's census's last row. A FIRST VERSION WAS SLOWER and was rebuilt
+
+### THE GAP
+
+Item 2902's projected top-K streams every WALK through a heap: 12.8M at two hops (~160 ms) and ~100M at three
+(~1.2 s). An untyped hop fell off it entirely onto the generic sort (5.4 s). Each far vertex's value appears exactly
+`ways(v)` times in that stream, so the page is the top values over the DISTINCT reached vertices, each emitted up to
+its multiplicity.
+
+### THE CHANGE (`weightedProjectedTopK`, new `packages/gremlin/src/executor/weighted-top-k.ts`)
+
+- The shape is `[head, vertex hops…, values(k), order{cap}[, take | range]]`, parsed by item 2902's own
+  `fusableProjectedTopK`, over the effective plan where `fuseOrderTake` has folded the cap in.
+- Weights come from `denseWeights` (item 3016's flat CSR walk, now exported), which declines where its tables would
+  double-count (a `both` hop, or a multi-type edge under a non-single-label hop). The fallback is the `walkWeights` map.
+- Selection is a BOUNDED heap of the `cap` best DISTINCT entries under the generic order's `compareTotal`. Every
+  entry carries at least one walk, so the page lies among them. They are then sorted and emitted up to their
+  multiplicities, and a `range` start is sliced off.
+- THE OUTPUT IS VALUES, so a tie cannot show which vertex supplied an equal value. The exception is `0` against `-0`
+  (equal under the comparator, distinct values), which declines.
+- Wired before `fusedProjectedValues`, through a helper shared with the tagged hop rung (the two shapes are disjoint),
+  to keep `run` under its complexity gate. A path-reading plan declines.
+
+THE FIRST VERSION REGRESSED: `walkWeights` plus a FULL `compareTotal` sort of every reached vertex read 847 ms at two
+hops, against the walk cursor's 174. The dense weights and the bounded heap are what made it a win. It was measured,
+not argued.
+
+### MEASURED (median of 3 warm reps, both arms in their own process)
+
+```text
+                                                             PRE        POST
+    out(E)x2.order().by(n, desc).limit(10).values(n)        158.8       25.3
+    out(E)x3.order().by(n, desc).limit(10).values(n)       1203.9       22.6
+    out()x2.order().by(n, desc).limit(10).values(n)        5406.5       21.3
+    out(E)x2.values(k).order().limit(10)                    154.0       14.4
+    out(E).values(n).order().limit(10)        (one hop)     218.6       12.8
+```
+
+### TEETH (`weighted-top-k.test.ts`, new, 81 tests)
+
+Two heads × four chains (one to three hops, untyped) × five pages (`limit(1|7|500)`, `range(3,9)`, `range(40,45)`, past
+the end) × both directions, against an oracle with an `identity()` after `values`, which both top-K rungs refuse. `k`
+mixes numbers with many ties, a string, a stored null, a list and an absent key, and the fixture has a self-loop,
+parallel edges and a TWO-LABEL edge. A gate test covers the effective-plan shape, a path read, an `identity()`, and no
+page.
+
+Mutants, 16G cap:
+
+| Mutant                                   | Failures                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| multiplicity ignored                     | 56                                                                            |
+| direction ignored                        | 37                                                                            |
+| the heap keeps the worse entry           | 41                                                                            |
+| an absent key offered                    | 43                                                                            |
+| `denseWeights`' multi-type guard dropped | 3, via the two-label edge                                                     |
+| the dense path off                       | 0: EQUIVALENT, because the walk-map fallback gives the same page, only slower |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6566 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3064: SHIPPED (2.2-5.5x, TS Gremlin) — item 3063's per-vertex test with NO hop before the filter, and `not(…)` too: `where(out().has(k,1)).count()` 180 -> 37 ms, `not(out().has(k,1)).count()` 176 -> 32, a labelled `where(in().has(n, gt(100000))).count()` 52 -> 23, at 200,000 vertices / fanout 8; identical counts. Item 3058's census rows, which item 3063 found were not its rung
 
 ### THE CHANGE (`zeroHopWhereCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
@@ -134445,7 +134505,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     local(out().values(n).max()).sum()              499      (item 3061: 1.3x; the CSR neighbour read is priced)
     outE().values(w).groupCount()                   315      (item 3060 took sum/mean; groupCount's key order is pinned, left)
     group().by(k).by(out().count())                 292      TAKEN item 3062 (83)
-    out()x2.order().by(n,desc).limit(10)            200
+    out()x2.order().by(n,desc).limit(10)            200      TAKEN item 3065 (25)
     where(out().has(k,1)).count()                   190      not(...) twin 177  TAKEN item 3064 (37 / 32)
 ```
 

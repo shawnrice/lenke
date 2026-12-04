@@ -121,6 +121,7 @@ import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { walkCountReduce } from './walk-count-reduce.js';
+import { weightedProjectedTopK } from './weighted-top-k.js';
 
 /**
  * Fault on a plan that is invalid whatever the data.
@@ -3585,6 +3586,14 @@ const labelSeededFusionFor = (
   return fused.rest.length === 0 ? fused.values : fusedProjectedResidual(fused, effective, ctx);
 };
 
+/** Item 3065: the tagged hop rung, else the weighted top-K page. A helper only for `run`'s complexity gate. */
+const taggedOrWeightedValues = (
+  effective: Plan,
+  graph: Graph,
+  tracksPath: boolean,
+): Iterable<unknown> | undefined =>
+  taggedHopValues(effective, graph)?.values ?? weightedProjectedTopK(effective, graph, tracksPath);
+
 const fusedProjectedResidual = (
   projected: HopValues,
   effective: Plan,
@@ -4236,10 +4245,13 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
    *       V().as_(a).out(E).where(neq(a))    217.06
    *       V().out(E) — the same walk, fused    43.00
    */
-  const tagged = taggedHopValues(effective, graph);
+  // Item 3065: a projected ordered PAGE over a hop chain, from walk weights instead of the walks (item 2902's
+  // projected top-K streams every walk). DISJOINT from the tagged rung (it needs an `as_` where this needs a hop),
+  // and sharing its return only to stay under the complexity gate.
+  const tagged = taggedOrWeightedValues(effective, graph, ctx.tracksPath);
 
   if (tagged !== undefined) {
-    return tagged.values;
+    return tagged;
   }
 
   /*

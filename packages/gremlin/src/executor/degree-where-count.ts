@@ -30,7 +30,7 @@ type Hops = NonNullable<ReturnType<typeof hopsOf>>;
  * vertex (the order-preserving `walkWeights` measured 45 ms here). SOUND only where those tables are: `out` / `in`
  * hops, and one named type or no two-type edge (the tables sum per-type buckets). `undefined` otherwise.
  */
-const denseWeights = (
+export const denseWeights = (
   graph: Graph,
   label: string | undefined,
   hops: Hops,
