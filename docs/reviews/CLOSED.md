@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3149: REFUTED, NOT TAKEN — driving item 3014's end-keyed edge aggregate from a NARROW start label's vertex bucket (a third of the graph) instead of the type bucket: `MATCH (a:Q)-[r:E]->(z) RETURN z.k, sum(r.w)` 130 -> 125 ms, with 400,000 edges visited instead of 1,200,000. The skipped edges were never the cost. Also: census 3144's `CONTAINS` row was already taken by item 3147
+
+### THE IDEA
+
+Item 3119 refuted a start-bucket drive for item 2992's edge-keyed count, but on a label EVERY vertex carries, where it
+skips nothing. Here `Q` covers about a third of the vertices, so the drive visits a third of the type bucket and runs
+no start-label test. Gated at coverage < ½; the edges were gathered from each start's per-type set (a two-type edge
+sits there once).
+
+### MEASURED
+
+```text
+    type bucket (kept)          130.3 warm      (1,200,000 edges, start-label test on each)
+    narrow-start drive          124.5 / 126.7   (400,000 edges, probe-confirmed firing)
+```
+
+WHY IT LOST. An edge whose start fails `Q` costs one `labelSet.has` and a `continue`: cheap. The time is in the
+~400,000 QUALIFYING edges, the same in both drives: the far vertex's `groupOf` `Map.get` over a 200,000-entry map, the
+binding write plus the `r.w` argument closure, and the fold. That is ~300 ns an edge. The levers left are a direct
+`r.w` read (no binding or closure) and a cheaper per-far-vertex group lookup, which needs a dense vertex index
+(`no-dense-vertex-ordinal`, disqualified). Not pursued here.
+
+### CENSUS 3144'S `CONTAINS` ROW, ALREADY TAKEN
+
+`MATCH (a:Q)-[:E]->(z) WHERE z.s CONTAINS 'b' RETURN count(*)` read 129.5 ms in the census and now reads 23.6 (cold
+194.9). It is a far-only predicate under a live START label, the shape item 3147 sends to the CSR split, and the
+census predates that item.
+
+GATES. Reverted; no code change.
+
 ## Item 3148: SHIPPED (SPEED ~1.5x warm / ~1.3x cold, and MEMORY: ≤ skip + limit values kept instead of every distinct row, TS GQL; MIXED schema) — an ordered DISTINCT page over one hop keeps only the best `skip + limit` distinct values (`distinct-top.ts`): `MATCH (a:Q)-[:E]->(z) RETURN DISTINCT z.n AS n ORDER BY n LIMIT 10` 124-126 ms -> 81-84 warm, 132-136 -> 98-109 cold, at 200,000 nodes / fanout 8, where the full path built 163,924 distinct rows to return 10; identical rows in order. Census 3144's row. Plus an AUDIT of `(…) = TRUE` oracles after item 3147 (clean)
 
 ### THE CHANGE
@@ -134391,8 +134421,8 @@ lone far-property column could save perhaps 15 ms (~30% of a 52 ms row). Not tak
     296.2   331.9  WITH a.k, collect(DISTINCT z.k) … count(*)             PRICED item 3146 (dead aggregate; natural spellings 13-18)
     201.0   297.9  1h WHERE a.k < 10 AND z.k > 90 count                   TAKEN item 3146 (29 warm)
     131.0   133.2  1h DISTINCT z.n ORDER BY LIMIT 10                        TAKEN item 3148 (82 warm; 10 values kept)
-    129.5   190.8  1h z.s CONTAINS 'b' count
-    125.5   172.7  1h sum(r.w) by z.k (edge property, far key)
+    129.5   190.8  1h z.s CONTAINS 'b' count                               TAKEN by item 3147 (23.6, noted item 3149)
+    125.5   172.7  1h sum(r.w) by z.k (edge property, far key)             REFUTED drive, item 3149 (per qualifying edge)
      50.2   281.9  2h max(z.n) by middle b.k
      50.2   279.6  WITH a.k, collect(z.n) … size(ns)
      48.6   283.9  1h sum(CASE …) by a.k
