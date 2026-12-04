@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3153: SHIPPED (~46x warm, TS Gremlin; an EQUIVALENT-SPELLING gap) — the PAIR `bothE(T).otherV()` is normalized to `both(T)`: `V().hasLabel(Q).bothE(E).otherV().dedup().count()` 440-450 ms -> 9.6-9.8 warm (cold 464-469 -> 419-427, the twin's own CSR-build cold), at 200,000 vertices / fanout 8, level with `both(E)`; identical answers, positionally. Census 3150's row. SUPERSEDES the "bothE refused" half of item 1921 (below)
+
+### WHY IT WAS SLOW
+
+`otherV` is path-dependent, so while it is in the plan `effectivePlan` is skipped WHOLESALE. Item 1921's
+`normalizeDirectedOtherV` removes it after a DIRECTED edge step (`outE` -> `inV`, `inE` -> `outV`), and refused `bothE`:
+"the arrival end is not fixed by the step". True for `otherV` ALONE, which cannot become one of `inV` / `outV`.
+
+### THE CHANGE (`index.ts`, `normalizeDirectedOtherV`)
+
+The PAIR needs no fixed end. For a traverser at `v`, every incident edge's other end is the end that is not `v` (a
+self-loop's is `v` itself), which is what `both` yields. A probe compared `bothE(T).otherV().id()` with `both(T).id()`
+POSITIONALLY over self-loops, a two-type edge and the type sets `[]`, `[E]`, `[F]` and `[E, F]`, and found them
+identical, order included. So `bothE(T)` followed by a bare `otherV()` becomes `both(T)`, and every other `otherV`
+keeps item 1921's mapping. The pass became a loop, since folding a pair is not a 1:1 map.
+
+ITEM 1921'S PINS, UPDATED, NOT DELETED.
+
+- "refuses bothE" now asserts the fold (`['V', 'both']`, `readsPath` false), with a comment that `otherV` alone after
+  `bothE` still cannot be directed.
+- "returns a REFUSED otherV plan by identity" used `bothE` as its refused input. It now uses `outE().count().otherV()`
+  (a step between), so the second early-out keeps its teeth.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    hasLabel(Q).bothE().otherV().dedup().count() 440.4/464.2  449.8/468.6   9.8/418.9   9.6/426.5
+    hasLabel(Q).both().dedup().count()  (twin)     9.9/416.1    9.5/416.6   9.4/420.2   9.4/405.9
+```
+
+### TEETH (`packages/gremlin/src/executor/both-e-other-v.test.ts`, new, 16 tests)
+
+Four type sets × four tails (`id()` positional, `dedup().count()`, `values(n).sum()`, a `hasLabel` start). The oracle
+is `bothE(T).as('e').otherV()`: the tag separates the pair, so neither rewrite applies and the PATH-TRACKED generic
+pipeline answers. The fixture has self-loops, a two-type edge and an `F`-only in-edge family.
+
+| Mutant                                | Failures (with `other-v-normalize.test.ts`) |
+| ------------------------------------- | ------------------------------------------- |
+| folded to `out()` instead of `both()` | 15                                          |
+| types dropped in the fold             | 9                                           |
+| the fold never fires                  | 1 (the updated pin)                         |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8539 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3152: SHIPPED (~27x warm, ~23x cold, TS Gremlin; an EQUIVALENT-SPELLING gap) — `<element step>.id().dedup().count()` drops the `id()`, so it reaches the `dedup().count()` rung: `V().out(E).id().dedup().count()` 246-261 ms -> 9.3-9.4 warm, 311-362 -> 14.5-14.6 cold, at 200,000 vertices / fanout 8, level with its twin; identical counts. Census 3150's row (and the second residual census's `id().dedupe.count 87.6 (open)`, item 2906's list)
 
 ### THE CHANGE (`index.ts`, `dropCountedProjection`)
@@ -134280,7 +134326,7 @@ insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token'
     560.5 / 646.0  out().label().groupCount()                        TAKEN here (38)
     489.5 / 483.4  out().not(has(k)).values(n).mean()                OPEN: key ABSENCE after a hop
     473.9 / 415.7  out().hasNot(k).count()                           OPEN: same (`has(n, between)` twin 3.8)
-    436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      OPEN
+    436.2 / 471.7  hasLabel(Q).bothE().otherV().dedup().count()      TAKEN item 3153 (9.7)
     389.4 / 408.6  union(out().count(), in().count()).sum()          TAKEN item 3151 (0.1)
     255.3 / 319.7  out().id().dedup().count()                        TAKEN item 3152 (9.3)
      88.7 / 91.1   hasNot(k).out().values(n).sum()

@@ -2994,21 +2994,41 @@ export const normalizeDirectedOtherV = (plan: Plan): Plan => {
   }
 
   let changed = false;
-  const next = steps.map((step, i) => {
-    if (step.kind !== 'otherV' || i === 0) {
-      return step;
+  const next: Step[] = [];
+
+  for (const [i, step] of steps.entries()) {
+    const prev = i === 0 ? undefined : steps[i - 1];
+
+    /*
+     * Item 3153: the PAIR `bothE(T).otherV()` is `both(T)`. For a traverser at `v`, every incident edge's other end is
+     * the end that is not `v` (a self-loop's is `v` itself), which is what `both` yields — and in the same order: a
+     * probe compared the two positionally over self-loops, a two-type edge and every type set (`[]`, one, two) and
+     * found them identical. This is not item 1921's refusal: THAT mapped `otherV` alone to `inV` / `outV`, which
+     * `bothE` cannot fix; folding the pair needs no fixed end. `hasLabel(Q).bothE(E).otherV().dedup().count()` read
+     * 436 ms, against the `both` rungs' ~4.
+     */
+    if (
+      step.kind === 'otherV' &&
+      prev?.kind === 'bothE' &&
+      bareStep(prev, ['labels']) &&
+      bareStep(step)
+    ) {
+      next.pop();
+      next.push({ kind: 'both', labels: prev.labels });
+      changed = true;
+      continue;
     }
 
-    const far = EDGE_TO_FAR[steps[i - 1].kind];
+    const far = step.kind === 'otherV' && prev !== undefined ? EDGE_TO_FAR[prev.kind] : undefined;
 
     if (far === undefined) {
-      return step;
+      next.push(step);
+      continue;
     }
 
     changed = true;
-
-    return { kind: far };
-  });
+    next.push({ kind: far });
+  }
 
   if (!changed) {
     return plan;

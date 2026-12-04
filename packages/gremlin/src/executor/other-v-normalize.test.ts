@@ -77,15 +77,14 @@ describe('the otherV normalization', () => {
    * the arrival end is NOT determined by the step, which is the entire reason `otherV` exists. A
    * rewrite admitting it would silently pick one direction.
    */
-  it('refuses bothE, and every shape where the end is not fixed by the step', () => {
+  it('folds the PAIR bothE(T).otherV() into both(T) (item 3153), and refuses every shape where the end is not fixed', () => {
+    // Item 3153 SUPERSEDES this item's "refuses bothE": `otherV` ALONE still cannot become `inV` / `outV` after `bothE`
+    // (the arrival end is not fixed by the step), but the PAIR is `both(T)`, positionally identical (probed over
+    // self-loops, a two-type edge and every type set). The plan loses its path dependence with it.
     const both = traversal(V(), bothE('E'), otherV());
 
-    expect(normalizeDirectedOtherV(both).steps.map((s) => s.kind)).toStrictEqual([
-      'V',
-      'bothE',
-      'otherV',
-    ]);
-    expect(normalizeDirectedOtherV(both).readsPath).toBe(true);
+    expect(normalizeDirectedOtherV(both).steps.map((s) => s.kind)).toStrictEqual(['V', 'both']);
+    expect(normalizeDirectedOtherV(both).readsPath).toBe(false);
 
     // `otherV` with no edge step before it at all.
     const bare = traversal(V(), otherV());
@@ -115,10 +114,11 @@ describe('the otherV normalization', () => {
    * AND A PLAN THAT **HAS** AN `otherV` IT CANNOT REWRITE IS ALSO RETURNED BY IDENTITY — a mutant
    * is why. Dropping the `if (!changed) return plan` short-circuit survived the first battery,
    * because the only identity assertion used a plan with no `otherV` at all, which takes the
-   * EARLIER early-out. `bothE` is the case that reaches the second one.
+   * EARLIER early-out. `bothE` was the case that reached the second one until item 3153 folded it; a step between the
+   * edge step and `otherV` (`count`, here) is the refused shape now.
    */
   it('returns a REFUSED otherV plan by identity too, not a rebuilt copy', () => {
-    const plan = traversal(V(), bothE('E'), otherV());
+    const plan = traversal(V(), outE('E'), count(), otherV());
 
     expect(normalizeDirectedOtherV(plan)).toBe(plan);
   });

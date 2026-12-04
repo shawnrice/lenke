@@ -7,6 +7,7 @@ import {
   T,
   V,
   between,
+  both,
   bothE,
   choose,
   count,
@@ -70,6 +71,10 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'hasLabel(Q).both().dedup().count() (twin)',
+    () => t(V(), hasLabel('Q'), both('E'), dedupe(), count()),
+  ],
   ['out().dedup().count() (ctl)', () => t(V(), out('E'), dedupe(), count())],
   [
     'out().union(values(n), values(k)).sum() (ctl)',
