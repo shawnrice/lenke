@@ -1258,7 +1258,7 @@ const farSeededCount = (
     startName: eff,
     passes: alwaysTrue,
     seedPasses: (v: Vertex): boolean =>
-      (eff === undefined || v.labels.has(eff)) && inlineHolds(endPred, v, binding, params, graph),
+      (eff === undefined || v.labelSet.has(eff)) && inlineHolds(endPred, v, binding, params, graph),
     seeds: () => far,
     passesIsVacuous: true,
   });
@@ -1493,7 +1493,7 @@ export const detectVarLengthCount = (
             isTrail,
             inward,
             startName: startLabel?.name,
-            passes: eff === undefined ? alwaysTrue : (v: Vertex): boolean => v.labels.has(eff),
+            passes: eff === undefined ? alwaysTrue : (v: Vertex): boolean => v.labelSet.has(eff),
             passesIsVacuous: eff === undefined,
           }),
         },
@@ -1533,7 +1533,7 @@ export const detectVarLengthCount = (
       eff === undefined
         ? (v: Vertex): boolean => inlineHolds(endPred, v, binding, params, graph)
         : (v: Vertex): boolean =>
-            v.labels.has(eff) && inlineHolds(endPred, v, binding, params, graph);
+            v.labelSet.has(eff) && inlineHolds(endPred, v, binding, params, graph);
     // ONE BINDING MAP FOR BOTH TESTS, and a mutant is why it is not two. `inlineHolds` writes the
     // node's OWN variable, and a pattern's start and endpoint are necessarily different variables —
     // so the two tests write different keys and cannot overwrite each other. A separate map for the

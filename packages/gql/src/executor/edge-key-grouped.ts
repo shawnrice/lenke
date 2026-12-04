@@ -163,8 +163,8 @@ export const detectEdgeKeyGroupedCount = (
       const b = hop.out ? edge.to : edge.from;
 
       if (
-        (startLabel !== undefined && !a.labels.has(startLabel)) ||
-        (farLabel !== undefined && !b.labels.has(farLabel))
+        (startLabel !== undefined && !a.labelSet.has(startLabel)) ||
+        (farLabel !== undefined && !b.labelSet.has(farLabel))
       ) {
         continue;
       }
@@ -308,8 +308,8 @@ export const detectEndKeyedEdgeAggregate = (
       const b = hop.out ? edge.to : edge.from;
 
       if (
-        (startLabel !== undefined && !a.labels.has(startLabel)) ||
-        (farLabel !== undefined && !b.labels.has(farLabel))
+        (startLabel !== undefined && !a.labelSet.has(startLabel)) ||
+        (farLabel !== undefined && !b.labelSet.has(farLabel))
       ) {
         continue;
       }

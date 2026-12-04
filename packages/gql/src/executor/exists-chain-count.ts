@@ -87,7 +87,7 @@ export const existsChainNodeCount = <T>(
     let n = 0;
 
     for (let v = 0; v < order.length; v += 1) {
-      if ((outer === undefined || order[v].labels.has(outer)) && f[v] > 0 !== negated) {
+      if ((outer === undefined || order[v].labelSet.has(outer)) && f[v] > 0 !== negated) {
         n += 1;
       }
     }
@@ -166,7 +166,7 @@ export const detectExistsKeyGroupCount = (
     let no = 0;
 
     for (let v = 0; v < order.length; v += 1) {
-      if (outer === undefined || order[v].labels.has(outer)) {
+      if (outer === undefined || order[v].labelSet.has(outer)) {
         if (f[v] > 0) {
           yes += 1;
         } else {

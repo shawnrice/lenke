@@ -155,7 +155,7 @@ export const levelWalk = (
     const v = first.order[i];
 
     u[i] =
-      (startLabel === undefined || v.labels.has(startLabel)) && (startKeep?.(v) ?? true) ? 1 : 0;
+      (startLabel === undefined || v.labelSet.has(startLabel)) && (startKeep?.(v) ?? true) ? 1 : 0;
   }
 
   for (const [li, level] of levels.entries()) {
@@ -181,7 +181,7 @@ export const levelWalk = (
       const want = level.label;
 
       for (let v = 0; v < order.length; v += 1) {
-        if (next[v] !== 0 && !order[v].labels.has(want)) {
+        if (next[v] !== 0 && !order[v].labelSet.has(want)) {
           next[v] = 0;
         }
       }
@@ -262,7 +262,7 @@ const endpointAdjust = (
   const out = op === 'neq' ? u : new Float64Array(u.length);
 
   for (let s = 0; s < order.length; s += 1) {
-    if (startLabel !== undefined && !order[s].labels.has(startLabel)) {
+    if (startLabel !== undefined && !order[s].labelSet.has(startLabel)) {
       continue;
     }
 
@@ -2040,7 +2040,7 @@ const extremaFromStart = (
     for (let v = 0; v < n; v += 1) {
       let acc = none;
 
-      if (hereLabel === undefined || order[v].labels.has(hereLabel)) {
+      if (hereLabel === undefined || order[v].labelSet.has(hereLabel)) {
         const end = off[v + 1];
 
         for (let k = off[v]; k < end; k += 1) {
@@ -2245,7 +2245,7 @@ const farSetFrom = (
       for (let k = off[v]; k < end; k += 1) {
         const w = nbr[k];
 
-        if (stamp[w] !== gen && (level.label === undefined || order[w].labels.has(level.label))) {
+        if (stamp[w] !== gen && (level.label === undefined || order[w].labelSet.has(level.label))) {
           stamp[w] = gen;
           next.push(w);
         }
@@ -3119,7 +3119,7 @@ const stepTableSegment = (graph: Graph, u: Float64Array, segment: EdgeSegment): 
 
   if (want !== undefined) {
     for (let v = 0; v < order.length; v += 1) {
-      if (next[v] !== 0 && !order[v].labels.has(want)) {
+      if (next[v] !== 0 && !order[v].labelSet.has(want)) {
         next[v] = 0;
       }
     }
@@ -3151,7 +3151,7 @@ const stepEdgeSegment = (
     for (const edge of bucket) {
       const far = forward ? edge.to : edge.from;
 
-      if (label !== undefined && !far.labels.has(label)) {
+      if (label !== undefined && !far.labelSet.has(label)) {
         continue;
       }
 
@@ -3182,7 +3182,7 @@ const walkToLastSegment = (
   let u: Float64Array = new Float64Array(order.length);
 
   for (let v = 0; v < order.length; v += 1) {
-    u[v] = startLabel === undefined || order[v].labels.has(startLabel) ? 1 : 0;
+    u[v] = startLabel === undefined || order[v].labelSet.has(startLabel) ? 1 : 0;
   }
 
   for (const segment of segments.slice(0, -1)) {
@@ -3581,7 +3581,7 @@ export const detectOptionalChainGroupedCount = (
     for (let v = 0; v < order.length; v += 1) {
       const a = order[v];
 
-      if (label !== undefined && !a.labels.has(label)) {
+      if (label !== undefined && !a.labelSet.has(label)) {
         continue;
       }
 
@@ -3631,7 +3631,7 @@ const walksLeavingEdgeChain = (
   let prev = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    prev[v] = lastLabel === undefined || order[v].labels.has(lastLabel) ? 1 : 0;
+    prev[v] = lastLabel === undefined || order[v].labelSet.has(lastLabel) ? 1 : 0;
   }
 
   for (let i = segments.length - 1; i >= 0; i -= 1) {
@@ -3641,7 +3641,7 @@ const walksLeavingEdgeChain = (
     const table = filter === undefined ? csrFor(graph, !forward, [type]) : undefined;
 
     for (let v = 0; v < n; v += 1) {
-      if (here !== undefined && !order[v].labels.has(here)) {
+      if (here !== undefined && !order[v].labelSet.has(here)) {
         continue;
       }
 
@@ -4193,7 +4193,7 @@ export const detectLastHopPairCount = (
       for (let k = off[x], end = off[x + 1]; k < end; k += 1) {
         const z = nbr[k];
 
-        if (last.label !== undefined && !order[z].labels.has(last.label)) {
+        if (last.label !== undefined && !order[z].labelSet.has(last.label)) {
           continue;
         }
 

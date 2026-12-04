@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3112: SHIPPED (SPEED ~1.5x on the edge-keyed row, and MEMORY: 33.6 MB -> 1.0 MB retained per labelled query, TS GQL) — every read-only label test in GQL (`.labels.has(`, 26 non-test sites in 16 files, `matchesLabel` among them) now reads `.labelSet`, item 2859's read-only view, which does not MATERIALIZE a mutable `Set` on a single-label vertex: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 359-363 ms -> 234-240 warm, and the heap it leaves behind 33.6 MB -> 1.0 MB, at 200,000 nodes / fanout 8 (MIXED). Item 3089's census row
+
+### THE MECHANISM
+
+`Vertex.labels` returns `labelSetOf(box)`: `box.set ??= new Set(...)`. So the FIRST read of a single-label vertex's
+labels allocates that vertex its own mutable `Set`, and it is kept for the graph's lifetime. A labelled scan touching
+every vertex leaves a Set behind for every single-label one. `labelSet` (item 2859) returns the live set when one
+exists, else the shared interned one-label set, and never allocates. `.has` is read-only, so the swap is mechanical.
+
+The only behavioural difference is a DETACHED vertex, which yields an empty set instead of throwing. A query only ever
+sees attached vertices.
+
+### MEASURED (MIXED; one query per process)
+
+```text
+SPEED (cold / warm, two rounds)                        PRE                        POST
+    (a:P)-[r:E]->(z:P) RETURN r.w, count(*)    336.1/359.3 347.9/362.8    225.5/234.1 218.1/239.7
+    WHERE a.n + z.n > 7 RETURN count(*)        265.6/184.6 273.3/200.2    256.8/184.0 250.0/182.1
+    RETURN z ORDER BY z.n LIMIT 10 (3105)      273.4/45.1  281.1/40.4     251.5/42.0  245.0/43.2
+    (a:P)-[:E]-(z:P) RETURN a.k (3107)         425.3/50.1  422.7/51.8     464.2/54.6  453.1/51.0
+
+HEAP RETAINED after ONE query, post-GC (`gql-label-heap-3112.ts`, two rounds, identical)
+    (a:P)-[r:E]->(z:P) RETURN r.w, count(*)    33.6 MB                    1.0 MB
+    WHERE a.n + z.n > 7 RETURN count(*)         1.2 MB                    1.2 MB
+```
+
+The 3107 row's cold +7% sits inside that row's own cold spread (item 3107 measured POST cold 440-460). The other rows
+already used masks or other routes.
+
+AN A/B THAT MEASURED NOTHING, CAUGHT. The heap A/B first reversed a patch saved BEFORE a `bun run fmt` reflowed one
+line. `git apply -R` then failed on every file, so both "arms" ran POST and read 1.0 MB alike. Rerun with a fresh
+patch, a `git apply -R --check` up front, and each arm asserted by counting `labelSet.has(` in `graph-queries.ts`
+(0 / 4).
+
+NEXT, PRICED NOT TAKEN: the same pattern sits at 38 non-test sites in `packages/gremlin/src` and `packages/core/src`.
+
+### TEETH
+
+A mechanical read-only swap. The answers are the full GQL suite (8,783 / 0) and the fuzzers. The memory claim is the
+heap probe above, not a test.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8783 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3111: SHIPPED (~12x one hop, ~100x two hops, warm, TS GQL; MIXED schema) — an ordered page whose sort key is a property of the far element the output READS but does not PROJECT (`RETURN z.k ORDER BY z.n LIMIT 10`) rides the level-walk page, its key filled from the far vertex itself: one hop 515-528 ms -> 43 warm, two hops (`… DESC`) 7,647-7,826 -> 75-77, at 200,000 nodes / fanout 8; rows identical. Item 3094's "STILL OPEN" and item 3105's control row
 
 ### THE CHANGE

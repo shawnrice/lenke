@@ -27,7 +27,7 @@ import type { LabelExpr } from '../ast.js';
  * cost? Only the plain single-label form is answered; `and`/`or`/`not`/`%` fall through.
  *
  * WHY THIS EXISTS. The per-element label test is the whole cost of a labelled 1-hop count,
- * and it is a cache-locality cost, not an interpretation one — each `edge.from.labels.has(L)`
+ * and it is a cache-locality cost, not an interpretation one — each `edge.from.labelSet.has(L)`
  * chases a pointer to a random `Vertex` and its `Set` across a large heap. Over the 1,000,000
  * edges of the cross-engine bench: the walk WITHOUT the label test is 1.1ms, and WITH it
  * 89.3ms (the generator the walk used to run through accounts for only ~7ms of that).

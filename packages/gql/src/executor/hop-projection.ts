@@ -1921,7 +1921,7 @@ const relSeekedHopWalk = (w: {
     for (const edge of best) {
       // The index bucket is keyed by the PROPERTY and knows nothing about the label, so the type
       // is re-applied — the same residual `edgesOfTypesIn` applies on the count side.
-      if (!edge.labels.has(typeName)) {
+      if (!edge.labelSet.has(typeName)) {
         continue;
       }
 

@@ -263,7 +263,7 @@ const internEnd = (
   for (let i = 0; i < order.length; i += 1) {
     const v = order[i];
 
-    if (label !== undefined && !v.labels.has(label)) {
+    if (label !== undefined && !v.labelSet.has(label)) {
       continue;
     }
 

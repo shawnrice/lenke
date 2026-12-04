@@ -2130,7 +2130,7 @@ export const unoptionalizeForAggregate = (clauses: readonly Clause[]): readonly 
  *                                                        ns/vertex   answer
  *   MATCH (n:Employee) RETURN count(*)                        0.01   100000   ← bucket SIZE
  *   MATCH (n) WHERE n IS LABELED Employee RETURN count(*)   119.46    100000   ← walks all 200k
- *   a hand-written `v.labels.has('Employee')` loop            22.51   100000   ← the FLOOR
+ *   a hand-written `v.labelSet.has('Employee')` loop            22.51   100000   ← the FLOOR
  * ```
  *
  * So the clause spelling is 5.31x off its own floor where the property twin (`n.age >= 45`,

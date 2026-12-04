@@ -282,10 +282,11 @@ const acyclicPasses = (
   graph: Graph,
 ): ((v: Vertex) => boolean) => {
   if (endPred === undefined) {
-    return eff === undefined ? alwaysTrue : (v: Vertex): boolean => v.labels.has(eff);
+    return eff === undefined ? alwaysTrue : (v: Vertex): boolean => v.labelSet.has(eff);
   }
 
   return eff === undefined
     ? (v: Vertex): boolean => inlineHolds(endPred, v, binding, params, graph)
-    : (v: Vertex): boolean => v.labels.has(eff) && inlineHolds(endPred, v, binding, params, graph);
+    : (v: Vertex): boolean =>
+        v.labelSet.has(eff) && inlineHolds(endPred, v, binding, params, graph);
 };

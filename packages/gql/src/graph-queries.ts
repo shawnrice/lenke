@@ -329,7 +329,7 @@ export const labelsMatch = (labels: ReadonlySet<string>, expr: LabelExpr): boole
  * **1.53x of that query is the label test**, confirmed twice. Both levers aimed at it FAILED:
  *
  * 1. **Compiling the test to a per-query closure** — item 1339's "answer it at the call site"
- *    applied to the label test: `(v) => v.labels.has(name)` resolved once, so neither
+ *    applied to the label test: `(v) => v.labelSet.has(name)` resolved once, so neither
  *    `matchesLabel`'s `undefined` check nor `evalLabelExpr`'s `switch` is re-decided per element,
  *    plus folding the loop-invariant `seeded !== undefined` into the gate. Built, wired and
  *    measured **FLAT** (12110/12419/12895 against 11968/12494/12110). The dispatch was already
@@ -340,7 +340,7 @@ export const labelsMatch = (labels: ReadonlySet<string>, expr: LabelExpr): boole
  *    tests over the same 400 candidates, twice:
  *
  * ```text
- *    v.labels.has(name)   getter + string hash   5.52  5.48 ns
+ *    v.labelSet.has(name)   getter + string hash   5.52  5.48 ns
  *    hoisted Set          string hash only       3.25  3.29
  *    bucket.has(v)        object identity        3.95  3.92
  *    NULL CONTROL         no test at all         0.34  0.34
@@ -365,7 +365,7 @@ export const matchesLabel = (v: Vertex, expr: LabelExpr | undefined): boolean =>
   }
 
   /*
-   * **THE SINGLE-LABEL CASE READS `soleLabel`, NOT THE SET (item 2085).** `v.labels.has(n)` is a
+   * **THE SINGLE-LABEL CASE READS `soleLabel`, NOT THE SET (item 2085).** `v.labelSet.has(n)` is a
    * pointer chase — vertex -> box -> `.set` -> hash bucket — and over 200,000 scattered candidates it
    * measured **14.52 ns a test against 7.56** for this compare, a 1.92x. The label test is **52% of
    * a MIXED-label `hopfilter`** by profile (`evalLabelExpr` 29.0%, `matchesLabel` 15.9%, `get labels`
@@ -383,7 +383,7 @@ export const matchesLabel = (v: Vertex, expr: LabelExpr | undefined): boolean =>
   if (expr.kind === 'label') {
     const sole = v.soleLabel;
 
-    return sole === undefined ? v.labels.has(expr.name) : sole === expr.name;
+    return sole === undefined ? v.labelSet.has(expr.name) : sole === expr.name;
   }
 
   return evalLabelExpr(expr, v.labels);

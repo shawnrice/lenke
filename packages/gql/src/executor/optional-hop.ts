@@ -686,7 +686,7 @@ const anchorSource = (
 
   if (found !== undefined) {
     return {
-      vertices: name === undefined ? found : found.filter((x) => x.labels.has(name)),
+      vertices: name === undefined ? found : found.filter((x) => x.labelSet.has(name)),
       seeded: true,
     };
   }

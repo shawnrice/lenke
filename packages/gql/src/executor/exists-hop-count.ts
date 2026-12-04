@@ -215,7 +215,7 @@ const existsHopNodeCount = <T>(
         }
       } else {
         for (const [id, byType] of index) {
-          if (byType.has(hop.type) && graph.getVertexById(id)?.labels.has(label!.name) === true) {
+          if (byType.has(hop.type) && graph.getVertexById(id)?.labelSet.has(label!.name) === true) {
             hit += 1;
           }
         }

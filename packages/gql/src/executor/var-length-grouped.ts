@@ -184,7 +184,7 @@ const endCounts = (graph: Graph, hop: Hop): { total: Float64Array; order: readon
   let u = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    u[v] = hop.startLabel === undefined || order[v].labels.has(hop.startLabel) ? 1 : 0;
+    u[v] = hop.startLabel === undefined || order[v].labelSet.has(hop.startLabel) ? 1 : 0;
   }
 
   const start = u;
@@ -225,7 +225,7 @@ const endCounts = (graph: Graph, hop: Hop): { total: Float64Array; order: readon
 
   if (hop.farLabel !== undefined) {
     for (let v = 0; v < n; v += 1) {
-      if (total[v] !== 0 && !order[v].labels.has(hop.farLabel)) {
+      if (total[v] !== 0 && !order[v].labelSet.has(hop.farLabel)) {
         total[v] = 0;
       }
     }

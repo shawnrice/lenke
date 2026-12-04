@@ -157,7 +157,7 @@ export const walksFromStart = (
   let prev = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    f[v] = last === undefined || first.order[v].labels.has(last) ? (seed?.[v] ?? 1) : 0;
+    f[v] = last === undefined || first.order[v].labelSet.has(last) ? (seed?.[v] ?? 1) : 0;
   }
 
   for (let i = levels.length - 1; i >= 0; i -= 1) {
@@ -173,7 +173,7 @@ export const walksFromStart = (
     f.fill(0);
 
     for (let v = 0; v < n; v += 1) {
-      if (hereLabel !== undefined && !order[v].labels.has(hereLabel)) {
+      if (hereLabel !== undefined && !order[v].labelSet.has(hereLabel)) {
         continue;
       }
 

@@ -107,7 +107,7 @@ const reachedSetSize = (
   let frontier = new Uint8Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    frontier[v] = startLabel === undefined || order[v].labels.has(startLabel) ? 1 : 0;
+    frontier[v] = startLabel === undefined || order[v].labelSet.has(startLabel) ? 1 : 0;
   }
 
   for (const { type, direction, label } of steps) {
@@ -130,7 +130,7 @@ const reachedSetSize = (
 
     if (label !== undefined) {
       for (let v = 0; v < n; v += 1) {
-        if (next[v] === 1 && !order[v].labels.has(label)) {
+        if (next[v] === 1 && !order[v].labelSet.has(label)) {
           next[v] = 0;
         }
       }

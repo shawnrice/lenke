@@ -119,7 +119,7 @@ export const labelMask = (
   const mask = new Uint8Array(order.length);
 
   for (let v = 0; v < order.length; v += 1) {
-    mask[v] = order[v].labels.has(label) ? 1 : 0;
+    mask[v] = order[v].labelSet.has(label) ? 1 : 0;
   }
 
   return mask;
