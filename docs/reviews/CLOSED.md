@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3187: SHIPPED (~38x warm, TS Gremlin) — item 3088's distinct-values set rung (`hopValuesDedupeCount`) admits `has(k, p)` filters between the LAST hop and `values`: `V().out(E).has(n, gt(100000)).values(k).dedup().count()` 223-226 ms -> 5.6-6.3 warm (225-247 -> 187-203 cold, now the table build), at 200,000 vertices / fanout 8; identical counts. Census 3183's row
+
+### THE CHANGE (`count-shortcut.ts`)
+
+The rung computes the SET of reached vertices on the CSR and counts the distinct values of one key over it. A `has`
+after the last hop is a test of the reached vertex alone. So it applies once per member of the set, exactly as the
+`has` step applies once per traverser:
+
+- the step's own `specializePredicate ?? matches`, in written order;
+- a missing or incomparable value is filtered.
+
+Multiplicity still does not matter. A `has` BEFORE a hop, or a hop after a `has`, declines.
+
+AN OUT-OF-CONTRACT FIXTURE, caught while writing the tests: a targeted graph reused vertex ids as edge ids. That
+wiped the vertices' properties (the 14th divergence, item 1588), and the plain pipeline answered 0 as well. That is
+the owner's ruling that a shared vertex / edge id is OUT OF CONTRACT, and not this rung. The test now uses distinct
+edge ids and says why.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `count-shortcut.ts`)
+
+```text
+                                                       PRE warm / cold        POST warm / cold
+    out().has(n, gt(100000)).values(k).dedup().count()  225.9/247.2 223.2/224.9   6.3/186.9  5.6/202.8
+    out().values(k).dedup().count()  (the 3088 shape)     5.0/187.9   4.1/207.7   4.3/186.5  4.3/210.0
+    out().values(n).sum()  (ctl)                          5.9/205.7   4.8/194.1   5.3/199.2  5.6/187.3
+```
+
+### TEETH (`packages/gremlin/src/executor/hop-has-values-dedupe.test.ts`, new, 8 tests)
+
+- Four filtered shapes against an `identity()` before `values` (the rung refuses it), asserting that the rung took one
+  and declined the other:
+  - `out().has(gt)`;
+  - two hops with `lt` and `neq`;
+  - `both().has(eq)`;
+  - `has(n, null)`.
+- The fixture has missing, null and NaN filter values, and missing, null, list, `-0` / `0` and string keyed values.
+- A `has` before the hops.
+- A random `has` between two hops.
+- Two TARGETED graphs: one where the second filter decides, and one where filtering the middle vertex and the end
+  vertex differ.
+
+| Mutant                           | Failures                                                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| filters ignored                  | 4                                                                                                                                     |
+| only the first filter applied    | 1 (targeted case)                                                                                                                     |
+| a hop after a `has` admitted     | 1 (it SURVIVED the random fixture; caught only by the targeted middle-vs-end graph)                                                   |
+| a `has` before the hops admitted | EQUIVALENT: the following hop is then refused by the hop-after-`has` guard, and a chain with no hop is refused by `hops.length === 0` |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8695 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3186: SHIPPED (~13x, TS Gremlin) — `V()[.hasLabel(L)].choose(<per-vertex test>, constant(a), constant(b)).sum()` as `a·P + b·(N − P)` from item 3028's per-vertex test (`chooseConstantSum`, new `choose-constant-sum.ts`, in `degreeWhereCount`'s chain): `choose(out().count().is(gt(5)), constant(1), constant(0)).sum()` 237-240 ms -> 18-19 warm (250-262 -> 40 cold), at 200,000 vertices / fanout 8; identical sums. Census 3183's row
 
 ### THE CHANGE
@@ -134333,7 +134384,7 @@ TWO PROBES, recorded:
     323.7 / 315.7   outE().has(w, 0).outV().dedup().count()                        TAKEN item 3184 (92)
     249.7 / 433.0   out().values(n).fold().count(local)                            TAKEN item 3185 (3.3)
     229.0 / 274.7   choose(out().count().is(gt(5)), constant(1), constant(0)).sum() TAKEN item 3186 (18)
-    214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            OPEN
+    214.9 / 234.2   out().has(n, gt(100000)).values(k).dedup().count()            TAKEN item 3187 (6)
     156.5 / 152.4   out().tail(5).values(n)                                        OPEN
      69.7 / 72.7    inE().values(w).max()
      42.9 / 227.9   out().out().values(k).groupCount()

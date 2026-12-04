@@ -66,6 +66,12 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['X3 out().values(k).dedup().count()', () => t(V(), out('E'), values('k'), dedupe(), count())],
+  ['X4 out().has(n, gt(100000)).count()', () => t(V(), out('E'), has('n', gt(100000)), count())],
+  [
+    'X5 out().has(n, gt(100000)).values(k).count()',
+    () => t(V(), out('E'), has('n', gt(100000)), values('k'), count()),
+  ],
   [
     'X2 where(out().count().is(gt(5))).count()',
     () => t(V(), where(t(out('E'), count(), is(gt(5)))), count()),

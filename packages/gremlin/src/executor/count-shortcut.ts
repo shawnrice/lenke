@@ -445,14 +445,44 @@ const reachedFrontier = (
  * (and a stored `undefined`) is a value, distinctness is `valueDedupeFilter`. A count of distinct values does not
  * depend on the order they arrive in, nor on how many walks reach a vertex. `out().out().values(n).dedup().count()`
  * read 204.5 ms at 200,000 vertices / fanout 8, against 1.9 for the element `dedup().count()`.
+ *
+ * Item 3187: `has(k, p)` filters between the LAST hop and `values` too. Each is a test of the reached vertex alone,
+ * so it applies per member of the set exactly as the `has` step applies per traverser (its own
+ * `specializePredicate ?? matches`, which filters a missing or incomparable value). Multiplicity still does not
+ * matter. `out().has(n, gt(100000)).values(k).dedup().count()` read 215 ms through the pipeline.
  */
+/** Item 3187: every `has` test, in written order, on the reached vertex's properties. */
+const passesFilters = (
+  properties: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+  tests: readonly ((value: unknown) => boolean)[],
+): boolean => {
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!tests[i](properties[keys[i]])) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 const hopValuesDedupeCount = (mid: readonly Step[], graph: Graph): number | undefined => {
   const proj = mid.at(-2);
   const filter = mid.at(-1);
   const hops: FrontierHop[] = [];
+  const keys: string[] = [];
+  const tests: ((value: unknown) => boolean)[] = [];
 
   for (const step of mid.slice(0, -2)) {
-    if (step.kind !== 'out' && step.kind !== 'in' && step.kind !== 'both') {
+    if (step.kind === 'has' && hops.length > 0) {
+      const { pred } = step;
+
+      keys.push(step.key);
+      tests.push(specializePredicate(pred) ?? ((x) => matches(pred, x)));
+      continue;
+    }
+
+    if ((step.kind !== 'out' && step.kind !== 'in' && step.kind !== 'both') || keys.length > 0) {
       return undefined;
     }
 
@@ -480,7 +510,7 @@ const hopValuesDedupeCount = (mid: readonly Step[], graph: Graph): number | unde
       const { properties } = vtx[v];
 
       // `key in properties`, raw value: `valuesDedupeCount`'s reasons, verbatim.
-      if (key in properties && keep(properties[key])) {
+      if (key in properties && passesFilters(properties, keys, tests) && keep(properties[key])) {
         n += 1;
       }
     }
