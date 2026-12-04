@@ -93,6 +93,7 @@ import {
   withPin,
 } from './core.js';
 import { detectCountShortcut } from './count-shortcut.js';
+import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
@@ -3179,6 +3180,8 @@ export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Claus
  * this and neither a change of order.
  */
 const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
+  // Item 3164: FIRST, so every pass and rung below sees `EXISTS { p }` where `COUNT { p } > 0` was written.
+  normalizeCountSubqueryTest,
   dropPassThroughWith,
   spliceChainedPatterns,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's

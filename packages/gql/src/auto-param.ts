@@ -86,6 +86,27 @@ const COMPARISONS: ReadonlySet<TokenType> = new Set<TokenType>([
  */
 const LIFTABLE_AFTER: ReadonlySet<TokenType> = new Set<TokenType>([...COMPARISONS, 'colon']);
 
+/**
+ * Item 3164: a literal compared against a BRACED subquery (`COUNT { … } > 0`, `0 < COUNT { … }`) is NOT lifted. The
+ * planner reads that literal's VALUE: `COUNT { p } > 0` is `EXISTS { p }` (`normalizeCountSubqueryTest`), which has
+ * rungs, and a lifted `$__ap0` hides the 0 (88 ms against 15 at 200,000 vertices). The cost is plan-cache sharing
+ * across different bounds on a count subquery, which is the price item 1501's LIMIT exception already pays.
+ */
+const SUBQUERY_KEYWORDS: ReadonlySet<string> = new Set(['count', 'exists', 'value']);
+
+const againstSubquery = (tokens: readonly Token[], i: number): boolean => {
+  const before = tokens[i - 2];
+  const after = tokens[i + 2];
+
+  return (
+    (COMPARISONS.has(tokens[i - 1].type) && before?.type === 'rbrace') ||
+    (i + 1 < tokens.length &&
+      COMPARISONS.has(tokens[i + 1].type) &&
+      after?.type === 'keyword' &&
+      SUBQUERY_KEYWORDS.has(String(after.value)))
+  );
+};
+
 /** The result of a successful lift: a reusable text and the values it expects. */
 export type Normalized = { text: string; params: Record<string, unknown> };
 
@@ -176,7 +197,8 @@ export const normalizeLiterals = (text: string): Normalized | undefined => {
       isLiteral &&
       !ARITHMETIC.has(prev) &&
       (next === undefined || !ARITHMETIC.has(next)) &&
-      (LIFTABLE_AFTER.has(prev) || (next !== undefined && COMPARISONS.has(next)));
+      (LIFTABLE_AFTER.has(prev) || (next !== undefined && COMPARISONS.has(next))) &&
+      !againstSubquery(tokens, i);
 
     if (!liftable) {
       continue;

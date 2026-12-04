@@ -529,6 +529,17 @@ const GROUPS: [string, readonly string[]][] = [
     ],
   ],
   [
+    // Item 3164: `COUNT { p } > 0` IS `EXISTS { p }` (a count subquery is an integer >= 0, never null). The count
+    // spellings took no rung, and auto-param hid the 0 behind `$__ap0`: 88-92 ms against 15 at 200,000 vertices.
+    'a COUNT subquery against 0 / 1 vs EXISTS (item 3164)',
+    [
+      'MATCH (n:P) WHERE EXISTS { (n)-[:E]->() } RETURN count(*) AS c',
+      'MATCH (n:P) WHERE COUNT { (n)-[:E]->() } > 0 RETURN count(*) AS c',
+      'MATCH (n:P) WHERE COUNT { (n)-[:E]->() } >= 1 RETURN count(*) AS c',
+      'MATCH (n:P) WHERE 0 < COUNT { (n)-[:E]->() } RETURN count(*) AS c',
+    ],
+  ],
+  [
     // Item 3159, the HOP twin: `orderNeedsOutput` counted the identity column `n` as an output read, so every hop rung
     // refused the first spelling (763 ms against 125 at 200,000 vertices / fanout 8 once fixed).
     'a hop sort key reading the returned start element vs a renamed variable (item 3159)',

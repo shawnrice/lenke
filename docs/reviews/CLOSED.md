@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3164: SHIPPED (~6x, TS GQL; an equivalent-spelling gap) — `COUNT { p } <op> 0|1` is normalized to `EXISTS { p }` / `NOT EXISTS { p }` (new FIRST pass `normalizeCountSubqueryTest`), and auto-param no longer lifts a literal compared against a subquery: `MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } > 0 RETURN count(*)` 91 ms -> 14.5 warm (180-186 -> 155-158 cold), `… = 0` 87-88 -> 14.2-14.5, matching the `EXISTS` spelling's 14-15, at 200,000 vertices; identical answers. Census 3156's "COUNT{} > 0 filter" row
+
+### THE IDENTITY
+
+A count subquery is the number of matches, an integer >= 0 and never null. So:
+
+- `> 0`, `<> 0` and `>= 1` are TRUE exactly when a match exists;
+- `= 0`, `<= 0` and `< 1` are TRUE exactly when none does;
+- the literal may be on either side.
+
+Only the literals 0 and 1 are matched. The pass walks a MATCH `WHERE` (and a start node's own) through `and` / `or` /
+`xor` / `not`; a count in a projection is a value and is left alone.
+
+### TWO THINGS STOOD BETWEEN THE PASS AND THE ROW, AND THE SECOND WAS A WRONG ANSWER
+
+1. AUTO-PARAM HID THE 0. `query()` lifts comparison literals into `$__ap<n>` before parsing, so the pass saw
+   `COUNT {…} > $__ap0` and could not fire. A literal whose OTHER comparison operand is braced (the token before the
+   operator is `}`), or is a `COUNT` / `EXISTS` / `VALUE` keyword, is now kept. That costs plan-cache sharing across
+   different bounds on a count subquery, the same trade item 1501's `LIMIT` exception makes.
+2. THE CORRELATION MARK. Scope checking (`checkLinearScope`, in `compile()`) runs on the ORIGINAL AST and records
+   correlated subquery NODES in `correlatedSubqueries`. A read-only plan memoizes any subquery NOT in that set once per
+   execution. The pass builds a NEW `exists` node, which was not in the set, so it was memoized as uncorrelated: one
+   value for every row.
+   - Found by this item's own test before it shipped: `WHERE a.n > 30 OR COUNT { (a)-[:E]->(:Q) } > 0` answered 9
+     where the count answers 16, and `NOT (COUNT {…} > 0)` kept every row.
+   - The plain `WHERE` shapes passed throughout, because a rung answered them without evaluating the memoized closure.
+   - Bisected to the compile scope's memo flag: `compileLinear` plus `runLinear` outside a scope answered 16, and with
+     `memo=true` it answered 9.
+   - Fixed by carrying the count node's mark onto the new node, as `inlineAggregateCall` already does (`rewrites.ts`,
+     item 1466's note).
+   - THE GENERAL RULE: any clause pass that BUILDS a new subquery node must carry `correlatedSubqueries`, or it ships
+     a memo wrong answer that only compound positions (OR, NOT, a projection) can see.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's rewrites.ts and auto-param.ts)
+
+```text
+                                               PRE warm / cold        POST warm / cold
+    WHERE COUNT {…} > 0 RETURN count(*)       91.2/186.1 91.0/180.0   14.5/158.4 14.6/154.8
+    WHERE COUNT {…} = 0 RETURN count(*)       87.0/183.3 88.3/182.4   14.5/156.5 14.2/152.4
+    WHERE EXISTS {…} RETURN count(*) (ctl)    14.5/154.0 14.8/154.3   14.3/156.7 14.1/156.6
+```
+
+The TS spelling probe gained the group (EXISTS, `> 0`, `>= 1`, `0 <`). It reads 0.19-0.25 ms, under its floor, and the
+answers agree.
+
+### TEETH (`packages/gql/src/count-subquery-exists.test.ts`, new, 50 tests)
+
+- Twelve comparisons: all six operators, both operand orders, and a subquery with its own `WHERE`.
+- Each is run in four positions: plain `WHERE`, `NOT (…)`, `OR` with another conjunct, and an inline node `WHERE`.
+- Each asserts the pass fires and that the user-param oracle (`> $z`) does not, and compares the answers.
+- Six shapes must NOT normalize: `> 1`, `>= 0`, `< 0`, `> 0.5`, `= 1`, and a count in a projection.
+- An auto-param test: the subquery literal is kept and the other literals are still lifted.
+- `rewrite-passes.test.ts` lists the pass first: 22 passes.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| correlation mark not carried | 24       |
+| NOT dropped                  | 24       |
+| `>= 1` as absent             | 8        |
+| `<> 0` as absent             | 4        |
+| `<= 0` dropped               | 4        |
+| FLIP `<` as `<`              | 4        |
+| auto-param exemption off     | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9121 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3163: REFUTED, two levers on item 3014's end-keyed edge aggregate (`edge-key-grouped.ts`), for census 3156's "max(r.w) by a.k" row (`MATCH (a:Q)-[r:E]->(z) RETURN a.k, max(r.w)`, ~90-105 ms at 200,000 vertices / 1,200,000 E edges). Nothing shipped
 
 ### WHAT THE ROW IS (varied one thing at a time, each row alone, warm ms)
@@ -134540,7 +134607,7 @@ not claimed flat.
     105.8 / 130.8   1h avg(r.w) by z.k                       ~78 after item 3161 (far key read directly)
     101.7 / 342.8   1h count(DISTINCT a) by z.k              TAKEN item 3162 (40)
      93.5 / 155.8   max(r.w) by a.k                          REFUTED item 3163 (two levers; edge-property reads are the term)
-     87.5 / 183.9   COUNT{} > 0 filter
+     87.5 / 183.9   COUNT{} > 0 filter                       TAKEN item 3164 (14.5)
      78.1 / 293.1   two-key group WITH filter
      67.5 / 295.8   1h min + max by a.k
     < 53            vl 1..2 DISTINCT z.k, UPPER grouped, 2h b.k = 1, CASE in WHERE, IN list, NOT EXISTS 2h,

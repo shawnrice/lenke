@@ -35,6 +35,8 @@ import { REWRITE_PASS_NAMES } from './executor/rewrites.js';
  * sees, not a silent change to what the engine optimizes.
  */
 const EXPECTED: readonly string[] = [
+  // Item 3164: FIRST — `COUNT { p } > 0` is `EXISTS { p }` for everything below.
+  'normalizeCountSubqueryTest',
   'dropPassThroughWith',
   'spliceChainedPatterns',
   // `foldLabelTestsIntoPatterns` must precede the two below it: it can empty a clause's `WHERE`
@@ -75,6 +77,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(21);
+    expect(REWRITE_PASS_NAMES.length).toBe(22);
   });
 });

@@ -35,6 +35,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['C1 EXISTS filter', 'MATCH (a:P) WHERE EXISTS { (a)-[:F]->(:Q) } RETURN count(*) AS c'],
+  ['C2 COUNT >= 1 filter', 'MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } >= 1 RETURN count(*) AS c'],
+  ['C3 COUNT = 0 filter', 'MATCH (a:P) WHERE COUNT { (a)-[:F]->(:Q) } = 0 RETURN count(*) AS c'],
+  ['C4 NOT EXISTS filter', 'MATCH (a:P) WHERE NOT EXISTS { (a)-[:F]->(:Q) } RETURN count(*) AS c'],
   ['M1 avg(r.w) by a.k Q', 'MATCH (a:Q)-[r:E]->(z) RETURN a.k AS k, avg(r.w) AS m'],
   ['M2 max(r.w) by a.k P', 'MATCH (a:P)-[r:E]->(z) RETURN a.k AS k, max(r.w) AS m'],
   ['M3 count(r.w) by a.k Q', 'MATCH (a:Q)-[r:E]->(z) RETURN a.k AS k, count(r.w) AS m'],
