@@ -258,8 +258,10 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
   test('declines: one hop, a filter between hops, V(id), local scope, two keys', () => {
     // (Plain two-hop chains such as `out('E').out('E')` were declined here until item 3030 admitted them: its exactness
     // gate makes the weighted fold equal to the fused walk wherever it answers. They are in the matrix above now.)
+    // (A ONE-hop `both` is admitted since item 3069, the fused values walk declining it; a one-hop `out` still
+    // belongs to that walk.)
     for (const plan of [
-      traversal(V(), both('E'), values('n'), sum()),
+      traversal(V(), out('E'), values('n'), sum()),
       traversal(V(), both('E'), hasLabel('Q'), both('E'), values('n'), sum()),
       traversal(V('v1'), both('E'), both('E'), values('n'), sum()),
       traversal(V(), both('E'), both('E'), values('n'), sum(Scope.local)),

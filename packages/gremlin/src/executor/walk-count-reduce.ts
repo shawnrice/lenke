@@ -299,7 +299,10 @@ const afterHops = (
   // 2^53`; primitives without `-0` for min / max) declines whatever it cannot answer EXACTLY, and the fused walk below
   // it then answers as before. Where it admits, its answer is the walk's. At 200,000 vertices / fanout 8 the fused walk
   // paid per WALK (12.8M at three hops, 831 ms) for what the counts give in O(V + E) per hop.
-  if (hops.length < 2) {
+  // Item 3069: ONE `both` hop too — the fused values walk declines `both` (emission order), so `both().values(n).sum()`
+  // took the generic pipeline (401 ms at 200,000 vertices / fanout 8, against `out()`'s 174). The exactness gate
+  // below answers only what it can answer exactly, as for longer chains.
+  if (hops.length < 2 && hops[0]?.kind !== 'both') {
     return undefined;
   }
 

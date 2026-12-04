@@ -1323,6 +1323,28 @@ const bothFromUnion = (step: Step): Step | undefined => {
  * left for its own item.
  */
 // EXPORTED for its own assertion, like `fuseEdgeHop` and `flattenFilterWrappers` beside it.
+/**
+ * Item 3069: besides the `count` tails `tailIsOrderFree` admits, `values(k).min()` / `.max()` — the shape the note above
+ * left out "on a guess", now measured (`union(out(), in()).values(n).max()` ~930 ms against `both()`'s ~8 since item
+ * 3069 gave a one-hop `both` the walk-count fold). The extremum of a multiset does not depend on its order, which is
+ * why this repo keeps `min` / `max` bit-exact across engines (CLAUDE.md). `sum` / `mean` stay out, for the reason above.
+ */
+const unionBothTailOk = (tail: readonly Step[]): boolean => {
+  if (tailIsOrderFree(tail)) {
+    return true;
+  }
+
+  const [vals, reduce] = tail;
+
+  return (
+    tail.length === 2 &&
+    vals.kind === 'values' &&
+    vals.keys.length === 1 &&
+    (reduce.kind === 'min' || reduce.kind === 'max') &&
+    reduce.scope !== 'local'
+  );
+};
+
 export const fuseUnionBoth = (plan: Plan): Plan => {
   // THE GATE (item 1505): this pass can only fire on a plan that CONTAINS the kind it fuses, and
   // the mask answers that in one test instead of a walk. `effectivePlan`'s six passes were 32.2% of
@@ -1334,7 +1356,7 @@ export const fuseUnionBoth = (plan: Plan): Plan => {
   for (let i = 0; i < plan.steps.length; i += 1) {
     const fused = bothFromUnion(plan.steps[i]);
 
-    if (fused !== undefined && tailIsOrderFree(plan.steps.slice(i + 1))) {
+    if (fused !== undefined && unionBothTailOk(plan.steps.slice(i + 1))) {
       const steps = [...plan.steps];
 
       steps[i] = fused;

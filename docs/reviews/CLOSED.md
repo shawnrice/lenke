@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3069: SHIPPED (19-175x, TS Gremlin) — (1) `walkCountReduce` takes ONE `both` hop, which the fused values walk declines: `both().values(n).sum()` 816 -> 17 ms, a labelled `both().values(k).mean()` 432 -> 23; (2) `fuseUnionBoth` admits a `values(k).min()` / `.max()` tail, so `union(out(), in()).values(n).max()` 1,853 -> 11 (at 200,000 vertices / fanout 8; identical answers). `union(…).values(n).sum()` deliberately STAYS on the union (1,910). Item 3066's census row
+
+### (1) ONE `both` HOP (`afterHops`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
+
+`walkCountReduce` admitted plain chains of two hops or more (item 3030), leaving one hop to the fused values walk. That
+walk declines `both` (emission order: "four interleaved orders"), so `both().values(k).<reducer>()` took the generic
+pipeline. One `both` hop is now admitted. The rung's exactness gate (safe integers, `Σ|x|·C ≤ 2^53`, no `-0` for
+min / max) declines what it cannot answer exactly, and the generic pipeline then answers as before. A float `sum` is
+therefore never re-associated.
+
+### (2) `union(out(T), in(T))` UNDER `min` / `max` (`unionBothTailOk`, `packages/gremlin/src/executor/index.ts`)
+
+Item 1311 rewrites the union to `both(T)` only before a `count` tail (`tailIsOrderFree`). Its note left `min` / `max`
+out "on a guess": they would be safe, but were not in the measured shape. This item measures it, and admits
+`values(k).min()` / `.max()` (not local) for that rewrite only. `tailIsOrderFree` itself is shared with the index-seed
+path and is unchanged. The extremum of a multiset does not depend on its order, which is why CLAUDE.md keeps
+`min` / `max` bit-exact across engines.
+
+`sum` / `mean` STAY OUT, for item 1311's recorded reason. They are order-sensitive in the last ulp, and at plan time
+nothing guarantees the rung that would answer exactly. `union(out(), in()).values(n).sum()` is 1,910 ms either way, and
+remains a candidate if an exactness-gated route can be guaranteed first.
+
+### MEASURED (median of 3 warm reps, both arms in their own process)
+
+```text
+                                                       PRE        POST
+    both().values(n).sum()                            816.1       16.7
+    hasLabel(Q).both().values(k).mean()               431.7       22.6
+    union(out(), in()).values(n).max()               1852.8       10.6
+    union(out(), in()).values(n).sum()  (declined)   1946.5     1910.2
+    out().values(n).sum()               (control)     258.7      266.9
+```
+
+### TEETH (`one-hop-both-reduce.test.ts`, new, 37 tests; `walk-count-reduce.test.ts`)
+
+Three fixtures (integers; large floats, which the gate must decline; a string, which must raise in `sum`) × two heads ×
+four reducers for (1), and × `min` / `max` for (2). Each is compared, raise or value, against `identity()` oracles. A
+plan test pins the union rewrite under `max` and NOT under `sum`. Item 3031's decline row "one hop" now uses `out`
+(the fused walk's), with a note.
+
+Mutants, 16G cap:
+
+- `both` reading one direction: 8 fail;
+- the union rewrite admitting `sum`: 1;
+- `min` / `max` not admitted: 1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 6800 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3068: SHIPPED (~10-12x, TS Gremlin) — `V()[.hasLabel(L)].optional(<hop>.has(k, p)…).count()` is Σ over the head of `max(1, passing neighbours)`: `optional(out().has(k,1)).count()` 552 -> 43 ms, a labelled `optional(both().has(n, gt(100000))).count()` 501 -> 48, `optional(in().has(k,5)).count()` 523 -> 43, at 200,000 vertices / fanout 8; identical counts. Item 3066's census row
 
 ### THE EQUIVALENCE
@@ -134257,7 +134306,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     both().both().has(n, gt(199000)).count()          14758 ms   <- THIS ITEM (the out() spelling: ~11)
     out().local(out().values(n).max()).sum()           4524      (a local per traverser after a hop)
     union(out().out(), in()).count()                   3603      (= the branch counts summed)  TAKEN item 3067 (0.1)
-    union(out(), in()).values(n).sum()                  928
+    union(out(), in()).values(n).sum()                  928      (item 3069: the both() spelling 17; the union sum stays, by item 1311's rule)
     out().coalesce(values(k), constant(0)).mean()       702
     project(a).by(out().values(n).sum()).count()        571      (the by() must still run: it may raise)
     optional(out().has(k,1)).count()                    515      TAKEN item 3068 (43)
