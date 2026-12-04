@@ -60,6 +60,8 @@ const rows: [string, string][] = [
   ['2h sum(a.n + z.n)', `${H2}RETURN sum(a.n + z.n) AS s`],
   ['1h count(DISTINCT a.k + z.k)', `${H1}RETURN count(DISTINCT a.k + z.k) AS c`],
   ['2h sum(z.n - a.k)', `${H2}RETURN sum(z.n - a.k) AS s`],
+  ['2h sum(z.n) WHERE a.k = z.k', `${H2}WHERE a.k = z.k RETURN sum(z.n) AS s`],
+  ['2h count(z.n) WHERE a.k <> z.k', `${H2}WHERE a.k <> z.k RETURN count(z.n) AS s`],
   ['3h sum(a.n + z.n)', `${H3}RETURN sum(a.n + z.n) AS s`],
 ];
 const only = process.env.ONLY;

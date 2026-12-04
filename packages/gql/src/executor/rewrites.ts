@@ -3607,7 +3607,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // testing that fold's own guard.
     chainFoldedAggregate: orRows(
       // Item 3090: `count(DISTINCT z)` over a chain with an UNDIRECTED segment is the reached SET's size.
-      orRows(detectUndirectedDistinctCount(fast, clauses), detectChainEndSum(fast, clauses)),
+      orRows(
+        detectUndirectedDistinctCount(fast, clauses),
+        // Item 3092: a FAR-expression sum / avg / count under a start-far key predicate, per middle vertex.
+        orRows(detectChainKeyEqualityCount(fast, clauses), detectChainEndSum(fast, clauses)),
+      ),
       orRows(detectChainPairAggregate(fast, clauses), detectChainFoldedAggregate(fast, clauses)),
     ),
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),

@@ -4,7 +4,7 @@
  */
 import type { Graph } from '@lenke/core';
 
-import type { Clause } from '../ast.js';
+import type { Clause, Projection } from '../ast.js';
 import { isLoneStarCount, withoutWhere } from './chain-fold-levels.js';
 import { chainShapeOf } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
@@ -45,6 +45,97 @@ export const keyEqualityOrPairCount = (
     ? pair
     : (graph, params) => keyEq(graph, params) ?? pair(graph, params);
 
+/**
+ * Item 3092: `RETURN sum(<far expr>)` / `avg(...)` / `count(...)` beside item 3013 / 3052's `count(*)`: each far vertex
+ * `z` reached through a middle counts its qualifying walks `w` (`eq`, or `keyedStarts - eq` under `<>`), so the
+ * aggregate is a weighted fold of `z`'s value. Exact only in safe integers with `Σ |x| · w ≤ 2^53`; any other value
+ * declines (`null`), and so does an EMPTY `sum` / `avg`, whose null-or-zero answer is the pair rung's to give.
+ * `MATCH (a)-->(b)-->(z) WHERE a.k <> z.k RETURN avg(z.n)` read 7,568 ms at 200,000 nodes / fanout 8.
+ */
+type FarAggregate = { readonly name: 'sum' | 'avg' | 'count'; readonly fn: CompiledExpr };
+
+const farAggregateOf = (
+  projection: Projection,
+  farVar: string | undefined,
+): FarAggregate | null => {
+  const [item] = projection.items;
+  const agg = item?.expr;
+
+  if (
+    farVar === undefined ||
+    projection.items.length !== 1 ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.groupBy !== undefined ||
+    agg?.kind !== 'func' ||
+    (agg.name !== 'sum' && agg.name !== 'avg' && agg.name !== 'count') ||
+    Boolean(agg.distinct) ||
+    agg.star ||
+    agg.args.length !== 1 ||
+    !readsOnly(freePredicateVars(agg.args[0]), farVar)
+  ) {
+    return null;
+  }
+
+  return { name: agg.name, fn: compileExpr(agg.args[0]) };
+};
+
+const weightedFarFold = (
+  { name }: FarAggregate,
+  valueOf: (z: number) => unknown,
+): { add: (z: number, w: number) => boolean; finish: () => number | undefined } => {
+  const cache = new Map<number, unknown>();
+  let total = 0;
+  let magnitude = 0;
+  let count = 0;
+
+  return {
+    add: (z, w) => {
+      if (w === 0) {
+        return true;
+      }
+
+      let x = cache.get(z);
+
+      if (x === undefined && !cache.has(z)) {
+        x = valueOf(z);
+        cache.set(z, x);
+      }
+
+      if (x === null || x === undefined) {
+        return true;
+      }
+
+      // `count(expr)` counts every non-null value, of any type.
+      if (name === 'count') {
+        count += w;
+
+        return true;
+      }
+
+      if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
+        return false;
+      }
+
+      magnitude += Math.abs(x) * w;
+      total += x * w;
+      count += w;
+
+      return magnitude <= 2 ** 53;
+    },
+    finish: () => {
+      if (name === 'count') {
+        return count;
+      }
+
+      if (count === 0) {
+        return undefined;
+      }
+
+      return name === 'sum' ? total : total / count;
+    },
+  };
+};
+
 export const detectChainKeyEqualityCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -63,8 +154,7 @@ export const detectChainKeyEqualityCount = (
     shape === null ||
     where?.kind !== 'compare' ||
     (where.op !== '=' && where.op !== '<>') ||
-    shape.levels.length !== 2 ||
-    !isLoneStarCount(ret.projection)
+    shape.levels.length !== 2
   ) {
     return null;
   }
@@ -80,6 +170,15 @@ export const detectChainKeyEqualityCount = (
     startVar === farVar ||
     (!leftIsStart && !(readsOnly(left, farVar) && readsOnly(right, startVar)))
   ) {
+    return null;
+  }
+
+  // Item 3092: besides `count(*)`, ONE `sum` / `avg` / `count` of an expression over the FAR node alone.
+  const farAgg = isLoneStarCount(ret.projection)
+    ? undefined
+    : farAggregateOf(ret.projection, farVar);
+
+  if (farAgg === null) {
     return null;
   }
 
@@ -134,6 +233,14 @@ export const detectChainKeyEqualityCount = (
     const ends: number[] = [];
     let total = 0;
     let both = 0;
+    const farFold =
+      farAgg === undefined
+        ? undefined
+        : weightedFarFold(farAgg, (z) => {
+            binding.set(farVar!, order[z]);
+
+            return farAgg.fn(env);
+          });
 
     for (let b = 0; b < order.length; b += 1) {
       if (bMask?.[b] === 0) {
@@ -216,11 +323,22 @@ export const detectChainKeyEqualityCount = (
 
         if (key !== null) {
           const id = keyIds.get(key);
+          const eq = id === undefined ? 0 : counts[id];
 
-          total += id === undefined ? 0 : counts[id];
-          both += keyedStarts;
+          if (farFold === undefined) {
+            total += eq;
+            both += keyedStarts;
+          } else if (!farFold.add(z, negated ? keyedStarts - eq : eq)) {
+            return null;
+          }
         }
       }
+    }
+
+    if (farFold !== undefined) {
+      const value = farFold.finish();
+
+      return value === undefined ? null : [{ [outName]: value }];
     }
 
     return [{ [outName]: negated ? both - total : total }];

@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3092: SHIPPED (~45x, TS GQL) — item 3013 / 3052's two-hop key-predicate rung answers `sum` / `avg` / `count` of a FAR expression, not only `count(*)`: `WHERE a.k <> z.k RETURN avg(z.n)` 7,530-7,750 ms -> 168, `WHERE a.k = z.k RETURN sum(z.n)` 6,721-6,736 -> 144-226, `WHERE a.k <> z.k RETURN count(z.n)` 7,377-7,439 -> 156-168, at 200,000 nodes / fanout 8; bit-identical at full scale. Item 3089's census row
+
+### THE CHANGE (`key-equality-count.ts`; wired into the `chainFoldedAggregate` slot too)
+
+Per middle `b`, each reached far `z` already gets its qualifying walk count: `eq` (starts with an equal key) under
+`=`, `keyedStarts - eq` under `<>` (3VL: both keys non-null and unequal). `farAggregateOf` admits ONE `sum` / `avg` /
+`count` (not DISTINCT) of an expression reading only the far node. `weightedFarFold` folds `z`'s value, computed once
+per `z`, weighted by that count:
+
+- `count(expr)` counts every non-null value of ANY type;
+- `sum` / `avg` are exact only in safe integers with `Σ |x| · w ≤ 2^53`; any other value declines (`null`);
+- an EMPTY `sum` / `avg` declines too, leaving its null answer to the pair rung behind it.
+
+A BUG CAUGHT IN REVIEW, before any test: the first `count` skipped non-numbers (returned "fine" without counting).
+Re-introduced as a mutant it fails 20 tests.
+
+A ROUTE CAUGHT BY MUTATION: wired only in the `chainStarCount` slot (its `count(*)` home), every mutant SURVIVED, so the
+fold was never reached. It now also sits in `chainFoldedAggregate`.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                PRE (r1 / r2)       POST (r1 / r2)
+    2h avg(z.n) WHERE a.k <> z.k               7530.4 / 7750.1     168.0 / 167.8
+    2h sum(z.n) WHERE a.k = z.k                6721.2 / 6736.2     144.2 / 225.6
+    2h count(z.n) WHERE a.k <> z.k             7377.4 / 7438.9     168.4 / 156.4
+```
+
+Full-scale value check against the oracle: `avg` 99999.56471778094 = 99999.56471778094, `sum` 9693150643 = 9693150643,
+`count` 9307079 = 9307079.
+
+### TEETH (`key-equality-count.test.ts`, 120 new tests)
+
+Three chains × four predicates (`=` / `<>` on a plain key and on `a.n % 3`) × five aggregates (`sum`, `avg`, `count` of
+`z.n`, `sum(z.n * 2)`, `count(z.k)`) × two fixtures (one with a STRING `n`). Each is compared against item 3013's
+always-true-conjunct oracle.
+
+Mutants, 16G cap:
+
+| Mutant                                         | Failures |
+| ---------------------------------------------- | -------- |
+| `<>` weighted by `eq`                          | 36       |
+| weights ignored                                | 27       |
+| `count` skipping a non-number (the caught bug) | 20       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8604 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3091: REFUTED (a suspected wrong answer) + PINNED — chain rungs and a REPEATED node variable: `chainShapeOf` has no variable-distinctness check, but no rung ever sees such a query through `run`. Correctness only, no speed change
 
 ### THE SUSPICION (raised by item 3090)
@@ -134246,7 +134294,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
 
 ```text
    39710.0  undirected 2h count(DISTINCT z)          TAKEN item 3090 (18)
-    7568.4  2h avg(z.n) WHERE a.k <> z.k            OPEN
+    7568.4  2h avg(z.n) WHERE a.k <> z.k            TAKEN item 3092 (168)
     2030.3  2h sum(a.n + z.n)                        TAKEN here (55)
     1220.5  1h RETURN z ORDER BY z.n LIMIT 10        OPEN
      976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)

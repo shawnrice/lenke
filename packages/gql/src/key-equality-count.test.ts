@@ -149,3 +149,31 @@ describe('a two-hop count WHERE start key = far key, per middle vertex (item 301
     ).not.toBeNull();
   });
 });
+
+describe('item 3092: sum / avg / count of a FAR expression under a start-far key predicate', () => {
+  const chains = [
+    'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
+    'MATCH (a)-[:E]->(b)-[:E]->(z:Q)',
+    'MATCH (a:Q)<-[:E]-(b)-[:F]->(z)',
+  ];
+  const preds = ['a.k = z.k', 'a.k <> z.k', 'a.n % 3 = z.k', 'a.n % 3 <> z.k'];
+  const aggs = ['sum(z.n)', 'avg(z.n)', 'count(z.n)', 'sum(z.n * 2)', 'count(z.k)'];
+
+  for (const extra of ['none', 'string-n'] as const) {
+    const g = build(extra);
+
+    for (const chain of chains) {
+      for (const pred of preds) {
+        for (const agg of aggs) {
+          const text = `${chain} WHERE ${pred} RETURN ${agg} AS x`;
+
+          test(`[${extra}] ${text}`, () => {
+            const oracle = `${chain} WHERE ${pred} AND (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) RETURN ${agg} AS x`;
+
+            expect(outcome(g, text)).toEqual(outcome(g, oracle));
+          });
+        }
+      }
+    }
+  }
+});
