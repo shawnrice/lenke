@@ -26,6 +26,7 @@ import {
 } from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
+import { starGroups } from './star-groups.js';
 import { labelMask } from './two-hop-key-pairs.js';
 import { oneHopKeyPairCounts, twoHopKeyPairCounts, twoKeyRow } from './two-hop-key-pairs.js';
 import { compileOrderedPairCount } from './two-hop-order-pairs.js';
@@ -2005,6 +2006,11 @@ export const detectChainGroupedFoldLevels = (
 
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const names = cret.projection.items.map((it) => it.name);
+  // Item 3195: every aggregate a plain `count(*)` (`PRESENT`, not DISTINCT) is Σ u over the group: `starGroups`.
+  const isKey = aggs.map((g) => g === undefined);
+  const starOnly = aggs.every(
+    (g) => g === undefined || (g.argFn === PRESENT && !g.distinct && g.name === 'count'),
+  );
 
   return (graph: Graph, params: Params) => {
     const walked = levelWalk(
@@ -2022,6 +2028,11 @@ export const detectChainGroupedFoldLevels = (
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const groupId = objectKeyInterner();
+
+    if (starOnly) {
+      return starGroups({ order, u, binding, env, farVar, gate, keyFn, groupId, isKey, names });
+    }
+
     const groups = new Map<unknown, { key: unknown; at: number[] }>();
 
     for (let v = 0; v < order.length; v += 1) {

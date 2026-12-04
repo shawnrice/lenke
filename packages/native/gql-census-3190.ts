@@ -36,6 +36,15 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'Z1 group z.n count(*) ORDER LIMIT',
+    'MATCH (a:P)-[:F]->(z) RETURN z.n AS n, count(*) AS c ORDER BY c DESC, n LIMIT 3',
+  ],
+  ['Z2 group z.n count(a) no order', 'MATCH (a:P)-[:F]->(z) RETURN z.n AS n, count(a) AS c'],
+  [
+    'Z3 group z.k count(a) ORDER LIMIT',
+    'MATCH (a:P)-[:F]->(z) RETURN z.k AS k, count(a) AS c ORDER BY c DESC, k LIMIT 3',
+  ],
+  [
     'Y1 EXISTS edge filter',
     'MATCH (a:P) WHERE EXISTS { MATCH (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
   ],

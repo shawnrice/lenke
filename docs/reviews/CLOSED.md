@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3195: SHIPPED (~1.4-1.6x warm, TS GQL; MEMORY) — the far-grouped level fold's `count(*)`-only arm (`starGroups`, new `star-groups.ts`) keeps an index and a running sum per group instead of an `at` array, a `Float64Array`, a vertex array and a `foldLevel` call per group: `MATCH (a:P)-[:F]->(z) RETURN z.n AS n, count(a) AS c ORDER BY c DESC, n LIMIT 3` 75-91 ms -> 51-52 warm, its unordered 200,000-group form 68-69 -> 49-51, the 98-group `z.k` form 28 -> 18, at 200,000 vertices / fanout 8; identical rows. Census 3190's G1 row
+
+### THE CHANGE (`chain-fold-levels.ts` / `star-groups.ts`)
+
+`detectChainGroupedFoldLevels` partitions the reached far vertices by key, then folds each group with `foldLevel`.
+
+- For `count` over `PRESENT` (`count(*)`, and `count(<bound var>)` after `normalizeCountOfBoundVar`), that fold is
+  the SUM of the group's walk counts `u_v`.
+- With every aggregate such a count, a group needs only its first-seen key and a running sum.
+- Keys, the first-seen key order, the far gate and the sums are the general arm's.
+- At 200,000 distinct `z.n` keys the general arm allocated four objects per group. The arm moved to its own file
+  because `chain-fold-levels.ts` is at its line cap.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `chain-fold-levels.ts`)
+
+```text
+                                                   PRE warm / cold        POST warm / cold
+    G1 z.n, count(a) ORDER BY c DESC, n LIMIT 3   90.8/212.1  74.9/214.1   51.3/198.4  52.0/198.4
+    Z2 z.n, count(a)  (200,000 groups)            68.3/214.4  69.1/221.7   49.1/194.4  51.1/190.4
+    Z3 z.k, count(a) ORDER LIMIT  (98 groups)     27.8/181.6  27.7/171.5   17.8/157.9  17.7/160.6
+    S6 avg node  (ctl)                             6.2/19.2    5.1/18.3     4.1/18.4    4.2/18.6
+```
+
+### TEETH (`packages/gql/src/star-groups.test.ts`, new, 6 tests)
+
+- Five shapes against `count(z)` in place of `count(*)` (not `PRESENT`, so the general arm runs, and `z` is never
+  null), compared as row multisets:
+  - one hop, two hops, and a far gate;
+  - two count columns around the key;
+  - a computed key.
+- The keys cover `0` / `-0`, a string, null and absent.
+- A `count(*)` beside a `sum` stays on the general arm and agrees.
+
+| Mutant                              | Failures (with the chain-grouped suites) |
+| ----------------------------------- | ---------------------------------------- |
+| a `sum` admitted to the star arm    | 65                                       |
+| walk weight ignored (+1 per vertex) | 13                                       |
+| far gate ignored                    | 13                                       |
+| key / count columns swapped         | 13                                       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9237 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3194: SHIPPED (~4-5x warm, cold level, TS GQL) — item 3138's one-hop start-vs-far property count admits `=` and `<>`: `MATCH (a:P)-[:F]->(z) WHERE a.k = z.k RETURN count(*)` 68-89 ms -> 17-18 warm (cold 111-142 against 110-121, level: the first ask in a topology generation declines by item 3127's second-ask policy), at 200,000 vertices / fanout 8; identical counts. Census 3190's X2 row, now level with its ordering twin X1 (16-18)
 
 ### THE CHANGE (`hop-compare-count.ts`)
@@ -134484,7 +134527,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
     288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         TAKEN item 3191 (192; ~1.4x of its read floor)
     197.8 / 238.3   E2 edge prop range count DISTINCT a        TAKEN item 3192 (89); ~~its EXISTS spelling (~410) OPEN~~ TAKEN item 3193 (88)
     110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           TAKEN item 3194 (18)
-     72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   OPEN
+     72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   TAKEN item 3195 (52)
      58.3 / 59.6    E3 min(r.w) by z.k
      51.2 / 59.3    N1 NOT label count
      45.6 / 52.5    G2 size(collect) by a.k
