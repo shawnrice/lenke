@@ -134151,12 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3090: SHIPPED (~2,100x, TS GQL) — `MATCH <plain chain with an UNDIRECTED segment> RETURN count(DISTINCT z)` is the reached SET's size, by level-wise set expansion over the CSR tables: `MATCH (a:P)-[:E]-(b:P)-[:E]-(z:P) RETURN count(DISTINCT z)` 37,334-38,329 ms -> 18, at 200,000 nodes / fanout 8; identical counts at full scale. Item 3089's census row
+
+### WHY A SET, AND NOT A `both` LEVEL
+
+The level rungs decline any `-[:T]-` segment (`levelOf` takes `out` / `in` only). A `both` level would touch 58 readers
+of `Level.forward`, and as a COUNT it would be wrong: the engine's fixed chains are walks (item 2010: an edge may
+repeat) and an undirected SELF-LOOP matches ONCE (measured), so "out table plus in table" would count that loop twice.
+A SET reached through both tables adds the vertex once either way, and `count(DISTINCT z)` counts the set. A node is
+never null.
+
+### THE CHANGE (new `packages/gql/src/executor/undirected-distinct-count.ts`, front of the `chainFoldedAggregate` slot)
+
+The frontier is a `Uint8Array` over `csrFor`'s shared order. An `out` hop reads out-neighbours (`inward = false`), an
+`in` hop in-neighbours, `both` either. Each level is masked by its node label.
+
+Admitted:
+
+- one `MATCH`, not optional, no `WHERE`;
+- one path with no path variable and the default `walk` selector;
+- AT LEAST ONE undirected segment (all-directed chains keep their rungs);
+- one named type per segment, no edge variable;
+- plain nodes with at most one label name;
+- every named node DISTINCT. `chainShapeOf` does not visibly check this, and a repeated variable constrains the walk.
+  Worth a look in the level rungs;
+- `RETURN count(DISTINCT <far variable>)` exactly.
+
+### MEASURED (each row ALONE in its own process)
+
+```text
+                                                      PRE                 POST
+    undirected 2h count(DISTINCT z)                  37334.3 / 38329.3    17.8 / 17.7 / 18.2 / 18.2
+```
+
+Full-scale value check against the general path: `(a:Q)-[:E]-(b:P)-[:E]-(z:Q)` 66,667 = 66,667;
+`(a:P)-(b:P)-(z:P)` 200,000 = 200,000.
+
+### TEETH (`packages/gql/src/undirected-distinct-count.test.ts`, new, 9 tests)
+
+Seven chains (one to three segments, mixed directions, labels on start / middle / far, an `F` hop over a two-type edge),
+plus a one-hop row. The fixture has undirected self-loops, parallel edges and in-only vertices. Each is compared
+against item 2998's vacuous middle-node oracle. A route test covers admitting an undirected chain, and declining a
+directed one, a `WHERE`, a repeated variable, `count(z)`, a middle `DISTINCT` and an edge variable.
+
+Mutants, 16G cap:
+
+| Mutant                            | Failures |
+| --------------------------------- | -------- |
+| `both` reading the out table only | 7        |
+| node labels skipped               | 3        |
+| start label ignored               | 3        |
+| an `in` hop reading the out table | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3089: SHIPPED (35-160x, TS GQL) — `MATCH <plain chain> RETURN sum(a.p ± z.q)` DISTRIBUTES over the walks, O(V + E): `2h sum(a.n + z.n)` 2,142-2,190 ms -> 55-57, `2h sum(z.n - a.k)` 2,084-2,236 -> 62-65, `3h sum(a.n + z.n)` 12,758-12,821 -> 79-80, at 200,000 nodes / fanout 8; identical values at scale. NEW CENSUS `packages/native/gql-census-3089.ts`
 
 ### THE CENSUS (20 shapes beside the fast rungs, each row ALONE under `timeout 150`, ms)
 
 ```text
-   39710.0  undirected 2h count(DISTINCT z)          OPEN (see below)
+   39710.0  undirected 2h count(DISTINCT z)          TAKEN item 3090 (18)
     7568.4  2h avg(z.n) WHERE a.k <> z.k            OPEN
     2030.3  2h sum(a.n + z.n)                        TAKEN here (55)
     1220.5  1h RETURN z ORDER BY z.n LIMIT 10        OPEN

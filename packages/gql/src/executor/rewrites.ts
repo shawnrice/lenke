@@ -151,6 +151,7 @@ import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
+import { detectUndirectedDistinctCount } from './undirected-distinct-count.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
@@ -3605,8 +3606,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep
     // testing that fold's own guard.
     chainFoldedAggregate: orRows(
-      // Item 3089: `sum(a.p ± z.q)` distributes over the walks; a run-time decline falls to item 2998's pair walk.
-      detectChainEndSum(fast, clauses),
+      // Item 3090: `count(DISTINCT z)` over a chain with an UNDIRECTED segment is the reached SET's size.
+      orRows(detectUndirectedDistinctCount(fast, clauses), detectChainEndSum(fast, clauses)),
       orRows(detectChainPairAggregate(fast, clauses), detectChainFoldedAggregate(fast, clauses)),
     ),
     hop2FoldedAggregate: detectHop2FoldedAggregate(fast, clauses),
