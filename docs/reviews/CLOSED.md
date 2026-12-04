@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3096: SHIPPED (~2x, TS GQL) — the one-hop grouped count tally (`detectGroupedHopCount`) admits an UNDIRECTED hop, read from item 1803's two buckets: `MATCH (a:P)-[:E]-(z:P) RETURN z.k, count(*)` 914-935 ms -> 430-437, `MATCH (a:P)-[:E]-(z) RETURN a.k, count(*)` 508-517 -> 257-261, at 200,000 nodes / fanout 8; identical rows IN ORDER against the pre-change engine. Item 3089's census row
+
+### THE CHANGE (`grouped-hop.ts`)
+
+- The `rel.direction === 'both'` refusal is gone. An undirected hop uses only the PER-EDGE walk:
+  - no start is skipped for lacking an OUT bucket (under `both` it may hold in-edges);
+  - the degree-sum shortcut stays directed-only (summing both buckets counts a self-loop twice).
+- `walkBothBuckets` reads `bothBuckets(v)`, out then in, and skips a self-loop in the in pass: exactly `expand`'s order
+  and once-only rule. A first version went through `expand` itself and measured NO gain (852-927 against 897-921):
+  its generator resume and per-edge step object cost what the general path does.
+- That a SEPARATE far-keyed CSR rung serves the DIRECTED twin (40 ms) is why that row is faster still.
+
+### GROUP ORDER, AND AN ORACLE THAT CANNOT PIN IT
+
+First-seen group order is this tally's contract. A first draft admitted `both` only where the general path's anchor
+"could not move", after shapes with different start and far labels showed a different ORDER than the oracle. That
+was the wrong diagnosis:
+
+- the SAME mismatch appears with this rung switched off: the ORACLE's own `WHERE` moves the general path's anchor;
+- the rung's output, ORDER INCLUDED, is IDENTICAL to the pre-change engine on the identical query text, for all five
+  shapes probed, including the different-label ones.
+
+So the restriction was dropped. In the test, the anchor-moving shapes compare as multisets, and the order claim rests on
+the pre-vs-post identity.
+
+### MEASURED (each row ALONE in its own process, two rounds)
+
+```text
+                                                       PRE (r1 / r2)     POST (r1 / r2)
+    undirected 1h z.k, count(*)                       914.1 / 934.5     437.2 / 429.7
+    undirected 1h a.k, count(*) (far unlabelled)      516.5 / 508.2     257.3 / 261.4
+    directed 1h z.k, count(*)  (ctl)                   41.6 /  39.8      34.3 /  40.7
+```
+
+### TEETH (`packages/gql/src/grouped-hop-undirected.test.ts`, new, 12 tests)
+
+Keys on either end, start / far / both labels, `-[:E|F]-` over a two-type edge, a `WHERE` on the keyed end,
+`LIMIT 2`, an anonymous start, an element key, and a start key with an unlabelled far end (added when the
+degree-sum mutant survived without it). The fixture has undirected self-loops and parallel edges. The oracle is a
+TWO-NODE conjunct (item 3095's rule).
+
+Mutants, 16G cap:
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| starts without an out bucket skipped | 9        |
+| degree sum under `both`              | 1        |
+| self-loop counted twice              | 10       |
+| in bucket skipped                    | 11       |
+| in pass reads the wrong endpoint     | 10       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8652 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3095: TEST TEETH RESTORED (no code change) — five GQL test files forced their "general path" with a START-ONLY conjunct, which the level rungs have ADMITTED as a start gate since item 2936, so they compared each rung WITH ITSELF. A level-walk mutant failed 0 / 1 / 0 / 4 / 0 tests in them; with a two-node oracle it fails 7 / 4 / 34 / 58 / 19. No wrong answer was hiding: all pass against the real general path
 
 ### THE CLASS (item 3094 found the first instance)
@@ -134452,7 +134506,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
     2030.3  2h sum(a.n + z.n)                        TAKEN here (55)
     1220.5  1h RETURN z ORDER BY z.n LIMIT 10        OPEN
      976.5  OPTIONAL a.k, count(z) far WHERE         PARKED: item 2638's owner question (WHERE inside OPTIONAL)
-     913.0  undirected 1h z.k, count(*)              OPEN
+     913.0  undirected 1h z.k, count(*)              TAKEN item 3096 (433)
      836.8  1h WHERE a.n > z.n a.k count             OPEN
      418.0  1h count(DISTINCT a.k + z.k)             OPEN
      387.8  2h middle WHERE b.k = 1 count            OPEN

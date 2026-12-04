@@ -27,7 +27,13 @@ import type {
   Projection,
   RelPattern,
 } from '../ast.js';
-import { candidateVertexSource, directedBucket, expand, matchesLabel } from '../graph-queries.js';
+import {
+  bothBuckets,
+  candidateVertexSource,
+  directedBucket,
+  expand,
+  matchesLabel,
+} from '../graph-queries.js';
 import type { Adjacency } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
 import { aggregateOverValues, compilePredicate } from './core.js';
@@ -186,6 +192,35 @@ const hopKeyName = (keySource: Expr | undefined): string | undefined => {
   return keySource?.kind === 'var' ? keySource.name : undefined;
 };
 
+/**
+ * Item 3096: an UNDIRECTED single-type hop from `v` through item 1803's two buckets, out then in, skipping a self-loop
+ * in the in pass (`expand`'s order and once-only rule); `false` when the shape needs `expand`. Its own function for the
+ * tally's complexity gate.
+ */
+const walkBothBuckets = (
+  v: Vertex,
+  adjacency: Adjacency,
+  visit: (v: Vertex, node: Vertex) => void,
+): boolean => {
+  const pair = bothBuckets(v, adjacency);
+
+  if (pair === undefined) {
+    return false;
+  }
+
+  for (const edge of pair[0]) {
+    visit(v, edge.to);
+  }
+
+  for (const edge of pair[1]) {
+    if (edge.from !== edge.to) {
+      visit(v, edge.from);
+    }
+  }
+
+  return true;
+};
+
 export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | null => {
   const shape = groupedClauses(clauses);
 
@@ -214,7 +249,6 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
 
   if (
     !plainRel(rel) ||
-    rel.direction === 'both' ||
     !relVarInert(
       rel.variable,
       [start.variable, far.variable],
@@ -339,7 +373,16 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
   // this tally groups by and the one whose vertex each slot holds.
   const repVar = keyName;
   const out = rel.direction === 'out';
+  /*
+   * Item 3096: an UNDIRECTED hop too, on the PER-EDGE walk only. `expand` is the general path's own iterator, so it
+   * meets each start's edges in both directions, an undirected self-loop ONCE, and in the general path's order (item
+   * 477's argument for the aggregate twin). The degree sum stays directed-only: summing the out and in buckets would
+   * count a self-loop twice. And no start is skipped for lacking an OUT bucket, which under `both` may still hold in-edges.
+   * `MATCH (a:P)-[:E]-(z:P) RETURN z.k, count(*)` read 913 ms at 200,000 nodes / fanout 8.
+   */
+  const both = rel.direction === 'both';
   const farLabel = far.label;
+
   const adjacency: Adjacency = {
     direction: rel.direction,
     ...(rel.label ? { label: rel.label } : {}),
@@ -388,14 +431,29 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
     // emits `KZ` first, `edgesToByLabel` order gives `KZ` too, and far-vertex CREATION order gives
     // `KY`. So item 138's rejection generalises past its own source. Do not re-derive this a
     // fourth time.
-    for (const v of candidateVertexSource(graph, startLabel)) {
-      const byType = index.get(v.id);
+    // The per-edge body for item 3096's undirected arm (the directed arms keep theirs inline).
+    const visitFar = (v: Vertex, node: Vertex): void => {
+      if (farPb !== undefined && !matchesLabel(node, farPb)) {
+        return;
+      }
 
-      if (byType === undefined) {
+      const keyedNode = onStart ? v : node;
+
+      if (gate !== undefined && !gate(keyedNode, binding, params, graph)) {
+        return;
+      }
+
+      add(keyOf(keyedNode), 1, keyedNode);
+    };
+
+    for (const v of candidateVertexSource(graph, startLabel)) {
+      const byType = both ? undefined : index.get(v.id);
+
+      if (!both && byType === undefined) {
         continue;
       }
 
-      if (onStart && bucketSumSound && farPb === undefined) {
+      if (byType !== undefined && onStart && bucketSumSound && farPb === undefined) {
         let deg = 0;
 
         if (types === undefined) {
@@ -476,6 +534,13 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
           add(keyOf(keyedNode), 1, keyedNode);
         }
 
+        continue;
+      }
+
+      // Item 3096: an UNDIRECTED single-type hop reads item 1803's two buckets directly, out then in, skipping a
+      // self-loop in the in pass: exactly `expand`'s order and once-only rule, without its generator and per-edge step
+      // object (which kept this arm at the general path's cost, 852-927 ms against 897-921).
+      if (walkBothBuckets(v, adjacency, visitFar)) {
         continue;
       }
 

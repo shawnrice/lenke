@@ -47,6 +47,11 @@ const rows: [string, string][] = [
   ['1h WITH a, count AS d avg(d)', `${H1}WITH a, count(*) AS d RETURN avg(d) AS m`],
   ['undirected 1h z.k, count(*)', 'MATCH (a:P)-[:E]-(z:P) RETURN z.k AS k, count(*) AS c'],
   [
+    'undirected 1h a.k, count(*) far unlabelled',
+    'MATCH (a:P)-[:E]-(z) RETURN a.k AS k, count(*) AS c',
+  ],
+  ['directed 1h z.k, count(*) (ctl)', 'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k, count(*) AS c'],
+  [
     'undirected 2h count(DISTINCT z)',
     'MATCH (a:P)-[:E]-(b:P)-[:E]-(z:P) RETURN count(DISTINCT z) AS c',
   ],
