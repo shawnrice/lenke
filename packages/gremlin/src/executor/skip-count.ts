@@ -1,0 +1,79 @@
+/**
+ * Item 3170: `<pure prefix>.skip(n).count()` (and the open-ended `range(n, -1)`) is `max(0, <prefix>.count() - n)`, and
+ * the prefix count takes whatever rung counts it. `skip(n)` drops the first `n` traversers of a stream and passes the
+ * rest, so the count after it is the prefix's count less `n`, floored at 0.
+ *
+ * `out().skip(10).count()` read 172 ms where `out().count()` takes a rung at ~1 at 200,000 vertices / fanout 8 — the
+ * skip walked every traverser to drop ten of them.
+ *
+ * A `range` with a FINITE end is left alone: it already stops early (`range(5, 105).count()` read 0.1 ms), and counting
+ * the whole prefix would be slower. LOCAL scope is a different operation and is refused, as is any prefix step outside
+ * item 3151's `pure` set (a side effect, a mutation, a path read). The prefix's count goes through `run`, so a prefix
+ * that raises raises there; the split then DECLINES (catch → `undefined`) and the general path raises the same error.
+ */
+import type { Graph } from '@lenke/core';
+
+import type { Plan, Step } from '../ast.js';
+import { planOf, pure } from './union-count-split.js';
+import { bare } from './walk-count-reduce.js';
+
+const COUNT: Step = { kind: 'count' };
+
+/** The number of leading traversers a GLOBAL open-ended skip drops, else `undefined`. */
+const dropped = (step: Step | undefined): number | undefined => {
+  if (
+    step?.kind === 'skip' &&
+    (step.scope ?? 'global') === 'global' &&
+    bare(step, ['n', 'scope'])
+  ) {
+    return step.n;
+  }
+
+  if (
+    step?.kind === 'range' &&
+    (step.scope ?? 'global') === 'global' &&
+    step.end < 0 &&
+    bare(step, ['start', 'end', 'scope'])
+  ) {
+    return step.start;
+  }
+
+  return undefined;
+};
+
+export const skipCountSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const last = steps.at(-1);
+  const n = dropped(steps.at(-2));
+  const prefix = steps.slice(0, -2);
+
+  if (
+    n === undefined ||
+    !Number.isSafeInteger(n) ||
+    n < 0 ||
+    last?.kind !== 'count' ||
+    !bare(last) ||
+    prefix.length === 0 ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  let out: unknown[];
+
+  try {
+    out = [...run(planOf([...prefix, COUNT]), graph)];
+  } catch {
+    return undefined;
+  }
+
+  const [c] = out;
+
+  return out.length === 1 && typeof c === 'number' && Number.isSafeInteger(c)
+    ? [Math.max(0, c - n)]
+    : undefined;
+};

@@ -122,6 +122,7 @@ import {
   type Traverser,
   unwrap,
 } from './runtime.js';
+import { skipCountSplit } from './skip-count.js';
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
@@ -4239,7 +4240,9 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   // Item 3082: a has-tested `choose` between vertex-hop branches, under count.
   chooseWalkCount(planned, graph) ??
   // Item 3154: a key-ABSENCE filter as the complement of its presence twin.
-  absenceSplit(planned, run, graph);
+  absenceSplit(planned, run, graph) ??
+  // Item 3170: `skip(n).count()` as the prefix's count less n.
+  skipCountSplit(planned, run, graph);
 
 export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Before anything runs: static faults the engine raises at parse time — a plan that

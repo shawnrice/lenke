@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3170: SHIPPED (>1000x, TS Gremlin) — `<pure prefix>.skip(n).count()`, and the open-ended `range(n, -1).count()`, answered as `max(0, <prefix>.count() - n)` (new `skipCountSplit` in `wholePlanShortcut`): `out().skip(10).count()` 161-166 ms -> < 0.05 warm (164-166 -> 1.4 cold), at 200,000 vertices / fanout 8; identical answers. Census 3168's row
+
+### THE IDENTITY
+
+`skip(n)` drops the first `n` traversers of a stream and passes the rest, so the count after it is the prefix's count
+less `n`, floored at 0. The prefix's count runs through `run` and takes whatever rung counts it (here O(1)). The skip
+had been walking 1.6M traversers to drop ten.
+
+REFUSED, each for a reason:
+
+- a `range` with a FINITE end, which already stops early (0.1 ms), so a full prefix count would be SLOWER;
+- LOCAL scope, which is a per-value operation: `out().values(n).skip(local, 2).count()` keeps every traverser (6,
+  not 4);
+- any prefix step outside item 3151's `pure` set.
+
+A prefix that raises declines the split (catch → `undefined`), and the general path raises the same error.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                         PRE warm / cold        POST warm / cold
+    out().skip(10).count()              165.8/166.1 161.4/163.7   0.0/1.4  0.0/1.4
+    out().range(5, 105).count() (ctl)     0.1/5.4     0.2/5.4     0.1/5.5  0.1/5.4
+    out().values(n).sum()  (ctl)          5.1/189.8   5.1/191.8   5.3/199.1  5.2/235.8
+```
+
+The `values(n).sum()` control's COLD reading of 235.8 in round 2 runs a path this change does not touch. Its warm
+time is flat, and it is the same first-run spread items 3155 and 3157 recorded. Noted, not claimed flat.
+
+### TEETH (`packages/gremlin/src/executor/skip-count.test.ts`, new, 14 tests)
+
+- `skip(n)` and `range(n, -1)` for `n` in {0, 1, 7, the count, the count + 5}, so the floor is exercised.
+- A labelled two-hop prefix, an EDGE prefix and a VALUE prefix.
+- Each asserts the split ANSWERS, the `identity()` oracle declines it, and the answers agree.
+- The decline test uses a finite range and a local skip over a PURE prefix, so only the scope test can refuse it.
+
+| Mutant                | Failures (with the skip / range step suites)                                             |
+| --------------------- | ---------------------------------------------------------------------------------------- |
+| no floor at 0         | 3                                                                                        |
+| off by one            | 10                                                                                       |
+| finite range admitted | 1                                                                                        |
+| range start ignored   | 4                                                                                        |
+| local scope admitted  | 1 (it SURVIVED while the local case had a `fold()` prefix, which `pure` already refused) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8587 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3169: SHIPPED (~7.6x, TS Gremlin; an equivalent-spelling gap) — `map(P)` is normalized to `local(P)` when `P` ends in a bare `count()` or `fold()` (new pass `normalizeMapOneToLocal`, first in `normalizePlanForRun`): `map(out().count()).sum()` 188-190 ms -> 24.5-25.2 warm (194-241 -> 53-64 cold), and `.max()` 190-192 -> 24-25, the `local` spelling's cost, at 200,000 vertices / fanout 8; identical answers. Census 3168's row
 
 ### THE IDENTITY
@@ -134248,7 +134295,7 @@ The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with id
     393.5 / 333.1   local(out().values(n).sum()).mean()               OPEN
     333.2 / 469.0   out().values(n).math(_ * 2).sum()                 OPEN
     190.2 / 267.8   map(out().count()).sum()                          TAKEN item 3169 (25)
-    172.2 / 170.1   out().skip(10).count()                            OPEN (range(5,105).count() is 0.1)
+    172.2 / 170.1   out().skip(10).count()                            TAKEN item 3170 (< 0.05)
     137.2 / 183.9   outE().values(w).groupCount()                     OPEN
      52.5 / 103.3   outE().has(w, 3).count()
      50.7 / 231.1   out().group().by(k).by(values(n).max())
