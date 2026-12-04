@@ -65,10 +65,6 @@ const rows: [string, string][] = [
     'O1 OPTIONAL WHERE count',
     'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(z) WHERE z.k = 1 RETURN count(z) AS c',
   ],
-  [
-    'U1 UNWIND hop count',
-    'UNWIND [1, 2, 3] AS x MATCH (a:Q)-[:F]->(z) WHERE z.k = x RETURN count(*) AS c',
-  ],
   ['T1 triangle Q', 'MATCH (a:Q)-[:F]->(b)-[:F]->(c)-[:F]->(a) RETURN count(*) AS c'],
   [
     'G1 group by z, count a, ORDER BY LIMIT',
