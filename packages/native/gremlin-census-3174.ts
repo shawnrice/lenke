@@ -19,6 +19,7 @@ import {
   dedupe,
   filter,
   group,
+  groupCount,
   gt,
   has,
   hasLabel,
@@ -72,6 +73,9 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['B1 out().groupCount().by(label)', () => t(V(), out('E'), groupCount().by(T.label))],
+  ['B2 out().group().by(k).by(count())', () => t(V(), out('E'), group().by('k').by(t(count())))],
+  ['B3 out().groupCount().by(k)', () => t(V(), out('E'), groupCount().by('k'))],
   ['U1 union(out(), in()).count() (ctl)', () => t(V(), union(t(out('E')), t(in_('E'))), count())],
   ['out().values(n).sum() (ctl)', () => t(V(), out('E'), values('n'), sum())],
   ['as(a).out().where(neq(a)).count()', () => t(V(), as_('a'), out('E'), where(neq('a')), count())],

@@ -46,6 +46,7 @@ import {
   E,
   eq,
   filter,
+  group,
   groupCount,
   gte,
   has,
@@ -269,6 +270,14 @@ const GROUPS: readonly Group[] = [
    * untyped case IS already covered for `count` is worth knowing, and it is exactly why a `count`
    * arm cannot test the WALK.
    */
+  // Item 3175: `group().by(k).by(count())` IS `groupCount().by(k)`; 683 ms against 37 for a T.label key.
+  [
+    'group().by(k).by(count()) vs groupCount().by(k): out()',
+    [
+      traversal(V(), out(), group().by('k').by(traversal(count()))),
+      traversal(V(), out(), groupCount().by('k')),
+    ],
+  ],
   // Item 3169: `map(P)` IS `local(P)` when `P` ends in `count()` (exactly one value per input); 188 ms against 25.
   [
     'map(out().count()) vs local(out().count()): .sum()',

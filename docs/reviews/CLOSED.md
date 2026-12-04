@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3175: SHIPPED (~19x / ~3.5x, TS Gremlin; an equivalent-spelling gap) — `group().by(<property or token key>).by(count())` is folded to `groupCount().by(<key>)` (`foldGroupByCount`, inside `normalizeValuesKeyBy`): `out().group().by(T.label).by(count())` 690-706 ms -> 37-38 warm, `out().group().by(k).by(count())` 103-140 -> 33, level with the `groupCount` spellings (37-40), at 200,000 vertices / fanout 8; identical maps, keys in the same order. Census 3174's row
+
+### THE IDENTITY
+
+A group's `count()` value is the number of its members, which is what `groupCount` tallies, under the same key `by`. A
+probe over `T.label` and a property key (a list, null, `'1'` / `1` / `true`, `±0`, a missing key) gave the identical
+map in the same key order. The `groupCount` spelling rides item 3150's rungs; the `group` one ran a sub-traversal per
+group.
+
+Folded only for:
+
+- a PROPERTY or TOKEN key `by`;
+- a value `by` that is exactly a bare `count()` (not `count(local)`, not another reducer);
+- no legacy `keyBy` / `valueBy` field.
+
+It runs after item 2958's `valuesKeyBy`, so `by(values(k))` keys are already normalized to `by(k)`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    out().group().by(label).by(count())      706.1/778.2 689.5/759.6   37.1/285.0  37.8/259.8
+    out().group().by(k).by(count())          102.5/245.1 139.8/239.4   33.4/219.9  33.0/220.8
+    out().groupCount().by(label)  (ctl)       37.5/267.7  37.7/262.6   39.8/283.1  38.3/256.3
+```
+
+The Gremlin spelling probe gained the pair; it reads 36.7 against 35.8 ms, with identical answers.
+
+### TEETH (`packages/gremlin/src/executor/group-by-count-fold.test.ts`, new, 6 tests)
+
+- Five shapes against the value `by` spelled `identity().count()` (the same count; the fold refused), maps compared
+  WITH key order, each asserting that `normalizePlanForRun` removed (or kept) the `group`. They cover:
+  - `T.label` over multi-label vertices, a property key, and `T.id`;
+  - an edge property, and an edge `T.label`.
+- Four shapes must not fold: a `fold()` value, a `count(local)` value, no value `by`, and a traversal key.
+
+| Mutant                   | Failures (with the group step suites) |
+| ------------------------ | ------------------------------------- |
+| fold off                 | 5                                     |
+| any value `by`           | 3                                     |
+| `count(local)` admitted  | 1                                     |
+| a traversal key admitted | 1                                     |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8637 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3174: SHIPPED (~85x, TS Gremlin) + a NEW Gremlin census — item 3120's union sum split admits a PURE per-traverser TAIL between the union and the `sum`: `V().union(out(E), in(E)).values(n).sum()` 850-908 ms -> 10 warm (916-926 -> 387-395 cold), at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/gremlin-census-3174.ts`
 
 ### THE IDENTITY
@@ -134193,7 +134239,7 @@ Cold reads ~390, two CSR builds (one per branch direction), against the generic 
 
 ```text
     829.0 / 929.8   union(out(), in()).values(n).sum()                TAKEN here (10)
-    682.7 / 751.4   out().group().by(label).by(count())               OPEN
+    682.7 / 751.4   out().group().by(label).by(count())               TAKEN item 3175 (38)
     309.4 / 304.3   as(a).out().where(neq(a)).count()                 OPEN
      89.1 / 107.2   and(out(), in()).count()
      72.7 / 168.9   out().aggregate(x).cap(x).count(local)

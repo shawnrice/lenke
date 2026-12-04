@@ -2681,7 +2681,8 @@ const keyPositionBy = (by: By | undefined): By | undefined => {
  * entry, so the step right before must produce elements (`ELEMENT_STEPS`); and a prototype name differs (see
  * `valuesTraversalKey`). `group`'s VALUE `by` is a barrier over the members, a different thing, and is untouched.
  */
-export const normalizeValuesKeyBy = (plan: Plan): Plan => foldValuesGroupCount(valuesKeyBy(plan));
+export const normalizeValuesKeyBy = (plan: Plan): Plan =>
+  foldGroupByCount(foldValuesGroupCount(valuesKeyBy(plan)));
 
 /**
  * Item 3171: `<element step>.values(k).groupCount()` IS `<element step>.groupCount().by(k)` — item 2958's identity in
@@ -2692,6 +2693,43 @@ export const normalizeValuesKeyBy = (plan: Plan): Plan => foldValuesGroupCount(v
  * 2898's adjacency tally (111 ms) at 200,000 vertices / fanout 8. Same exclusions as 2958: the step before must
  * produce ELEMENTS, and a key on `Object.prototype` differs (`in` against `hasOwn`).
  */
+/**
+ * Item 3175: `group().by(<key>).by(count())` IS `groupCount().by(<key>)`: each group's value is the number of its
+ * members, which is what `groupCount` tallies, under the same key `by`. A probe over `T.label` and a property key (a
+ * list, null, `'1'` / `1` / `true`, `±0`, a missing key) gave the identical map in the same key order. The
+ * `groupCount` spelling rides item 3150's rungs: `out().group().by(T.label).by(count())` read 683 ms against
+ * `groupCount().by(T.label)`'s 37 at 200,000 vertices / fanout 8. Only a PROPERTY or TOKEN key `by` and a value `by`
+ * that is exactly a bare `count()`; the legacy `keyBy` / `valueBy` fields must be absent.
+ */
+const foldGroupByCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  let changed = false;
+  const next = steps.map((step): Step => {
+    if (step.kind !== 'group' || !bareStep(step, ['bys'])) {
+      return step;
+    }
+
+    const [key, value, ...more] = step.bys ?? [];
+    const [only, ...others] = value?.kind === 'traversal' ? value.plan.steps : [];
+
+    if (
+      (key?.kind !== 'key' && key?.kind !== 'token') ||
+      more.length > 0 ||
+      others.length > 0 ||
+      only?.kind !== 'count' ||
+      !bareStep(only)
+    ) {
+      return step;
+    }
+
+    changed = true;
+
+    return { kind: 'groupCount', bys: [key] };
+  });
+
+  return changed ? withSteps(plan, next) : plan;
+};
+
 const foldValuesGroupCount = (plan: Plan): Plan => {
   const { steps } = plan;
   const at = steps.findIndex(
