@@ -134151,6 +134151,100 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3190: SHIPPED (~10.5x warm, ~2.6x cold, TS GQL) + a NEW GQL census — `MATCH (a…)-[:T]->{lo,hi}(b[:L]) RETURN sum(b.k)` with `hi <= 2`, from per-vertex LEVEL SUMS with the trail correction (`detectTrailSum`, new `trail-sum.ts`): `MATCH (a:Q)-[:F]->{1,2}(z) RETURN sum(z.n)` 357-360 ms -> 34 warm (438-444 -> 169-170 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/gql-census-3190.ts`
+
+### THE SEMANTICS, PROBED BEFORE THE CHANGE
+
+A QUANTIFIED path is a TRAIL. On one start with a self-loop and one edge:
+
+- `MATCH (a:Q)-[:F]->{2,2}(z) RETURN count(*)` answers 1;
+- the written-out chain `(a:Q)-[:F]->()-[:F]->(z)` answers 2, because a chain is a WALK.
+
+So item 2010's walk recurrence for chains is NOT this question. Up to length 2, a directed walk can repeat an edge
+only by taking the SAME self-loop twice, so:
+
+```text
+    S0(s) = val(s)      S1(s) = Σ_{s→y} val(y)      S2(s) = Σ_{s→y} S1(y) − loops(s) · val(s)
+```
+
+The answer is `Σ_seeds Σ_{j=lo..hi} Sj(s)`, where `val` is 0 for a failed endpoint label or a null / missing value.
+
+### SCOPE AND EXACTNESS
+
+The rung admits only:
+
+- one edge type, so a two-label edge sits in that table once;
+- a directed pattern in the default mode. ACYCLIC also forbids `s → y → s`, and an undirected length-2 trail can go
+  back along any edge, so both decline;
+- no clause, edge or far-node predicate, and no path selector;
+- a bare single-row `RETURN sum(b.k)`.
+
+It is EXACT, or it declines at run time (`RowsFn` → `null`, the next rung):
+
+- every value is a safe integer and not `-0`;
+- `Σ|val|·paths` is at most 2^53, so no partial sum rounds and reassociation is invisible;
+- a non-number (the general path RAISES on one it reaches) hands the query back.
+
+It is conservative there: a string ANYWHERE declines, reached or not. An empty match sums to 0 (probed), as here.
+
+It sits in the `chainFoldLevels` slot, behind item 3012's multi-far fold, through `multiFarOrTrailSum`. That helper
+lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                       PRE warm / cold        POST warm / cold
+    vl {1,2} sum z.n                360.4/443.9 356.7/438.4   34.1/168.9  34.1/169.5
+    vl {2,3} count  (ctl)            12.5/135.4  16.4/137.5   12.5/133.6  12.8/131.9
+    avg node  (ctl)                   5.7/19.1    4.1/18.7     5.7/18.7    4.5/18.6
+```
+
+### TEETH (`packages/gql/src/trail-sum.test.ts`, new, 10 tests)
+
+- Seven shapes against `sum(b.k + 0)`, which the rung refuses (so the general matcher enumerates the trails),
+  asserting that the rung took one and declined the other:
+  - `{1,2}`, `{0,2}`, `{2,2}`, and `{1,1}(z:Q)`;
+  - inward `{1,2}`;
+  - inline-property seeds;
+  - a labelled endpoint.
+- The fixture has self loops, one vertex with TWO, two-label edges, and null / missing values.
+- A hand-computed two-self-loop case: 49, with `l1 l1` / `l2 l2` excluded.
+- Six compile-time refusals: ACYCLIC, undirected, two types, a clause `WHERE`, `LIMIT`, and `hi = 3`.
+- Run-time outcome agreement (value, or both RAISE) for:
+  - an unreached string (the rung declines, and the general path answers 133);
+  - strings everywhere (RAISED);
+  - two 2^52 values.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| no self-loop correction       | 6        |
+| zero length ignored           | 2        |
+| endpoint label filter ignored | 1        |
+| length 1 always counted       | 1        |
+| exactness bound unchecked     | 1        |
+| ACYCLIC admitted              | 1        |
+| `hi = 3` admitted             | 1        |
+
+### THE NEW CENSUS (each row alone; warm / cold ms; UNWIND is not GQL, so that row errored and is dropped)
+
+```text
+    359.5 / 368.3   vl {1,2} sum z.n                           TAKEN here (34)
+    288.4 / 351.1   E4 2h edge props equal (r.w = s.w)         OPEN
+    197.8 / 238.3   E2 edge prop range count DISTINCT a        OPEN
+    110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           OPEN
+     72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   OPEN
+     58.3 / 59.6    E3 min(r.w) by z.k
+     51.2 / 59.3    N1 NOT label count
+     45.6 / 52.5    G2 size(collect) by a.k
+     40.6 / 70.4    E1 edge prop filter count
+     34.4 / 182.4   T1 triangle Q
+    < 24            CASE sum, IS NOT NULL hop count, string min/max, DISTINCT z.k, OPTIONAL WHERE count,
+                    cross-var n compare, vl {2,3} count, group ORDER BY count LIMIT, stddev_pop, avg, IS NULL count
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9189 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3189: PRICED, NOT TAKEN — census 3183's last two rows are at known floors, so the census is EXHAUSTED: `inE(E).values(w).max()` (73 ms) is within ~1.3x of a plain edge scan, and `out().out().values(k).groupCount()` (46 ms) already runs item 3123's dense tally
 
 Measured alone, warm (median of 3), at 200,000 vertices / fanout 8:
