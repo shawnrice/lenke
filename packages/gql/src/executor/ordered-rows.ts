@@ -27,6 +27,7 @@ import type { Graph } from '@lenke/core';
 
 import type { Clause, CountValue, Expr, SortItem } from '../ast.js';
 import type { CClause, Params, Row } from './core.js';
+import { freePredicateVars } from './expr-analysis.js';
 import { columnName, resolveCount } from './rows.js';
 import { reducedRowComparator, sortColumnKind } from './sort-column-specialize.js';
 import { compareSort, propOf } from './values.js';
@@ -611,6 +612,9 @@ export const boundedTopKeyed = <T>(
  * fault rules are `outputColumnSorts`' own, asked through a twin whose only key is the first output column. `null`
  * for any other key.
  */
+/** Item 3111: the hidden column name standing for an unprojected ELEMENT `variable` itself in a `ColSort.from`. */
+export const elementColumn = (variable: string): string => `\u0000element:${variable}`;
+
 export const elementPropSorts = (
   ret: Extract<Clause, { kind: 'return' }>,
   cols: readonly string[],
@@ -667,6 +671,18 @@ export const elementPropSorts = (
         descending,
         nullsFirst,
         from: { col: cols[element], prop: expr.key },
+      });
+    } else if (
+      items.every((it) => [...freePredicateVars(it.expr)].every((n) => n === expr.variable))
+    ) {
+      // Item 3111: a property of an element the output READS but does not project (`RETURN z.k ORDER BY z.n`). The
+      // key is filled from the element itself, which only a caller that binds it can do: `elementColumn` names it, and
+      // `orderedLevelRows` accepts it for its own far variable alone.
+      sorts.push({
+        col: `\u0000sort${i}`,
+        descending,
+        nullsFirst,
+        from: { col: elementColumn(expr.variable), prop: expr.key },
       });
     } else {
       return null;

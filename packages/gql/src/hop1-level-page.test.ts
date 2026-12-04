@@ -87,6 +87,13 @@ describe('a one-hop ordered page off the level walk (item 3105)', () => {
     'MATCH (a:P)-[:E]->(z) WHERE a.n > 20 RETURN z ORDER BY z.n DESC LIMIT 6',
     'MATCH (a)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 200',
     'MATCH (a:Q)-[:F]->(z) RETURN z ORDER BY z.n LIMIT 4',
+    // Item 3111: a key on the far element the output reads but does not project; a START key declines (not bound per
+    // row); `k` repeats across vertices, so a non-key column exercises item 3093's tie check.
+    'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k ORDER BY z.n LIMIT 7',
+    'MATCH (a:P)-[:E]->(z) RETURN z.k AS k, z.n + 1 AS m ORDER BY z.n DESC SKIP 2 LIMIT 5',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(z:P) RETURN z.k AS k ORDER BY z.n DESC LIMIT 6',
+    'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k ORDER BY a.n LIMIT 5',
+    'MATCH (a:P)-[:E]->(z:P) RETURN z.n AS n ORDER BY z.k, z.n DESC LIMIT 8',
   ]) {
     test(text, () => {
       const fast = ids(query(g, text));

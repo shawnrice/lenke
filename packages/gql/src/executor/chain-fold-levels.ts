@@ -14,7 +14,7 @@ import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
-import { sortRowsByColumns } from './ordered-rows.js';
+import { elementColumn, sortRowsByColumns } from './ordered-rows.js';
 import { columnName, objectKeyInterner, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
@@ -2872,6 +2872,14 @@ export const orderedLevelRows = (
   }
 
   const { startGate, farGate: gate } = gates;
+  // Item 3111: a hidden key on the far element ITSELF (unprojected) is filled from the vertex; any other element is not
+  // bound here, so it declines.
+  const self = elementColumn(farVar);
+  const hidden = plan.sorts.filter((sort) => sort.from !== undefined);
+
+  if (hidden.some(({ from }) => from!.col.startsWith('\u0000element:') && from!.col !== self)) {
+    return null;
+  }
 
   const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: tieChecked ? cap + 1 : cap };
 
@@ -2903,19 +2911,16 @@ export const orderedLevelRows = (
 
       const row = projectRow(proj, binding, params, graph);
 
+      // Item 3094: HIDDEN keys (`ColSort.from`) are filled before ranking, so the tie check reads them too.
+      for (const { col, from } of hidden) {
+        row[col] = propOf(from!.col === self ? order[v] : row[from!.col], from!.prop);
+      }
+
       vertexRows.push(row);
       mult.set(row, paths);
     }
 
     const out: Row[] = [];
-    // Item 3094: HIDDEN keys (`ColSort.from`) are filled before ranking, so the tie check reads them too.
-    const hidden = plan.sorts.filter((sort) => sort.from !== undefined);
-
-    for (const row of hidden.length === 0 ? [] : vertexRows) {
-      for (const { col, from } of hidden) {
-        row[col] = propOf(row[from!.col], from!.prop);
-      }
-    }
 
     const ranked = sortRowsByColumns(vertexRows, window, params);
 

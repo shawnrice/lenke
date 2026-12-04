@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3111: SHIPPED (~12x one hop, ~100x two hops, warm, TS GQL; MIXED schema) — an ordered page whose sort key is a property of the far element the output READS but does not PROJECT (`RETURN z.k ORDER BY z.n LIMIT 10`) rides the level-walk page, its key filled from the far vertex itself: one hop 515-528 ms -> 43 warm, two hops (`… DESC`) 7,647-7,826 -> 75-77, at 200,000 nodes / fanout 8; rows identical. Item 3094's "STILL OPEN" and item 3105's control row
+
+### THE CHANGE
+
+- `ordered-rows.ts`: `elementPropSorts` admits a property key on a variable that is NOT an output column when every
+  output item reads at most that variable. Its `ColSort.from.col` is `elementColumn(variable)`, a hidden name standing
+  for the element itself.
+- `chain-fold-levels.ts`, `orderedLevelRows`: it accepts that name only for its own far variable (decided at
+  detection), and fills the key from `order[v]` while building the vertex rows. The fill moved INTO the build loop (it
+  was a second pass), which keeps the file at its `max-lines` cap.
+- The output column `z.k` is not a sort key, so item 3093's run-time tie check applies: different vertices tied on
+  `z.n` anywhere in the page or at its cut decline to the general path.
+
+### MEASURED (MIXED; one query per process; cold = first run, warm = median of 5; two rounds)
+
+```text
+                                                        PRE cold / warm             POST cold / warm
+    1h RETURN z.k ORDER BY z.n LIMIT 10              646.0/514.7   630.6/528.2      262.1/43.3  254.2/43.1
+    2h RETURN z.k ORDER BY z.n DESC LIMIT 10        7873.5/7646.6 8142.5/7825.5     284.9/77.1  277.4/75.2
+    1h RETURN z ORDER BY z.n LIMIT 10 (ctl, 3105)    256.1/46.2    282.8/44.6       254.5/40.5  262.1/43.3
+```
+
+The two-hop row was not on the census: 7.7 s on the general path, a hundredfold gap hidden behind a projection that
+does not name the sort key.
+
+### TEETH (`hop1-level-page.test.ts`, +5 cases, 21 tests)
+
+Unprojected keys at one and two hops, ASC / DESC with SKIP, a non-key computed column, two keys (`ORDER BY z.k, z.n
+DESC`), and a key on the START, which declines because the start is not bound per row.
+
+| Mutant                                         | Failures                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the far key read from the row (not the vertex) | 1                                                                                                                                                                                                                                                                                     |
+| the descending flag dropped                    | 1                                                                                                                                                                                                                                                                                     |
+| another element's name accepted                | 0, UNREACHABLE: `elementPropSorts` admits a variable only when every output reads at most it, and `orderedLevelRows` only when they read the far variable, so a foreign name arrives only with literal-only outputs, whose rows are identical in any order. The guard states the rule |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8783 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3110: SHIPPED (~2.3x warm, TS GQL; MIXED schema) — item 3108/3109's CSR scan, keyed on the FAR end, turns matches into per-far-vertex WEIGHTS plus a FIRST-MATCH list, and bumps each group once per listed vertex: `MATCH (a:P)-[:E]->(z:P) WHERE a.n > z.n RETURN z.k, count(*)` 99-102 ms -> 43-44 warm, at 200,000 nodes / fanout 8; rows identical IN ORDER. Item 3109's "OPEN, PRICED NOT TAKEN"
 
 ### THE CHANGE (`key-equality-tally.ts`)
@@ -134463,7 +134502,7 @@ conservative constant rather than a new one fitted to one fixture.
     RETURN z.k ORDER BY z.n LIMIT 10   (ctl)          613.5/521.2   617.9/505.3     620.5/504.9 636.4/522.9
 ```
 
-STILL OPEN: `RETURN z.k ORDER BY z.n` (a sort key that is NOT a property of an output element column; item 3094's own
+~~STILL OPEN~~ TAKEN by item 3111 (520 -> 43 ms): `RETURN z.k ORDER BY z.n` (a sort key that is NOT a property of an output element column; item 3094's own
 open line) stays ~510 ms.
 
 ### TEETH (`packages/gql/src/hop1-level-page.test.ts`, new, 16 tests)
