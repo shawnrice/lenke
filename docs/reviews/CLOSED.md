@@ -134151,7 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3158: SHIPPED (~2.5-8x, TS GQL; an equivalent-spelling gap) — a node scan's deferred sort route admits a key that reads the scan variable when the output column of that name IS the variable: `MATCH (a:P) RETURN a ORDER BY a.n LIMIT 100` 116-122 ms -> 15 warm (189-194 -> 29-30 cold), `(a:Q)` 69-74 -> 27-28, the DESC page 192-195 -> 68, at 200,000 vertices; identical rows. Found under census 3156's "top-k then expand" row. The HOP twin is still OPEN (below)
+## Item 3159: SHIPPED (~4-6x, TS GQL; item 3158's HOP twin) — `orderNeedsOutput` no longer counts a key reading an IDENTITY output column (`RETURN a`, `RETURN a AS a`; one item, a bare variable under its own name, not duplicated) as reading the output, since that column overlays the binding with the same value: `MATCH (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100` 750-763 ms -> 123-125 warm (901-921 -> 160-162 cold), `(a:Q)` 268-300 -> 67-68, at 200,000 vertices / fanout 8; identical rows
+
+### THE CAUSE
+
+`compileProjection` (`core.ts`) sets `orderNeedsOutput` when any free name of a sort key is an output column. The
+general path uses the flag to overlay the projected row on the binding before computing keys, and every hop rung
+refuses it (`deferredHopOrder`: `proj.orderNeedsOutput → null`). For `RETURN a … ORDER BY a.n` the overlay writes `a`
+over `a` with the same vertex, so the refusal bought nothing. Item 3158 fixed the node twin inside `deferredSortKeys`;
+the hop rungs read this shared flag, so the fix is the flag itself.
+
+A name stays an output read when:
+
+- it is aliased from something else: `RETURN m AS a`, or `RETURN a AS b, a.k AS a`, where `a` is a number. The second
+  was found by a surviving mutant, and is now a test;
+- it is DUPLICATED: `RETURN a, a.k AS a`, which the general path accepts.
+
+### MEASURED (census 3156 rows alone; cold = first run, warm = median of 3; two rounds)
+
+```text
+                                                      PRE warm / cold          POST warm / cold
+    (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100   763.1/901.2 750.4/920.5   124.6/159.6 122.6/161.5
+    (a:Q)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100   268.3/340.2 299.6/340.0    68.2/86.9   67.1/85.5
+    … RETURN a, a.n AS n ORDER BY n … (ctl)            81.0/104.5 103.3/103.1    82.2/106.2  82.1/103.7
+    (a:P) RETURN a ORDER BY a.n LIMIT 100 (ctl, 3158)  15.3/30.3   18.4/29.3     17.0/29.6   14.2/28.5
+```
+
+RESIDUAL: the first spelling (123) still reads 1.5x its two-column twin (82). Both now take a hop rung; which part
+differs is not yet located. OPEN.
+
+The TS spelling probe gained the hop pair (`RETURN n ORDER BY n.k LIMIT 10` / `RETURN m AS n ORDER BY m.k LIMIT 10`).
+It reads 7.84 against 7.89 ms at the probe's 20,000 vertices, and the answers agree.
+
+### TEETH (`packages/gql/src/identity-column-sort.test.ts`, new, 11 tests)
+
+Nine shapes are compared positionally against the renamed spelling (`RETURN m AS a`), which still reads the output and
+keeps the old route:
+
+- the hop page, start end and far end, reversed, with `SKIP`, an expression key and `NULLS FIRST`;
+- a two-hop general walk, an aggregate, `DISTINCT`, and a `WITH … LIMIT` followed by a second `MATCH`.
+
+The fixture has unique keys plus missing ones, so the order is total. A flag test covers identity, `AS a`, renamed,
+duplicate, shadowing and other-name-aliased columns, and a duplicate-name answer test covers the overlay.
+
+| Mutant              | Failures                                                           |
+| ------------------- | ------------------------------------------------------------------ |
+| exemption off       | 1                                                                  |
+| duplicate guard off | 2                                                                  |
+| alias check off     | 1 (after the `a AS b, a.k AS a` case was added; it survived first) |
+
+The fourth, exempting the ALIAS name, is equivalent while the alias check holds, since it then only adds a name equal
+to the alias.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9029 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3158: SHIPPED (~2.5-8x, TS GQL; an equivalent-spelling gap) — a node scan's deferred sort route admits a key that reads the scan variable when the output column of that name IS the variable: `MATCH (a:P) RETURN a ORDER BY a.n LIMIT 100` 116-122 ms -> 15 warm (189-194 -> 29-30 cold), `(a:Q)` 69-74 -> 27-28, the DESC page 192-195 -> 68, at 200,000 vertices; identical rows. Found under census 3156's "top-k then expand" row. The HOP twin ~~is still OPEN~~ was taken by item 3159
 
 ### THE CAUSE
 
@@ -134201,7 +134256,7 @@ reads 0.67 against 0.62 ms and the answers agree.
 | identity test ignores the item's expression | 1        |
 | duplicate-name guard off                    | 1        |
 
-### OPEN: THE HOP TWIN (measured here, 200,000 vertices / 400,000 edges)
+### ~~OPEN~~ TAKEN by item 3159: THE HOP TWIN (measured here, 200,000 vertices / 400,000 edges)
 
 ```text
     (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100            339.6 ms

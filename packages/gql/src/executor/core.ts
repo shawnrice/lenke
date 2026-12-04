@@ -2734,10 +2734,31 @@ export const compileProjection = (projection: Projection): CProjection => {
   // variable IS carried to the output, so any variable reference counts.
   // Asked of the REWRITTEN keys: `ORDER BY a` where `a` is `n.age` reads no
   // output column once it is spelled `ORDER BY n.age`, which is the point.
+  //
+  // Item 3159: an IDENTITY column (`RETURN a`, `RETURN a AS a`: one item, a bare variable under its own name) overlays
+  // the binding with the SAME value, so a key reading that name reads the same thing either way and needs no overlay.
+  // Counting it sent `(a)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100` past every hop rung (340 ms against 33 for
+  // `RETURN a, a.n AS n ORDER BY n`). A DUPLICATED name is never exempt: `RETURN a, a.k AS a` overlays a number.
+  const identityNames = new Set<string>();
+
+  for (const it of projection.items) {
+    const e = it.expr;
+
+    if (
+      e.kind === 'var' &&
+      (it.alias ?? e.name) === e.name &&
+      items.filter((c) => c.name === e.name).length === 1
+    ) {
+      identityNames.add(e.name);
+    }
+  }
+
   const orderNeedsOutput = sortKeys.some((s) => {
     const refs = freePredicateVars(s.expr);
 
-    return projection.star ? refs.size > 0 : [...refs].some((n) => outNames.has(n));
+    return projection.star
+      ? refs.size > 0
+      : [...refs].some((n) => outNames.has(n) && !identityNames.has(n));
   });
 
   return {

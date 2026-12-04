@@ -529,6 +529,15 @@ const GROUPS: [string, readonly string[]][] = [
     ],
   ],
   [
+    // Item 3159, the HOP twin: `orderNeedsOutput` counted the identity column `n` as an output read, so every hop rung
+    // refused the first spelling (763 ms against 125 at 200,000 vertices / fanout 8 once fixed).
+    'a hop sort key reading the returned start element vs a renamed variable (item 3159)',
+    [
+      'MATCH (n:P)-[:E]->(z) RETURN n ORDER BY n.k LIMIT 10',
+      'MATCH (m:P)-[:E]->(z) RETURN m AS n ORDER BY m.k LIMIT 10',
+    ],
+  ],
+  [
     // THE SEEDED VAR-LENGTH PAIR (item 1906), and its absence is why an 8.75x survived: the
     // probe has clause-vs-inline groups for the node and hop shapes and none for a QUANTIFIED one.
     // `reachShortcut` refused any clause `WHERE` outright, so the inline spelling took the rung and

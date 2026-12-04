@@ -35,6 +35,9 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['H1 hop start page', 'MATCH (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100'],
+  ['H2 hop start page Q', 'MATCH (a:Q)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 100'],
+  ['H3 hop start page + n (ctl)', 'MATCH (a:P)-[:E]->(z) RETURN a, a.n AS n ORDER BY n LIMIT 100'],
   ['W8 node page + n (ctl)', 'MATCH (a:P) RETURN a, a.n AS n ORDER BY n LIMIT 100'],
   ['W4 node page 5', 'MATCH (a:P) RETURN a ORDER BY a.n DESC LIMIT 5'],
   ['W5 node page asc', 'MATCH (a:P) RETURN a ORDER BY a.n LIMIT 100'],
