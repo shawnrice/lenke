@@ -129,7 +129,7 @@ const buildForwardAdj = function* (
   let sinceYield = 0;
 
   for (const edge of graph.edges) {
-    if (edgeLabel === undefined || edge.labels.has(edgeLabel)) {
+    if (edgeLabel === undefined || edge.labelSet.has(edgeLabel)) {
       adj[index.get(edge.fromId)!].push(index.get(edge.toId)!);
     }
 

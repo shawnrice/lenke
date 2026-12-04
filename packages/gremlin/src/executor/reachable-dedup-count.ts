@@ -107,7 +107,7 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   let frontier = new Uint8Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    frontier[v] = label === undefined || vtx[v].labels.has(label) ? 1 : 0;
+    frontier[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
   }
 
   for (const alternatives of segments) {

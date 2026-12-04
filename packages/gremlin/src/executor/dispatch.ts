@@ -499,7 +499,7 @@ export const applyStep = (
           return false;
         }
 
-        return v.labels.has(step.label) && matches(step.pred, v.properties[step.key]);
+        return v.labelSet.has(step.label) && matches(step.pred, v.properties[step.key]);
       });
 
     case 'elementMap':

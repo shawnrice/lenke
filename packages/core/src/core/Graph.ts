@@ -2417,7 +2417,7 @@ export class Graph {
   public addLabelToEdge = (label: string, edge: Edge): Edge => {
     validateLabel(label);
 
-    if (edge.labels.has(label)) {
+    if (edge.labelSet.has(label)) {
       return edge;
     }
 
@@ -2504,7 +2504,7 @@ export class Graph {
   };
 
   public removeLabelFromEdge = (label: string, edge: Edge): Edge => {
-    if (!edge.labels.has(label)) {
+    if (!edge.labelSet.has(label)) {
       return edge;
     }
 

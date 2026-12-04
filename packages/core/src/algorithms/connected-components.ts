@@ -65,7 +65,7 @@ export const computeGen = function* (
   let sinceYield = 0;
 
   for (const edge of graph.edges) {
-    if (edgeLabel === undefined || edge.labels.has(edgeLabel)) {
+    if (edgeLabel === undefined || edge.labelSet.has(edgeLabel)) {
       union(parent, index.get(edge.fromId)!, index.get(edge.toId)!);
     }
 

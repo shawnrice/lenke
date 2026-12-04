@@ -1200,7 +1200,7 @@ const edgeHopSeededCount = (
       let labelled = false;
 
       for (const l of startLabels) {
-        if (start.labels.has(l)) {
+        if (start.labelSet.has(l)) {
           labelled = true;
           break;
         }
@@ -1856,7 +1856,7 @@ const filterChainCount = (mid: readonly Step[], graph: Graph): number | undefine
     let ok = true;
 
     for (let i = 0; i < labelTests.length && ok; i += 1) {
-      ok = i === seedAt || labelTests[i].some((l) => v.labels.has(l));
+      ok = i === seedAt || labelTests[i].some((l) => v.labelSet.has(l));
     }
 
     for (let i = 0; i < propTests.length && ok; i += 1) {
@@ -2188,7 +2188,7 @@ const bothChainCount = (
 
       ok =
         step.kind === 'hasLabel'
-          ? step.labels.some((l) => v.labels.has(l))
+          ? step.labels.some((l) => v.labelSet.has(l))
           : matches(step.pred, v.properties[step.key]);
     }
 
@@ -2654,7 +2654,7 @@ const vertexFiltersHold = (filters: readonly VertexFilter[], v: Vertex): boolean
     const f = filters[i];
     const ok =
       f.kind === 'hasLabel'
-        ? f.labels.some((l) => v.labels.has(l))
+        ? f.labels.some((l) => v.labelSet.has(l))
         : matches(f.pred, v.properties[f.key]);
 
     if (!ok) {
@@ -2930,7 +2930,7 @@ const hopChainCountUncached = (
 
         ok =
           step.kind === 'hasLabel'
-            ? step.labels.some((l) => v.labels.has(l))
+            ? step.labels.some((l) => v.labelSet.has(l))
             : matches(step.pred, v.properties[step.key]);
       }
 
@@ -3546,7 +3546,7 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
 
       ok =
         step.kind === 'hasLabel'
-          ? step.labels.some((l) => v.labels.has(l))
+          ? step.labels.some((l) => v.labelSet.has(l))
           : matches(step.pred, v.properties[step.key]);
     }
 
@@ -3832,7 +3832,7 @@ const bothFilteredHopCount = (mid: readonly Step[], graph: Graph): number | unde
 
       ok =
         step.kind === 'hasLabel'
-          ? step.labels.some((l) => v.labels.has(l))
+          ? step.labels.some((l) => v.labelSet.has(l))
           : matches(step.pred, v.properties[step.key]);
     }
 

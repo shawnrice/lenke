@@ -131,8 +131,8 @@ const pagerankCore = function* (
 
   // A named-but-unknown edge type matches no edge → every vertex is dangling and
   // converges to a uniform 1/N (handled naturally by the loop below).
-  const typeOk = (edge: { labels: Set<string> }): boolean =>
-    edgeLabel === undefined || edge.labels.has(edgeLabel);
+  const typeOk = (edge: { labelSet: ReadonlySet<string> }): boolean =>
+    edgeLabel === undefined || edge.labelSet.has(edgeLabel);
   const weightOf = (edge: { getProperty: (k: string) => unknown }): number => {
     if (weightProperty === undefined) {
       return 1;

@@ -74,7 +74,7 @@ export const taggedNeqCount = (plan: Plan, graph: Graph): unknown[] | undefined 
   const { vtx } = chainCsrFor(graph, true, hops[0].labels);
   const n = vtx.length;
   const k = hops.length;
-  const isStart = (v: number): boolean => label === undefined || vtx[v].labels.has(label);
+  const isStart = (v: number): boolean => label === undefined || vtx[v].labelSet.has(label);
 
   if (tail.kind !== 'count') {
     return farTail(tables, vtx, label, op, tail);
@@ -178,13 +178,13 @@ const forwardWalks = (
  */
 const farTail = (
   tables: readonly (readonly Csr[])[],
-  vtx: readonly { labels: ReadonlySet<string>; properties: Readonly<Record<string, unknown>> }[],
+  vtx: readonly { labelSet: ReadonlySet<string>; properties: Readonly<Record<string, unknown>> }[],
   label: string | undefined,
   op: 'eq' | 'neq',
   tail: Exclude<Tail, { kind: 'count' }>,
 ): unknown[] | undefined => {
   const n = vtx.length;
-  const isStart = (v: number): boolean => label === undefined || vtx[v].labels.has(label);
+  const isStart = (v: number): boolean => label === undefined || vtx[v].labelSet.has(label);
   const c = new Float64Array(n);
 
   if (op === 'neq') {
@@ -235,7 +235,7 @@ const farTail = (
  */
 const orderedGroupCount = (
   tables: readonly (readonly Csr[])[],
-  vtx: readonly { labels: ReadonlySet<string>; properties: Readonly<Record<string, unknown>> }[],
+  vtx: readonly { labelSet: ReadonlySet<string>; properties: Readonly<Record<string, unknown>> }[],
   label: string | undefined,
   op: 'eq' | 'neq',
   c: Float64Array,
@@ -286,7 +286,7 @@ const orderedGroupCount = (
   };
 
   for (let s = 0; s < n && seen.size < wanted.size; s += 1) {
-    if (label === undefined || vtx[s].labels.has(label)) {
+    if (label === undefined || vtx[s].labelSet.has(label)) {
       visit(s, 0, s);
     }
   }
@@ -311,7 +311,7 @@ const orderedGroupCount = (
 const twoHopCount = (
   first: readonly Csr[],
   second: readonly Csr[],
-  vtx: readonly { labels: ReadonlySet<string> }[],
+  vtx: readonly { labelSet: ReadonlySet<string> }[],
   label: string | undefined,
   op: 'eq' | 'neq',
 ): number => {
@@ -327,7 +327,7 @@ const twoHopCount = (
   let total = 0;
 
   for (let s = 0; s < n; s += 1) {
-    if (label !== undefined && !vtx[s].labels.has(label)) {
+    if (label !== undefined && !vtx[s].labelSet.has(label)) {
       continue;
     }
 

@@ -95,7 +95,7 @@ export const coalesceHopCount = (plan: Plan, graph: Graph): unknown[] | undefine
   let total = 0;
 
   for (let v = 0; v < n; v += 1) {
-    if (label !== undefined && !vtx[v].labels.has(label)) {
+    if (label !== undefined && !vtx[v].labelSet.has(label)) {
       continue;
     }
 

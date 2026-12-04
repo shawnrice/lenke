@@ -144,7 +144,7 @@ export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | un
   let c: Float64Array = new Float64Array(vtx.length);
 
   for (let v = 0; v < vtx.length; v += 1) {
-    c[v] = label === undefined || vtx[v].labels.has(label) ? 1 : 0;
+    c[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
   }
 
   for (const segment of segments) {

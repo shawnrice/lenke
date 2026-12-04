@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3113: SHIPPED (MEMORY ~55x / ~14x, SPEED ~1.5x / ~1.4x, core algorithms) + the Gremlin twin of item 3112 (neutral there) — the core algorithms' `edgeLabel` filter read `edge.labels`, which MATERIALIZES a mutable `Set` on every single-label edge it touches, kept for the graph's life: `connectedComponents({ edgeLabel: 'E' })` RETAINED 397.9 MB after one run, now 7.3 MB (604-628 ms -> 400-402); `pagerank({ edgeLabel: 'E' })` 420.9 MB -> 30.3 MB (1,004-1,021 ms -> 742-743), at 200,000 nodes / 1.6M edges
+
+### THE CHANGE
+
+Item 3112's swap, `.labels.has(` -> `.labelSet.has(` (item 2859's read-only view), at the remaining 32 internal code
+sites in `packages/gremlin/src` and `packages/core/src`:
+
+- six core algorithms: connected components, strongly connected components, pagerank, peer pressure, centrality and
+  neighbor aggregate;
+- the Gremlin rungs.
+
+Structural parameter types that named `labels` now name `labelSet`, and Gremlin's `Element` gains it. Real vertices and
+edges carry both, and the typecheck is the proof every caller passes one.
+
+KEPT AS IS, deliberately: the PUBLIC `Vertex.hasLabel` / `Edge.hasLabel`. On a DETACHED vertex `labels` throws while
+`labelSet` reads empty, a public behaviour change. Comment lines were not touched.
+
+### MEASURED (one run per process; heap RETAINED post-GC; two rounds, identical; each arm asserted by `labelSet.has(` count)
+
+```text
+                                              PRE retained / ms             POST retained / ms
+    connectedComponents({ edgeLabel: E })    397.9 MB / 627.7  604.2       7.3 MB / 401.8  399.7
+    pagerank({ edgeLabel: E })               420.9 MB / 1020.7 1003.7     30.3 MB / 742.9  741.8
+```
+
+GREMLIN, NEUTRAL. Seven labelled traversals on the MIXED fixture (`gremlin-label-heap-3113.ts`: `hasLabel` before and
+after `out`, multi-label `hasLabel(P, Q)`, `both`, `E().hasLabel`) retained 0.2-0.6 MB and ran the same in both arms.
+Its hot label tests already avoided `labels`. The Gremlin sites are swapped anyway: the same trap, closed for the rungs
+the probe did not reach.
+
+THE PROBE THAT FIRST MISSED. The first heap A/B in this item, and the first in item 3112, both measured nothing,
+because a formatter run between saving the patch and reversing it made `git apply -R` fail silently in both arms. Every
+A/B here starts with `git apply -R --check` and asserts each arm by a reference count.
+
+### TEETH (`packages/core/src/algorithms/edge-label-materialize.test.ts`, new, 6 tests)
+
+An unmaterialized single-label edge's `labelSet` is the SHARED interned one-label set, so two edges return the SAME
+object; a materialized edge returns its own. After each of five algorithms runs with an `edgeLabel`, every edge's
+`labelSet` must still be shared. A sixth test proves the probe sees a materialized edge. Against the PRE algorithms
+the five algorithm tests FAIL (1 pass, 5 fail); POST, all pass. `neighborAggregate` is swapped but not in the test.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 531 / 0; gql 8783 / 0; gremlin 8336 / 0; `bun run fuzz`
+57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3112: SHIPPED (SPEED ~1.5x on the edge-keyed row, and MEMORY: 33.6 MB -> 1.0 MB retained per labelled query, TS GQL) — every read-only label test in GQL (`.labels.has(`, 26 non-test sites in 16 files, `matchesLabel` among them) now reads `.labelSet`, item 2859's read-only view, which does not MATERIALIZE a mutable `Set` on a single-label vertex: `MATCH (a:P)-[r:E]->(z:P) RETURN r.w, count(*)` 359-363 ms -> 234-240 warm, and the heap it leaves behind 33.6 MB -> 1.0 MB, at 200,000 nodes / fanout 8 (MIXED). Item 3089's census row
 
 ### THE MECHANISM
@@ -134185,7 +134229,7 @@ line. `git apply -R` then failed on every file, so both "arms" ran POST and read
 patch, a `git apply -R --check` up front, and each arm asserted by counting `labelSet.has(` in `graph-queries.ts`
 (0 / 4).
 
-NEXT, PRICED NOT TAKEN: the same pattern sits at 38 non-test sites in `packages/gremlin/src` and `packages/core/src`.
+~~NEXT, PRICED NOT TAKEN~~ TAKEN by item 3113: the same pattern sat at 38 non-test sites in `packages/gremlin/src` and `packages/core/src` (core algorithms: 398 -> 7 MB retained).
 
 ### TEETH
 

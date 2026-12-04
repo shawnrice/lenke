@@ -26,7 +26,7 @@ const buildCsr = function* (
   const { edgeLabel, weightProperty } = config;
   const n = order.length;
   const weighted = weightProperty !== undefined;
-  const typeOk = (edge: Edge): boolean => edgeLabel === undefined || edge.labels.has(edgeLabel);
+  const typeOk = (edge: Edge): boolean => edgeLabel === undefined || edge.labelSet.has(edgeLabel);
   const weightOf = (edge: Edge): number => {
     if (weightProperty === undefined) {
       return 1;

@@ -59,7 +59,7 @@ export const repeatEmitCount = (plan: Plan, graph: Graph): unknown[] | undefined
   let c = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    c[v] = head.label === undefined || vtx[v].labels.has(head.label) ? 1 : 0;
+    c[v] = head.label === undefined || vtx[v].labelSet.has(head.label) ? 1 : 0;
   }
 
   let total = 0;

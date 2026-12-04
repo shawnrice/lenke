@@ -54,7 +54,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   let c = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    c[v] = label === undefined || vtx[v].labels.has(label) ? 1 : 0;
+    c[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
   }
 
   for (const hop of hops) {

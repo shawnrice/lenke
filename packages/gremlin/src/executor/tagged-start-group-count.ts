@@ -305,7 +305,7 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     f = next;
   }
 
-  const isStart = (v: number): boolean => label === undefined || vtx[v].labels.has(label);
+  const isStart = (v: number): boolean => label === undefined || vtx[v].labelSet.has(label);
   const keyOf = (v: number): unknown => {
     const bag = vtx[v].properties;
 

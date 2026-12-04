@@ -1124,7 +1124,7 @@ export const seededIdWalk = function* (
       continue;
     }
 
-    if (labels !== undefined && !labels.some((l) => v.labels.has(l))) {
+    if (labels !== undefined && !labels.some((l) => v.labelSet.has(l))) {
       continue;
     }
 
@@ -1292,7 +1292,7 @@ export const idSeededValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
       return [];
     }
 
-    if (labels !== undefined && !labels.some((l) => v.labels.has(l))) {
+    if (labels !== undefined && !labels.some((l) => v.labelSet.has(l))) {
       return [];
     }
 
@@ -1403,8 +1403,11 @@ export const seededNodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues |
   // a generator and therefore stays lazy, which is what a caller that `break`s out of `run` depends
   // on (`eager-tail-cache` is the failure mode if that is ever confused). It is item 1412's rule —
   // "an already-eager terminal takes an eager walk" — applied one level down, to `drain` itself.
-  const emit = (v: { labels: ReadonlySet<string>; properties: Record<string, unknown> }): boolean =>
-    (labels === undefined || labels.some((l) => v.labels.has(l))) && key in v.properties;
+  const emit = (v: {
+    labelSet: ReadonlySet<string>;
+    properties: Record<string, unknown>;
+  }): boolean =>
+    (labels === undefined || labels.some((l) => v.labelSet.has(l))) && key in v.properties;
 
   const walk = function* (): Generator<unknown> {
     for (const v of bucket) {
@@ -1827,7 +1830,7 @@ export const seededNodeCountShortcut = (plan: Plan, graph: Graph): number | unde
 
   for (const v of bucket) {
     // `hasLabel`'s own rule: ANY of the named labels is a pass, not all of them.
-    if (labels.some((l) => v.labels.has(l))) {
+    if (labels.some((l) => v.labelSet.has(l))) {
       n += 1;
     }
   }
@@ -1927,8 +1930,11 @@ export const edgeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
    * confused). `emit` is the SINGLE per-edge decision body, so the two cannot disagree about
    * membership or order — item 169's concern, pinned by `edge-values-drain-parity.test.ts`.
    */
-  const emit = (e: { labels: ReadonlySet<string>; properties: Record<string, unknown> }): boolean =>
-    (labels === undefined || labels.some((l) => e.labels.has(l))) && key in e.properties;
+  const emit = (e: {
+    labelSet: ReadonlySet<string>;
+    properties: Record<string, unknown>;
+  }): boolean =>
+    (labels === undefined || labels.some((l) => e.labelSet.has(l))) && key in e.properties;
 
   return {
     [Symbol.iterator]: () => edgeValuesWalk(labels, key, graph),

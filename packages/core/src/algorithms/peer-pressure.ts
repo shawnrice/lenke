@@ -30,8 +30,8 @@ export const computeGen = function* (
   }
 
   // A named-but-unknown edge type matches no edge → every vertex stays its own cluster.
-  const typeOk = (edge: { labels: Set<string> }): boolean =>
-    edgeLabel === undefined || edge.labels.has(edgeLabel);
+  const typeOk = (edge: { labelSet: ReadonlySet<string> }): boolean =>
+    edgeLabel === undefined || edge.labelSet.has(edgeLabel);
 
   // Out-degree → per-vote strength; in-degree → sizes the in-CSR. One sweep over
   // graph.edges in insertion order — the exact sequence native scans.

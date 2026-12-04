@@ -100,7 +100,7 @@ const startTestFor = (
   }
 
   // `hasLabel` is `labels.some(l => v.labels.has(l))`; with one name that is exactly this.
-  return (v: Element): boolean => v.labels.has(name);
+  return (v: Element): boolean => v.labelSet.has(name);
 };
 
 export const hopValuesCsr = (
@@ -217,6 +217,8 @@ type Element = {
   readonly id: string;
   readonly properties: Record<string, unknown>;
   readonly labels: ReadonlySet<string>;
+  /** Item 3113: the read-only view, which does not materialize a single-label vertex's own `Set`. */
+  readonly labelSet: ReadonlySet<string>;
 };
 type Picked = {
   pick: (e: Element) => unknown;

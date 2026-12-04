@@ -161,7 +161,7 @@ const buildAdjacency = (
   index: Map<string, number>,
   n: number,
 ): { outAdj: Adj; inAdj: Adj } => {
-  const typeOk = (edge: Edge): boolean => edgeLabel === undefined || edge.labels.has(edgeLabel);
+  const typeOk = (edge: Edge): boolean => edgeLabel === undefined || edge.labelSet.has(edgeLabel);
   const outOff = new Int32Array(n + 1);
   const inOff = new Int32Array(n + 1);
   let m = 0;
