@@ -24,6 +24,13 @@ export type Level = {
  */
 export const TYPE_SEPARATOR = '\u0000';
 
+/**
+ * Item 3125: the prefix of an UNDIRECTED level's type. `csr-cache.ts` reads it and builds the symmetric adjacency, so
+ * every level-walk rung admits `-[:T]-`. `MATCH (a:Q)-[:F]-(b)-[:F]-(z:Q) RETURN count(*)` took the general path: 273
+ * ms at 200,000 nodes / fanout 8.
+ */
+export const UNDIRECTED_MARK = '\u0001';
+
 /** The plain names of a label UNION (`E`, `E|F`, `E|F|G`), or `undefined` for anything else. */
 const unionNames = (e: LabelExpr): string[] | undefined => {
   if (e.kind === 'label') {
@@ -54,7 +61,7 @@ export const levelOf = (rel: RelPattern, node: NodePattern): Level | null => {
 
   const dir = rel.direction;
 
-  if (dir !== 'out' && dir !== 'in') {
+  if (dir !== 'out' && dir !== 'in' && dir !== 'both') {
     return null;
   }
 
@@ -64,7 +71,15 @@ export const levelOf = (rel: RelPattern, node: NodePattern): Level | null => {
     return null;
   }
 
-  return { type: names.join(TYPE_SEPARATOR), forward: dir === 'out', label: label?.name };
+  // Item 3125: an UNDIRECTED level is its type set behind `UNDIRECTED_MARK`; `csrFor` builds the symmetric table for
+  // it (out bucket, then in bucket minus self-loops), the same for either direction, so `forward` is immaterial.
+  const type = names.join(TYPE_SEPARATOR);
+
+  return {
+    type: dir === 'both' ? `${UNDIRECTED_MARK}${type}` : type,
+    forward: dir !== 'in',
+    label: label?.name,
+  };
 };
 
 /**
@@ -143,6 +158,12 @@ export const chainShapeOf = (m: Clause, minSegments = 2): ChainShape | null => {
     }
 
     levels.push(level);
+  }
+
+  // Item 3125: an UNDIRECTED level only in a chain of two segments or more. One undirected hop belongs to item 3096's
+  // tally, whose first-seen group order is a pinned contract the level walks (vertex order) do not keep.
+  if (levels.length < 2 && levels.some((l) => l.type.startsWith(UNDIRECTED_MARK))) {
+    return null;
   }
 
   return { levels, startLabel: startLabelExpr?.name, pattern };

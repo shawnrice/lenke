@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3125: SHIPPED (~18x, TS GQL; MIXED schema) — a chain level may be UNDIRECTED, walked over a symmetric CSR, so every level-walk rung admits `-[:T]-` in chains of two segments or more: `MATCH (a:Q)-[:F]-(b)-[:F]-(z:Q) RETURN count(*)` 277-283 ms -> 15.6-15.7, at 200,000 nodes / fanout 8; identical answers. Item 3124's census row
+
+### THE CHANGE
+
+- `chain-shape.ts`: `levelOf` admits `direction: 'both'`, marking the level's type with `UNDIRECTED_MARK` (`\u0001`),
+  item 3124's single-field encoding again.
+- `csr-cache.ts`: such a type gets `buildUndirectedCsr`: per vertex, its out bucket, then its in bucket MINUS
+  self-loops. That is `expand`'s order and its once-only rule for an undirected self-loop. It is sized to twice the edge
+  count, and keyed `~…` whatever `inward` is, since the table is symmetric.
+- Fixed chains count WALKS: item 3104 measured edge reuse on a converging chain, and an undirected step may walk back
+  along the same edge here too.
+
+All 39 readers of a level's type hand it to `csrFor`. The hops that `chain-projection.ts`, `hop2-projection.ts` and
+`chain-fold-levels.ts`' edge segments read directly from `adjFrom` / `adjTo` are their OWN, built from the AST with
+`out` / `in` only (checked), so neither item reaches them.
+
+ONE HOP STAYS WITH THE TALLY. Admitted everywhere, the level walks took one-hop undirected grouped counts from item
+3096 / 3106's tally, whose first-seen group order is a pinned contract the level walks (vertex order) do not keep: 14
+tests failed, item 476's and item 3103's shape pins among them. `chainShapeOf` now refuses an undirected level in a
+one-segment chain.
+
+### MEASURED (MIXED; each row alone; two rounds)
+
+```text
+                                                     PRE           POST
+    undirected 2h count                             276.6 282.6   15.7 15.6
+    3h count DISTINCT z (ctl, directed)              64.8  65.0   63.2 63.1
+    (a:P)-[:E]-(z:P) z.k count (ctl, 1h, warm)        31.0  29.1   28.5 29.3   (still item 3106's tally)
+```
+
+### TEETH (`packages/gql/src/undirected-levels.test.ts`, new, 10 tests)
+
+Undirected two- and three-hop chains, mixed with directed hops, with unions, over count, far- and start-keyed groups,
+`sum`, `count(DISTINCT z)`, an ordered page, a WITH fold and a two-key count. The fixture has self-loops (one
+multi-label), multi-label edges and three types. Oracle: the first relationship named and read; multisets.
+
+| Mutant                                         | Failures                            |
+| ---------------------------------------------- | ----------------------------------- |
+| the marker ignored (built as a directed table) | 8                                   |
+| the in bucket skipped                          | 8                                   |
+| an undirected self-loop counted twice          | 5                                   |
+| the one-hop restriction removed                | 14 (item 3096 / 3106 / 3103 suites) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8829 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3124: SHIPPED (~165x, TS GQL; MIXED schema) + a NEW GQL CENSUS — a chain level may carry an edge TYPE SET, so every level-walk rung admits multi-type hops: `MATCH (a:P)-[:E|F]->(b)-[:E|F]->(z:Q) RETURN z.k, count(*)` 3,260-3,293 ms -> 19-22, at 200,000 nodes / fanout 8; identical rows as a multiset
 
 ### THE NEW CENSUS (`packages/native/gql-census-3124.ts`, MIXED, 20 shapes the 3089 census never covered, each row alone, ms)
@@ -134158,7 +134204,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 ```text
    3310.9  multi-type 2h z.k grouped            TAKEN here (20)
     353.3  2h sum(r.w + s.w) edge props
-    273.3  undirected 2h count
+    273.3  undirected 2h count                  TAKEN item 3125 (16)
     154.8  multi-type 1h count                  (not a level-walk shape; unchanged)
     126.1  vl 1..3 DISTINCT z count
      90.4  1h min(a.n) by z.k

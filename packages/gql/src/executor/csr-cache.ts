@@ -158,7 +158,9 @@ const csrCache = new WeakMap<Graph, { tv: number; byShape: Map<string, CsrTables
  * make the gate above a no-op that still looked like a gate.
  */
 const shapeKey = (inward: boolean, types: string[] | undefined): string =>
-  `${inward ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`;
+  undirectedTypes(types) === undefined
+    ? `${inward ? '<' : '>'}${types === undefined ? '*' : types.join('\u0000')}`
+    : `~${types!.join('\u0000')}`;
 
 /**
  * Is this shape's CSR ALREADY built for the graph's current topology? A pure peek — it populates
@@ -181,6 +183,45 @@ const shapeKey = (inward: boolean, types: string[] | undefined): string =>
 /** Item 3124: a level's `\u0000`-joined type set (`chain-shape.ts`' `TYPE_SEPARATOR`) as its list of names. */
 const splitTypes = (types: string[] | undefined): string[] | undefined =>
   types?.some((t) => t.includes('\u0000')) ? types.flatMap((t) => t.split('\u0000')) : types;
+
+/** Item 3125: an undirected level's types (`chain-shape.ts`' `UNDIRECTED_MARK` prefix), or `undefined` for a directed one. */
+const undirectedTypes = (types: string[] | undefined): string[] | undefined =>
+  types?.length === 1 && types[0].startsWith('\u0001')
+    ? splitTypes([types[0].slice(1)])
+    : undefined;
+
+/**
+ * Item 3125: the SYMMETRIC adjacency of an undirected level: per vertex its out bucket, then its in bucket MINUS
+ * self-loops, `expand`'s order and its once-only rule for an undirected self-loop. Sized to twice the edge count.
+ */
+const buildUndirectedCsr = (graph: Graph, types: string[]): CsrTables => {
+  const { order, idx } = vertexIndexFor(graph);
+  const off = new Int32Array(order.length + 1);
+  const nbr = new Int32Array(graph.edgeCount * 2);
+  let at = 0;
+
+  for (let i = 0; i < order.length; i += 1) {
+    const v = order[i];
+
+    off[i] = at;
+
+    for (const e of v.adjFrom === undefined ? [] : edgesOfTypes(v.adjFrom, types)) {
+      nbr[at] = idx.get(e.to) ?? 0;
+      at += 1;
+    }
+
+    for (const e of v.adjTo === undefined ? [] : edgesOfTypes(v.adjTo, types)) {
+      if (e.from !== e.to) {
+        nbr[at] = idx.get(e.from) ?? 0;
+        at += 1;
+      }
+    }
+  }
+
+  off[order.length] = at;
+
+  return { order, idx, off, nbr };
+};
 
 export const csrIsBuilt = (graph: Graph, inward: boolean, types: string[] | undefined): boolean => {
   const entry = csrCache.get(graph);
@@ -222,7 +263,11 @@ export const csrFor = (graph: Graph, inward: boolean, types: string[] | undefine
     entry.byShape.clear();
   }
 
-  const built = buildCsr(graph, inward, splitTypes(types));
+  const undirected = undirectedTypes(types);
+  const built =
+    undirected === undefined
+      ? buildCsr(graph, inward, splitTypes(types))
+      : buildUndirectedCsr(graph, undirected);
   entry.byShape.set(key, built);
 
   return built;
