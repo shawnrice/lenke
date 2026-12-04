@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3141: SHIPPED (cold fix, TS Gremlin) + a COLD AUDIT of every CSR-building rung — item 3122's coalesce reducer built its chain tables on the first ask: `V().coalesce(out(E), in(E)).values(n).max()` cold 397-420 ms against the generic route's 263-296; now 267-272 (level), warm unchanged (10-18). The audit found one other mild case, left open
+
+### THE AUDIT (item 3140's TODO)
+
+Item 3140 found that item 3116 had shipped a cold regression: its first ask built CSR tables that cost a one-shot query
+more than the general path. So every caller of `csrFor` (GQL) and `chainCsrFor` (Gremlin) was classified:
+
+- GQL: 40 functions call `csrFor`. 12 are gated (`csrIfWarm`, `csrAskedBefore`, `csrIsBuilt`, `oneLevelWalkWorth`),
+  and 28 are not.
+- The ungated ones are almost all MULTI-hop level walks, where the general path costs far more than a build. The risk
+  sits in ONE-hop rungs, where the general path is cheap. Items 3101-3118 (the one-hop CSR series) all recorded a cold
+  A/B, and two of them decline a cold CSR under a narrow label. This session's 3126, 3127, 3133, 3134 and 3137-3140
+  were measured cold.
+- UNMEASURED: Gremlin items 3121, 3122 and 3123. They were measured here against each rung's `identity()` twin (the
+  generic route, which every one of them refuses), cold = the first run of a fresh process, two rounds:
+
+```text
+                                                     rung cold       generic cold
+    3121  out().values(n).sum()                     190.8 205.8      408.7 437.2    fine
+    3121  hasLabel(Q).out().values(n).max()         224.8 221.8      190.1 186.8    MILD (~1.2x), left OPEN
+    3122  coalesce(out(),in()).values(n).max()      399.7 393.7      305.5 271.4    REGRESSION, taken here
+    3123  out().out().groupCount().by(k)            256.9 236.9     4870.1 4881.8   fine
+```
+
+The labelled 3121 row is left open. Item 3121's pre-route was the fused values walk, not the `identity()` twin, so
+this instrument cannot price it against what it replaced. It is about 35 ms on a 190 ms first run.
+
+### THE CHANGE (`coalesce-hop-reduce.ts`)
+
+`chainCsrWarm` (item 3134) is asked for every table the fold reads: the slot table, and each branch's out / in
+tables. There is no short circuit, so every ask is recorded. The fold runs only when all of them are built or were
+asked for before in this topology generation.
+
+```text
+                                                  PRE warm / cold          POST warm / cold
+    coalesce(out(),in()).values(n).max()          11.2/396.5  9.9/420.2    10.5/267.0  18.0/272.2
+    … .identity() … (generic, ctl)               281.4/289.7 284.5/285.4   296.0/263.3 295.4/286.8
+```
+
+### TEETH
+
+- `coalesce-hop-reduce.test.ts`: its route pin now asks once and asserts the SECOND ask answers. A new test asserts
+  the policy on a fresh graph: the first ask declines, the second answers.
+
+| Mutant               | Failures            |
+| -------------------- | ------------------- |
+| the gate never opens | 33                  |
+| no gate              | 1 (the policy test) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8914 / 0; gremlin 8498 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3140: SHIPPED (TS GQL) — item 3116's with-count fold takes `count(<pattern node>)` / `count(<WITH key>)` as `count(*)` (`MATCH (a:P)-[:E]->(z) WITH a, count(z) AS d WHERE d > 9 RETURN count(a)` warm 92-97 ms -> 12.7, cold level), AND the fold now sits behind the SECOND-ASK policy, which FIXES A COLD REGRESSION item 3116 shipped with: its own `count(*)` spelling's first run 237-255 -> 97-122 (~2x), warm unchanged. Census 3136's row
 
 ### TWO CHANGES (`with-count-fold.ts`)
@@ -135047,7 +135099,7 @@ item changed only Gremlin files. It belongs to the evaluation-order class behind
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8809 / 0; gremlin 8391 / 0; `bun run fuzz` 57 / 0
 (one divergence logged and retried, above); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3122: SHIPPED (~24x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hop>, …).values(k).<sum|mean|min|max>()`, each branch ONE vertex hop with one label, is a weighted fold off the chain CSR: `coalesce(out(), in()).values(n).max()` 242-266 ms -> 9.9-10.6, at 200,000 vertices / fanout 8; identical answers. Item 3077's census row
+## Item 3122: SHIPPED (~24x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hop>, …).values(k).<sum|mean|min|max>()`, each branch ONE vertex hop with one label, is a weighted fold off the chain CSR: `coalesce(out(), in()).values(n).max()` 242-266 ms -> 9.9-10.6, at 200,000 vertices / fanout 8; identical answers. Item 3077's census row **(COLD REGRESSION: its first ask built the chain tables ungated, ~400 ms against the generic ~280; gated by item 3141)**
 
 ### THE CHANGE (`coalesce-hop-reduce.ts`, new; after `degreeWhereReduce` in `degreeWhereCount`)
 

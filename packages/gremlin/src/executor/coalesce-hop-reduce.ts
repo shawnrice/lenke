@@ -10,7 +10,7 @@
 import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
-import { chainCsrFor } from './count-shortcut.js';
+import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import type { SlotMemo } from './count-shortcut.js';
 import type { Reducer } from './walk-count-reduce.js';
 import { bare, fold, headOf } from './walk-count-reduce.js';
@@ -83,6 +83,27 @@ export const coalesceHopReduce = (plan: Plan, graph: Graph): unknown[] | undefin
   const hops = branchStep.plans.map(hopOf);
 
   if (hops.some((h) => h === undefined)) {
+    return undefined;
+  }
+
+  // Item 3141: SECOND-ASK POLICY (item 3134's `chainCsrWarm`). These tables are built on first use, and a one-shot query
+  // paid it: cold 394-400 ms against the generic route's 271-306. Every table the fold reads is asked for (no short
+  // circuit, so each ask is recorded), and the fold runs only when all are built or asked before in this generation.
+  const needed: [boolean, string][] = [[true, (hops[0] as Hop).label]];
+
+  for (const h of hops as Hop[]) {
+    if (h.kind !== 'in') {
+      needed.push([true, h.label]);
+    }
+
+    if (h.kind !== 'out') {
+      needed.push([false, h.label]);
+    }
+  }
+
+  const warm = needed.map(([forward, label]) => chainCsrWarm(graph, forward, [label]));
+
+  if (warm.includes(false)) {
     return undefined;
   }
 

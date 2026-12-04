@@ -102,12 +102,27 @@ describe('a coalesce of single hops under a values reducer (item 3122)', () => {
             reducer(),
           );
 
+          // Item 3141: behind the second-ask CSR policy, so the FIRST ask of a shape may decline; the second answers.
+          void coalesceHopReduce(fast, g);
           expect(coalesceHopReduce(fast as never, g)).not.toBeUndefined();
           expect(answer(g, fast)).toBe(answer(g, slow));
         });
       }
     }
   }
+
+  test('item 3141: on a FRESH graph the first ask declines (cold tables), the second answers', () => {
+    const h = build();
+    const t = traversal(
+      V(),
+      coalesce(traversal(out('E')), traversal(in_('E'))),
+      values('n'),
+      sum(),
+    );
+
+    expect(coalesceHopReduce(t as never, h)).toBeUndefined();
+    expect(coalesceHopReduce(t as never, h)).not.toBeUndefined();
+  });
 
   test('declines a branch that is not one labelled hop', () => {
     expect(

@@ -9,6 +9,7 @@ import {
   as_,
   both,
   bothE,
+  coalesce,
   count,
   eq,
   gt,
@@ -18,6 +19,7 @@ import {
   groupCount,
   has,
   hasLabel,
+  identity,
   in_,
   inE,
   limit,
@@ -66,6 +68,32 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['A3121 out().values(n).sum()', () => t(V(), out('E'), values('n'), sum())],
+  [
+    'B3121 out().identity().values(n).sum()',
+    () => t(V(), out('E'), identity(), values('n'), sum()),
+  ],
+  [
+    'A3122 coalesce(out(),in()).values(n).max()',
+    () => t(V(), coalesce(t(out('E')), t(in_('E'))), values('n'), max()),
+  ],
+  [
+    'B3122 coalesce(out(),in()).identity().values(n).max()',
+    () => t(V(), coalesce(t(out('E')), t(in_('E'))), identity(), values('n'), max()),
+  ],
+  ['A3123 out().out().groupCount().by(k)', () => t(V(), out('E'), out('E'), groupCount().by('k'))],
+  [
+    'B3123 out().out().identity().groupCount().by(k)',
+    () => t(V(), out('E'), out('E'), identity(), groupCount().by('k')),
+  ],
+  [
+    'A3121h hasLabel(Q).out().values(n).max()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), max()),
+  ],
+  [
+    'B3121h hasLabel(Q).out().identity().values(n).max()',
+    () => t(V(), hasLabel('Q'), out('E'), identity(), values('n'), max()),
+  ],
   [
     'project(a,b).by(k).by(out().count()) limit',
     () =>
