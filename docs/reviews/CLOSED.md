@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3290: SHIPPED (~100x warm, ~11x cold, TS Gremlin) — `<vertex hops>.local(<one hop>.limit(n)).count()` is Σ over the reached vertices of walks · min(n, degree) (`localLimitCountWalk`, `local-limit-count-walk.ts`, in the `degreeWhereCount` chain after item 3284's): `out().local(out().limit(2)).count()` 2257-2351 ms -> 22-24 warm (2399-2507 -> 205-215 cold), at 200,000 vertices / fanout 8; identical counts. Probe 10's row Z8
+
+### WHY IT IS THE SAME COUNT
+
+`local` runs its body per traverser, and `limit(n)` keeps the first `n` of that traverser's hop results. Each traverser
+therefore contributes `min(n, degree)`; parallel edges count, because they yield.
+
+The degree is item 2989's `vertexDegreeOf`, so item 2987's multi-type guard holds: an untyped hop on a graph with
+multi-label edges declines.
+
+`n = 1` stays item 3259's `where` rewrite, which runs first. This route takes any `n >= 0`. It requires:
+
+- one or more hops;
+- no path reader;
+- a body of exactly one hop then the `limit`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold         POST warm / cold
+    out().local(out().limit(2)).count()     2350.9/2399.3 2257.1/2507.3  23.7/214.5 22.4/204.9
+    out().out().values(n).sum() (ctl)          7.0/194.9     6.8/204.9    6.6/192.8  7.1/209.5
+```
+
+### TEETH (`local-limit-count-walk.test.ts`, new, 43 tests)
+
+The main grid is five shapes × caps 0 / 2 / 3 / 9 × two graphs. Degrees run 0-4, with parallel edges and a self-loop.
+The second graph has a two-label edge, where the route must decline exactly the untyped-body shape. The shapes are:
+
+- `out`;
+- two hops then `in`;
+- `hasLabel` then `both`;
+- untyped;
+- an untyped walk with a typed body (the per-vertex `walkWeights` fallback).
+
+Each compares the ROUTE's own value and the full run against an `identity()`-inside-`local` oracle.
+
+The rest:
+
+- a no-silent-decline pin;
+- a non-vacuity pin (caps 2, 3 and none give three counts);
+- four declines.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the cap ignored                 | 21       |
+| the cap off by one              | 21       |
+| the dense weights ignored       | 21       |
+| the walk weights ignored        | 3        |
+| a step after the limit admitted | 1        |
+
+The last two first SURVIVED, against a grid with no reachable fallback and no post-limit decline. Each needed one added
+case.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9926 / 0; gremlin 9119 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3289: SHIPPED (~63x warm, ~14x cold, TS Gremlin) + a tenth spelling probe — `<hops>.choose(values(k).is(P)[.is(Q)…], A[, B]).count()` takes item 3258's weighted arm count, its test read as the gates `hasKey(k)` + `has(k, P)…` (`testAsGates`, `choose-arm-count.ts`): `out().choose(values(n).is(gt(100000)), out(), in()).count()` 3396-3399 ms -> 53-55 warm (3439-3448 -> 240-266 cold), at 200,000 vertices / fanout 8; identical counts. Probe 10's row Z4
 
 ### WHY THE GATES ARE THE TEST
@@ -134200,7 +134257,7 @@ A key `Object.prototype` carries is left alone (the settled prototype-key class)
    4330.0  out().out().cyclicPath().count()                         OPEN (2-hop walks revisiting a vertex)
    3364.2  out().choose(values(n).is(gt(100000)), out(), in())      TAKEN here (53-55)
    3245.8  out().out().tail(5).values(n)                            OPEN (the LAST five walks: walk order is the answer)
-   2332.6  out().local(out().limit(2)).count()                      OPEN (Σ walks · min(2, outdeg))
+   2332.6  out().local(out().limit(2)).count()                      TAKEN item 3290 (22-24)
      53.1  out().group().by(k).by(values(n).sum())
    < 31    skip(5) count, dedup().by(k) count, values mean, values max, where(out.count.is) count, inE.outV count,
            dedup.values sum, has(n, gt).in count

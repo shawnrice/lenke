@@ -19,6 +19,7 @@ import { coalesceHopReduce } from './coalesce-hop-reduce.js';
 import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
+import { localLimitCountWalk } from './local-limit-count-walk.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { propertyCountWalk } from './property-count-walk.js';
 import { vertexDegreeTestOf } from './runtime.js';
@@ -758,6 +759,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     edgeFilterWalkCount(plan, graph, denseWeights) ??
     // Item 3284: `<hops>.properties|values([k…]).count()`, each reached vertex's owned-property count, walk-weighted.
     propertyCountWalk(plan, graph, denseWeights) ??
+    // Item 3290: `<hops>.local(<hop>.limit(n)).count()`, walks times min(n, degree).
+    localLimitCountWalk(plan, graph, denseWeights) ??
     hopFilterWalk(plan, graph);
 
   if (zeroHop !== undefined) {
