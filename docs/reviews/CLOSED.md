@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3267: SHIPPED (>1000x, TS Gremlin) — `<pure element prefix>.optional(<at-most-one body>)` right before a bare `count()` is dropped (`normalizeOptionalAtMostOneBeforeCount`, `optional-at-most-one.ts`, outermost in `normalizePlanForRun`): `out().optional(values(k)).count()` 643-648 ms -> 0.0-0.1 (688-712 -> 2.0 cold), at 200,000 vertices / fanout 8; identical counts. Probe 7's row W9, the last open one; probe 7 is exhausted
+
+### WHY THE COUNT IS THE SAME
+
+`optional(X)` emits X's results when there are any, and the traverser itself otherwise. A body yielding AT MOST ONE
+result per traverser leaves exactly one result either way, so a count is the prefix's own.
+
+The admitted body:
+
+- element filters: `has`, `hasKey`, `hasNot`, `hasLabel`, `hasId`;
+- then at most one single-key `values(k)`;
+- then `is` filters.
+
+Each step keeps or drops, and none fans out. The prefix must be `pure` with no `values`, so the frontier is elements:
+`values` on a scalar raises at plan time, and dropping the `optional` would drop that error. That is item 3262's rule.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                            PRE warm / cold        POST warm / cold
+    out().optional(values(k)).count()     647.8/688.2 643.3/712.4   0.0/2.0 0.1/2.0
+    out().where(out()).count() (ctl)       20.1/200.6  19.8/202.2  20.7/209.7 20.0/201.3
+```
+
+### TEETH (`optional-at-most-one.test.ts`, new, 7 tests)
+
+- Five shapes, each checking the folded plan and the full run against an `identity()`-before-count oracle:
+  - `values(k)` over missing keys and nulls;
+  - `hasLabel`;
+  - `has` `values` `is`;
+  - an edge `values`;
+  - an `E()` `hasNot`.
+- A non-vacuity pin.
+- Declines:
+  - a fanning body;
+  - two keys;
+  - a `has` after `values`;
+  - a `values` prefix;
+  - an injected scalar;
+  - a path;
+  - no tail;
+  - a `sum` tail.
+
+| Mutant                           | Failures                                             |
+| -------------------------------- | ---------------------------------------------------- |
+| any body admitted                | 1                                                    |
+| multi-key `values` admitted      | 1                                                    |
+| a filter after `values` admitted | 1                                                    |
+| a scalar frontier admitted       | 1                                                    |
+| the count tail not required      | 1 (survived until the `sum`-tail decline was pinned) |
+
+### PROBE 7 IS EXHAUSTED
+
+| Item | Shape                         | Before  | After |
+| ---- | ----------------------------- | ------- | ----- |
+| 3265 | an edge filter after hops     | 4682 ms | 122   |
+| 3266 | `local(count).sum`            | 913 ms  | 0.1   |
+| 3267 | `optional(at most one).count` | 645 ms  | 0.0   |
+
+Every remaining W row reads under 70 ms.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3266: SHIPPED (>1000x, TS Gremlin) — `<pure prefix>.local(<pure body>.count()).sum()` is `<prefix>.<body>.count()`, with an EMPTY prefix answering `[null]` (`localCountSumSplit`, `skip-count.ts`, in `wholePlanShortcut`): `out().local(out().count()).sum()` 857-969 ms -> 0.1 (968-989 -> 88-98 cold), at 200,000 vertices / fanout 8; identical answers. Probe 7's row W10
 
 ### WHY IT IS THE SAME SUM
@@ -134258,7 +134322,7 @@ The edge tests are each step's own: `has(k, p)` uses the predicate, `has(k)` nor
 ```text
    4656.4  out().outE().has(w, gt(3)).count()              TAKEN here (121-123)
     907.9  out().local(out().count()).sum()                TAKEN item 3266 (0.1)
-    635.7  out().optional(values(k)).count()               OPEN (one result per traverser either way: the hop count)
+    635.7  out().optional(values(k)).count()               TAKEN item 3267 (0.0)
    < 70    E() has-count / sum, bothE.otherV sum, outE.has.inV count, inE count, within / multi-label has, coalesce
            values sum, union count, two-hop has mean, dedup values, outE values max, degree-where sum, both dedup
 ```
