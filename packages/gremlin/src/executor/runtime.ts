@@ -128,10 +128,33 @@ export const startTraverser = <T>(value: T, tracksPath = true): Traverser<T> => 
   sack: undefined,
 });
 
+/**
+ * `[...path, value]`, sized EXACTLY for the short paths every hop builds (item 3322). A spread appends through the
+ * iterator protocol and grows the backing store past the length: on node a 2-element spread allocated ~222 B against
+ * ~63 for the literal (fixed-nursery collection count, 4M ops), and the literal was faster on both engines (node 73 ->
+ * 22 ms, bun 36 -> 23 ms per 4M; a full-GC retained size is 48 B either way on bun). Longer paths keep the spread.
+ */
+const appendPath = (path: readonly unknown[], value: unknown): unknown[] => {
+  switch (path.length) {
+    case 1: {
+      return [path[0], value];
+    }
+    case 2: {
+      return [path[0], path[1], value];
+    }
+    case 3: {
+      return [path[0], path[1], path[2], value];
+    }
+    default: {
+      return [...path, value];
+    }
+  }
+};
+
 export const extend = <T>(prev: Traverser<unknown>, value: T): Traverser<T> => ({
   value,
   // Propagate the not-tracking sentinel by identity; otherwise grow the path.
-  path: prev.path === NO_PATH ? NO_PATH : [...prev.path, value],
+  path: prev.path === NO_PATH ? NO_PATH : appendPath(prev.path, value),
   loopCount: prev.loopCount,
   tags: prev.tags,
   // Propagate the sack (split-on-branch = clone).

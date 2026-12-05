@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3322: SHIPPED (MEMORY, TS Gremlin) — a traverser's path grows by an EXACT-SIZE array literal for paths of 1-3 elements instead of `[...path, value]` (`appendPath` in `runtime.ts`'s `extend`), and `path()` copies with `slice()`: `hasLabel(Q).out().path()` allocates 48.0-51.2 -> 32.0 MB/run (944-1007 -> 629 B per row, -35%) at 20,000 vertices / fanout 8 (item 3318's probe, M1); time flat within noise. Every path-tracking traverser pays `extend` at every step, so the saving reaches every path-tracking plan
+
+### WHY A SPREAD COSTS 3.5x
+
+`[...p, v]` appends through the iterator protocol, so the backing store GROWS past the final length.
+
+Measured in isolation, 4M appends per variant: node by fixed-nursery collection count, bun by time and by heap size after
+a full GC.
+
+```text
+                      node B/op   node ms   bun ms    bun retained after full GC
+    len 1  spread        222        73.3      35.6       48 B
+           slice+push    222        61.0       -
+           new Array(n)   63        29.8      27.6       48 B   (holey)
+           literal        63        21.5      23.2       48 B
+           concat([v])   117       276.5       -
+    len 2  spread        239        69.2      39.3       48 B
+           literal        71        26.2      20.1       48 B
+```
+
+The literal is the smallest on node and the fastest on both engines. A first bun reading suggested the spread RETAINED
+less, 29 B against 48. That was GC timing: after `Bun.gc(true)` every variant retains 48 B, and the literal has the
+lowest RSS.
+
+Paths of four elements and longer keep the spread. `path()`'s own output copy is `slice()`, which allocates exactly
+(`slice` + `push` is what over-allocates).
+
+### MEASURED (item 3318's probe, node 26; two alternated rounds; PRE = HEAD's runtime.ts + projection.ts)
+
+```text
+                                               PRE ms / MB / B-per-row      POST ms / MB / B-per-row
+    M1 hasLabel(Q).out().path()                 18.6 / 51.2 / 1007          20.5 / 32.0 / 629
+                                                18.6 / 48.0 /  944          16.5 / 32.0 / 629
+    M5 as/select (no path tracked, ctl)         89.9 / 166.4                89.1 / 166.4
+    M8 out().values(n) (ctl)                     3.9 / 3.2                   4.1 / 3.2 (r2 6.4: one nursery)
+
+    bun census spot check: AN14 17.4 ms (was 15.9-17.8), X15 7.7 (was 7.6-9.2)
+```
+
+### TEETH
+
+The gremlin suite (9173 tests) was run against three mutants of `appendPath`:
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| length 1 drops the head   | 55       |
+| length 2 swaps the order  | 25       |
+| length 3 drops an element | 6        |
+
+No new test was needed: path content is pinned throughout.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10116 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3321: SHIPPED (SPEED + MEMORY, TS GQL) — a fixed chain's READ path variable, `MATCH p = <1-3 plain directed single-type hops> [WHERE …] RETURN p [AS q]`, builds each `Path` straight from the walk (`detectFixedPathReturn`, `fixed-path-return.ts`, in the `chainStarCount` slot): the one-hop `RETURN p` 504-508 ms -> 240-247 (2.1x) and a two-hop filtered `RETURN p` 4170-4197 -> 957-981 (4.3x) at 200,000 vertices / fanout 8 under node; item 3318's probe row M10 53.1 ms / 163 MB -> 21.8 ms / 48 MB per run (3,208 -> 944 B per row), at 20,000
 
 ### WHY IT WAS SLOW
