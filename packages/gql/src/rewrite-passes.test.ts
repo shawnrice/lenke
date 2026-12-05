@@ -42,6 +42,8 @@ const EXPECTED: readonly string[] = [
   'dropPassThroughWith',
   'withDistinctVarCount',
   'inlineWithFilterCount',
+  'foldFixedPathLength',
+  'constantSumAsCount',
   'splitAggregateExpressions',
   'inlineForInCount',
   'spliceChainedPatterns',
@@ -54,7 +56,6 @@ const EXPECTED: readonly string[] = [
   // load-bearing and documented at each entry; a pattern can carry both an unread `p` and an unread
   // `r`, and only this order drops both in one compile.
   'dropUnreadEdgeVar',
-  'foldFixedPathLength',
   'dropUnreadPathVar',
   'dropUnreadGroupBinds',
   'foldPageIntoReturn',
@@ -86,6 +87,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(30);
+    expect(REWRITE_PASS_NAMES.length).toBe(31);
   });
 });

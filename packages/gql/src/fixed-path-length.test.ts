@@ -44,6 +44,8 @@ const CASES: readonly string[] = [
   'MATCH p = (a:Q)-[:E]->(b)-[:E]->(c) RETURN max(path_length(p)) AS m, min(path_length(p)) AS lo',
   'MATCH p = (a:P)<-[:E]-(b:Q) RETURN avg(path_length(p) * 3 + 1) AS m',
   'MATCH p = (a:Q)-[:E]-(b) RETURN count(*) AS c, sum(path_length(p)) AS s',
+  // Item 3239: inside `arith.tail` too (`3 * path_length(p)`), which a one-level mapper missed.
+  'MATCH p = (a:Q)-[:E]->(b) RETURN sum(3 * path_length(p)) AS s',
 ];
 
 const DECLINED: readonly string[] = [

@@ -66,6 +66,7 @@ import {
   detectChainProjection,
 } from './chain-projection.js';
 import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
+import { constantSumAsCount } from './constant-sum-count.js';
 import type { CClause, CLinear, CMergeUpdate, CNode, CSeedHint, HintMap } from './core.js';
 import {
   boundExprs,
@@ -3236,6 +3237,11 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   inlineWithFilterCount,
   // Item 3210: an ungrouped RETURN of expressions over aggregates becomes an aggregating WITH of the bare aggregates
   // (item 2977's prefix runs it on the aggregate rungs) and a RETURN of the expressions.
+  // Item 3237: `path_length(p)` of a fixed pattern is a literal, which leaves `p` unread for `dropUnreadPathVar`.
+  // Item 3239: moved here, ahead of the split, with `constantSumAsCount` after it: `sum(path_length(p))` -> `sum(2)` ->
+  // `2 * count(*)`, which item 3240's split then turns into a bare count the count rungs answer.
+  foldFixedPathLength,
+  constantSumAsCount,
   splitAggregateExpressions,
   // Item 3211: FOR over a distinct literal list bound to one inline property, under count(*), is that property IN the list.
   inlineForInCount,
@@ -3256,8 +3262,6 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // pattern carrying a `pathVar` — so stripping an unread one first is what lets the two compose
   // instead of the first blocking the second. Both require exactly `[match, return]`, so neither
   // can see a shape the other created.
-  // Item 3237: `path_length(p)` of a fixed pattern is a literal, which can leave `p` unread for the pass below.
-  foldFixedPathLength,
   dropUnreadPathVar,
   dropUnreadGroupBinds,
   /*

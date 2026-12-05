@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3239: SHIPPED (~3.5-130x, TS GQL) — `sum(<integer literal c>)` is `c * count(*)` in an aliased RETURN / WITH item (new pass `constantSumAsCount`); with item 3237's `foldFixedPathLength` moved ahead of it, both run BEFORE item 3240's split, which turns the product into a bare count the count rungs answer: `sum(1)` over a hop 36-107 ms -> 10.5-10.8, `sum(2)` over two hops 607-1198 -> 9.3-9.4, `sum(path_length(p))` over two hops 610-647 -> 9.3-9.5 (1534 before item 3237), at 200,000 nodes / fanout 8; identical answers. PASSES now 31
+
+### WHY IT IS THE SAME VALUE
+
+`sum` adds `c` once per row of its group, and `count(*)` counts those rows; with no row both give 0. This is EXACT
+ONLY for a safe-integer `c` (not `-0`) of magnitude at most 2^21: the product stays within 2^53 for up to 2^32 rows,
+far past any graph the engine holds. Declined:
+
+- a float `c`, which rounds per addition;
+- `-0`;
+- DISTINCT;
+- an UN-aliased item, because its column is named after its text.
+
+### THE HISTORY: PARKED, A WRONG ANSWER, THEN UNBLOCKED
+
+The first build of this pass exposed item 3238. The count rungs answered `2 * count(*)` with the bare count, so the
+first `sum(2)` test failed against `sum(2 + 0)`: 27 against 54. The work was parked under
+`crates/lenke-engine/target/3239-park` while 3238 fixed the rungs, and 3240 split a lone wrapped count onto them. It
+was restored here.
+
+The parked version ran AFTER `foldFixedPathLength`, late in `PASSES`. That is behind the split, so its
+`2 * count(*)` would never have been split. Both passes now sit just ahead of `splitAggregateExpressions`.
+
+This item also carries a fix to item 3237's mapper. It descended one array level only, so `path_length(p)` inside
+`arith.tail` (`3 * path_length(p)`) was missed. Both mappers now recurse into every array and keep the original
+array when nothing changed, which the decline tests' `toBe` relies on.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                              PRE warm / cold         POST warm / cold
+    sum(1), one hop                          106.6/94.3   36.1/67.2    10.5/25.8   10.8/26.0
+    sum(2), two hops                        1197.8/1298.6 607.4/673.2  9.4/243.9    9.3/247.2
+    sum(path_length(p)), two hops            647.2/675.7 609.9/678.3   9.3/241.6    9.5/238.7
+    sum(path_length(p)), one hop              39.6/65.2   37.5/66.5   11.6/25.6    10.8/26.0
+    count(*), one hop                 (ctl)   10.5/43.2    9.6/54.6   10.3/42.0    10.4/44.0
+```
+
+### TEETH
+
+- `packages/gql/src/constant-sum-count.test.ts` (new, 12 tests). Six cases against `sum(c + 0)`, which is not a
+  literal, so the pass declines:
+  - one hop;
+  - two hops;
+  - grouped;
+  - nested in `1 + …`;
+  - an EMPTY match (0);
+  - through a WITH.
+- It also holds five declines: a float, `-0`, DISTINCT, un-aliased, and a literal past 2^21.
+- `fixed-path-length.test.ts` gains `sum(3 * path_length(p))`.
+- Item 2628's admission pin used `sum(1)` as "a constant argument". It is now `sum(0.5)`, the same membership, a
+  constant this pass declines.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| a wrong factor (`c + 1`)    | 5        |
+| a float admitted            | 2        |
+| the bound dropped           | 1        |
+| DISTINCT admitted           | 1        |
+| an un-aliased item admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9346 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3240: SHIPPED (~200x, TS GQL; restores what item 3238's correctness fix cost) — item 3210's `splitAggregateExpressions` splits a LONE wrapped `count(*)` too (`RETURN 2 * count(*)` -> `WITH count(*) AS ' agg0' RETURN 2 * ' agg0'`), so the count rungs, which item 3238 made answer only a BARE count, take it: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN 2 * count(*)` 1919 ms -> 9.4, the one-hop form 173 -> 10.3, at 200,000 nodes / fanout 8; correct answers (54, not item 3238's shipped-wrong 27)
 
 ### WHY ONLY A BARE count(*)

@@ -35,14 +35,24 @@ const substitute = (expr: Expr, name: string, value: number): Expr => {
     return { kind: 'lit', value };
   }
 
+  // Item 3239: arrays nest (`arith.tail` holds `[op, expr]` pairs), so descend into every array, not just one level.
+  const deep = (x: unknown): unknown => {
+    if (Array.isArray(x)) {
+      const mapped = x.map(deep);
+
+      return mapped.some((y, i) => y !== x[i]) ? mapped : x;
+    }
+
+    return x !== null && typeof x === 'object' && 'kind' in x
+      ? substitute(x as Expr, name, value)
+      : x;
+  };
   let changed = false;
   const out: Record<string, unknown> = {};
 
   for (const [k, v] of Object.entries(expr)) {
     if (Array.isArray(v)) {
-      const mapped = v.map((x: unknown) =>
-        x !== null && typeof x === 'object' && 'kind' in x ? substitute(x as Expr, name, value) : x,
-      );
+      const mapped = v.map(deep);
 
       changed ||= mapped.some((x, i) => x !== v[i]);
       out[k] = mapped;
