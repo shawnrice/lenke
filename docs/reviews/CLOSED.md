@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3324: SHIPPED (MEMORY + SPEED, TS GQL) — a var-length walk's path is built from the walk's own `verts` / `edges` arrays (`new Path(walk.verts, walk.edges)` in `bindEndAndPath`) instead of being mapped into `{edge, vertex}` steps that `Path.fromSteps` maps back into two new arrays: `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p` 1116.8-1120.0 -> 880.0-883.2 MB/run (2440-2447 -> 1922-1929 B per row, -21%) and 410-418 -> 359-363 ms, at 20,000 vertices / fanout 8 (item 3318's probe, M13). And a TEST GAP closed: no gql test pinned a var-length path's ORDER
+
+### WHY SHARING IS SAFE
+
+Both producers build `verts` and `edges` FRESH for every yield:
+
+- `walkOfFrames` (item 3323) allocates exact-size arrays;
+- `trailEndsUnit` builds `stack.map(…)` plus a push.
+
+Nothing mutates a yielded walk afterwards. `verts` starts at the walk's first vertex and has one more element than
+`edges`, which is exactly `Path`'s constructor contract.
+
+### THE GAP
+
+Two mutants passed ALL 10,116 gql tests and the fuzzers' coverage is not per-path order:
+
+- the path's vertices reversed;
+- its edges reversed.
+
+The existing tests checked counts, ends and endpoint ids, never the ORDERED path.
+
+`var-length-path-content.test.ts` (new, 3 tests) pins whole paths as `vertex ids | edge ids` on a fixture with a branch,
+a parallel edge and a back edge:
+
+- `out {1,2}`;
+- `in {2,2}`, which walks edges backwards while the path still reads from the start;
+- `{0,1}` with its zero-length path.
+
+| Mutant                           | Failures (of 3)                    |
+| -------------------------------- | ---------------------------------- |
+| vertices reversed                | 3                                  |
+| edges reversed                   | 2                                  |
+| item 3323's `in`-endpoint mutant | 1 (also caught by item 239's grid) |
+
+### MEASURED (item 3318's probe, node 26; two alternated rounds; PRE = item 3323's matching.ts)
+
+```text
+                                         PRE ms / MB / B-per-row          POST ms / MB / B-per-row
+    M13 MATCH p = …{1,2}(b) RETURN p      409.9 / 1116.8 / 2440           359.3 / 880.0 / 1922
+                                          417.9 / 1120.0 / 2447           363.2 / 883.2 / 1929
+    M9 a.n, b.n (ctl)                      25.3-25.8 / 16.0                26.4-27.0 / 16.0
+```
+
+Across items 3323 and 3324, M13 went from 627-634 ms / 1837 MB to 359-363 ms / 880 MB: 1.75x faster with 52% less
+allocation.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10119 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3323: SHIPPED (SPEED + MEMORY, TS GQL) — the abbreviated var-length walk (`trailEnds`, item 239's flat fast path) now also answers when the PATH is wanted, reading the walk's vertices and edges off its frame stack (`walkOfFrames`, `matching.ts`) instead of falling back to the general unit matcher: `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p` 627-634 ms -> 411-432 (1.5x) and 1836.8 -> 1120.0 MB/run (4012 -> 2447 B per row, -39%) at 20,000 vertices / fanout 8 (item 3318's probe, new row M13). Reaches every `ALL` / `ANY` / `SHORTEST k` var-length pattern with a path variable
 
 ### WHY IT WAS SLOW

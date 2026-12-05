@@ -1542,9 +1542,10 @@ export const bindEndAndPath = (
     return matched;
   }
 
-  const steps = walk.edges.map((edge, i) => ({ edge, vertex: walk.verts[i + 1] }));
-
-  return withBinding(matched, pattern.pathVar, Path.fromSteps(walk.verts[0], steps));
+  // Item 3324: the walk's own arrays ARE the path — `verts` (start first) and `edges`, both built fresh per yield by
+  // every producer (`walkOfFrames`, `trailEndsUnit`) and never mutated after. Mapping them into `{edge, vertex}` steps
+  // for `Path.fromSteps` to map back into two new arrays allocated four arrays' and n objects' worth per row.
+  return withBinding(matched, pattern.pathVar, new Path(walk.verts, walk.edges));
 };
 
 // Bare path binding over a single quantified segment (`p = (a)-[:R]->{m,n}(b)`):
