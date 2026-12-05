@@ -60,7 +60,26 @@ const randomGraph = (seed: number): Graph => {
   return g;
 };
 
+/** The named node variables of a MATCH head, for the oracle's carrying WITH. */
+const varsOf = (head: string): string => [...head.matchAll(/\((\w+)/g)].map((m) => m[1]).join(', ');
+
 const SHAPES: [string, string][] = [
+  // Item 3308: chains and a clause WHERE.
+  ['MATCH (a:P)-[:E]->()-[:E]->(c)', 'a.k AS x, c.n AS y ORDER BY x DESC, y LIMIT 5'],
+  [
+    'MATCH (a:Q)-[:E]->(m:P)<-[:E]-(c)',
+    'a.n AS x, m.k AS y, c.n AS z ORDER BY x, y, z DESC LIMIT 4',
+  ],
+  ['MATCH (a:P)-[:E]->(b)-[:F]->(c)-[:E]->(d)', 'a.k AS x, d.s AS y ORDER BY x, y LIMIT 6'],
+  ['MATCH (a:P)-[:E]->(b) WHERE b.n > 2', 'a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5'],
+  [
+    'MATCH (a:P)-[:E]->(b) WHERE a.n < b.n OR b.k IS NULL',
+    'a.k AS x, b.s AS y ORDER BY x, y DESC LIMIT 5',
+  ],
+  [
+    'MATCH (a:P)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:F]->() }',
+    'a.n AS x, b.n AS y ORDER BY x DESC, y LIMIT 4',
+  ],
   ['MATCH (a:P)-[:E]->(b)', 'a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5'],
   ['MATCH (a:P)-[:E]->(b)', 'a.n AS x, b.k AS y ORDER BY x, y DESC SKIP 2 LIMIT 4'],
   ['MATCH (a:P)-[:F]->(b)', 'a.k AS x, b.k AS y ORDER BY x NULLS FIRST, y LIMIT 7'],
@@ -78,7 +97,7 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
 
       for (let seed = 1; seed <= 40; seed += 1) {
         const g = randomGraph(seed);
-        const want = query(g, `${head} WITH a, b, 1 AS one RETURN ${ret}`);
+        const want = query(g, `${head} WITH ${varsOf(head)}, 1 AS one RETURN ${ret}`);
 
         expect(route!(g, {}), `seed ${seed} route`).toEqual(want);
         expect(query(g, text), `seed ${seed}`).toEqual(want);
@@ -101,13 +120,17 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
     expect(tied).toBe(true);
   });
 
-  test('declines: a far or both-end first key, a projected column that is not a sort key, no LIMIT, an aggregate, a WHERE, two hops', () => {
+  test('declines: a far or both-end first key, a projected column that is not a sort key, no LIMIT, an aggregate, a relationship variable, a quantifier, four hops', () => {
     for (const text of [
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x LIMIT 5',
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x, y',
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, count(*) AS c ORDER BY x, c LIMIT 5',
-      'MATCH (a:P)-[:E]->(b) WHERE b.n > 1 RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
-      'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS x, c.n AS y ORDER BY x, y LIMIT 5',
+      // A cycle back to the start: a JOIN on `a` the walk does not enforce.
+      'MATCH (a:P)-[:E]->(b)-[:E]->(a) RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
+      // A relationship variable, a quantified hop, four hops.
+      'MATCH (a:P)-[r:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
+      'MATCH (a:P)-[:E]->{1,2}(b) RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
+      'MATCH (a:P)-[:E]->()-[:E]->()-[:E]->()-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
       // A first key on the FAR end, or on both ends: no start can be skipped, so the level walk keeps it.
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY y, x LIMIT 5',
       "MATCH (a:P)-[:E]->(b) RETURN a.s || '-' || b.s AS p ORDER BY p LIMIT 6",

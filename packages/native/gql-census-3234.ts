@@ -37,6 +37,30 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'J1 two-hop page start key first',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS x, c.n AS y ORDER BY x DESC, y LIMIT 5',
+  ],
+  [
+    'J2 one-hop page start key asc far desc',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, b.n AS y ORDER BY x, y DESC LIMIT 5',
+  ],
+  [
+    'J3 in-hop page start key first',
+    'MATCH (a:Q)<-[:E]-(b) RETURN a.k AS x, b.k AS y ORDER BY x DESC, y LIMIT 5',
+  ],
+  [
+    'J4 one-hop page start only column',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'J5 one-hop page start key, far key, SKIP',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.k AS y ORDER BY x, y SKIP 10 LIMIT 5',
+  ],
+  [
+    'J6 one-hop page start key and far n with WHERE',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.n > 100 RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5',
+  ],
   ['I1 toUpper grouped count', 'MATCH (a:Q)-[:E]->(b) RETURN upper(b.s) AS u, count(*) AS c'],
   [
     'I2 substring filter count',

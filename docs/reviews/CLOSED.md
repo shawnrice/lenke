@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3308: SHIPPED (~44x / ~24x, TS GQL) — item 3307's start-pruned page extends to a CHAIN of 1-3 plain hops and a clause `WHERE` (`chainOf` / `topKRun`, `hop-page-topk.ts`): `MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS x, c.n AS y ORDER BY x DESC, y LIMIT 5` 809-834 ms -> 18-23 warm (921-925 -> 35-36 cold), `MATCH (a:Q)-[:E]->(b) WHERE b.n > 100 RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5` 147-155 -> 6-11 warm (185-187 -> 26-27 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Census rows J1 / J6 (a page-sibling probe, J1-J6)
+
+### WHY THE PRUNING STAYS SOUND
+
+Every row a start produces, through any chain, shares the start's first-key value. A row filter only REMOVES rows. So a
+start whose first-key value is strictly worse than a full window's worst still cannot place a row.
+
+The chain is walked depth-first per start. Each hop is plain, directed and single-type, each node is plain but for its
+label, there is no relationship variable, and NO NODE IS NAMED TWICE: a cycle back to a bound name is a join the walk does
+not enforce, and it declines. Up to 3 hops. A fixed-length pattern is a WALK here (item 3298), as the general path counts
+it.
+
+The `WHERE` is compiled once and evaluated per row with every chain variable bound, as the general path's filter is.
+That includes a correlated `EXISTS`: its node is the original, recorded by the scope check (item 3296).
+
+### F3, THE ONE-HOP ROW, DID NOT REGRESS (AFTER A DEDICATED LOOP)
+
+The generic walk first read F3 bimodally: 6.5 or 12-14 ms against item 3307's 5.4-8.4. One hop now runs an inline loop.
+Over five alternated rounds it read 13.0 / 5.7 / 7.7 / 5.5 / 7.0 against 5.2 / 7.4 / 5.4 / 12.7 / 4.6: both arms show
+one ~13 ms outlier, and the medians are 7.0 against 5.4, inside this row's noise.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; PRE = item 3307's one-hop rung)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    J1 two-hop page, start key first         834.2/924.8 809.1/920.7   22.9/36.2  18.9/35.3
+    J6 one-hop page with a far WHERE         155.0/185.4 146.6/187.2   11.4/26.0  10.2/26.8
+    H7 count(DISTINCT) (ctl)                  22.3/245.4  23.0/253.1   23.8/241.2 25.4/246.8
+```
+
+After the one-hop loop, J1 read 18.3 and J6 6.1.
+
+### THE PAGE-SIBLING PROBE (census 3234 rows J1-J6, warm ms, before)
+
+```text
+    856.8  J1 two-hop page, start key first                     TAKEN here (18-23)
+    148.2  J6 one-hop page with a far WHERE                     TAKEN here (6-11)
+     62.3  J4 a single start column                            (another route)
+   < 9     start ASC / far DESC page, in-hop page, SKIP page (item 3307's rung)
+```
+
+### TEETH (`hop-page-topk.test.ts`, now 12 tests)
+
+Six shapes were added, each over 40 random graphs (HIGH LCG bits, tied keys), compared POSITIONALLY against an oracle
+that carries the head's own variables (`WITH <vars>, 1 AS one`):
+
+- two hops, anonymous middle;
+- a two-hop `in` / `out` chain projecting the middle;
+- three hops with a second type;
+- a far `WHERE`;
+- a cross-end `OR` with `IS NULL`;
+- a correlated `EXISTS`.
+
+`a WHERE` and `two hops` moved out of the declines. New declines: a relationship variable, a quantifier, four hops,
+and a cycle back to the start.
+
+| Mutant                   | Failures                       |
+| ------------------------ | ------------------------------ |
+| a node not bound         | 10                             |
+| pruning on ties          | 10                             |
+| the WHERE ignored        | 3                              |
+| the direction ignored    | 2                              |
+| a middle label ignored   | 1                              |
+| a repeated node admitted | 1 (0 before the cycle decline) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10055 / 0; gremlin 9157 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3307: SHIPPED (~18x warm, ~6x cold, TS GQL) — a one-hop `RETURN <items> ORDER BY <items> [SKIP s] LIMIT k` whose EVERY column is a sort key and whose FIRST sort key reads only the start, as a streaming top-k that skips whole starts (`detectHopPageTopK`, `hop-page-topk.ts`, in the `chainStarCount` slot): `MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5` 119 ms -> 6.6-8.7 warm (148-154 -> 24-25 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Census rows F3 (taken) and I10 (priced, declined); items 3300 / 3305's priced "streaming top-k" lever, which turned out NOT to be the lever
 
 ### WHAT THE LEVER ACTUALLY WAS
