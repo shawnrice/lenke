@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3312: SHIPPED (TS Gremlin) — item 3263's weighted top-k takes vertex GATES after any hop (`gatedHopsOf` in `weighted-top-k.ts`, riding item 3292's `denseWeights` gates), and item 3311's start-reversal moves start gates after the reversed hops: `out().hasLabel(Q).values(n).order().by(desc).limit(5)` 300-313 ms -> 25-26 warm (371-373 -> 247-251 cold); `V().hasLabel(Q).as(a).out().select(a).by(n).order().by(desc).limit(5)` 173-188 -> 25-26 warm, but COLD 164-172 -> 276-281 (SLOWER, below); at 200,000 vertices / fanout 8; identical pages. New census rows AN17 / AN18
+
+### THE CHANGE
+
+`weightedProjectedTopK` read only bare hops (`hopsOf`). Now `gatedHopsOf` accepts item 3225's vertex gates (`has`,
+`hasKey`, `hasNot`, `hasLabel`) after any hop and hands them to `denseWeights` as per-hop gates. A gate zeroes a vertex's
+weight, so it filters exactly the walks that reach it.
+
+A gate before the first hop declines. A gated chain declines when the dense tables do, because the per-vertex walk map
+has no gate.
+
+Item 3311's `normalizeSelectStartReversed` now admits vertex gates between `V()` and the tag. They filter the reversed
+walk's END, which is the start, so they move to after the reversed hops.
+
+### THE COLD COST, RECORDED
+
+AN17's first run is SLOWER, 276-281 ms against 164-172. Its old route needed no CSR, and the dense weights build one
+eagerly on the first ask. Gremlin's walk-weight routes all build eagerly. GQL's `csrIfWarm` second-ask policy (item 3127) has no Gremlin counterpart, and adding one is the lever if a cold-heavy workload needs it. Warm, the row is 7x;
+AN18's cold run improved too.
+
+### A FIXTURE THAT HID BOTH GATES
+
+The first tests passed with the gates DROPPED, through both mutants. Under `compareTotal` the string `'b'` sorts above
+every number, and `'b'` sat on vertices of both labels, so a descending top-4 was all `'b'` whatever the label. Both
+test files now page on a UNIQUE key (`k = i`), and the mutants fail 4 and 2 tests.
+
+The rung tests also call the rung on `effectivePlan(…)`, as item 3263's test does: the order's cap is folded in there,
+and the raw plan declines.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                              PRE warm / cold        POST warm / cold
+    AN18 out().hasLabel(Q).values(n).order().by(desc).limit(5)   312.5/370.8 299.8/373.2  24.7/251.1 25.7/247.0
+    AN17 hasLabel(Q).as(a).out().select(a).by(n)… limit(5)      187.8/172.5 173.2/163.9  25.4/276.3 25.7/281.0
+    AN14 (unlabelled, item 3311)                                 17.3/230.1  17.8/232.4  16.7/230.0 15.9/233.5
+    X15 out().out().values(n).sum() (ctl)                         9.0/196.4   7.6/185.4   8.0/192.3  8.0/180.8
+```
+
+### TEETH
+
+- `gated-weighted-top-k.test.ts`, new, 4 tests:
+  - three gated shapes, comparing the ROUTE's own value POSITIONALLY: a label after one hop, a `has` between two hops,
+    and two stacked gates with `tail`;
+  - a decline for a gate before the first hop.
+- `select-start-reversed.test.ts`, now 9 tests:
+  - two labelled-start shapes added: `hasLabel(Q)`, and `has(n).hasLabel(Q)` over `out.in` with `range`;
+  - the start-label decline moved out.
+
+| Mutant                               | Failures                   |
+| ------------------------------------ | -------------------------- |
+| gates not passed to `denseWeights`   | 4 (0 on the `'b'` fixture) |
+| start gates dropped from the rewrite | 2 (0 on the `'b'` fixture) |
+| a gate before the first hop admitted | 1                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10060 / 0; gremlin 9170 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3311: SHIPPED (~24x warm, cold ~1.8x, TS Gremlin) — `V().as(a).<vertex hops>.select(a).by(k).order()…` is normalized to `V().<the hops reversed and flipped>.values(k).order()…` (`normalizeSelectStartReversed`, `select-start-reversed.ts`, innermost in `normalizePlanForRun`): `V().as(a).out(E).select(a).by(n).order().by(desc).limit(5)` 405-422 ms -> 17 warm (409-412 -> 224-235 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Probe row AN14
 
 ### WHY IT IS THE SAME MULTISET

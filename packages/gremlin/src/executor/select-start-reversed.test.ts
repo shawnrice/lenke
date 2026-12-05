@@ -14,6 +14,7 @@ import {
   V,
   as_,
   both,
+  has,
   hasLabel,
   identity,
   in_,
@@ -34,13 +35,14 @@ const build = (): Graph => {
   const N_OF = [5, 3, null, 'b', 7, 3, 'a', 12, 5];
 
   for (let i = 0; i < 27; i += 1) {
-    const props: Record<string, unknown> = {};
+    // `k` UNIQUE, for the gated shapes (a shared top value would hide a dropped label).
+    const props: Record<string, unknown> = { k: i };
 
     if (i % 7 !== 3) {
       props.n = N_OF[i % N_OF.length];
     }
 
-    g.addVertex({ id: `v${i}`, labels: ['P'], properties: props });
+    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: props });
   }
 
   let e = 0;
@@ -76,6 +78,37 @@ type Mk = (o: boolean) => ReturnType<typeof traversal>;
 const id = (o: boolean): never[] => (o ? [identity()] : []) as never[];
 
 const SHAPES: [string, Mk][] = [
+  // Item 3312: start GATES move after the reversed hops.
+  [
+    'hasLabel(Q).out, desc, limit 5',
+    (o) =>
+      t(
+        V(),
+        hasLabel('Q'),
+        as_('a'),
+        ...id(o),
+        out('E'),
+        select('a').by('k'),
+        order().by(Order.desc),
+        limit(5),
+      ),
+  ],
+  [
+    'has(n).out.in, asc, range',
+    (o) =>
+      t(
+        V(),
+        has('n'),
+        hasLabel('Q'),
+        as_('a'),
+        ...id(o),
+        out('E'),
+        in_('E'),
+        select('a').by('k'),
+        order(),
+        range(1, 8),
+      ),
+  ],
   // An ASYMMETRIC chain: `out.in` is a palindrome once flipped, so it cannot show a missing reversal.
   [
     'out(E).out(F), desc, limit 6',
@@ -134,9 +167,8 @@ describe('select(start).by(k) after hops, reversed into values(k) (item 3311)', 
     expect(rows).toContain(null);
   });
 
-  test('declines: a start label, no order after, a second tag, a later path reader', () => {
+  test('declines: no order after, a second tag, a later path reader', () => {
     for (const plan of [
-      t(V(), hasLabel('P'), as_('a'), out('E'), select('a').by('n'), order()),
       t(V(), as_('a'), out('E'), select('a').by('n'), limit(3)),
       t(V(), as_('a'), out('E'), as_('b'), select('a').by('n'), order()),
       // A path reader AFTER the order: the rewritten plan's path would hold the reversed walk.

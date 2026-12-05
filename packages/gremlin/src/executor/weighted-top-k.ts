@@ -15,14 +15,68 @@
  * Declined: a path-reading plan (the caller's guard), a keyed or local order, an order with no cap, `bothE`-style or
  * edge hops (`hopsOf` admits vertex hops only), and anything after the page.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
+import type { Step } from '../ast.js';
 import { compareTotal } from '../predicates.js';
 import { fusableProjectedOrderTail, fusableProjectedTopK } from './aggregation.js';
 import { denseWeights } from './degree-where-count.js';
-import { hopsOf, walkWeights } from './element-group-count.js';
-import { headOf } from './walk-count-reduce.js';
+import { walkWeights } from './element-group-count.js';
+import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
+
+type Gate = (v: Vertex) => boolean;
+type VertexHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
+
+/**
+ * Item 3312: the bare vertex hops at `steps[from, to)` with item 3225's vertex GATES allowed after any hop (they ride
+ * `denseWeights`' per-hop gates, item 3292); `undefined` for any other step or a gate before the first hop.
+ */
+const gatedHopsOf = (
+  steps: readonly Step[],
+  from: number,
+  to: number,
+): { hops: VertexHop[]; gates: (Gate | undefined)[] } | undefined => {
+  const hops: VertexHop[] = [];
+  const groups: Gate[][] = [];
+
+  for (let i = from; i < to; i += 1) {
+    const step = steps[i];
+
+    if (step.kind === 'out' || step.kind === 'in' || step.kind === 'both') {
+      if (!bare(step, ['labels'])) {
+        return undefined;
+      }
+
+      hops.push({ kind: step.kind, labels: step.labels });
+      groups.push([]);
+      continue;
+    }
+
+    const gate = vertexGateOf(step);
+
+    if (gate === undefined || hops.length === 0) {
+      return undefined;
+    }
+
+    groups[groups.length - 1].push(gate);
+  }
+
+  if (hops.length === 0) {
+    return undefined;
+  }
+
+  return {
+    hops,
+    gates: groups.map((g) => {
+      if (g.length === 0) {
+        return undefined;
+      }
+
+      return g.length === 1 ? g[0] : (v: Vertex) => g.every((t) => t(v));
+    }),
+  };
+};
 
 export const weightedProjectedTopK = (
   plan: Plan,
@@ -53,11 +107,14 @@ export const weightedProjectedTopK = (
   const tail = fusableProjectedOrderTail(rest, read);
   const topK = fusableProjectedTopK(rest, read);
   const page = topK ?? tail;
-  const hops = hopsOf(plan, head.next, at);
+  const chain = gatedHopsOf(steps, head.next, at);
 
-  if (page === undefined || hops === undefined || read.kind !== 'values') {
+  if (page === undefined || chain === undefined || read.kind !== 'values') {
     return undefined;
   }
+
+  const { hops, gates } = chain;
+  const gated = gates.some((g) => g !== undefined);
 
   const [key] = read.keys;
   const sign = page.desc ? -1 : 1;
@@ -121,7 +178,12 @@ export const weightedProjectedTopK = (
     }
   };
   // Item 3029's dense CSR weights where they are exact (`denseWeights` declines otherwise), else the walk map.
-  const dense = denseWeights(graph, head.label, hops);
+  const dense = denseWeights(graph, head.label, hops, gated ? gates : undefined);
+
+  // Item 3312: gates ride only the dense weights; the per-vertex walk has no gate, so a gated chain declines there.
+  if (dense === undefined && gated) {
+    return undefined;
+  }
 
   if (dense === undefined) {
     for (const [v, ways] of walkWeights(graph, head.label, hops)) {
