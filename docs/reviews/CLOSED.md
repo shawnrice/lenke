@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3259: SHIPPED (~97x, TS Gremlin) — `local(<pure steps>.limit(1))` right before a bare `count()` is normalized to `where(<pure steps>)` (`normalizeLocalLimitOneBeforeCount`, `local-limit-one.ts`, outermost in `normalizePlanForRun`), which item 3016's walk-weighted count answers: `out().local(out().limit(1)).count()` 1989-2073 ms -> 21 (2141-2174 -> 203-207 cold), at 200,000 vertices / fanout 8; identical counts. Probe 5's row U14
+
+### WHY THE COUNT IS THE SAME
+
+Per traverser, `local(P.limit(1))` emits ONE result when `P` yields anything, and none otherwise. `where(P)` keeps the
+traverser exactly then. The emitted VALUES differ (P's first result against the input), which is why only a bare
+`count()` may follow. Both run `P` on the same traverser and stop at its first result, so a raising `P` raises on the
+same traverser.
+
+The pass requires:
+
+- `P` non-empty and in item 3151's `pure` set;
+- a `limit` of exactly 1, with no scope;
+- a plan that does not read the path.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                            PRE warm / cold          POST warm / cold
+    out().local(out().limit(1)).count()  2072.5/2174.0 1988.9/2140.9   21.4/202.9 20.6/207.4
+    out().where(out()).count() (ctl)       23.5/201.9    20.4/199.6    19.7/212.5 19.5/201.7
+```
+
+### TEETH (`local-limit-one.test.ts`, new, 7 tests)
+
+- Six shapes, each checking the FOLDED plan and the full run against an `identity()`-before-count oracle. The fixture
+  has vertices with no out-edges, missing keys, a second label and parallel edges.
+  - a hop after a hop;
+  - two hops;
+  - `values(n)` with a missing `n`;
+  - an edge `has`;
+  - an `in` `hasLabel`;
+  - `values` `is`.
+- Declines: `limit(2)`, an impure body (`order`), an empty body, a `sum` after, and path readers.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| any `limit` n                            | 1        |
+| purity off                               | 1        |
+| the count tail not required              | 1        |
+| the `where` dropping the first body step | 6        |
+| an empty body admitted                   | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8893 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3258: SHIPPED (~95x, TS Gremlin) — `<hops>.choose(<vertex filters>, A[, B]).count()` is a walk-weighted count of each arm's per-vertex RESULT COUNT (`chooseArmCount`, `choose-arm-count.ts`, after item 3225's `chooseArmSum` in `degreeWhereCount`): `out().choose(has(k), out(), constant(0)).count()` 3176-3227 ms -> 32-37 (3219-3262 -> 214-225 cold), at 200,000 vertices / fanout 8; identical counts. Probe 5's row U15
 
 ### WHY IT IS THE SAME COUNT
@@ -134268,7 +134314,7 @@ passes.
 
 ```text
    3188.5  out().choose(has(k), out(), constant(0)).count()   TAKEN item 3258 (32-37)
-   2067.1  out().local(out().limit(1)).count()                OPEN (is `where(out())`'s count)
+   2067.1  out().local(out().limit(1)).count()                TAKEN item 3259 (21)
    2218.8 / 889.9 / 916.9  and / not / not-sum rows           TAKEN here
     125.8  out().store(x).cap(x).unfold().count()             OPEN (item 3256's fold for `store`)
      55.6  out().as(a).out().select(a).dedup().count()

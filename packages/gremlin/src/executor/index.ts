@@ -84,6 +84,7 @@ import { hopValuesDedupe } from './hop-values-dedupe.js';
 import type { HopValues } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
+import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
 import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
@@ -3147,7 +3148,11 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                     normalizeBarrierBeforeReducer(
                                       normalizeFoldLocalReducer(
                                         normalizeOrderBeforeReducer(
-                                          normalizeValuesIsToHas(normalizeAggregateCapUnfold(plan)),
+                                          normalizeValuesIsToHas(
+                                            normalizeAggregateCapUnfold(
+                                              normalizeLocalLimitOneBeforeCount(plan),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
