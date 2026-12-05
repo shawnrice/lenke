@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { chooseArmCount } from './choose-arm-count.js';
 import { chooseArmSum } from './choose-arm-sum.js';
 import { chooseConstantSum } from './choose-constant-sum.js';
 /**
@@ -746,6 +747,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     chooseConstantSum(plan, graph, vertexTestOf) ??
     // Item 3225: hops and a `values(k)` arm too, with a vertex-filter test, as a weighted sum.
     chooseArmSum(plan, graph) ??
+    // Item 3258: the same choose shape under a count, each arm as a per-vertex result count.
+    chooseArmCount(plan, graph, denseWeights) ??
     hopFilterWalk(plan, graph);
 
   if (zeroHop !== undefined) {

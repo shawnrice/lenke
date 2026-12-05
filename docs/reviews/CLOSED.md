@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3258: SHIPPED (~95x, TS Gremlin) — `<hops>.choose(<vertex filters>, A[, B]).count()` is a walk-weighted count of each arm's per-vertex RESULT COUNT (`chooseArmCount`, `choose-arm-count.ts`, after item 3225's `chooseArmSum` in `degreeWhereCount`): `out().choose(has(k), out(), constant(0)).count()` 3176-3227 ms -> 32-37 (3219-3262 -> 214-225 cold), at 200,000 vertices / fanout 8; identical counts. Probe 5's row U15
+
+### WHY IT IS THE SAME COUNT
+
+The test is item 3225's chain of vertex gates. Each arm is a per-vertex result count:
+
+| Arm                 | Contributes                                                                                                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `constant(c)`       | 1, whatever `c` is                                                                                                                             |
+| `values(k)`         | 1 when `k in props`, else 0                                                                                                                    |
+| one bare vertex hop | its degree, from item 2989's `vertexDegreeOf` (item 2987's multi-type guard; a parallel edge and a self-loop under `both` count as they yield) |
+| a MISSING `else`    | 1 (the traverser passes through)                                                                                                               |
+
+The count is Σ walks(v) · arm(v), using the dense CSR weights when present (`denseWeights`, passed in to avoid an
+import cycle) and `walkWeights` otherwise.
+
+### A 250 MS TRAP, FOUND BY SPLITTING THE ROUTE
+
+The first cut read 356-391 ms, not ~35. Timed apart, the parts were:
+
+- `denseWeights`: 8 ms;
+- the degrees: 27 ms;
+- the gate: 6 ms.
+
+The rest was `walkWeights`, which is EAGER (not a generator), and was being built before the dense check on every run.
+It is now built only on the fallback path. `degreeWhereCount` and item 3257's `hopFilterWalk` already choose before
+building.
+
+### A TEST THAT CHECKED THE WRONG THING, CAUGHT BY ITS MUTANTS
+
+The first tests asserted `toBeDefined()` on the route and compared `toArray(plan)` with the oracle. Two mutants
+survived: a missing `else` counted as 0, and the fallback ignoring weights. `toArray(plan)` need not reach this route,
+and `toBeDefined` accepts any number. Each test now compares the ROUTE's own value with the oracle. A multi-label-edge
+graph, where `denseWeights` declines, reaches the fallback.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                          PRE warm / cold           POST warm / cold
+    out().choose(has(k), out(), constant(0)).count()   3176.0/3218.6 3227.0/3262.3   36.5/224.8 31.6/213.6
+    out().choose(has(k), values(n), constant(0)).sum() (ctl)  53.6/241.9 56.1/259.1  53.0/232.2 52.5/285.2
+```
+
+### TEETH (`choose-arm-count.test.ts`, new, 8 tests)
+
+- Five shapes, comparing the route's value with an `identity()`-after-hops oracle. The fixture has a self-loop, a
+  parallel edge, missing keys and a second label.
+  - a hop arm with a constant;
+  - an `in` arm with a `values` arm over a missing key;
+  - no `else` with a `both` arm;
+  - two hops with `values` and `out` arms;
+  - a string constant.
+- Zero hops.
+- The per-vertex fallback on a multi-label graph.
+- Declines: a two-hop arm, a non-gate test, and a sum.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| a missing `else` counted as 0 | 1        |
+| a `values` arm always 1       | 2        |
+| a hop arm as 1                | 5        |
+| the arms swapped              | 4        |
+| the dense weights ignored     | 4        |
+| the fallback weights ignored  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8886 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3257: SHIPPED (25-60x, TS Gremlin) + a fifth spelling probe — `<hops>.not|and|or(<per-vertex tests>)` then `count()` or `values(k).sum|mean|min|max()` is a walk weighted by the zero-hop chain's own `filterTests` (`hopFilterWalk`, `degree-where-count.ts`), and an `and` / `or` branch of plain vertex filters reads `vertexGateOf` (`has`, `hasKey`, `hasNot`, `hasLabel`): `out().not(out()).count()` 914-916 ms -> 28, `out().and(out(), has(k)).count()` 2146-2201 -> 36-37, `out().not(out()).values(n).sum()` 908-928 -> 33-42, at 200,000 vertices / fanout 8; identical answers
 
 ### WHY IT IS THE SAME ANSWER
@@ -134199,7 +134267,7 @@ passes.
 ### THE FIFTH PROBE (census 3214 rows U1-U22, warm ms)
 
 ```text
-   3188.5  out().choose(has(k), out(), constant(0)).count()   OPEN
+   3188.5  out().choose(has(k), out(), constant(0)).count()   TAKEN item 3258 (32-37)
    2067.1  out().local(out().limit(1)).count()                OPEN (is `where(out())`'s count)
    2218.8 / 889.9 / 916.9  and / not / not-sum rows           TAKEN here
     125.8  out().store(x).cap(x).unfold().count()             OPEN (item 3256's fold for `store`)
