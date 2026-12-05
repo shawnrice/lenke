@@ -38,6 +38,50 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'G1 three-hop chain far WHERE count',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)-[:E]->(d) WHERE d.k = 3 RETURN count(*) AS c',
+  ],
+  [
+    'G2 three-hop chain middle WHERE count',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)-[:E]->(d) WHERE c.k = 3 RETURN count(*) AS c',
+  ],
+  [
+    'G3 OPTIONAL chain two hops count(c)',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN count(c) AS c',
+  ],
+  ['G4 var-length sum far', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN sum(b.n) AS s'],
+  ['G5 var-length grouped by start', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN a.k AS k, count(*) AS c'],
+  [
+    'G6 UNION ALL of two counts',
+    'MATCH (a:Q)-[:E]->(b) RETURN count(*) AS c UNION ALL MATCH (a:Q)-[:F]->(b) RETURN count(*) AS c',
+  ],
+  [
+    'G7 two-hop WHERE middle and far',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE b.k = 1 AND c.k = 2 RETURN count(*) AS c',
+  ],
+  [
+    'G8 two-hop start-keyed sum far',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS k, sum(c.n) AS s',
+  ],
+  [
+    'G9 two-hop edge WHERE count',
+    'MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w > 2 AND s.w > 2 RETURN count(*) AS c',
+  ],
+  ['G10 star two arms count', 'MATCH (b)<-[:E]-(a:Q)-[:E]->(c) RETURN count(*) AS c'],
+  [
+    'G11 two-hop DISTINCT far grouped',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS k, count(DISTINCT c) AS d',
+  ],
+  ['G12 three-hop count', 'MATCH (a:Q)-[:E]->()-[:E]->()-[:E]->(d) RETURN count(*) AS c'],
+  [
+    'G13 OPTIONAL hop then WHERE count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) WITH a, b WHERE b IS NULL RETURN count(*) AS c',
+  ],
+  [
+    'G14 two-hop max far ORDER BY page',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS k, max(c.n) AS m ORDER BY m DESC LIMIT 3',
+  ],
+  [
     'F1 CASE in WHERE count',
     'MATCH (a:Q)-[:E]->(b) WHERE CASE WHEN b.n > 100000 THEN true ELSE false END RETURN count(*) AS c',
   ],

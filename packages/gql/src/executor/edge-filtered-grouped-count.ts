@@ -33,6 +33,7 @@ import {
   refsOnlyVar,
   type ReachFn,
 } from './shortcuts.js';
+import { detectStartGroupedVarLengthCount } from './start-grouped-var-length.js';
 import { isNullish, propOf } from './values.js';
 
 export const detectEdgeFilteredGroupedCount = (clauses: readonly Clause[]): ReachFn | null => {
@@ -132,7 +133,12 @@ export const groupedHopOrEdgeFiltered = (
   clauses: readonly Clause[],
   open: boolean,
 ): ReachFn | null =>
-  open ? (detectGroupedHopCount(clauses) ?? detectEdgeFilteredGroupedCount(clauses)) : null;
+  open
+    ? (detectGroupedHopCount(clauses) ??
+      detectEdgeFilteredGroupedCount(clauses) ??
+      // Item 3294: a start-keyed quantified hop of depth <= 2.
+      detectStartGroupedVarLengthCount(clauses))
+    : null;
 
 /**
  * Item 3286: the same edge-filtered walk for a grouped AGGREGATE, `MATCH (a[:L])-[r:T]->(b[:M]) WHERE <reads only r>

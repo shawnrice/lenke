@@ -134151,6 +134151,87 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3294: SHIPPED (~7.2x warm, ~6.3x cold, TS GQL) + GQL batch G — a START-keyed quantified hop count of depth ≤ 2, `MATCH (a[:L])-[:T]->{m,n}(b[:M]) RETURN a.k, count(*)` (TRAIL or WALK, directed, one type, plain ends), as a per-start count with a self-loop trail term (`detectStartGroupedVarLengthCount`, `start-grouped-var-length.ts`, third in the `groupHopShortcut` helper): `MATCH (a:Q)-[:E]->{1,2}(b) RETURN a.k, count(*)` 1261-1290 ms -> 172-181 warm (1462-1508 -> 234-238 cold), at 200,000 vertices / fanout 8; identical answers. Batch G's row G5
+
+### THE COUNT
+
+Per start `s`, with `pass(v)` meaning that `v` carries the far label `M`:
+
+- `L0 = pass(s)`;
+- `L1` = the passing out-edges;
+- `L2` = Σ over out-edges of the far vertex's passing out-degree (memoized per vertex), − loops(s)·pass(s) under
+  TRAIL.
+
+THE TRAIL TERM: a length-2 walk reuses an edge exactly when `e' = e`. That needs `e` to be a self-loop at `s`, and the
+walk ends at `s`. Parallel edges are distinct positions and need no term (item 600). The rung is directed only, because
+`both` makes an edge reusable in reverse, which is `trailCorrectionAt`'s job.
+
+The far-keyed grouping is item 2984's level fold; the start-keyed one reached no rung.
+
+### AN ORACLE THAT WAS THE CODE UNDER TEST
+
+The first oracle, `… WITH a, b RETURN …`, is a pass-through `WITH`. `dropPassThroughWith` removes it, so the oracle
+reached THIS rung, and six of seven mutants passed, including dropping the trail term. With `WITH a, b, 1 AS one` the
+`WITH` stays, and the mutants fail.
+
+Items 3285 / 3286 used the same `WITH a, b` oracle, but their mutants failed in the dozens to hundreds, so there it
+reached the general path. The lesson is in the testing-discipline hub.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's helper)
+
+```text
+                                              PRE warm / cold          POST warm / cold
+    G5 {1,2} grouped by the start           1290.3/1462.1 1260.9/1508.4  172.4/237.7 180.8/233.9
+    G8 two-hop start-keyed sum (ctl)          55.4/292.0    51.7/301.4    50.0/302.4  50.4/285.3
+```
+
+The rest is the per-start `edgesOfTypes` generator and a `Map` memo. A CSR passing-degree array is the next step if
+the row returns.
+
+### TEETH (`start-grouped-var-length.test.ts`, new, 38 tests)
+
+The main grid is 3 modes (default, WALK, TRAIL) × 6 hops × 2 column orders. Each compares the ROUTE's own value and the
+full answer against the `WITH a, b, 1 AS one` oracle. The hops are:
+
+- `{1,2}`;
+- `{0,2}` with both labels;
+- reversed `{2,2}`;
+- `{0,1}`;
+- a second type;
+- a self-looped start that fails the far label.
+
+The fixture has self-loops (one vertex with two), parallel edges, and two-cycles. The rest:
+
+- a non-vacuity pin: WALK exceeds TRAIL;
+- six declines.
+
+| Mutant                                    | Failures |
+| ----------------------------------------- | -------- |
+| the trail term dropped                    | 12       |
+| L0 dropped                                | 12       |
+| WALK given the trail term                 | 6        |
+| `min` ignored for L1                      | 6        |
+| the far label ignored in the memo         | 6        |
+| the trail term unconditioned on `pass(s)` | 4        |
+| depth 3 admitted                          | 1        |
+
+The trail-term mutant first SURVIVED: no shape had a self-looped start failing the far label. One shape was added.
+
+### GQL BATCH G (census 3234 rows G1-G14, warm ms)
+
+```text
+   1266.6  G5 {1,2} grouped by the start                          TAKEN here (172-181)
+    247.2  G9 two-hop count, r.w > 2 AND s.w > 2                  OPEN (an edge filter on each hop)
+    137.0  G13 OPTIONAL hop, WITH … WHERE b IS NULL count         OPEN (an anti-join count)
+     86.6  (old G3) WITH DISTINCT b count
+   < 82    three-hop chain far / middle WHERE counts, OPTIONAL two-hop count(c), var-length sum, UNION ALL counts,
+           two-hop middle-and-far WHERE, two-hop start-keyed sum, star, two-hop DISTINCT far grouped, three-hop count,
+           two-hop max page
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9994 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3293: SHIPPED (~6x warm, cold level, TS GQL) + GQL batch F — item 3146's split one-hop count takes a top-level `OR` of start-only and far-only disjuncts (`startFarOrSplit`, `split-hop-count.ts`): `MATCH (a:Q)-[:E]->(b) WHERE a.k = 3 OR b.k = 3 RETURN count(*)` 127-134 ms -> 21-22 warm (175 -> 175-180 cold, level: item 3127's second-ask policy), at 200,000 vertices / fanout 8; identical counts. Batch F's row F7. Also NOT TAKEN: probe 10's `cyclicPath().count()` (below)
 
 ### WHY IT IS THE SAME COUNT
