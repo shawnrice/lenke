@@ -35,6 +35,11 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['M1 z.k min(r.w) (E3 twin)', 'MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, min(r.w) AS m'],
+  ['M2 a.k min(r.w)', 'MATCH (a:Q)-[r:F]->(z) RETURN a.k AS k, min(r.w) AS m'],
+  ['M3 z.k sum(r.w)', 'MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, sum(r.w) AS m'],
+  ['M4 z.k count(*)', 'MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, count(*) AS m'],
+  ['M5 min(r.w) ungrouped', 'MATCH (a:Q)-[r:F]->(z) RETURN min(r.w) AS m'],
   ['L1 label expr P&!Q count', 'MATCH (a:P&!Q) RETURN count(*) AS c'],
   ['L2 label P&Q count', 'MATCH (a:P&Q) RETURN count(*) AS c'],
   ['L3 WHERE a:Q count', 'MATCH (a:P) WHERE a:Q RETURN count(*) AS c'],

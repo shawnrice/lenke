@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3197: REFUTED x2, NO CODE — census 3190's E3 row `MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, min(r.w) AS m` (~45-58 ms) is ALREADY item 3014's rung (`detectEndKeyedEdgeAggregate`, edge-bucket walk), and neither lever on it pays: a direct `r.p` read is NEUTRAL, and walking the start bucket instead of the edge bucket is SLOWER (63 against 47)
+
+### WHAT WAS TRIED, IN ORDER
+
+1. **A new rung, `hop-edge-aggregate.ts`.** It walked the starts, interned keys with `valueInterner`, and finished
+   with `aggregateOverValues`, in `groupedHopAggregate`'s slot. It NEVER RAN: a run-time probe was silent, and
+   `compileLinear` showed the shape already set in `chainGroupedFoldLevels`, which `runLinear` consults first. That
+   slot holds item 3014's `detectEndKeyedEdgeAggregate`, the same question. The rung was deleted rather than
+   duplicated.
+2. **A direct `r.p` argument read.** `propOf(edge, key)` replaced binding the relationship variable and calling the
+   compiled closure per edge. A/B over three alternated rounds, each arm asserted by `grep -c directArg` (0 against
+   3), warm medians in ms:
+
+   ```text
+                        HEAD               POST
+       M1 z.k min(r.w)  43.5 49.9 67.3     46.7 52.3 43.0
+       M3 z.k sum(r.w)  39.3 41.1 51.1     41.6 38.8 53.1
+       M2 a.k min(r.w)  27.0 30.5 27.5     31.0 30.8 39.8
+   ```
+
+   NEUTRAL, inside this row's noise, so it was reverted.
+
+3. **Walking the START label's bucket** (each start's typed edges, about 133k) instead of the type's whole edge
+   bucket (about 400k, each tested for the start label). It was SLOWER: M1 63.3 against ~47, M3 58.0, M2 45.4. The
+   far vertices then arrive in scattered order, so the per-edge `propOf(far)` key reads miss the cache, and
+   edge-bucket order is the better access pattern. The fewer-edges intuition was wrong by locality. Reverted.
+
+### THE INSTRUMENT ERROR, RECORDED
+
+The first A/B of lever 2 used a path relative to the wrong directory. Every `cp` failed and both arms ran one build.
+The arm assertion caught it on the re-run. The identical-code arms spread 40-59 ms for M1, which is itself this row's
+noise floor.
+
+GATES. No code change (census rows M1-M5 kept in `packages/native/gql-census-3190.ts`). `bun run fmt:check` 0.
+
 ## Item 3196: SHIPPED (~5-10x warm, TS GQL) — an UNCONSTRAINED `count(*)` of a label EXPRESSION is counted by `matchesLabel` over the smallest bucket the expression requires (or every vertex), where `buildNodeCount` declined every non-plain label to the general path (`labelExprCount`, new `label-expr-count.ts`): `MATCH (a:P) WHERE NOT a:Q RETURN count(*)` 51-58 ms -> 7-14 warm (118-123 -> 65-73 cold), `(a:P&!Q)` 52-53 -> 9-13, `(a:P&Q)` 38-41 -> 4, at 200,000 vertices; identical counts. Census 3190's N1 row
 
 ### THE CHANGE (`shortcuts.ts` -> `label-expr-count.ts`)
@@ -134581,7 +134616,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
     197.8 / 238.3   E2 edge prop range count DISTINCT a        TAKEN item 3192 (89); ~~its EXISTS spelling (~410) OPEN~~ TAKEN item 3193 (88)
     110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           TAKEN item 3194 (18)
      72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   TAKEN item 3195 (52)
-     58.3 / 59.6    E3 min(r.w) by z.k
+     58.3 / 59.6    E3 min(r.w) by z.k                         REFUTED x2 item 3197 (item 3014's rung; noise 40-59)
      51.2 / 59.3    N1 NOT label count                         TAKEN item 3196 (10)
      45.6 / 52.5    G2 size(collect) by a.k
      40.6 / 70.4    E1 edge prop filter count
