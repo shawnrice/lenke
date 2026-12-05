@@ -37,6 +37,49 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['C1 node property sum', 'MATCH (a:Q) RETURN sum(a.n) AS s'],
+  ['C2 grouped node avg', 'MATCH (a:P) RETURN a.k AS k, avg(a.n) AS m'],
+  [
+    'C3 node count WHERE string CONTAINS',
+    "MATCH (a:P) WHERE a.s CONTAINS 'b' RETURN count(*) AS c",
+  ],
+  [
+    'C4 node ORDER BY two keys LIMIT',
+    'MATCH (a:Q) RETURN a.k AS k, a.n AS n ORDER BY k, n DESC LIMIT 10',
+  ],
+  [
+    'C5 hop count WHERE far IN list',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3] RETURN count(*) AS c',
+  ],
+  ['C6 hop DISTINCT far count', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'C7 two hops DISTINCT far count',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c) AS c',
+  ],
+  ['C8 hop far property DISTINCT values', 'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k'],
+  [
+    'C9 hop WHERE NOT edge exists',
+    'MATCH (a:Q)-[:E]->(b) WHERE NOT EXISTS { (b)-[:F]->() } RETURN count(*) AS c',
+  ],
+  [
+    'C10 hop grouped count ORDER BY count DESC LIMIT',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.k AS k, count(*) AS c ORDER BY c DESC LIMIT 5',
+  ],
+  ['C11 undirected hop count', 'MATCH (a:Q)-[:E]-(b) RETURN count(*) AS c'],
+  ['C12 undirected hop grouped sum', 'MATCH (a:Q)-[:E]-(b) RETURN a.k AS k, sum(b.n) AS s'],
+  ['C13 hop edge-prop grouped max', 'MATCH (a:Q)-[r:E]->(b) RETURN a.k AS k, max(r.w) AS m'],
+  [
+    'C14 three-pattern triangle-ish count',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'C15 CASE inside sum after hop',
+    'MATCH (a:Q)-[:E]->(b) RETURN sum(CASE WHEN b.n > 100000 THEN 1 ELSE 0 END) AS s',
+  ],
+  [
+    'C16 hop collect DISTINCT size',
+    'MATCH (a:Q)-[:E]->(b) RETURN size(collect(DISTINCT b.k)) AS c',
+  ],
   [
     'B17 OPTIONAL two hops grouped count (2979 ctl)',
     'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(c) RETURN a.k AS k, count(c) AS m',

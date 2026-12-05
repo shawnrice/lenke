@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3272: SHIPPED (~10.7x warm, TS GQL) + GQL census batch C — a ONE-hop UNDIRECTED start-keyed grouped fold (`MATCH (a:Q)-[:E]-(b) RETURN a.k, sum(b.n)`) rides item 3125's undirected chain level, admitted alone only where item 3096's tally has declined (`chainShapeOf`'s new `loneUndirected`, passed when `minHops === 1`): 560-578 ms -> 52-55 warm, 579-583 -> 495-505 cold (the first run builds the undirected CSR tables), at 200,000 nodes / fanout 8; identical rows (multisets). Batch C's row C12
+
+### WHY IT IS THE SAME ANSWER
+
+Item 3125 built the undirected level to match the general path: an edge is one match per orientation, and a
+self-loop is ONE match. That was probed again here (one loop plus one plain edge: `WHERE a = b` counts 1, the total
+3). Item 3125 refused a LONE undirected level only so that item 3096's one-hop tally, with its pinned first-seen
+group order, kept its shapes.
+
+`compileLinear` passes `minHops = 1` to the start-keyed fold only when BOTH one-hop grouped rungs decline (item
+3019's gate, which item 3096's tally sits under). So the fold now takes exactly the undirected shapes nothing else
+answered, such as a grouped `sum` / `avg` / `max`. The grouped `count(*)` keeps its rung, and a test pins that the
+fold slot declines it. GQL row order is the multiset contract: the shapes taken here had no rung, hence no pinned
+order.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    undirected hop grouped sum                  577.7/583.2 559.6/579.4   54.5/494.9 51.8/504.5
+    undirected hop count (ctl, its own rung)     27.7/62.1   28.2/61.4    28.1/67.7  27.4/59.0
+    directed hop grouped max (ctl, same fold)    49.8/286.6  51.7/284.0   51.3/289.2 54.8/277.5
+```
+
+### TEETH (`undirected-start-fold.test.ts`, new, 5 tests)
+
+- Three shapes, each comparing the ROUTE slot and the full run with the general path's answer, which carries an extra
+  `collect(b.n)` column:
+  - `sum`;
+  - `avg` + `count(b.n)`;
+  - `max` with a far label.
+- The fixture: two self-loops, a parallel pair, an `F` edge, null and missing values.
+- A non-vacuity pin: the fixture's self-loops are matched.
+- The grouped `count(*)` stays off the fold slot (item 3096's).
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| a lone undirected level never admitted | 4        |
+
+### BATCH C (census 3234 rows C1-C16, warm ms)
+
+```text
+   1742.3  MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN count(*)   OPEN (a cyclic join: the triangle question)
+    541.5  undirected hop grouped sum                                     TAKEN here (52-55)
+     93.9  hop edge-property grouped max (r.w)
+   < 70    node sum / grouped avg / CONTAINS count / two-key ORDER BY LIMIT, hop IN-list count, DISTINCT far counts,
+           DISTINCT far values, NOT EXISTS count, grouped count page, undirected count, CASE sum, collect DISTINCT size
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9413 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3271: SHIPPED (~5.4x, TS GQL) — item 2929's extremum recurrence takes STRING `min` / `max`, BY RANK: the reached far vertices' strings are replaced by their rank among the distinct strings (sorted by the general fold's own `compareValues`), the `Float64Array` recurrence runs unchanged, and the winning rank reads back as its string (`string-extrema.ts`, wired into `detectChainStartGroupedFold`'s far pass): `MATCH (a:Q)-[:E]->(b) RETURN a.k, min(b.s)` 353-354 ms -> 64-67 (573-580 -> 298-308 cold), at 200,000 nodes / fanout 8; identical rows (multisets). Batch B's row B11
 
 ### WHY IT IS THE SAME ANSWER

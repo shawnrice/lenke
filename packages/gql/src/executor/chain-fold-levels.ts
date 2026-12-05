@@ -2661,7 +2661,9 @@ export const detectChainStartGroupedFold = (
     return null;
   }
 
-  const shape = chainShapeOf(withoutWhere(m), minHops);
+  // Item 3272: a lone UNDIRECTED hop too, where `minHops` is 1: `compileLinear` passes 1 only when both one-hop grouped
+  // rungs (item 3096's undirected tally among them) declined, so the shapes they answer keep their routes.
+  const shape = chainShapeOf(withoutWhere(m), minHops, minHops === 1);
 
   if (shape === null) {
     return null;

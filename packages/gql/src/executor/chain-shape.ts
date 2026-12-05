@@ -110,7 +110,12 @@ export type ChainShape = {
  * Depth is a POLICY about which rung should serve a width, not a fact about whether the pattern is
  * a plain chain — which is what this function is for.
  */
-export const chainShapeOf = (m: Clause, minSegments = 2): ChainShape | null => {
+export const chainShapeOf = (
+  m: Clause,
+  minSegments = 2,
+  // Item 3272: admit ONE undirected hop, for a caller that runs only where item 3096's tally has declined.
+  loneUndirected = false,
+): ChainShape | null => {
   if (
     m.kind !== 'match' ||
     m.optional ||
@@ -162,7 +167,11 @@ export const chainShapeOf = (m: Clause, minSegments = 2): ChainShape | null => {
 
   // Item 3125: an UNDIRECTED level only in a chain of two segments or more. One undirected hop belongs to item 3096's
   // tally, whose first-seen group order is a pinned contract the level walks (vertex order) do not keep.
-  if (levels.length < 2 && levels.some((l) => l.type.startsWith(UNDIRECTED_MARK))) {
+  if (
+    !loneUndirected &&
+    levels.length < 2 &&
+    levels.some((l) => l.type.startsWith(UNDIRECTED_MARK))
+  ) {
     return null;
   }
 
