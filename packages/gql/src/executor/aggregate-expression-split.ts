@@ -131,7 +131,12 @@ const replaceAggregates = (e: Expr, aggs: Agg[]): Expr | undefined => {
 export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly Clause[] => {
   const [m, ret, ...more] = clauses;
 
-  if (more.length > 0 || m?.kind !== 'match' || ret?.kind !== 'return') {
+  // Item 3251: an aggregating WITH followed by more clauses splits the same way: [MATCH, WITH(keys, bare aggregates),
+  // WITH(keys, expressions), …rest]. The rest is untouched, and the second WITH produces the same columns under the same
+  // names. A WITH carrying its own WHERE declines (its filter would read the expressions).
+  const viaWith = ret?.kind === 'with' && more.length > 0 && ret.where === undefined;
+
+  if (m?.kind !== 'match' || !((ret?.kind === 'return' && more.length === 0) || viaWith)) {
     return clauses;
   }
 
@@ -220,5 +225,5 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
     },
   };
 
-  return [m, w, { ...ret, projection: { ...projection, items } }];
+  return [m, w, { ...ret, projection: { ...projection, items } }, ...more];
 };

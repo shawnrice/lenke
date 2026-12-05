@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3251: SHIPPED (~80x, TS GQL) — the aggregate split takes an aggregating WITH followed by more clauses: `[MATCH, WITH k, f(agg), …rest]` -> `[MATCH, WITH k, agg, WITH k, f(…), …rest]`: `MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m)` 4955-4975 ms -> 60-65, at 200,000 nodes / fanout 8; identical answers. Census 3234's row Y5
+
+### WHY IT IS THE SAME PIPELINE
+
+The second WITH produces the same columns under the same names as the original WITH, so every clause after it reads
+the same rows. Item 3249's group keys, 3250's alias-only page and the whitelist (with 3248's non-raising CASE) apply
+unchanged. A WITH carrying its own WHERE declines, because its filter would read the computed expressions; a DISTINCT
+WITH was already refused.
+
+### MEASURED (census rows alone, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                       PRE            POST
+    WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m)   4955.3 4974.9     65.0 60.0
+    WITH a.k AS k, count(*) AS c RETURN sum(c) (ctl)   19.4   20.0     19.5 19.3
+```
+
+### TEETH (`aggregate-expression-split.test.ts`, 2 tests added, 20 in all)
+
+- Three pipelines are split and answer as the `[expr][0]` spelling does:
+  - a grouped `avg * 2` then `max`;
+  - a grouped `2 * count(*)` then an ordered RETURN;
+  - an ungrouped ratio then `m + 1`.
+- A WITH with a WHERE declines.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| a WITH WHERE admitted         | 1        |
+| the following clauses dropped | 1        |
+| WITH never admitted           | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3250: SHIPPED (~145x, TS GQL) + a pipeline census batch — the aggregate split keeps an ORDER BY / SKIP / LIMIT whose sort keys are bare OUTPUT ALIASES on the split RETURN: `MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s ORDER BY s DESC LIMIT 5` 2885-2917 ms -> 19.7-20.8, the bare grouped sort's 19-20, at 200,000 nodes / fanout 8; identical ordered rows
 
 ### WHY ONLY OUTPUT-ALIAS KEYS
@@ -134181,7 +134215,7 @@ alone: ORDER BY" pin is replaced by those two declines plus an admitted case.
 ### THE PIPELINE BATCH (census 3234 rows Y1-Y10, warm ms)
 
 ```text
-    4968.9  WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m)       OPEN (a wrapped aggregate in a WITH: the split reads RETURN only)
+    4968.9  WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m)       TAKEN item 3251 (62)
     2859.9  grouped 2 * count(*) ORDER BY s DESC LIMIT 5          TAKEN here (20)
      131.0  grouped count(DISTINCT c) + 1                          (the bare form reads 124: at its rung)
     < 60    WITH grouped filter / sum, sum / count ratio, size(collect)

@@ -281,4 +281,36 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
       expect([...query(g, text)]).toEqual([...query(g, oracle)]);
     }
   });
+
+  test('item 3251: an aggregating WITH followed by more clauses is split, and the pipeline answers the same', () => {
+    for (const [text, oracle] of [
+      [
+        'MATCH (a:P)-[:E]->(b) WITH a.k AS k, avg(b.n) * 2 AS m RETURN max(m) AS x',
+        'MATCH (a:P)-[:E]->(b) WITH a.k AS k, [avg(b.n) * 2][0] AS m RETURN max(m) AS x',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, 2 * count(*) AS s RETURN k, s ORDER BY k',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, [2 * count(*)][0] AS s RETURN k, s ORDER BY k',
+      ],
+      [
+        'MATCH (a:P) WITH sum(a.n) / count(*) AS m RETURN m + 1 AS x',
+        'MATCH (a:P) WITH [sum(a.n) / count(*)][0] AS m RETURN m + 1 AS x',
+      ],
+    ]) {
+      const clauses = clausesOf(text);
+      const oracleClauses = clausesOf(oracle);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect(splitAggregateExpressions(oracleClauses)).toBe(oracleClauses);
+      expect([...query(g, text)]).toEqual([...query(g, oracle)]);
+    }
+  });
+
+  test('item 3251: a WITH carrying its own WHERE is left alone', () => {
+    const clauses = clausesOf(
+      'MATCH (a:P)-[:E]->(b) WITH a.k AS k, avg(b.n) * 2 AS m WHERE m > 1 RETURN count(*) AS x',
+    );
+
+    expect(splitAggregateExpressions(clauses)).toBe(clauses);
+  });
 });
