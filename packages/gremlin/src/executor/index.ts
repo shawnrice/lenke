@@ -109,6 +109,7 @@ import {
 } from './node-values.js';
 import { optionalHopValues } from './optional-hop-values.js';
 import { pathHopValues } from './path-hop-values.js';
+import { normalizeProjectSelectValues } from './project-select-values.js';
 import {
   fusableProjectedGroupCount,
   groupCountShortcut,
@@ -3150,7 +3151,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                         normalizeOrderBeforeReducer(
                                           normalizeValuesIsToHas(
                                             normalizeAggregateCapUnfold(
-                                              normalizeLocalLimitOneBeforeCount(plan),
+                                              normalizeLocalLimitOneBeforeCount(
+                                                normalizeProjectSelectValues(plan),
+                                              ),
                                             ),
                                           ),
                                         ),

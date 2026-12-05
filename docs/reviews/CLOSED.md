@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3262: SHIPPED (~100x, TS Gremlin) — `<pure element prefix>.project(a).by(k).select(a)` is normalized to `values(k)` (`normalizeProjectSelectValues`, `project-select-values.ts`, outermost in `normalizePlanForRun`), so the values rungs answer it: `out().project(a).by(n).select(a).sum()` 529-563 ms -> 5-6 (558-577 -> 188-199 cold), at 200,000 vertices / fanout 8; identical answers. Probe 6's row V6
+
+### WHY IT IS THE SAME STREAM (probed before writing it)
+
+`project(a).by(k)` emits one map per element: `{a: props[k]}` when the element OWNS `k`, a stored null included, and `{}`
+otherwise. `select(a)` emits the map's `a` and drops a map without it. So each element yields `props[k]` exactly when it
+carries `k`, which is `values(k)`. A list value stays whole either way.
+
+A key inherited from `Object.prototype` DIFFERS: `values('toString')` gave four nulls, the `project` / `select` nothing.
+That is the settled prototype-key class, so such a key declines.
+
+`select` carries `pop: 'last'` by DEFAULT, and the first cut, demanding a bare `select`, never fired (517 ms). On a map
+key the default is the plain read; `first` and `all` decline.
+
+The other guards:
+
+- one key and one plain key `by`;
+- no `as` anywhere in the plan;
+- no path reader;
+- a `pure` prefix with no `values`, so the frontier is elements (`values` on a scalar raises at plan time, a `project`
+  does not).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    out().project(a).by(n).select(a).sum()   528.6/557.9 563.0/577.2   5.9/199.2 5.0/188.0
+    out().project(a, b).by(n).by(k).count() (ctl)  0.1/1.9  0.1/1.9    0.1/2.0   0.1/2.0
+```
+
+### TEETH (`project-select-values.test.ts`, new, 5 tests)
+
+- Four shapes, each checking the folded plan and the full run against an `identity()`-between oracle. The fixture has
+  nulls, lists and missing keys, and edges with and without `w`.
+  - a hop;
+  - a count;
+  - an edge `sum`;
+  - an `E()` `max`.
+- Declines:
+  - a prototype key;
+  - a tag before;
+  - two keys;
+  - another select key;
+  - an injected scalar;
+  - a `values` prefix;
+  - a path reader;
+  - a tag AFTER (conservative).
+
+| Mutant                     | Failures                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------- |
+| the prototype guard off    | 1                                                                                           |
+| the tag guard off          | 1 (survived until the tag-after decline was pinned: a tag before is already outside `pure`) |
+| the select key match off   | 1                                                                                           |
+| a scalar frontier admitted | 1                                                                                           |
+| purity off                 | 1                                                                                           |
+| the wrong key              | 2                                                                                           |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8919 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3261: SHIPPED (~190x, TS Gremlin) + a sixth spelling probe — `<hops>.as(a).<hop H>.where(neq(a)).count()` is Σ walks(v) · #{H's results from v that are not v} (`tagNeqCount`, `tag-neq-count.ts`, in the `degreeWhereCount` chain): `out().as(a).in().where(neq(a)).count()` 2874-2877 ms -> 14-17 (2854-2883 -> 395 cold), at 200,000 vertices / fanout 8; identical counts. Probe 6's row V18
 
 ### WHY IT IS THE SAME COUNT
@@ -134210,7 +134270,7 @@ Two further tests:
                                                          depth one as a rewrite). Recorded, not re-raised.
    2925.6  out().as(a).in().where(neq(a)).count()        TAKEN here (14-17)
     650.6  out().group().by(k).by(values(n).fold())      OPEN (output-heavy: a list per group)
-    583.2  out().project(a).by(n).select(a).sum()        OPEN
+    583.2  out().project(a).by(n).select(a).sum()        TAKEN item 3262 (5-6)
     232.4  out().values(n).order().tail(3)               OPEN
    < 72    group by max / label count, path count, order desc limit, both-both dedup, edge mean / has count,
            outE.inV sum, values dedup, two-hop max, id dedup, label groupCount, two-hop groupCount
