@@ -119,6 +119,7 @@ import {
   hasSubquery,
 } from './expr-analysis.js';
 import { foldFixedPathLength } from './fixed-path-length.js';
+import { flattenNestedExists } from './flatten-nested-exists.js';
 import { inlineForInCount } from './for-in-count.js';
 import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
@@ -3343,6 +3344,8 @@ export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Claus
 const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3164: FIRST, so every pass and rung below sees `EXISTS { p }` where `COUNT { p } > 0` was written.
   normalizeCountSubqueryTest,
+  // Item 3298: a nested one-hop EXISTS is one two-hop WALK EXISTS, before any EXISTS rung reads the shape.
+  flattenNestedExists,
   // Item 3193: right after it, so `COUNT { (a)-[r]->() WHERE f } > 0` reaches it as `EXISTS` too: a one-hop edge-filtered
   // EXISTS under `count(*)` becomes item 3192's `count(DISTINCT a)` shape.
   normalizeExistsEdgeCount,

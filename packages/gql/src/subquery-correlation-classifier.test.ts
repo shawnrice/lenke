@@ -35,7 +35,9 @@ const randomGraph = (seed: number): Graph => {
   const rnd = (n: number): number => {
     x = (x * 1103515245 + 12345) % 2147483648;
 
-    return x % n;
+    // The HIGH bits: an LCG mod 2^31's low bits have a tiny period, and `x % n` on them made 1395 of 1400 edges `F`
+    // and left ZERO E two-paths in all 40 graphs (item 3298 measured it; CLAUDE.md's degenerate-fixture rule).
+    return Math.floor(x / 65536) % n;
   };
 
   for (let i = 0; i < 30; i += 1) {

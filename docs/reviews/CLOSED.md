@@ -134151,6 +134151,84 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3298: SHIPPED (~24x warm, ~2.2x cold, TS GQL) — a nested one-hop `EXISTS { P1 WHERE EXISTS { P2 [WHERE W] } }` is one two-hop WALK `EXISTS { P1·P2 [WHERE W] }`, anywhere under AND / OR / NOT in a MATCH `WHERE` (`flattenNestedExists`, `flatten-nested-exists.ts`, the 2nd of 38 `PASSES`): `MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c:Q) } } RETURN count(*)` 354-355 ms -> 14.6-15.3 warm (504-509 -> 224-242 cold), at 200,000 vertices / fanout 8; identical answers. Batch F's row F2, slowed by item 3296's correctness fix. ALSO: a DEGENERATE TEST FIXTURE in item 3296's committed test, fixed here, and item 3295's TRAIL claim corrected
+
+### WHY IT IS THE SAME TEST
+
+The outer subquery holds when some match of `P1` has some match of `P2` from its `b`, which is exactly when the
+concatenated pattern has a match. The hops sit in SEPARATE subqueries, so they may be one edge (a self-loop). The
+concatenation is therefore `mode: 'walk'`.
+
+The pass requires:
+
+- each pattern ONE plain hop (no quantifier, no path variable), so neither loses a trail constraint of its own;
+- `P2`'s start a bare re-reference of `P1`'s END variable;
+- no other `WHERE` on `P1`.
+
+The new node copies the original's correlation record (items 3296 / 3297).
+
+### TRAIL IS NOT ENFORCED ON A FIXED-LENGTH PATTERN — ITEM 3295'S CLAIM WAS WRONG
+
+On one vertex with one self-loop, `MATCH TRAIL (a)-[:E]->(b)-[:E]->(c) RETURN count(*)` answers 1, the same as WALK.
+ISO TRAIL forbids the reused edge, so this may be a CONFORMANCE QUESTION for the owner, and it is surfaced as one.
+
+Item 3295 read the parser's `mode: 'trail'` as the semantics and wrote that a WALK-only product "would have
+overcounted". The general path counts walks, so that sentence is struck. Its refutation (no faster) stands.
+
+This pass writes `walk` explicitly, so it stays right if TRAIL is ever enforced. A structural test pins the mode.
+
+### A DEGENERATE FIXTURE, AND IT WAS ALREADY COMMITTED
+
+The random-graph generator in this test and in item 3296's `subquery-correlation-classifier.test.ts` read an LCG mod
+2^31 as `x % n`, which uses its LOW bits. Their period is tiny. Across 40 graphs, 1395 of 1400 edges were `F` and there
+was ZERO E two-path.
+
+It showed up here as an inner-`WHERE` mutant surviving even `c.n = 9`. Both files now take `Math.floor(x / 65536) % n`:
+1288 two-paths, 351 F edges, all 10 `n` values. Item 3296's mutants got sharper on the fixed fixture: the "old
+behaviour" mutant went from 3 to 5 failures, and "record empty" from 2 to 5.
+
+This is CLAUDE.md's "count the DISTINCT endpoints of a new fixture" rule, and the fixture was not counted.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    F2 nested EXISTS count                   354.7/508.8 354.0/504.2   15.3/223.5 14.6/242.1
+    B8 EXISTS with property grouped (ctl)     55.6/92.7   51.2/90.1    53.0/99.6  51.3/87.7
+```
+
+### TEETH (`flatten-nested-exists.test.ts`, new, 8 tests)
+
+- Six shapes, each checked for the REWRITE, with the oracle checked to be left alone, and the answer over 40 random
+  graphs (self-loops, parallel edges, two types). The oracle is `AND true` inside the outer subquery's `WHERE`, which
+  the pass declines; counting rows would compare the pass with itself. The shapes are:
+  - EXISTS;
+  - NOT EXISTS with a reversed inner hop;
+  - inside an OR, grouped, with an inner WHERE;
+  - a cycle back to an outer variable;
+  - a projection;
+  - a selective inner WHERE.
+- A one-vertex self-loop case with a structural `walk` pin.
+- Six declines:
+  - two hops in P1;
+  - an inner start other than `b`;
+  - a labelled re-reference;
+  - a quantifier;
+  - two inner patterns (in one test);
+  - and more.
+
+| Mutant                              | Failures                        |
+| ----------------------------------- | ------------------------------- |
+| the correlation mark dropped        | 3                               |
+| the inner WHERE dropped             | 2 (0 on the degenerate fixture) |
+| the walk mode dropped               | 1                               |
+| a labelled re-reference admitted    | 1                               |
+| a multi-hop P1 admitted             | 1                               |
+| the re-reference variable unchecked | 1                               |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10022 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3297: SHIPPED (~19x warm, ~8.6x cold, TS GQL) — `MATCH M OPTIONAL MATCH P WITH <vars> WHERE b IS NULL RETURN count(*)`, `b` first bound by `P`, is `MATCH M WHERE NOT EXISTS { P } RETURN count(*)` (`optionalNullAntiJoinCount`, `optional-null-anti-join.ts`, a 37th `PASSES` entry after `collectUnwindCount`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) WITH a, b WHERE b IS NULL RETURN count(*)` 129-134 ms -> 6.6-6.9 warm (181-191 -> 21-22 cold), at 200,000 vertices / fanout 8; identical counts. Batch G's row G13
 
 ### WHY THE COUNT IS THE SAME
@@ -134296,9 +134374,7 @@ The count was Σ over middle vertices `b` of near(b) × far(b) − loops(b):
 - far(b): its passing U-edges on the far side;
 - loops(b): under TRAIL, the self-loops that are a choice for both hops.
 
-A FINDING ON THE WAY: the parser sets `mode: 'trail'` even on a FIXED-length pattern. So `r` and `s` must be different
-edges, and a product rung needs the shared-self-loop term. A WALK-only reading would have overcounted every self-loop
-whose edge passes both tests.
+~~A FINDING ON THE WAY: the parser sets `mode: 'trail'` even on a FIXED-length pattern. So `r` and `s` must be different edges, and a product rung needs the shared-self-loop term. A WALK-only reading would have overcounted every self-loop whose edge passes both tests.~~ WRONG, corrected at item 3298: the parser sets `mode: 'trail'`, but the engine does NOT enforce TRAIL on a fixed-length pattern (even an explicit `MATCH TRAIL` counts a reused self-loop), so the general path counts WALKS and no shared-self-loop term applies.
 
 ### WHY IT DID NOT MOVE
 
