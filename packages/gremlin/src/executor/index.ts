@@ -2681,6 +2681,36 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3231: a bare `barrier()` RIGHT BEFORE a bare global reducer (`count`, `sum`, `min`, `max`, `mean`, `fold`) is
+ * removed. `barrierStep` collects the stream and replays it UNCHANGED, and the reducer after it is itself a barrier that
+ * drains everything, so neither the values nor the order upstream work happens in can differ. The barrier hid every
+ * reducer rung: `out().barrier().count()` read 193 ms against `out().count()`'s ~0 at 200,000 vertices / fanout 8. It
+ * runs FIRST in `normalizePlanForRun`, so every later pass sees the plan without it.
+ */
+const BARRIER_REDUCERS = new Set(['count', 'sum', 'min', 'max', 'mean', 'fold']);
+
+export const normalizeBarrierBeforeReducer = (plan: Plan): Plan => {
+  const { steps } = plan;
+
+  if (!steps.some((s) => s.kind === 'barrier')) {
+    return plan;
+  }
+
+  const next = steps.filter((s, i) => {
+    const after = steps[i + 1];
+
+    return !(
+      s.kind === 'barrier' &&
+      after !== undefined &&
+      BARRIER_REDUCERS.has(after.kind) &&
+      bareStep(after)
+    );
+  });
+
+  return next.length === steps.length ? plan : rewritten(plan, next);
+};
+
+/**
  * A bare `path()` RIGHT BEFORE a global `count()` is removed (item 2955): `path()` maps each traverser to exactly one
  * path, so the count of paths IS the count of traversers. `out()x3.path().count()` built 3.2M path objects to
  * return one number (1108 ms); without them it is the count shortcut's closed form. Native did this at item 2659.
@@ -2967,7 +2997,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                           normalizeMapOneToLocal(
                             normalizeAggregateCapCount(
                               normalizeEdgeSourceDedup(
-                                normalizeFlatMapInline(normalizePureSideEffect(plan)),
+                                normalizeFlatMapInline(
+                                  normalizePureSideEffect(normalizeBarrierBeforeReducer(plan)),
+                                ),
                               ),
                             ),
                           ),

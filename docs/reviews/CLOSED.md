@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3231: SHIPPED (>1000x, TS Gremlin) — a bare `barrier()` right before a bare global reducer (`count`, `sum`, `min`, `max`, `mean`, `fold`) is removed (`normalizeBarrierBeforeReducer`, FIRST in `normalizePlanForRun`): `V().out(E).barrier().count()` 192-197 ms -> 0.0 warm (193-196 -> 1.9-2.2 cold), at 200,000 vertices / fanout 8; identical answers. Probe 3's row Q4
+
+### WHY IT IS THE SAME ANSWER
+
+`barrierStep` collects the stream and replays it UNCHANGED, for any value type. The reducer after it is itself a
+barrier that drains everything, so neither the values nor the order upstream work happens in can differ. A local
+reducer, or a barrier before any other step, is left alone. The pass runs first, so every later pass sees the plan
+without the barrier.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                   PRE warm / cold        POST warm / cold
+    out().barrier().count()      192.2/193.0 196.7/195.9   0.0/1.9  0.0/2.2
+    out().values(n).sum() (ctl)    5.3/218.4   5.3/201.7   6.0/252.4 5.2/199.9
+```
+
+### TEETH (`packages/gremlin/src/executor/barrier-before-reducer.test.ts`, new, 7 tests)
+
+- Six reducers (`count`, `sum`, `max`, `min`, `mean`, `fold`) against an `identity()` between the barrier and the
+  reducer, over missing keys and stored nulls. Each asserts the run-normalized plan has no barrier and the oracle
+  keeps its own.
+- Declines: a local count, and a barrier before `values`.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| any following step       | 7        |
+| the pass not wired       | 6        |
+| a local reducer admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8828 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3230: SHIPPED (~14x warm, ~2x cold, TS Gremlin) — `<pure prefix>.label().dedup().count()` is the number of KEYS of `<prefix>.label().groupCount()`, which item 3150's element tally answers (`labelDedupeCountSplit`, `skip-count.ts`, in `wholePlanShortcut`): `V().out(E).label().dedup().count()` 550-590 ms -> 37-41 warm (645-653 -> 266-418 cold), level with the groupCount itself, at 200,000 vertices / fanout 8; identical counts. Probe 3's row Q10
 
 ### WHY IT IS THE SAME NUMBER
@@ -134282,7 +134315,7 @@ The trailing `is` had hidden every reducer rung.
     508.8  out().order().by(n).count()               OPEN (does by(n) filter a vertex without n?)
     288.4  out().values(n).fold().sum(local)         OPEN
     247.5  out().values(n).max().is(gt(0))           TAKEN here (5.4)
-    195.1  out().barrier().count()                   OPEN
+    195.1  out().barrier().count()                   TAKEN item 3231 (0.0)
     186.5  out().count().is(gt(0))                   TAKEN here (0.1)
     < 18   tail, range, limit, fold().count(local), mean, min, both, inE, outE().inV(), dedup, fold().unfold()
 ```
