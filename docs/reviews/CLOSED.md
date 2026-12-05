@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3289: SHIPPED (~63x warm, ~14x cold, TS Gremlin) + a tenth spelling probe — `<hops>.choose(values(k).is(P)[.is(Q)…], A[, B]).count()` takes item 3258's weighted arm count, its test read as the gates `hasKey(k)` + `has(k, P)…` (`testAsGates`, `choose-arm-count.ts`): `out().choose(values(n).is(gt(100000)), out(), in()).count()` 3396-3399 ms -> 53-55 warm (3439-3448 -> 240-266 cold), at 200,000 vertices / fanout 8; identical counts. Probe 10's row Z4
+
+### WHY THE GATES ARE THE TEST
+
+`choose` only asks whether its test YIELDS. `values(k).is(P)` yields exactly when two things hold:
+
+- the vertex owns `k` (`values`' own `k in props`);
+- `props[k]` matches `P`.
+
+That is item 3255's `has(k, P)`, plus `hasKey(k)`, because `has` may keep a vertex MISSING `k`: a `neq` matches
+`undefined`, while `values(k)` yields nothing. The `neq` test shape pins exactly that. Several `is` steps become several
+`has` gates.
+
+A key `Object.prototype` carries is left alone (the settled prototype-key class). Any other test is unchanged, and
+`chooseArmCount` declines it as before.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                              PRE warm / cold          POST warm / cold
+    out().choose(values(n).is(gt(100000)), out(), in())     3399.4/3448.3 3396.0/3438.6  53.2/265.7 54.7/239.8
+    out().out().values(n).sum() (ctl)                          6.9/214.3     6.7/191.5   7.0/201.8  7.1/213.2
+```
+
+### TEETH (`choose-values-is-count.test.ts`, new, 6 tests)
+
+- Four shapes, comparing the ROUTE's own value and the full run against an `identity()`-suffixed test (declined):
+  - `gt`, with `out` / `in` arms;
+  - `neq` (a missing key must take `else`);
+  - `within`, with no `else`;
+  - two `is` steps, with a `values` arm.
+- A non-vacuity pin.
+- Declines: a prototype key, and two keys.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| a non-`is` tail admitted  | 4        |
+| the `hasKey` gate dropped | 1        |
+| only the first `is` kept  | 1        |
+| the prototype guard off   | 1        |
+| two keys admitted         | 1        |
+
+### THE TENTH PROBE (census 3214 rows Z1-Z14, warm ms)
+
+```text
+   7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        OPEN (a map per walk; count = walks whose a and b both own n?)
+   4330.0  out().out().cyclicPath().count()                         OPEN (2-hop walks revisiting a vertex)
+   3364.2  out().choose(values(n).is(gt(100000)), out(), in())      TAKEN here (53-55)
+   3245.8  out().out().tail(5).values(n)                            OPEN (the LAST five walks: walk order is the answer)
+   2332.6  out().local(out().limit(2)).count()                      OPEN (Σ walks · min(2, outdeg))
+     53.1  out().group().by(k).by(values(n).sum())
+   < 31    skip(5) count, dedup().by(k) count, values mean, values max, where(out.count.is) count, inE.outV count,
+           dedup.values sum, has(n, gt).in count
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9926 / 0; gremlin 9076 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3288: SHIPPED (~28x warm, ~12x cold, TS GQL) — `MATCH <P> WITH <keys>, collect(v) AS xs FOR x IN xs RETURN count(*)` is `MATCH <P> RETURN count(*)` when `v` is a node of the required MATCH (`collectUnwindCount`, `collect-unwind-count.ts`, a 36th `PASSES` entry after `withDistinctVarCount`): 282-297 ms -> 10-11 warm (325-344 -> 25-31 cold), at 200,000 vertices / fanout 8; identical counts. Batch E's row E6, its last open one; batch E is exhausted
 
 ### WHY THE COUNT IS THE SAME

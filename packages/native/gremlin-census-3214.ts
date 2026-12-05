@@ -4,6 +4,8 @@
 // warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
 import { Graph } from '@lenke/core';
 import {
+  cyclicPath,
+  outV,
   match,
   skip,
   bothV,
@@ -105,6 +107,52 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['Z1 out().skip(5).count()', () => t(V(), out('E'), skip(5), count())],
+  ['Z2 out().out().cyclicPath().count()', () => t(V(), out('E'), out('E'), cyclicPath(), count())],
+  [
+    'Z3 out().as(a).out().as(b).select(a,b).by(n).count()',
+    () => t(V(), out('E'), as_('a'), out('E'), as_('b'), select('a', 'b').by('n'), count()),
+  ],
+  [
+    'Z4 out().choose(values(n).is(gt(100000)), out(), in()).count()',
+    () =>
+      t(V(), out('E'), choose(t(values('n'), is(gt(100000))), t(out('E')), t(in_('E'))), count()),
+  ],
+  [
+    'Z5 out().out().dedup().by(k).count()',
+    () => t(V(), out('E'), out('E'), dedupe().by('k'), count()),
+  ],
+  ['Z6 out().values(n).mean()', () => t(V(), out('E'), values('n'), mean())],
+  ['Z7 out().out().values(n).max()', () => t(V(), out('E'), out('E'), values('n'), max())],
+  [
+    'Z8 out().local(out().limit(2)).count()',
+    () => t(V(), out('E'), local(t(out('E'), limit(2))), count()),
+  ],
+  ['Z9 out().out().tail(5).values(n)', () => t(V(), out('E'), out('E'), tail(5), values('n'))],
+  [
+    'Z10 out().where(out().count().is(gt(8))).count()',
+    () => t(V(), out('E'), where(t(out('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'Z11 out().group().by(k).by(values(n).sum())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), sum())),
+      ),
+  ],
+  ['Z12 out().inE().outV().count()', () => t(V(), out('E'), inE('E'), outV(), count())],
+  [
+    'Z13 out().out().dedup().values(n).sum()',
+    () => t(V(), out('E'), out('E'), dedupe(), values('n'), sum()),
+  ],
+  [
+    'Z14 out().has(n, gt(100000)).in().count()',
+    () => t(V(), out('E'), has('n', gt(100000)), in_('E'), count()),
+  ],
   ['Y1 out().flatMap(out()).count()', () => t(V(), out('E'), flatMap(t(out('E'))), count())],
   ['Y2 out().map(out().count()).sum()', () => t(V(), out('E'), map(t(out('E'), count())), sum())],
   [

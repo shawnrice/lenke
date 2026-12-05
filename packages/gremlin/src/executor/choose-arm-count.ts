@@ -51,6 +51,39 @@ const armCountOf = (plan: Plan | undefined, graph: Graph): ((v: Vertex) => numbe
   return degree === undefined ? undefined : (v) => degree(v) ?? Number.NaN;
 };
 
+/**
+ * Item 3289: a `values(k).is(P)[.is(Q)…]` test as vertex gates. `choose` only asks whether the test YIELDS, and it
+ * yields exactly when the vertex owns `k` (`values`' own `k in props`) and `props[k]` matches every predicate — the
+ * `has(k, P)` of item 3255's argument, plus `hasKey(k)` because `has` may keep a vertex MISSING `k` (a `neq` matches
+ * `undefined`) where `values(k)` yields nothing. A key `Object.prototype` carries is left alone (the settled
+ * prototype-key class: `in` sees it, `hasKey` may not). Any other test is returned as written.
+ */
+const testAsGates = (steps: readonly Step[]): readonly Step[] => {
+  const [first, ...rest] = steps;
+
+  if (
+    first?.kind !== 'values' ||
+    first.keys.length !== 1 ||
+    !bare(first, ['keys']) ||
+    first.keys[0] in Object.prototype ||
+    rest.length === 0 ||
+    !rest.every((s) => s.kind === 'is' && bare(s, ['pred']))
+  ) {
+    return steps;
+  }
+
+  const [key] = first.keys;
+
+  return [
+    { kind: 'hasKey', keys: [key] },
+    ...rest.map((s): Step => ({
+      kind: 'has',
+      key,
+      pred: (s as Extract<Step, { kind: 'is' }>).pred,
+    })),
+  ];
+};
+
 /** `degree-where-count.ts`'s `denseWeights`, passed in (as `chooseConstantSum` takes `vertexTestOf`): no import cycle. */
 type DenseWeights = (
   graph: Graph,
@@ -82,7 +115,7 @@ export const chooseArmCount = (
   const hops = head.next === hopEnd ? [] : hopsOf(plan, head.next, hopEnd);
   const yes = armCountOf(choose.thenPlan, graph);
   const no = armCountOf(choose.elsePlan, graph);
-  const gates = choose.test.steps.map(vertexGateOf);
+  const gates = testAsGates(choose.test.steps).map(vertexGateOf);
 
   if (
     hops === undefined ||
