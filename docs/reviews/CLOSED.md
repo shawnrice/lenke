@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3204: SHIPPED (~1.5x zero-hop, ~1.1x after a hop, TS Gremlin) — item 3063's CSR existence-with-filters test is offered BY SLOT (`passingNeighbourSlots` / `slotTestOf`, `degree-where-count.ts`), so the zero-hop slot pass and the walk-weight loop skip a `slotOf.get(v)` Map lookup per vertex: `V().filter(out(E).has(k, 1)).count()` 33-36 ms -> 22-24 warm, its `where` spelling 35-40 -> 22-24, `out().where(out().has(k,1)).count()` 39-41 -> 35-36, at 200,000 vertices / fanout 8; identical counts. Census 3199's `filter` row
+
+### THE CHANGE
+
+- `passingNeighbourTest` (item 3063) took a VERTEX and mapped it to its slot with `slotOf.get(v)`.
+  - In the walk-weight loop that turned a slot already in hand into a vertex and back.
+  - In the zero-hop count it was a `Map` lookup per vertex, most of the row.
+- The slot-level core is now `passingNeighbourSlots`, and the vertex wrapper calls it.
+- `slotTestOf` generalizes item 3203's hook: the warm-table degree test, else this existence test. Its tables are built
+  by `vertexTestOf` anyway, so no new cold cost.
+- Both the zero-hop lone-`where` / `filter` slot pass and the walk-weight dense loop now use it. A degree-shaped plan
+  never reaches the existence arm (`vertexDegreeTestOf` is asked first, as `vertexTestOf` orders them).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                 PRE warm / cold        POST warm / cold
+    filter(out().has(k,1)).count()              33.2/207.5  35.6/200.6   21.8/193.8  23.8/205.2
+    where(out().has(k,1)).count()               39.5/211.5  35.2/217.9   22.1/206.7  24.3/186.3
+    out().where(out().has(k,1)).count()         41.3/257.3  38.7/219.1   36.1/208.7  34.9/206.6
+    out().values(n).sum()  (ctl)                 5.0/186.5   6.2/202.8    5.0/229.9   5.2/201.8
+```
+
+### TEETH (the existing suites: `degree-where-count`, `hop-has-existence`, `sub-plan-existence`, `existence-chain-count`, `where-haskey-count`, items 3202 / 3203's)
+
+| Mutant                                                                | Failures |
+| --------------------------------------------------------------------- | -------- |
+| the slot test always true                                             | 122      |
+| the slot test reading the first table only (`both` loses its in side) | 30       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+ALSO PRICED this tick, not taken:
+
+- `out().group().by(k).by(values(n).sum())` (43-48 ms) is on its fused rung: item 2940 / 136002 measured this shape
+  at 50, and its `by(count())` twin reads 33.
+- The census label `out().groupCount().by(k)` was a typo for `group().by(k)` (vertex LISTS, 533 ms of output). It is
+  relabelled.
+
 ## Item 3203: SHIPPED (~4x after a hop, ~25x zero-hop, warm; TS Gremlin) — a DEGREE filter `where|filter(<hop>.count().is(p))` reads the warm chain tables' SLOT LENGTHS (`denseDegreeTest`, `degree-where-count.ts`), in item 3016's walk-weight loop and as a zero-hop slot pass: `V().out(E).where(in(E).count().is(gt(8))).count()` 39.6-39.7 ms -> 9.3-9.6 warm, `where(in(E).count().is(gt(8))).count()` 51-53 -> 1.6-2.1, its out-degree twin 17-18 -> 1.5-2.5, at 200,000 vertices / fanout 8; identical counts. Census 3199's row
 
 ### WHY THE IN-DEGREE TEST WAS THE SLOW ONE
@@ -134412,8 +134452,8 @@ branch order cannot show.
      52.6 / 61.9    outE().values(w).sum()
      43.8 / 40.5    or(has(k,1), has(n,lt(10))).count()                 TAKEN item 3202 (8)
      43.6 / 64.2    out().where(in().count().is(gt(8))).count()       TAKEN item 3203 (9.5)
-     43.4 / 60.1    out().group().by(k).by(values(n).sum())
-     36.7 / 36.4    filter(out().has(k,1)).count()
+     43.4 / 60.1    out().group().by(k).by(values(n).sum())            PRICED item 3204 (fused rung; count twin 33)
+     36.7 / 36.4    filter(out().has(k,1)).count()                     TAKEN item 3204 (23)
     < 30            project(d).by(out().count()).select(d).max(), map(out().count()).sum(), where(out().count().is(0)),
                     choose(has(k), out(), in()), local(out().limit(1)), hasLabel(Q).out().values(n).min(), values(k).min(),
                     inE().outV().dedup(), out().values(k).mean(), within / between / not / neq filters, order().limit,

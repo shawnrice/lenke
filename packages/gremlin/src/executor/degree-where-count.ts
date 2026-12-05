@@ -128,7 +128,19 @@ const vertexTestOf = (
  * per-type bucket order and a multi-label edge appended once per label (which item 3061 could not accept for a sum)
  * change nothing here. `both` reads both directions. A vertex the tables do not know falls back to the per-edge test.
  */
-const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex) => boolean) => {
+/**
+ * Item 3204: the CSR existence-with-filters test (item 3063) by SLOT, with the tables' slot index and list. A caller that
+ * already holds a slot (the walk-weight loop, the zero-hop slot pass) skips `slotOf.get(v)`, a `Map` lookup per vertex
+ * that was most of `where(out().has(k, 1)).count()`'s 35 ms at 200,000 vertices.
+ */
+const passingNeighbourSlots = (
+  check: HopHasExistence,
+  graph: Graph,
+): {
+  test: (slot: number) => boolean;
+  slotOf: ReadonlyMap<Vertex, number>;
+  vtx: readonly Vertex[];
+} => {
   const { kind, labels } = check.hop;
   const tables = [kind !== 'in', kind !== 'out']
     .map((on, i) => (on ? chainCsrFor(graph, i === 0, labels) : undefined))
@@ -151,13 +163,7 @@ const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex
     return pass[s] === 1;
   };
 
-  return (v) => {
-    const slot = slotOf.get(v);
-
-    if (slot === undefined) {
-      return hasPassingNeighbour(v, check);
-    }
-
+  const test = (slot: number): boolean => {
     for (const { memo } of tables) {
       const { flat, off, len } = memo;
 
@@ -170,6 +176,38 @@ const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex
 
     return false;
   };
+
+  return { test, slotOf, vtx };
+};
+
+const passingNeighbourTest = (check: HopHasExistence, graph: Graph): ((v: Vertex) => boolean) => {
+  const { test, slotOf } = passingNeighbourSlots(check, graph);
+
+  return (v) => {
+    const slot = slotOf.get(v);
+
+    return slot === undefined ? hasPassingNeighbour(v, check) : test(slot);
+  };
+};
+
+/**
+ * Item 3204: a filter sub-plan as a SLOT test, when one is available: item 3203's degree test (warm tables only) or
+ * item 3063's existence-with-filters test (whose tables `vertexTestOf` builds anyway). `undefined` otherwise.
+ */
+const slotTestOf = (
+  plan: Plan,
+  graph: Graph,
+): { test: (slot: number) => boolean; vtx: readonly Vertex[] } | undefined => {
+  const degree = denseDegreeTest(plan, graph);
+
+  if (degree !== undefined) {
+    return degree;
+  }
+
+  const passing =
+    vertexDegreeTestOf(plan, graph) === undefined ? hopThenHasExistence(plan) : undefined;
+
+  return passing === undefined ? undefined : passingNeighbourSlots(passing, graph);
 };
 
 /**
@@ -499,7 +537,7 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const lone = steps.length === head.next + 2 ? steps[head.next] : undefined;
   const slotTest =
     (lone?.kind === 'where' || lone?.kind === 'filter') && 'plan' in lone
-      ? denseDegreeTest(lone.plan, graph)
+      ? slotTestOf(lone.plan, graph)
       : undefined;
 
   if (slotTest !== undefined) {
@@ -667,7 +705,7 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     const { vtx, ways } = dense;
 
     // Item 3203: a degree filter reads the tables' slot lengths when they are warm, not each vertex's adjacency boxes.
-    const slotTest = denseDegreeTest(filter.plan, graph)?.test;
+    const slotTest = slotTestOf(filter.plan, graph)?.test;
 
     for (let slot = 0; slot < vtx.length; slot += 1) {
       if (

@@ -77,6 +77,24 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 const t = traversal;
 const rows: [string, () => unknown][] = [
   [
+    'H2 out().where(out().has(k,1)).count()',
+    () => t(V(), out('E'), where(t(out('E'), has('k', 1))), count()),
+  ],
+  ['H1 where(out().has(k,1)).count()', () => t(V(), where(t(out('E'), has('k', 1))), count())],
+  ['G1 out().group().by(k).by(count())', () => t(V(), out('E'), group().by('k').by(t(count())))],
+  [
+    'G2 out().group().by(k).by(values(n).max())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), max())),
+      ),
+  ],
+  ['G3 out().group().by(k) (vertex lists)', () => t(V(), out('E'), group().by('k'))],
+  [
     'D4 where(out().count().is(gt(8))).count()',
     () => t(V(), where(t(out('E'), count(), is(gt(8)))), count()),
   ],
