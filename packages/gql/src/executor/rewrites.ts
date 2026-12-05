@@ -66,6 +66,7 @@ import {
   detectChainProjection,
 } from './chain-projection.js';
 import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
+import { collectUnwindCount } from './collect-unwind-count.js';
 import { constantSumAsCount } from './constant-sum-count.js';
 import type { CClause, CLinear, CMergeUpdate, CNode, CSeedHint, HintMap } from './core.js';
 import {
@@ -3350,6 +3351,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   dropPassThroughWith,
   // Item 3236: `WITH DISTINCT v RETURN count(*)` over non-optional matches is `RETURN count(DISTINCT v)`.
   withDistinctVarCount,
+  // Item 3288: `WITH <keys>, collect(v) AS xs FOR x IN xs RETURN count(*)` over a required MATCH node is its row count.
+  collectUnwindCount,
   // Item 3209: a non-aggregating WITH filtered then counted becomes the MATCH's own filtered count. After
   // `dropPassThroughWith`, which leaves a filtered WITH alone, and before the passes that read the folded WHERE.
   inlineWithFilterCount,

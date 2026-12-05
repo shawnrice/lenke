@@ -134151,6 +134151,78 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3288: SHIPPED (~28x warm, ~12x cold, TS GQL) — `MATCH <P> WITH <keys>, collect(v) AS xs FOR x IN xs RETURN count(*)` is `MATCH <P> RETURN count(*)` when `v` is a node of the required MATCH (`collectUnwindCount`, `collect-unwind-count.ts`, a 36th `PASSES` entry after `withDistinctVarCount`): 282-297 ms -> 10-11 warm (325-344 -> 25-31 cold), at 200,000 vertices / fanout 8; identical counts. Batch E's row E6, its last open one; batch E is exhausted
+
+### WHY THE COUNT IS THE SAME
+
+A required match binds `v` to a node on every row, so `collect(v)` drops nothing. Each group's list therefore holds
+exactly that group's rows, and `FOR` emits one row per element. The total is Σ over the groups of their sizes, which is
+the match's row count whatever the keys partition by.
+
+With no rows:
+
+- a keyed `WITH` makes no group;
+- a key-less one makes one EMPTY list.
+
+`FOR` emits nothing either way, so the count is 0, the bare match's answer.
+
+The pass requires:
+
+- a four-clause query, first clause a non-OPTIONAL MATCH;
+- keys that are bare variables or properties;
+- a `WITH` with no `WHERE`, page, sort, `DISTINCT`, `GROUP BY` or `HAVING`;
+- one non-DISTINCT `collect` of a MATCH node variable, under the alias `FOR` unwinds, with no ordinality;
+- a `RETURN` of one bare `count(*)`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    E6 collect then FOR count               296.6/344.4 281.6/325.1   10.6/24.6 10.0/30.7
+    E4 two aggregates grouped (ctl)          51.1/277.7  47.6/285.3   45.6/275.9 48.7/279.1
+```
+
+### TEETH (`packages/gql/src/collect-unwind-count.test.ts`, new, 22 tests)
+
+- Eight admitted shapes, each checked for the REWRITE and the answer against the same query with `WHERE true` on its
+  `WITH` (which the pass declines):
+  - keyed and key-less;
+  - a property key;
+  - a filtered match;
+  - two hops;
+  - a comma pattern;
+  - two shapes with no rows.
+- Twelve declines, checked as the identity.
+- The four declines whose answer genuinely DIFFERS from the match count are pinned as differing:
+  - a four-clause OPTIONAL;
+  - another OPTIONAL;
+  - `DISTINCT`;
+  - a property.
+- A non-vacuity pin.
+
+All three decline cases that `parse` could have rejected do parse (checked), so the test's parse fallback skipped
+nothing.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the `WITH`'s `WHERE` admitted   | 9        |
+| OPTIONAL admitted               | 2        |
+| DISTINCT admitted               | 2        |
+| a non-variable collect admitted | 2        |
+| ordinality admitted             | 1        |
+| the alias unchecked             | 1        |
+| expression keys admitted        | 1        |
+| the `RETURN` item unchecked     | 1        |
+
+**The OPTIONAL mutant first SURVIVED.** The only OPTIONAL case had five clauses, which the length test declines first.
+A four-clause `OPTIONAL MATCH (b:Nope) …` was added: it counts 0 against the bare OPTIONAL count's 1.
+
+`collects === 1` against `>= 1` is an EQUIVALENT mutant: a second collect needs a second alias, and the alias test
+refuses that.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9926 / 0; gremlin 9070 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3287: SHIPPED (~1.5x warm, ~1.3x cold, TS GQL) — a START-keyed grouped hop count whose clause `WHERE` reads ONLY the far end evaluates it once per far vertex (memoized, `memoFarPasses` via `startCounter`, `grouped-hop.ts`) and adds each start's passing count once: `MATCH (a:Q)-[:E]->(b) WHERE b.s ENDS WITH '1' RETURN a.k, count(*)` 151-156 ms -> 105-106 warm (187-201 -> 144-147 cold), at 200,000 vertices / fanout 8; rows identical IN ORDER. Batch E's row E8
 
 ### THE CHANGE
@@ -134343,7 +134415,7 @@ The rest:
 ### GQL BATCH E (census 3234 rows E1-E17, warm ms)
 
 ```text
-    298.9  E6 collect then FOR count                              OPEN (a per-start list built and unwound)
+    298.9  E6 collect then FOR count                              TAKEN item 3288 (10-11)
     296.6  E13 r.w > 2 grouped sum(b.n)                           TAKEN item 3286 (137-151)
     241.1  E17 r.w > 2 grouped count                              TAKEN here (73-75)
     155.5  E8 b.s ENDS WITH '1' grouped count                     TAKEN item 3287 (105)
