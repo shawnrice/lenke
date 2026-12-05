@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3205: SHIPPED (~4x, TS GQL) — `MATCH (a…) WHERE [NOT] EXISTS { (a)-[r:T]->(z) WHERE f(r) } RETURN count(*)` takes item 3192's per-start runner from the `chainStarCount` slot, which `runLinear` consults BEFORE `countShortcut` (`detectEdgeExistsCount`, `edge-exists-distinct.ts`, through `extraStarCount`): `NOT EXISTS { (a)-[r:E]->() WHERE r.w > 2 }` 406-421 ms -> 101-110 warm (456-485 -> 117-120 cold), at 200,000 vertices / fanout 8; identical counts. Item 3193's OPEN `NOT EXISTS` lead
+
+### THE CHANGE
+
+Item 3193 had found that a rung for this shape in the `laterChainFolds` slot never RAN: `countShortcut` answers a
+node-only match with a subquery `WHERE` (its slot list shows only `countShortcut`) and evaluates the subquery per
+start. The `chainStarCount` slot is consulted first, so the rung goes there.
+
+- `NOT EXISTS` is the starts minus the hits. It cannot stop early on a start with no passing edge, which is why it
+  reads ~100 against `EXISTS`'s ~86.
+- The un-aliased `EXISTS` (which item 3193's pass refuses, since it needs the alias) lands here too.
+- So does `COUNT { … } = 0`, which item 3164's pass normalizes to `NOT EXISTS`.
+
+A REGRESSION, CAUGHT BY THE CONTROLS AND FIXED. The first cut routed item 3192's `count(DISTINCT a)` rung through the
+new shared `passingStarts` runner as well. Its rows read 102-107 ms against 82-89, consistently in both rounds: two
+callers on one runner's call sites (executor-edits-perturb). That rung keeps its own loop, with a comment saying why;
+re-measured at 86-89.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    NE1 NOT EXISTS { r.w > 2 } count(*)     416.0/469.8 410.4/456.0   106.2/119.1 101.4/118.4
+    NE2 EXISTS { r.w > 2 } count(*) AS c     85.7/112.8  87.0/118.5    85.9/116.6  88.6/118.0
+    E2 r.w > 2 count(DISTINCT a)  (ctl)      88.1/115.0  90.3/117.2    85.8/116.5  88.5/116.8
+    S6 avg node  (ctl)                        5.6/19.0    5.7/18.7     4.4/19.4    4.7/18.5
+```
+
+### TEETH (`packages/gql/src/edge-exists-count.test.ts`, new, 7 tests)
+
+- Five shapes against a vacuous `AND a IS NOT NULL` on the outer `WHERE` (refused, so `countShortcut` answers),
+  asserting that the rung took one and declined the other:
+  - `NOT EXISTS` with a clause filter, and with an inline one;
+  - the un-aliased `EXISTS`;
+  - an inward hop to a labelled far end, inside `MATCH`;
+  - an untyped hop from an inline-property start.
+- `COUNT { … } = 0` agrees.
+- Four refusals: a raising filter, a labelled inner start, two hops, and an uncorrelated subquery.
+
+| Mutant                            | Failures (with items 3192 / 3193's suites) |
+| --------------------------------- | ------------------------------------------ |
+| `starts` not counted per start    | 5                                          |
+| `NOT` ignored                     | 4                                          |
+| a labelled inner start admitted   | 1                                          |
+| an uncorrelated subquery admitted | 1                                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9254 / 0; gremlin 8735 / 0; native `bun test`
+3051 / 0. `bun run fuzz` 57 / 0, but the differential fuzzer again LOGGED a first-attempt seed that its retry passed:
+seed 1527586107. Two queries, both `OPTIONAL MATCH (t)-[:E]->(n WHERE (… AND …))`, where TS answers rows and native
+raises `E_INVALID_VALUE`. It is the same `AND` evaluation-order family as item 3196's seed 1285684534 and the OPEN
+owner decision, and it cannot reach this change (a node-only `count(*)` under `[NOT] EXISTS`). No Rust change.
+
 ## Item 3204: SHIPPED (~1.5x zero-hop, ~1.1x after a hop, TS Gremlin) — item 3063's CSR existence-with-filters test is offered BY SLOT (`passingNeighbourSlots` / `slotTestOf`, `degree-where-count.ts`), so the zero-hop slot pass and the walk-weight loop skip a `slotOf.get(v)` Map lookup per vertex: `V().filter(out(E).has(k, 1)).count()` 33-36 ms -> 22-24 warm, its `where` spelling 35-40 -> 22-24, `out().where(out().has(k,1)).count()` 39-41 -> 35-36, at 200,000 vertices / fanout 8; identical counts. Census 3199's `filter` row
 
 ### THE CHANGE
@@ -134681,8 +134733,8 @@ as if it had been written that way.
 A RUNG WAS TRIED FIRST AND NEVER RAN. A `detectEdgeExistsCount` in the `laterChainFolds` slot (with a `NOT EXISTS`
 complement) was admitted at compile time: a probe printed every admission condition true. But a run-time probe never
 fired, because an earlier `runLinear` rung answers a node-only match with an EXISTS `WHERE` before that slot, and that
-list is at its complexity budget. The rung was reverted rather than shipped dead. `NOT EXISTS` has no
-`count(DISTINCT)` spelling, so it stays OPEN.
+list is at its complexity budget. The rung was reverted rather than shipped dead. ~~`NOT EXISTS` has no
+`count(DISTINCT)` spelling, so it stays OPEN.~~ TAKEN at item 3205 (from the `chainStarCount` slot, 413 -> 104).
 
 ONLY:
 

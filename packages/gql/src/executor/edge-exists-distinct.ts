@@ -171,6 +171,56 @@ const startsOf = (
   );
 };
 
+type Segmented = NonNullable<ReturnType<typeof segmentOf>>;
+
+/** Everything the runner needs: the outer start (for the starts), the hop, and the edge filter. */
+type Spec = {
+  pattern: Pattern;
+  cstart: Shape['cm']['patterns'][number]['start'];
+  segment: Segmented;
+  pred: Expr;
+};
+
+/** How many starts there are, and how many have at least one passing edge (each stopping at its first). */
+const passingStarts = (
+  graph: Graph,
+  params: Params,
+  spec: Spec,
+): { starts: number; hits: number } => {
+  const { pattern, cstart, segment, pred } = spec;
+  const { rel, r, z, types } = segment;
+  const test = compileExpr(pred);
+  const out = rel.direction === 'out';
+  const farLabel = z.label;
+  const binding = new Map<string, unknown>();
+  const env: EvalEnv = { binding, params, graph };
+  const fast = numericEdgeTest(pred, r, params);
+  let starts = 0;
+  let hits = 0;
+
+  for (const v of startsOf(graph, pattern, cstart, params)) {
+    starts += 1;
+
+    for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
+      let kept: boolean;
+
+      if (fast === undefined) {
+        binding.set(r, e);
+        kept = test(env) === true;
+      } else {
+        kept = fast(e);
+      }
+
+      if (kept && (farLabel === undefined || matchesLabel(out ? e.to : e.from, farLabel))) {
+        hits += 1;
+        break;
+      }
+    }
+  }
+
+  return { starts, hits };
+};
+
 export const detectEdgeExistsDistinct = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -184,19 +234,21 @@ export const detectEdgeExistsDistinct = (
   }
 
   const { m, ret, cm, cret } = shape;
-  const { rel, r, a, z, types } = segment;
-  const pred = filterOf(m.where, rel.where, r);
+  const pred = filterOf(m.where, segment.rel.where, segment.r);
 
-  if (pred === undefined || !countsDistinctStart(ret.projection, a)) {
+  if (pred === undefined || !countsDistinctStart(ret.projection, segment.a)) {
     return null;
   }
 
+  const { rel, r, z, types } = segment;
   const test = compileExpr(pred);
   const cstart = cm.patterns[0].start;
   const out = rel.direction === 'out';
   const farLabel = z.label;
   const [{ name }] = cret.projection.items;
 
+  // ITS OWN LOOP, not `passingStarts` (item 3205): routing this rung through the shared runner put two callers on its
+  // call sites and read 102-107 ms against 82-89 here, a megamorphic-site cost (executor-edits-perturb).
   return (graph: Graph, params) => {
     const binding = new Map<string, unknown>();
     const env: EvalEnv = { binding, params, graph };
@@ -222,5 +274,91 @@ export const detectEdgeExistsDistinct = (
     }
 
     return [{ [name]: total }];
+  };
+};
+
+/** A bare single-row `RETURN count(*)`. */
+const countsStar = (projection: Shape['ret']['projection']): boolean => {
+  const [item] = projection.items;
+  const e = item?.expr;
+
+  return (
+    projection.items.length === 1 &&
+    !projection.distinct &&
+    projection.groupBy === undefined &&
+    projection.having === undefined &&
+    (projection.orderBy?.length ?? 0) === 0 &&
+    projection.skip === undefined &&
+    projection.limit === undefined &&
+    e?.kind === 'func' &&
+    e.name === 'count' &&
+    e.star
+  );
+};
+
+/**
+ * Item 3205: `MATCH (a…) WHERE [NOT] EXISTS { [MATCH] (a)-[r:T]->(z) WHERE <reads only r> } RETURN count(*)`, the
+ * starts with (or, under `NOT`, without) a passing edge, by item 3192's per-start runner. Item 3193 normalized the
+ * aliased EXISTS form onto `count(DISTINCT a)` and found that a rung for it in the `laterChainFolds` slot never ran:
+ * `countShortcut` answers a node-only match with a subquery `WHERE` first. So this sits in the `chainStarCount` slot,
+ * which `runLinear` consults BEFORE `countShortcut`. `NOT EXISTS` had no `count(DISTINCT)` spelling and stayed there:
+ * `NOT EXISTS { (a)-[r:E]->() WHERE r.w > 2 }` read 409 ms at 200,000 vertices / fanout 8, the subquery per start.
+ *
+ * The subquery's start must be the outer variable itself with no label / properties / `WHERE` of its own (the
+ * correlation, nothing more), and the `exists` node must carry only its pattern and `WHERE`. The filter is admitted by
+ * item 3192's gates (`truthCannotRaise`, reads only `r`).
+ */
+export const detectEdgeExistsCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const shape = onePatternMatchReturn(clauses, compiled);
+
+  if (shape === null) {
+    return null;
+  }
+
+  const { m, ret, cm, cret } = shape;
+  const [pattern] = m.patterns;
+  const negated = m.where?.kind === 'not';
+  const ex = m.where?.kind === 'not' ? m.where.expr : m.where;
+
+  if (
+    ex?.kind !== 'exists' ||
+    Object.keys(ex).some((k) => k !== 'kind' && k !== 'patterns' && k !== 'where') ||
+    ex.patterns.length !== 1 ||
+    pattern.segments.length !== 0 ||
+    pattern.pathVar !== undefined ||
+    needsGeneralMatcher(pattern) ||
+    !countsStar(ret.projection)
+  ) {
+    return null;
+  }
+
+  const [inner] = ex.patterns;
+  const segment = segmentOf(inner);
+  const innerStartBare =
+    inner.start.label === undefined &&
+    (inner.start.properties?.length ?? 0) === 0 &&
+    inner.start.where === undefined;
+  const pred = segment === undefined ? undefined : filterOf(ex.where, segment.rel.where, segment.r);
+
+  if (
+    segment === undefined ||
+    pred === undefined ||
+    pattern.start.variable === undefined ||
+    inner.start.variable !== pattern.start.variable ||
+    !innerStartBare
+  ) {
+    return null;
+  }
+
+  const spec: Spec = { pattern, cstart: cm.patterns[0].start, segment, pred };
+  const [{ name }] = cret.projection.items;
+
+  return (graph: Graph, params) => {
+    const { starts, hits } = passingStarts(graph, params, spec);
+
+    return [{ [name]: negated ? starts - hits : hits }];
   };
 };

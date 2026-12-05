@@ -35,6 +35,18 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'NE1 NOT EXISTS edge filter count',
+    'MATCH (a:P) WHERE NOT EXISTS { (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
+  ],
+  [
+    'NE2 EXISTS edge filter count (3193)',
+    'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
+  ],
+  [
+    'NE3 NOT EXISTS plain hop count',
+    'MATCH (a:P) WHERE NOT EXISTS { (a)-[:E]->() } RETURN count(*) AS c',
+  ],
   ['K1 clause WHERE r.w = 2 count', 'MATCH (a:P)-[r:F]->(z) WHERE r.w = 2 RETURN count(*) AS c'],
   ['K2 unlabelled start r.w = 2', 'MATCH (a)-[r:F WHERE r.w = 2]->(z) RETURN count(*) AS c'],
   ['K3 hop count no filter', 'MATCH (a:P)-[r:F]->(z) RETURN count(*) AS c'],

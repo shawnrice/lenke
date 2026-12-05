@@ -94,6 +94,7 @@ import {
 import { detectCountShortcut } from './count-shortcut.js';
 import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
+import { detectEdgeExistsCount } from './edge-exists-distinct.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
@@ -3568,7 +3569,9 @@ const extraStarCount = (
 
   return (
     (opened === null ? null : detectChainStarCount(opened, clauses)) ??
-    detectHopCompareCount(fast, clauses)
+    detectHopCompareCount(fast, clauses) ??
+    // Item 3205: a node-only match under `[NOT] EXISTS { <one edge-filtered hop> }`, ahead of `countShortcut`.
+    declineAsUndefined(detectEdgeExistsCount(fast, clauses))
   );
 };
 
