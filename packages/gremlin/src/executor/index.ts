@@ -127,7 +127,7 @@ import {
   type Traverser,
   unwrap,
 } from './runtime.js';
-import { skipCountSplit } from './skip-count.js';
+import { constantSumSplit, skipCountSplit } from './skip-count.js';
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
@@ -4366,6 +4366,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   absenceSplit(planned, run, graph) ??
   // Item 3170: `skip(n).count()` as the prefix's count less n.
   skipCountSplit(planned, run, graph) ??
+  // Item 3214: `constant(c).sum()` as `c` times the prefix's count.
+  constantSumSplit(planned, run, graph) ??
   // Item 3188: a one-hop walk's last n traversers, read backwards.
   hopTail(planned, graph, runContextFor);
 

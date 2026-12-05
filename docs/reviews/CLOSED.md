@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3214: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — `<pure prefix>.constant(c).sum()` is `c` times the prefix's count, and `[null]` for an empty prefix (`constantSumSplit`, `skip-count.ts`, in `wholePlanShortcut` beside item 3170's `skipCountSplit`): `V().out(E).constant(1).sum()` 193-200 ms -> 0.1 warm (184-186 -> 1.7 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/gremlin-census-3214.ts`
+
+### THE CHANGE
+
+`constant(c)` maps every traverser to `c`, so the sum is `c` added once per traverser: `c · count`.
+
+- The prefix count goes through `run`, so whatever rung counts it does. That is item 3170's pattern; a raising prefix
+  declines, and the general path raises the same error.
+- An EMPTY prefix sums to `[null]` here, as item 3186 probed.
+- It is EXACT ONLY for a safe-integer `c`, not `-0`, with a safe-integer product. A fractional `c` declines even when
+  the product is an integer: a float `c` added one at a time is not exact in general.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                   PRE warm / cold        POST warm / cold
+    out().constant(1).sum()      193.2/185.7 200.2/183.6   0.1/1.7   0.1/1.7
+    out().values(n).sum()  (ctl)   5.8/184.8   5.2/189.1   5.4/211.9  5.7/190.9
+```
+
+### TEETH (`packages/gremlin/src/executor/constant-sum-split.test.ts`, new, 7 tests)
+
+- Five shapes against an `identity()` between `constant` and `sum` (refused, so the generic path sums each
+  traverser), asserting that the split took one and declined the other:
+  - `c = 1` after a hop;
+  - `c = 3` on a labelled start;
+  - `c = -2` after a hop and a `has`;
+  - `c = 0`;
+  - an EMPTY prefix (`[null]`).
+- Declines for `0.5`, a string and `-0`.
+- `0.5` over an EVEN-count prefix (14).
+
+| Mutant                                     | Failures                                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| the constant ignored (answering the count) | 3                                                                                                |
+| an empty prefix answering 0                | 1                                                                                                |
+| a fractional constant admitted             | 1 (it SURVIVED until the even-count case: over an odd count the product check refused it anyway) |
+
+### THE NEW CENSUS (each row alone; warm / cold ms)
+
+```text
+    170.1 / 177.1   out().constant(1).sum()                              TAKEN here (0.1)
+    122.1 / 130.1   hasLabel(Q).out().hasLabel(Q).values(n).sum()        OPEN
+     67.7 / 63.9    E().has(w, 3).count()                                OPEN
+     65.5 / 58.6    local(out().values(n).sum()).max()                   OPEN
+     52.3 / 67.5    outE().has(w, gt(2)).count()                         OPEN
+     36.9 / 48.6    out().groupCount().by(label)
+     26.8 / 24.5    properties(k).count()
+    < 21            where(degree).values(n).sum(), group().by(k).by(out().count()), label().groupCount(),
+                    order().by(n, desc).limit(3), constant(1).sum(), outE().inV().values(n).max(),
+                    out().values(n).is(gt).count(), values(n).is(gt).count(), hasNot(k).count(),
+                    out().out().out().count(), in().in().count(), repeat(out()).times(3).count(), id().count(), E().count()
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8742 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3213: PRICED, DEFERRED — census 3206's A2 `MATCH (a:Q)-[:F]->(b:P) RETURN avg(b.n - a.n)` (73 ms) is `hopAggregate`'s projection evaluating an argument that reads BOTH ends; its far-only twin `avg(b.n)` reads 22 on the same route. The lever sits in item 1446 / 1447 / 1636's megamorphism-sensitive row builder, so it is recorded with its evidence rather than rushed. Census 3206 is EXHAUSTED
 
 ### THE ROUTE AND THE GAP

@@ -77,3 +77,54 @@ export const skipCountSplit = (
     ? [Math.max(0, c - n)]
     : undefined;
 };
+
+/**
+ * Item 3214: `<pure prefix>.constant(c).sum()` is `c · <prefix>.count()`, and `[null]` for an EMPTY prefix (a `sum` of no
+ * values is null here, probed at item 3186), with the prefix count taken by whatever rung counts it. `constant(c)` maps
+ * every traverser to `c`, so the sum is `c` added once per traverser. EXACT ONLY for a safe-integer `c` (not `-0`) with
+ * a safe-integer product: anything else declines to the general path. `out().constant(1).sum()` walked every traverser
+ * (170 ms at 200,000 vertices / fanout 8) where `out().count()` takes a rung at ~0.
+ */
+export const constantSumSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const [constant, sum] = steps.slice(-2);
+  const prefix = steps.slice(0, -2);
+  const c = constant?.kind === 'constant' ? constant.value : undefined;
+
+  if (
+    sum?.kind !== 'sum' ||
+    !bare(sum) ||
+    constant?.kind !== 'constant' ||
+    typeof c !== 'number' ||
+    !Number.isSafeInteger(c) ||
+    Object.is(c, -0) ||
+    prefix.length === 0 ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  let out: unknown[];
+
+  try {
+    out = [...run(planOf([...prefix, COUNT]), graph)];
+  } catch {
+    return undefined;
+  }
+
+  const [n] = out;
+
+  if (out.length !== 1 || typeof n !== 'number' || !Number.isSafeInteger(n)) {
+    return undefined;
+  }
+
+  if (n === 0) {
+    return [null];
+  }
+
+  return Number.isSafeInteger(c * n) ? [c * n] : undefined;
+};

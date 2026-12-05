@@ -1,0 +1,143 @@
+// Item 3214 census (rows replaced; fixture and harness are 3130's): properties / label / id projections, hasNot and
+// values().is() filters, three-hop and repeat-3 counts, constant().sum(), per-vertex local sums, grouped counts by
+// label and by a sub-traversal, E() starts. Item 3199 census (rows replaced; fixture and harness are 3130's). One
+// warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
+import { Graph } from '@lenke/core';
+import {
+  E,
+  Order,
+  V,
+  constant,
+  count,
+  gt,
+  group,
+  groupCount,
+  has,
+  hasLabel,
+  hasNot,
+  id,
+  inV,
+  in_,
+  is,
+  label,
+  limit,
+  local,
+  max,
+  order,
+  out,
+  outE,
+  properties,
+  repeat,
+  sum,
+  traversal,
+  values,
+  where,
+} from '@lenke/gremlin';
+import { run } from '@lenke/gremlin';
+
+const g = new Graph();
+const N = 200000;
+
+for (let i = 0; i < N; i++) {
+  g.addVertex({
+    id: `v${i}`,
+    labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+    properties: i % 7 === 0 ? { n: i } : { k: i % 97, n: i },
+  });
+}
+
+for (let e = 0; e < N * 8; e++) {
+  const i = e % N;
+
+  g.addEdge({
+    id: `e${e}`,
+    from: g.getVertexById(`v${i}`)!,
+    to: g.getVertexById(`v${(i * 7 + 3 + Math.floor(e / N) * 2654435761) % N}`)!,
+    labels: ['E'],
+    properties: { w: e % 5 },
+  });
+}
+
+g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
+
+const t = traversal;
+const rows: [string, () => unknown][] = [
+  ['out().out().out().count()', () => t(V(), out('E'), out('E'), out('E'), count())],
+  ['repeat(out()).times(3).count()', () => t(V(), repeat(t(out('E'))).times(3), count())],
+  ['properties(k).count()', () => t(V(), properties('k'), count())],
+  ['label().groupCount()', () => t(V(), label(), groupCount())],
+  ['out().groupCount().by(label)', () => t(V(), out('E'), groupCount().by(t(label())))],
+  ['hasNot(k).count()', () => t(V(), hasNot('k'), count())],
+  ['values(n).is(gt(100000)).count()', () => t(V(), values('n'), is(gt(100000)), count())],
+  [
+    'out().values(n).is(gt(100000)).count()',
+    () => t(V(), out('E'), values('n'), is(gt(100000)), count()),
+  ],
+  ['constant(1).sum()', () => t(V(), constant(1), sum())],
+  ['out().constant(1).sum()', () => t(V(), out('E'), constant(1), sum())],
+  [
+    'local(out().values(n).sum()).max()',
+    () => t(V(), local(t(out('E'), values('n'), sum())), max()),
+  ],
+  [
+    'group().by(k).by(out().count())',
+    () =>
+      t(
+        V(),
+        group()
+          .by('k')
+          .by(t(out('E'), count())),
+      ),
+  ],
+  [
+    'where(out().count().is(gt(8))).values(n).sum()',
+    () => t(V(), where(t(out('E'), count(), is(gt(8)))), values('n'), sum()),
+  ],
+  ['outE().has(w, gt(2)).count()', () => t(V(), outE('E'), has('w', gt(2)), count())],
+  ['outE().inV().values(n).max()', () => t(V(), outE('E'), inV(), values('n'), max())],
+  ['E().count()', () => t(E(), count())],
+  ['E().has(w, 3).count()', () => t(E(), has('w', 3), count())],
+  ['id().count()', () => t(V(), id(), count())],
+  [
+    'order().by(n, desc).limit(3).values(n)',
+    () => t(V(), order().by('n', Order.desc), limit(3), values('n')),
+  ],
+  [
+    'hasLabel(Q).out().hasLabel(Q).values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), hasLabel('Q'), values('n'), sum()),
+  ],
+  ['in().in().count()', () => t(V(), in_('E'), in_('E'), count())],
+  ['out().values(n).sum() (ctl)', () => t(V(), out('E'), values('n'), sum())],
+];
+const only = process.env.ONLY;
+
+for (const [name, mk] of rows) {
+  if (only !== undefined && !name.includes(only)) {
+    continue;
+  }
+
+  try {
+    const tr = mk();
+    const c0 = performance.now();
+    const out0 = [...run(tr as never, g)];
+    const cold = performance.now() - c0;
+    const ts: number[] = [];
+
+    for (let r = 0; r < 3; r++) {
+      const s = performance.now();
+
+      void [...run(tr as never, g)];
+      ts.push(performance.now() - s);
+    }
+
+    ts.sort((x, y) => x - y);
+    console.log(
+      ts[1].toFixed(1).padStart(9),
+      process.env.COLD === '1' ? `cold ${cold.toFixed(1).padStart(7)}` : '',
+      String(out0.length).padStart(7),
+      name,
+    );
+  } catch (error) {
+    console.log('    ERROR', String(error).slice(0, 70), name);
+  }
+}
