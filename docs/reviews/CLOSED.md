@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3311: SHIPPED (~24x warm, cold ~1.8x, TS Gremlin) — `V().as(a).<vertex hops>.select(a).by(k).order()…` is normalized to `V().<the hops reversed and flipped>.values(k).order()…` (`normalizeSelectStartReversed`, `select-start-reversed.ts`, innermost in `normalizePlanForRun`): `V().as(a).out(E).select(a).by(n).order().by(desc).limit(5)` 405-422 ms -> 17 warm (409-412 -> 224-235 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Probe row AN14
+
+### WHY IT IS THE SAME MULTISET
+
+Each walk `v -h1-> … -hn-> w` emits the START's `k`. Reversed (last hop first, `out` and `in` swapped, `both` kept), the
+chain walks `w -> … -> v`. So `V().<reversed>` reaches `v` once per walk that started there: the same multiset of
+starts.
+
+`values(k)` and `select(a).by(k)` agree on what a vertex emits: its `k` when owned (a stored null included), and nothing
+when it is missing. Item 3291's probe settled both.
+
+The STREAM order differs, so an `order()` must come next. Equal values are then the same value, and the contract makes
+each equal-value group a multiset. The reversed form reaches item 3263's weighted top-k. The traverser that carried a
+path, and the tag map per walk, are gone.
+
+The pass requires:
+
+- an UNLABELLED `V()`, because a start label would become a filter AFTER the reversed hops, which the weighted rung does
+  not read;
+- one tag naming the start;
+- bare vertex hops;
+- one key `by` and the default `pop`;
+- no tag, select or path reader after the order.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                              PRE warm / cold        POST warm / cold
+    AN14 as(a).out().select(a).by(n).order().by(desc).limit(5)  422.3/409.2 405.3/412.3   17.1/235.2 16.8/223.9
+    X15 out().out().values(n).sum() (ctl)                         9.2/219.9   8.7/188.9    7.6/197.3  8.2/204.7
+```
+
+### TEETH (`select-start-reversed.test.ts`, new, 7 tests)
+
+- Five shapes, each checked for the REWRITE, with the oracle left alone, and the answer POSITIONALLY against an
+  `identity()`-after-the-tag oracle:
+  - `out`, desc, limit;
+  - `in`, the whole stream;
+  - `out.in`, range;
+  - `both`, tail;
+  - the asymmetric `out(E).out(F)`.
+- A non-vacuity pin: missing keys are dropped, and multiplicities are uneven.
+- Four declines:
+  - a start label;
+  - no order next;
+  - a second tag;
+  - a path reader after the order.
+
+There is no `-0` in the fixture, because its order against `0` within a tie is the walk's (item 3162's open note).
+
+| Mutant                      | Failures                                                                    |
+| --------------------------- | --------------------------------------------------------------------------- |
+| directions not flipped      | 2                                                                           |
+| the order not required      | 1                                                                           |
+| hops not reversed           | 1 (0 before the asymmetric chain: flipped, `out.in` is its own reverse)     |
+| a later tag / path admitted | 1 (0 before the path decline: the earlier decline put the tag between hops) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10060 / 0; gremlin 9164 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3310: SHIPPED (~29x warm, ~7.5x cold, TS GQL) — the start-pruned page (items 3307-3309) admits NON-KEY columns, as the ordering contract allows, and stops claiming every row is evaluated (`hop-page-topk.ts`): `MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, b.n AS y ORDER BY x DESC LIMIT 5` 133-140 ms -> 4.6-4.9 warm (151-158 -> 20 cold), at 200,000 vertices / fanout 8; the same page under the contract. Census row J11 (a page-sibling probe on both surfaces, J7-J12 and AN13-AN16)
 
 ### WHY A NON-KEY COLUMN IS ADMITTED NOW
@@ -134188,7 +134248,7 @@ The call now passes `false`. A decline test with a faultable item (`b.s + 1`) fa
 ### THE PAGE-SIBLING PROBE (warm ms)
 
 ```text
-    417.4  AN14 Gremlin as(a).out().select(a).by(n).order().by(desc).limit(5)   OPEN
+    417.4  AN14 Gremlin as(a).out().select(a).by(n).order().by(desc).limit(5)   TAKEN item 3311 (17)
     140.7  J11 page with a non-key column                                        TAKEN here (4.6-4.9)
      72.8  J8 grouped page on the start key with sum(b.n)                        OPEN
    < 24    grouped count page, DISTINCT page, WITH-carried page, two start keys, Gremlin order.by.limit after hasLabel,

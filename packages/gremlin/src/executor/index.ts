@@ -140,6 +140,7 @@ import {
   unwrap,
 } from './runtime.js';
 import { normalizeSelectByKeyCount } from './select-by-key-count.js';
+import { normalizeSelectStartReversed } from './select-start-reversed.js';
 import {
   bothVCountSplit,
   coalesceZeroSumSplit,
@@ -3171,7 +3172,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                                       normalizeOrderByKeyThenValues(
                                                         normalizeSelectByKeyCount(
                                                           normalizePathByKeyCount(
-                                                            normalizeDedupeBeforeValueMap(plan),
+                                                            normalizeDedupeBeforeValueMap(
+                                                              normalizeSelectStartReversed(plan),
+                                                            ),
                                                           ),
                                                         ),
                                                       ),
