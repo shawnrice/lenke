@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3233: SHIPPED (~150-200x / ~120x, TS Gremlin) — a global `order()` before a bare `count` / `min` / `max` is dropped where exact (`normalizeOrderBeforeReducer`, first in `normalizePlanForRun`): `V().out(E).values(n).order().count()` 669-676 ms -> 3.4, `.max()` 647-711 -> 5.6, and `out().order().by(n).count()` (as `hasKey(n).count()`) 490-545 -> 3.3-3.4, at 200,000 vertices / fanout 8; identical answers. Probe 3's rows Q1-Q3
+
+### WHAT IS EXACT, PROBED FIRST
+
+(A) A bare `order()` straight after `values(…)` sorts plain VALUES by the total order. This never raises: mixed
+numbers, strings and nulls were probed. `count` ignores the order. `min` / `max` keep the FIRST of equal values
+(strict compare), and a stable sort keeps equal values in arrival order, so the same one wins. That covers the
+`-0` / `0` tie, which the test compares with `Object.is`.
+
+Over ELEMENTS a bare `order()` RAISES ("elements have no natural order"), so only a `values` frontier is admitted.
+Dropping the step elsewhere would hide the error.
+
+(B) `order().by(k)` before a `count` keeps exactly the elements OWNING `k`: probed, a missing key is dropped and a
+stored null kept. That is `hasKey(k)`. `by(k)` tests `Object.hasOwn` and `hasKey` tests `k in props`, so a key
+inherited from `Object.prototype` (`toString`, …) declines.
+
+NOT admitted: `sum` / `mean`. The sort changes the order a float sum is added in, and probe 2's
+`values(n).order().sum()` stays OPEN for that reason.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                       PRE warm / cold        POST warm / cold
+    out().order().by(n).count()      490.3/706.5 544.8/634.1   3.3/71.7  3.4/71.9
+    out().values(n).order().count()  675.8/818.6 668.5/808.1   3.4/70.5  3.4/70.8
+    out().values(n).order().max()    647.2/946.8 710.9/863.2   5.6/196.7 5.6/183.9
+    out().values(n).sum()      (ctl)   5.0/187.0   5.7/193.0   5.2/199.4 5.5/194.0
+```
+
+### TEETH (`packages/gremlin/src/executor/order-before-reducer.test.ts`, new, 8 tests)
+
+- Six shapes against an `identity()` between the sort and the reducer (which keeps the sort), compared with
+  `Object.is`:
+  - `count`;
+  - a mixed-type `max`;
+  - `-0` / `0` ties under `min` and `max`;
+  - `by(n)` and `by(n, desc)` counts over missing keys and nulls.
+- A test pins that the tie fixture holds both zeros.
+- Declines: a `sum`, an inherited key, and a bare sort over elements, which still raises.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| `by(k)` dropped instead of becoming `hasKey` | 2        |
+| `hasNot` instead of `hasKey`                 | 2        |
+| `sum` admitted                               | 1        |
+| any frontier admitted (not only `values`)    | 1        |
+| an inherited key admitted                    | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3232: SHIPPED (~54x warm, ~2.2x cold, TS Gremlin; an equivalent-spelling gap) — a bare `fold()` followed by a LOCAL `sum` / `min` / `max` / `mean` is normalized to the GLOBAL reducer (`normalizeFoldLocalReducer`, first in `normalizePlanForRun`): `V().out(E).values(n).fold().sum(local)` 279-297 ms -> 5.3-5.4 warm (416-449 -> 180-213 cold), level with `out().values(n).sum()`, at 200,000 vertices / fanout 8; identical answers. Probe 3's row Q9
 
 ### WHY IT IS THE SAME ANSWER
@@ -134354,10 +134405,10 @@ The trailing `is` had hidden every reducer rung.
 
 ```text
     783.1  out().order().by(n).values(n).sum()       OPEN (a sort before a float sum: the reassociation question)
-    641.7  out().values(n).order().count()           OPEN (a sort before a count: exact if order cannot raise)
-    599.3  out().values(n).order().max()             OPEN
+    641.7  out().values(n).order().count()           TAKEN item 3233 (3.4)
+    599.3  out().values(n).order().max()             TAKEN item 3233 (5.6)
     576.1  out().label().dedup().count()             TAKEN item 3230 (39)
-    508.8  out().order().by(n).count()               OPEN (does by(n) filter a vertex without n?)
+    508.8  out().order().by(n).count()               TAKEN item 3233 (3.4; it does: hasKey(n))
     288.4  out().values(n).fold().sum(local)         TAKEN item 3232 (5.3)
     247.5  out().values(n).max().is(gt(0))           TAKEN here (5.4)
     195.1  out().barrier().count()                   TAKEN item 3231 (0.0)

@@ -2681,6 +2681,71 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3233: a global `order()` right before a bare `count`, `min` or `max` is dropped where that is exact.
+ *
+ * (A) A bare `order()` straight after `values(…)` sorts plain VALUES by the total order, which never raises (probed:
+ * mixed numbers, strings and nulls sort). `count` ignores the order; `min` / `max` keep the FIRST of equal values, and a
+ * stable sort keeps equal values in arrival order, so the same one wins. Over ELEMENTS a bare `order()` RAISES ("elements
+ * have no natural order"), which is why only a `values` frontier is admitted.
+ *
+ * (B) `order().by(k)` before a `count` keeps exactly the elements OWNING `k` (probed: a missing key is dropped, a stored
+ * null kept), which is `hasKey(k)`. `by(k)` tests `Object.hasOwn` and `hasKey` tests `k in props`, so a key inherited
+ * from `Object.prototype` (`toString`, …) declines.
+ *
+ * `sum` / `mean` are NOT admitted: the sort changes the order a float sum is added in. `out().values(n).order().count()`
+ * read 642 ms, `.max()` 599, `out().order().by(n).count()` 509 (200,000 vertices / fanout 8).
+ */
+const ORDER_FREE_REDUCERS = new Set(['count', 'min', 'max']);
+
+const globalOrder = (step: Step, allowed: readonly string[] = []): boolean =>
+  step.kind === 'order' &&
+  (step.scope === undefined || step.scope === 'global') &&
+  bareStep(step, ['scope', ...allowed]);
+
+const ownKeyBy = (step: Step): string | undefined => {
+  if (step.kind !== 'order' || !globalOrder(step, ['bys']) || step.bys?.length !== 1) {
+    return undefined;
+  }
+
+  const [by] = step.bys;
+
+  return by.kind === 'key' && !(by.key in Object.prototype) ? by.key : undefined;
+};
+
+export const normalizeOrderBeforeReducer = (plan: Plan): Plan => {
+  const { steps } = plan;
+
+  if (!steps.some((s) => s.kind === 'order')) {
+    return plan;
+  }
+
+  const next: Step[] = [];
+  let changed = false;
+
+  for (const [i, step] of steps.entries()) {
+    const after = steps[i + 1];
+    const reduced = after !== undefined && ORDER_FREE_REDUCERS.has(after.kind) && bareStep(after);
+
+    if (reduced && globalOrder(step) && steps[i - 1]?.kind === 'values') {
+      changed = true;
+      continue;
+    }
+
+    const key = reduced && after.kind === 'count' ? ownKeyBy(step) : undefined;
+
+    if (key !== undefined) {
+      next.push({ kind: 'hasKey', keys: [key] });
+      changed = true;
+      continue;
+    }
+
+    next.push(step);
+  }
+
+  return changed ? rewritten(plan, next) : plan;
+};
+
+/**
  * Item 3232: a bare `fold()` followed by a LOCAL `sum` / `min` / `max` / `mean` is the GLOBAL reducer. `fold` emits
  * exactly one list of the stream in order (`[]` for an empty one), and `aggregation.ts`'s local reducers apply the
  * global ones' rules to that list: nulls skipped, `asNumber` in the same order (so the same first error), `compareTotal`
@@ -3040,7 +3105,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                               normalizeEdgeSourceDedup(
                                 normalizeFlatMapInline(
                                   normalizePureSideEffect(
-                                    normalizeBarrierBeforeReducer(normalizeFoldLocalReducer(plan)),
+                                    normalizeBarrierBeforeReducer(
+                                      normalizeFoldLocalReducer(normalizeOrderBeforeReducer(plan)),
+                                    ),
                                   ),
                                 ),
                               ),
