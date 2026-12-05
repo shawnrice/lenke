@@ -177,3 +177,45 @@ export const reducerIsSplit = (
 
   return out.filter((v) => preds.every((p) => matches(p, v)));
 };
+
+/**
+ * Item 3230: `<pure prefix>.label().dedup().count()` is the number of KEYS of `<prefix>.label().groupCount()`, which
+ * item 3150's element tally answers. A label is a string or `null` (an unlabelled vertex), and `dedup`'s value key and
+ * `groupCount`'s `groupKey` both identify equal strings and `null`, so distinct values and keys are the same set.
+ * `out().label().dedup().count()` read 576 ms against the groupCount's 38 at 200,000 vertices / fanout 8. A raising
+ * prefix, or a groupCount answering anything but one Map, declines.
+ */
+export const labelDedupeCountSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const [label, dedupe, count] = steps.slice(-3);
+  const prefix = steps.slice(0, -3);
+
+  if (
+    label?.kind !== 'label' ||
+    !bare(label) ||
+    dedupe?.kind !== 'dedupe' ||
+    !bare(dedupe) ||
+    count?.kind !== 'count' ||
+    !bare(count) ||
+    prefix.length === 0 ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  let out: unknown[];
+
+  try {
+    out = [...run(planOf([...prefix, label, { kind: 'groupCount' }]), graph)];
+  } catch {
+    return undefined;
+  }
+
+  const [counts] = out;
+
+  return out.length === 1 && counts instanceof Map ? [counts.size] : undefined;
+};

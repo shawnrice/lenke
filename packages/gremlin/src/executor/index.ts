@@ -127,7 +127,12 @@ import {
   type Traverser,
   unwrap,
 } from './runtime.js';
-import { constantSumSplit, reducerIsSplit, skipCountSplit } from './skip-count.js';
+import {
+  constantSumSplit,
+  labelDedupeCountSplit,
+  reducerIsSplit,
+  skipCountSplit,
+} from './skip-count.js';
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
@@ -4449,6 +4454,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   constantSumSplit(planned, run, graph) ??
   // Item 3228: a reducer followed by `is` filters, as the reducer's own route then the filters.
   reducerIsSplit(planned, run, graph) ??
+  // Item 3230: distinct labels as the size of the label groupCount.
+  labelDedupeCountSplit(planned, run, graph) ??
   // Item 3188: a one-hop walk's last n traversers, read backwards.
   hopTail(planned, graph, runContextFor);
 

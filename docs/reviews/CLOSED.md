@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3230: SHIPPED (~14x warm, ~2x cold, TS Gremlin) — `<pure prefix>.label().dedup().count()` is the number of KEYS of `<prefix>.label().groupCount()`, which item 3150's element tally answers (`labelDedupeCountSplit`, `skip-count.ts`, in `wholePlanShortcut`): `V().out(E).label().dedup().count()` 550-590 ms -> 37-41 warm (645-653 -> 266-418 cold), level with the groupCount itself, at 200,000 vertices / fanout 8; identical counts. Probe 3's row Q10
+
+### WHY IT IS THE SAME NUMBER
+
+A label is a string or `null` (an unlabelled vertex). `dedup`'s value key and `groupCount`'s `groupKey` both identify
+equal strings and `null`, so the distinct labels and the groupCount's keys are the same set.
+
+Declined:
+
+- a `dedup` with a `by` or labels;
+- an impure prefix (item 3151's set);
+- a raising prefix;
+- a groupCount answering anything but one Map.
+
+Item 3152 took the `id()` spelling as a rewrite. A label is not one-to-one with the element, hence this split.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    out().label().dedup().count()     590.2/645.3 549.9/653.4   37.4/266.3  41.4/418.0
+    out().label().groupCount()  (route) 37.6/278.8  40.2/301.7   38.1/263.0  41.8/273.3
+    out().values(n).sum()      (ctl)     5.0/191.9   5.5/233.5    6.0/204.8   5.4/202.5
+```
+
+### TEETH (`packages/gremlin/src/executor/label-dedupe-count.test.ts`, new, 6 tests)
+
+- Four shapes against an `identity()` between `label()` and `dedup()` (refused):
+  - after one hop;
+  - after two;
+  - `both` from a label;
+  - an EMPTY reach (0).
+- The fixture holds unlabelled vertices, multi-label vertices and self-loops. A test pins 4 distinct labels,
+  including `null`.
+- A `dedup` with a `by`, or with labels, declines.
+
+| Mutant                                            | Failures |
+| ------------------------------------------------- | -------- |
+| the total count answered instead of the key count | 4        |
+| the `null` label not counted                      | 3        |
+| a `dedup` with a `by` admitted                    | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8821 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3229: FIXED, A WRONG ANSWER (TS Gremlin) — item 3153's `bothE(T).otherV()` -> `both(T)` fold dropped the EDGES from a path: `V().bothE(…).otherV().dedup().path()` answered two-element paths `[v, u]` where the engine's own generic pipeline and the Rust engine answer `[v, e, u]`. The fold now declines when any step other than an `otherV` reads the path. Found by the Gremlin differential fuzz (seed 309401639) during item 3228's gates
 
 ### THE CAUSE
@@ -134233,7 +134278,7 @@ The trailing `is` had hidden every reducer rung.
     783.1  out().order().by(n).values(n).sum()       OPEN (a sort before a float sum: the reassociation question)
     641.7  out().values(n).order().count()           OPEN (a sort before a count: exact if order cannot raise)
     599.3  out().values(n).order().max()             OPEN
-    576.1  out().label().dedup().count()             OPEN (item 3152 took id().dedup())
+    576.1  out().label().dedup().count()             TAKEN item 3230 (39)
     508.8  out().order().by(n).count()               OPEN (does by(n) filter a vertex without n?)
     288.4  out().values(n).fold().sum(local)         OPEN
     247.5  out().values(n).max().is(gt(0))           TAKEN here (5.4)
