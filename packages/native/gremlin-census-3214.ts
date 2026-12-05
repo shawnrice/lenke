@@ -104,6 +104,11 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'X17 union(where(outE()), out()).dedup().count()',
+    () => t(V(), union(t(where(t(outE('E')))), t(out('E'))), dedupe(), count()),
+  ],
+  ['X18 out().dedup().count()', () => t(V(), out('E'), dedupe(), count())],
   ['X16 outE().count() (ctl)', () => t(V(), outE('E'), count())],
   ['X15 out().out().values(n).sum() (ctl)', () => t(V(), out('E'), out('E'), values('n'), sum())],
   [

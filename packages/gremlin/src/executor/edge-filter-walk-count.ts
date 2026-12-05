@@ -30,7 +30,7 @@ const ENDPOINTS = new Set(['inV', 'outV', 'otherV']);
  * An edge-filter step as a test on the edge, with the vertex gates' own rules (item 3155's `vertexGateOf`): `has(k, p)`
  * tests `props[k]` with the step's predicate, `has(k)` / `hasKey` tests `k in props`, `hasNot` its absence.
  */
-const edgeTestOf = (step: Step): ((e: Edge) => boolean) | undefined => {
+export const edgeTestOf = (step: Step): ((e: Edge) => boolean) | undefined => {
   if (step.kind === 'has' && bare(step, ['key', 'pred'])) {
     const { key, pred } = step;
     const test = specializePredicate(pred) ?? ((x: unknown): boolean => matches(pred, x));

@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3282: SHIPPED (>1000x warm, TS Gremlin) — `<pure vertex prefix>.outE|inE|bothE(T).<edge filters>.bothV().dedup().count()` is the size of a SET of endpoints (`edgeEndpointsDedupCount`, `edge-endpoints-dedup.ts`, in `wholePlanShortcut`): `V().outE(E).bothV().dedup().count()` 396-422 ms -> 0.3-0.4 warm; cold 426-445 -> 388-408 (the first run builds both CSR tables), at 200,000 vertices / fanout 8; identical counts. Probe 8's last row (X5); probe 8 is exhausted
+
+### WHY IT IS THE SAME COUNT
+
+The edge frontier is every qualifying edge adjacent (on the step's side) to a vertex the prefix reaches, once per
+walk. `bothV` emits both endpoints and `dedup` keeps distinct vertices. Walk multiplicity cannot change a SET, so only
+WHICH vertices are reached matters (`R`). The answer is the number of distinct endpoints of qualifying edges whose
+`from` (`outE`), `to` (`inE`) or either end (`bothE`) is in `R`. The edge tests are item 3265's `edgeTestOf`, exported
+for this.
+
+There are three paths:
+
+- **A bare `V()` with no edge filter:** every qualifying edge is in the frontier whatever its direction, so the
+  endpoints are the vertices with at least one such edge on EITHER side. That is an O(V) count over the chain CSR's
+  per-slot lengths.
+- **Otherwise, one scan of `graph.edges` into a Set:** `R` is every vertex, or the prefix run through `run` with a
+  `dedup()`.
+- The first cut's scan alone read 259 ms, mostly its ~3.2M `Set.add`s.
+
+The spelling `union(where(outE), out).dedup().count()` reads 402, also open.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                             PRE warm / cold        POST warm / cold
+    outE().bothV().dedup().count()         421.8/426.2 396.2/444.8   0.3/408.0 0.4/387.7
+    out().dedup().count() (ctl)              9.9/14.9    9.2/15.0    9.3/15.1  9.4/15.6
+```
+
+The cold run pays both CSR builds. Choosing the scan (259) while the tables are cold was considered and NOT built: the
+small test fixtures would then rarely reach the CSR branch, and its mutant would go blind.
+
+### TEETH (`edge-endpoints-dedup.test.ts`, new, 14 tests)
+
+- Six shapes, each over two graphs, comparing the split's OWN value with an `identity()`-before-dedup oracle. The
+  second graph adds a two-label edge.
+  - the CSR count (`outE`, `inE`);
+  - the scan with all vertices reached (a filter);
+  - the scan with a reached set (a `hasLabel` prefix with `bothE`, and a hop prefix);
+  - an unlabeled hop.
+- A non-vacuity pin: isolated vertices are excluded, and the filter narrows the set.
+- Declines: no edge step, and a path reader.
+
+| Mutant                                 | Failures                                                                                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the CSR reads only the out-side        | 5                                                                                                                                                       |
+| the scan adds only the from end        | 7                                                                                                                                                       |
+| the reached set ignored                | 4                                                                                                                                                       |
+| the filters ignored                    | 3                                                                                                                                                       |
+| the `inE` side wrong                   | 2                                                                                                                                                       |
+| the CSR on a multi-label unlabeled hop | 0 (EQUIVALENT: the count asks only whether a slot is non-empty, which a listed-twice multi-label edge cannot change; the guard is kept as conservative) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9050 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3281: SHIPPED (~7x, TS Gremlin) — item 3087's weighted grouped fold takes a `T.label` / `T.id` key (a token by, or a by of one bare `label()` / `id()` step), read through `evalBy` itself (`weightedKeyOf` in `index.ts`; `groupOverWeighted` takes a key function): `out().group().by(label).by(values(n).sum())` 465-478 ms -> 67-68 (600-633 -> 335-337 cold), at 200,000 vertices / fanout 8; identical maps, bucket order included. Probe 8's row X7
 
 ### WHY IT IS THE SAME MAP
@@ -134338,7 +134393,7 @@ The split declines when:
    5413.7  out().coalesce(out().values(n), constant(0)).sum()       TAKEN here (6.6-6.8)
     549.3  out().local(out().values(n).sum()).sum()                 TAKEN item 3279 (6.6-7.0)
     424.3  out().group().by(label).by(values(n).sum())              TAKEN item 3281 (67-68)
-    405.4  outE().bothV().dedup().count()                           OPEN
+    405.4  outE().bothV().dedup().count()                           TAKEN item 3282 (0.3-0.4 warm)
     241.3  outE().bothV().count()                                   TAKEN item 3280 (0.1)
    < 57    repeat times sum / emit count, skip count, order range page, dedup fold count(local), optional sum,
            union sum, as / select sum, count.is
