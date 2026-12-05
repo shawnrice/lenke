@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3268: SHIPPED (~6.2x, TS GQL) + a new GQL census batch A — `MATCH (a[:L]) OPTIONAL MATCH (a)-[:T]->(b…) RETURN <a key>, <aggregates of b>` runs item 2928's start-keyed chain fold over the one-hop chain with `openEmpty`, so a start whose optional hop finds nothing opens its group and folds nothing in (`detectOptionalStartGroupedFold`, `optional-start-grouped-fold.ts`): `… RETURN a.k, max(b.n)` 327-337 ms -> 53-55 (365-371 -> 283-298 cold), `sum` 337 -> 54, `count(b.n)` 322 -> 52, at 200,000 nodes / fanout 8; identical rows (multisets). Batch A's only open row
+
+### WHY IT IS THE SAME ANSWER
+
+A one-hop `OPTIONAL MATCH` differs from the plain hop only for a start with no qualifying edge. That start keeps ONE
+null-filled row: it OPENS its group, and contributes nothing to an aggregate of `b`. Under `openEmpty` the fold opens
+the group for every START-LABEL vertex, including those with zero walks; the walk order holds every vertex, so the
+label is checked.
+
+The group's folds then answer:
+
+- `sum` / `avg` / `min` / `max`: null when nothing reached them;
+- `count(b.x)` / `count(b)`: 0.
+
+Shapes that differ, or belong to another rung, decline:
+
+- `count(*)` DIFFERS (the miss row counts 1);
+- a WHERE on either clause;
+- a chain anchor;
+- an optional anchor that is not a bare re-reference (item 2787's rule);
+- `count(b)` ALONE, which stays with `optionalGroupedHopCount` (items 2123 / 2785, ~9 ms). Item 2979's route test and
+  `routes-fired` caught the first cut taking it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's files)
+
+```text
+                                                   PRE warm / cold          POST warm / cold
+    OPTIONAL hop grouped max                     326.6/370.7 337.3/364.8   52.9/298.2 54.5/283.3
+    hop grouped max, no OPTIONAL (ctl, same fold)  51.9/287.4  52.1/287.4   50.8/290.9 51.9/290.3
+    OPTIONAL hop grouped count (ctl, its own rung)  8.9/30.8    8.8/28.9     7.9/30.5   8.8/28.7
+```
+
+The fold's loop gained one test per zero-walk vertex (`opensEmpty`). The plain-hop control through the SAME fold is
+flat.
+
+### TEETH (`optional-start-grouped-fold.test.ts`, new, 8 tests)
+
+- Six shapes, each comparing the ROUTE slot's rows and the full run with the general path's answer, which carries an
+  extra `count(*)` column that the rung refuses (dropped before comparing):
+  - `max`;
+  - `sum`;
+  - `min` + `avg` + `count(b.n)` in mixed column order;
+  - `count(b)` with `max`;
+  - a far label;
+  - inbound.
+- A non-vacuity pin: a group seeing ONLY its miss row answers `{k: 99, m: null, c: 0}`.
+- Declines: `count(*)`, both WHEREs, a re-labelled optional anchor, and `count(b)` alone.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| empty starts not opened       | 7        |
+| the label check off           | 4        |
+| `count(*)` admitted           | 1        |
+| the optional WHERE admitted   | 1        |
+| a re-labelled anchor admitted | 1        |
+| `count(b)` ownership off      | 1        |
+
+### BATCH A (census 3234 rows A1-A21, warm ms)
+
+```text
+    328.7  OPTIONAL hop grouped max (and sum / count(b.n) variants)   TAKEN here (52-55)
+   < 80    OPTIONAL sum, var-length count, CASE key, size(collect), STARTS WITH, WITH max of counts, DISTINCT pair
+           count, count DISTINCT, two-hop avg, edge sum / filter, min string, multi-type count, IS NULL, ORDER BY LIMIT,
+           grouped sum page, two-pattern join
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9399 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3267: SHIPPED (>1000x, TS Gremlin) — `<pure element prefix>.optional(<at-most-one body>)` right before a bare `count()` is dropped (`normalizeOptionalAtMostOneBeforeCount`, `optional-at-most-one.ts`, outermost in `normalizePlanForRun`): `out().optional(values(k)).count()` 643-648 ms -> 0.0-0.1 (688-712 -> 2.0 cold), at 200,000 vertices / fanout 8; identical counts. Probe 7's row W9, the last open one; probe 7 is exhausted
 
 ### WHY THE COUNT IS THE SAME

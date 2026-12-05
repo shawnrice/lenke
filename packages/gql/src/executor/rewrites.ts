@@ -45,7 +45,6 @@ import {
   detectChainGroupedFoldLevels,
   detectChainGroupedEdgeFold,
   detectChainStartGroupedEdgeCount,
-  detectOptionalChainGroupedCount,
   detectChainDistinctPairCount,
   detectReversedStartGroupedFold,
   detectReversedFarGroupedFold,
@@ -154,6 +153,7 @@ import {
 } from './node-scan.js';
 import { dropOneRowPage } from './one-row-page.js';
 import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional-hop.js';
+import { optionalGroupedFolds } from './optional-start-grouped-fold.js';
 import {
   outputColumnSorts,
   sortableColumn,
@@ -3889,7 +3889,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
             // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of
             // the reversed chain.
             groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??
-            detectOptionalChainGroupedCount(fast, clauses) ??
+            // Item 2979's OPTIONAL chain count, then item 3268's one-hop OPTIONAL grouped fold of the far node.
+            optionalGroupedFolds(fast, clauses) ??
             // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
             detectChainDistinctPairCount(fast, clauses) ??
             // Item 3003: distinct (start key, far key) VALUE pairs.

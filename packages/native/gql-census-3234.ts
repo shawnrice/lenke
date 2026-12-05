@@ -37,6 +37,51 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['A19 hop grouped max (no OPTIONAL)', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, max(b.n) AS m'],
+  [
+    'A20 OPTIONAL hop grouped sum',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, sum(b.n) AS s',
+  ],
+  [
+    'A21 OPTIONAL hop grouped count(b.n)',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, count(b.n) AS c',
+  ],
+  ['A1 OPTIONAL hop property sum', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN sum(b.n) AS s'],
+  [
+    'A2 OPTIONAL hop grouped max',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, max(b.n) AS m',
+  ],
+  ['A3 var-length 1..2 count', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN count(*) AS c'],
+  [
+    'A4 CASE group key count',
+    "MATCH (a)-[:E]->(b) RETURN CASE WHEN b.n > 100000 THEN 'hi' ELSE 'lo' END AS g, count(*) AS c",
+  ],
+  ['A5 size of collect', 'MATCH (a:Q)-[:E]->(b) RETURN size(collect(b.n)) AS c'],
+  [
+    'A6 string STARTS WITH after hop',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH 'ab' RETURN count(*) AS c",
+  ],
+  [
+    'A7 WITH grouped then max of counts',
+    'MATCH (a)-[:E]->(b) WITH b.k AS k, count(*) AS c RETURN max(c) AS m',
+  ],
+  [
+    'A8 DISTINCT two columns count',
+    'MATCH (a:Q)-[:E]->(b) WITH DISTINCT a.k AS x, b.k AS y RETURN count(*) AS c',
+  ],
+  ['A9 count DISTINCT after hop', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT b.k) AS c'],
+  ['A10 avg of property two hops', 'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN avg(c.n) AS a'],
+  ['A11 edge property sum', 'MATCH (a:Q)-[r:E]->(b) RETURN sum(r.w) AS s'],
+  ['A12 edge property filter count', 'MATCH (a:Q)-[r:E]->(b) WHERE r.w > 2 RETURN count(*) AS c'],
+  ['A13 min of string', 'MATCH (a:Q)-[:E]->(b) RETURN min(b.s) AS m'],
+  ['A14 grouped by label count', 'MATCH (a:Q)-[:E|F]->(b) RETURN count(*) AS c'],
+  ['A15 IS NULL count after hop', 'MATCH (a:Q)-[:E]->(b) WHERE b.k IS NULL RETURN count(*) AS c'],
+  ['A16 ORDER BY property LIMIT', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS n ORDER BY n DESC LIMIT 5'],
+  [
+    'A17 grouped sum ORDER BY LIMIT',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.k AS k, sum(b.n) AS s ORDER BY s DESC LIMIT 3',
+  ],
+  ['A18 two-pattern join count', 'MATCH (a:Q)-[:E]->(b), (b)-[:F]->(c) RETURN count(*) AS c'],
   ['Z1 OPTIONAL hop count(b)', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN count(b) AS c'],
   [
     'Z2 OPTIONAL hop grouped count',

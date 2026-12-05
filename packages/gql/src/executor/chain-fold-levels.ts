@@ -2636,6 +2636,8 @@ export const detectChainStartGroupedFold = (
   // Item 3019: the fewest hops admitted — `1` only where the one-hop rungs (`groupHopShortcut`,
   // `groupedHopAggregate`) both decline, so a shape either answers keeps its route (item 2938's rule).
   minHops = 2,
+  // Item 3268: every START-LABEL vertex opens its group even with no walk (the OPTIONAL form's null-filled row).
+  openEmpty = false,
 ): RowsFn | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
@@ -2841,7 +2843,7 @@ export const detectChainStartGroupedFold = (
     for (let v = 0; v < n; v += 1) {
       const p = prefix === undefined ? 1 : prefix[v];
 
-      if (walks[v] === 0 || p === 0) {
+      if (p === 0 || (walks[v] === 0 && !opensEmpty(openEmpty, startLabel, order[v]))) {
         continue;
       }
 
@@ -2894,6 +2896,13 @@ export const detectChainStartGroupedFold = (
     return rows;
   };
 };
+
+/**
+ * Item 3268: under `openEmpty` a start with NO walk still opens its group (its OPTIONAL row is null-filled, so it folds
+ * nothing in: `sum` / `avg` / `min` / `max` stay null, `count(x)` 0), provided it carries the start label.
+ */
+const opensEmpty = (openEmpty: boolean, startLabel: string | undefined, v: Vertex): boolean =>
+  openEmpty && (startLabel === undefined || v.labelSet.has(startLabel));
 
 /** How many times a level-walk ordered page ran: a test's machine-independent evidence of the route (item 2945). */
 let levelRowsRuns = 0;
