@@ -86,6 +86,7 @@ import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
+import { normalizeLocalSumSum } from './local-sum-sum.js';
 import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
 import type { NodeValues } from './node-values.js';
@@ -3157,7 +3158,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                             normalizeAggregateCapUnfold(
                                               normalizeLocalLimitOneBeforeCount(
                                                 normalizeProjectSelectValues(
-                                                  normalizeOptionalAtMostOneBeforeCount(plan),
+                                                  normalizeOptionalAtMostOneBeforeCount(
+                                                    normalizeLocalSumSum(plan),
+                                                  ),
                                                 ),
                                               ),
                                             ),

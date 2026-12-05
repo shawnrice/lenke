@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3279: SHIPPED (~85x, TS Gremlin) — `<pure prefix>.local(<pure body>.sum()).sum()` is normalized to `<prefix>.<body>.sum()` (`normalizeLocalSumSum`, `local-sum-sum.ts`, outermost in `normalizePlanForRun`): `out().local(out().values(n).sum()).sum()` 565-596 ms -> 6.6-7.0 (730-736 -> 188-224 cold), the flat sum's own, at 200,000 vertices / fanout 8. Probe 8's row X9, item 3266's sum twin
+
+### WHY IT IS THE SAME SUM (probed)
+
+`local(X.sum())` emits ONE value per traverser: X's sum from it, or `null` when X yields nothing. The outer `sum()`
+skips the nulls and adds the rest. So the total is the sum of every X value over the whole prefix, the flat
+`<prefix>.X.sum()`:
+
+- an all-empty X answers `[null]` both ways (unlike item 3266's COUNT body, whose empty case is 0, so no runtime split
+  is needed here);
+- so does an empty prefix.
+
+The only difference is float ASSOCIATION: per-traverser partial sums added together, against one left fold. Item 2401's
+precision contract makes that the contract rather than a different answer, as item 2408's fused sums rely on. A
+non-number raises in both spellings.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    out().local(out().values(n).sum()).sum()    595.8/736.0 565.2/730.1   6.6/223.7 7.0/188.3
+    out().out().values(n).sum() (ctl)             7.2/191.9   7.3/203.4   6.9/194.8 6.6/201.1
+```
+
+### TEETH (`local-sum-sum.test.ts`, new, 6 tests)
+
+- Four EXACT cases against an `identity()`-before-sum oracle:
+  - integers;
+  - a filtered body;
+  - an all-empty body (`null`);
+  - an empty prefix (`null`).
+- The fixture has stored nulls.
+- Floats within 1e-9 relative (the contract's tolerance, as `closeEnough`).
+- Declines: a `mean` outside, a body without `sum`, and a path reader.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the outer reducer not checked | 1        |
+| the inner sum not required    | 1        |
+| the body dropped              | 4        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9011 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3278: SHIPPED (~800x, TS Gremlin) + an eighth spelling probe — `<pure prefix>.coalesce(<pure X>, constant(0)).sum()` is `<prefix>.X.sum()`, with a fallback-only prefix answering `[0]` and an empty one `[null]` (`coalesceZeroSumSplit`, `skip-count.ts`, in `wholePlanShortcut`): `out().coalesce(out().values(n), constant(0)).sum()` 5349-5387 ms -> 6.6-6.8 (5367-5602 -> 189-192 cold), at 200,000 vertices / fanout 8; identical answers. Probe 8's row X10
 
 ### WHY IT IS THE SAME SUM
@@ -134202,7 +134246,7 @@ The split declines when:
 
 ```text
    5413.7  out().coalesce(out().values(n), constant(0)).sum()       TAKEN here (6.6-6.8)
-    549.3  out().local(out().values(n).sum()).sum()                 OPEN (item 3266's twin for a sum body)
+    549.3  out().local(out().values(n).sum()).sum()                 TAKEN item 3279 (6.6-7.0)
     424.3  out().group().by(label).by(values(n).sum())              OPEN (a label key on the fused group)
     405.4  outE().bothV().dedup().count()                           OPEN
     241.3  outE().bothV().count()                                   OPEN (twice the edge count)
