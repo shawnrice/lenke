@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3320: REFUTED, NOT BUILT (MEMORY, TS Gremlin) — removing `as()`'s per-traverser tag-`Map` COPY, priced by ABLATION: even deleting the copy outright (wrong answers when traversers branch) saves only 17% of the `as/select` shape's allocation (166.4 -> 137.6 MB/run) and ~12% of its time (87-88 -> 77 ms). A sound persistent (shared-tail) tag structure would still allocate a node per `as`, recovering perhaps half of that, and it touches every tag reader. Not worth it
+
+### THE ABLATION
+
+`asStep` mutated `t.tags` in place, allocating a fresh `Map` only when it was empty, instead of
+`new Map(t.tags)`. That gives a CEILING, not a candidate: traversers that branch after an `as` would share tags. On M5,
+`as(a).out().as(b).select(a, b).by(n)`, every row's tags are written once per label, so the answer does not change
+there and the measurement is clean.
+
+```text
+                     ms     MB/run   B/out-row      (item 3318's probe, node 26, 20,000 vertices / fanout 8; two rounds)
+    HEAD            88.2    166.4      1091
+                    86.9    166.4      1091
+    no copy         77.5    137.6       902
+                    76.8    137.6       902
+```
+
+### WHY THE REAL FIX IS WORTH LESS THAN THE CEILING
+
+A sound version needs an immutable tag chain, a node per `as` pointing at its parent's tags. That still allocates a
+node and a value array per `as`, so it recovers only part of the 17%.
+
+It also has to emulate the `Map` reads every tag reader uses: `get`, `has`, `size` and iteration. Iteration order is
+OBSERVABLE: a re-set label keeps its FIRST position in a `Map`, and `select(all)`, `match` and `where` read tags.
+
+Item 1559 found a deferred copy REFUTED in `match()`'s branching search. Its reachable lever, a `tracksTags` flag, only
+helps plans with no tag reader, and `dropUnreadAs` (item 1572) already removes those `as` steps.
+
+### WHAT THE REMAINING ALLOCATION IS (`PROFILE=1`, after item 3319)
+
+```text
+    163 MB/run: Map 22.8% (the tag copies), iterator next 19.6%, asStep 16.8%, selectStep 14.9%, traverseToVertex 11.5%,
+                iterLabeled 4.3%, toArray 4.1%, unwrap 3.7%
+```
+
+- **`next`.** These are the generator pipeline's iterator results, one per `yield` per step. The note
+  `gremlin-values-is-the-floor` records that chain as the floor, which fused walks bypass rather than rewrite.
+- **`selectStep`.** Mostly the output object and its traverser, which is the ANSWER.
+
+The Gremlin `as/select` gap to GQL (1091 against 105 B per row) is therefore the generic traverser pipeline. Closing it
+means a fused walk for tag-reading shapes, which is item 1466's DECLINED territory (a user ruling). It is not reopened
+here.
+
+No code change.
+
 ## Item 3319: SHIPPED (MEMORY, TS Gremlin) — `select` resolves a label to its value or a `MISSING` symbol instead of allocating a `{ ok, value }` object per label per row, and `as` stops spreading an allocated empty default for a new label (`projection.ts`): `as(a).out().as(b).select(a, b).by(n)` allocates 208.0 -> 166.4 MB/run (1363 -> 1091 B per output row, -20%), and runs 95-109 -> 87-90 ms, at 20,000 vertices / fanout 8 (item 3318's probe, M5). The tag-map COPY per `as` remains: a structural change, priced separately
 
 ### THE CHANGE
