@@ -2366,6 +2366,48 @@ const reversedLeg = (left: PathPattern): PathPattern | null => {
   };
 };
 
+/**
+ * Item 3273: `left, right` as ONE closed path when `right` is a single plain hop from `left`'s START to a bare reference
+ * of `left`'s END: `(a)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c)` is `(a)-[:E]->(b)-[:E]->(c)<-[:F]-(a)`. Both spellings bind
+ * the same variables to the same elements under the same conditions: a fixed-length path is a WALK here (no edge
+ * uniqueness without a quantifier, `chainShapeOf`'s note), so one edge matching both patterns still matches the merged
+ * path. The comma spelling ran the general join (1788 ms); the closed path is items 2730 / 2735's closed-chain count (44).
+ */
+const closingHop = (left: PathPattern, right: PathPattern, joinOn: string): PathPattern | null => {
+  if (
+    left.segments.length === 0 ||
+    left.start.variable === undefined ||
+    left.start.variable === joinOn ||
+    right.start.variable !== left.start.variable ||
+    right.segments.length !== 1
+  ) {
+    return null;
+  }
+
+  const [seg] = right.segments;
+  const flipped = REVERSED[seg.rel.direction];
+
+  if (
+    flipped === undefined ||
+    seg.node.variable !== joinOn ||
+    !bareBackReference(seg.node) ||
+    seg.hopFrom !== undefined ||
+    seg.hopTo !== undefined ||
+    (seg.unitRest?.length ?? 0) > 0 ||
+    seg.innerQ !== undefined
+  ) {
+    return null;
+  }
+
+  return {
+    ...left,
+    segments: [
+      ...left.segments,
+      { ...seg, rel: { ...seg.rel, direction: flipped }, node: right.start },
+    ],
+  };
+};
+
 const spliceOnce = (patterns: readonly PathPattern[]): readonly PathPattern[] | null => {
   for (let i = 0; i + 1 < patterns.length; i += 1) {
     const left = patterns[i];
@@ -2395,6 +2437,14 @@ const spliceOnce = (patterns: readonly PathPattern[]): readonly PathPattern[] | 
      * the same move `count-shortcut.ts` records for its `widen-arity` survivor.
      */
     if (right.start.variable !== joinOn) {
+      // Item 3273: THE CLOSING HOP, `(a)-…->(c), (a)-[:F]->(c)`: one hop from the left's START to a bare reference of its
+      // END is that hop reversed and appended, closing the path back onto `a`, `(a)-…->(c)<-[:F]-(a)`.
+      const closing = closingHop(left, right, joinOn);
+
+      if (closing !== null) {
+        return [...patterns.slice(0, i), closing, ...patterns.slice(i + 2)];
+      }
+
       const forked =
         left.start.variable !== undefined && right.start.variable === left.start.variable
           ? reversedLeg(left)

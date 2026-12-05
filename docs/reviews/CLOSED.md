@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3273: SHIPPED (~40x, TS GQL, an EQUIVALENT-SPELLING gap) — `spliceChainedPatterns` splices a CLOSING hop: `MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c)` becomes the closed path `(a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a)` (`closingHop`, `rewrites.ts`), which items 2730 / 2735's closed-chain count answers: 1746-1801 ms -> 45-47 (1882-1884 -> 518-530 cold), the one-pattern spelling's own 42-44, at 200,000 nodes / fanout 8; identical answers
+
+### THE GAP
+
+The same question in two spellings: the closed one-pattern form read 44 ms and the comma form 1788. The splice already
+handled two cases:
+
+- **a CHAIN:** the right pattern starts at the left's end;
+- **a FORK:** both start together, and the left is ONE hop.
+
+A right pattern from the left's START back to its END matched neither, so the comma form ran the general join.
+
+### WHY IT IS THE SAME ANSWER
+
+The right hop, reversed, is appended. Its far node becomes the right pattern's start node, which is the back-reference
+`(a)` that closes the path. Both spellings bind the same variables to the same elements under the same conditions.
+
+A fixed-length path is a WALK here: no edge uniqueness without a quantifier, per `chainShapeOf`'s recorded note. So
+ONE edge matching both patterns still matches the merged path, which a fixture edge carrying both `E` and `F` pins.
+
+The splice is refused when:
+
+- the right is not one plain hop (no quantifier fields);
+- its end is not a bare back-reference of the left's end;
+- the left's start and end coincide.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                 PRE warm / cold            POST warm / cold
+    comma triangle count                     1800.5/1883.8 1746.2/1881.9    44.5/530.2 46.9/517.7
+    closed one-pattern triangle (ctl)          43.5/525.4    41.9/538.5     44.0/506.9 41.7/520.0
+    var-length 1..2 count (ctl)                12.2/236.7    12.3/214.4     12.9/231.7 12.4/221.9
+```
+
+### TEETH (`splice-closing-hop.test.ts`, new, 6 tests)
+
+- Four cases, compared as MULTISETS with the same query whose closing node is `(c:P)` (every vertex is `P`, so the
+  splice declines and the general join answers):
+  - an outward close;
+  - an inward close;
+  - a three-column ROW projection;
+  - one hop then close (a 2-cycle).
+- The fixture: dense LCG edges with many triangles, self-loops, a parallel pair, and E+F edges.
+- A non-vacuity pin.
+- The rewrite itself: ONE pattern when it applies, two when it must not:
+  - the `(c:P)` end;
+  - a different end variable;
+  - a two-hop right;
+  - a right whose FIRST segment closes and whose second would be dropped.
+
+| Mutant                                       | Failures                                                                                |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| the direction not flipped                    | 4                                                                                       |
+| closing on the far node instead of the start | 4                                                                                       |
+| the bare check off                           | 1                                                                                       |
+| the end variable not checked                 | 1                                                                                       |
+| a multi-hop right admitted                   | 1 (survived until the first-segment-closes case was pinned: it would be a WRONG answer) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9419 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3272: SHIPPED (~10.7x warm, TS GQL) + GQL census batch C — a ONE-hop UNDIRECTED start-keyed grouped fold (`MATCH (a:Q)-[:E]-(b) RETURN a.k, sum(b.n)`) rides item 3125's undirected chain level, admitted alone only where item 3096's tally has declined (`chainShapeOf`'s new `loneUndirected`, passed when `minHops === 1`): 560-578 ms -> 52-55 warm, 579-583 -> 495-505 cold (the first run builds the undirected CSR tables), at 200,000 nodes / fanout 8; identical rows (multisets). Batch C's row C12
 
 ### WHY IT IS THE SAME ANSWER
@@ -134193,7 +134255,7 @@ order.
 ### BATCH C (census 3234 rows C1-C16, warm ms)
 
 ```text
-   1742.3  MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN count(*)   OPEN (a cyclic join: the triangle question)
+   1742.3  MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN count(*)   TAKEN item 3273 (45-47: a spelling gap)
     541.5  undirected hop grouped sum                                     TAKEN here (52-55)
      93.9  hop edge-property grouped max (r.w)
    < 70    node sum / grouped avg / CONTAINS count / two-key ORDER BY LIMIT, hop IN-list count, DISTINCT far counts,

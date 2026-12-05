@@ -37,6 +37,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'C17 triangle one pattern closed',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a) RETURN count(*) AS c',
+  ],
   ['C1 node property sum', 'MATCH (a:Q) RETURN sum(a.n) AS s'],
   ['C2 grouped node avg', 'MATCH (a:P) RETURN a.k AS k, avg(a.n) AS m'],
   [
