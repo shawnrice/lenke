@@ -133,6 +133,7 @@ import {
   unwrap,
 } from './runtime.js';
 import {
+  coalesceZeroSumSplit,
   constantSumSplit,
   groupCountTailSplit,
   labelDedupeCountSplit,
@@ -4675,6 +4676,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   labelDedupeCountSplit(planned, run, graph) ??
   // Item 3266: a sum of per-traverser counts, as the counted walk (an empty prefix answers null).
   localCountSumSplit(planned, run, graph) ??
+  // Item 3278: a sum over coalesce(X, constant(0)) is X's sum (a fallback-only prefix answers 0).
+  coalesceZeroSumSplit(planned, run, graph) ??
   // Item 3253: a groupCount followed by stream-only steps, as the groupCount's route then the tail.
   groupCountTailSplit(planned, run, graph) ??
   // Item 3188: a one-hop walk's last n traversers, read backwards.

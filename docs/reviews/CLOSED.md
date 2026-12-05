@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3278: SHIPPED (~800x, TS Gremlin) + an eighth spelling probe — `<pure prefix>.coalesce(<pure X>, constant(0)).sum()` is `<prefix>.X.sum()`, with a fallback-only prefix answering `[0]` and an empty one `[null]` (`coalesceZeroSumSplit`, `skip-count.ts`, in `wholePlanShortcut`): `out().coalesce(out().values(n), constant(0)).sum()` 5349-5387 ms -> 6.6-6.8 (5367-5602 -> 189-192 cold), at 200,000 vertices / fanout 8; identical answers. Probe 8's row X10
+
+### WHY IT IS THE SAME SUM
+
+`coalesce` emits X's results when there are any, and ONE `0` otherwise. Adding `0` leaves a sum bit-identical: the same
+fold order, with the zeros dropped. So X's own sum, which its rungs answer, is the answer.
+
+The cases that differ were probed:
+
+- an EMPTY prefix is `[null]` both ways;
+- a non-empty prefix whose X yields NOTHING anywhere is `[0]`, where X alone gives `[null]`.
+
+So a `null` total asks `<prefix>.count()` which case it is, as item 3266 does.
+
+The split declines when:
+
+- the total is `-0` (conservative: the sum starts at 0, so 0 + −0 is 0 either way, and a test pins that agreement);
+- the total is a non-number;
+- anything raises, so the generic path raises its own error;
+- the constant is not 0, the reducer is not `sum`, or there are three or more coalesce arms.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                          PRE warm / cold          POST warm / cold
+    out().coalesce(out().values(n), constant(0)).sum()  5386.6/5602.2 5348.8/5366.5   6.8/188.8 6.6/192.4
+    out().out().values(n).sum() (ctl)                      7.0/197.7     7.3/190.0     7.2/203.5 7.0/181.3
+```
+
+### TEETH (`coalesce-zero-sum.test.ts`, new, 7 tests)
+
+- Four shapes, each comparing the split's OWN value with an `identity()`-before-`sum` oracle:
+  - integers;
+  - floats;
+  - X never yielding (`0`);
+  - an empty prefix (`null`).
+- A pin that the fallback-only and empty cases really differ from X alone.
+- `-0` values agree with the generic answer.
+- Declines: a non-zero constant, `mean`, and three plans.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| fallback-only answered null  | 1        |
+| an empty prefix answered 0   | 1        |
+| a non-zero constant admitted | 1        |
+| X ignored (the prefix's sum) | 5        |
+
+### THE EIGHTH PROBE (census 3214 rows X1-X15, warm ms)
+
+```text
+   5413.7  out().coalesce(out().values(n), constant(0)).sum()       TAKEN here (6.6-6.8)
+    549.3  out().local(out().values(n).sum()).sum()                 OPEN (item 3266's twin for a sum body)
+    424.3  out().group().by(label).by(values(n).sum())              OPEN (a label key on the fused group)
+    405.4  outE().bothV().dedup().count()                           OPEN
+    241.3  outE().bothV().count()                                   OPEN (twice the edge count)
+   < 57    repeat times sum / emit count, skip count, order range page, dedup fold count(local), optional sum,
+           union sum, as / select sum, count.is
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9005 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3277: SHIPPED (~38x, TS GQL) — a START-keyed grouped `count(*)` over a chain CLOSED on its start (`MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a) RETURN a.k, count(*)`) is offered item 3137's OPENED form, which the start-keyed chain fold answers through item 2980's endpoint `eq` (`closedStartGroupedFold`, `optional-start-grouped-fold.ts`, inside `optionalGroupedFolds` with the un-emptied clause list): 2144-2188 ms -> 56-58 (2412-2517 -> 551-558 cold), at 200,000 nodes / fanout 8; the comma spelling D7 rides it too after items 3273 / 3274's splice
 
 ### WHERE THE TIME WAS

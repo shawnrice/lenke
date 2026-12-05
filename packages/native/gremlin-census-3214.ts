@@ -4,6 +4,8 @@
 // warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
 import { Graph } from '@lenke/core';
 import {
+  skip,
+  bothV,
   E,
   within,
   lt,
@@ -102,6 +104,65 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['X15 out().out().values(n).sum() (ctl)', () => t(V(), out('E'), out('E'), values('n'), sum())],
+  [
+    'X1 repeat(out()).times(3).values(n).sum()',
+    () => t(V(), repeat(t(out('E'))).times(3), values('n'), sum()),
+  ],
+  [
+    'X2 repeat(out()).emit().times(3).count()',
+    () =>
+      t(
+        V(),
+        repeat(t(out('E')))
+          .emit()
+          .times(3),
+        count(),
+      ),
+  ],
+  ['X3 out().skip(5).count()', () => t(V(), out('E'), skip(5), count())],
+  ['X4 outE().bothV().count()', () => t(V(), outE('E'), bothV(), count())],
+  ['X5 outE().bothV().dedup().count()', () => t(V(), outE('E'), bothV(), dedupe(), count())],
+  [
+    'X6 out().order().by(n).range(10, 20).values(n)',
+    () => t(V(), out('E'), order().by('n'), range(10, 20), values('n')),
+  ],
+  [
+    'X7 out().group().by(label).by(values(n).sum())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by(t(label()))
+          .by(t(values('n'), sum())),
+      ),
+  ],
+  [
+    'X8 out().values(k).dedup().fold().count(local)',
+    () => t(V(), out('E'), values('k'), dedupe(), fold(), count(Scope.local)),
+  ],
+  [
+    'X9 out().local(out().values(n).sum()).sum()',
+    () => t(V(), out('E'), local(t(out('E'), values('n'), sum())), sum()),
+  ],
+  [
+    'X10 out().coalesce(out().values(n), constant(0)).sum()',
+    () => t(V(), out('E'), coalesce(t(out('E'), values('n')), t(constant(0))), sum()),
+  ],
+  [
+    'X11 out().optional(out()).values(n).sum()',
+    () => t(V(), out('E'), optional(t(out('E'))), values('n'), sum()),
+  ],
+  [
+    'X12 out().union(values(n), out().values(n)).sum()',
+    () => t(V(), out('E'), union(t(values('n')), t(out('E'), values('n'))), sum()),
+  ],
+  [
+    'X13 out().as(a).out().select(a).values(n).sum()',
+    () => t(V(), out('E'), as_('a'), out('E'), select('a'), values('n'), sum()),
+  ],
+  ['X14 out().out().count().is(gt(5))', () => t(V(), out('E'), out('E'), count(), is(gt(5)))],
   ['W1 E().has(w, gt(3)).count()', () => t(E(), has('w', gt(3)), count())],
   ['W2 E().values(w).sum()', () => t(E(), values('w'), sum())],
   ['W3 bothE().otherV().values(n).sum()', () => t(V(), bothE('E'), otherV(), values('n'), sum())],

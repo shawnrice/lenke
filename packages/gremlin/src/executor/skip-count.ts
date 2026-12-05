@@ -346,3 +346,68 @@ export const localCountSumSplit = (
     return undefined;
   }
 };
+
+/**
+ * Item 3278: `<pure prefix>.coalesce(<pure X>, constant(0)).sum()` is `<prefix>.X.sum()` when X yields anything:
+ * `coalesce` emits X's results when there are any and ONE `0` otherwise, and adding `0` leaves a sum bit-identical
+ * (the same fold order, the zeros dropped), so the walk X's own sum rungs answer is the answer. The cases that differ
+ * (probed): an EMPTY prefix is `[null]` both ways; a non-empty prefix whose X yields NOTHING anywhere is `[0]` against
+ * X's `[null]`, so a `null` total asks `<prefix>.count()` which it is. A `-0` total declines (the generic sum adds a
+ * `0`, which turns `-0` into `0`), as does any non-number or raise, so the generic path answers. `out().coalesce(
+ * out().values(n), constant(0)).sum()` read 5414 ms (200,000 vertices / fanout 8).
+ */
+export const coalesceZeroSumSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const coalesce = steps.at(-2);
+  const sum = steps.at(-1);
+  const prefix = steps.slice(0, -2);
+
+  if (
+    plan.readsPath ||
+    prefix.length === 0 ||
+    coalesce?.kind !== 'coalesce' ||
+    !bare(coalesce, ['plans']) ||
+    coalesce.plans.length !== 2 ||
+    sum?.kind !== 'sum' ||
+    !bare(sum) ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  const [x, fallback] = coalesce.plans;
+  const [zero] = fallback.steps;
+
+  if (
+    fallback.steps.length !== 1 ||
+    zero.kind !== 'constant' ||
+    !Object.is(zero.value, 0) ||
+    !bare(zero, ['value']) ||
+    x.steps.length === 0 ||
+    !pure(x.steps)
+  ) {
+    return undefined;
+  }
+
+  try {
+    const [total] = [...run(planOf([...prefix, ...x.steps, { kind: 'sum' }]), graph)];
+
+    if (typeof total === 'number') {
+      return Object.is(total, -0) ? undefined : [total];
+    }
+
+    if (total !== null) {
+      return undefined;
+    }
+
+    const [n] = [...run(planOf([...prefix, COUNT]), graph)];
+
+    return typeof n === 'number' ? [n === 0 ? null : 0] : undefined;
+  } catch {
+    return undefined;
+  }
+};
