@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3291: SHIPPED (~14x, TS Gremlin) — `<element prefix with as(l…)>.select(l…).by(k).count()` is normalized to a `hasKey(k)` at each selected tag, every `as` dropped and no `select` (`normalizeSelectByKeyCount`, `select-by-key-count.ts`, innermost in `normalizePlanForRun`): `out().as(a).out().as(b).select(a,b).by(n).count()` 7734-7804 ms -> 515-564 warm (7477-8261 -> 562-616 cold), at 200,000 vertices / fanout 8; identical counts. Probe 10's row Z3
+
+### WHY THE COUNT IS THE SAME
+
+A probe settled what `by(k)` does on a missing key. `select(…).by(k)` keeps a traverser exactly when EVERY selected
+element owns `k`:
+
+- a stored null is kept, and projects as null;
+- a missing key drops the traverser.
+
+Four walks, two of them with a keyless end, answered 2, and `select(a).by(n)` drops the keyless walk too.
+
+That is `hasKey(k)` on the element at each tag. Nothing between the tag and the end changes which element the tag
+holds, so the filter can sit at the tag. `count()` reads only how many traversers arrive.
+
+The pass requires:
+
+- a prefix of item 3151's `pure` element steps (no `values` / `is`) plus `as` steps;
+- each selected label tagged exactly ONCE;
+- `pop` the default `last` (`all` yields a list);
+- one key `by`;
+- a key that `Object.prototype` does not carry.
+
+With the `select` gone nothing reads a tag, so every `as` is dropped.
+
+### OPEN: THE MID-WALK GATE
+
+The rewritten `out().hasKey(n).out().hasKey(n).count()` still reads ~540 ms. The walk-weighted count folds an END
+filter, but not one between hops. The same fixture's `hasKey`-only spelling measured 138 ms against 801 for `select`
+in a standalone probe, so the remaining cost is that gate, not this rewrite. Folding a vertex gate into the per-hop
+weights is the lever there.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                              PRE warm / cold          POST warm / cold
+    out().as(a).out().as(b).select(a,b).by(n).count()       7734.1/7476.9 7803.6/8261.0  564.3/616.3 515.2/562.2
+    out().out().values(n).sum() (ctl)                          7.2/223.5     7.1/196.5    7.5/238.3   6.5/192.6
+```
+
+### TEETH (`select-by-key-count.test.ts`, new, 7 tests)
+
+- Five shapes, each checked for the REWRITE (no `select`, no `as` left), the rewritten plan's answer, and the full run,
+  against an `identity()`-before-`count` oracle:
+  - start and end tags;
+  - mid-walk tags;
+  - one label;
+  - a reversed label order with an unselected tag;
+  - an edge tag.
+- A non-vacuity pin: the filter drops walks, and a stored null is kept.
+- Six declines.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the `hasKey` not inserted     | 5        |
+| unselected tags filtered too  | 1        |
+| a twice-tagged label admitted | 1        |
+| a values prefix admitted      | 1        |
+| the pop guard off             | 1        |
+| the prototype guard off       | 1        |
+| two bys admitted              | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9926 / 0; gremlin 9126 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3290: SHIPPED (~100x warm, ~11x cold, TS Gremlin) — `<vertex hops>.local(<one hop>.limit(n)).count()` is Σ over the reached vertices of walks · min(n, degree) (`localLimitCountWalk`, `local-limit-count-walk.ts`, in the `degreeWhereCount` chain after item 3284's): `out().local(out().limit(2)).count()` 2257-2351 ms -> 22-24 warm (2399-2507 -> 205-215 cold), at 200,000 vertices / fanout 8; identical counts. Probe 10's row Z8
 
 ### WHY IT IS THE SAME COUNT
@@ -134253,7 +134318,7 @@ A key `Object.prototype` carries is left alone (the settled prototype-key class)
 ### THE TENTH PROBE (census 3214 rows Z1-Z14, warm ms)
 
 ```text
-   7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        OPEN (a map per walk; count = walks whose a and b both own n?)
+   7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        TAKEN item 3291 (515-564; a mid-walk gate remains)
    4330.0  out().out().cyclicPath().count()                         OPEN (2-hop walks revisiting a vertex)
    3364.2  out().choose(values(n).is(gt(100000)), out(), in())      TAKEN here (53-55)
    3245.8  out().out().tail(5).values(n)                            OPEN (the LAST five walks: walk order is the answer)

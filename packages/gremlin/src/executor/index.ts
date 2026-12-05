@@ -136,6 +136,7 @@ import {
   type Traverser,
   unwrap,
 } from './runtime.js';
+import { normalizeSelectByKeyCount } from './select-by-key-count.js';
 import {
   bothVCountSplit,
   coalesceZeroSumSplit,
@@ -3164,7 +3165,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                                 normalizeProjectSelectValues(
                                                   normalizeOptionalAtMostOneBeforeCount(
                                                     normalizeLocalSumSum(
-                                                      normalizeOrderByKeyThenValues(plan),
+                                                      normalizeOrderByKeyThenValues(
+                                                        normalizeSelectByKeyCount(plan),
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
