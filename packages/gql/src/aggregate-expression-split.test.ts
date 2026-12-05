@@ -1,0 +1,125 @@
+/**
+ * Item 3210: an ungrouped RETURN of expressions over aggregates splits into an aggregating WITH and a RETURN of the
+ * expressions. ORACLE: the same item `+ CASE WHEN true THEN 0 ELSE 0 END` (CASE is outside the whitelist, so the split
+ * declines and the general path answers the same value). Plus the pass directly: an un-aliased column keeps its NAME,
+ * and a grouped / ordered / bare-aggregate RETURN is left alone.
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { Graph } from '@lenke/core';
+
+import type { Clause } from './ast.js';
+import { splitAggregateExpressions } from './executor/aggregate-expression-split.js';
+import { query } from './index.js';
+import { parse } from './parser.js';
+
+const build = (): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 50; i += 1) {
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+      properties: i % 7 === 0 ? { n: i } : { k: i % 11, n: i },
+    });
+  }
+
+  for (let i = 0; i < 50; i += 1) {
+    g.addEdge({
+      id: `e${i}`,
+      from: g.getVertexById(`v${i}`)!,
+      to: g.getVertexById(`v${(i * 7 + 3) % 50}`)!,
+      labels: ['E'],
+      properties: { w: i % 4 },
+    });
+  }
+
+  return g;
+};
+
+const clausesOf = (text: string): readonly Clause[] =>
+  (parse(text) as unknown as { parts: readonly { clauses: readonly Clause[] }[] }).parts[0].clauses;
+
+const PAD = ' + CASE WHEN true THEN 0 ELSE 0 END';
+
+const CASES: [string, string][] = [
+  [
+    'MATCH (a:P) RETURN sum(a.n) / count(*) AS m',
+    `MATCH (a:P) RETURN sum(a.n) / count(*)${PAD} AS m`,
+  ],
+  [
+    'MATCH (a:Z) RETURN sum(a.n) - count(*) AS m',
+    `MATCH (a:Z) RETURN sum(a.n) - count(*)${PAD} AS m`,
+  ],
+  [
+    'MATCH (a:Q) WHERE a.n > 5 RETURN max(a.k) - min(a.k) AS r, count(*) AS c',
+    `MATCH (a:Q) WHERE a.n > 5 RETURN max(a.k) - min(a.k)${PAD} AS r, count(*) AS c`,
+  ],
+  [
+    'MATCH (a:P) RETURN count(*) > max(a.k) AS many',
+    'MATCH (a:P) RETURN count(*) + 0 > max(a.k) AND true AS many',
+  ],
+  [
+    'MATCH (a:P) RETURN -sum(a.k) * $f + count(*) AS s',
+    `MATCH (a:P) RETURN -sum(a.k) * $f + count(*)${PAD} AS s`,
+  ],
+  [
+    'MATCH (a:P)-[r:E]->(b) RETURN sum(r.w) + avg(b.n) AS s',
+    `MATCH (a:P)-[r:E]->(b) RETURN sum(r.w) + avg(b.n)${PAD} AS s`,
+  ],
+];
+
+describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () => {
+  const g = build();
+
+  for (const [text, oracle] of CASES) {
+    test(text, () => {
+      const clauses = clausesOf(text);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect([...query(g, text, { f: 2 })]).toEqual([...query(g, oracle, { f: 2 })]);
+    });
+  }
+
+  test('an un-aliased column keeps its name', () => {
+    const [row] = [...query(g, 'MATCH (a:P) RETURN sum(a.n) / count(*)')] as Record<
+      string,
+      unknown
+    >[];
+    const [want] = [...query(g, `MATCH (a:P) RETURN sum(a.n) / count(*)${PAD}`)] as Record<
+      string,
+      unknown
+    >[];
+
+    // The engine's own name for an un-aliased expression (`columnName`), the same before and after the split.
+    expect(Object.keys(row)).toEqual(Object.keys(want));
+    expect(Object.values(row)).toEqual(Object.values(want));
+  });
+
+  test('left alone: a group key, ORDER BY, DISTINCT, bare aggregates only, a CASE wrapper, ONE wrapped aggregate', () => {
+    for (const text of [
+      'MATCH (a:P) RETURN a.k AS k, sum(a.n) / count(*) AS m',
+      'MATCH (a:P) RETURN sum(a.n) / count(*) AS m ORDER BY m',
+      'MATCH (a:P) RETURN DISTINCT sum(a.n) / count(*) AS m',
+      'MATCH (a:P) RETURN sum(a.n) AS s, count(*) AS c',
+      `MATCH (a:P) RETURN sum(a.n)${PAD} AS m`,
+      'MATCH (a:P) RETURN abs(min(a.k) - 10) AS m',
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(splitAggregateExpressions(clauses)).toBe(clauses);
+    }
+  });
+
+  test('a bare aggregate BESIDE an expression keeps its column name (it becomes a hidden variable)', () => {
+    const text = 'MATCH (a:P) RETURN count(*), sum(a.n) / count(*)';
+    const [row] = [...query(g, text)] as Record<string, unknown>[];
+    const [want] = [
+      ...query(g, `MATCH (a:P) RETURN count(*), sum(a.n) / count(*)${PAD}`),
+    ] as Record<string, unknown>[];
+
+    expect(splitAggregateExpressions(clausesOf(text))).not.toBe(clausesOf(text));
+    expect(Object.keys(row)).toEqual(Object.keys(want));
+    expect(Object.values(row)).toEqual(Object.values(want));
+  });
+});

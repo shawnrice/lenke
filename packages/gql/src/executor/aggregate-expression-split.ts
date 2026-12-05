@@ -1,0 +1,146 @@
+/**
+ * Item 3210: an UNGROUPED `RETURN` whose items are EXPRESSIONS over aggregates (`sum(a.n) / count(*)`) is split into an
+ * aggregating `WITH` of the bare aggregates and a `RETURN` of the expression over their names:
+ *
+ *   MATCH <p> RETURN f(agg1, agg2) AS c   ->   MATCH <p> WITH agg1 AS ' agg0', agg2 AS ' agg1' RETURN f(' agg0', ' agg1') AS c
+ *
+ * WHY: the bare-aggregate projection is what the aggregate rungs answer (`multiNodeAggregate` folds several over one
+ * scan), and item 2977's aggregating-WITH prefix runs `MATCH … RETURN <that projection>` on its rung and feeds the
+ * one row to the clauses after it. An expression around the aggregates sent the whole query to the general path, a
+ * binding per row for ONE row of output: `MATCH (a:P) RETURN sum(a.n) / count(*)` read 66-82 ms at 200,000 vertices.
+ *
+ * EXACT: an ungrouped aggregation has exactly ONE row whether or not anything matched, on both sides, and `f` is
+ * evaluated once over the same aggregate values. Each output column keeps its NAME (an un-aliased item gets
+ * `columnName` of its original expression as the alias). The hidden aliases start with a space, which no GQL
+ * identifier can contain.
+ *
+ * ONLY: `[match, return]`; a RETURN with no GROUP BY / HAVING / DISTINCT / ORDER BY / SKIP / LIMIT and no `*`; every
+ * item's aggregates lie inside a WHITELISTED wrapper (arithmetic, negation, comparison, concatenation, boolean
+ * connectives, scalar function calls, literals, parameters) with NOTHING outside an aggregate reading a variable (no
+ * group key); at least one item that is not already a bare aggregate; and TWO or more aggregates in all (one wrapped
+ * aggregate is item 1197's route).
+ */
+import type { Clause, Expr } from '../ast.js';
+import { columnName } from './rows.js';
+import { AGGREGATES } from './scalars.js';
+
+type Agg = Extract<Expr, { kind: 'func' }>;
+
+/** `e` with each aggregate replaced by a hidden name (recorded in `aggs`), or `undefined` outside the whitelist. */
+const replaceAggregates = (e: Expr, aggs: Agg[]): Expr | undefined => {
+  const all = (xs: readonly Expr[]): Expr[] | undefined => {
+    const out: Expr[] = [];
+
+    for (const x of xs) {
+      const r = replaceAggregates(x, aggs);
+
+      if (r === undefined) {
+        return undefined;
+      }
+
+      out.push(r);
+    }
+
+    return out;
+  };
+
+  switch (e.kind) {
+    case 'lit':
+    case 'param':
+      return e;
+    case 'func': {
+      if (AGGREGATES.has(e.name)) {
+        aggs.push(e);
+
+        return { kind: 'var', name: ` agg${aggs.length - 1}` };
+      }
+
+      const args = all(e.args);
+
+      return args === undefined ? undefined : { ...e, args };
+    }
+    case 'arith': {
+      const head = replaceAggregates(e.head, aggs);
+      const tail = all(e.tail.map(([, t]) => t));
+
+      return head === undefined || tail === undefined
+        ? undefined
+        : { ...e, head, tail: e.tail.map(([op], i) => [op, tail[i]] as const) };
+    }
+    case 'neg': {
+      const expr = replaceAggregates(e.expr, aggs);
+
+      return expr === undefined ? undefined : { ...e, expr };
+    }
+    case 'compare': {
+      const left = replaceAggregates(e.left, aggs);
+      const right = replaceAggregates(e.right, aggs);
+
+      return left === undefined || right === undefined ? undefined : { ...e, left, right };
+    }
+    case 'concat':
+    case 'and':
+    case 'or':
+    case 'xor': {
+      const items = all(e.items);
+
+      return items === undefined ? undefined : { ...e, items };
+    }
+    default:
+      return undefined;
+  }
+};
+
+export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly Clause[] => {
+  const [m, ret, ...more] = clauses;
+
+  if (more.length > 0 || m?.kind !== 'match' || ret?.kind !== 'return') {
+    return clauses;
+  }
+
+  const { projection } = ret;
+
+  if (
+    projection.star ||
+    projection.distinct ||
+    projection.groupBy !== undefined ||
+    projection.having !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length === 0 ||
+    projection.items.every((it) => it.expr.kind === 'func' && AGGREGATES.has(it.expr.name))
+  ) {
+    return clauses;
+  }
+
+  const aggs: Agg[] = [];
+  const items = [];
+
+  for (const it of projection.items) {
+    const expr = replaceAggregates(it.expr, aggs);
+
+    if (expr === undefined) {
+      return clauses;
+    }
+
+    items.push({ ...it, expr, alias: it.alias ?? columnName(it.expr) });
+  }
+
+  // TWO OR MORE aggregates: ONE wrapped aggregate (`size(collect(…))`, `abs(min(…) - 10)`) is item 1197's, which routes
+  // it to `nodeAggregate` directly, and its route tests pin that.
+  if (aggs.length < 2) {
+    return clauses;
+  }
+
+  const w: Clause = {
+    kind: 'with',
+    projection: {
+      star: false,
+      distinct: false,
+      items: aggs.map((agg, i) => ({ expr: agg, alias: ` agg${i}` })),
+    },
+  };
+
+  return [m, w, { ...ret, projection: { ...projection, items } }];
+};

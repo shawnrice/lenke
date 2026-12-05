@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3210: SHIPPED (~4.5-5x warm, ~5x cold, TS GQL) — an UNGROUPED `RETURN` of expressions over TWO OR MORE aggregates is split into an aggregating `WITH` of the bare aggregates and a `RETURN` of the expressions (`splitAggregateExpressions`, new `aggregate-expression-split.ts`, the fifth of 26 `PASSES`): `MATCH (a:P) RETURN sum(a.n) / count(*) AS m` 61-76 ms -> 13.6-15.6 warm (137-162 -> 28-30 cold), at 200,000 vertices; identical values. Census 3206's A1 row (route reader: NO rung)
+
+### THE CHANGE
+
+`MATCH <p> RETURN f(agg1, agg2) AS c` becomes `MATCH <p> WITH agg1 AS ' agg0', agg2 AS ' agg1' RETURN f(' agg0', ' agg1') AS c`.
+
+- The bare-aggregate projection is what `multiNodeAggregate` folds over one scan.
+- Item 2977's aggregating-`WITH` prefix runs `MATCH … RETURN <that projection>` on its rung, and feeds the ONE row on.
+
+It is exact:
+
+- An ungrouped aggregation has exactly one row, whether or not anything matched, on both sides.
+- `f` is evaluated once, over the same values.
+- Each column keeps its NAME: an un-aliased item gets `columnName` of its ORIGINAL expression. A bare aggregate beside
+  an expression would otherwise surface as its hidden variable's name.
+- The hidden aliases start with a space, which no GQL identifier can contain.
+
+The whitelist is arithmetic, negation, comparison, concatenation, the boolean connectives, scalar calls, literals and
+parameters. Nothing outside an aggregate may read a variable (that would be a group key), and there is no `ORDER BY`,
+`SKIP`, `LIMIT`, `DISTINCT` or `HAVING`.
+
+TWO OR MORE AGGREGATES, CAUGHT BY THE GATES. The first cut also split a single WRAPPED aggregate (`size(collect(…))`,
+`coalesce(…)`, `abs(min(…) - 10)`). Seven of item 1197's route tests failed: those shapes route to `nodeAggregate`
+directly, and their tests pin that. The split now needs at least two aggregates.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                          PRE warm / cold        POST warm / cold
+    A1 sum(a.n) / count(*)               75.7/137.5  61.0/162.3   15.6/30.1  13.6/27.8
+    node avg  (ctl)                       7.8/19.3    4.8/19.1     6.3/19.2   6.0/19.1
+```
+
+### TEETH (`packages/gql/src/aggregate-expression-split.test.ts`, new, 9 tests; `rewrite-passes.test.ts` pin now 26)
+
+- Six shapes against the same item plus `+ CASE WHEN true THEN 0 ELSE 0 END` (outside the whitelist, so the general
+  path answers the same value):
+  - a ratio;
+  - an EMPTY match;
+  - `max - min` beside `count(*)` under a `WHERE`;
+  - a comparison of two aggregates;
+  - a negated product with a parameter;
+  - a hop with an edge and a node aggregate.
+- An un-aliased column keeps its name.
+- A bare `count(*)` beside an expression keeps its name.
+- Six left alone: a group key, `ORDER BY`, `DISTINCT`, bare aggregates only, a `CASE` wrapper, and ONE wrapped
+  aggregate.
+
+| Mutant                                | Failures (with the pass pin and the route suites)                                                                       |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| a ONE-aggregate split admitted        | 8 (item 1197's route tests)                                                                                             |
+| the arithmetic operators dropped      | 3                                                                                                                       |
+| `ORDER BY` admitted                   | 1                                                                                                                       |
+| any expression admitted (a group key) | 1                                                                                                                       |
+| the original column name not kept     | 1 (it SURVIVED until the bare-aggregate-beside-an-expression case: an un-aliased expression is named `expr` either way) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9283 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3209: SHIPPED (~13-17x warm, ~8x cold, TS GQL) — `MATCH <p> [WHERE w] WITH <prop/var> AS x… WHERE f(x…) RETURN count(*)` is NORMALIZED to `MATCH <p> WHERE [w AND] f(<exprs>) RETURN count(*)` (`inlineWithFilterCount`, new `with-filter-count.ts`, the fourth of 25 `PASSES`): `MATCH (a:P) WITH a.k AS k WHERE k > 50 RETURN count(*)` 66-80 ms -> 4.7-5.1 warm (143-169 -> 17.5-18 cold), at 200,000 vertices; identical counts. Census 3206's W1 row (route reader: NO rung)
 
 ### THE CHANGE
@@ -134336,7 +134395,7 @@ tally, unchanged.
 ```text
     205.3 / 244.5   C2 hop cross compare AND far key            TAKEN here (25)
     172.4 / 179.2   E2 two-hop sum(r.w + s.w)                   PRICED item 3207 (item 3128's rung, near floor)
-     81.9 / 75.7    A1 sum(a.n) / count(*)                      OPEN
+     81.9 / 75.7    A1 sum(a.n) / count(*)                      TAKEN item 3210 (15)
      81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             TAKEN item 3208 (20)
      80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   OPEN
      73.2 / 72.5    E1 e.w grouped count (one hop)              OPEN

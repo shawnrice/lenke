@@ -35,6 +35,7 @@ import type {
   SortItem,
 } from '../ast.js';
 import { isSyntheticParam } from '../auto-param.js';
+import { splitAggregateExpressions } from './aggregate-expression-split.js';
 import {
   openClosedChainClauses,
   detectChainDistinctLevels,
@@ -3224,6 +3225,9 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3209: a non-aggregating WITH filtered then counted becomes the MATCH's own filtered count. After
   // `dropPassThroughWith`, which leaves a filtered WITH alone, and before the passes that read the folded WHERE.
   inlineWithFilterCount,
+  // Item 3210: an ungrouped RETURN of expressions over aggregates becomes an aggregating WITH of the bare aggregates
+  // (item 2977's prefix runs it on the aggregate rungs) and a RETURN of the expressions.
+  splitAggregateExpressions,
   spliceChainedPatterns,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's
   // `WHERE` entirely, and the rungs it is aiming at are selected on `pred.fn === alwaysTrue`, so a
