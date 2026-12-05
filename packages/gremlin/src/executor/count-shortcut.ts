@@ -406,19 +406,48 @@ type FrontierHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: read
  * 2965's expansion, shared by item 3088). `both` reads the out and the in table. A set, so a multi-type edge listed
  * twice changes nothing.
  */
+/**
+ * Item 3199: a `union` whose every branch is exactly ONE vertex hop, as that segment's alternatives (`undefined` for
+ * anything else). Under `values(k).dedup()` only the reached SET matters, so the union's multiplicities and branch
+ * order cannot show: `union(out(), in()).values(k).dedup().count()` enumerated 3.2M traversers (958 ms at 200,000
+ * vertices / fanout 8).
+ */
+const unionOfHops = (step: Step): FrontierHop[] | undefined => {
+  if (step.kind !== 'union' || step.plans.length === 0) {
+    return undefined;
+  }
+
+  const hops: FrontierHop[] = [];
+
+  for (const { steps } of step.plans) {
+    const [only, ...rest] = steps;
+
+    if (rest.length > 0 || (only?.kind !== 'out' && only?.kind !== 'in' && only?.kind !== 'both')) {
+      return undefined;
+    }
+
+    hops.push(only);
+  }
+
+  return hops;
+};
+
 const reachedFrontier = (
-  hops: readonly FrontierHop[],
+  segments: readonly (readonly FrontierHop[])[],
   graph: Graph,
 ): { readonly vtx: readonly Vertex[]; readonly frontier: Uint8Array } => {
-  const { vtx } = chainCsrFor(graph, true, hops[0].labels);
+  const { vtx } = chainCsrFor(graph, true, segments[0][0].labels);
   const n = vtx.length;
   let frontier = new Uint8Array(n).fill(1);
 
-  for (const hop of hops) {
-    const tables =
+  // Item 3199: a SEGMENT is its hop alternatives (one hop, or a `union` of single hops); the next frontier is what ANY
+  // alternative reaches from a member, which is the union's own reached set.
+  for (const alternatives of segments) {
+    const tables = alternatives.flatMap((hop) =>
       hop.kind === 'both'
         ? [chainCsrFor(graph, true, hop.labels), chainCsrFor(graph, false, hop.labels)]
-        : [chainCsrFor(graph, hop.kind === 'out', hop.labels)];
+        : [chainCsrFor(graph, hop.kind === 'out', hop.labels)],
+    );
     const next = new Uint8Array(n);
 
     for (const { memo } of tables) {
@@ -469,11 +498,18 @@ const passesFilters = (
 const hopValuesDedupeCount = (mid: readonly Step[], graph: Graph): number | undefined => {
   const proj = mid.at(-2);
   const filter = mid.at(-1);
-  const hops: FrontierHop[] = [];
+  const hops: (readonly FrontierHop[])[] = [];
   const keys: string[] = [];
   const tests: ((value: unknown) => boolean)[] = [];
 
   for (const step of mid.slice(0, -2)) {
+    const alternatives = unionOfHops(step);
+
+    if (alternatives !== undefined && keys.length === 0) {
+      hops.push(alternatives);
+      continue;
+    }
+
     if (step.kind === 'has' && hops.length > 0) {
       const { pred } = step;
 
@@ -486,7 +522,7 @@ const hopValuesDedupeCount = (mid: readonly Step[], graph: Graph): number | unde
       return undefined;
     }
 
-    hops.push(step);
+    hops.push([step]);
   }
 
   if (

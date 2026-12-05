@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3199: SHIPPED (~180x warm, ~2.4x cold, TS Gremlin) + a NEW Gremlin census — item 3088's distinct-values set rung takes a `union` of single vertex hops as one segment's ALTERNATIVES (`unionOfHops`, `count-shortcut.ts`): `V().union(out(E), in(E)).values(k).dedup().count()` 1074-1104 ms -> 5.7-6.2 warm (1052-1140 -> 428-456 cold, now the two CSR table builds), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gremlin-census-3199.ts`
+
+### THE CHANGE
+
+`reachedFrontier` now takes SEGMENTS: each is a list of hop alternatives, and the next frontier is what ANY
+alternative reaches from a member. That is item 2964's `alternativesOf` idea (for vertex `dedup`), applied to item
+3088's distinct VALUES. Under `values(k).dedup()` only the reached SET matters, so the union's multiplicities and
+branch order cannot show.
+
+- A branch must be exactly ONE `out` / `in` / `both`.
+- A union after a `has` declines, exactly as a hop after a `has` already did.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                    PRE warm / cold          POST warm / cold
+    union(out(), in()).values(k).dedup().count()  1103.6/1139.7 1073.7/1051.8   6.2/428.0  5.7/455.6
+    out().values(n).sum()  (ctl)                     5.3/243.9     5.5/214.9    5.6/214.0  5.5/219.7
+```
+
+### TEETH (`packages/gremlin/src/executor/union-values-dedupe.test.ts`, new, 7 tests)
+
+- Six shapes against an `identity()` inside the first branch (a two-step branch, refused), asserting that the rung
+  took one and declined the other:
+  - `union(out, in)`;
+  - `union(out(E), out(F))` over two-label edges;
+  - `union(both, out(F))`;
+  - a hop before the union, and a hop after it;
+  - a `has` after the union.
+- The `k` values cover null, missing, a list, `-0` / `0` and a string.
+- A targeted `has`-before-union graph.
+
+| Mutant                          | Failures (with the 3187 suite)                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------- |
+| a multi-step branch admitted    | 6                                                                                              |
+| only the first alternative read | 1                                                                                              |
+| a union after a `has` admitted  | 1 (it SURVIVED until the targeted graph, where filtering the middle vertex and the end differ) |
+
+### THE NEW CENSUS (each row alone; warm / cold ms)
+
+```text
+    958.3 / 968.2   union(out(), in()).values(k).dedup().count()        TAKEN here (6)
+    173.8 / 186.0   flatMap(out()).count()                              OPEN
+    164.4 / 172.5   sideEffect(out()).count()                           OPEN
+    126.1 / 94.5    out().values(k).fold()  (a 1.6M-element list; ctl)
+     84.4 / 90.3    E().has(w, 0).outV().dedup().count()                OPEN
+     52.6 / 61.9    outE().values(w).sum()
+     43.8 / 40.5    or(has(k,1), has(n,lt(10))).count()
+     43.6 / 64.2    out().where(in().count().is(gt(8))).count()
+     43.4 / 60.1    out().group().by(k).by(values(n).sum())
+     36.7 / 36.4    filter(out().has(k,1)).count()
+    < 30            project(d).by(out().count()).select(d).max(), map(out().count()).sum(), where(out().count().is(0)),
+                    choose(has(k), out(), in()), local(out().limit(1)), hasLabel(Q).out().values(n).min(), values(k).min(),
+                    inE().outV().dedup(), out().values(k).mean(), within / between / not / neq filters, order().limit,
+                    out().out().dedup(), repeat(out()).times(2)[.dedup()].count(), out().limit(10), bothE().count()
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8712 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3198: PRICED, NOT TAKEN — census 3190's last two rows sit at their floors, so the census is EXHAUSTED: `size(collect(z.n))` by `a.k` runs level with its `count(z.n)` twin, and the inline edge-filter count is within 1.2x of its clause-WHERE spelling
 
 Each row alone, warm (median of 3), at 200,000 vertices / fanout 8:
