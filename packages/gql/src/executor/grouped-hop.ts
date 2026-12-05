@@ -357,7 +357,7 @@ const whereSplit = (
   farVar: string | undefined,
 ): {
   keyed?: InlinePred;
-  pair?: { test: CompiledExpr; startVar: string; farVar: string };
+  pair?: { test: CompiledExpr; startVar: string; farVar: string; farOnly: boolean };
 } | null => {
   if (where === undefined) {
     return {};
@@ -378,7 +378,10 @@ const whereSplit = (
     return null;
   }
 
-  return { pair: { test: compileExpr(where), startVar, farVar } };
+  // Item 3287: `farOnly` marks a test that reads the far end alone, whose verdict is a property of the far VERTEX.
+  return {
+    pair: { test: compileExpr(where), startVar, farVar, farOnly: reads.every((n) => n === farVar) },
+  };
 };
 
 const sameOrNoFarLabel = (
@@ -467,6 +470,62 @@ const farCounter = (
     }
 
     return csr === undefined ? countFarMatches(direct, farLabel) : csr.count(v);
+  };
+};
+
+type DirectCount = (
+  v: Vertex,
+  direct: { readonly set: ReadonlySet<Edge>; readonly forward: boolean },
+) => number;
+
+/**
+ * A START-keyed tally's per-start count over a directed bucket, or `undefined` for the per-edge walk: item 3101's far
+ * count with no pair test, item 3287's memoized far test for a far-only one, nothing for a test reading both ends.
+ */
+const startCounter = (
+  pair: { readonly farOnly: boolean } | undefined,
+  pairHolds: ((s: Vertex, f: Vertex) => boolean) | undefined,
+  farPb: LabelExpr | undefined,
+  farCount: DirectCount,
+): DirectCount | undefined => {
+  if (pairHolds === undefined) {
+    return farCount;
+  }
+
+  return pair?.farOnly === true ? memoFarPasses(farPb, (f) => pairHolds(f, f)) : undefined;
+};
+
+/**
+ * Item 3287: how many edges of a directed bucket lead to a far vertex that carries `farLabel` and passes `test`, with
+ * the test memoized PER FAR VERTEX for the life of one call (a far-only clause `WHERE` cannot depend on the start).
+ */
+const memoFarPasses = (
+  farLabel: LabelExpr | undefined,
+  test: (f: Vertex) => boolean,
+): ((
+  v: Vertex,
+  direct: { readonly set: ReadonlySet<Edge>; readonly forward: boolean },
+) => number) => {
+  const seen = new Map<Vertex, boolean>();
+
+  return (_v, { set, forward }) => {
+    let n = 0;
+
+    for (const edge of set) {
+      const f = forward ? edge.to : edge.from;
+      let ok = seen.get(f);
+
+      if (ok === undefined) {
+        ok = (farLabel === undefined || matchesLabel(f, farLabel)) && test(f);
+        seen.set(f, ok);
+      }
+
+      if (ok) {
+        n += 1;
+      }
+    }
+
+    return n;
   };
 };
 
@@ -757,6 +816,12 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
 
             return asTruth(pair.test(env)) === true;
           };
+    const startCount = onStart ? startCounter(pair, pairHolds, farPb, farCount) : undefined;
+    const addCounted = (v: Vertex, n: number): void => {
+      if (n > 0 && (gate === undefined || gate(v, binding, params, graph))) {
+        add(keyOf(v), n, v);
+      }
+    };
     // The ONE per-edge body every arm calls (item 3097 folded the directed and `expand` arms' inline copies into it).
     const visitFar = (v: Vertex, node: Vertex): void => {
       if (farPb !== undefined && !matchesLabel(node, farPb)) {
@@ -890,12 +955,10 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
         // group lookup, 320 ms against the degree sum's 39 when a live far label forced this walk. Group order
         // cannot move: the start's group is first touched by this start either way, and a gate is still evaluated
         // only when the start has a row.
-        if (onStart && pairHolds === undefined) {
-          const n = farCount(v, direct);
-
-          if (n > 0 && (gate === undefined || gate(v, binding, params, graph))) {
-            add(keyOf(v), n, v);
-          }
+        // Item 3287: a FAR-ONLY clause test is a property of the far vertex, so it is evaluated once per far vertex
+        // (memoized) and the start's passing edges are counted, then added once — item 3101's count-then-add.
+        if (startCount !== undefined) {
+          addCounted(v, startCount(v, direct));
 
           continue;
         }

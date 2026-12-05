@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3287: SHIPPED (~1.5x warm, ~1.3x cold, TS GQL) — a START-keyed grouped hop count whose clause `WHERE` reads ONLY the far end evaluates it once per far vertex (memoized, `memoFarPasses` via `startCounter`, `grouped-hop.ts`) and adds each start's passing count once: `MATCH (a:Q)-[:E]->(b) WHERE b.s ENDS WITH '1' RETURN a.k, count(*)` 151-156 ms -> 105-106 warm (187-201 -> 144-147 cold), at 200,000 vertices / fanout 8; rows identical IN ORDER. Batch E's row E8
+
+### THE CHANGE
+
+`whereSplit` classed a far-only `WHERE` as a PAIR test, because it reads neither the keyed end alone nor anything else.
+So the directed arm ran it per EDGE with both ends bound: about 4 evaluations per far vertex at this fanout, through
+`visitFar` and one group bump per edge.
+
+The pair now carries `farOnly`. For a far-only test, the directed single-type arm:
+
+1. counts each start's edges whose far vertex carries the far label and passes the test, with the verdict memoized per
+   far vertex for the call;
+2. gates the start;
+3. adds the count once.
+
+That is item 3101's count-then-add, and group order cannot move for that item's reason: a start's group is first
+touched by that start either way.
+
+The verdict really is a property of the far vertex. The engine has no per-row nondeterminism: `rand()`, `random()` and
+`now()` are not functions here (probed), and `current_timestamp` is constant within a query.
+
+A test reading both ends (`a.n < b.n`) keeps the per-edge arm.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `grouped-hop.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    E8 b.s ENDS WITH '1' grouped count      155.6/200.6 151.2/186.5   105.5/144.1 104.8/147.3
+    E4 two aggregates grouped (ctl)          50.8/277.7  48.0/279.0    48.8/284.1  47.7/280.2
+```
+
+The remaining cost is the predicate on 100,000 far vertices and the CSR-free bucket walk. A far-pass MASK over the CSR,
+like item 3146's, is the next step if this row returns.
+
+### TEETH (`packages/gql/src/far-only-grouped-count.test.ts`, new, 161 tests)
+
+The main grid is 160 shapes: 4 anchors (one with an inline start gate) × 4 hops (far label, reversed, a second type) ×
+5 tests × 2 column orders. The tests are `ENDS WITH`, `IS NULL`, two ranges (one keeping nothing), and a genuine two-end
+`a.n < b.n`. Each is compared POSITIONALLY against two oracles:
+
+- the per-edge arm, through `AND a = a`;
+- the general path, through `WITH a, b`.
+
+A non-vacuity pin checks that the far test keeps some edges and drops others.
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| the memo's test ignored                         | 96       |
+| one verdict for every far vertex                | 62       |
+| `farOnly` always true (a two-end test memoized) | 24       |
+| the start gate skipped                          | 18       |
+| the memo's far label ignored                    | 4        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9904 / 0; gremlin 9070 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3286: SHIPPED (~2.1x, TS GQL) — `MATCH (a[:L])-[r:T]->(b[:M]) WHERE <reads only r> RETURN <a|b>.k, <aggregates over a or b…> [ORDER BY]` takes item 3285's edge-filtered walk with the engine's own accumulators (`detectEdgeFilteredGroupedAggregate`, `edge-filtered-grouped-count.ts`, after `detectGroupedHopAggregate` in the `groupedHopAggregate` slot): `WHERE r.w > 2 RETURN a.k, sum(b.n)` 293-298 ms -> 137-151 warm (345-373 -> 160-165 cold), at 200,000 vertices / fanout 8; identical answers. Batch E's row E13
 
 ### THE CHANGE
@@ -134290,7 +134346,7 @@ The rest:
     298.9  E6 collect then FOR count                              OPEN (a per-start list built and unwound)
     296.6  E13 r.w > 2 grouped sum(b.n)                           TAKEN item 3286 (137-151)
     241.1  E17 r.w > 2 grouped count                              TAKEN here (73-75)
-    155.5  E8 b.s ENDS WITH '1' grouped count                     OPEN
+    155.5  E8 b.s ENDS WITH '1' grouped count                     TAKEN item 3287 (105)
      82.4  E9 two-hop grouped count(DISTINCT c)
    < 56    MATCH-MATCH WHERE, MATCH WHERE MATCH, WITH-grouped filter count, two aggregates grouped, grouped avg page,
            CASE sum grouped, EXISTS as a comma join, count-desc page two keys, OPTIONAL grouped min, far IS NOT NULL
