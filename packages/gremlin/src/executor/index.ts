@@ -113,6 +113,7 @@ import { normalizeProjectSelectValues } from './project-select-values.js';
 import {
   fusableProjectedGroupCount,
   groupCountShortcut,
+  groupFoldOverWalk,
   groupOverWalk,
   groupOverWeighted,
   tallyProjectedGroupCount,
@@ -3959,6 +3960,25 @@ export const fusedHopChainGroup = (
   }
 
   const [read, reduce] = valueBy.plan.steps;
+
+  // Item 3264: `values(<v>).fold()` per group, in walk order, over the fused walk (no weighted fold: a list keeps order).
+  if (
+    read.kind === 'values' &&
+    read.keys.length === 1 &&
+    reduce.kind === 'fold' &&
+    bareStep(reduce)
+  ) {
+    const folded = fusedProjectedValues(
+      withSteps(plan, plan.steps.slice(0, -1)),
+      graph,
+      false,
+      ctx,
+    );
+
+    return folded === undefined || folded.rest.length > 0
+      ? undefined
+      : [groupFoldOverWalk(folded.values, keyBy, read.keys[0], graph, ctx)];
+  }
 
   if (
     read.kind !== 'values' ||

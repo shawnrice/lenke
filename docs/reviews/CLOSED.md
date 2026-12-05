@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3264: SHIPPED (~2.6x, TS Gremlin) — item 2940's fused hop-chain group (`fusedHopChainGroup`) takes a `values(<v>).fold()` value-by, each bucket's list built in WALK order over the fused walk (`groupFoldOverWalk`, `projection.ts`): `out().group().by(k).by(values(n).fold())` 646-651 ms -> 237-260 (631-648 -> 309-322 cold), at 200,000 vertices / fanout 8; identical maps, list order included. Probe 6's row V1, the last open one; probe 6 is exhausted apart from the ruled-out `simplePath` row
+
+### PRICED FIRST, AGAINST A FLOOR
+
+The answer holds all 1.6M values, so a floor exists. A hand loop over the same walk (adjacency, bucket, push) read
+120.4 ms against the generic 547.1, with the IDENTICAL map, element order included. Item 3087's weighted fold is NOT
+usable here: it visits each reached vertex once with its walk count, so a vertex's repeated values would come out
+ADJACENT rather than interleaved in walk order. Item 2404 makes a collected list's order unspecified, but this route
+keeps walk order regardless.
+
+### WHY IT IS THE SAME MAP
+
+The bucketing is `groupOverWalk`'s:
+
+- the key goes through `evalBy`, so an absent key drops the element and a stored null is a bucket;
+- buckets are matched by `groupKey` equality, in first-seen order.
+
+Each member appends what `values(<v>)` emits: present values only, a stored null included. A bucket with no value
+keeps its `[]`, as `fold()` of nothing answers. The fused walk delivers the far elements in the generic walk's order.
+
+### A REFUTED REFINEMENT, NOT KEPT
+
+Reading the property bag ONCE for a plain key `by`, instead of `evalBy` plus a second `properties` read, measured 255.5
+against 258.3: no gain. The remaining ~2x over the floor is the fused walk's cursor and `groupKey`, not the key read.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                        PRE warm / cold          POST warm / cold
+    out().group().by(k).by(values(n).fold())         650.5/647.6 645.5/630.7   260.4/308.6 236.6/322.1
+    out().group().by(k).by(values(n).max()) (ctl)     49.2/236.5  50.6/247.5    48.9/245.6  54.5/230.6
+```
+
+### TEETH (`group-fold-walk.test.ts`, new, 7 tests)
+
+- Four chains, each comparing the ROUTE's own value as entry arrays with an `identity()`-between-hops oracle:
+  - `out`;
+  - `out.out`;
+  - `out.in`;
+  - `hasLabel(Q).out`.
+- The fixture covers:
+  - a null value;
+  - absent values, so a bucket's list is EMPTY;
+  - an absent key;
+  - a null key;
+  - a list key;
+  - parallel edges, so repeats interleave.
+- Three further tests:
+  - a non-vacuity pin;
+  - a label key through `evalBy`;
+  - an `in().both()` chain the fused walk does not take: declined, generic answer intact.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| an absent value pushed         | 5        |
+| an absent key bucketed         | 3        |
+| each list reversed             | 5        |
+| identity instead of `groupKey` | 3        |
+| the route declined             | 4        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8974 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3263: SHIPPED (~12x, TS Gremlin) — item 3065's walk-weighted top-K (`weightedProjectedTopK`) takes `order().tail(n)` too, as item 2914's flipped page reversed: `out().values(n).order().tail(3)` 180-212 ms -> 16-18 (265-267 -> 202-245 cold), at 200,000 vertices / fanout 8; identical rows in identical order. Probe 6's row V16
 
 ### WHERE THE TIME WAS
@@ -134311,7 +134374,7 @@ Two further tests:
                                                          on usage frequency and hot-path regression risk; item 1923 took
                                                          depth one as a rewrite). Recorded, not re-raised.
    2925.6  out().as(a).in().where(neq(a)).count()        TAKEN here (14-17)
-    650.6  out().group().by(k).by(values(n).fold())      OPEN (output-heavy: a list per group)
+    650.6  out().group().by(k).by(values(n).fold())      TAKEN item 3264 (237-260; floor 120)
     583.2  out().project(a).by(n).select(a).sum()        TAKEN item 3262 (5-6)
     232.4  out().values(n).order().tail(3)               TAKEN item 3263 (16-18)
    < 72    group by max / label count, path count, order desc limit, both-both dedup, edge mean / has count,
