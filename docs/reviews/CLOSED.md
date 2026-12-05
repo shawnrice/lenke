@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3243: PRICED, DEFERRED — `count(r)` of a NAMED edge over a two-hop chain (192 ms against `count(*)`'s 9) is NOT a count respelling: `count(r)` -> `count(*)` was built and fires, but `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*)` with `r` named reads the same 192. The named edge is what keeps the chain off the count rungs, and dropping it is item 2497's refused widening. Census 3234's row W16
+
+### WHAT WAS BUILT AND MEASURED
+
+A pass rewriting `count(v)` of a node or edge variable bound by non-optional matches (no quantified segment, not a
+path variable, aliased, not DISTINCT) to `count(*)` fired on the row, and the row did not move:
+
+```text
+    count(r) over two hops, r named          199.9 ms   (with the pass)
+    count(*) over two hops, r named          192.4      <- the real cost
+    count(*) over two hops, no name            9.2
+```
+
+`dropUnreadEdgeVar` drops an unread edge variable on a single-segment pattern or a quantified segment. It REFUSES an
+unquantified segment of a multi-segment chain: `(rel.quantifier === undefined && pattern.segments.length !== 1)`.
+Its test records why: "Letting every unquantified segment through turned 18 gql + 1 native tests red — nearly all of
+them ANSWER tests over multi-segment chains and interior variables (item 2497)". Lifting that is a correctness
+investigation of the chain rungs, not a rung. The pass is parked at
+`crates/lenke-engine/target/3243/bound-var-count.ts.parked`; it is useful only once that refusal is lifted.
+
+THE LEVER, IF TAKEN: re-run item 2497's widening and read the 18 failures. They say either that the chain rungs give
+WRONG answers on anonymous-edge chains with interior variables (a bug worth finding on its own), or that the tests
+pin routes rather than answers.
+
+GATES. No engine change; the census gains row W19 (`count(*)` with `r` named). `bun run fmt:check` 0.
+
 ## Item 3242: SHIPPED (~20x, TS GQL) — an UNGROUPED aggregating RETURN delivers exactly ONE row, so its own `ORDER BY` (fault-free keys), a literal `LIMIT n >= 1` and `SKIP 0` are dropped (new pass `dropOneRowPage`, after `dropVacuousPage`; PASSES 32): `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c ORDER BY c` 196-221 ms -> 9.1-10.7, `… LIMIT 1` 201-202 -> 9.1-9.5, the bare count's ~10, at 200,000 nodes / fanout 8; identical answers. Census 3234's rows W9 / W10
 
 ### WHY IT CANNOT CHANGE THE ANSWER
@@ -134254,7 +134280,7 @@ the same aggregate value.
      620.0  min(2) over two hops                      OPEN (a constant min / max / avg: the value itself, or null)
      280.9  sum(b.n) * 2, one hop                     TAKEN here (15)
      197.1  RETURN count(*) AS c ORDER BY c           TAKEN item 3242 (9.9)
-     192.0  count(r) over two hops                    OPEN (a bound edge is never null: count(*))
+     192.0  count(r) over two hops                    PRICED item 3243 (the NAMED edge is the cost; item 2497's refusal)
      188.9  RETURN count(*) AS c LIMIT 1             TAKEN item 3242 (9.3)
     46.5 / 40.2  avg(1) / max(2) over a hop           (a constant aggregate, the one-hop form of min(2))
     < 21    count(1), count(b), count(a), WITH count * 2, count = 0, coalesce(count), max - min

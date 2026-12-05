@@ -37,6 +37,7 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['W19 count(*) named r', 'MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*) AS x'],
   ['W0 avg(c.n) bare two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) AS x'],
   ['W1 avg(1) over hop', 'MATCH (a:Q)-[:E]->(b) RETURN avg(1) AS x'],
   ['W2 max(2) over hop', 'MATCH (a:Q)-[:E]->(b) RETURN max(2) AS x'],
