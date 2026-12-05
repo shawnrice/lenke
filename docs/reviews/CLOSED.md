@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3295: REFUTED, NOT SHIPPED (TS GQL) — a per-middle PRODUCT count for a two-hop count whose `WHERE` filters each hop's edge on its own (`MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w > 2 AND s.w > 2 RETURN count(*)`): built, answer-correct, and NO FASTER than the general path (413-549 ms against 427-448 in one process, 200,000 vertices / fanout 8). Batch G's row G9 stays OPEN; the lever named below is the one that would move it
+
+### WHAT WAS BUILT
+
+The count was Σ over middle vertices `b` of near(b) × far(b) − loops(b):
+
+- near(b): `b`'s passing T-edges on the start side;
+- far(b): its passing U-edges on the far side;
+- loops(b): under TRAIL, the self-loops that are a choice for both hops.
+
+A FINDING ON THE WAY: the parser sets `mode: 'trail'` even on a FIXED-length pattern. So `r` and `s` must be different
+edges, and a product rung needs the shared-self-loop term. A WALK-only reading would have overcounted every self-loop
+whose edge passes both tests.
+
+### WHY IT DID NOT MOVE
+
+The product removes the per-WALK row binding, but this shape's cost is not there. It is the compiled edge predicate,
+evaluated once per edge per side: about 3.2M `compileExpr` calls at fanout 8. The general path evaluates each
+`r.w > 2` per edge too, and a two-hop walk count over 1.6M edges binds rows cheaply.
+
+Both arms run the same predicate evaluations. Only the walk bookkeeping differs, and it is not the term.
+
+### THE LEVER, IF THIS ROW RETURNS
+
+A SPECIALIZED edge-property test: `r.w <op> <const>` read straight from `edge.properties.w` with the engine's
+comparison, in place of the interpreted closure. Once specialized, either route would read the per-middle product. The
+specialization must keep the three-valued and cross-type comparison rules; settled rows in this file
+(`cross-type-comparison-no-error`, the NaN policy) say what those are.
+
+No code change; the census rows from item 3294 stay.
+
 ## Item 3294: SHIPPED (~7.2x warm, ~6.3x cold, TS GQL) + GQL batch G — a START-keyed quantified hop count of depth ≤ 2, `MATCH (a[:L])-[:T]->{m,n}(b[:M]) RETURN a.k, count(*)` (TRAIL or WALK, directed, one type, plain ends), as a per-start count with a self-loop trail term (`detectStartGroupedVarLengthCount`, `start-grouped-var-length.ts`, third in the `groupHopShortcut` helper): `MATCH (a:Q)-[:E]->{1,2}(b) RETURN a.k, count(*)` 1261-1290 ms -> 172-181 warm (1462-1508 -> 234-238 cold), at 200,000 vertices / fanout 8; identical answers. Batch G's row G5
 
 ### THE COUNT
@@ -134221,7 +134252,7 @@ The trail-term mutant first SURVIVED: no shape had a self-looped start failing t
 
 ```text
    1266.6  G5 {1,2} grouped by the start                          TAKEN here (172-181)
-    247.2  G9 two-hop count, r.w > 2 AND s.w > 2                  OPEN (an edge filter on each hop)
+    247.2  G9 two-hop count, r.w > 2 AND s.w > 2                  OPEN; item 3295 REFUTED the product route (needs a specialized edge test)
     137.0  G13 OPTIONAL hop, WITH … WHERE b IS NULL count         OPEN (an anti-join count)
      86.6  (old G3) WITH DISTINCT b count
    < 82    three-hop chain far / middle WHERE counts, OPTIONAL two-hop count(c), var-length sum, UNION ALL counts,
