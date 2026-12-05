@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3208: SHIPPED (~4x warm, ~2x cold, TS GQL) — the grouped node count (`detectGroupedNodeCount`, `groupCountShortcut`) takes a label-EXPRESSION start, scanning item 3196's candidate source and testing `matchesLabel`: `MATCH (a:P|Q) RETURN a.k AS k, count(*) AS c` 80-81 ms -> 19-21 warm (152-167 -> 82 cold), at 200,000 vertices; identical rows (as a multiset). Census 3206's N1 row, CHOSEN BY THE ROUTE READER FIRST (item 3207's rule)
+
+### THE ROUTE, READ BEFORE WRITING
+
+`compileLinear` over census 3206's open rows:
+
+```text
+    A1  sum(a.n) / count(*)             (none)
+    N1  (a:P|Q) a.k, count(*)           (none)    <- its (a:P) twin: groupCountShortcut groupedNodeAggregate
+    FOR1 FOR … MATCH                    (none)
+    E1  e.w grouped count               chainGroupedFoldLevels
+    A2  avg(b.n - a.n) over a hop       hopAggregate
+    W1  WITH a.k AS k WHERE k > 50      (none)
+```
+
+N1 had NO rung while its plain-label twin did. That is item 3196's ungrouped gap, grouped.
+
+### THE CHANGE
+
+`detectGroupedNodeCount` returned `null` for any non-plain label. With a label expression, it now scans
+`labelExprSource`, which is item 3196's choice, now shared from `label-expr-count.ts`: the smallest required bucket,
+or every vertex. Each vertex is tested with `matchesLabel` before the existing gate and key.
+
+Group order stays first-seen in scan order, which is unspecified under the multiset contract. The shared source is a
+pure extraction, and the 3196 control below is level.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    N1 (a:P|Q) a.k, count(*)                80.4/166.6  81.3/152.1   19.0/81.5  20.9/82.2
+    3196's NOT a:Q count  (ctl, shared src)  14.0        12.1         13.6        9.6
+    node avg  (ctl)                           5.9/18.8    5.0/20.2     5.9/19.8   4.4/18.7
+```
+
+### TEETH (`packages/gql/src/label-expr-grouped-count.test.ts`, new, 6 tests)
+
+Six expressions against `sum(1)` in place of `count(*)` (not `count(*)`, so the general grouping path answers),
+compared as row multisets:
+
+- `P|Q`, `P&!Q`, `!R`, `%`;
+- `(P|R)&!Q` with a clause `WHERE` (the existing gate);
+- `Z|R`, where `Z` is an absent bucket, with a computed key in the second column.
+
+The fixture has zero to three labels per vertex and null / absent / list / `-0` / `0` keys. Item 3196's 10 tests also
+pass over the extracted source.
+
+| Mutant                          | Failures                                   |
+| ------------------------------- | ------------------------------------------ |
+| the `matchesLabel` test dropped | 6 (all six: the rung runs for every shape) |
+| the `WHERE` gate dropped        | 1                                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9267 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3207: PRICED, NOT TAKEN — census 3206's E2 `MATCH (a:Q)-[r:F]->(b)-[s:F]->(c) RETURN sum(r.w + s.w)` (165-172 ms) is ALREADY item 3128's distributed rung (`detectEdgeSumDistributed`, `multiHopAggregate`), at ~1.2-1.7x its read floor. A new rung for it was written, never ran, and was deleted
 
 ### WHAT HAPPENED
@@ -134231,7 +134286,7 @@ tally, unchanged.
     205.3 / 244.5   C2 hop cross compare AND far key            TAKEN here (25)
     172.4 / 179.2   E2 two-hop sum(r.w + s.w)                   PRICED item 3207 (item 3128's rung, near floor)
      81.9 / 75.7    A1 sum(a.n) / count(*)                      OPEN
-     81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             OPEN
+     81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             TAKEN item 3208 (20)
      80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   OPEN
      73.2 / 72.5    E1 e.w grouped count (one hop)              OPEN
      72.2 / 76.6    A2 avg(b.n - a.n) over a hop                OPEN

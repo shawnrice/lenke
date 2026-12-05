@@ -41,6 +41,7 @@ import { freePredicateVars, hasSubquery, SUBQUERY_KINDS } from './expr-analysis.
 import { plainNode } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
+import { labelExprSource, requiredLabels } from './label-expr-count.js';
 import { effectiveLabel } from './labels.js';
 import {
   boundedTopKeyed,
@@ -1705,10 +1706,11 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
   const gate = composeInlineGate(preds);
 
   const { label } = start;
-
-  if (label !== undefined && label.kind !== 'label') {
-    return null;
-  }
+  // Item 3208: a label EXPRESSION start (`(a:P|Q)`) scans its candidates (`labelExprSource`) and tests each with
+  // `matchesLabel`, as item 3196's ungrouped count does; it declined to the general path (80 ms at 200,000 vertices
+  // for `MATCH (a:P|Q) RETURN a.k, count(*)` against 19 for `(a:P)`). Group order stays first-seen in scan order.
+  const labelExpr = label !== undefined && label.kind !== 'label' ? label : undefined;
+  const required = labelExpr === undefined ? [] : requiredLabels(labelExpr);
 
   // Two-clause: the key IS the property. Three-clause: the key is the `LET` name and the
   // property lives in the `LET`. One-column: the key is the `GROUP BY` element, which is one of
@@ -1741,7 +1743,7 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
   const keyVar = start.variable;
   const countCol = items[countAt].alias ?? columnName(items[countAt].expr);
   const countFirst = countAt === 0;
-  const labelName = label?.name;
+  const labelName = label?.kind === 'label' ? label.name : undefined;
   // The variable a `HAVING` reads its representative through — the node this tally groups.
   const repVar = start.variable;
 
@@ -1750,17 +1752,26 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
       return [];
     }
 
-    const vertices: Iterable<Vertex> =
-      labelName === undefined
-        ? graph.verticesById.values()
-        : (graph.verticesByLabel.get(labelName) ?? []);
+    let vertices: Iterable<Vertex>;
+
+    if (labelExpr !== undefined) {
+      vertices = labelExprSource(graph, required);
+    } else if (labelName === undefined) {
+      vertices = graph.verticesById.values();
+    } else {
+      vertices = graph.verticesByLabel.get(labelName) ?? [];
+    }
+
     const groups = groupIndex();
     // One binding map, reused: `inlineHolds` overwrites the node's own variable per vertex
     // and nothing else reads it, which is what `preds` being CLOSED buys.
     const binding = new Map<string, unknown>();
 
     for (const v of vertices) {
-      if (gate !== undefined && !gate(v, binding, params, graph)) {
+      if (
+        (labelExpr !== undefined && !matchesLabel(v, labelExpr)) ||
+        (gate !== undefined && !gate(v, binding, params, graph))
+      ) {
         continue;
       }
 
