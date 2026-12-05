@@ -169,6 +169,7 @@ import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
 import { detectWithCount } from './with-count-histogram.js';
+import { withDistinctVarCount } from './with-distinct-var-count.js';
 import { inlineWithFilterCount } from './with-filter-count.js';
 import { dropWithOrderBeforeAggregate } from './with-order-aggregate.js';
 
@@ -3227,6 +3228,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // `dropPassThroughWith`, which can then remove the WITH itself.
   dropWithOrderBeforeAggregate,
   dropPassThroughWith,
+  // Item 3236: `WITH DISTINCT v RETURN count(*)` over non-optional matches is `RETURN count(DISTINCT v)`.
+  withDistinctVarCount,
   // Item 3209: a non-aggregating WITH filtered then counted becomes the MATCH's own filtered count. After
   // `dropPassThroughWith`, which leaves a filtered WITH alone, and before the passes that read the folded WHERE.
   inlineWithFilterCount,

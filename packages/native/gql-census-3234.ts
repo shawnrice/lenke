@@ -37,6 +37,12 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['D1 count(DISTINCT b) twin', 'MATCH (a:P)-[:E]->(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'D2 WITH DISTINCT b.k count',
+    'MATCH (a:P)-[:E]->(b) WITH DISTINCT b.k AS k RETURN count(*) AS c',
+  ],
+  ['D3 count(DISTINCT b.k) twin', 'MATCH (a:P)-[:E]->(b) RETURN count(DISTINCT b.k) AS c'],
   ['G1 WITH ORDER BY then count', 'MATCH (a:P)-[:E]->(b) WITH b ORDER BY b.n RETURN count(*) AS c'],
   [
     'G2 WITH ORDER BY then max',

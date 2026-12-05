@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3236: SHIPPED (~13-16x, TS GQL; an equivalent-spelling gap) — `<non-optional MATCHes binding v> WITH DISTINCT v RETURN count(*)` is normalized to `RETURN count(DISTINCT v)` (new pass `withDistinctVarCount`, after `dropPassThroughWith` in `PASSES`, now 29): `MATCH (a:P)-[:E]->(b) WITH DISTINCT b RETURN count(*)` 1452-1456 ms -> 88-112, level with `count(DISTINCT b)` (82-108 in the same runs), at 200,000 nodes / fanout 8; identical counts. Census 3234's row G3
+
+### WHY IT IS THE SAME NUMBER
+
+`WITH DISTINCT v` keeps one row per distinct `v`, which `count(*)` counts. `count(DISTINCT v)` counts the distinct
+NON-NULL values. The two differ only on a null `v`, and a test pins that they DO differ under OPTIONAL MATCH. So the
+pass requires:
+
+- every clause before the `WITH` to be a non-optional `MATCH` (a `WHERE` only drops rows);
+- `v` to be a node or edge variable one of those patterns binds, which is never null.
+
+Declined:
+
+- a PATH variable (its DISTINCT and `count(DISTINCT …)` keys are not shown to agree);
+- an alias;
+- a WITH WHERE, ORDER BY, SKIP or LIMIT;
+- any RETURN other than exactly one `count(*)`.
+
+Item 3047 took the property-read spelling `WITH DISTINCT a.k AS k`. A whole node was left.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                          PRE warm / cold          POST warm / cold
+    WITH DISTINCT b RETURN count(*)     1456.2/1455.1 1452.2/1508.1  112.1/327.9  108.2/336.0
+    RETURN count(DISTINCT b)  (twin)      86.4/319.2    84.5/336.4    86.3/318.5   82.3/297.6
+    hop count(*)              (ctl)       11.0/42.3     10.4/43.0     10.5/42.4    10.6/42.6
+```
+
+The ~25 ms gap to the twin in that table is RUN noise. Three alternated re-runs read G3 / twin 88.7 / 87.7, 111.3 /
+108.1 and 107.4 / 102.3: the pair tracks itself.
+
+### TEETH (`packages/gql/src/with-distinct-var-count.test.ts`, new, 12 tests)
+
+- Six cases against `WITH DISTINCT v, v AS v2 RETURN count(*)` (the same distinct rows; two items, so the pass
+  declines), asserting the rewrite on one and not the other:
+  - the far node;
+  - an edge;
+  - the start node;
+  - a two-hop far end;
+  - a filtered match;
+  - two MATCH clauses.
+- Five declines: OPTIONAL, an alias, a path variable, `count(b)`, LIMIT.
+- A test pins that the OPTIONAL answers DIFFER.
+- `rewrite-passes.test.ts` pins 29.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| a count without DISTINCT     | 5        |
+| OPTIONAL admitted            | 2        |
+| a path variable admitted     | 1        |
+| an alias admitted            | 1        |
+| a `count(b)` RETURN admitted | 1        |
+| LIMIT admitted               | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9311 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3235: SHIPPED (~150x / ~110x, TS GQL) + item 3234, a NEW GQL census — a `WITH … ORDER BY` (no SKIP / LIMIT) before a RETURN of only `count` / `sum` / `avg` / `min` / `max` drops its sort (new pass `dropWithOrderBeforeAggregate`, `with-order-aggregate.ts`, right before `dropPassThroughWith` in `PASSES`, now 28): `MATCH (a:P)-[:E]->(b) WITH b ORDER BY b.n RETURN count(*)` 1591-1636 ms -> 10.7-10.8 (the plain hop count's 10.4-11.2), `… WITH b.n AS n ORDER BY n RETURN max(n)` 1735-1859 -> 15.8-16.1, at 200,000 nodes / fanout 8; identical answers
 
 ### WHY IT CANNOT CHANGE THE ANSWER
@@ -134210,7 +134268,7 @@ G1 reaches the plain hop count.
 ```text
     1839.3  WITH b.n AS n ORDER BY n RETURN max(n)                  TAKEN here (16)
     1575.0  WITH b ORDER BY b.n RETURN count(*)                     TAKEN here (10.7)
-    1502.3  WITH DISTINCT b RETURN count(*)                         OPEN
+    1502.3  WITH DISTINCT b RETURN count(*)                         TAKEN item 3236 (~100, the count(DISTINCT b) twin)
      290.8  sum(path_length(p)) over a one-hop path                 OPEN
       45.3  labels(b) grouped count;  44.3 count(DISTINCT labels(b))
     < 24    count(DISTINCT b.k), min(b.s), size(collect), IS NOT NULL count, sum CASE / coalesce, NOT EXISTS,
