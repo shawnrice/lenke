@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3247: SHIPPED (~4-65x, TS GQL) — `min(c)` / `max(c)` / `avg(c)` of a literal number are `nullif(count(*), 0) * 0 + c` (inside item 3239's `constantSumAsCount`), which item 3240's split lands on the count rungs: `min(2)` over two hops 612-616 ms -> 9.1-9.4, `avg(1)` over a hop 41-65 -> 10.8-11.3, `max(2)` 39 -> 10.1-10.3, at 200,000 nodes / fanout 8; identical answers. Census 3234's rows W18 / W1 / W2
+
+### WHY IT IS THE SAME VALUE
+
+Over a non-empty group the three are `c`, and over an empty one NULL. `nullif(count(*), 0)` is NULL exactly when the
+group is empty; `* 0 + c` turns any count into `c`, and NULL stays NULL. There is no CASE, because the split's
+whitelist has none (the census's CASE-over-count row is that gap).
+
+EXACTNESS:
+
+- `min` / `max` are exact for any FINITE number except `-0`, because `0 + -0` is `0` while the generic answer is `-0`;
+- `avg` adds `c` once per row then divides, which is `c` exactly only for the safe integers `sum` admits (`|c| <=
+2^21`). A float `avg` declines.
+
+Also declined: a string, DISTINCT, a non-finite number, an un-aliased item.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                     PRE warm / cold        POST warm / cold
+    min(2), two hops               612.0/679.0 615.7/678.1   9.4/234.8  9.1/234.4
+    avg(1), one hop                 65.3/74.3   40.9/97.6   11.3/25.9  10.8/26.8
+    max(2), one hop                 38.6/67.6   38.7/72.9   10.3/25.4  10.1/25.2
+    count(*), two hops      (ctl)    9.5/236.6   9.1/233.0   9.6/229.5  9.5/233.0
+```
+
+### TEETH (`constant-sum-count.test.ts`, 7 tests added)
+
+- Five cases against `<agg>(c + 0)`, which is not a literal, so it is declined:
+  - `min(2)` over two hops;
+  - a float `max(0.5)`;
+  - a grouped `max(-3)`;
+  - `avg(4)`;
+  - an EMPTY match.
+- A pin that the empty match answers NULL, not 0.
+- Declines: a float avg, `-0`, a string, DISTINCT.
+
+| Mutant                                               | Failures |
+| ---------------------------------------------------- | -------- |
+| the empty case answering 0 (`coalesce` for `nullif`) | 2        |
+| a float `avg` admitted                               | 1        |
+| `-0` admitted                                        | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9384 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3246: SHIPPED (~20x, TS GQL) — `count(v)` of a node or edge variable bound by non-optional MATCHes is `count(*)` (new pass `boundVarCountAsStar`, ahead of the split and of `dropUnreadEdgeVar`; PASSES 33). Built at item 3243 and parked until item 3245 lifted item 2497's refusal: `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(r)` 192-201 ms -> 9.4-9.5, the bare count's, at 200,000 nodes / fanout 8; identical answers. Census 3234's row W16
 
 ### WHY IT IS THE SAME COUNT
@@ -134414,7 +134460,7 @@ the same aggregate value.
     1672.1  avg(c.n) + 1, two hops                    TAKEN here (16)
     1672.0  sum(c.n) * 2, two hops                    TAKEN here (15)
      998.4  CASE WHEN count(*) > 0 THEN 1 ELSE 0 END  OPEN (CASE is outside the split's whitelist)
-     620.0  min(2) over two hops                      OPEN (a constant min / max / avg: the value itself, or null)
+     620.0  min(2) over two hops                      TAKEN item 3247 (9.3)
      280.9  sum(b.n) * 2, one hop                     TAKEN here (15)
      197.1  RETURN count(*) AS c ORDER BY c           TAKEN item 3242 (9.9)
      192.0  count(r) over two hops                    PRICED item 3243 (the NAMED edge is the cost; item 2497's refusal)

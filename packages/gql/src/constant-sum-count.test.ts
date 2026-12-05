@@ -97,3 +97,50 @@ describe('sum(<integer literal>) is c * count(*) (item 3239)', () => {
     expect([...query(g, CASES[4][0])]).toEqual([{ s: 0 }]);
   });
 });
+
+describe('min / max / avg of a literal are nullif(count(*), 0) * 0 + c (item 3247)', () => {
+  const g = build();
+
+  for (const [text, oracle] of [
+    [
+      'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN min(2) AS m',
+      'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN min(2 + 0) AS m',
+    ],
+    [
+      'MATCH (a:P)-[:E]->(b) RETURN max(0.5) AS m',
+      'MATCH (a:P)-[:E]->(b) RETURN max(0.5 + 0) AS m',
+    ],
+    [
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS k, max(-3) AS m',
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS k, max(-3 + 0) AS m',
+    ],
+    ['MATCH (a:P)-[:E]->(b) RETURN avg(4) AS m', 'MATCH (a:P)-[:E]->(b) RETURN avg(4 + 0) AS m'],
+    ['MATCH (a:Z)-[:E]->(b) RETURN min(7) AS m', 'MATCH (a:Z)-[:E]->(b) RETURN min(7 + 0) AS m'],
+  ] as const) {
+    test(text, () => {
+      const clauses = clausesOf(text);
+      const oracleClauses = clausesOf(oracle);
+
+      expect(constantSumAsCount(clauses)).not.toBe(clauses);
+      expect(constantSumAsCount(oracleClauses)).toBe(oracleClauses);
+      expect([...query(g, text)]).toEqual([...query(g, oracle)]);
+    });
+  }
+
+  test('an empty match answers null, not 0', () => {
+    expect([...query(g, 'MATCH (a:Z)-[:E]->(b) RETURN min(7) AS m')]).toEqual([{ m: null }]);
+  });
+
+  test('declines: a float avg, -0, a string, DISTINCT', () => {
+    for (const text of [
+      'MATCH (a:P) RETURN avg(0.5) AS m',
+      'MATCH (a:P) RETURN min(-0.0) AS m',
+      "MATCH (a:P) RETURN max('x') AS m",
+      'MATCH (a:P) RETURN max(DISTINCT 2) AS m',
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(constantSumAsCount(clauses)).toBe(clauses);
+    }
+  });
+});

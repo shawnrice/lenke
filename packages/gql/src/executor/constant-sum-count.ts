@@ -10,6 +10,11 @@
  * WHY: `count(*)` has the walk-count rungs and `sum` of a literal did not. `MATCH (a:Q)-[:E]->(b) RETURN sum(1)` read
  * 37 ms against `count(*)`'s 10, and over two hops `sum(2)` read 684 against `2 * count(*)`'s 9.2 (200,000 nodes /
  * fanout 8). Item 3237's `path_length(p)` fold produces exactly this shape.
+ *
+ * Item 3247: and `min(c)` / `max(c)` / `avg(c)`, which are `c` over a non-empty group and NULL over an empty one, as
+ * `nullif(count(*), 0) * 0 + c` (no CASE: the split's whitelist has none, and this lands on the count rungs). `min` /
+ * `max` are exact for any FINITE number but `-0` (`0 + -0` is `0`); `avg` folds `c` once per row then divides, which is
+ * `c` exactly only for the same safe integers `sum` admits. `min(2)` over two hops read 620 ms.
  */
 import type { Clause, Expr, ReturnItem } from '../ast.js';
 
@@ -36,7 +41,55 @@ const isConstantSum = (expr: Expr): number | undefined => {
   return Number.isSafeInteger(c) && !Object.is(c, -0) && Math.abs(c) <= LIMIT ? c : undefined;
 };
 
+/** `min(c)` / `max(c)` / `avg(c)` of a literal number, as `c` when exact (see the header), else `undefined`. */
+const constantExtremum = (expr: Expr): number | undefined => {
+  if (expr.kind !== 'func' || expr.distinct || expr.args.length !== 1) {
+    return undefined;
+  }
+
+  const name = expr.name.toLowerCase();
+  const [arg] = expr.args;
+
+  if (
+    (name !== 'min' && name !== 'max' && name !== 'avg') ||
+    arg.kind !== 'lit' ||
+    typeof arg.value !== 'number'
+  ) {
+    return undefined;
+  }
+
+  const c = arg.value;
+
+  if (!Number.isFinite(c) || Object.is(c, -0)) {
+    return undefined;
+  }
+
+  return name === 'avg' && !(Number.isSafeInteger(c) && Math.abs(c) <= LIMIT) ? undefined : c;
+};
+
+const COUNT_STAR: Expr = { kind: 'func', name: 'count', args: [], distinct: false, star: true };
+
 const rewrite = (expr: Expr): Expr => {
+  const extremum = constantExtremum(expr);
+
+  if (extremum !== undefined) {
+    return {
+      kind: 'arith',
+      head: {
+        kind: 'arith',
+        head: {
+          kind: 'func',
+          name: 'nullif',
+          args: [COUNT_STAR, { kind: 'lit', value: 0 }],
+          distinct: false,
+          star: false,
+        },
+        tail: [['*', { kind: 'lit', value: 0 }]],
+      },
+      tail: [['+', { kind: 'lit', value: extremum }]],
+    };
+  }
+
   const c = isConstantSum(expr);
 
   if (c !== undefined) {
