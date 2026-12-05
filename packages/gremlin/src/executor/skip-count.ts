@@ -411,3 +411,51 @@ export const coalesceZeroSumSplit = (
     return undefined;
   }
 };
+
+const EDGE_HOPS = new Set(['outE', 'inE', 'bothE']);
+
+const EDGE_FILTERS = new Set(['has', 'hasKey', 'hasNot', 'hasLabel', 'hasId']);
+
+/**
+ * Item 3280: `<pure prefix ending on EDGES>.bothV().count()` is twice `<prefix>.count()`: `bothV` emits both endpoints
+ * of every edge, a self-loop's vertex twice (probed: `a->a, a->b` gives `a, a, a, b`). The prefix must END on an edge
+ * step (`outE` / `inE` / `bothE`, then only edge filters), because `bothV` on a VERTEX raises; it must be item 3151's
+ * `pure` set, the plan must not read the path, and the count is exact (a safe integer). `outE().bothV().count()` read
+ * 241 ms against the edge count's rung (200,000 vertices / fanout 8).
+ */
+export const bothVCountSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const bothV = steps.at(-2);
+  const count = steps.at(-1);
+  const prefix = steps.slice(0, -2);
+  let at = prefix.length - 1;
+
+  while (at >= 0 && EDGE_FILTERS.has(prefix[at].kind)) {
+    at -= 1;
+  }
+
+  if (
+    plan.readsPath ||
+    bothV?.kind !== 'bothV' ||
+    !bare(bothV) ||
+    count?.kind !== 'count' ||
+    !bare(count) ||
+    at < 1 ||
+    !EDGE_HOPS.has(prefix[at].kind) ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  try {
+    const [n] = [...run(planOf([...prefix, COUNT]), graph)];
+
+    return typeof n === 'number' && Number.isSafeInteger(2 * n) ? [2 * n] : undefined;
+  } catch {
+    return undefined;
+  }
+};

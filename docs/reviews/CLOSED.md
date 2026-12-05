@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3280: SHIPPED (>1000x, TS Gremlin) — `<pure prefix ending on EDGES>.bothV().count()` is twice `<prefix>.count()` (`bothVCountSplit`, `skip-count.ts`, in `wholePlanShortcut`): `outE().bothV().count()` 189-211 ms -> 0.1 (210-217 -> 2.1-2.2 cold), at 200,000 vertices / fanout 8; identical counts. Probe 8's row X4
+
+### WHY IT IS THE SAME COUNT (probed)
+
+`bothV` emits both endpoints of every edge, and a self-loop's vertex twice (`a->a, a->b` gives `a, a, a, b`). So the
+count is exactly two per edge.
+
+The prefix must END on an edge step (`outE` / `inE` / `bothE`, then only edge filters), because `bothV` on a VERTEX
+raises. It must also be item 3151's `pure` set, with no path reader, and the doubled count must be a safe integer. An
+`E()` start declines conservatively, since no edge STEP anchors it.
+
+### THE GUARD THAT IS A WRONG ANSWER WHEN MISSING, CAUGHT LATE
+
+The first decline test used `V().outE().out().bothV()`, whose prefix count RAISES inside the split (`out` on an edge),
+which the split catches and declines. So the edge-step check's mutant survived. A VALID vertex frontier
+(`V().out().bothV().count()`) counts fine as a prefix, so without the check the split returns a number where the
+generic path raises. That case is now pinned, and the mutant fails. This is the same lesson as item 3275: pin the
+shape the guard alone stops.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                   PRE warm / cold        POST warm / cold
+    outE().bothV().count()       189.1/216.5 210.7/209.5   0.1/2.2 0.1/2.1
+    outE().count() (ctl)           0.0/2.1     0.0/2.0     0.0/2.1 0.0/2.3
+```
+
+### TEETH (`bothv-count.test.ts`, new, 6 tests)
+
+- Four shapes, each comparing the split's OWN value with an `identity()`-before-count oracle:
+  - `outE`;
+  - `inE` after a hop;
+  - `bothE` with self-loops;
+  - an edge filter.
+- Vertex frontiers decline and still raise.
+- An `E()` start and a path reader decline.
+
+| Mutant                         | Failures                                            |
+| ------------------------------ | --------------------------------------------------- |
+| not doubled                    | 4                                                   |
+| the edge filters not skipped   | 1                                                   |
+| the edge frontier not required | 1 (after the valid-vertex-frontier case was pinned) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9017 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3279: SHIPPED (~85x, TS Gremlin) — `<pure prefix>.local(<pure body>.sum()).sum()` is normalized to `<prefix>.<body>.sum()` (`normalizeLocalSumSum`, `local-sum-sum.ts`, outermost in `normalizePlanForRun`): `out().local(out().values(n).sum()).sum()` 565-596 ms -> 6.6-7.0 (730-736 -> 188-224 cold), the flat sum's own, at 200,000 vertices / fanout 8. Probe 8's row X9, item 3266's sum twin
 
 ### WHY IT IS THE SAME SUM (probed)
@@ -134249,7 +134295,7 @@ The split declines when:
     549.3  out().local(out().values(n).sum()).sum()                 TAKEN item 3279 (6.6-7.0)
     424.3  out().group().by(label).by(values(n).sum())              OPEN (a label key on the fused group)
     405.4  outE().bothV().dedup().count()                           OPEN
-    241.3  outE().bothV().count()                                   OPEN (twice the edge count)
+    241.3  outE().bothV().count()                                   TAKEN item 3280 (0.1)
    < 57    repeat times sum / emit count, skip count, order range page, dedup fold count(local), optional sum,
            union sum, as / select sum, count.is
 ```

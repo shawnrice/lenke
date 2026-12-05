@@ -134,6 +134,7 @@ import {
   unwrap,
 } from './runtime.js';
 import {
+  bothVCountSplit,
   coalesceZeroSumSplit,
   constantSumSplit,
   groupCountTailSplit,
@@ -4681,6 +4682,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   localCountSumSplit(planned, run, graph) ??
   // Item 3278: a sum over coalesce(X, constant(0)) is X's sum (a fallback-only prefix answers 0).
   coalesceZeroSumSplit(planned, run, graph) ??
+  // Item 3280: bothV() before a count over an edge frontier is twice the edge count.
+  bothVCountSplit(planned, run, graph) ??
   // Item 3253: a groupCount followed by stream-only steps, as the groupCount's route then the tail.
   groupCountTailSplit(planned, run, graph) ??
   // Item 3188: a one-hop walk's last n traversers, read backwards.

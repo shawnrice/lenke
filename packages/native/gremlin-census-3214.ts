@@ -104,6 +104,7 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['X16 outE().count() (ctl)', () => t(V(), outE('E'), count())],
   ['X15 out().out().values(n).sum() (ctl)', () => t(V(), out('E'), out('E'), values('n'), sum())],
   [
     'X1 repeat(out()).times(3).values(n).sum()',
