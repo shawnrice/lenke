@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3250: SHIPPED (~145x, TS GQL) + a pipeline census batch — the aggregate split keeps an ORDER BY / SKIP / LIMIT whose sort keys are bare OUTPUT ALIASES on the split RETURN: `MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s ORDER BY s DESC LIMIT 5` 2885-2917 ms -> 19.7-20.8, the bare grouped sort's 19-20, at 200,000 nodes / fanout 8; identical ordered rows
+
+### WHY ONLY OUTPUT-ALIAS KEYS
+
+The split RETURN produces the same columns under the same names, so a sort key naming an output alias means the
+same thing after the split, and the page applies to the same rows. A key reading an original variable (`ORDER BY
+a.n`) or an aggregate (`ORDER BY count(*)`) would be out of scope past the WITH, so it declines. Item 3210's "left
+alone: ORDER BY" pin is replaced by those two declines plus an admitted case.
+
+### MEASURED (census rows alone, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE            POST
+    a.k, 2 * count(*) ORDER BY s DESC LIMIT 5   2885.2 2917.4     19.7 20.8
+    a.k, count(*) ORDER BY s DESC LIMIT 5 (ctl)   19.4   19.2     19.3 20.3
+```
+
+### TEETH (`aggregate-expression-split.test.ts`, 1 test added, 18 in all)
+
+- A grouped `ORDER BY s DESC, k LIMIT 3` and an ungrouped `ORDER BY m SKIP 0` are split and answer the same ORDERED
+  rows as the `[expr][0]` spelling. Order is contracted here, so the comparison is exact.
+- `ORDER BY count(*)` and `ORDER BY a.n` decline.
+
+| Mutant                | Failures |
+| --------------------- | -------- |
+| any sort key admitted | 1        |
+
+### THE PIPELINE BATCH (census 3234 rows Y1-Y10, warm ms)
+
+```text
+    4968.9  WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m)       OPEN (a wrapped aggregate in a WITH: the split reads RETURN only)
+    2859.9  grouped 2 * count(*) ORDER BY s DESC LIMIT 5          TAKEN here (20)
+     131.0  grouped count(DISTINCT c) + 1                          (the bare form reads 124: at its rung)
+    < 60    WITH grouped filter / sum, sum / count ratio, size(collect)
+    ERROR   `RETURN … GROUP BY k` names an output alias; GROUP BY takes a bound name (an invalid row, not a defect)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9389 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3249: SHIPPED (~14-150x, TS GQL) + a grouped census batch — item 3210's aggregate split takes GROUP KEYS: a plain variable or property beside wrapped aggregates rides the WITH under a hidden name: grouped `sum(2)` 2902-2930 ms -> 19.3-19.4, grouped `2 * count(*)` 2858-2924 -> 19.3-19.4, `c.k`-grouped `sum(c.n) * 2` 5094-5171 -> 50-52, grouped `avg(c.n) + 1` 4963-4988 -> 60, one-hop grouped `sum * 2` 790-808 -> 56-58, at 200,000 nodes / fanout 8; identical answer BAGS
 
 ### WHY THE GROUPS ARE THE SAME

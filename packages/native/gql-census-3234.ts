@@ -37,6 +37,46 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'Y1 grouped wrapped ORDER BY LIMIT',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s ORDER BY s DESC LIMIT 5',
+  ],
+  [
+    'Y2 grouped bare ORDER BY LIMIT',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, count(*) AS s ORDER BY s DESC LIMIT 5',
+  ],
+  [
+    'Y3 WITH grouped then filter count',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, count(*) AS c WHERE c > 100 RETURN count(*) AS n',
+  ],
+  [
+    'Y4 WITH grouped then sum',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, count(*) AS c RETURN sum(c) AS n',
+  ],
+  [
+    'Y5 WITH grouped wrapped then max',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m) AS n',
+  ],
+  [
+    'Y6 GROUP BY wrapped',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, sum(c.n) * 2 AS s GROUP BY k',
+  ],
+  [
+    'Y7 grouped count DISTINCT',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, count(DISTINCT c) AS s',
+  ],
+  [
+    'Y8 grouped count DISTINCT + 1',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, count(DISTINCT c) + 1 AS s',
+  ],
+  [
+    'Y9 grouped two aggs ratio',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, sum(c.n) / count(*) AS s',
+  ],
+  [
+    'Y10 grouped collect size',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, size(collect(c.n)) AS s',
+  ],
   ['X1 grouped sum(2)', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, sum(2) AS s'],
   ['X2 grouped 2*count(*)', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s'],
   ['X3 grouped count(*) bare', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, count(*) AS s'],

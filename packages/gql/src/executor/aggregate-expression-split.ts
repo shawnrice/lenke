@@ -142,9 +142,6 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
     projection.distinct ||
     projection.groupBy !== undefined ||
     projection.having !== undefined ||
-    (projection.orderBy?.length ?? 0) > 0 ||
-    projection.skip !== undefined ||
-    projection.limit !== undefined ||
     projection.items.length === 0 ||
     projection.items.every((it) => it.expr.kind === 'func' && AGGREGATES.has(it.expr.name))
   ) {
@@ -202,6 +199,15 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
     !wrapped ||
     (aggs.length < 2 && !(aggs.length === 1 && (loneCountStar(aggs[0]) || walksAnEdge)))
   ) {
+    return clauses;
+  }
+
+  // Item 3250: ORDER BY / SKIP / LIMIT stay on the RETURN, which still produces the same columns under the same names, so
+  // a sort key that is a bare OUTPUT ALIAS means the same thing after the split. A key reading an original variable or
+  // an aggregate (`ORDER BY count(*)`, `ORDER BY a.n`) would be out of scope past the WITH, so it declines.
+  const outputs = new Set(items.map((it) => it.alias));
+
+  if (!(projection.orderBy ?? []).every((o) => o.expr.kind === 'var' && outputs.has(o.expr.name))) {
     return clauses;
   }
 

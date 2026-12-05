@@ -99,7 +99,9 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
 
   test('left alone: ORDER BY, DISTINCT, bare aggregates only, a CASE wrapper, ONE wrapped aggregate', () => {
     for (const text of [
-      'MATCH (a:P) RETURN sum(a.n) / count(*) AS m ORDER BY m',
+      // Item 3250: an ORDER BY on an output alias is now split; one on an AGGREGATE or an original variable is not.
+      'MATCH (a:P) RETURN sum(a.n) / count(*) AS m ORDER BY count(*)',
+      'MATCH (a:P) RETURN a.k AS k, sum(a.n) / count(*) AS m ORDER BY a.n',
       'MATCH (a:P) RETURN DISTINCT sum(a.n) / count(*) AS m',
       'MATCH (a:P) RETURN sum(a.n) AS s, count(*) AS c',
       `MATCH (a:P) RETURN sum(a.n)${PAD} AS m`,
@@ -257,6 +259,26 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
       const clauses = clausesOf(text);
 
       expect(splitAggregateExpressions(clauses)).toBe(clauses);
+    }
+  });
+
+  test('item 3250: ORDER BY / SKIP / LIMIT on OUTPUT ALIASES stay on the split RETURN, in the same order', () => {
+    for (const [text, oracle] of [
+      [
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s ORDER BY s DESC, k LIMIT 3',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, [2 * count(*)][0] AS s ORDER BY s DESC, k LIMIT 3',
+      ],
+      [
+        'MATCH (a:P) RETURN sum(a.n) / count(*) AS m, count(*) AS c ORDER BY m SKIP 0',
+        'MATCH (a:P) RETURN [sum(a.n) / count(*)][0] AS m, count(*) AS c ORDER BY m SKIP 0',
+      ],
+    ]) {
+      const clauses = clausesOf(text);
+      const oracleClauses = clausesOf(oracle);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect(splitAggregateExpressions(oracleClauses)).toBe(oracleClauses);
+      expect([...query(g, text)]).toEqual([...query(g, oracle)]);
     }
   });
 });
