@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3254: SHIPPED (>1000x, TS Gremlin) — items 3220 / 3222's map-before-count pass admits a `project` with a DEGREE-count `by` (`by(<vertex hops>.count())`) on a VERTEX frontier: `V().out(E).project(d).by(out(E).count()).count()` 972-1005 ms -> 0.0-0.1 (1058-1078 -> 1.9 cold), at 200,000 vertices / fanout 8; identical counts. Probe 4's row T7
+
+### WHY THE COUNT IS UNCHANGED
+
+`project` emits one map per traverser. A `by` of bare vertex hops ending in a bare `count()` is one number per vertex
+(a degree count is never empty) and cannot raise on a vertex. So, before a global count, the `project` is dropped as
+item 3222's plain `by`s were.
+
+`frontierOf` (split out of `oneToOneBody`) now reports the frontier the prefix ends on, and the degree `by` is
+admitted only on VERTICES. On an EDGE frontier it is refused CONSERVATIVELY. A probe showed that a vertex hop on an
+edge inside a `by` yields nothing (a count of 0) rather than raising, so admitting it is probably exact too, but no
+test pins that.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                PRE warm / cold          POST warm / cold
+    out().project(d).by(out().count()).count() 1004.9/1057.8 972.3/1078.4   0.0/1.9  0.1/1.9
+    out().project(a, b).by(n).by(k).count() (ctl)  0.0/2.0     0.0/1.9      0.1/1.9  0.0/1.9
+```
+
+### TEETH (`element-map-before-count.test.ts`, 3 tests replacing 1, 18 in all)
+
+- Item 3222's "a traversal `by` is not folded" pin now uses a NON-degree traversal (`by(values(n))`).
+- A degree `by` on an EDGE frontier is not folded.
+- A degree `by` on a VERTEX frontier folds and answers as the `identity()` oracle.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| the edge frontier admitted     | 1        |
+| any traversal `by` admitted    | 1        |
+| the degree `by` never admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8852 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3253: SHIPPED (~14x, TS Gremlin) + a fourth spelling probe — `<pure prefix>.groupCount()[.by(k)].<stream-only tail>` runs the groupCount through `run` (its rungs) and the tail over its ONE Map, injected as a fresh start (`groupCountTailSplit`, `skip-count.ts`, in `wholePlanShortcut`): `out().groupCount().by(k).unfold().count()` 473-494 ms -> 32-33, `.select(values).unfold().sum()` 463-498 -> 34-35, `.select(keys).unfold().count()` 446-475 -> 33-36, `values(k).groupCount().unfold().count()` 464-474 -> 32-33, at 200,000 vertices / fanout 8; identical answers
 
 ### WHY IT IS THE SAME ANSWER
@@ -134198,7 +134234,7 @@ The `plan.readsPath` guard is EQUIVALENT on reachable plans, because every path-
 ### THE FOURTH PROBE (census 3214 rows T1-T16, warm ms)
 
 ```text
-    978.7  out().project(d).by(out().count()).count()        OPEN (item 3222 excludes a traversal `by`; a degree by cannot raise)
+    978.7  out().project(d).by(out().count()).count()        TAKEN item 3254 (0.1)
     490.9 / 488.6 / 469.9 / 476.9  groupCount + tail rows      TAKEN here (32-35)
     271.7  out().values(n).is(gt(100)).sum()                 OPEN (a value-filtered hop sum)
     146.9  out().aggregate(x).cap(x).unfold().count()        OPEN

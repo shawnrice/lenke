@@ -135,10 +135,33 @@ describe('a map step before a global count is removed over elements (item 3220)'
     expect(() => toArray(plan, g)).toThrow('frontier is a projected scalar');
   });
 
-  test('NOT folded: a project with a TRAVERSAL by (item 3222)', () => {
-    const plan = traversal(V(), project('a').by(traversal(out('E'), count())), count());
+  test('NOT folded: a project with a NON-DEGREE traversal by (item 3222)', () => {
+    const plan = traversal(V(), project('a').by(traversal(values('n'))), count());
 
     expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
+  });
+
+  test('item 3254: a DEGREE-count by on an EDGE frontier is NOT folded (conservative: unproven there)', () => {
+    const plan = traversal(V(), outE('E'), project('d').by(traversal(out('E'), count())), count());
+
+    expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
+    // Probed: `out()` on an EDGE inside a `by` yields nothing (a count of 0) rather than raising, so admitting it
+    // would likely be exact too; it stays refused until a test pins that.
+    expect(toArray(plan, g)).toHaveLength(1);
+  });
+
+  test('item 3254: a DEGREE-count by on a VERTEX frontier folds, and answers as the oracle', () => {
+    const plan = traversal(V(), out('E'), project('d').by(traversal(out('E'), count())), count());
+    const oracle = traversal(
+      V(),
+      out('E'),
+      project('d').by(traversal(out('E'), count())),
+      identity(),
+      count(),
+    );
+
+    expect(normalizeElementMapBeforeCount(plan)).not.toBe(plan);
+    expect(toArray(plan, g)).toEqual(toArray(oracle, g));
   });
 
   test('NOT folded: a vertex hop on an E() frontier (it faults, and folding would hide that)', () => {

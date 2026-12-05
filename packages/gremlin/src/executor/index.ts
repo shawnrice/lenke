@@ -2562,13 +2562,17 @@ const FILTERS = new Set(['hasLabel', 'has', 'hasKey', 'hasNot', 'hasId']);
  * hops, `has*`, `values` and `is` in any order, so `local(outE().values(w).fold()).count()` declined (369 ms at 200,000
  * vertices / fanout 8). Anything outside these transitions declines, so a step that could fault is never removed.
  */
-const oneToOneBody = (steps: readonly Step[], start: 'vertex' | 'edge' = 'vertex'): boolean => {
+/** Item 3254: the frontier `steps` end on from `start` (item 3183's transitions), or `undefined` when any step leaves them. */
+const frontierOf = (
+  steps: readonly Step[],
+  start: 'vertex' | 'edge' = 'vertex',
+): 'vertex' | 'edge' | 'value' | undefined => {
   let at: 'vertex' | 'edge' | 'value' = start;
 
   for (const s of steps) {
     if (at === 'value') {
       if (s.kind !== 'is') {
-        return false;
+        return undefined;
       }
     } else if (FILTERS.has(s.kind)) {
       // A filter keeps the frontier.
@@ -2581,12 +2585,15 @@ const oneToOneBody = (steps: readonly Step[], start: 'vertex' | 'edge' = 'vertex
     } else if (at === 'edge' && (s.kind === 'inV' || s.kind === 'outV' || s.kind === 'otherV')) {
       at = 'vertex';
     } else {
-      return false;
+      return undefined;
     }
   }
 
-  return true;
+  return at;
 };
+
+const oneToOneBody = (steps: readonly Step[], start: 'vertex' | 'edge' = 'vertex'): boolean =>
+  frontierOf(steps, start) !== undefined;
 
 export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
   const { steps } = plan;
@@ -2640,10 +2647,42 @@ const plainBy = (by: By): boolean =>
   by.kind === 'key' ||
   (by.kind === 'token' && (by.token === 'id' || by.token === 'label'));
 
-const oneMapPerElement = (step: Step): boolean =>
+/**
+ * Item 3254: on a VERTEX frontier, a `by(<vertex hops>.count())` too. It is one number per vertex (a degree count is
+ * never empty) and cannot raise there. On an EDGE frontier it is refused conservatively (probed: a vertex hop on an edge
+ * inside a `by` yields nothing rather than raising, so it is probably exact too, but unpinned).
+ * `out().project(d).by(out().count()).count()` read 979 ms.
+ */
+const degreeBy = (by: By): boolean => {
+  if (by.kind !== 'traversal' || by.direction !== undefined) {
+    return false;
+  }
+
+  const { steps } = by.plan;
+  const last = steps.at(-1);
+
+  return (
+    steps.length >= 2 &&
+    last?.kind === 'count' &&
+    bareStep(last) &&
+    steps
+      .slice(0, -1)
+      .every(
+        (s) =>
+          (s.kind === 'out' || s.kind === 'in' || s.kind === 'both') && bareStep(s, ['labels']),
+      )
+  );
+};
+
+const oneMapPerElement = (
+  step: Step,
+  frontier: 'vertex' | 'edge' | 'value' | undefined,
+): boolean =>
   ELEMENT_MAPS.has(step.kind)
     ? bareStep(step, ['keys', 'includeTokens'])
-    : step.kind === 'project' && bareStep(step, ['keys', 'bys']) && (step.bys ?? []).every(plainBy);
+    : step.kind === 'project' &&
+      bareStep(step, ['keys', 'bys']) &&
+      (step.bys ?? []).every((by) => plainBy(by) || (frontier === 'vertex' && degreeBy(by)));
 
 export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
   const { steps } = plan;
@@ -2660,7 +2699,6 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
     at < 1 ||
     plan.readsPath ||
     map === undefined ||
-    !oneMapPerElement(map) ||
     (steps[0].kind !== 'V' && steps[0].kind !== 'E') ||
     !bareStep(steps[0])
   ) {
@@ -2668,13 +2706,11 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
   }
 
   const prefix = steps.slice(1, at);
-
   // Item 3224: an `E()` start too, whose frontier begins on EDGES (`E().elementMap().count()` read 460 ms,
   // `E().project(a).by(w).count()` 111).
-  if (
-    !oneToOneBody(prefix, steps[0].kind === 'E' ? 'edge' : 'vertex') ||
-    prefix.some((s) => s.kind === 'values')
-  ) {
+  const frontier = frontierOf(prefix, steps[0].kind === 'E' ? 'edge' : 'vertex');
+
+  if (frontier === undefined || frontier === 'value' || !oneMapPerElement(map, frontier)) {
     return plan;
   }
 
