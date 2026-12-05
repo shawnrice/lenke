@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3223: SHIPPED (~170x, TS Gremlin; an equivalent-spelling gap) + a second spelling probe — the sub-plan `where(body)` splices a body of pure element filters into the chain, as `filter(body)` has since item 1308 (`flattenFilterWrappers`): `V().out(E).where(has(k, 1)).count()` 587-602 ms -> 3.4-3.5 warm (659-702 -> 33-34 cold), level with the `filter` spelling, at 200,000 vertices / fanout 8; identical counts
+
+### WHY IT IS THE SAME STEP
+
+`dispatch.ts` runs the sub-plan `where` and `filter` through the same `whereSubPlanStep`, with the same fusions. So
+item 1308's argument carries over: a body of `PURE_ELEMENT_FILTERS` keeps or drops the element unchanged, and
+splicing it keeps the same elements in the same order. Item 2047 had unwrapped only `where(and|or|not)`.
+
+`normalizedBranch` decides, so the following stay sub-plans:
+
+- `where(out())`, which moves the element;
+- `where(is(…))` over values, because `is` is not an element filter.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    out().where(has(k, 1)).count()    601.5/659.2 586.5/701.5   3.4/32.9  3.5/34.1
+    out().filter(has(k, 1)).count()     3.8/27.9    3.5/27.9    3.4/27.3  3.3/29.4   (the twin)
+    out().values(n).sum()      (ctl)    4.8/192.1   5.3/186.4   5.1/217.7 5.6/183.3
+```
+
+### TEETH (`packages/gremlin/src/executor/where-filter-splice.test.ts`, new, 8 tests)
+
+- Six shapes against the same body followed by `local(identity())`, which is not a pure filter, so the body stays a
+  per-traverser sub-plan. Each asserts the splice happened (and did not for the oracle):
+  - `has` after a hop;
+  - `hasLabel` + `has`, then a sum;
+  - `hasNot`;
+  - `not(has)`;
+  - edges;
+  - the bare stream.
+- `where(is)` over values is not spliced and answers like `is`.
+- `where(out())` answers like its oracle.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the pure-filter check dropped | 7        |
+| the `where` splice off        | 5        |
+
+### THE SECOND SPELLING PROBE (census 3214 rows R1-R18, each alone, warm ms)
+
+```text
+    702.0  out().choose(has(k), values(n), constant(0)).sum()   OPEN
+    696.4  out().values(n).order().sum()                        OPEN (dropping the sort re-associates a float sum)
+    578.3  out().where(has(k, 1)).count()                       TAKEN here (3.4)
+    460.4  E().elementMap().count()                             OPEN (item 3220's pass admits a V() start only)
+    424.0  out().simplePath().count()                           OPEN
+    110.9  E().project(a).by(w).count()                         OPEN (same as E().elementMap)
+     82.2  E().properties(w).count()
+     58.6  outE().properties(w).value().sum()                   (an edge-read floor row)
+     57.0  outE().map(values(w)).sum()                          (an edge-read floor row)
+    < 14   coalesce, fold().unfold(), filter, not(hasNot), and, optional, flatMap, union, out().out().map(values)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8784 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3222: SHIPPED (>1000x, TS Gremlin) — item 3220's pass also removes a `project(…)` before a global `count()` over an element frontier, when every `by` is a property key, an `id` / `label` token or identity: `V().out(E).project(a).by(n).count()` 484-527 ms -> 0.0 warm (488-499 -> 1.7 cold), at 200,000 vertices / fanout 8; identical counts. The spelling probe's row S8
 
 ### WHY THE COUNT IS UNCHANGED

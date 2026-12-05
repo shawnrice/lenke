@@ -1146,7 +1146,10 @@ export const flattenFilterWrappers = (plan: Plan): Plan => {
       continue;
     }
 
-    if (step.kind === 'filter') {
+    // Item 3223: the sub-plan `where(body)` is the SAME step as `filter(body)` (`dispatch.ts` runs both through
+    // `whereSubPlanStep`, with the same fusions), so a body of pure element filters splices in the same way.
+    // `out().where(has(k, 1)).count()` read 578 ms against `out().filter(has(k, 1)).count()`'s 4.5.
+    if (step.kind === 'filter' || (step.kind === 'where' && 'plan' in step)) {
       const inner = normalizedBranch(step.plan);
 
       if (inner !== null) {

@@ -5,6 +5,17 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  and,
+  choose,
+  coalesce,
+  filter,
+  flatMap,
+  fold,
+  not,
+  optional,
+  simplePath,
+  unfold,
+  union,
   as_,
   dedupe,
   elementMap,
@@ -71,6 +82,42 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['R1 E().elementMap().count()', () => t(E(), elementMap(), count())],
+  ['R2 E().project(a).by(w).count()', () => t(E(), project('a').by('w'), count())],
+  ['R3 E().properties(w).count()', () => t(E(), properties('w'), count())],
+  ['R4 outE().map(values(w)).sum()', () => t(V(), outE('E'), map(t(values('w'))), sum())],
+  [
+    'R5 out().out().map(values(n)).sum()',
+    () => t(V(), out('E'), out('E'), map(t(values('n'))), sum()),
+  ],
+  [
+    'R6 outE().properties(w).value().sum()',
+    () => t(V(), outE('E'), properties('w'), value(), sum()),
+  ],
+  [
+    'R7 out().coalesce(values(n), constant(0)).sum()',
+    () => t(V(), out('E'), coalesce(t(values('n')), t(constant(0))), sum()),
+  ],
+  [
+    'R8 out().choose(has(k), values(n), constant(0)).sum()',
+    () => t(V(), out('E'), choose(t(has('k')), t(values('n')), t(constant(0))), sum()),
+  ],
+  [
+    'R9 out().values(n).fold().unfold().sum()',
+    () => t(V(), out('E'), values('n'), fold(), unfold(), sum()),
+  ],
+  ['R10 out().values(n).order().sum()', () => t(V(), out('E'), values('n'), order(), sum())],
+  ['R11 out().where(has(k, 1)).count()', () => t(V(), out('E'), where(t(has('k', 1))), count())],
+  ['R12 out().filter(has(k, 1)).count()', () => t(V(), out('E'), filter(t(has('k', 1))), count())],
+  ['R13 out().not(hasNot(k)).count()', () => t(V(), out('E'), not(t(hasNot('k'))), count())],
+  [
+    'R14 out().and(has(k, 1), has(n)).count()',
+    () => t(V(), out('E'), and(t(has('k', 1)), t(has('n'))), count()),
+  ],
+  ['R15 out().optional(out()).count()', () => t(V(), out('E'), optional(t(out('E'))), count())],
+  ['R16 out().simplePath().count()', () => t(V(), out('E'), simplePath(), count())],
+  ['R17 out().flatMap(values(n)).sum()', () => t(V(), out('E'), flatMap(t(values('n'))), sum())],
+  ['R18 out().union(values(n)).sum()', () => t(V(), out('E'), union(t(values('n'))), sum())],
   ['S1 out().valueMap(n).count()', () => t(V(), out('E'), valueMap('n'), count())],
   ['S2 out().elementMap().count()', () => t(V(), out('E'), elementMap(), count())],
   ['S3 out().id().count()', () => t(V(), out('E'), id(), count())],
