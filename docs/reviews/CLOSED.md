@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3217: ALREADY TAKEN (item 3172), PRICED AT THE PROPERTY-READ FLOOR — census 3214's `local(out().values(n).sum()).max()` row (62-66 ms) is item 3172's dense neighbour sum, level with its `max` twin; the census row was written without checking CLOSED.md first
+
+Each row alone, warm (median of 3), at 200,000 vertices / fanout 8:
+
+```text
+    local(out().values(n).sum()).max()     62.3    the census row
+    local(out().values(n).sum())  .count() 63.0    the outer max costs nothing
+    local(out().values(n).max()).max()     67.3    item 3076's twin, same tables
+    local(out().count()).max()             23.0    the same walk with no property read
+```
+
+The ~40 ms between the last row and the others is 1.6M neighbour `properties.n` reads, about 25 ns each. That is the
+vertex-side twin of item 3216's edge-property floor.
+
+THE ONE LEVER UNDER IT, NOT BUILT. A per-slot numeric column of `n`, built once per (table, key), would turn each read
+into a typed-array load. It is a cache over property values, so it must be invalidated on every property write. That
+runs into two standing rulings:
+
+- "graph counters are async": a cache keyed on the graph version is a wrong answer;
+- "element caches beat the store": read through the element.
+
+It is a design question, not a rung, and is left OPEN on those terms.
+
+GATES. No engine change. Census rows M1-M3 kept in `packages/native/gremlin-census-3214.ts`. `bun run fmt:check` 0.
+
 ## Item 3216: PRICED, NOT TAKEN — census 3214's two edge-filter counts are AT the edge-property read floor: `E().has(w, 3).count()` 67-69 ms and `outE().has(w, gt(2)).count()` 54-57 against `E().values(w).max()` 64-83 on the same fixture
 
 Each row alone, warm (median of 3), two runs, at 200,000 vertices / 1.6M edges:
@@ -134258,7 +134283,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremli
     170.1 / 177.1   out().constant(1).sum()                              TAKEN here (0.1)
     122.1 / 130.1   hasLabel(Q).out().hasLabel(Q).values(n).sum()        TAKEN item 3215 (23)
      67.7 / 63.9    E().has(w, 3).count()                                PRICED item 3216 (edge-read floor)
-     65.5 / 58.6    local(out().values(n).sum()).max()                   OPEN
+     65.5 / 58.6    local(out().values(n).sum()).max()                   TAKEN item 3172; floor, item 3217
      52.3 / 67.5    outE().has(w, gt(2)).count()                         PRICED item 3216 (edge-read floor)
      36.9 / 48.6    out().groupCount().by(label)
      26.8 / 24.5    properties(k).count()
