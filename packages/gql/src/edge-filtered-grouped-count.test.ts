@@ -127,6 +127,7 @@ describe('a required grouped hop count with an edge filter (item 3285)', () => {
   test('declines: no WHERE, a WHERE reading an end, undirected, a page, a sort, OPTIONAL, a returned r', () => {
     for (const text of [
       'MATCH (a:P)-[r:E]->(b) RETURN a.k AS k, count(*) AS c',
+      "MATCH (a:P)-[r:E]->(b) WHERE element_id(r) IN ['e2'] RETURN a.k AS k, count(*) AS c",
       'MATCH (a:P)-[r:E]->(b) WHERE r.w > b.n RETURN a.k AS k, count(*) AS c',
       'MATCH (a:P)-[r:E]-(b) WHERE r.w > 2 RETURN a.k AS k, count(*) AS c',
       'MATCH (a:P)-[r:E]->(b) WHERE r.w > 2 RETURN a.k AS k, count(*) AS c LIMIT 2',

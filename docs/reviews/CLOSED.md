@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3286: SHIPPED (~2.1x, TS GQL) — `MATCH (a[:L])-[r:T]->(b[:M]) WHERE <reads only r> RETURN <a|b>.k, <aggregates over a or b…> [ORDER BY]` takes item 3285's edge-filtered walk with the engine's own accumulators (`detectEdgeFilteredGroupedAggregate`, `edge-filtered-grouped-count.ts`, after `detectGroupedHopAggregate` in the `groupedHopAggregate` slot): `WHERE r.w > 2 RETURN a.k, sum(b.n)` 293-298 ms -> 137-151 warm (345-373 -> 160-165 cold), at 200,000 vertices / fanout 8; identical answers. Batch E's row E13
+
+### THE CHANGE
+
+`detectGroupedHopAggregate` refuses two things:
+
+- a read of the relationship variable;
+- an aggregate over the NON-keyed end.
+
+So this shape reached no rung.
+
+The new walk is `candidateVertexSource` then `expand`, which is the general path's own visit order. Each passing edge binds
+both ends and steps the accumulators `groupedAccs` builds. Those are the engine's own folds and its own
+`aggregateOverValues`, so a null, a non-number and an empty group are decided where they always are: a string under
+`sum` throws the general path's own message, and a test pins that.
+
+An edge filter cannot seed a vertex index, so the values aggregates are admitted. `collect` is the exception: its order
+is unspecified (item 2404), but this rung need not be the one to change it.
+
+### TWO DEFECTS THE FULL GQL SUITE CAUGHT BEFORE COMMIT
+
+1. **A lone key looked like a grouping.** `groupedAccs` accepts a projection with no aggregate. So
+   `MATCH (a)-[r:KNOWS]->(b) WHERE element_id(r) IN [...] RETURN a.n AS v` was answered as a GROUPING, which collapses
+   duplicate rows: a WRONG ANSWER. The edge-id pin suite (7 tests) caught it. The rung now requires two or more items.
+2. **An edge-id test is a pin, not a filter.** `element_id(r)` / `id(r)` in the `WHERE` lets the general path look up
+   those edges by id (item 621) instead of walking every edge. Both of this file's rungs now decline it. That includes
+   item 3285's count rung, which had shipped walking that shape: a correct answer at the wrong cost.
+
+Each fix has a decline test, and each fix's mutant fails it (1 and 2 failures).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    E13 r.w > 2 grouped sum(b.n)            297.5/345.0 293.4/372.9  140.1/164.8 150.6/160.0
+    E17 r.w > 2 grouped count (ctl)          73.0/94.9   75.0/95.5    76.2/97.3   76.5/96.9
+```
+
+The A/B ran before the two fixes. Re-run after them, standalone, E13 reads 136.9 and E17 79.4.
+
+### TEETH (`packages/gql/src/edge-filtered-grouped-aggregate.test.ts`, new, 148 tests)
+
+The main grid is 144 shapes: 3 anchors × 4 hops × 3 filters (one keeps nothing) × 4 projections. The projections are
+`sum`, `count(*)`, `avg` / `min` / `max` over EITHER end, a far key with `count(b.n)`, and a count-first column order.
+Each compares the ROUTE's own value and the full answer, as multisets keeping column order, against a `WITH a, b`
+oracle. Integer values make the sums exact.
+
+The rest:
+
+- an ORDER BY page, compared positionally;
+- a non-vacuity pin (null `n` values are reached);
+- the string-under-`sum` error parity;
+- nine declines.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| the edge filter ignored   | 145      |
+| the far end not bound     | 78       |
+| nulls stepped             | 54       |
+| the far label ignored     | 24       |
+| keyed on the start always | 19       |
+| collect admitted          | 1        |
+| the sort dropped          | 1        |
+| a lone key admitted       | 1        |
+| the edge-id pin ignored   | 2        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9743 / 0; gremlin 9070 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3285: SHIPPED (~3.2x warm, ~3x cold, TS GQL) + a COLUMN-ORDER WRONG ANSWER fixed in the OPTIONAL grouped rungs + GQL batch E — `MATCH (a[:L])-[r:T]->(b[:M]) WHERE <reads only r> RETURN <a|b>.k, count(*)` takes the REQUIRED twin of item 2993's edge-filtered walk (`detectEdgeFilteredGroupedCount`, `edge-filtered-grouped-count.ts`, in the `groupHopShortcut` slot after `detectGroupedHopCount`): 241 ms -> 73-75 warm (292-293 -> 94-97 cold), at 200,000 vertices / fanout 8; identical answers. Batch E's row E17
 
 ### THE CHANGE
@@ -134219,7 +134288,7 @@ The rest:
 
 ```text
     298.9  E6 collect then FOR count                              OPEN (a per-start list built and unwound)
-    296.6  E13 r.w > 2 grouped sum(b.n)                           OPEN (this rung is count-only; a sum needs number checks)
+    296.6  E13 r.w > 2 grouped sum(b.n)                           TAKEN item 3286 (137-151)
     241.1  E17 r.w > 2 grouped count                              TAKEN here (73-75)
     155.5  E8 b.s ENDS WITH '1' grouped count                     OPEN
      82.4  E9 two-hop grouped count(DISTINCT c)

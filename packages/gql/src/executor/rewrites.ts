@@ -97,7 +97,10 @@ import { detectCountShortcut } from './count-shortcut.js';
 import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeExistsCount } from './edge-exists-distinct.js';
-import { groupedHopOrEdgeFiltered } from './edge-filtered-grouped-count.js';
+import {
+  detectEdgeFilteredGroupedAggregate,
+  groupedHopOrEdgeFiltered,
+} from './edge-filtered-grouped-count.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
@@ -3851,7 +3854,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
         // Item 3050: a two-hop `RETURN DISTINCT <expr on the middle>`, from two degree tests per middle vertex.
         detectMiddleDistinctProjection(fast, clauses))
       : null;
-  const groupedHopAggregate = farGroupedFold === null ? hopAggregateRaw : null;
+  // Item 3286: a relationship-only clause `WHERE` the aggregate rung refuses takes the edge-filtered walk.
+  const groupedHopAggregate =
+    farGroupedFold === null
+      ? (hopAggregateRaw ?? detectEdgeFilteredGroupedAggregate(fast, clauses))
+      : null;
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline
   // could hand the query to an index seek on the end it does not drive are exactly the shapes where
