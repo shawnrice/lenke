@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3271: SHIPPED (~5.4x, TS GQL) — item 2929's extremum recurrence takes STRING `min` / `max`, BY RANK: the reached far vertices' strings are replaced by their rank among the distinct strings (sorted by the general fold's own `compareValues`), the `Float64Array` recurrence runs unchanged, and the winning rank reads back as its string (`string-extrema.ts`, wired into `detectChainStartGroupedFold`'s far pass): `MATCH (a:Q)-[:E]->(b) RETURN a.k, min(b.s)` 353-354 ms -> 64-67 (573-580 -> 298-308 cold), at 200,000 nodes / fanout 8; identical rows (multisets). Batch B's row B11
+
+### WHY IT IS THE SAME ANSWER
+
+An extremum depends only on the ORDER of its values, and over a multiset it is the extremum of the support, which is
+item 2929's own argument. So a strictly order-preserving map to numbers leaves the winner unchanged, and the rank
+reads it back.
+
+The general fold (`extremumFold`) keeps the FIRST of compare-equal values. Two cases are therefore handed back
+(`null`), so the general path answers:
+
+- two DIFFERENT strings that compare equal, where the representative would depend on walk order;
+- an aggregate whose values MIX strings with anything else, since the cross-type order is the general fold's to
+  decide.
+
+The second case is detected after the pass: the non-null count must equal the strings seen. Nulls and missing values
+are skipped exactly as before.
+
+It applies wherever the fold runs: one hop, chains, and item 3268's OPTIONAL form.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    grouped min of a string (one hop)         353.6/579.6 353.4/572.5   67.4/298.4 64.1/307.8
+    hop grouped max of a number (ctl, same fold) 55.6/293.7 53.3/283.5   51.5/316.7 50.2/281.7
+    ungrouped min of a string (ctl, other rung)  18.6/250.1 17.6/283.1   18.1/247.1 18.7/243.4
+```
+
+### TEETH (`string-extrema.test.ts`, new, 6 tests)
+
+- Four shapes, each comparing the ROUTE slot and the full run with the general path's answer, which carries an extra
+  `collect(b.s)` column the fold refuses:
+  - one hop `min`;
+  - one hop `max`;
+  - two hops `min` + `max` + `count`;
+  - the OPTIONAL `min`.
+- The fixture: repeats, an empty string, upper case, an accented string, `pear10` / `pear9`, nulls and missing values.
+- A non-vacuity pin: groups differ, and the all-null group answers null.
+- Mixed strings and numbers DECLINE, with the general answer intact.
+
+| Mutant                                      | Failures                  |
+| ------------------------------------------- | ------------------------- |
+| the ranks reversed                          | 4                         |
+| mixed values admitted                       | 1                         |
+| `have` not marked                           | 4                         |
+| the cell not read back                      | 4                         |
+| the default sort instead of `compareValues` | 0 (EQUIVALENT, see below) |
+
+The default-sort mutant is EQUIVALENT, PROBED: `compareValues` orders strings by UTF-16 code unit, which is what the
+default sort does, and canonically-equivalent forms compare UNEQUAL (`compareValues('á', 'á') = -1`).
+`compareValues` stays as the contract.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9408 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3270: PRICED, NOT TAKEN — two of batch B's open rows. `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))` (2860 ms) needs PER-DEPTH counts the var-length count rung does not expose, and `MATCH (a:Q)-[:E]->(b) WHERE a.n < b.n RETURN a.k, sum(b.n)` (251-275 ms) has a bounded ~1.5-2x behind it, a new rung's worth of machinery for neither
 
 ### B5: `sum(path_length(p))` over a quantified segment
@@ -134245,7 +134301,7 @@ Three chain shapes, each comparing the route slot and the full run with the gene
    2859.9  MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))   PRICED item 3270 (not taken)
    1529.7  OPTIONAL two hops grouped max                              TAKEN here (56-62)
     358.8  OPTIONAL far-keyed sum (b.k, sum(a.n))                     OPEN
-    343.0  grouped min of a STRING (the chain fold declines non-numbers for extrema)   OPEN
+    343.0  grouped min of a STRING (the chain fold declines non-numbers for extrema)   TAKEN item 3271 (64-67)
     275.3  WHERE a.n < b.n grouped sum                                PRICED item 3270 (~1.5-2x ceiling)
    < 80    grouped size(collect), collect size, nested WITH avg, FOR aggregate, EXISTS grouped, count DISTINCT far key,
            two-key count, OPTIONAL avg / far-label max, collect-then-size, coalesce sum

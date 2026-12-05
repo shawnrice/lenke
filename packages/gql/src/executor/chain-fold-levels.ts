@@ -27,6 +27,7 @@ import {
 import { asTruth, hasAggregate } from './scalars.js';
 import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
 import { starGroups } from './star-groups.js';
+import { rankAllStrings, rankedCell, seedAggs, type StringSeeds } from './string-extrema.js';
 import { labelMask } from './two-hop-key-pairs.js';
 import { oneHopKeyPairCounts, twoHopKeyPairCounts, twoKeyRow } from './two-hop-key-pairs.js';
 import { compileOrderedPairCount } from './two-hop-order-pairs.js';
@@ -2752,6 +2753,7 @@ export const detectChainStartGroupedFold = (
     // A far-only `WHERE` (item 2933) keeps a far vertex when it is TRUE; `farOK` then seeds the walk count, so
     // `count(*)` and group membership count only the walks that end at a vertex the filter keeps.
     const farOK = farGate === undefined ? undefined : new Float64Array(n);
+    const stringSeeds: (StringSeeds | undefined)[] = [];
     // Item 3040: the per-vertex loops below run over HOISTED arrays with indexed reads. `for…of` over a `Map` and over
     // `.entries()` made an iterator and an entry array per far vertex: ~800,000 arrays and ~400,000 iterators for one
     // three-hop `a.k, sum(z.n)` at 200,000 nodes (`heapStats`), the bulk of its 71 MiB warm peak.
@@ -2783,18 +2785,16 @@ export const detectChainStartGroupedFold = (
         }
       }
 
-      for (let i = 0; i < aggs.length; i += 1) {
-        const agg = aggs[i];
-        const seed = seeds[i];
-
-        if (agg?.argFn === undefined || seed === undefined) {
-          continue;
-        }
-
-        if (!seedOne(agg.name, agg.argFn(env), seed, v)) {
-          return null;
-        }
+      // Item 3271: a STRING extremum seeds by rank once every value is known (`string-extrema.ts`).
+      if (!seedAggs(aggs, seeds, env, v, stringSeeds, seedOne)) {
+        return null;
       }
+    }
+
+    const ranks = rankAllStrings(stringSeeds, seeds);
+
+    if (ranks === null) {
+      return null;
     }
 
     // THE KEY'S NODE SPLITS THE CHAIN (item 2931): a forward walk over the prefix gives each vertex at position
@@ -2887,7 +2887,10 @@ export const detectChainStartGroupedFold = (
       const row: Row = {};
 
       for (const [i, agg] of aggs.entries()) {
-        row[names[i]] = agg === undefined ? key : startFoldCell(agg, acc, i * 3);
+        row[names[i]] = rankedCell(
+          ranks[i],
+          agg === undefined ? key : startFoldCell(agg, acc, i * 3),
+        );
       }
 
       rows.push(row);
