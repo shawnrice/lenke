@@ -46,6 +46,14 @@ const rows: [string, string][] = [
     'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, sum(b.n) AS s ORDER BY x DESC LIMIT 5',
   ],
   [
+    'J13 grouped page start key with max',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, max(b.n) AS s ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'J14 grouped page start key with min and count',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, min(b.s) AS s, count(*) AS c ORDER BY x DESC LIMIT 5',
+  ],
+  [
     'J9 DISTINCT page start key',
     'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT a.n AS x ORDER BY x DESC LIMIT 5',
   ],

@@ -23,7 +23,7 @@ import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { twoClauseReturn } from './clause-shape.js';
 import { compileExpr } from './core.js';
 import type { CClause, CompiledExpr, Params, Row } from './core.js';
-import { freePredicateVars } from './expr-analysis.js';
+import { filterCannotFault, freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { outputColumnSorts } from './ordered-rows.js';
 import { asTruth } from './scalars.js';
@@ -110,7 +110,16 @@ export const detectHopPageTopK = (
   const [pattern] = m.patterns;
   const hops = chainOf(pattern);
 
-  if (proj.aggregating || proj.distinct || proj.star || hops === null) {
+  // Item 3313: the clause WHERE rides item 610's fault rule too. Pruned starts never evaluate it, and the general path
+  // filters EVERY row before it sorts, so `WHERE b.n + 1 > 0` over a pruned string RAISES there; the rung returned a
+  // page (since item 3308).
+  if (
+    proj.aggregating ||
+    proj.distinct ||
+    proj.star ||
+    hops === null ||
+    (m.where !== undefined && !filterCannotFault(m.where))
+  ) {
     return null;
   }
 

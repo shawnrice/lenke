@@ -1536,6 +1536,44 @@ export const cannotFault = (e: Expr): boolean =>
   e.kind === 'lit' || e.kind === 'var' || e.kind === 'prop';
 
 /**
+ * A filter OPERAND: `cannotFault`'s three kinds, or a PARAMETER — the engine auto-parameterizes literals (`b.n > 100`
+ * reaches a rung as `b.n > $__ap0`), and a bound value read per row raises for no row it would not raise for in all.
+ */
+const operandCannotFault = (e: Expr): boolean => cannotFault(e) || e.kind === 'param';
+
+/**
+ * Item 3313: can evaluating `e` as a FILTER raise? A whitelist again: a comparison (`=`, `<>`, `<`, `>`, `<=`, `>=`)
+ * between two `cannotFault` operands never raises, whatever the kinds (cross-type comparison answers, it does not raise:
+ * a settled ruling), nor does `IS [NOT] NULL` over one, nor a boolean or null literal, and `AND`/`OR`/`XOR`/`NOT` over
+ * those yield only booleans and nulls. A bare property in boolean position is NOT admitted (a non-boolean there may
+ * raise), and neither is `STARTS WITH` (`a.s STARTS WITH 1` raises) nor a subquery.
+ */
+export const filterCannotFault = (e: Expr): boolean => {
+  switch (e.kind) {
+    case 'compare': {
+      return operandCannotFault(e.left) && operandCannotFault(e.right);
+    }
+    case 'isNull': {
+      return operandCannotFault(e.expr);
+    }
+    case 'lit': {
+      return e.value === null || typeof e.value === 'boolean';
+    }
+    case 'not': {
+      return filterCannotFault(e.expr);
+    }
+    case 'and':
+    case 'or':
+    case 'xor': {
+      return e.items.every(filterCannotFault);
+    }
+    default: {
+      return false;
+    }
+  }
+};
+
+/**
  * Does `name` appear ANYWHERE in this AST fragment, in any position?
  *
  * A GENERIC structural walk rather than a per-variant match, for the reason `hasSubquery` in

@@ -10,6 +10,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { normalizeLiterals } from './auto-param.js';
 import { detectHopPageTopK } from './executor/hop-page-topk.js';
 import { compileClause, type compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
@@ -79,10 +80,6 @@ const SHAPES: [string, string][] = [
   [
     'MATCH (a:P)-[:E]->(b) WHERE a.n < b.n OR b.k IS NULL',
     'a.k AS x, b.s AS y ORDER BY x, y DESC LIMIT 5',
-  ],
-  [
-    'MATCH (a:P)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:F]->() }',
-    'a.n AS x, b.n AS y ORDER BY x DESC, y LIMIT 4',
   ],
   ['MATCH (a:P)-[:E]->(b)', 'a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5'],
   ['MATCH (a:P)-[:E]->(b)', 'a.n AS x, b.k AS y ORDER BY x, y DESC SKIP 2 LIMIT 4'],
@@ -170,12 +167,41 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
     expect(tied).toBe(true);
   });
 
+  test('a faulting WHERE on a PRUNED start still raises (item 3313)', () => {
+    const g = new Graph();
+    const lo = g.addVertex({ id: 'lo', labels: ['Q'], properties: { n: 1 } });
+    const bad = g.addVertex({ id: 'bad', labels: ['Q'], properties: { n: 'x' } });
+    const hi = g.addVertex({ id: 'hi', labels: ['Q'], properties: { n: 9 } });
+
+    g.addEdge({ id: 'e1', from: lo, to: bad, labels: ['E'], properties: {} });
+    g.addEdge({ id: 'e2', from: hi, to: lo, labels: ['E'], properties: {} });
+
+    // `hi` alone fills the page, so `lo` (whose far end is the string) is pruned; the general path raises on it.
+    expect(() =>
+      query(g, 'MATCH (a:Q)-[:E]->(b) WHERE b.n + 1 > 0 RETURN a.n AS x ORDER BY x DESC LIMIT 1'),
+    ).toThrow('arithmetic requires a number');
+  });
+
+  test('a comparison WHERE with a literal still takes the rung (it reaches it auto-parameterized, item 3313)', () => {
+    const text =
+      'MATCH (a:P)-[:E]->(b) WHERE b.n > 100 RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5';
+    const normalized = normalizeLiterals(text);
+
+    // The text the engine actually plans: `b.n > $__ap…`.
+    expect(normalized?.text).toContain('$__ap');
+    expect(routeOf(normalized!.text)).not.toBeNull();
+  });
+
   test('declines: a far or both-end first key, no LIMIT, an aggregate, a relationship variable, a quantifier, four hops', () => {
     for (const text of [
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x, y',
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, count(*) AS c ORDER BY x, c LIMIT 5',
       // A projected item that can FAULT (string + number): pruned starts would skip a raise the general path keeps (item 610).
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.s + 1 AS y ORDER BY x LIMIT 5',
+      // Item 3313: a clause WHERE that can FAULT, for the same reason (the general path filters every row).
+      'MATCH (a:P)-[:E]->(b) WHERE b.s + 1 > 0 RETURN a.k AS x, b.n AS y ORDER BY x LIMIT 5',
+      // A subquery WHERE is outside `filterCannotFault`'s whitelist.
+      'MATCH (a:P)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:F]->() } RETURN a.n AS x, b.n AS y ORDER BY x DESC, y LIMIT 4',
       // A cycle back to the start: a JOIN on `a` the walk does not enforce.
       'MATCH (a:P)-[:E]->(b)-[:E]->(a) RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
       // A relationship variable, a quantified hop, four hops.

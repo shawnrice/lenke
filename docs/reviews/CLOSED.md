@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3313: FIXED, a WRONG ANSWER since item 3308 (TS GQL) — the start-pruned page (`hop-page-topk.ts`) evaluated its clause WHERE only on the starts it walked, so a WHERE that RAISES on a pruned start returned a page where the general path raises; it now admits only a WHERE that `filterCannotFault` (new, `expr-analysis.ts`) clears. And J8 (`sum` on a grouped start-key page) is REFUTED as a pruning target for the same reason
+
+### THE WRONG ANSWER
+
+```text
+    (lo {n:1})-[:E]->(bad {n:'x'}),  (hi {n:9})-[:E]->(lo)
+    MATCH (a:Q)-[:E]->(b) WHERE b.n + 1 > 0 RETURN a.n AS x ORDER BY x DESC LIMIT 1
+        rung:          [{"x":9}]        `hi` filled the page; `lo` was pruned, so `'x' + 1` never ran
+        general path:  RAISES "arithmetic requires a number, got string"   (rung disabled; and without the LIMIT)
+```
+
+Item 3310 applied item 610's fault rule to the projected items, but not to the WHERE. The general path filters EVERY
+row before it sorts, so a WHERE fault on any row raises.
+
+### THE FIX
+
+`filterCannotFault` is a whitelist:
+
+- a comparison (`=`, `<>`, `<`, `>`, `<=`, `>=`) between two operands that cannot fault;
+- `IS [NOT] NULL` over one such operand;
+- a boolean or null literal;
+- `AND` / `OR` / `XOR` / `NOT` over those.
+
+An operand that cannot fault is `cannotFault`'s literal, variable or property, or a PARAMETER. The parameter case
+matters: the engine auto-parameterizes literals, so J6's `b.n > 100` reaches the rung as `b.n > $__ap0`. The first
+version of the fix missed this and sent J6 from 7.7 to 157 ms, and a census row caught it.
+
+Probed before relying on it: cross-kind comparisons answer and never raise (string > number, list < map, string =
+list). `STARTS WITH` raises on a non-string, so it is refused. A bare property in boolean position and a subquery are
+refused too. The previously admitted `EXISTS { … }` WHERE page now declines; that is a speed cost on an uncommon shape,
+taken for soundness.
+
+### J8 REFUTED AS A PRUNING TARGET
+
+`RETURN a.n AS x, sum(b.n) AS s ORDER BY x DESC LIMIT 5` (67-73 ms) cannot skip starts. `sum` RAISES on a string, and
+the general path computes every group before it pages. Probed: a pruned group summing `'x'` raises there.
+
+The same holds for `avg` and the stddevs. `count`, `min` and `max` never raise on any kind (probed over strings, lists
+and maps), so a grouped start-key page with only those is prunable. Two probe rows were added for the next tick:
+
+- J13 `max(b.n)`, 72.6 ms;
+- J14 `min(b.s), count(*)`, 87.8 ms.
+
+### TEETH (`hop-page-topk.test.ts`, now 18 tests)
+
+- A behaviour test: the query above raises.
+- A decline for a faulting WHERE (`b.s + 1 > 0`), and the `EXISTS` shape moved to the declines.
+- A ROUTE pin on the auto-parameterized text (`normalizeLiterals`), because `routeOf` on raw text holds the literal and
+  could not see the parameter case.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the WHERE check removed       | 2        |
+| comparison operands unchecked | 2        |
+| a subquery admitted           | 1        |
+| a parameter operand refused   | 1        |
+
+### MEASURED (census rows alone, warm)
+
+| Row                   | Before  | After     |
+| --------------------- | ------- | --------- |
+| J6 (comparison WHERE) | 7.6-7.7 | 7.8       |
+| J1                    | —       | 15.5-16.0 |
+| F3                    | —       | 10.2      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10061 / 0; gremlin 9170 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3312: SHIPPED (TS Gremlin) — item 3263's weighted top-k takes vertex GATES after any hop (`gatedHopsOf` in `weighted-top-k.ts`, riding item 3292's `denseWeights` gates), and item 3311's start-reversal moves start gates after the reversed hops: `out().hasLabel(Q).values(n).order().by(desc).limit(5)` 300-313 ms -> 25-26 warm (371-373 -> 247-251 cold); `V().hasLabel(Q).as(a).out().select(a).by(n).order().by(desc).limit(5)` 173-188 -> 25-26 warm, but COLD 164-172 -> 276-281 (SLOWER, below); at 200,000 vertices / fanout 8; identical pages. New census rows AN17 / AN18
 
 ### THE CHANGE
@@ -134308,7 +134376,7 @@ The call now passes `false`. A decline test with a faultable item (`b.s + 1`) fa
 ```text
     417.4  AN14 Gremlin as(a).out().select(a).by(n).order().by(desc).limit(5)   TAKEN item 3311 (17)
     140.7  J11 page with a non-key column                                        TAKEN here (4.6-4.9)
-     72.8  J8 grouped page on the start key with sum(b.n)                        OPEN
+     72.8  J8 grouped page on the start key with sum(b.n)                        REFUTED item 3313 (sum faults; no pruning)
    < 24    grouped count page, DISTINCT page, WITH-carried page, two start keys, Gremlin order.by.limit after hasLabel,
            out.order.by.limit.values, values.order.limit
 ```
