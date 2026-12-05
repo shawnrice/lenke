@@ -25,6 +25,7 @@ import { tagsObservedFrom, withSteps } from '../ast.js';
 import type { By, Plan, Predicate, Step } from '../ast.js';
 import { absenceSplit } from './absence-split.js';
 import { normalizeAggregateCapCount } from './aggregate-cap-count.js';
+import { normalizeAggregateCapUnfold } from './aggregate-cap-unfold.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -3145,7 +3146,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                   normalizePureSideEffect(
                                     normalizeBarrierBeforeReducer(
                                       normalizeFoldLocalReducer(
-                                        normalizeOrderBeforeReducer(normalizeValuesIsToHas(plan)),
+                                        normalizeOrderBeforeReducer(
+                                          normalizeValuesIsToHas(normalizeAggregateCapUnfold(plan)),
+                                        ),
                                       ),
                                     ),
                                   ),

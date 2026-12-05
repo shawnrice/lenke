@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3256: SHIPPED (>1000x, TS Gremlin) — `<pure prefix>.aggregate(x).cap(x).unfold().<stream-only tail>` is normalized to `<prefix>.<tail>` (`normalizeAggregateCapUnfold`, `aggregate-cap-unfold.ts`, outermost in `normalizePlanForRun`): `V().out(E).aggregate(x).cap(x).unfold().count()` 115-149 ms -> 0.0 (203-210 -> 1.8-1.9 cold), at 200,000 vertices / fanout 8; identical answers. Probe 4's last open row (T9); probe 4 is exhausted
+
+### WHY IT IS THE SAME STREAM
+
+`aggregate(x)` collects the prefix's traversers in ARRIVAL order, `cap(x)` emits them as ONE list, and `unfold()` opens
+exactly one level. A probe confirmed that a list-valued property stays whole. So the tail sees the prefix's own stream,
+in the prefix's own order, and an empty prefix unfolds to nothing.
+
+Nothing else can read `x`:
+
+- the prefix must be item 3151's `pure` set;
+- the tail must be item 3253's stream-only steps;
+- the plan must not read the path.
+
+Two guards are recorded as CONSERVATIVE:
+
+- **The path guard.** Its mutant survives because it is EQUIVALENT: no path reader is in either set, as at item 3253.
+- **Prefix purity.** A prefix `filter(withoutBag(x))` reads `x`. Today the probe answers EQUAL, because TS fills the
+  bag only once the barrier has drained the prefix. It is refused anyway, and the decline pin catches the mutant.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE warm / cold          POST warm / cold
+    out().aggregate(x).cap(x).unfold().count()  148.9/210.1 114.6/203.3    0.0/1.9  0.0/1.8
+    out().out().dedup().count() (ctl)             1.6/185.7   1.6/185.6    1.6/185.4 1.6/180.0
+```
+
+### TEETH (`aggregate-cap-unfold.test.ts`, new, 9 tests)
+
+- Seven shapes against an `identity()` between `cap` and `unfold` (not folded):
+  - a hop count;
+  - a value sum;
+  - `dedup` `count`;
+  - list values kept whole;
+  - a second `unfold` `max`;
+  - an edge `is` count;
+  - an EMPTY prefix.
+- The side-effect-reader decline.
+- Declines: another key capped, and a path tail.
+
+| Mutant                | Failures                  |
+| --------------------- | ------------------------- |
+| `unfold` kept         | 1                         |
+| the key match off     | 1                         |
+| `unfold` not required | 7                         |
+| prefix purity off     | 1                         |
+| the path guard off    | 0 (EQUIVALENT, see above) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8869 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3255: SHIPPED (~17x, TS Gremlin) — `values(k).is(P)` (one key, both bare) is normalized to `has(k, P).values(k)` (`normalizeValuesIsToHas`, `values-is-has.ts`, outermost in `normalizePlanForRun`), so item 3155's walk-count fold gate takes it: `V().out(E).values(n).is(gt(100)).sum()` 257-267 ms -> 13-18 (287-300 -> 207 cold), at 200,000 vertices / fanout 8; identical answers. Probe 4's row T14
 
 ### WHY IT IS THE SAME STREAM
@@ -134280,7 +134332,7 @@ The `plan.readsPath` guard is EQUIVALENT on reachable plans, because every path-
     978.7  out().project(d).by(out().count()).count()        TAKEN item 3254 (0.1)
     490.9 / 488.6 / 469.9 / 476.9  groupCount + tail rows      TAKEN here (32-35)
     271.7  out().values(n).is(gt(100)).sum()                 TAKEN item 3255 (13-18)
-    146.9  out().aggregate(x).cap(x).unfold().count()        OPEN
+    146.9  out().aggregate(x).cap(x).unfold().count()        TAKEN item 3256 (0.0)
     < 52   group().by(k).by(sum), order().by(n).limit, project by keys, sideEffect, math max, group count, dedup counts
 ```
 
