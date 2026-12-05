@@ -1303,10 +1303,26 @@ const analyzeStep = (step: Step): StepAnalysis => {
  * The four flags are INHERITED, exactly as the spread inherited them. The two cache slots are RESET, NOT copied, for
  * `rewritten`'s reason (items 1647/1648): they describe the parent's step list, not this one.
  */
+/**
+ * Item 3221: the `kinds` of a rewritten plan are the old plan's PLUS the bits of its new steps. A pass that INTRODUCES a
+ * kind (`map` -> `local` at item 3169, `properties` -> `values` at item 3168) kept the old mask, so a later gate on
+ * that bit skipped the plan: `out().map(values(n)).sum()` normalized to `out().local(values(n)).sum()` and still read
+ * 574 ms against its twin's 5. A superset is the safe direction: a set bit only lets a pass look.
+ */
+const kindsOf = (plan: Plan, steps: readonly Step[]): number => {
+  let { kinds } = plan;
+
+  for (const step of steps) {
+    kinds |= KIND_BITS[step.kind] ?? 0;
+  }
+
+  return kinds;
+};
+
 export const withSteps = (plan: Plan, steps: readonly Step[]): Plan => ({
   steps,
   readsPath: plan.readsPath,
-  kinds: plan.kinds,
+  kinds: kindsOf(plan, steps),
   mayFault: plan.mayFault,
   mutates: plan.mutates,
   [EFF_PREFIX]: undefined,

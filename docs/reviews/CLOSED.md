@@ -134151,6 +134151,77 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3221: SHIPPED (~115x / ~60x, TS Gremlin) — a rewritten plan's `kinds` mask now carries its NEW steps' bits (`withSteps`, `ast.ts`), and `map(P)` is `local(P)` when `P` emits AT MOST one value (`map-one-to-local.ts`): `out().map(values(n)).sum()` 590-625 ms -> 5.1-5.3, and item 3168's own `out().properties(n).value().is(gt).count()` 200-251 -> 3.7-3.8 (cold 274-278 -> 49-50), at 200,000 vertices / fanout 8; identical answers. Census 3214's spelling-probe rows S6 and S11
+
+### THE CAUSE: A STALE MASK, NOT A MISSING PASS
+
+`out().map(values(n)).sum()` normalized to EXACTLY the steps of its 5 ms twin `out().local(values(n)).sum()` and still
+read 613. The step lists were identical; the plans' `kinds` were not (0 against 1). `withSteps` copied `plan.kinds`,
+so a pass that INTRODUCES a kind left its bit unset, and every later gate on that bit skipped the plan:
+
+- item 3169's `map` -> `local`;
+- item 3168's `properties` -> `values`, whose `is`-count row had read 306 since it shipped.
+
+`withSteps` now ORs in the bits of its new top-level steps (`kindsOf`). A superset is the safe direction: a set bit
+only lets a pass look.
+
+### THE PASS
+
+A bare ONE-key `values(k)` followed only by bare `is` filters emits at most one value. `mapStep` emits nothing for an
+empty result, as `local` does, and with at most one result "first" and "all" agree, with the same steps evaluated on
+the same value.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    out().map(values(n)).sum()                  625.1/606.7 590.3/629.2   5.1/217.8  5.3/189.7
+    out().properties(n).value().is(gt).count()  251.2/274.4 199.6/278.3   3.8/48.7   3.7/49.6
+    out().local(values(n)).sum()        (ctl)     5.4/190.8   4.8/191.6   4.9/193.7  5.6/201.8
+    out().values(n).sum()               (ctl)     5.6/200.0   5.1/189.6   4.9/199.0  4.7/187.3
+```
+
+A WHOLE-CENSUS SWEEP per arm (50 rows; the mask change can switch any rewritten plan's route) moved the two targets
+and seven rows both ways. Per CLAUDE.md a sweep interferes, so the three apparent regressions were re-measured alone,
+alternating arms, and are flat:
+
+```text
+                                            PRE        POST
+    out().values(n).math(_ + 1).sum()     9.8  9.0    8.4  8.5
+    hasLabel(Q).out().values(n).sum()    12.0 11.6   11.8 11.8
+    out().hasLabel(Q).values(n).sum()    22.7 22.5 22.6 23.3   27.4 22.8 24.0 22.4   (four rounds; one 27.4)
+```
+
+### TEETH (`packages/gremlin/src/executor/map-at-most-one.test.ts`, new, 8 tests)
+
+- Five `map` shapes against an `identity()` after the `values` inside the `map` (refused, so the generic `map`
+  runs):
+  - count;
+  - a string `max`;
+  - an `is`-filtered `sum`;
+  - edges;
+  - the bare stream.
+- The fixture has missing keys, stored nulls, list values and strings.
+- Two keys are not folded.
+- `withSteps` sets a new step's bit.
+- Both rewrites' plans carry their bit.
+
+| Mutant (with the map-one-to-local and properties-value suites) | Failures |
+| -------------------------------------------------------------- | -------- |
+| `atMostOne` off                                                | 6        |
+| any step admitted after `values`                               | 5        |
+| `kinds` not recomputed                                         | 2        |
+| two keys admitted                                              | 1        |
+
+### ALSO PRICED: `out().properties(k).hasValue(1).count()` (583 ms) is NOT a safe rewrite
+
+`hasValue` is not predicate-based. It runs `values.includes(x)` (SameValueZero), and on ANY object with a `value`
+field it reads `.value` first. Over a `values(k)` stream, a stored map `{value: 1}` would match where its property
+object does not. The gap stays OPEN; it needs its own rung, not a respelling.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8772 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3220: SHIPPED (>1000x, TS Gremlin; an equivalent-spelling gap) + a spelling probe — a bare `valueMap` / `elementMap` / `propertyMap` right before a global `count()` is removed over an ELEMENT frontier (new pass `normalizeElementMapBeforeCount`, `executor/index.ts`): `V().out(E).elementMap().count()` 658-662 ms -> 0.0 warm (773-794 -> 1.7-1.9 cold), `out().valueMap(n).count()` 483 -> 0.0, at 200,000 vertices / fanout 8; identical counts
 
 ### WHY THE COUNT IS UNCHANGED
@@ -134201,12 +134272,12 @@ hide that error, which is why `values` is excluded and why the test asserts the 
 
 ```text
     692.9  out().elementMap().count()                     TAKEN here
-    582.7  out().properties(k).hasValue(1).count()        OPEN
-    574.1  out().map(values(n)).sum()                     OPEN
+    582.7  out().properties(k).hasValue(1).count()        OPEN (not a respelling: item 3221)
+    574.1  out().map(values(n)).sum()                     TAKEN item 3221 (5.2)
     511.8  out().project(a).by(n).count()                 OPEN (a `by` on an absent key: check before folding)
     480.7  out().valueMap(n).count()                      TAKEN here
     435.2  out().valueMap(n).count()  (S13, a duplicate of S1)
-    305.8  out().properties(n).value().is(gt).count()     OPEN (item 3168 folds the pair; the is-count still 306)
+    305.8  out().properties(n).value().is(gt).count()     TAKEN item 3221 (3.8; a stale kinds mask)
     < 9    id().count(), label().count(), values(n).math().sum(), as(a).values(n).sum(),
            values(k).dedup().count(), has(k).properties(k).count(), local(values(n)).sum()
 ```

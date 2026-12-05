@@ -8,6 +8,11 @@
  *
  * WHY: the `local(<degree>)` rungs key on `local`, so `map(out().count()).sum()` read 188 ms against
  * `local(out().count()).sum()`'s 25 at 200,000 vertices / fanout 8.
+ *
+ * Item 3221: so is a `P` that emits AT MOST one value: a bare ONE-key `values(k)` followed only by bare `is` filters.
+ * `mapStep` emits nothing for an empty result, as `local` does, and with at most one result "first" and "all" agree,
+ * with the same steps evaluated on the same value. `out().map(values(n)).sum()` read 574 ms against
+ * `out().local(values(n)).sum()`'s 5.
  */
 import type { Plan, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
@@ -19,6 +24,17 @@ const exactlyOne = (plan: Plan): boolean => {
   return (last?.kind === 'count' || last?.kind === 'fold') && bare(last);
 };
 
+const atMostOne = (plan: Plan): boolean => {
+  const [first, ...rest] = plan.steps;
+
+  return (
+    first?.kind === 'values' &&
+    first.keys.length === 1 &&
+    bare(first, ['keys']) &&
+    rest.every((s) => s.kind === 'is' && bare(s, ['pred']))
+  );
+};
+
 export const normalizeMapOneToLocal = (plan: Plan): Plan => {
   const { steps } = plan;
 
@@ -28,7 +44,11 @@ export const normalizeMapOneToLocal = (plan: Plan): Plan => {
 
   let changed = false;
   const next: Step[] = steps.map((step) => {
-    if (step.kind === 'map' && bare(step, ['plan']) && exactlyOne(step.plan)) {
+    if (
+      step.kind === 'map' &&
+      bare(step, ['plan']) &&
+      (exactlyOne(step.plan) || atMostOne(step.plan))
+    ) {
       changed = true;
 
       return { kind: 'local', plan: step.plan };
