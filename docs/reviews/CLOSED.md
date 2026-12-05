@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3270: PRICED, NOT TAKEN — two of batch B's open rows. `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))` (2860 ms) needs PER-DEPTH counts the var-length count rung does not expose, and `MATCH (a:Q)-[:E]->(b) WHERE a.n < b.n RETURN a.k, sum(b.n)` (251-275 ms) has a bounded ~1.5-2x behind it, a new rung's worth of machinery for neither
+
+### B5: `sum(path_length(p))` over a quantified segment
+
+The answer is Σ over k in [m, n] of k · (the number of length-k matches), and `count(*)` over the same pattern already
+rides `varLengthCount` (A3: 14.6 ms). But that rung returns ONE total. Its arithmetic is depth-specific:
+
+- the trail correction is a closed form per depth;
+- ACYCLIC runs a DFS;
+- the mirror / far-seeded variants differ again.
+
+So a per-depth breakdown is either:
+
+- **(a)** one compiled `{k,k}` sub-plan per depth, each a full `detectVarLengthCount` compile; or
+- **(b)** threading a per-depth vector through every arm of that rung.
+
+**Not built:** `sum(path_length(p))` has appeared in no screen before this census, and (b) touches the rung that
+items 583-2824 tuned arm by arm. Re-raise if a workload shows the shape.
+
+### B12: a grouped far aggregate under a cross-end WHERE
+
+Routes today:
+
+- the grouped `count(*)` with the same WHERE rides `groupHopShortcut`;
+- the UNGROUPED `sum(b.n)` rides `hopAggregate`;
+- the pair rides neither.
+
+`groupedHopAggregate` requires its aggregates to read the KEYED end (here the key is on `a` and the sum on `b`), and
+item 2928's start-keyed fold requires the WHERE to read only the key node or the far node.
+
+**PROFILED (CPU, 10 runs, 200,000 nodes / fanout 8, warm run 250.8 ms).** More than half the samples are the
+fixture's own construction. Of the query's share:
+
+- the WHERE's compiled `compare` closure (`core.ts:790`) is 12.3% of all samples;
+- `generatorResume` is 11.5%;
+- the matcher's segment walk (`matching.ts:2679`) is 6.5%;
+- `withBinding` is 2.7%.
+
+A fused one-hop walk would remove the matcher and binding terms but must still evaluate the WHERE per edge, so the
+ceiling is ~1.5-2x, for a new rung beside three that each own half the shape. **Not built.** The lever that WOULD pay
+is the WHERE's cost per edge, which no rung changes.
+
+Batch B's other open rows stay listed:
+
+- `OPTIONAL` far-keyed `sum(a.n)`, 359 ms;
+- grouped `min` of a STRING, 343 ms (item 2929's extremum recurrence is `Float64Array`-backed, so a string declines by
+  construction).
+
+GATES. No engine change. `bun run fmt:check` 0.
+
 ## Item 3269: SHIPPED (~27x, TS GQL) + GQL census batch B — item 3268's OPTIONAL grouped fold takes a CHAIN (`OPTIONAL MATCH (a)-[:E]->()-[:E]->(c)`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(c) RETURN a.k, max(c.n)` 1561-1584 ms -> 56-62 (1720-1723 -> 300-303 cold), at 200,000 nodes / fanout 8; identical rows (multisets). Batch B's row B1
 
 ### WHY A CHAIN IS THE SAME ANSWER
@@ -134192,11 +134242,11 @@ Three chain shapes, each comparing the route slot and the full run with the gene
 ### BATCH B (census 3234 rows B1-B17, warm ms)
 
 ```text
-   2859.9  MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))   OPEN
+   2859.9  MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))   PRICED item 3270 (not taken)
    1529.7  OPTIONAL two hops grouped max                              TAKEN here (56-62)
     358.8  OPTIONAL far-keyed sum (b.k, sum(a.n))                     OPEN
     343.0  grouped min of a STRING (the chain fold declines non-numbers for extrema)   OPEN
-    275.3  WHERE a.n < b.n grouped sum                                OPEN
+    275.3  WHERE a.n < b.n grouped sum                                PRICED item 3270 (~1.5-2x ceiling)
    < 80    grouped size(collect), collect size, nested WITH avg, FOR aggregate, EXISTS grouped, count DISTINCT far key,
            two-key count, OPTIONAL avg / far-label max, collect-then-size, coalesce sum
 ```
