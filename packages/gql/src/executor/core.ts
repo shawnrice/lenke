@@ -5208,12 +5208,13 @@ const markIfCorrelated = (
     patternBoundVars(p, mentioned);
   }
 
-  for (const name of mentioned) {
-    if (scope.has(name)) {
-      correlatedSubqueries.add(expr);
+  // Item 3296: record exactly which outer names this subquery reads, for `freePredicateVars`.
+  const outer = new Set([...mentioned].filter((name) => scope.has(name)));
 
-      return;
-    }
+  subqueryOuterReads.set(expr, outer);
+
+  if (outer.size > 0) {
+    correlatedSubqueries.add(expr);
   }
 };
 
@@ -6533,6 +6534,7 @@ import {
   liftTypedTest,
   membershipFromEqChain,
   patternBoundVars,
+  subqueryOuterReads,
   truthCannotRaise,
   uniformEqChain,
   uniformIdEqChain,

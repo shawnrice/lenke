@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3296: FIXED, A WRONG-ANSWER CLASS (TS GQL) — a CORRELATED subquery was read as a CONSTANT by conjunct classifiers: `MATCH (a:P)-[:E]->(x) WHERE EXISTS { MATCH (x)-[:F]->() } RETURN count(*)` answered 24 where its rows were 6 (NOT EXISTS: 0 against 18), and a nested `EXISTS { (a)-[:E]->(b) WHERE EXISTS { (b)-[:E]->(c:Q) } }` count answered 1 where its rows were 0 (one of 40 random graphs). Found while building item 3297's anti-join pass, whose `NOT EXISTS` oracle disagreed with a brute force
+
+### THE CAUSE
+
+`freePredicateVars` treated every pattern variable of an `EXISTS` / `COUNT` / `VALUE` subquery as BOUND. So
+`EXISTS { (x)-[:F]->() }` reported no free variable, even when an enclosing clause binds `x`.
+
+`markIfCorrelated`'s own comment had recorded the fact for the memo decision ("the correlated `COUNT { (u)-[:T]->(x) }`
+has no free variables by that reckoning"). The conjunct classifiers, which pick a route by "which variables does this
+conjunct read", were never protected from it.
+
+A zero-read conjunct is a constant to them, so it was evaluated ONCE with `x` unbound, meaning "some F edge exists
+anywhere", and applied to every row. The count rungs answer without binding rows, so the projection spelling (6 rows)
+and the count (24) disagreed.
+
+### THE FIX
+
+The compile-time scope check (`markIfCorrelated`, core.ts) now records, per subquery NODE, the outer names it reads
+(`subqueryOuterReads`, expr-analysis.ts). `freePredicateVars` reports exactly those names as the subquery's free reads.
+A node the scope check never saw, such as one a later rewrite pass built, reports EVERY pattern variable it binds. That
+is an over-report, and an over-report can only make a classifier decline.
+
+The memo decision (`correlatedSubqueries`) is filled from the same record, so the two cannot disagree.
+
+### TEETH (`subquery-correlation-classifier.test.ts`, new, 10 tests)
+
+- The deterministic reproduction (24 against 6).
+- Eight shapes over 40 random graphs each, against a JS oracle: the same head returning its variables as ROWS, counted
+  and grouped in the test, so no count rung answers both sides. The shapes are:
+  - nested EXISTS;
+  - EXISTS with an inner WHERE, grouped;
+  - far-anchored EXISTS and NOT EXISTS;
+  - NOT EXISTS with a far label;
+  - EXISTS AND an edge test;
+  - a `COUNT { … } > 1` test.
+- The unrecorded fallback: `EXISTS { (x)-[:F]->(y) }` built outside the scope check reports `{x, y}`.
+
+An oracle of `… WITH a, 1 AS one WHERE <test> RETURN count(*)` did NOT work: `inlineWithFilterCount` folds the
+filtered WITH back into the MATCH, and it reached the buggy route itself. That is the same lesson as item 3294's
+`WITH a, b`.
+
+| Mutant                                  | Failures                |
+| --------------------------------------- | ----------------------- |
+| the old behaviour (nothing reported)    | 3                       |
+| the record emptied                      | 2                       |
+| an unrecorded node reports nothing      | 1                       |
+| the record ignored (always over-report) | 0, perf-only (B8 below) |
+| the record unfiltered by scope          | 0, perf-only            |
+
+### MEASURED (census rows alone; two rounds; PRE = HEAD)
+
+```text
+                                              PRE warm / cold         POST warm / cold
+    F2 nested EXISTS count                    87.3/118.1  85.0/115.1  359.8/517.4 351.8/507.6   <- PRE was a WRONG route
+    C9 hop WHERE NOT EXISTS {(b)-[:F]->()}    55.2/115.2  63.2/112.1   28.1/302.7  28.2/291.8   <- the reproduced shape
+    B8 EXISTS with property grouped           51.0/92.8   51.0/89.8    48.2/92.9   50.8/89.4
+    F8 NOT EXISTS hop grouped                 20.3/44.3   18.3/43.3    17.2/47.6   18.4/43.7
+    Z12 NOT EXISTS hop with label             16.8/248.7  13.3/237.1   13.1/244.7  13.0/250.9
+```
+
+F2's 4x is the price of a correct answer. Its old route (`distinctCount`) read the inner EXISTS as a constant. A
+correlation-aware nested-EXISTS rung is OPEN.
+
+C9 is now answered by the far-only walk with the predicate bound per far vertex, which is faster warm. Cold it builds
+the CSR.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10004 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. The native engine was not checked for the same class.
+
 ## Item 3295: REFUTED, NOT SHIPPED (TS GQL) — a per-middle PRODUCT count for a two-hop count whose `WHERE` filters each hop's edge on its own (`MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w > 2 AND s.w > 2 RETURN count(*)`): built, answer-correct, and NO FASTER than the general path (413-549 ms against 427-448 in one process, 200,000 vertices / fanout 8). Batch G's row G9 stays OPEN; the lever named below is the one that would move it
 
 ### WHAT WAS BUILT

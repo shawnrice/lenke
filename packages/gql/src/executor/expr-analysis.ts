@@ -314,6 +314,12 @@ export const substituteVarsDeep = (
  * `p.age > 0 AND q.age > 0`, with different message text. (xref:gone: `free_predicate_vars`,
  * `plan.rs` xref:gone.)
  */
+/**
+ * Item 3296: per subquery node, the names it reads from the scope AROUND it, as `checkLinearScope` saw it at compile time
+ * (`markIfCorrelated` in core.ts fills this). `freePredicateVars` reports these as the subquery's free reads.
+ */
+export const subqueryOuterReads = new WeakMap<object, ReadonlySet<string>>();
+
 export const freePredicateVars = (expr: Expr): Set<string> => {
   const free = new Set<string>();
 
@@ -355,6 +361,21 @@ export const freePredicateVars = (expr: Expr): Set<string> => {
 
     for (const p of e.patterns) {
       patternBoundVars(p, inner);
+    }
+
+    /*
+     * ITEM 3296: THE OUTER NAMES A SUBQUERY READS ARE FREE. `EXISTS { (x)-[:F]->() }` correlates on `x` when an enclosing
+     * clause binds `x`, and treating every pattern variable as bound reported NO free variable for it, so a conjunct
+     * classifier took it for a CONSTANT, evaluated it once with `x` unbound ("some F edge exists anywhere") and applied
+     * that to every row: `MATCH (a:P)-[:E]->(x) WHERE EXISTS { MATCH (x)-[:F]->() } RETURN count(*)` answered 24 where
+     * its rows were 6. The compile-time scope check records, per subquery NODE, the outer names it reads
+     * (`subqueryOuterReads`); a node it never saw (built by a later pass) reports EVERY pattern variable it binds, an
+     * over-report that can only make a classifier decline.
+     */
+    for (const name of subqueryOuterReads.get(e) ?? inner) {
+      if (!bound.has(name)) {
+        free.add(name);
+      }
     }
 
     for (const p of e.patterns) {
