@@ -2681,6 +2681,47 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3232: a bare `fold()` followed by a LOCAL `sum` / `min` / `max` / `mean` is the GLOBAL reducer. `fold` emits
+ * exactly one list of the stream in order (`[]` for an empty one), and `aggregation.ts`'s local reducers apply the
+ * global ones' rules to that list: nulls skipped, `asNumber` in the same order (so the same first error), `compareTotal`
+ * keeping the first best, and `null` for an empty or all-null input. `out().values(n).fold().sum(local)` read 288 ms
+ * against `out().values(n).sum()`'s 5 at 200,000 vertices / fanout 8.
+ */
+const LOCAL_REDUCERS = new Set(['sum', 'min', 'max', 'mean']);
+
+export const normalizeFoldLocalReducer = (plan: Plan): Plan => {
+  const { steps } = plan;
+
+  if (!steps.some((s) => s.kind === 'fold')) {
+    return plan;
+  }
+
+  const next: Step[] = [];
+  let changed = false;
+
+  for (const step of steps) {
+    const prev = next.at(-1);
+
+    if (
+      prev?.kind === 'fold' &&
+      bareStep(prev) &&
+      LOCAL_REDUCERS.has(step.kind) &&
+      'scope' in step &&
+      step.scope === 'local' &&
+      bareStep(step, ['scope'])
+    ) {
+      next[next.length - 1] = { kind: step.kind } as Step;
+      changed = true;
+      continue;
+    }
+
+    next.push(step);
+  }
+
+  return changed ? rewritten(plan, next) : plan;
+};
+
+/**
  * Item 3231: a bare `barrier()` RIGHT BEFORE a bare global reducer (`count`, `sum`, `min`, `max`, `mean`, `fold`) is
  * removed. `barrierStep` collects the stream and replays it UNCHANGED, and the reducer after it is itself a barrier that
  * drains everything, so neither the values nor the order upstream work happens in can differ. The barrier hid every
@@ -2998,7 +3039,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                             normalizeAggregateCapCount(
                               normalizeEdgeSourceDedup(
                                 normalizeFlatMapInline(
-                                  normalizePureSideEffect(normalizeBarrierBeforeReducer(plan)),
+                                  normalizePureSideEffect(
+                                    normalizeBarrierBeforeReducer(normalizeFoldLocalReducer(plan)),
+                                  ),
                                 ),
                               ),
                             ),

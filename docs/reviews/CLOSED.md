@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3232: SHIPPED (~54x warm, ~2.2x cold, TS Gremlin; an equivalent-spelling gap) — a bare `fold()` followed by a LOCAL `sum` / `min` / `max` / `mean` is normalized to the GLOBAL reducer (`normalizeFoldLocalReducer`, first in `normalizePlanForRun`): `V().out(E).values(n).fold().sum(local)` 279-297 ms -> 5.3-5.4 warm (416-449 -> 180-213 cold), level with `out().values(n).sum()`, at 200,000 vertices / fanout 8; identical answers. Probe 3's row Q9
+
+### WHY IT IS THE SAME ANSWER
+
+`fold` emits exactly ONE list holding the stream in order, `[]` for an empty one. `aggregation.ts`'s local reducers
+(`sumLocal`, `meanLocal`, `minLocal`, `maxLocal` over `elementsOf`, which spreads a list into its own items) apply the
+global reducers' rules (`aggregateNumber`, `aggregateComparable`) to that list:
+
+- nulls are skipped;
+- `asNumber` folds in the same order, so the same first error is raised;
+- `compareTotal` keeps the first best value;
+- an empty or all-null input gives `null`.
+
+A global reducer after `fold` (which sums the one list) and a fold with labels are left alone. `fold().count(local)`
+was already fast (3.3 ms) and is not in the set.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                            PRE warm / cold        POST warm / cold
+    out().values(n).fold().sum(local)     296.8/448.7 278.5/415.5   5.4/212.9  5.3/180.2
+    out().values(n).sum()          (ctl)    5.7/199.2   5.6/192.3   5.1/183.2  5.3/192.8
+```
+
+### TEETH (`packages/gremlin/src/executor/fold-local-reducer.test.ts`, new, 7 tests)
+
+- Five shapes against an `identity()` between `fold()` and the reducer (which keeps the fold):
+  - `sum` after a hop;
+  - `mean`;
+  - a string `min`;
+  - a string `max` after a hop;
+  - an EMPTY sum (`null`).
+- The values include nulls and floats.
+- A string inside a `sum` raises the SAME error on both spellings.
+- A global `sum` after `fold` is not normalized.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the pass not wired            | 5        |
+| every reducer mapped to `sum` | 3        |
+| a global reducer admitted     | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8835 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3231: SHIPPED (>1000x, TS Gremlin) — a bare `barrier()` right before a bare global reducer (`count`, `sum`, `min`, `max`, `mean`, `fold`) is removed (`normalizeBarrierBeforeReducer`, FIRST in `normalizePlanForRun`): `V().out(E).barrier().count()` 192-197 ms -> 0.0 warm (193-196 -> 1.9-2.2 cold), at 200,000 vertices / fanout 8; identical answers. Probe 3's row Q4
 
 ### WHY IT IS THE SAME ANSWER
@@ -134313,7 +134358,7 @@ The trailing `is` had hidden every reducer rung.
     599.3  out().values(n).order().max()             OPEN
     576.1  out().label().dedup().count()             TAKEN item 3230 (39)
     508.8  out().order().by(n).count()               OPEN (does by(n) filter a vertex without n?)
-    288.4  out().values(n).fold().sum(local)         OPEN
+    288.4  out().values(n).fold().sum(local)         TAKEN item 3232 (5.3)
     247.5  out().values(n).max().is(gt(0))           TAKEN here (5.4)
     195.1  out().barrier().count()                   TAKEN item 3231 (0.0)
     186.5  out().count().is(gt(0))                   TAKEN here (0.1)
