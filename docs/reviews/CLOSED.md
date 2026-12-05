@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3318: PROBE (MEMORY) — the first ALLOCATION census, `packages/native/memprobe-3318.mjs`: twelve Gremlin and GQL result-producing shapes, measured as MB allocated per run and BYTES PER OUTPUT ROW, with the allocating frames attributed. Two targets: Gremlin `as/select` allocates 13x what GQL does for the same pairs, with `asStep` + `selectStep` 45% of it; and GQL's general matcher allocates ~2 KB per walked row, which is item-closed territory (binding allocation)
+
+### THE INSTRUMENT
+
+JS runtimes expose no cumulative allocated-bytes counter, so the probe uses two measurements.
+
+**Collection count.** Under `node --trace-gc --min-semi-space-size=16 --max-semi-space-size=16` the nursery is fixed at
+16 MB, and every Scavenge empties one. So scavenges × 16 MB / runs is the allocation per query, to within one nursery.
+Run it as:
+
+```text
+node --trace-gc --min-semi-space-size=16 --max-semi-space-size=16 memprobe-3318.mjs | node memprobe-3318.mjs --read
+```
+
+**Attribution.** `PROFILE=1` samples with the inspector's `HeapProfiler.startSampling` with
+`includeObjectsCollectedByMinorGC/MajorGC` set, over the timed runs only. Node's `--heap-prof` FLAG reports only what
+is still live at exit, which is the fixture, so it is the wrong tool here. The two instruments agree: M11 measures
+~106 MB/run by collection count and 96 sampled.
+
+The fixture is the item 3214 census graph at 20,000 vertices / fanout 8, with five runs per shape after a warm-up.
+
+### THE CENSUS (node 26)
+
+```text
+   ms/run   MB/run  B/out-row  out-rows  shape
+     18.5     51.2       1007     53336  M1 gremlin hasLabel(Q).out().path()
+      2.7      9.6        503     20000  M2 gremlin valueMap(n,k)
+      3.5      9.6        503     20000  M3 gremlin elementMap()
+      3.2      9.6        503     20000  M4 gremlin project(a,b).by(n).by(out().count())
+     93.9    208.0       1363    160000  M5 gremlin as(a).out().as(b).select(a,b).by(n)
+      3.5      3.2          -         1  M6 gremlin out().values(n).fold()
+      0.4      0.0          -         1  M7 gremlin group().by(k).by(count())
+      2.4      6.4         42    160000  M8 gremlin out().values(n)
+     25.3     16.0        105    160000  M9 gql a.n, b.n per edge
+     53.1    163.2       3208     53336  M10 gql path per edge
+     43.3    105.6      16609      6667  M11 gql collect per start
+      4.7      6.4        126     53336  M12 gql element return per edge
+```
+
+### ATTRIBUTION (share of sampled allocation, timed runs only)
+
+```text
+    M5  203 MB/run: asStep 27.0%, Map 18.3%, selectStep 17.8%, iterator next 15.7%, traverseToVertex 9.3%
+    M11  96 MB/run: walkSegments 45.2%, Map 14.2%, iterator next 13.4%, satisfies 5.4%, buildGroups 4.4%
+    M10 148 MB/run: walkSegments 55.8%, iterator next 17.1%, Map 15.8%
+```
+
+### READING IT
+
+- **M5 against M9.** These are the same pairs. Gremlin allocates ~1.36 KB per row against GQL's ~105 B, and takes
+  94 ms against 25.
+  - `asStep` copies the whole tag `Map` for every traverser (`new Map(t.tags)`), builds a `[...existing, value]` array
+    (and an empty `[]` default when the label is new), and spreads the traverser.
+  - `selectStep` builds the output map.
+  - Items 1475/1531 closed `asStep` as a TIME non-target (7-9.5% of the select shape's time). As ALLOCATION it is 27%
+    of this shape, which is new evidence and the next target.
+  - Item 1559's `tracksTags` context flag, and its refutation of deferring the copy in `match()`, are the prior art to
+    read first.
+- **M10 / M11, the GQL general matcher.** `walkSegments` allocates a generator and a `withBinding` copy of the binding
+  `Map` per row. That is the binding-allocation question, CLOSED with both designs built and priced
+  (`binding-allocation-is-closed`), and not re-opened here.
+- **Already lean.** The projection rungs (M2-M4, M9, M12) and the barriers (M6-M8) sit at 40-500 B per row, which is
+  close to their output.
+
+No engine change; the probe file only. GATES. `bun run fmt:check` / `lint` / `check` 0.
+
 ## Item 3317: REFUTED, NOT SHIPPED (TS GQL) — item 3295's named lever for G9, a SPECIALIZED edge-property test (`r.w <op> <const>` read with `propOf` and the engine's `compareTruth`, the constant evaluated once) on the per-middle product, was built and is answer-correct, but moves G9 only 250 -> 207 ms (~1.2x). The term is not the predicate: it is MEMORY LATENCY on the far side, which reads edges of middles in random order. A hand-written ideal loop is 193 ms. G9 is CLOSED at this design
 
 ### WHAT WAS BUILT
