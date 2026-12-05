@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3301: SHIPPED (TS Gremlin) + a twelfth spelling probe aimed at MEMORY — `<pure element prefix>.path().by(k)….count()` is normalized to `path().count()` (`normalizePathByKeyCount`, `path-by-key-count.ts`, innermost in `normalizePlanForRun`): `out().path().by(n).count()` 583-597 ms -> 0.0 warm (588-607 -> 2.2 cold), at 200,000 vertices / fanout 8; identical counts. Probe 12's row AM12
+
+### WHY THE COUNT IS THE SAME
+
+A probe settled the semantics. A key `by` maps each path entry to its value, and an entry MISSING the key maps to
+`null` rather than dropping the traverser: nine walks with two keyless entries gave nine paths. So `path().by(k)` emits
+one path per traverser, exactly as `path()` does, and a bare `count()` reads only how many arrive.
+
+The pass requires:
+
+- a prefix of item 3151's `pure` element steps with no `values` / `is`, so every entry is an element;
+- every `by` a KEY, because a traversal `by` could filter or raise.
+
+`path().count()` then takes the fused count (probe row AM1, 0.0 ms). The materialized path and its `by` projection,
+one array per traverser, are gone.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    AM12 out().path().by(n).count()          597.0/588.1 583.4/607.0    0.0/2.2    0.0/2.2
+    X15 out().out().values(n).sum() (ctl)      9.1/203.2   9.3/193.1    8.9/228.5  9.0/205.3
+```
+
+### TEETH (`path-by-key-count.test.ts`, new, 6 tests)
+
+- Four shapes, each checked for the REWRITE, with the oracle checked to be left alone, and the answer against an
+  `identity()`-before-`count` oracle. The fixture has missing and stored-null keys, a self-loop, parallel edges, and
+  edge entries. The shapes are:
+  - one key;
+  - two `by`s;
+  - `hasLabel` with `both`;
+  - an edge path.
+- A non-vacuity pin: some paths carry a null.
+- Four declines:
+  - a values prefix;
+  - a traversal `by`;
+  - no `by`;
+  - a non-count end.
+
+| Mutant                    | Failures                                    |
+| ------------------------- | ------------------------------------------- |
+| a traversal `by` admitted | 1                                           |
+| a values prefix admitted  | 1                                           |
+| a `by`-less path admitted | 1                                           |
+| the count unchecked       | 1 (0 before the `fold()` decline was added) |
+
+### THE TWELFTH PROBE (census 3214 rows AM1-AM12, warm ms)
+
+```text
+   1020.4  AM10 out().valueMap(n).dedup().count()           OPEN: = distinct values(n) + [some reached vertex lacks n]
+    586.2  AM12 out().path().by(n).count()                  TAKEN here (0.0)
+   < 4     path count / page, valueMap count, elementMap page / count, project count, values fold unfold count,
+           local(out.values.fold) count, path.by page, select(a) count
+```
+
+AM10's semantics are probed: this engine's `valueMap(k)` does NOT wrap values in lists. It gives `{k: v}` for an
+owned key, a stored null included, and `{}` for a missing one, and `dedup` merges `{n: -0}` with `{n: 0}`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10029 / 0; gremlin 9147 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3300: SHIPPED (MEMORY, ~37% less RSS growth; ~5-10% faster; TS Gremlin) + an eleventh spelling probe — `walkCountReduce`'s edge-hop fold no longer materializes every reached edge and its weight into two arrays: `fold` became an accumulator (`folder`), and `sum` / `mean` with no `math` map fold inline per vertex (`edgeSumFold`). `out().inE().values(w).sum()` 199-204 ms -> 181-183 warm, RSS growth over 5 runs 633-673 MB -> 424-428 (a standalone probe, 200,000 vertices / fanout 8); identical values. Probe 11's rows Z20 / Z25. ALSO PRICED: GQL F3's two-column page (below)
 
 ### THE CHANGE

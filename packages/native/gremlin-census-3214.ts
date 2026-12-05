@@ -108,6 +108,36 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['AM1 out().path().count()', () => t(V(), out('E'), path(), count())],
+  ['AM2 out().out().path().limit(5)', () => t(V(), out('E'), out('E'), path(), limit(5))],
+  ['AM3 out().valueMap().count()', () => t(V(), out('E'), valueMap(), count())],
+  ['AM4 out().elementMap().limit(5)', () => t(V(), out('E'), elementMap(), limit(5))],
+  [
+    'AM5 out().project(a, b).by(n).by(k).count()',
+    () => t(V(), out('E'), project('a', 'b').by('n').by('k'), count()),
+  ],
+  [
+    'AM6 out().values(n).fold().unfold().count()',
+    () => t(V(), out('E'), values('n'), fold(), unfold(), count()),
+  ],
+  [
+    'AM7 out().local(out().values(n).fold()).count()',
+    () => t(V(), out('E'), local(t(out('E'), values('n'), fold())), count()),
+  ],
+  [
+    'AM8 out().out().path().by(n).limit(3)',
+    () => t(V(), out('E'), out('E'), path().by('n'), limit(3)),
+  ],
+  [
+    'AM9 out().as(a).out().select(a).count()',
+    () => t(V(), out('E'), as_('a'), out('E'), select('a'), count()),
+  ],
+  [
+    'AM10 out().valueMap(n).dedup().count()',
+    () => t(V(), out('E'), valueMap('n'), dedupe(), count()),
+  ],
+  ['AM11 out().elementMap().count()', () => t(V(), out('E'), elementMap(), count())],
+  ['AM12 out().path().by(n).count()', () => t(V(), out('E'), path().by('n'), count())],
   [
     'Z15 out().groupCount().by(label).select(values)',
     () => t(V(), out('E'), groupCount().by(T.label)),
