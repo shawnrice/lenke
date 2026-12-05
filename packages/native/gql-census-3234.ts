@@ -37,6 +37,41 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['I1 toUpper grouped count', 'MATCH (a:Q)-[:E]->(b) RETURN upper(b.s) AS u, count(*) AS c'],
+  [
+    'I2 substring filter count',
+    "MATCH (a:Q)-[:E]->(b) WHERE substring(b.s, 0, 1) = '1' RETURN count(*) AS c",
+  ],
+  [
+    'I3 CASE key grouped count',
+    "MATCH (a:Q)-[:E]->(b) RETURN CASE WHEN b.n > 100000 THEN 'hi' ELSE 'lo' END AS t, count(*) AS c",
+  ],
+  ['I4 arithmetic key grouped count', 'MATCH (a:Q)-[:E]->(b) RETURN b.n % 10 AS d, count(*) AS c'],
+  [
+    'I6 char_length filter grouped',
+    'MATCH (a:Q)-[:E]->(b) WHERE char_length(b.s) > 5 RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'I7 start-key arithmetic grouped sum',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k % 5 AS d, sum(b.n) AS s',
+  ],
+  ['I8 abs filter count', 'MATCH (a:Q)-[:E]->(b) WHERE abs(b.n - a.n) < 1000 RETURN count(*) AS c'],
+  [
+    'I9 coalesce filter count',
+    'MATCH (a:Q)-[:E]->(b) WHERE coalesce(b.k, 0) = 3 RETURN count(*) AS c',
+  ],
+  [
+    'I10 string concat key page',
+    "MATCH (a:Q)-[:E]->(b) RETURN a.s || '-' || b.s AS p ORDER BY p LIMIT 3",
+  ],
+  [
+    'I11 NOT IN list count',
+    'MATCH (a:Q)-[:E]->(b) WHERE NOT b.k IN [1, 2, 3] RETURN count(*) AS c',
+  ],
+  [
+    'I12 STARTS WITH far count',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH '19' RETURN count(*) AS c",
+  ],
   ['H1 collect far n size', 'MATCH (a:Q)-[:E]->(b) RETURN size(collect(b.n)) AS s'],
   ['H2 path length count', 'MATCH p = (a:Q)-[:E]->(b) RETURN count(p) AS c'],
   ['H3 return nodes page', 'MATCH (a:Q)-[:E]->(b) RETURN b LIMIT 5'],

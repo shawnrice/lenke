@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3305: SURVEYED, NOTHING TAKEN (TS GQL) — GQL batch I (string functions, `CASE` and arithmetic grouping keys, `IN` / `NOT IN`, cross-end arithmetic, concatenated keys) is flat at the cheap end: eleven rows, all under 30 ms but three, and each of those three is priced below. No code change; the census rows are committed
+
+### GQL BATCH I (census 3234 rows I1-I12, warm ms)
+
+```text
+    267.4  I10 a.s || '-' || b.s AS p ORDER BY p LIMIT 3          PRICED: a two-column page (below)
+    125.1  I8 WHERE abs(b.n - a.n) < 1000 count                   PRICED: a cross-end ARITHMETIC test (below)
+     98.7  I6 char_length(b.s) > 5 grouped count                  AT ITS FLOOR: item 3287's per-far-vertex memo
+     47.9  I7 a.k % 5 AS d, sum(b.n)
+   < 30    upper() grouped count, substring filter count, CASE key grouped count, arithmetic key grouped count,
+           coalesce filter count, NOT IN list count, STARTS WITH count
+```
+
+### WHAT EACH OPEN ROW NEEDS
+
+- **I10 / F3, two-column page.** `sortRowsByColumns` is ALREADY a bounded top-k (`boundedTopRows` once
+  `(skip + limit) * 16 <= rows`). The cost is the ~800k keyed rows the hop walk builds before it. The lever is item
+  3300's priced one: a streaming top-k inside the walk. It now has two census rows behind it (F3 122-185 ms, I10 267).
+- **I8, cross-end arithmetic.** Item 3138's CSR column compare reads `a.k op b.k`, not `abs(b.n - a.n) < c`.
+  `abs(x - y) < c` is `x - y < c AND y - x < c` exactly for numbers: IEEE subtraction is anti-symmetric, NaN fails
+  both, and null is UNKNOWN in both. But neither half is a bare property compare, so the rewrite alone reaches no rung.
+  The rung would have to take an arithmetic difference.
+
+### `[x IN list WHERE …]` IS NOT GQL
+
+The batch's original I5 row, a list comprehension, fails to PARSE: "Expected ']' to close a list, got 'where'". List
+comprehensions are a Cypher construct that ISO/IEC 39075 does not have (CLAUDE.md: Cypher is never the contract). The
+row was removed, not measured.
+
 ## Item 3304: SHIPPED (~2.4-2.9x warm, ~2.5x cold, TS GQL) — a one-hop grouping on one key from EACH end, `MATCH (a[:L])-[:T]->(b[:M]) RETURN a.p, b.q, <aggregates over a or b>` (any item order), as one walk into a two-level `Map` with the engine's own accumulators (`detectTwoKeyGroupedHop`, `two-key-grouped-hop.ts`, in the `chainStarCount` slot): `MATCH (a:Q)-[:E]->(b) RETURN a.k, b.k, avg(b.n)` 369-476 ms -> 156-163 warm (445-536 -> 187-191 cold), at 200,000 vertices / fanout 8 (5239 groups); identical answers. Batch H's row H12
 
 ### THE CHANGE
