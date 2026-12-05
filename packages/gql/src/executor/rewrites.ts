@@ -119,6 +119,7 @@ import {
   hasSubquery,
 } from './expr-analysis.js';
 import { foldFixedPathLength } from './fixed-path-length.js';
+import { detectFixedPathReturn } from './fixed-path-return.js';
 import { flattenNestedExists } from './flatten-nested-exists.js';
 import { inlineForInCount } from './for-in-count.js';
 import { detectForCount, detectForProjection } from './for-unwind.js';
@@ -3742,6 +3743,8 @@ const extraStarCount = (
     detectHopPageTopK(fast, clauses) ??
     // Item 3315: a grouped page keyed on the start, with only aggregates that cannot raise.
     detectHopGroupPage(fast, clauses) ??
+    // Item 3321: a fixed chain's READ path variable, built straight from the walk.
+    declineAsUndefined(detectFixedPathReturn(fast, clauses)) ??
     // Item 3205: a node-only match under `[NOT] EXISTS { <one edge-filtered hop> }`, ahead of `countShortcut`.
     declineAsUndefined(detectEdgeExistsCount(fast, clauses))
   );

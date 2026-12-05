@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3321: SHIPPED (SPEED + MEMORY, TS GQL) — a fixed chain's READ path variable, `MATCH p = <1-3 plain directed single-type hops> [WHERE …] RETURN p [AS q]`, builds each `Path` straight from the walk (`detectFixedPathReturn`, `fixed-path-return.ts`, in the `chainStarCount` slot): the one-hop `RETURN p` 504-508 ms -> 240-247 (2.1x) and a two-hop filtered `RETURN p` 4170-4197 -> 957-981 (4.3x) at 200,000 vertices / fanout 8 under node; item 3318's probe row M10 53.1 ms / 163 MB -> 21.8 ms / 48 MB per run (3,208 -> 944 B per row), at 20,000
+
+### WHY IT WAS SLOW
+
+Item 1567 made an UNREAD path variable free by stripping it. A READ one still sends the pattern to `walkSegments`,
+which at every hop:
+
+- copies the accumulated step list (`[...pathAcc.steps, step]`);
+- copies the binding `Map` (`withBinding`);
+- runs a generator per row.
+
+That was 56% of M10's allocation (item 3318's attribution).
+
+### THE SAME ROWS
+
+The walk is the pattern's own: the start label's bucket, then each node's typed adjacency, with the node label tested
+per node. A fixed-length pattern is a WALK (item 3298), and `chainOf` refuses a node named twice. So the row multiset is
+the general path's.
+
+The WHERE is evaluated on EVERY row with every chain variable bound, as the general path filters, so a raising WHERE
+still raises (items 3313/3314).
+
+The rung declines:
+
+- a WHERE that MENTIONS the path variable (`length(p) > 0` would find it unbound);
+- a second column, a page, DISTINCT or `RETURN length(p)`;
+- a relationship variable;
+- a quantifier;
+- a non-`walk` selector.
+
+### MEASURED
+
+```text
+    node, 200,000 vertices / fanout 8; median of 3 + cold; two alternated rounds; PRE = HEAD's rewrites.ts
+                                                                  PRE warm / cold       POST warm / cold
+    MATCH p = (a:Q)-[:E]->(b) RETURN p   (533,336 rows)          507.8/552.4 504.2/549.9   240.4/282.6 246.5/290.7
+    … -[:E]->(c) WHERE c.n < 1000 RETURN p   (21,307 rows)      4169.1/4234.9 4196.9/4311.6  957.2/985.3 980.6/1007.5
+    MATCH (a:Q)-[:E]->(b) RETURN a, b   (ctl)                     98.5/88.0   87.4/95.1     95.6/89.1  105.4/90.3
+
+    item 3318's probe (20,000 vertices), M10: 53.1 ms, 163.2 MB/run, 3208 B/row  ->  21.8 ms, 48.0 MB/run, 944 B/row
+```
+
+### TEETH (`fixed-path-return.test.ts`, new, 9 tests)
+
+- Seven shapes over 30 random graphs, each compared as a MULTISET of canonical paths (vertex ids and edge ids in order)
+  on the ROUTE's own rows and on the full run, against a `WITH p, 1 AS one` oracle:
+  - one, two and three hops;
+  - `in` hops;
+  - start, middle and far labels;
+  - an alias;
+  - two WHEREs.
+- A non-vacuity pin: paths repeat a vertex through self-loops.
+- Seven declines.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| WHERE ignored                 | 2        |
+| node label ignored            | 2        |
+| steps not trimmed per depth   | 4        |
+| a path-reading WHERE admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10116 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3320: REFUTED, NOT BUILT (MEMORY, TS Gremlin) — removing `as()`'s per-traverser tag-`Map` COPY, priced by ABLATION: even deleting the copy outright (wrong answers when traversers branch) saves only 17% of the `as/select` shape's allocation (166.4 -> 137.6 MB/run) and ~12% of its time (87-88 -> 77 ms). A sound persistent (shared-tail) tag structure would still allocate a node per `as`, recovering perhaps half of that, and it touches every tag reader. Not worth it
 
 ### THE ABLATION
