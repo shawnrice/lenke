@@ -134,7 +134,12 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
   // it to `nodeAggregate` directly, and its route tests pin that. Item 3240: EXCEPT a lone bare `count(*)`, which item
   // 1197 does not route and which the count rungs answer only BARE (item 3238 made them refuse `2 * count(*)`, so a
   // wrapped two-hop count fell to the general path: ~970 ms against the bare count's 9).
-  if (aggs.length < 2 && !(aggs.length === 1 && loneCountStar(aggs[0]))) {
+  // Item 3241: and ANY lone wrapped aggregate when the MATCH walks an EDGE. Item 1197's routes are node-only matches
+  // (`MATCH (a:P) RETURN abs(min(a.k) - 10)`); over a hop, a lone wrapped aggregate reached no rung at all:
+  // `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1` read 1672 ms against `avg(c.n)`'s fold.
+  const walksAnEdge = m.patterns.some((p) => p.segments.length > 0);
+
+  if (aggs.length < 2 && !(aggs.length === 1 && (loneCountStar(aggs[0]) || walksAnEdge))) {
     return clauses;
   }
 

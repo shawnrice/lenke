@@ -146,4 +146,38 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
       expect(splitAggregateExpressions(clauses)).toBe(clauses);
     }
   });
+
+  test('item 3241: a LONE wrapped aggregate over a HOP is split, and answers as the unsplit CASE spelling does', () => {
+    for (const [text, oracle] of [
+      [
+        'MATCH (a:P)-[:E]->(b) RETURN sum(b.n) * 2 AS d',
+        'MATCH (a:P)-[:E]->(b) RETURN CASE WHEN true THEN sum(b.n) * 2 END AS d',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1 AS d',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN true THEN avg(c.n) + 1 END AS d',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT c) + 1 AS d',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN true THEN count(DISTINCT c) + 1 END AS d',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b) RETURN abs(min(b.n) - 10) AS d',
+        'MATCH (a:P)-[:E]->(b) RETURN CASE WHEN true THEN abs(min(b.n) - 10) END AS d',
+      ],
+    ]) {
+      const clauses = clausesOf(text);
+      const oracleClauses = clausesOf(oracle);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect(splitAggregateExpressions(oracleClauses)).toBe(oracleClauses);
+      expect([...query(g, text)]).toEqual([...query(g, oracle)]);
+    }
+  });
+
+  test("item 3241: a lone wrapped aggregate over a NODE-only match stays item 1197's", () => {
+    const clauses = clausesOf('MATCH (a:P) RETURN sum(a.n) * 2 AS d');
+
+    expect(splitAggregateExpressions(clauses)).toBe(clauses);
+  });
 });

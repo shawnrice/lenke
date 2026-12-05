@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3241: SHIPPED (~18-105x, TS GQL) + a wrapped-aggregate census batch — item 3210's split takes ANY lone wrapped aggregate when the MATCH walks an EDGE: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1` 1640-1663 ms -> 15.7-16.2 (bare `avg(c.n)`'s 15.5-17.9), `sum(c.n) * 2` 1664-1707 -> 14.8-16.0, `count(DISTINCT c) + 1` 2072-2196 -> 67-68, one-hop `sum(b.n) * 2` 284-289 -> 15.4-15.7, at 200,000 nodes / fanout 8; identical answers
+
+### WHY THE NODE-ONLY CASE STAYS OUT
+
+Item 3210 required two or more aggregates, and item 3240 admitted a lone `count(*)`. A lone wrapped aggregate
+(`abs(min(a.k) - 10)`) is item 1197's route to `nodeAggregate`, but 1197's routes are NODE-ONLY matches. Over a hop
+there was no route at all: the generic path built a binding per walk for one output row. So a lone wrapped
+aggregate is split when any pattern has a segment. A node-only match stays 1197's; the "node-only admitted" mutant
+breaks its route tests.
+
+The split is exact by item 3210's argument: one ungrouped row on both sides, and the expression evaluated once over
+the same aggregate value.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                             PRE warm / cold          POST warm / cold
+    sum(b.n) * 2, one hop                   289.4/365.2   284.2/335.6    15.7/247.1  15.4/238.2
+    avg(c.n) + 1, two hops                 1663.2/1770.0 1640.4/1733.8   15.7/242.6  16.2/240.7
+    count(DISTINCT c) + 1, two hops        2195.5/2247.1 2072.3/2352.8   67.2/297.6  68.3/298.6
+    sum(c.n) * 2, two hops                 1663.7/1745.3 1706.7/1741.0   16.0/245.0  14.8/249.5
+    avg(c.n), two hops  (ctl, the twin)      15.5/254.2    15.9/259.4    17.9/242.5  16.2/244.9
+```
+
+### TEETH (`aggregate-expression-split.test.ts`, 2 tests added)
+
+- Four lone wrapped aggregates over a hop (`sum * 2`, `avg + 1`, `count(DISTINCT) + 1`, `abs(min - 10)`) are split
+  and answer as the `CASE WHEN true THEN … END` spelling does. That spelling is outside the whitelist, so it stays
+  unsplit, which the test asserts.
+- A node-only `sum(a.n) * 2` is not split.
+
+| Mutant                                                   | Failures |
+| -------------------------------------------------------- | -------- |
+| a node-only lone aggregate admitted (item 1197's routes) | 3        |
+| the hop exception off                                    | 1        |
+
+### THE CENSUS BATCH (census 3234 rows W1-W18, each alone, warm ms)
+
+```text
+    2079.6  count(DISTINCT c) + 1, two hops           TAKEN here (68)
+    1672.1  avg(c.n) + 1, two hops                    TAKEN here (16)
+    1672.0  sum(c.n) * 2, two hops                    TAKEN here (15)
+     998.4  CASE WHEN count(*) > 0 THEN 1 ELSE 0 END  OPEN (CASE is outside the split's whitelist)
+     620.0  min(2) over two hops                      OPEN (a constant min / max / avg: the value itself, or null)
+     280.9  sum(b.n) * 2, one hop                     TAKEN here (15)
+     197.1  RETURN count(*) AS c ORDER BY c           OPEN (ORDER BY over ONE ungrouped row)
+     192.0  count(r) over two hops                    OPEN (a bound edge is never null: count(*))
+     188.9  RETURN count(*) AS c LIMIT 1             OPEN (LIMIT n >= 1 over one ungrouped row)
+    46.5 / 40.2  avg(1) / max(2) over a hop           (a constant aggregate, the one-hop form of min(2))
+    < 21    count(1), count(b), count(a), WITH count * 2, count = 0, coalesce(count), max - min
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9348 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3239: SHIPPED (~3.5-130x, TS GQL) — `sum(<integer literal c>)` is `c * count(*)` in an aliased RETURN / WITH item (new pass `constantSumAsCount`); with item 3237's `foldFixedPathLength` moved ahead of it, both run BEFORE item 3240's split, which turns the product into a bare count the count rungs answer: `sum(1)` over a hop 36-107 ms -> 10.5-10.8, `sum(2)` over two hops 607-1198 -> 9.3-9.4, `sum(path_length(p))` over two hops 610-647 -> 9.3-9.5 (1534 before item 3237), at 200,000 nodes / fanout 8; identical answers. PASSES now 31
 
 ### WHY IT IS THE SAME VALUE

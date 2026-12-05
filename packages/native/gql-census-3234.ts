@@ -37,6 +37,40 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['W0 avg(c.n) bare two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) AS x'],
+  ['W1 avg(1) over hop', 'MATCH (a:Q)-[:E]->(b) RETURN avg(1) AS x'],
+  ['W2 max(2) over hop', 'MATCH (a:Q)-[:E]->(b) RETURN max(2) AS x'],
+  ['W3 count(1) over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(1) AS x'],
+  ['W4 count(b) over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(b) AS x'],
+  ['W5 count(a) over hop', 'MATCH (a:Q)-[:E]->(b) RETURN count(a) AS x'],
+  ['W6 sum(b.n) * 2 over hop', 'MATCH (a:Q)-[:E]->(b) RETURN sum(b.n) * 2 AS x'],
+  ['W7 avg(c.n) + 1 over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1 AS x'],
+  [
+    'W8 count(DISTINCT c) + 1 two hops',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT c) + 1 AS x',
+  ],
+  ['W9 count ORDER BY one row', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c ORDER BY c'],
+  ['W10 count LIMIT 1', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c LIMIT 1'],
+  [
+    'W11 WITH count then *2',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WITH count(*) AS c RETURN c * 2 AS x',
+  ],
+  [
+    'W12 CASE over count',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN count(*) > 0 THEN 1 ELSE 0 END AS x',
+  ],
+  ['W13 count = 0', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) = 0 AS x'],
+  [
+    'W14 max - min over two hops',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN max(c.n) - min(c.n) AS x',
+  ],
+  ['W15 sum(c.n) * 2 two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN sum(c.n) * 2 AS x'],
+  ['W16 count(r) two hops', 'MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(r) AS x'],
+  [
+    'W17 coalesce(count(*), 0)',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN coalesce(count(*), 0) AS x',
+  ],
+  ['W18 min(2) two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN min(2) AS x'],
   ['B2 grouped chain count', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN c.k AS k, count(*) AS c'],
   ['K1 2 * count(*) over the hop', 'MATCH (a:Q)-[:E]->(b) RETURN 2 * count(*) AS s'],
   ['K2 sum(2) over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN sum(2) AS s'],
