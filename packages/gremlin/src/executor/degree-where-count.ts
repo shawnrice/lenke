@@ -30,6 +30,7 @@ import {
   hopThenHasExistence,
   singleHopExistence,
 } from './sub-plan-existence.js';
+import { tagNeqCount } from './tag-neq-count.js';
 import { bare, fold, headOf, type Reducer, vertexGateOf } from './walk-count-reduce.js';
 
 type Hops = NonNullable<ReturnType<typeof hopsOf>>;
@@ -749,6 +750,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     chooseArmSum(plan, graph) ??
     // Item 3258: the same choose shape under a count, each arm as a per-vertex result count.
     chooseArmCount(plan, graph, denseWeights) ??
+    // Item 3261: `<hops>.as(a).<hop>.where(neq(a)).count()`, the hop minus self-loops, walk-weighted.
+    tagNeqCount(plan, graph, denseWeights) ??
     hopFilterWalk(plan, graph);
 
   if (zeroHop !== undefined) {

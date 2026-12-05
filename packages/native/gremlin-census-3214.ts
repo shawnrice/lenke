@@ -5,6 +5,8 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  neq,
+  path,
   store,
   sideEffect,
   aggregate,
@@ -98,6 +100,56 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'V1 out().group().by(k).by(values(n).fold())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), fold())),
+      ),
+  ],
+  [
+    'V2 out().group().by(k).by(values(n).max())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), max())),
+      ),
+  ],
+  [
+    'V3 out().group().by(label).by(count())',
+    () => t(V(), out('E'), group().by(t(label())).by(t(count()))),
+  ],
+  ['V4 out().out().path().count()', () => t(V(), out('E'), out('E'), path(), count())],
+  ['V5 out().out().simplePath().count()', () => t(V(), out('E'), out('E'), simplePath(), count())],
+  [
+    'V6 out().project(a).by(n).select(a).sum()',
+    () => t(V(), out('E'), project('a').by('n'), select('a'), sum()),
+  ],
+  [
+    'V7 out().order().by(n, desc).limit(5).values(n)',
+    () => t(V(), out('E'), order().by('n', Order.desc), limit(5), values('n')),
+  ],
+  ['V8 both().both().dedup().count()', () => t(V(), both('E'), both('E'), dedupe(), count())],
+  ['V9 outE().values(w).mean()', () => t(V(), outE('E'), values('w'), mean())],
+  ['V10 outE().has(w, gt(3)).count()', () => t(V(), outE('E'), has('w', gt(3)), count())],
+  ['V11 outE().inV().values(n).sum()', () => t(V(), outE('E'), inV(), values('n'), sum())],
+  ['V12 out().values(n).dedup().count()', () => t(V(), out('E'), values('n'), dedupe(), count())],
+  ['V13 out().out().values(n).max()', () => t(V(), out('E'), out('E'), values('n'), max())],
+  ['V14 out().id().dedup().count()', () => t(V(), out('E'), id(), dedupe(), count())],
+  ['V15 out().label().groupCount()', () => t(V(), out('E'), label(), groupCount())],
+  ['V16 out().values(n).order().tail(3)', () => t(V(), out('E'), values('n'), order(), tail(3))],
+  ['V17 out().out().groupCount().by(k)', () => t(V(), out('E'), out('E'), groupCount().by('k'))],
+  [
+    'V18 out().as(a).in().where(neq(a)).count()',
+    () => t(V(), out('E'), as_('a'), in_('E'), where(neq('a')), count()),
+  ],
   ['U19 V().not(out()).count()', () => t(V(), not(t(out('E'))), count())],
   ['U20 out().where(out()).count()', () => t(V(), out('E'), where(t(out('E'))), count())],
   ['U21 out().filter(has(k)).count()', () => t(V(), out('E'), filter(t(has('k'))), count())],

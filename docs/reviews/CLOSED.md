@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3261: SHIPPED (~190x, TS Gremlin) + a sixth spelling probe — `<hops>.as(a).<hop H>.where(neq(a)).count()` is Σ walks(v) · #{H's results from v that are not v} (`tagNeqCount`, `tag-neq-count.ts`, in the `degreeWhereCount` chain): `out().as(a).in().where(neq(a)).count()` 2874-2877 ms -> 14-17 (2854-2883 -> 395 cold), at 200,000 vertices / fanout 8; identical counts. Probe 6's row V18
+
+### WHY IT IS THE SAME COUNT
+
+Item 1912 showed that `as(a).H.where(neq(a))` is TAG-FREE: it keeps H's results from a vertex that are not the vertex
+itself, H minus its self-loops. That rung takes only a `V()` head with no hop before the tag. Here the vertices reached
+before the tag are walk-weighted, as in items 3016 and 3258.
+
+The per-vertex count follows the step's own semantics. A self-loop is one `out` / `in` result and TWO `both` results,
+each equal to `v`, so each is dropped.
+
+- When the hop is a single type, or the graph has no multi-label edge, the count runs over the chain CSR, comparing the
+  far slot with the near one.
+- Otherwise it runs over the hop step's own `adjacentEdges` / `otherEndpoint`.
+
+`where(neq(a))` must be item 1912's predicate-only form whose operand is the tag's own label.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                PRE warm / cold            POST warm / cold
+    out().as(a).in().where(neq(a)).count()   2877.2/2854.3 2874.1/2882.6   14.1/395.0 17.1/395.2
+    both().both().dedup().count() (ctl)         3.5/385.8     3.6/390.9     3.7/387.8  3.9/383.5
+```
+
+### TEETH (`tag-neq-count.test.ts`, new, 14 tests)
+
+Six shapes, each run over two graphs: the plain fixture and a multi-label one that forces the per-edge fallback and
+the `walkWeights` path. Every test compares the ROUTE's own value with an `identity()`-between-tag-and-hop oracle (the
+item 3258 lesson). The fixture has four self-loops, parallel edges and isolated vertices.
+
+- `in` / `out` / `both` after a hop;
+- zero hops;
+- a `hasLabel` head with two hops;
+- an unlabeled `both`.
+
+Two further tests:
+
+- a non-vacuity pin: the self-loops change the count;
+- declines: `eq`, another tag, the two-tag form, and no count.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| CSR keeps self            | 10       |
+| the fallback keeps self   | 1        |
+| the dense weights ignored | 7        |
+| the walk weights ignored  | 1        |
+| the label match off       | 1        |
+| the op check off          | 1        |
+| `both` reads one table    | 5        |
+
+### THE SIXTH PROBE (census 3214 rows V1-V18, warm ms)
+
+```text
+   4424.0  out().out().simplePath().count()              NOT TAKEN: item 1466's user ruling (a simplePath walk is declined
+                                                         on usage frequency and hot-path regression risk; item 1923 took
+                                                         depth one as a rewrite). Recorded, not re-raised.
+   2925.6  out().as(a).in().where(neq(a)).count()        TAKEN here (14-17)
+    650.6  out().group().by(k).by(values(n).fold())      OPEN (output-heavy: a list per group)
+    583.2  out().project(a).by(n).select(a).sum()        OPEN
+    232.4  out().values(n).order().tail(3)               OPEN
+   < 72    group by max / label count, path count, order desc limit, both-both dedup, edge mean / has count,
+           outE.inV sum, values dedup, two-hop max, id dedup, label groupCount, two-hop groupCount
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8914 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3260: SHIPPED (>1000x, TS Gremlin) — item 3256's `aggregate(x).cap(x).unfold()` drop takes `store(x)` too: `out().store(x).cap(x).unfold().count()` 133-149 ms -> 0.0 (193-197 -> 1.9 cold), at 200,000 vertices / fanout 8; identical answers. Probe 5's last open row (U7); probe 5 is exhausted
 
 ### WHY `store` IS THE SAME
