@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3325: REFUTED, NOT BUILT (MEMORY, TS Gremlin) — dropping the path growth of `path()`'s OUTPUT traverser when nothing downstream reads the path, priced by ablation on the two-hop `hasLabel(Q).out().out().path()` (item 3318's probe, new row M14): the ceiling is 11% of allocation (288.0 -> 256.0-259.2 MB/run) and ~5% of time (158-162 -> 152-153 ms). It needs a plan-level "is the path read after this step" analysis. Not worth it; the rest is path tracking itself
+
+### THE ABLATION
+
+`pathStep` yields through `extend`, which APPENDS the new value, the path array itself, to the traverser's own path. A
+terminal `path()` never reads that 4-element array.
+
+The ablation yielded the output with an empty, shared path, which is correct for M14 because nothing follows. It
+measured:
+
+```text
+                           ms      MB/run   B/out-row     (node 26, 20,000 vertices / fanout 8, 426,688 rows; two rounds)
+    M14 HEAD             162.4     288.0      708
+                         158.4     288.0      708
+    M14 no output path   152.0     256.0      629
+                         152.8     259.2      637
+    M1 one hop (ctl)     16.0-17.0  32.0-35.2  (flat)
+```
+
+### WHERE M14's BYTES ARE (`PROFILE=1`)
+
+```text
+    274 MB/run: pathStep 37.0%, traverseToVertex 27.2%, iterator next 9.3%, iterLabeled 7.7%, unwrap 6.0%, toArray 5.7%
+```
+
+- **`traverseToVertex`.** A traverser and a grown path array per hop. Item 3322 already made that array exact-size.
+- **`pathStep`.** The output copy (`slice`, exact), the output traverser, and its appended path, which is the 11%
+  ablated here.
+
+Path tracking needs the per-hop arrays by definition. A fused path walk for terminal `path()` is the remaining lever,
+and it falls under the fused-walk-for-path-tracking question, item 1466's user ruling: DECLINED.
+
+No code change. M14 is added to the probe.
+
 ## Item 3324: SHIPPED (MEMORY + SPEED, TS GQL) — a var-length walk's path is built from the walk's own `verts` / `edges` arrays (`new Path(walk.verts, walk.edges)` in `bindEndAndPath`) instead of being mapped into `{edge, vertex}` steps that `Path.fromSteps` maps back into two new arrays: `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p` 1116.8-1120.0 -> 880.0-883.2 MB/run (2440-2447 -> 1922-1929 B per row, -21%) and 410-418 -> 359-363 ms, at 20,000 vertices / fanout 8 (item 3318's probe, M13). And a TEST GAP closed: no gql test pinned a var-length path's ORDER
 
 ### WHY SHARING IS SAFE
