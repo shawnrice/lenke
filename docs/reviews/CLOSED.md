@@ -134151,6 +134151,78 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3307: SHIPPED (~18x warm, ~6x cold, TS GQL) — a one-hop `RETURN <items> ORDER BY <items> [SKIP s] LIMIT k` whose EVERY column is a sort key and whose FIRST sort key reads only the start, as a streaming top-k that skips whole starts (`detectHopPageTopK`, `hop-page-topk.ts`, in the `chainStarCount` slot): `MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5` 119 ms -> 6.6-8.7 warm (148-154 -> 24-25 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Census rows F3 (taken) and I10 (priced, declined); items 3300 / 3305's priced "streaming top-k" lever, which turned out NOT to be the lever
+
+### WHAT THE LEVER ACTUALLY WAS
+
+Items 3300 and 3305 priced this as "`hopProjection` builds ~800k keyed rows before `boundedTopRows`; stream the top-k".
+The first cut did exactly that and measured NO gain: route 185 ms against the general path's 191, and I10 503 against 470. Allocation was not the term. Evaluating the items for every edge was, and a streaming window evaluates them too.
+
+The win came from the order. When the FIRST sort key reads only the start, its value is the same for every row a start
+produces. A start whose value is strictly worse than a full window's worst cannot place a row, so its edges are skipped
+whole. Start-only items are also evaluated once per start. F3 (`ORDER BY a.k DESC`) fills its window from the top key at
+once and prunes nearly every start.
+
+So the rung is restricted to that shape. A first key on the FAR or BOTH ends walks every edge either way:
+
+- I10, a both-end concatenated key, gained nothing (245 against 268 ms);
+- two route tests pin far-keyed pages to `hopProjection`'s level walk, which reads each far vertex once.
+
+The rung declines both cases.
+
+### WHY THE ORDER IS EXACT
+
+The window compares with `boundedTopRows`'s rule: `compareSort` per sort column, with its direction and nulls placement,
+ties broken by arrival. Because every projected column is a sort key, rows tied on every key are IDENTICAL rows, so which
+of them the window keeps cannot be observed, and the walk order may differ from the general path's.
+
+Pruning is STRICT (`> 0`): a start tying the window's worst on the first key is still walked. A test pins that the page
+boundary falls inside a first-key tie.
+
+The window is a sorted array, capped at `skip + limit <= 256`. The rung sits outside `hopProjection` on purpose, because
+that walk's closure size is load-bearing.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    F3 a.k, b.n ORDER BY x DESC, y LIMIT 5   119.0/148.1 119.3/153.9    8.7/25.3   6.9/24.8
+    I10 a.s || '-' || b.s page (declined)    267.7/304.0 270.9/308.1  278.6/302.8 (after the restriction)
+    H7 count(DISTINCT) (ctl)                  23.4/247.3  27.1/253.7   26.7/251.1 24.4/251.0
+```
+
+### TEETH (`hop-page-topk.test.ts`, new, 6 tests)
+
+- Four shapes over 40 random graphs (HIGH LCG bits) with heavily TIED keys, nulls, mixed strings and numbers, and
+  self-loops. Each compares the ROUTE's rows and the full answer POSITIONALLY against the same page after
+  `WITH a, b, 1 AS one`. The shapes are:
+  - `x DESC, y`;
+  - `x, y DESC` with `SKIP`;
+  - `x NULLS FIRST, y`;
+  - reversed columns with both labels.
+- A pin that the page boundary falls inside a first-key tie.
+- Seven declines:
+  - a far first key;
+  - a both-end first key;
+  - a non-key column;
+  - no LIMIT;
+  - an aggregate;
+  - a WHERE;
+  - two hops.
+
+| Mutant                              | Failures                                                          |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| pruning on ties too                 | 4                                                                 |
+| the window one short                | 5                                                                 |
+| `descending` ignored in the prune   | 1                                                                 |
+| `SKIP` ignored                      | 1                                                                 |
+| the every-column-is-a-key check off | 1                                                                 |
+| a far first key admitted            | 1                                                                 |
+| a full-window tie admitted          | 0, EQUIVALENT (inserted after its equals, i.e. last, then popped) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10049 / 0; gremlin 9157 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3306: SHIPPED (~15x warm, ~3.3x cold, TS Gremlin) + a thirteenth spelling probe — item 3225's weighted arm SUM takes a `values(k).is(P)` test too, read as item 3289's `hasKey(k)` + `has(k, P)` gates (`testAsGates`, now exported from `choose-arm-count.ts`, used in `choose-arm-sum.ts`'s `gatesOf`): `out().choose(values(k).is(lt(50)), values(n), constant(0)).sum()` 821-828 ms -> 54 warm (863-871 -> 251-264 cold), at 200,000 vertices / fanout 8; identical sums. Probe 13's row AN12
 
 ### THE SIBLING OF ITEM 3289
@@ -134538,7 +134610,7 @@ property-version-keyed cache, which `graph-counters-are-async` warns against.
 
 All of these survived the existing 449 tests.
 
-### PRICED, NOT TAKEN: GQL F3, a two-column `ORDER BY … LIMIT` page over one hop (122-185 ms)
+### ~~PRICED, NOT TAKEN: GQL F3, a two-column `ORDER BY … LIMIT` page over one hop (122-185 ms)~~ TAKEN at item 3307 (6.6-8.7 ms), and this pricing was WRONG: streaming alone measured no gain; the win is pruning whole starts on a start-only first key
 
 Projecting a start AND a far column costs 4x either alone, whatever the sort keys:
 
@@ -135004,7 +135076,7 @@ item 1466's user ruling declined, so it is not built.
 ```text
     127.2  F7 a.k = 3 OR b.k = 3 count                            TAKEN here (21-22)
     125.6  F11 sum(a.n * b.n)                                     TAKEN item 3299 (14-16)
-    122.4  F3 two-key ORDER BY page after a hop                   PRICED item 3300 (a streaming top-k in the hop walk; not taken)
+    122.4  F3 two-key ORDER BY page after a hop                   TAKEN item 3307 (6.6-8.7; the lever was start pruning, not streaming)
      89.0  F2 nested EXISTS count
      83.5  F9 b.k IN [1,2,3] grouped count                        (item 3287's memoized far test)
    < 72    CASE in WHERE count, var-length 1..2 count and DISTINCT endpoints, coalesce key grouped, NOT EXISTS grouped,

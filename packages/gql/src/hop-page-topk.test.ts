@@ -1,0 +1,118 @@
+import { describe, expect, test } from 'bun:test';
+
+/**
+ * Item 3307: a one-hop page whose every column is a sort key, as a streaming top-k that evaluates start-only items once
+ * per start and skips a start whose first-key value is strictly worse than a full window's worst. ORACLE: the same page
+ * after `WITH a, b, 1 AS one` (three clauses, so the rung declines; not a pass-through, so it is kept), compared
+ * POSITIONALLY — the order is the answer. 40 random graphs (HIGH LCG bits, item 3298) with heavily TIED keys (so the
+ * window boundary falls inside ties and the pruning's strict comparison matters), nulls, strings and numbers mixed, and
+ * self-loops. The ROUTE's own rows are compared too.
+ */
+import { Graph } from '@lenke/core';
+
+import { detectHopPageTopK } from './executor/hop-page-topk.js';
+import { compileClause, type compileLinear } from './executor/rewrites.js';
+import { query } from './index.js';
+import { parse } from './parser.js';
+
+type Linear = Parameters<typeof compileLinear>[0];
+
+const routeOf = (text: string) => {
+  const parsed = parse(text) as { parts?: readonly unknown[] };
+  const { clauses } = (parsed.parts === undefined ? parsed : parsed.parts[0]) as Linear;
+
+  return detectHopPageTopK(clauses, clauses.map(compileClause));
+};
+
+const KEYS: unknown[] = [3, 1, 2, null, 3, 'a', 2, 3, 1, 'b'];
+
+const randomGraph = (seed: number): Graph => {
+  const g = new Graph();
+  let x = seed;
+  const rnd = (n: number): number => {
+    x = (x * 1103515245 + 12345) % 2147483648;
+
+    return Math.floor(x / 65536) % n;
+  };
+
+  for (let i = 0; i < 30; i += 1) {
+    const properties: Record<string, unknown> = { n: rnd(6), s: `s${rnd(4)}` };
+
+    if (rnd(5) !== 0) {
+      properties.k = KEYS[rnd(KEYS.length)];
+    }
+
+    g.addVertex({ id: `v${i}`, labels: rnd(3) === 0 ? ['P', 'Q'] : ['P'], properties });
+  }
+
+  for (let e = 0; e < 70; e += 1) {
+    const from = rnd(30);
+
+    g.addEdge({
+      id: `e${e}`,
+      from: g.getVertexById(`v${from}`)!,
+      to: g.getVertexById(`v${rnd(7) === 0 ? from : rnd(30)}`)!,
+      labels: [rnd(4) === 0 ? 'F' : 'E'],
+      properties: {},
+    });
+  }
+
+  return g;
+};
+
+const SHAPES: [string, string][] = [
+  ['MATCH (a:P)-[:E]->(b)', 'a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5'],
+  ['MATCH (a:P)-[:E]->(b)', 'a.n AS x, b.k AS y ORDER BY x, y DESC SKIP 2 LIMIT 4'],
+  ['MATCH (a:P)-[:F]->(b)', 'a.k AS x, b.k AS y ORDER BY x NULLS FIRST, y LIMIT 7'],
+  ['MATCH (a:Q)<-[:E]-(b:Q)', 'b.n AS y, a.k AS x ORDER BY x, y DESC LIMIT 3'],
+];
+
+describe('a one-hop page whose every column is a sort key, streamed (item 3307)', () => {
+  for (const [head, ret] of SHAPES) {
+    const text = `${head} RETURN ${ret}`;
+
+    test(text, () => {
+      const route = routeOf(text);
+
+      expect(route).not.toBeNull();
+
+      for (let seed = 1; seed <= 40; seed += 1) {
+        const g = randomGraph(seed);
+        const want = query(g, `${head} WITH a, b, 1 AS one RETURN ${ret}`);
+
+        expect(route!(g, {}), `seed ${seed} route`).toEqual(want);
+        expect(query(g, text), `seed ${seed}`).toEqual(want);
+      }
+    });
+  }
+
+  test('not vacuous: the window boundary falls inside a tie on the first key', () => {
+    let tied = false;
+
+    for (let seed = 1; seed <= 40 && !tied; seed += 1) {
+      const rows = query(
+        randomGraph(seed),
+        'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 6',
+      );
+
+      tied = rows.length === 6 && rows[4].x === rows[5].x;
+    }
+
+    expect(tied).toBe(true);
+  });
+
+  test('declines: a far or both-end first key, a projected column that is not a sort key, no LIMIT, an aggregate, a WHERE, two hops', () => {
+    for (const text of [
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x LIMIT 5',
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x, y',
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, count(*) AS c ORDER BY x, c LIMIT 5',
+      'MATCH (a:P)-[:E]->(b) WHERE b.n > 1 RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
+      'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS x, c.n AS y ORDER BY x, y LIMIT 5',
+      // A first key on the FAR end, or on both ends: no start can be skipped, so the level walk keeps it.
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY y, x LIMIT 5',
+      "MATCH (a:P)-[:E]->(b) RETURN a.s || '-' || b.s AS p ORDER BY p LIMIT 6",
+    ]) {
+      expect(routeOf(text)).toBeNull();
+    }
+  });
+});
