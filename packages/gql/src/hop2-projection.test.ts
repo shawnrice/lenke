@@ -326,7 +326,8 @@ describe('the rung declines what it must — and the answer stays right', () => 
      * subquery-correlation hole that relaxation cost. This module refuses it outright rather than
      * taking on that risk for a shape nobody has asked for.
      */
-    declines('MATCH (a:L)-[r:R]->(b)-[:R]->(c) RETURN c.k AS k');
+    // Item 3245: READ, because an unread rel variable is now dropped before any detector sees it.
+    declines('MATCH (a:L)-[r:R]->(b)-[:R]->(c) WHERE r IS NOT NULL RETURN c.k AS k');
   });
 
   test('INLINE NODE PROPERTIES are LIFTED and now ride the rung; an inline node WHERE does not', () => {

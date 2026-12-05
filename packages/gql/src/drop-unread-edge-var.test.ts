@@ -91,10 +91,14 @@ describe('an unread edge variable on a PLAIN HOP is dropped too (item 2498)', ()
     );
   });
 
-  test('a MULTI-SEGMENT chain is left alone — composition is what the refusal protects', () => {
-    // Item 2497: dropping it here changes what later passes and rungs see, and those routes are
-    // wrong once a chain carries interior variables.
-    expect(edgeVarOf('MATCH (a:P)-[r:E]->(b:P)-[:E]->(c:P) RETURN count(c.k) AS c')).toBe('r');
+  test('item 3245: a MULTI-SEGMENT chain drops it too, but a REPEATED rel variable (a self-join) is kept', () => {
+    // Item 2497 refused every unquantified multi-segment rel. Item 3245 read its 21 failures: one column-order bug
+    // (fixed at 3244), test oracles that used a named edge as the rung's off-switch, and ONE wrong answer, the
+    // repeated-variable self-join, which is now refused on its own.
+    expect(
+      edgeVarOf('MATCH (a:P)-[r:E]->(b:P)-[:E]->(c:P) RETURN count(c.k) AS c'),
+    ).toBeUndefined();
+    expect(edgeVarOf('MATCH (a:P)-[r:E]->(b:P)-[r:E]->(c:P) RETURN count(c.k) AS c')).toBe('r');
   });
 });
 

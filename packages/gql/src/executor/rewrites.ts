@@ -3096,6 +3096,20 @@ export const dropUnreadEdgeVar = (clauses: readonly Clause[]): readonly Clause[]
     noteNode(seg.node);
   }
 
+  /*
+   * Item 3245: A REL VARIABLE NAMING TWO SEGMENTS IS A SELF-JOIN. `(:P)-[r:T]->(x)-[r:T]->(y)` requires the SAME edge at
+   * both positions and so matches nothing on a simple graph; dropping both names makes them independent edges and
+   * INVENTS ROWS (0 -> 2 in `product-count-rel-variable.test.ts`). Item 2497's multi-segment refusal had been shielding
+   * this; it is lifted below, so the repetition is refused here instead.
+   */
+  const relUses = new Map<string, number>();
+
+  for (const seg of pattern.segments) {
+    if (seg.rel.variable !== undefined) {
+      relUses.set(seg.rel.variable, (relUses.get(seg.rel.variable) ?? 0) + 1);
+    }
+  }
+
   let changed = false;
   const segments = pattern.segments.map((seg) => {
     const { rel, hopFrom, unitRest, innerQ, nested, subpathWhere } = seg;
@@ -3103,9 +3117,9 @@ export const dropUnreadEdgeVar = (clauses: readonly Clause[]): readonly Clause[]
     if (
       rel.variable === undefined ||
       nodeNames.has(rel.variable) ||
+      (relUses.get(rel.variable) ?? 0) > 1 ||
       !nameIsUnread(rel.variable, m.where, tail) ||
       nodeWheres.some((w) => !nameIsUnread(rel.variable as string, w, tail)) ||
-      (rel.quantifier === undefined && pattern.segments.length !== 1) ||
       hopFrom !== undefined ||
       nested !== undefined ||
       subpathWhere !== undefined ||

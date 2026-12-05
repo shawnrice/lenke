@@ -82,11 +82,28 @@ const branching = (): Graph => {
   return g;
 };
 
+/** `text` with its named rel variable READ by a no-op filter, so `dropUnreadEdgeVar` keeps it. */
+const readsRel = (text: string): string => {
+  const rel = /-\[(\w+):/.exec(text)?.[1];
+
+  if (rel === undefined) {
+    return text;
+  }
+
+  return text.includes(' WHERE ')
+    ? text.replace(' WHERE ', ` WHERE ${rel} IS NOT NULL AND `)
+    : text.replace(' RETURN ', ` WHERE ${rel} IS NOT NULL RETURN `);
+};
+
 const sorted = (rows: readonly Record<string, unknown>[]): string[] =>
   rows.map((r) => JSON.stringify(r)).sort();
 
 /** The rung's rows against the general matcher's, as multisets, on the same graph. */
-const agrees = (g: Graph, rung: string, oracle: string): void => {
+const agrees = (g: Graph, rung: string, named: string): void => {
+  // Item 3245: an UNREAD rel variable is now dropped on a chain too, so naming `r` no longer sends the oracle to the
+  // general matcher on its own. The oracle READS it (always true for a bound edge), which keeps the name.
+  const oracle = readsRel(named);
+
   expect(takesRung(rung)).toBe(true);
   expect(takesRung(oracle)).toBe(false);
 
@@ -161,7 +178,10 @@ describe('the rung fires for its own shape and not for its neighbours', () => {
   });
 
   it('declines a relationship variable and a quantifier', () => {
-    expect(takesRung('MATCH (a:L)-[r:R]->(b)-[:R]->(c)-[:R]->(d) RETURN d.k AS k')).toBe(false);
+    // Item 3245: a READ rel variable (an unread one is now dropped before any detector).
+    expect(
+      takesRung('MATCH (a:L)-[r:R]->(b)-[:R]->(c)-[:R]->(d) WHERE r IS NOT NULL RETURN d.k AS k'),
+    ).toBe(false);
     expect(takesRung('MATCH (a:L)-[:R]->{1,2}(b)-[:R]->(c)-[:R]->(d) RETURN d.k AS k')).toBe(false);
   });
 

@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3245: SHIPPED (~20x, TS GQL) — item 2497's refused widening, now landed: `dropUnreadEdgeVar` drops an unread rel variable on a MULTI-SEGMENT chain too, with a new guard for the one wrong answer the refusal had been hiding (a REPEATED rel variable, a self-join): `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*)` 190-206 ms -> 9.2-9.3, the unnamed spelling's, at 200,000 nodes / fanout 8; identical answers
+
+### WHAT THE REFUSAL WAS PROTECTING, READ FROM ITS 21 FAILURES (items 3244 + 3245)
+
+Lifting `(rel.quantifier === undefined && pattern.segments.length !== 1)` failed 21 tests:
+
+- 1 was the refusal's own pin.
+- 4 were item 2981's grouped tests, with a key-first column order: a live bug, fixed at item 3244.
+- 15 were ROUTE ORACLES that named an edge as the rungs' off-switch (`chain-projection.test.ts`'s `agrees`,
+  `windowed-sort-answers`' `viaGeneral`, two `declines` / `takesRung` pins).
+- ONE was a WRONG ANSWER. `(:P)-[r:T]->(x)-[r:T]->(y)` uses the SAME edge twice and matches nothing; dropping both
+  names makes two independent edges and answered 2 instead of 0 (`product-count-rel-variable.test.ts`).
+
+### THE CHANGE
+
+- The multi-segment refusal is removed.
+- A rel variable naming MORE THAN ONE segment is kept. That sits beside the existing node-name collision guard,
+  which protects the same class of self-join.
+- The oracles now READ their named edge (`WHERE r IS NOT NULL`, always true for a bound edge), so the name survives
+  and the general matcher still answers them.
+- The pin is flipped to assert the drop, plus a case that keeps a repeated variable.
+
+Item 3243's parked `count(r)` -> `count(*)` pass is now worth restoring: `count(r)` over two hops still reads 199 ms,
+because `r` is read until that pass runs.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    count(*) over two hops, r named         189.5/290.6 205.9/301.0   9.3/229.1  9.2/249.2
+    count(*) over two hops, unnamed  (ctl)    9.3/231.3   9.1/249.6   9.5/231.7  9.6/234.9
+```
+
+### TEETH
+
+| Mutant (with the drop-unread, unread-edge-var shape, product-count and chain-projection suites) | Failures |
+| ----------------------------------------------------------------------------------------------- | -------- |
+| the repeated-variable guard off (the self-join wrong answer)                                    | 2        |
+| the multi-segment refusal restored                                                              | 1        |
+
+The four re-pointed test files keep their assertions. Only the off-switch changed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9367 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3244: FIXED, A COLUMN-ORDER BUG (TS GQL) — a grouped chain count written COUNT-FIRST answered KEY-FIRST rows: `MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c, a.n AS g` gave `{g, c}`, and so did every count-first key over two and three hops (7 of 7 probed). Column order is observable (memory: column-order-is-observable). `chainGroupedLevels` and `hop2GroupedCount` now emit the projection's order. Found by re-running item 2497's refused widening, as item 3243 proposed
 
 ### WHAT ITEM 2497'S WIDENING ACTUALLY BREAKS (21 failures, read one by one)
@@ -134196,7 +134241,7 @@ serialized row, which item 2497's widening happened to produce, saw it.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9367 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3243: PRICED, DEFERRED — `count(r)` of a NAMED edge over a two-hop chain (192 ms against `count(*)`'s 9) is NOT a count respelling: `count(r)` -> `count(*)` was built and fires, but `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*)` with `r` named reads the same 192. The named edge is what keeps the chain off the count rungs, and dropping it is item 2497's refused widening. Census 3234's row W16
+## Item 3243: PRICED, DEFERRED — `count(r)` of a NAMED edge over a two-hop chain (192 ms against `count(*)`'s 9) is NOT a count respelling: `count(r)` -> `count(*)` was built and fires, but `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*)` with `r` named reads the same 192. The named edge is what keeps the chain off the count rungs, and dropping it is item 2497's refused widening. Census 3234's row W16 **(Item 3245 lifted that refusal; the parked pass is now worth restoring.)**
 
 ### WHAT WAS BUILT AND MEASURED
 

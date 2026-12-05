@@ -64,7 +64,9 @@ const seq = (g: Graph, text: string, params: Record<string, unknown> = {}): stri
   query(g, text, params).map((r) => Object.values(r).map(String).join('/'));
 
 /** The same question with an unread edge variable, which the chain rungs refuse. */
-const viaGeneral = (text: string): string => text.replace('-[:E]->(b:T)', '-[z:E]->(b:T)');
+// Item 3245: the named edge is READ, because an unread one is now dropped on a chain too.
+const viaGeneral = (text: string): string =>
+  text.replace('-[:E]->(b:T)', '-[z:E]->(b:T)').replace(' RETURN ', ' WHERE z IS NOT NULL RETURN ');
 
 const CHAINS: [string, string][] = [
   ['two segments', '(a:T)-[:E]->(b:T)-[:E]->(c:T)'],
