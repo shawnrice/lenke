@@ -38,6 +38,71 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'E17 WHERE on edge prop grouped count',
+    'MATCH (a:Q)-[r:E]->(b) WHERE r.w > 2 RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'E1 MATCH MATCH with WHERE on the second',
+    'MATCH (a:Q)-[:E]->(b) MATCH (b)-[:E]->(c) WHERE c.k = 3 RETURN count(*) AS c',
+  ],
+  [
+    'E2 MATCH WHERE then MATCH',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k = 3 MATCH (b)-[:E]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'E3 WITH grouped then filter count',
+    'MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 2 RETURN count(*) AS c',
+  ],
+  [
+    'E4 two aggregates grouped',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(*) AS c, sum(b.n) AS s',
+  ],
+  [
+    'E5 grouped avg ORDER BY LIMIT',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 3',
+  ],
+  [
+    'E6 collect then UNWIND count',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN bs RETURN count(*) AS c',
+  ],
+  [
+    'E7 CASE sum grouped',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, sum(CASE WHEN b.n > 100000 THEN 1 ELSE 0 END) AS s',
+  ],
+  [
+    'E8 string ENDS WITH grouped count',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s ENDS WITH '1' RETURN a.k AS k, count(*) AS c",
+  ],
+  [
+    'E9 two-hop grouped count DISTINCT',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS k, count(DISTINCT c) AS c',
+  ],
+  ['E10 EXISTS as a comma join', 'MATCH (a:Q), (a)-[:F]->() RETURN count(DISTINCT a) AS c'],
+  [
+    'E11 ORDER BY count DESC LIMIT two keys',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.k AS y, count(*) AS c ORDER BY c DESC LIMIT 5',
+  ],
+  [
+    'E12 OPTIONAL hop grouped min',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, min(b.n) AS m',
+  ],
+  [
+    'E13 WHERE on edge prop grouped sum',
+    'MATCH (a:Q)-[r:E]->(b) WHERE r.w > 2 RETURN a.k AS k, sum(b.n) AS s',
+  ],
+  [
+    'E14 count of a far property IS NOT NULL',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IS NOT NULL RETURN count(*) AS c',
+  ],
+  [
+    'E15 grouped by two hops far key',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN c.k AS k, count(*) AS n',
+  ],
+  [
+    'E16 max of size of collect',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b.n) AS xs RETURN max(size(xs)) AS m',
+  ],
+  [
     'D13 middle close one pattern',
     'MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(b) RETURN count(*) AS c',
   ],

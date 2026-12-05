@@ -134151,6 +134151,86 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3285: SHIPPED (~3.2x warm, ~3x cold, TS GQL) + a COLUMN-ORDER WRONG ANSWER fixed in the OPTIONAL grouped rungs + GQL batch E — `MATCH (a[:L])-[r:T]->(b[:M]) WHERE <reads only r> RETURN <a|b>.k, count(*)` takes the REQUIRED twin of item 2993's edge-filtered walk (`detectEdgeFilteredGroupedCount`, `edge-filtered-grouped-count.ts`, in the `groupHopShortcut` slot after `detectGroupedHopCount`): 241 ms -> 73-75 warm (292-293 -> 94-97 cold), at 200,000 vertices / fanout 8; identical answers. Batch E's row E17
+
+### THE CHANGE
+
+`detectGroupedHopCount` refuses any read of the relationship variable. So the general path bound and filtered a row per
+edge, while the OPTIONAL spelling (item 2993) read 12.5 ms.
+
+The new rung walks each start's typed edges. An edge counts when its far end fits `M` and it passes the test. The group
+is either the start's key (the passing degree, added once) or each passing edge's far key. A start with NO passing edge
+opens no group, which is the one difference from the OPTIONAL rung's null-padded row.
+
+It reuses the OPTIONAL rung's own pieces, now exported, so the two agree on what passes and which keys are equal:
+
+- the filter, `optionalEdgeFilterOf`;
+- the projection reader, `hopKeyedCountStar`;
+- the grouping, `groupIndex`.
+
+It is limited to directed hops, a simple start label and plain ends, with no page, sort, `DISTINCT` or `LET`.
+
+### THE WRONG ANSWER THIS FOUND: THE OPTIONAL RUNGS SWAPPED COUNT-FIRST COLUMNS
+
+The first test run failed 30 shapes, all `RETURN count(b) AS c, a.k AS k`: the new rung emitted `{k, c}`. It had copied
+the OPTIONAL rung's row build, and that build has the same defect. Both arms of the OPTIONAL grouped rung emit the key
+first whatever the projection says:
+
+- the walk (items 2123 / 2785 / 2993);
+- the far-keyed CSR arm (item 2807).
+
+`MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) RETURN count(b) AS c, a.k AS k` answered `{k, c}`, where the general path
+answers `{c, k}`. Column order is observable (`column-order-is-observable`).
+
+`hopKeyedCountStar` now reports `countFirst`, and all three row builds go through `keyedCountRow`. Four column-order
+tests (three count-first, one key-first control, each run twice so the far-keyed CSR arm is reached warm) FAIL 3 of 4
+against the pre-fix `optional-hop.ts`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    E17 r.w > 2 grouped count               241.3/293.4 240.9/291.7   73.4/93.5  75.1/97.2
+    E4 two aggregates grouped (ctl)          47.8/300.5  48.1/279.6   47.1/286.7 48.8/281.3
+```
+
+### TEETH (`packages/gql/src/edge-filtered-grouped-count.test.ts`, new, 150 tests)
+
+The main grid is 144 shapes: 3 anchors × 4 hops (far label, reversed, a second type) × 4 filters (including one that
+keeps nothing) × 3 projections (count first, far-keyed). Each compares the ROUTE's own value and the full answer, as
+multisets that keep each row's column order, against a `WITH a, b` oracle.
+
+The rest:
+
+- the four column-order tests;
+- a non-vacuity pin: some start's edges ALL fail, and the filter keeps some;
+- seven declines.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| empty starts open a group   | 112      |
+| the far label ignored       | 27       |
+| the edge filter ignored     | 144      |
+| the direction ignored       | 21       |
+| far keys read as start keys | 29       |
+| undirected admitted         | 1        |
+
+### GQL BATCH E (census 3234 rows E1-E17, warm ms)
+
+```text
+    298.9  E6 collect then FOR count                              OPEN (a per-start list built and unwound)
+    296.6  E13 r.w > 2 grouped sum(b.n)                           OPEN (this rung is count-only; a sum needs number checks)
+    241.1  E17 r.w > 2 grouped count                              TAKEN here (73-75)
+    155.5  E8 b.s ENDS WITH '1' grouped count                     OPEN
+     82.4  E9 two-hop grouped count(DISTINCT c)
+   < 56    MATCH-MATCH WHERE, MATCH WHERE MATCH, WITH-grouped filter count, two aggregates grouped, grouped avg page,
+           CASE sum grouped, EXISTS as a comma join, count-desc page two keys, OPTIONAL grouped min, far IS NOT NULL
+           count, two-hop far key grouped, max(size(collect))
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9595 / 0; gremlin 9070 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3284: SHIPPED (~44x, TS Gremlin) — `<vertex hops>.properties([k…]).count()` / `.values([k…]).count()` is walk weights times each reached vertex's owned-property count (`propertyCountWalk`, `property-count-walk.ts`, in the `degreeWhereCount` chain): `out().properties().count()` 541-558 ms -> 12-13 (577-592 -> 201-205 cold), at 200,000 vertices / fanout 8; identical counts. Probe 9's row Y7, its last open one; probe 9 is exhausted
 
 ### WHY IT IS THE SAME COUNT

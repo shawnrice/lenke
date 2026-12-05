@@ -303,7 +303,7 @@ const closedFormFits = (
  * Item 2993: the edge test of an OPTIONAL hop's clause `WHERE` that reads ONLY the relationship variable: `undefined`
  * for no `WHERE` and no relationship variable, `null` (decline) for anything else.
  */
-const optionalEdgeFilterOf = (
+export const optionalEdgeFilterOf = (
   where: Expr | undefined,
   relVar: string | undefined,
   ends: readonly (string | undefined)[],
@@ -519,7 +519,15 @@ export const detectOptionalGroupedHopCount = (
       edgeOk === undefined &&
       (label === undefined || vacuousLabel(graph, label))
     ) {
-      const rows = farKeyedFromCsr(graph, { out, types, keyProp, countsFar, keyCol, countCol });
+      const rows = farKeyedFromCsr(graph, {
+        out,
+        types,
+        keyProp,
+        countsFar,
+        keyCol,
+        countCol,
+        countFirst: picked.countFirst,
+      });
 
       if (rows !== null) {
         return rows;
@@ -630,7 +638,7 @@ export const detectOptionalGroupedHopCount = (
     const rows: Row[] = [];
 
     for (const { key, n } of groups.order) {
-      rows.push({ [keyCol]: key, [countCol]: n });
+      rows.push(keyedCountRow(picked, key, n));
     }
 
     return rows;
@@ -711,6 +719,7 @@ const farKeyedFromCsr = (
     readonly countsFar: boolean;
     readonly keyCol: string;
     readonly countCol: string;
+    readonly countFirst: boolean;
   },
 ): Row[] | null => {
   // The far vertex's IN-edges for an outward hop, and the anchor's OUT-edges to find the unmatched.
@@ -745,7 +754,7 @@ const farKeyedFromCsr = (
   const rows: Row[] = [];
 
   for (const { key, n } of groups.order) {
-    rows.push({ [s.keyCol]: key, [s.countCol]: n });
+    rows.push(keyedCountRow(s, key, n));
   }
 
   return rows;
@@ -796,7 +805,7 @@ class Groups {
  * BY` are refused: the walk emits in group-insertion order, and a page or a sort would make that order
  * decide WHICH rows survive — the same reason items 2119/2120's gates refuse them.
  */
-const hopKeyedCountStar = (
+export const hopKeyedCountStar = (
   proj: Projection,
   anchorVar: string,
   farVar: string | undefined,
@@ -806,6 +815,7 @@ const hopKeyedCountStar = (
   keyProp: string;
   onFar: boolean;
   countsFar: boolean;
+  countFirst: boolean;
 } | null => {
   if (
     proj.items.length !== 2 ||
@@ -892,5 +902,24 @@ const hopKeyedCountStar = (
     return null;
   }
 
-  return { keyCol: keyItem.alias, countCol: countItem.alias, keyProp: key.key, onFar, countsFar };
+  return {
+    keyCol: keyItem.alias,
+    countCol: countItem.alias,
+    keyProp: key.key,
+    onFar,
+    countsFar,
+    countFirst: countItem === a,
+  };
 };
+
+/**
+ * One `{key, count}` row in the PROJECTION's column order (item 3285). Column order is observable, and these rungs
+ * used to emit the key first whatever was written: `RETURN count(*) AS c, a.k AS k` answered `{k, c}` here and
+ * `{c, k}` on the general path.
+ */
+export const keyedCountRow = (
+  s: { readonly keyCol: string; readonly countCol: string; readonly countFirst: boolean },
+  key: unknown,
+  n: number,
+): Row =>
+  s.countFirst ? { [s.countCol]: n, [s.keyCol]: key } : { [s.keyCol]: key, [s.countCol]: n };

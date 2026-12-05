@@ -97,6 +97,7 @@ import { detectCountShortcut } from './count-shortcut.js';
 import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeExistsCount } from './edge-exists-distinct.js';
+import { groupedHopOrEdgeFiltered } from './edge-filtered-grouped-count.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
@@ -3876,7 +3877,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     groupCountShortcut: detectGroupedNodeCount(fast),
     // Item 3046: a far-keyed one-hop count the level fold admits takes the fold (it reads each far vertex's walk
     // count once); the per-start degree walk keeps every shape the fold declines (a start key, a node key, ...).
-    groupHopShortcut: farGroupedFold === null ? detectGroupedHopCount(fast) : null,
+    groupHopShortcut: groupedHopOrEdgeFiltered(fast, farGroupedFold === null),
     reachShortcut: detectReachableShortcut(fast, clauses),
     // Item 3105: a one-hop ORDERED page off the level walk first; a decline falls through to the edge-row rung.
     hopProjection: orRows(detectHop1LevelPage(fast, clauses), detectHopProjection(fast, clauses)),
