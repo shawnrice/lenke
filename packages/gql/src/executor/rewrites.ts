@@ -125,6 +125,7 @@ import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
 import { detectHopCompareCount } from './hop-compare-count.js';
 import { detectHopDistinctEndCount } from './hop-distinct-end-count.js';
+import { detectHopProductSum } from './hop-product-sum.js';
 import {
   detectDistinctCount,
   detectHopDistinctProjection,
@@ -3730,6 +3731,8 @@ const extraStarCount = (
   return (
     (opened === null ? null : detectChainStarCount(opened, clauses)) ??
     detectHopCompareCount(fast, clauses) ??
+    // Item 3299: `sum(a.p * b.q)` over one hop, distributed per start (safe integers, else a run-time decline).
+    detectHopProductSum(fast, clauses) ??
     // Item 3205: a node-only match under `[NOT] EXISTS { <one edge-filtered hop> }`, ahead of `countShortcut`.
     declineAsUndefined(detectEdgeExistsCount(fast, clauses))
   );

@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3299: SHIPPED (~9x warm, ~1.4x cold, TS GQL) — `MATCH (a[:L])-[:T]->(b[:M]) RETURN sum(a.p * b.q)` by distributing the product per start, Σ a.p · S(a), with each far value read ONCE into a column over the CSR (`detectHopProductSum`, `hop-product-sum.ts`, in the `chainStarCount` slot via `extraStarCount`): `MATCH (a:Q)-[:E]->(b) RETURN sum(a.n * b.n)` 126-144 ms -> 14-16 warm (157 -> 110-112 cold), at 200,000 vertices / fanout 8; identical sums. Batch F's row F11
+
+### SEMANTICS, NOT RE-DERIVED BUT DECLINED
+
+A probe settled four things:
+
+- a null or absent operand makes the product null, which `sum` skips;
+- a string RAISES "arithmetic requires a number";
+- `sum` over no rows is 0;
+- `sum` of only nulls is 0.
+
+The route admits only SAFE INTEGERS with every product and partial sum safe, where distributing cannot change a bit.
+Anything else makes the whole run DECLINE (the slot accepts `undefined`), so the general path answers or raises.
+
+The first, uncolumned version distributed the product but still walked each start's edges through the `edgesOfTypes`
+generator. It read 91-97 ms against the general path's ~98: the per-edge generator and property read were the cost, as
+in item 3295. The column moved it.
+
+When warm, the route uses the column. When cold (item 3127's second-ask policy), it uses the walk.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    F11 sum(a.n * b.n)                       144.4/156.9 126.0/157.5   13.9/112.4 15.7/109.8
+    F1 CASE in WHERE count (ctl)              18.3/161.4  18.7/158.0   19.5/161.3 19.2/163.5
+```
+
+### TEETH (`hop-product-sum.test.ts`, new, 7 tests)
+
+- Five shapes over 40 random graphs (HIGH LCG bits, item 3298), each run COLD and WARM, comparing the ROUTE's own value
+  and both runs against `sum(… + 0)`, a two-term `arith` the rung declines. The shapes cover:
+  - both operand orders;
+  - both directions;
+  - a second type with both labels;
+  - a MIXED-key product (`b.m * a.n`).
+- A non-vacuity pin.
+- Declines for a fraction and for a 2^40-scale value (the route answers `undefined`, and the query matches the
+  oracle), and a string (the query raises the oracle's error).
+
+| Mutant                      | Failures                                                                 |
+| --------------------------- | ------------------------------------------------------------------------ |
+| the CSR far label ignored   | 1                                                                        |
+| the CSR start label ignored | 1                                                                        |
+| the walk far label ignored  | 1                                                                        |
+| the safety check off        | 1                                                                        |
+| operands swapped            | 1 (0 before the mixed-key shape: `n` on both ends hid it)                |
+| a null start counted        | 0, EQUIVALENT (JS `null * s` is 0)                                       |
+| a fraction admitted         | 0, EQUIVALENT (`accumulate`'s safe-integer checks decline the same runs) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10029 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3298: SHIPPED (~24x warm, ~2.2x cold, TS GQL) — a nested one-hop `EXISTS { P1 WHERE EXISTS { P2 [WHERE W] } }` is one two-hop WALK `EXISTS { P1·P2 [WHERE W] }`, anywhere under AND / OR / NOT in a MATCH `WHERE` (`flattenNestedExists`, `flatten-nested-exists.ts`, the 2nd of 38 `PASSES`): `MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c:Q) } } RETURN count(*)` 354-355 ms -> 14.6-15.3 warm (504-509 -> 224-242 cold), at 200,000 vertices / fanout 8; identical answers. Batch F's row F2, slowed by item 3296's correctness fix. ALSO: a DEGENERATE TEST FIXTURE in item 3296's committed test, fixed here, and item 3295's TRAIL claim corrected
 
 ### WHY IT IS THE SAME TEST
@@ -134533,7 +134586,7 @@ item 1466's user ruling declined, so it is not built.
 
 ```text
     127.2  F7 a.k = 3 OR b.k = 3 count                            TAKEN here (21-22)
-    125.6  F11 sum(a.n * b.n)                                     OPEN (a cross-end product per edge)
+    125.6  F11 sum(a.n * b.n)                                     TAKEN item 3299 (14-16)
     122.4  F3 two-key ORDER BY page after a hop                   OPEN
      89.0  F2 nested EXISTS count
      83.5  F9 b.k IN [1,2,3] grouped count                        (item 3287's memoized far test)
