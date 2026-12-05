@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3209: SHIPPED (~13-17x warm, ~8x cold, TS GQL) — `MATCH <p> [WHERE w] WITH <prop/var> AS x… WHERE f(x…) RETURN count(*)` is NORMALIZED to `MATCH <p> WHERE [w AND] f(<exprs>) RETURN count(*)` (`inlineWithFilterCount`, new `with-filter-count.ts`, the fourth of 25 `PASSES`): `MATCH (a:P) WITH a.k AS k WHERE k > 50 RETURN count(*)` 66-80 ms -> 4.7-5.1 warm (143-169 -> 17.5-18 cold), at 200,000 vertices; identical counts. Census 3206's W1 row (route reader: NO rung)
+
+### THE CHANGE
+
+A NON-aggregating `WITH` keeps every row and only renames, so filtering its aliases is filtering the expressions they
+name, row for row, after the MATCH's own filter (an `AND` in the same order). `count(*)` reads nothing the `WITH`
+dropped. The rewrite is a plain filtered count, which the existing count rungs serve.
+
+What keeps it exact:
+
+- **Only `prop` / `var` items.** These cannot RAISE. The original evaluates EVERY item for every row, so an unused
+  raising item would raise there and not here.
+- **The substitution is fail-safe.** It is `substituteVarsDeep`, which does not descend into subqueries. An alias
+  used INSIDE `EXISTS { … }` stays free, and the free-variable re-check then DECLINES. A missed arm costs the
+  rewrite, never an answer.
+- **Bare variables need no alias.** A `WITH b` keeps its own name.
+- **No DISTINCT, ORDER BY, SKIP, LIMIT or aggregation on the WITH**, a non-optional MATCH, and a bare single
+  `count(*)` RETURN.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                             PRE warm / cold        POST warm / cold
+    W1 WITH a.k AS k WHERE k > 50 count(*)  66.1/169.1  79.7/143.1    5.1/17.5   4.7/18.1
+    W2 WITH b, count(*) AS c WHERE c > 8    12.6/392.8  16.0/373.0   12.4/353.1 12.7/359.1   (not this shape; ctl)
+    node avg  (ctl)                          4.7/18.8    4.8/18.7     5.8/18.8   4.5/18.8
+```
+
+### TEETH (`packages/gql/src/with-filter-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 25)
+
+- Five shapes against the same query with an extra unused `a.n + 0 AS zz` item (arithmetic may raise, so the pass
+  refuses it and the WITH pipeline runs):
+  - one alias;
+  - a MATCH `WHERE` plus a WITH `WHERE`;
+  - two aliases compared;
+  - an alias SHADOWING the pattern variable (`WITH a.k AS a`);
+  - a hop with a relationship alias and a bare `b`.
+- The rewrite's shape, asserted directly.
+- Seven left alone: a raising item, DISTINCT, an aggregating WITH, a non-count RETURN, OPTIONAL MATCH, no WITH
+  `WHERE`, and an alias inside a subquery.
+
+| Mutant                             | Failures (with the pass pin)                                   |
+| ---------------------------------- | -------------------------------------------------------------- |
+| raising items admitted             | 6                                                              |
+| the MATCH `WHERE` dropped          | 2                                                              |
+| DISTINCT admitted                  | 1                                                              |
+| the free-variable re-check dropped | 1 (it SURVIVED until the alias-inside-`EXISTS` case was added) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9274 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3208: SHIPPED (~4x warm, ~2x cold, TS GQL) — the grouped node count (`detectGroupedNodeCount`, `groupCountShortcut`) takes a label-EXPRESSION start, scanning item 3196's candidate source and testing `matchesLabel`: `MATCH (a:P|Q) RETURN a.k AS k, count(*) AS c` 80-81 ms -> 19-21 warm (152-167 -> 82 cold), at 200,000 vertices; identical rows (as a multiset). Census 3206's N1 row, CHOSEN BY THE ROUTE READER FIRST (item 3207's rule)
 
 ### THE ROUTE, READ BEFORE WRITING
@@ -134290,7 +134341,7 @@ tally, unchanged.
      80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   OPEN
      73.2 / 72.5    E1 e.w grouped count (one hop)              OPEN
      72.2 / 76.6    A2 avg(b.n - a.n) over a hop                OPEN
-     63.2 / 140.5   W1 WITH a.k AS k WHERE k > 50 count
+     63.2 / 140.5   W1 WITH a.k AS k WHERE k > 50 count        TAKEN item 3209 (5)
      34.4 / 40.9    P1 ORDER BY n DESC SKIP 10 LIMIT 10
     < 30            upper STARTS WITH, vl {2,2} sum, two-hop cycle, hop ORDER BY far LIMIT, vl {1,3} DISTINCT,
                     char_length grouped, two-hop min/max, coalesce key grouped, IN AND range, WITH grouped filter,

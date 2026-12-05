@@ -167,6 +167,7 @@ import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
 import { detectWithCount } from './with-count-histogram.js';
+import { inlineWithFilterCount } from './with-filter-count.js';
 
 /**
  * Attribute a MULTI-PATTERN clause's `WHERE` conjuncts to the patterns they constrain, so the
@@ -3220,6 +3221,9 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // EXISTS under `count(*)` becomes item 3192's `count(DISTINCT a)` shape.
   normalizeExistsEdgeCount,
   dropPassThroughWith,
+  // Item 3209: a non-aggregating WITH filtered then counted becomes the MATCH's own filtered count. After
+  // `dropPassThroughWith`, which leaves a filtered WITH alone, and before the passes that read the folded WHERE.
+  inlineWithFilterCount,
   spliceChainedPatterns,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's
   // `WHERE` entirely, and the rungs it is aiming at are selected on `pred.fn === alwaysTrue`, so a

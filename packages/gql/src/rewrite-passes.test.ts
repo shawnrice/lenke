@@ -39,6 +39,7 @@ const EXPECTED: readonly string[] = [
   'normalizeCountSubqueryTest',
   'normalizeExistsEdgeCount',
   'dropPassThroughWith',
+  'inlineWithFilterCount',
   'spliceChainedPatterns',
   // `foldLabelTestsIntoPatterns` must precede the two below it: it can empty a clause's `WHERE`
   // entirely, and the rungs it aims at select on `pred.fn === alwaysTrue` (item 1303).
@@ -80,6 +81,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(24);
+    expect(REWRITE_PASS_NAMES.length).toBe(25);
   });
 });
