@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3316: REFUTED (TS Gremlin) — a second-ask CSR policy for Gremlin's walk-weight routes, priced for item 3312's slower COLD row. Under the workload such a policy protects (a topology write before EVERY query), AN17 pays only ~+15% in steady state, and the same policy would DOUBLE AN18. Probe `packages/native/churn-3316.ts`
+
+### WHAT WAS PRICED
+
+Item 3312 left one row slower on its FIRST run: AN17, `V().hasLabel(Q).as(a).out().select(a).by(n).order().by(desc)
+.limit(5)`, at 276-281 ms against 164-172 before. Its new route builds the chain CSR eagerly. GQL defers that build to
+the second ask (`csrIfWarm`, item 3127), and Gremlin has no such policy.
+
+Under repeated runs, eager already wins by the SECOND run: 280 + 25 ms against 168 + 180. A second-ask policy could pay
+off only when the tables never get a second read, which means a topology write between queries.
+
+### MEASURED (a fresh edge added before each run, 6 runs per shape; two rounds; PRE = item 3311's two files)
+
+```text
+              PRE (item 3311)                       HEAD (item 3312)
+    AN17   182 188 174 161 162 160 / 170 201 173 171 159 160    279 190 183 190 188 187 / 274 199 190 189 191 213
+    AN18   395 307 316 341 306 306 / 375 287 291 319 273 281    222 151 149 155 150 178 / 239 166 157 150 158 151
+    AN14   228 189 191 177 193 185 / 231 186 174 172 173 179    200 174 173 183 173 187 / 188 179 177 173 188 174
+```
+
+- AN17's large gap is the FIRST run only, at about 275 against 175. In steady state under churn it is about 190 against
+  165: +15%, roughly 25 ms per query. That is the CSR rebuild (about 165 ms at 1.6M edges) set against the generic walk
+  it replaced.
+- AN18, the gated top-k item 3312 also took, is about 2x FASTER under the same churn: 150-178 against 273-341. A
+  shape-blind second-ask policy would send it back to the generic walk for every query.
+- AN14 is level.
+
+So the policy would trade about 25 ms on one shape for about 150 ms on another. A shape-aware version would need a cost
+model per route, and the 3311 reversal is decided at normalize time, before the graph's tables are known. Not built.
+
+The lever that WOULD help every churn case is cheaper CSR maintenance: incremental tables instead of a full rebuild per
+topology version. That is a larger design question, OPEN.
+
+No code change: the probe file only. GATES. `bun run fmt:check` / `lint` / `check` 0.
+
 ## Item 3315: SHIPPED (~15x warm, ~16x cold, TS GQL) — a GROUPED page keyed on the START, with only aggregates that cannot raise, walks the starts best-first and stops once its groups are complete (`detectHopGroupPage`, `hop-group-page.ts`, in the `chainStarCount` slot after item 3307's page): `RETURN a.n AS x, max(b.n) AS s ORDER BY x DESC LIMIT 5` 74-77 ms -> 4.7-4.9 warm (322-323 -> 20-21 cold); `min(b.s), count(*)` 91-92 -> 5.0 (321-324 -> 20 cold); the count-only page J7 23-24 -> 4.6-5.5 (40-41 -> 21-23 cold); at 200,000 vertices / fanout 8; identical pages. Census rows J13 / J14 (added at item 3313)
 
 ### WHY STOPPING EARLY IS EXACT
