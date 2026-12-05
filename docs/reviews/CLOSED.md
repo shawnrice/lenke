@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3227: SHIPPED (~157x warm, ~20x cold, TS Gremlin; an equivalent-spelling gap) — `properties(k).hasValue(v…).count()` is normalized to `has(k, within(v…)).count()` (`foldHasValueCount`, inside item 3168's `normalizePropertiesValue`): `V().out(E).properties(k).hasValue(1).count()` 583-586 ms -> 3.7 warm (576-581 -> 28-30 cold), at 200,000 vertices / fanout 8; identical counts. The last open row of the first spelling probe
+
+### WHY THE COUNT IS UNCHANGED
+
+Each element yields at most ONE `k` property, which `hasValue` keeps when its value is one of `v…`.
+`has(k, within(…))` keeps the element under the same condition, and a missing key passes neither. The two
+membership tests differ, though:
+
+- `hasValue` runs `values.includes(x)` (SameValueZero), reading `.value` off the property object;
+- `within` runs `valueEq` (`===`, plus value equality for temporals).
+
+So only literals on which the two agree for EVERY stored value are admitted: strings, booleans, null and non-NaN
+numbers (`-0` / `0` match under both). Declined:
+
+- a NaN, which only `includes` matches;
+- a temporal or list literal (reference against value equality);
+- `undefined`;
+- two keys;
+- a local count;
+- a path-reading plan (item 3168's guard).
+
+Item 3221 had priced this row as "not a respelling" because a `values(k)` stream would read `.value` off a stored
+map. `has(k, …)` reads the property value directly, as the property object does, so the map case agrees. The test
+fixture stores `{value: 5}` to show it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    out().properties(k).hasValue(1).count()     582.7/581.0 585.7/576.0   3.7/29.6  3.7/27.7
+    out().values(n).sum()                (ctl)    5.6/187.2   5.3/196.0   5.0/191.7 5.4/188.0
+```
+
+### TEETH (`properties-value.test.ts`, 6 tests added, 24 in all)
+
+- Five shapes against an `identity()` between `hasValue` and `count`, each asserting the fold happened (and did not
+  for the oracle):
+  - two numbers;
+  - a stored null;
+  - strings and a number over mixed values;
+  - edges with 0;
+  - `true` and `-0` after a hop.
+- The fixture adds a stored `{value: 5}` map.
+- One test asserts the declines: NaN, a list, `undefined`, two keys, a local count.
+
+| Mutant                                                | Failures |
+| ----------------------------------------------------- | -------- |
+| any step admitted after `hasValue` (not just `count`) | 6        |
+| only the first value                                  | 3        |
+| NaN admitted                                          | 1        |
+| any literal admitted                                  | 1        |
+| two keys admitted                                     | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8806 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3226: SHIPPED (~46x warm, ~2.2x cold, TS Gremlin) — item 1912's depth-1 `simplePath` rewrite (`normalizeDepth1SimplePath`) admits a trailing bare `count()`: `V().out(E).simplePath().count()` 385-397 ms -> 8.4-8.5 warm (418-432 -> 186-203 cold), at 200,000 vertices / fanout 8; identical counts. Probe 2's row R16
 
 ### THE CHANGE
@@ -134439,7 +134495,7 @@ alternating arms, and are flat:
 | `kinds` not recomputed                                         | 2        |
 | two keys admitted                                              | 1        |
 
-### ALSO PRICED: `out().properties(k).hasValue(1).count()` (583 ms) is NOT a safe rewrite
+### ALSO PRICED: `out().properties(k).hasValue(1).count()` (583 ms) is NOT a safe rewrite ~~to `values(k)`~~ — taken as `has(k, within(…))` by item 3227
 
 `hasValue` is not predicate-based. It runs `values.includes(x)` (SameValueZero), and on ANY object with a `value`
 field it reads `.value` first. Over a `values(k)` stream, a stored map `{value: 1}` would match where its property
@@ -134498,7 +134554,7 @@ hide that error, which is why `values` is excluded and why the test asserts the 
 
 ```text
     692.9  out().elementMap().count()                     TAKEN here
-    582.7  out().properties(k).hasValue(1).count()        OPEN (not a respelling: item 3221)
+    582.7  out().properties(k).hasValue(1).count()        TAKEN item 3227 (3.7; has(k, within(…)))
     574.1  out().map(values(n)).sum()                     TAKEN item 3221 (5.2)
     511.8  out().project(a).by(n).count()                 TAKEN item 3222 (0.0)
     480.7  out().valueMap(n).count()                      TAKEN here

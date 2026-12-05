@@ -12,6 +12,7 @@ import {
   Scope,
   V,
   count,
+  hasValue,
   identity,
   limit,
   normalizePlanForRun,
@@ -168,5 +169,66 @@ describe('properties(k).count() is values(k).count() (item 3219)', () => {
     const withPath = traversal(V(), properties('n'), count(), path());
 
     expect(normalizePropertiesValue(withPath)).toBe(withPath);
+  });
+});
+
+const withMap = (): Graph => {
+  const g = build();
+
+  // A stored MAP with a `value` field: `hasValue` reads `.value` off the PROPERTY object, never off this map, so a
+  // literal 5 must not match it on either spelling.
+  g.addVertex({ id: 'vm', labels: ['P'], properties: { n: { value: 5 }, m: 5 } });
+
+  return g;
+};
+
+const HAS_VALUE: [string, Mk][] = [
+  [
+    'V().properties(n).hasValue(5, -10).count()',
+    (o) => traversal(V(), properties('n'), hasValue(5, -10), ...(id(o) as never[]), count()),
+  ],
+  [
+    'V().properties(m).hasValue(null).count() (stored null)',
+    (o) => traversal(V(), properties('m'), hasValue(null), ...(id(o) as never[]), count()),
+  ],
+  [
+    "V().properties(m).hasValue('s3', 's7', 5).count()",
+    (o) => traversal(V(), properties('m'), hasValue('s3', 's7', 5), ...(id(o) as never[]), count()),
+  ],
+  [
+    'outE().properties(w).hasValue(0, 2).count() (edges)',
+    (o) =>
+      traversal(V(), outE('E'), properties('w'), hasValue(0, 2), ...(id(o) as never[]), count()),
+  ],
+  [
+    'out().properties(n).hasValue(true, -0).count()',
+    (o) =>
+      traversal(V(), out('E'), properties('n'), hasValue(true, -0), ...(id(o) as never[]), count()),
+  ],
+];
+
+describe('properties(k).hasValue(v…).count() is has(k, within(v…)).count() (item 3227)', () => {
+  const g = withMap();
+
+  for (const [name, mk] of HAS_VALUE) {
+    test(name, () => {
+      const plan = mk(false);
+
+      expect(normalizePlanForRun(plan).steps.some((s) => s.kind === 'hasValue')).toBe(false);
+      expect(normalizePlanForRun(mk(true)).steps.some((s) => s.kind === 'hasValue')).toBe(true);
+      expect(toArray(plan, g)).toEqual(toArray(mk(true), g));
+    });
+  }
+
+  test('NOT folded: a NaN, a list or an undefined literal, two keys, a local count', () => {
+    for (const plan of [
+      traversal(V(), properties('n'), hasValue(Number.NaN), count()),
+      traversal(V(), properties('m'), hasValue([1, 2]), count()),
+      traversal(V(), properties('m'), hasValue(undefined), count()),
+      traversal(V(), properties('n', 'm'), hasValue(5), count()),
+      traversal(V(), properties('n'), hasValue(5), count(Scope.local)),
+    ]) {
+      expect(normalizePlanForRun(plan).steps.some((s) => s.kind === 'hasValue')).toBe(true);
+    }
   });
 });
