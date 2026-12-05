@@ -99,7 +99,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   // Item 3155: a reached vertex failing a gate carries no walks into the fold.
   if (gates !== undefined) {
     for (let v = 0; v < n; v += 1) {
-      if (c[v] !== 0 && !gates.every((gate) => gate(vtx[v].properties))) {
+      if (c[v] !== 0 && !gates.every((gate) => gate(vtx[v]))) {
         c[v] = 0;
       }
     }
@@ -383,7 +383,7 @@ const shapeOf = (
       /** Item 3066: `has(...)* count()` after the hops — the walks reaching a vertex that passes every filter. */
       counted?: FilteredCount;
       /** Item 3155: vertex filters between the hops and `values(k).<reducer>`: a failing vertex's weight is 0. */
-      gates?: readonly ((props: Readonly<Record<string, unknown>>) => boolean)[];
+      gates?: readonly ((v: Vertex) => boolean)[];
       /** Item 3173: a `math(expr)` over `_` applied to each value before the fold. */
       math?: string;
       key: string;
@@ -437,7 +437,7 @@ const shapeOf = (
   // Item 3155: `has(k, p)` / `hasKey(k…)` / `hasNot(k…)` between the vertex hops and the reducer, each the generic step's
   // own test on the reached vertex (`has` as item 3066 builds it; `hasKey` / `hasNot` as `dispatch.ts`, `in` and all).
   // `out().hasKey(k).values(n).sum()` read 500 ms at 200,000 vertices / fanout 8, `out().has(k, gte(0))…` 161.
-  const gates: ((props: Readonly<Record<string, unknown>>) => boolean)[] = [];
+  const gates: ((v: Vertex) => boolean)[] = [];
   let g = 0;
 
   for (; edgeHop === undefined && g < tail.length; g += 1) {
@@ -492,27 +492,36 @@ const mathOf = (step: Step | undefined): string | undefined =>
     ? step.expr
     : undefined;
 
-/** Item 3155: a `has` / `hasKey` / `hasNot` step as a test on a reached vertex's properties, else `undefined`. */
-const vertexGateOf = (
-  step: Step | undefined,
-): ((props: Readonly<Record<string, unknown>>) => boolean) | undefined => {
+/**
+ * Item 3155: a `has` / `hasKey` / `hasNot` step as a test on a reached vertex, else `undefined`. Item 3215: `hasLabel`
+ * too (any of its labels, as the step keeps a vertex carrying any), which is why a gate takes the VERTEX, not just its
+ * properties: `out().hasLabel(Q).values(n).sum()` fell to the generic pipeline (281 ms at 200,000 vertices / fanout 8,
+ * against 14 for `out().has(k, 1)`).
+ */
+const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) | undefined => {
   if (step?.kind === 'has' && bare(step, ['key', 'pred'])) {
     const { key, pred } = step;
     const test = specializePredicate(pred) ?? ((x: unknown): boolean => matches(pred, x));
 
-    return (props) => test(props[key]);
+    return (v) => test(v.properties[key]);
   }
 
   if (step?.kind === 'hasKey' && bare(step, ['keys'])) {
     const { keys } = step;
 
-    return (props) => keys.some((k) => k in props);
+    return (v) => keys.some((k) => k in v.properties);
   }
 
   if (step?.kind === 'hasNot' && bare(step, ['keys'])) {
     const { keys } = step;
 
-    return (props) => keys.every((k) => !(k in props));
+    return (v) => keys.every((k) => !(k in v.properties));
+  }
+
+  if (step?.kind === 'hasLabel' && bare(step, ['labels']) && step.labels.length > 0) {
+    const { labels } = step;
+
+    return (v) => labels.some((l) => v.labelSet.has(l));
   }
 
   return undefined;

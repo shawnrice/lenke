@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3215: SHIPPED (~5.5x / ~12x warm, TS Gremlin; COLD trade recorded) — `hasLabel(…)` after the hops is a walk-count fold GATE (item 3155's `vertexGateOf`, which took `has` / `hasKey` / `hasNot`); gates now take the VERTEX, not just its properties: `V().hasLabel(Q).out(E).hasLabel(Q).values(n).sum()` 130-133 ms -> 23-24 warm, `out().hasLabel(Q).values(n).sum()` 276-292 -> 22-24, at 200,000 vertices / fanout 8; identical answers. Census 3214's row
+
+### THE CHANGE (`walk-count-reduce.ts`)
+
+`hasLabel(L1, L2, …)` keeps a vertex carrying ANY of its labels, so the gate is `labels.some((l) =>
+v.labelSet.has(l))`. A `has` after a hop was already a gate (14 ms), while a `hasLabel` in the same place fell to the
+generic pipeline. The gate signature changed from `(props) => boolean` to `(v) => boolean`; its only consumer is this
+file's own fold (`choose-hop-values.ts`'s `gates` is a different type).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    hasLabel(Q).out().hasLabel(Q).values(n).sum() 132.5/195.6 130.4/200.2   22.8/232.6  23.9/231.2
+    out().hasLabel(Q).values(n).sum()            276.1/331.2 292.0/341.0   21.7/272.1  23.5/257.0
+    out().has(k, 1).values(n).sum()  (3155's)     13.3/204.0  13.7/200.5   14.6/198.4  13.8/187.9
+    out().values(n).sum()  (ctl)                   5.2/180.0   5.0/219.0    5.5/185.8   5.1/183.4
+```
+
+THE COLD TRADE. The census row's first run is ~35 ms SLOWER (196-200 -> 231-233). The fold builds its CSR on a
+first ask, as it already does for the `has` gate (whose cold reads ~200), and the generic path had needed none. The
+labelled-start row paid ~130 every warm run and now pays the build once. Recorded rather than gated; the second-ask
+policy (item 3134) is the lever if a cold-sensitive caller needs it.
+
+### TEETH (`packages/gremlin/src/executor/haslabel-gate.test.ts`, new, 6 tests)
+
+Six shapes against an `identity()` between the `hasLabel` and `values` (not a fold shape):
+
+- `out().hasLabel(Q)` with `sum`;
+- a labelled start with `max`;
+- two hops with a TWO-label `hasLabel` and `sum`;
+- an ABSENT label;
+- `mean`;
+- a reversed two-label `hasLabel` with `min`.
+
+The fixture has zero to three labels per vertex.
+
+| Mutant                     | Failures (with the walk-count suites)                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| the label gate always true | 5                                                                                                 |
+| only the first label read  | 1 (it SURVIVED while the two-label case reduced with `min`, which did not move; `sum` catches it) |
+| every label required       | 1 (same: survived under `min`)                                                                    |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8748 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3214: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — `<pure prefix>.constant(c).sum()` is `c` times the prefix's count, and `[null]` for an empty prefix (`constantSumSplit`, `skip-count.ts`, in `wholePlanShortcut` beside item 3170's `skipCountSplit`): `V().out(E).constant(1).sum()` 193-200 ms -> 0.1 warm (184-186 -> 1.7 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/gremlin-census-3214.ts`
 
 ### THE CHANGE
@@ -134193,7 +134239,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
 ```text
     170.1 / 177.1   out().constant(1).sum()                              TAKEN here (0.1)
-    122.1 / 130.1   hasLabel(Q).out().hasLabel(Q).values(n).sum()        OPEN
+    122.1 / 130.1   hasLabel(Q).out().hasLabel(Q).values(n).sum()        TAKEN item 3215 (23)
      67.7 / 63.9    E().has(w, 3).count()                                OPEN
      65.5 / 58.6    local(out().values(n).sum()).max()                   OPEN
      52.3 / 67.5    outE().has(w, gt(2)).count()                         OPEN
