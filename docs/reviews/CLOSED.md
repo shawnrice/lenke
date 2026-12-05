@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3212: SHIPPED (~1.15x warm, ~1.4x cold, TS GQL) — item 2992's edge-key grouped count (`detectEdgeKeyGroupedCount`) reads a plain `r.p` key straight off the edge and, under a live START label, walks that label's bucket's typed edges instead of every edge of the type: `MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*)` 72-74 ms -> 58-66 warm (101-119 -> 76-81 cold), at 200,000 vertices / fanout 8; identical rows. Census 3206's E1 row (route reader: `chainGroupedFoldLevels`, item 2992's rung). A third lever was REFUTED
+
+### THE LEVERS, ONE AT A TIME (each re-timed)
+
+1. **A direct key read.** `propOf(edge, key)` replaces a binding plus the compiled closure per edge: 73 -> 67.
+2. **The start bucket.** With a live start label (`(a:Q)`, a third of the vertices), the loop walks
+   `verticesByLabel(Q)` and each start's `edgesOfTypes(…, [T])`. A two-label edge sits in the type's bucket once,
+   exactly as in `edgesByLabel`, so the visit no longer tests the start label per edge: 67 -> 59.
+
+   Item 3197 found the SAME change SLOWER on item 3014's rung. There the KEY was read from the scattered FAR vertex.
+   Here it is on the edge being visited, so the start-major order costs nothing extra.
+
+3. **REFUTED: a typed-array tally** for small integer keys (rows in first-seen order through an `Int32Array` of slots,
+   in place of the interner plus a `Map` per edge). 59-61, no gain, so it was reverted. The per-edge map work is not
+   the cost: reading the edges is.
+
+The remaining gap to the `a.k`-grouped twin (16-18 ms) is that twin answering from per-start degrees without visiting
+an edge at all. An edge-keyed count must read each edge's `w`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; THREE rounds, arms asserted by `grep -c 'const visit'`; PRE = HEAD's file)
+
+```text
+                                           PRE warm / cold                    POST warm / cold
+    E1 e.w, count(*)                    73.0/110.0 72.0/101.2 74.2/118.7   62.2/79.3 65.6/80.8 58.0/76.4
+    Q4 a.k, count(*)  (ctl)             16.3/30.5  16.1/31.0  15.8/30.2    16.7/30.3 16.5/30.1 17.9/30.6
+    node avg  (ctl)                      5.6/19.3   6.8/18.9   3.8/19.1     5.6/19.0  7.1/19.2  6.0/18.9
+```
+
+### TEETH (`packages/gql/src/edge-key-grouped.test.ts`, item 2992's suite, unchanged)
+
+| Mutant                                            | Failures |
+| ------------------------------------------------- | -------- |
+| the start-bucket walk reading the wrong direction | 6        |
+| the direct key read from the far vertex           | 7        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3211: SHIPPED (~15-19x warm, ~8.5x cold, TS GQL) — `FOR x IN [distinct literals] MATCH (a… {k: x}) … RETURN count(*)` is NORMALIZED to `MATCH (a…) … WHERE a.k IN [...] RETURN count(*)` (`inlineForInCount`, new `for-in-count.ts`, the sixth of 27 `PASSES`): `FOR x IN [1, 2, 3] MATCH (a:P {k: x}) RETURN count(*)` 86-91 ms -> 4.8-6.0 warm (152-159 -> 18 cold), level with its IN twin (4.7-5.6), at 200,000 vertices; identical counts. Census 3206's FOR1 row (route reader: NO rung)
 
 ### THE CHANGE
@@ -134451,7 +134489,7 @@ tally, unchanged.
      81.9 / 75.7    A1 sum(a.n) / count(*)                      TAKEN item 3210 (15)
      81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             TAKEN item 3208 (20)
      80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   TAKEN item 3211 (5)
-     73.2 / 72.5    E1 e.w grouped count (one hop)              OPEN
+     73.2 / 72.5    E1 e.w grouped count (one hop)              TAKEN item 3212 (62; edge reads are the floor)
      72.2 / 76.6    A2 avg(b.n - a.n) over a hop                OPEN
      63.2 / 140.5   W1 WITH a.k AS k WHERE k > 50 count        TAKEN item 3209 (5)
      34.4 / 40.9    P1 ORDER BY n DESC SKIP 10 LIMIT 10

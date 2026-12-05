@@ -8,9 +8,10 @@
  * Declined: an undirected hop (an edge between two fitting ends is two rows), a type alternation, any `WHERE`,
  * inline properties, a key reading an end, and any aggregate but `count(*)`.
  */
-import type { Graph, Vertex } from '@lenke/core';
+import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Segment } from '../ast.js';
+import { edgesOfTypes } from './adjacency.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CClause, Params, Row } from './core.js';
 import { aggregateOverValues, compileExpr } from './core.js';
@@ -145,6 +146,10 @@ export const detectEdgeKeyGroupedCount = (
   }
 
   const keyFn = compileExpr(projection.items[keyAt].expr);
+  const keyExpr = projection.items[keyAt].expr;
+  // Item 3212: a plain `r.p` key is read straight off the edge (`propOf`, the compiled `prop` node's own read).
+  const directKey =
+    keyExpr.kind === 'prop' && keyExpr.variable === hop.relVar ? keyExpr.key : undefined;
   const names = cret.projection.items.map((it) => it.name);
 
   return (graph: Graph, params: Params) => {
@@ -158,20 +163,26 @@ export const detectEdgeKeyGroupedCount = (
     const startLabel = liveLabel(graph, hop.startLabel);
     const farLabel = liveLabel(graph, hop.farLabel);
 
-    for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
+    const visit = (edge: Edge, testStart: boolean): void => {
       const a = hop.out ? edge.from : edge.to;
       const b = hop.out ? edge.to : edge.from;
 
       if (
-        (startLabel !== undefined && !a.labelSet.has(startLabel)) ||
+        (testStart && startLabel !== undefined && !a.labelSet.has(startLabel)) ||
         (farLabel !== undefined && !b.labelSet.has(farLabel))
       ) {
-        continue;
+        return;
       }
 
-      binding.set(hop.relVar, edge);
+      let key: unknown;
 
-      const key = keyFn(env);
+      if (directKey === undefined) {
+        binding.set(hop.relVar, edge);
+        key = keyFn(env);
+      } else {
+        key = propOf(edge, directKey);
+      }
+
       const id = groupId(key);
       const group = groups.get(id);
 
@@ -179,6 +190,20 @@ export const detectEdgeKeyGroupedCount = (
         groups.set(id, { key, n: 1 });
       } else {
         group.n += 1;
+      }
+    };
+
+    if (startLabel === undefined) {
+      for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
+        visit(edge, false);
+      }
+    } else {
+      // Item 3212: a live start label walks ITS bucket's typed edges (each edge once: a two-label edge sits in the type's
+      // bucket once), not every edge of the type with a label test per edge.
+      for (const v of graph.verticesByLabel.get(startLabel) ?? []) {
+        for (const edge of edgesOfTypes(hop.out ? v.adjFrom : v.adjTo, [hop.type])) {
+          visit(edge, false);
+        }
       }
     }
 

@@ -36,6 +36,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['Q1 avg(b.n) over the A2 hop', 'MATCH (a:Q)-[:F]->(b:P) RETURN avg(b.n) AS d'],
+  ['Q2 count(*) over the A2 hop', 'MATCH (a:Q)-[:F]->(b:P) RETURN count(*) AS d'],
+  ['Q3 E1 count(*) ungrouped', 'MATCH (a:Q)-[e:E]->(b) RETURN count(*) AS c'],
+  ['Q4 E1 grouped by a.k', 'MATCH (a:Q)-[e:E]->(b) RETURN a.k AS k, count(*) AS c'],
   ['FOR2 IN-list twin of FOR1', 'MATCH (a:P) WHERE a.k IN [1, 2, 3] RETURN count(*) AS c'],
   ['W1 WITH filter then count', 'MATCH (a:P) WITH a.k AS k WHERE k > 50 RETURN count(*) AS c'],
   [
