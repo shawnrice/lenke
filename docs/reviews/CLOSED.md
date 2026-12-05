@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3317: REFUTED, NOT SHIPPED (TS GQL) — item 3295's named lever for G9, a SPECIALIZED edge-property test (`r.w <op> <const>` read with `propOf` and the engine's `compareTruth`, the constant evaluated once) on the per-middle product, was built and is answer-correct, but moves G9 only 250 -> 207 ms (~1.2x). The term is not the predicate: it is MEMORY LATENCY on the far side, which reads edges of middles in random order. A hand-written ideal loop is 193 ms. G9 is CLOSED at this design
+
+### WHAT WAS BUILT
+
+`MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w > 2 AND s.w > 2 RETURN count(*)` is counted as Σ over the start's passing
+first edges of the middle's passing second-edge count, memoized per middle.
+
+Each conjunct of the WHERE is `<rel>.<key> <op> <literal|param>` (either side), compiled as a closed test. That test is
+`compareTruth(op, COMPARE[op], propOf(e, key), value) === true`: the engine's comparison, so the null, incomparable and
+temporal rules are unchanged.
+
+The rung reached G9 and returned the right count (346680 on the census). It moved the row 250 -> 207-208 ms. Collapsing
+single conjuncts to a direct closure changed nothing (207-208), so the closures were not the cost either.
+
+### WHERE THE TIME IS (the census graph, 200,000 vertices / fanout 8, median of 5, in one process)
+
+```text
+    every vertex's E-edges, insertion order: generator only        20.4 ms  (1.6M edges, ~13 ns/edge)
+      + propOf(e, 'w')                                              62.9     (~27 ns/edge: the edge property read)
+      + compareTruth                                                74.6     (~7 ns/edge)
+    first hop from the Q starts, test r.w                           33.4     (533k edges)
+      + a Map get/set per middle                                    51.3     (140k middles)
+    full hand-written product (memo far per middle)                193.5     (the far side: 140k middles x 8 = 1.1M edges in ~140 ms)
+    the engine query (general path)                                246.0
+```
+
+The far side costs about 125 ns per edge, against 47 for the same work in insertion order. The middles arrive in
+RANDOM order (`b = e.to`), so each one's adjacency Map and edge objects miss cache.
+
+The general path pays the same misses, which is why item 3295's product and this specialized one land close to it. A
+sequential precompute of every vertex's far count, which reads all 1.6M edges in order and fills a 200k-entry Map,
+estimates at about 150 ms. That puts the ceiling at about 1.6x over the general path, and a rung was judged not worth
+carrying for it.
+
+### WHAT WOULD MOVE IT
+
+An edge-property COLUMN read in vertex order, or a dense per-vertex array for the far count. Both run into settled
+rulings: `element-caches-beat-the-store` (read through the element) and `no-dense-vertex-ordinal`. Both stay closed.
+
+The specialized test also stays available: the built file is kept under `target/3317/thc.final`, out of the repo, for a
+shape whose edges are read in order.
+
+No code change. G9's probe-table line is corrected to point here.
+
 ## Item 3316: REFUTED (TS Gremlin) — a second-ask CSR policy for Gremlin's walk-weight routes, priced for item 3312's slower COLD row. Under the workload such a policy protects (a topology write before EVERY query), AN17 pays only ~+15% in steady state, and the same policy would DOUBLE AN18. Probe `packages/native/churn-3316.ts`
 
 ### WHAT WAS PRICED
@@ -135403,7 +135447,7 @@ the CSR.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10004 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. The native engine was not checked for the same class.
 
-## Item 3295: REFUTED, NOT SHIPPED (TS GQL) — a per-middle PRODUCT count for a two-hop count whose `WHERE` filters each hop's edge on its own (`MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w > 2 AND s.w > 2 RETURN count(*)`): built, answer-correct, and NO FASTER than the general path (413-549 ms against 427-448 in one process, 200,000 vertices / fanout 8). Batch G's row G9 stays OPEN; the lever named below is the one that would move it
+## Item 3295: REFUTED, NOT SHIPPED (TS GQL) — a per-middle PRODUCT count for a two-hop count whose `WHERE` filters each hop's edge on its own (`MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w > 2 AND s.w > 2 RETURN count(*)`): built, answer-correct, and NO FASTER than the general path (413-549 ms against 427-448 in one process, 200,000 vertices / fanout 8). Batch G's row G9 ~~stays OPEN; the lever named below is the one that would move it~~ CLOSED item 3317 (the lever built: 1.2x)
 
 ### WHAT WAS BUILT
 
@@ -135502,7 +135546,7 @@ The trail-term mutant first SURVIVED: no shape had a self-looped start failing t
 
 ```text
    1266.6  G5 {1,2} grouped by the start                          TAKEN here (172-181)
-    247.2  G9 two-hop count, r.w > 2 AND s.w > 2                  OPEN; item 3295 REFUTED the product route (needs a specialized edge test)
+    247.2  G9 two-hop count, r.w > 2 AND s.w > 2                  CLOSED item 3317 (specialized test built: 1.2x; memory-latency bound)
     137.0  G13 OPTIONAL hop, WITH … WHERE b IS NULL count         TAKEN item 3297 (6.6-6.9)
      86.6  (old G3) WITH DISTINCT b count
    < 82    three-hop chain far / middle WHERE counts, OPTIONAL two-hop count(c), var-length sum, UNION ALL counts,
