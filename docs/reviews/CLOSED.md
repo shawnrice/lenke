@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3293: SHIPPED (~6x warm, cold level, TS GQL) + GQL batch F — item 3146's split one-hop count takes a top-level `OR` of start-only and far-only disjuncts (`startFarOrSplit`, `split-hop-count.ts`): `MATCH (a:Q)-[:E]->(b) WHERE a.k = 3 OR b.k = 3 RETURN count(*)` 127-134 ms -> 21-22 warm (175 -> 175-180 cold, level: item 3127's second-ask policy), at 200,000 vertices / fanout 8; identical counts. Batch F's row F7. Also NOT TAKEN: probe 10's `cyclicPath().count()` (below)
+
+### WHY IT IS THE SAME COUNT
+
+Three-valued `OR` is TRUE exactly when some disjunct is TRUE. A disjunct reading only the start, or only the far end,
+groups into a start OR and a far OR, and the whole is TRUE exactly when either group is.
+
+So each start's CSR row contributes:
+
+- every entry the far LABEL admits, when its group holds (a new `farLabel` mask beside `farPass`);
+- only the far-passing entries, when it does not.
+
+An UNKNOWN start group is not TRUE, and the fixture has null keys on both ends to pin that.
+
+Both groups must be present. A one-sided OR stays the start-only / far-only walks'. Admitting one is an EQUIVALENT
+mutant, because the empty group compiles to FALSE, OR's identity. Any disjunct reading both ends, or the relationship,
+declines.
+
+Item 3146's test "declined: … an OR …" pinned the old decline. It now declines an OR with a two-end disjunct, and gains
+a direct ROUTE-value pin for the split OR, which FAILS against the pre-change file.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    F7 a.k = 3 OR b.k = 3 count             127.3/174.9 133.9/175.3   21.9/175.2 21.2/180.1
+    F1 CASE in WHERE count (ctl)             19.2/169.8  20.7/170.0   18.9/172.8 20.9/166.4
+```
+
+### TEETH (`split-hop-or-count.test.ts`, new, 29 tests; `split-hop-count.test.ts` +1)
+
+The main grid is 4 hops (start label, both labels, reversed, mixed) × 7 filters, each run TWICE (warm) against an
+`AND a = a` oracle. The filters are:
+
+- two orders of the operands;
+- three disjuncts;
+- `IS NULL` OR;
+- an OR that keeps nothing;
+- two one-sided ORs.
+
+A non-vacuity pin shows the OR exceeds each side and an UNKNOWN is reached.
+
+| Mutant                                | Failures              |
+| ------------------------------------- | --------------------- |
+| OR treated as AND                     | 17                    |
+| a failing start counts nothing        | 17                    |
+| UNKNOWN taken as TRUE                 | 15                    |
+| a holding start ignores the far label | 8                     |
+| a one-sided OR admitted               | 0 (EQUIVALENT, above) |
+
+### NOT TAKEN: probe 10's `out().out().cyclicPath().count()` (4330 ms)
+
+It is the complement of a `simplePath` walk count: all walks minus the simple ones. A fused walk for it is the lever
+item 1466's user ruling declined, so it is not built.
+
+### GQL BATCH F (census 3234 rows F1-F14, warm ms)
+
+```text
+    127.2  F7 a.k = 3 OR b.k = 3 count                            TAKEN here (21-22)
+    125.6  F11 sum(a.n * b.n)                                     OPEN (a cross-end product per edge)
+    122.4  F3 two-key ORDER BY page after a hop                   OPEN
+     89.0  F2 nested EXISTS count
+     83.5  F9 b.k IN [1,2,3] grouped count                        (item 3287's memoized far test)
+   < 72    CASE in WHERE count, var-length 1..2 count and DISTINCT endpoints, coalesce key grouped, NOT EXISTS grouped,
+           two-hop ORDER BY far DESC page, count(DISTINCT [a.k, b.k]), two-hop far-keyed avg, grouped min+max
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9956 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3292: SHIPPED (~22x warm, ~2.6x cold, TS Gremlin) — vertex gates BETWEEN hops fold into the dense per-level walk weights (`gatedWalkCount`, `gated-walk-count.ts`, ahead of `countShortcut` via `gatedOrCountShortcut`; `denseWeights` takes an optional gate per hop): item 3291's rewritten `out().hasKey(n).out().hasKey(n).count()` — census row Z3, `select(a,b).by(n).count()` — 505 ms -> 22-24 warm (558-560 -> 212-217 cold), at 200,000 vertices / fanout 8; identical counts. Item 3291's OPEN mid-walk gate
 
 ### THE CHANGE
@@ -134376,7 +134446,7 @@ A key `Object.prototype` carries is left alone (the settled prototype-key class)
 
 ```text
    7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        TAKEN items 3291-3292 (22-24)
-   4330.0  out().out().cyclicPath().count()                         OPEN (2-hop walks revisiting a vertex)
+   4330.0  out().out().cyclicPath().count()                         NOT TAKEN item 3293 (simplePath's complement; item 1466 ruling)
    3364.2  out().choose(values(n).is(gt(100000)), out(), in())      TAKEN here (53-55)
    3245.8  out().out().tail(5).values(n)                            OPEN (the LAST five walks: walk order is the answer)
    2332.6  out().local(out().limit(2)).count()                      TAKEN item 3290 (22-24)

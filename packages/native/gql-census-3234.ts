@@ -38,6 +38,50 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'F1 CASE in WHERE count',
+    'MATCH (a:Q)-[:E]->(b) WHERE CASE WHEN b.n > 100000 THEN true ELSE false END RETURN count(*) AS c',
+  ],
+  [
+    'F2 nested EXISTS count',
+    'MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c:Q) } } RETURN count(*) AS c',
+  ],
+  [
+    'F3 two-key ORDER BY page after hop',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5',
+  ],
+  ['F4 var-length count 1..2', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN count(*) AS c'],
+  ['F5 var-length DISTINCT endpoints', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'F6 coalesce in RETURN grouped',
+    'MATCH (a:Q)-[:E]->(b) RETURN coalesce(b.k, -1) AS k, count(*) AS c',
+  ],
+  [
+    'F7 OR across ends count',
+    'MATCH (a:Q)-[:E]->(b) WHERE a.k = 3 OR b.k = 3 RETURN count(*) AS c',
+  ],
+  [
+    'F8 NOT EXISTS hop grouped',
+    'MATCH (a:Q) WHERE NOT EXISTS { MATCH (a)-[:F]->() } RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'F9 IN list on far grouped',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3] RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'F10 two-hop ORDER BY far DESC LIMIT',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN c.n AS n ORDER BY n DESC LIMIT 3',
+  ],
+  ['F11 sum of a product', 'MATCH (a:Q)-[:E]->(b) RETURN sum(a.n * b.n) AS s'],
+  ['F12 count DISTINCT pair', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT [a.k, b.k]) AS c'],
+  [
+    'F13 avg grouped by far key two hops',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN c.k AS k, avg(a.n) AS m',
+  ],
+  [
+    'F14 min max together grouped',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.n) AS lo, max(b.n) AS hi',
+  ],
+  [
     'E17 WHERE on edge prop grouped count',
     'MATCH (a:Q)-[r:E]->(b) WHERE r.w > 2 RETURN a.k AS k, count(*) AS c',
   ],

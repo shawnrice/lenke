@@ -150,12 +150,37 @@ describe('one-hop start-AND-far filtered count (item 3146)', () => {
     }
   });
 
-  test('declined: a conjunct reading both ends, an OR, a relationship read, two types', () => {
+  test('item 3293: a start-or-far OR splits, and the ROUTE answers the general count', () => {
+    const g = build();
+    const text = 'MATCH (a)-[:E]->(z) WHERE a.k < 4 OR z.k > 5';
+    const parsed = parse(`${text} RETURN count(*) AS c`) as {
+      parts: readonly { clauses: readonly { where?: Expr }[] }[];
+    };
+    const scan = {
+      graph: g,
+      params: {},
+      pa: undefined,
+      pb: undefined,
+      out: true,
+      types: ['E'],
+      pred: { where: parsed.parts[0].clauses[0].where, startVar: 'a', farVar: 'z' },
+    };
+    const [{ c }] = query(
+      g,
+      `MATCH (a)-[:E]->(z) WHERE (a.k < 4 OR z.k > 5) AND a = a RETURN count(*) AS c`,
+    );
+
+    splitHopCount(scan); // the second-ask policy: the first ask builds nothing
+    expect(splitHopCount(scan)).toBe(c as number);
+  });
+
+  test('declined: a conjunct reading both ends, an OR across both ends, a relationship read, two types', () => {
     const g = build();
 
     for (const text of [
       'MATCH (a)-[:E]->(z) WHERE a.k < 4 AND a.n < z.n',
-      'MATCH (a)-[:E]->(z) WHERE a.k < 4 OR z.k > 5',
+      // Item 3293: a start-or-far OR now SPLITS (below); an OR with a disjunct reading both ends still declines.
+      'MATCH (a)-[:E]->(z) WHERE a.k < 4 OR a.n < z.n',
     ]) {
       const parsed = parse(`${text} RETURN count(*) AS c`) as {
         parts: readonly { clauses: readonly { where?: Expr }[] }[];

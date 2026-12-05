@@ -30,10 +30,48 @@ import { asTruth } from './scalars.js';
  * single-sided `WHERE` under a live label on the OTHER end, which the start-only / far-only walks refuse because they
  * sum degrees and cannot test that label).
  */
-export type StartFarSplit = { readonly start?: CompiledExpr; readonly far?: CompiledExpr };
+export type StartFarSplit = {
+  readonly start?: CompiledExpr;
+  readonly far?: CompiledExpr;
+  // Item 3293: the two groups joined by OR (a top-level `OR`), not AND.
+  readonly or?: true;
+};
 
 const conjunction = (items: Expr[]): Expr =>
   items.length === 1 ? items[0] : { kind: 'and', items };
+
+const disjunction = (items: Expr[]): Expr =>
+  items.length === 1 ? items[0] : { kind: 'or', items };
+
+/**
+ * Item 3293: a top-level `OR` whose every disjunct reads only the start or only the far end, as an OR of a start group
+ * and a far group (both present: a one-sided OR is the start-only / far-only walks'). Three-valued `OR` is TRUE exactly
+ * when some disjunct is TRUE, so it is TRUE exactly when either group is, and the tally keeps only TRUE.
+ */
+const startFarOrSplit = (
+  where: Extract<Expr, { kind: 'or' }>,
+  startVar: string | undefined,
+  farVar: string | undefined,
+): StartFarSplit | undefined => {
+  const starts: Expr[] = [];
+  const fars: Expr[] = [];
+
+  for (const item of where.items) {
+    const reads = [...freePredicateVars(item)];
+
+    if (reads.length === 1 && reads[0] === startVar) {
+      starts.push(item);
+    } else if (reads.length === 1 && reads[0] === farVar) {
+      fars.push(item);
+    } else {
+      return undefined;
+    }
+  }
+
+  return starts.length === 0 || fars.length === 0
+    ? undefined
+    : { start: compileExpr(disjunction(starts)), far: compileExpr(disjunction(fars)), or: true };
+};
 
 /**
  * `where`'s top-level conjuncts (a lone predicate is one conjunct) as a start-only group and a far-only group, or
@@ -46,6 +84,10 @@ export const startFarSplit = (
 ): StartFarSplit | undefined => {
   if (startVar !== undefined && startVar === farVar) {
     return undefined;
+  }
+
+  if (where.kind === 'or') {
+    return startFarOrSplit(where, startVar, farVar);
   }
 
   const starts: Expr[] = [];
@@ -134,11 +176,15 @@ export const splitHopCount = (scan: {
   const binding = new Map<string, unknown>();
   const env: EvalEnv = { binding, params, graph };
   const farPass = new Uint8Array(order.length);
+  // Item 3293: under OR a start whose group holds counts every row entry the far LABEL admits.
+  const farLabel = split.or === true ? new Uint8Array(order.length) : farPass;
 
   for (let v = 0; v < order.length; v += 1) {
     if (!matchesLabel(order[v], pb)) {
       continue;
     }
+
+    farLabel[v] = 1;
 
     if (far === undefined) {
       farPass[v] = 1;
@@ -155,16 +201,24 @@ export const splitHopCount = (scan: {
       continue;
     }
 
+    let row = farPass;
+
     if (start !== undefined) {
       binding.set(startVar!, order[v]);
 
-      if (asTruth(start(env)) !== true) {
+      const held = asTruth(start(env)) === true;
+
+      // AND: a failing start contributes nothing. OR: a holding start takes every label-admitted entry, a failing one
+      // only the far-passing entries.
+      if (split.or === true) {
+        row = held ? farLabel : farPass;
+      } else if (!held) {
         continue;
       }
     }
 
     for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
-      n += farPass[nbr[k]];
+      n += row[nbr[k]];
     }
   }
 
