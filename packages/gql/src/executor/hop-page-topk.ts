@@ -24,7 +24,7 @@ import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { outputColumnSorts } from './ordered-rows.js';
 import { asTruth } from './scalars.js';
-import { compareSort } from './values.js';
+import { compareSort, propOf } from './values.js';
 
 const MAX_WINDOW = 256;
 
@@ -152,6 +152,11 @@ export const detectHopPageTopK = (
     // pruning stays sound. Evaluated per row with every chain variable bound, as the general path's filter is.
     where: m.where === undefined ? undefined : compileExpr(m.where),
     fns: proj.items.map((i) => i.fn),
+    // Item 3309: a start-only item that is a bare PROPERTY of the start is read directly (`propOf`), skipping the
+    // compiled closure and the binding write for every start the pruning then discards.
+    startKeys: ret.projection.items.map((i) =>
+      i.expr.kind === 'prop' && i.expr.variable === a ? i.expr.key : undefined,
+    ),
     startOnly,
     sortAt,
     names,
@@ -167,6 +172,7 @@ const topKRun =
     readonly name: string | undefined;
     readonly where: CompiledExpr | undefined;
     readonly fns: readonly CompiledExpr[];
+    readonly startKeys: readonly (string | undefined)[];
     readonly startOnly: readonly boolean[];
     readonly sortAt: readonly { at: number; descending: boolean; nullsFirst?: boolean }[];
     readonly names: readonly string[];
@@ -174,7 +180,7 @@ const topKRun =
     readonly skip: number;
   }) =>
   (graph: Graph, params: Params): Row[] => {
-    const { hops, fns, startOnly, sortAt, names, cap, where } = q;
+    const { hops, fns, startKeys, startOnly, sortAt, names, cap, where } = q;
     const [first] = sortAt;
     const cmp = (x: readonly unknown[], y: readonly unknown[]): number => {
       for (const s of sortAt) {
@@ -244,30 +250,59 @@ const topKRun =
       }
     };
 
-    const starts: Iterable<Vertex> =
+    const starts: readonly Vertex[] =
       q.name === undefined
-        ? graph.verticesById.values()
-        : (graph.verticesByLabel.get(q.name) ?? []);
+        ? [...graph.verticesById.values()]
+        : [...(graph.verticesByLabel.get(q.name) ?? [])];
+    const firstKey = startKeys[first.at];
 
-    for (const v of starts) {
+    // Item 3309: BEST-FIRST. Every start's first-key value is read once, and a binary heap yields the starts in that
+    // order, so the window fills from the best starts and the walk STOPS at the first start strictly worse than a full
+    // window's worst — in bucket order a DESC page over an ascending key never pruned at all (64 ms). Heapify is O(S)
+    // and only the starts actually walked are popped. Visit order is unobservable: rows tied on every key are identical.
+    const keyOf = (v: Vertex): unknown => {
+      if (firstKey !== undefined) {
+        return propOf(v, firstKey);
+      }
+
+      binding.set(q.a, v);
+
+      return fns[first.at](env);
+    };
+    const keys = starts.map(keyOf);
+    const better = (x: number, y: number): boolean =>
+      compareSort(keys[x], keys[y], first.descending, first.nullsFirst) < 0;
+    const heap = starts.map((_, i) => i);
+
+    for (let i = (heap.length >> 1) - 1; i >= 0; i -= 1) {
+      siftDown(heap, i, heap.length, better);
+    }
+
+    for (let size = heap.length; size > 0;) {
+      const [top] = heap;
+
+      size -= 1;
+      heap[0] = heap[size];
+      siftDown(heap, 0, size, better);
+
+      if (
+        window.length === cap &&
+        compareSort(keys[top], window[cap - 1].vals[first.at], first.descending, first.nullsFirst) >
+          0
+      ) {
+        break;
+      }
+
+      const v = starts[top];
+
       binding.set(q.a, v);
 
       for (let i = 0; i < fns.length; i += 1) {
         if (startOnly[i]) {
-          buf[i] = fns[i](env);
-        }
-      }
+          const key = startKeys[i];
 
-      if (
-        window.length === cap &&
-        compareSort(
-          buf[first.at],
-          window[cap - 1].vals[first.at],
-          first.descending,
-          first.nullsFirst,
-        ) > 0
-      ) {
-        continue;
+          buf[i] = key === undefined ? fns[i](env) : propOf(v, key);
+        }
       }
 
       if (last > 0) {
@@ -302,6 +337,40 @@ const topKRun =
       return row;
     });
   };
+
+/** Restore the heap property below `i` in `heap[0, size)`, `better(x, y)` meaning `x` should sit above `y`. */
+const siftDown = (
+  heap: number[],
+  from: number,
+  size: number,
+  better: (x: number, y: number) => boolean,
+): void => {
+  let i = from;
+
+  for (;;) {
+    const l = i * 2 + 1;
+    const r = l + 1;
+    let best = i;
+
+    if (l < size && better(heap[l], heap[best])) {
+      best = l;
+    }
+
+    if (r < size && better(heap[r], heap[best])) {
+      best = r;
+    }
+
+    if (best === i) {
+      return;
+    }
+
+    const t = heap[i];
+
+    heap[i] = heap[best];
+    heap[best] = t;
+    i = best;
+  }
+};
 
 /** Insert `entry` into the ascending `window` after every entry that compares <= it (so ties keep arrival order). */
 const insert = (

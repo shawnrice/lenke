@@ -36,7 +36,8 @@ const randomGraph = (seed: number): Graph => {
   };
 
   for (let i = 0; i < 30; i += 1) {
-    const properties: Record<string, unknown> = { n: rnd(6), s: `s${rnd(4)}` };
+    // `i` rises with bucket order: a DESC page on it visits the best starts LAST unless the rung pops best-first.
+    const properties: Record<string, unknown> = { n: rnd(6), s: `s${rnd(4)}`, i };
 
     if (rnd(5) !== 0) {
       properties.k = KEYS[rnd(KEYS.length)];
@@ -64,6 +65,9 @@ const randomGraph = (seed: number): Graph => {
 const varsOf = (head: string): string => [...head.matchAll(/\((\w+)/g)].map((m) => m[1]).join(', ');
 
 const SHAPES: [string, string][] = [
+  // Item 3309: an adverse bucket order, and a single start column.
+  ['MATCH (a:P)-[:E]->(b)', 'a.i AS x, b.n AS y ORDER BY x DESC, y LIMIT 5'],
+  ['MATCH (a:P)-[:E]->()-[:E]->(c)', 'a.i AS x ORDER BY x DESC LIMIT 4'],
   // Item 3308: chains and a clause WHERE.
   ['MATCH (a:P)-[:E]->()-[:E]->(c)', 'a.k AS x, c.n AS y ORDER BY x DESC, y LIMIT 5'],
   [

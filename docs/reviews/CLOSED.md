@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3309: SHIPPED (~13x warm, ~5x cold, TS GQL) — the start-pruned page (items 3307-3308) pops starts BEST-FIRST from a heap on their first-key value and STOPS at the first start strictly worse than a full window's worst; a start-only item that is a bare property is read with `propOf` (`hop-page-topk.ts`): `MATCH (a:Q)-[:E]->(b) RETURN a.n AS x ORDER BY x DESC LIMIT 5` 64-66 ms -> 4.7-5.0 warm (98-100 -> 20 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Census row J4
+
+### WHY BUCKET ORDER DEFEATED THE PRUNING
+
+Items 3307-3308 visited starts in label-bucket order and skipped a start only when it was worse than the window's
+worst. J4 sorts by `a.n DESC`, where `n` rises with bucket order. So every new start was BETTER than everything kept,
+nothing was skipped, and all ~800k rows were evaluated. F3 had only pruned because its `k % 97` key put a top value
+first.
+
+Reading `a.n` directly with `propOf` alone moved nothing (64 ms), which confirmed the cost was the walk and not the
+per-start read.
+
+Now:
+
+1. Every start's first-key value is read once (`propOf` for a bare property, else the compiled item).
+2. A binary heap is built in O(S) and pops starts in key order.
+3. The walk STOPS at the first popped start strictly worse than a full window's worst.
+
+Only the starts actually walked are popped. Visit order is unobservable, because rows tied on every key are identical
+(item 3307's condition).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = item 3308's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    J4 a.n AS x ORDER BY x DESC LIMIT 5       64.1/97.5   66.1/100.1    5.0/20.1   4.7/20.5
+    F3 a.k, b.n page                           7.6/27.2   10.3/25.7     7.7/22.8   7.9/22.8
+    J1 two-hop page                           18.0/34.9   17.0/37.6    14.6/32.6  15.6/33.4
+    H7 count(DISTINCT) (ctl)                  24.0/244.3  24.4/261.9   23.6/249.5 23.0/243.6
+```
+
+### TEETH (`hop-page-topk.test.ts`, now 14 tests)
+
+The fixture gained `i`, a key rising with bucket order, so a `DESC` page visits its best starts LAST unless the rung pops
+best-first. Two shapes were added: `a.i DESC, b.n`, and a single start column after two hops.
+
+| Mutant                        | Failures                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the popped heap left unsifted | 12                                                                                                                                                |
+| stopping on ties too          | 10                                                                                                                                                |
+| the heapify skipped           | 10                                                                                                                                                |
+| the heap order reversed       | 0, EQUIVALENT for the answer: worst-first, every later start beats the window's worst, so the stop never fires and nothing is pruned (speed only) |
+| never stopping                | 0, the same                                                                                                                                       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10057 / 0; gremlin 9157 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3308: SHIPPED (~44x / ~24x, TS GQL) — item 3307's start-pruned page extends to a CHAIN of 1-3 plain hops and a clause `WHERE` (`chainOf` / `topKRun`, `hop-page-topk.ts`): `MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS x, c.n AS y ORDER BY x DESC, y LIMIT 5` 809-834 ms -> 18-23 warm (921-925 -> 35-36 cold), `MATCH (a:Q)-[:E]->(b) WHERE b.n > 100 RETURN a.k AS x, b.n AS y ORDER BY x DESC, y LIMIT 5` 147-155 -> 6-11 warm (185-187 -> 26-27 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Census rows J1 / J6 (a page-sibling probe, J1-J6)
 
 ### WHY THE PRUNING STAYS SOUND
@@ -134188,7 +134235,7 @@ After the one-hop loop, J1 read 18.3 and J6 6.1.
 ```text
     856.8  J1 two-hop page, start key first                     TAKEN here (18-23)
     148.2  J6 one-hop page with a far WHERE                     TAKEN here (6-11)
-     62.3  J4 a single start column                            (another route)
+     62.3  J4 a single start column                            TAKEN item 3309 (4.7-5.0; best-first starts)
    < 9     start ASC / far DESC page, in-hop page, SKIP page (item 3307's rung)
 ```
 
