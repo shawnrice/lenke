@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3327: SHIPPED (~5x warm, TS GQL) — the start-keyed OPTIONAL grouped count with a FAR LABEL reads the CSR through a per-call far-label mask (`csrLabelledDegree` in `csr-cache.ts`, used by `detectOptionalGroupedHopCount`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c` 65.9-71.6 ms -> 13.5-14.4 warm at 200,000 vertices / fanout 8; cold unchanged (143.8-150.1, the first ask still walks). Census row K8
+
+### WHY IT WAS 12x ITS UNLABELLED SIBLING
+
+The unlabelled form reads each start's degree from the CSR: `csrDegree`, items 2805 and 2813, 5.3 ms. A far label
+disqualified that and sent every start through `sideOfVertex`, which runs `matchesLabel` on the far end of every edge:
+533k label tests a query.
+
+### THE MASK
+
+The CSR's vertex order gets one `matchesLabel` per VERTEX per call, stored as a `Uint8Array`. A start's labelled degree
+is then the sum of the mask over its neighbour range (`off[at] .. off[at + 1]` of `nbr`).
+
+It follows the same warm-or-asked policy as `csrDegree` (`csrIfWarm`: `null` while cold, so the first ask walks) and
+the same multi-type decline.
+
+### TEETH (`optional-far-label-csr.test.ts`, new, 12 tests)
+
+Six shapes, each on plain and multi-type-edge graphs, over 30 random graphs. Each query runs THREE times, because the
+CSR is built on the second ask: cold, warm, and warm again. Every run is compared as a multiset against a `WITH a, b, 1
+AS one` oracle. The shapes:
+
+- `out` and `in` hops;
+- the label expression `Q|R`;
+- `count(*)`;
+- an untyped hop;
+- an `E|F` hop.
+
+| Mutant                   | Failures                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| mask ignored             | 8                                                                                                           |
+| mask inverted            | 8                                                                                                           |
+| multi-type guard dropped | 0, EQUIVALENT for this rung: the CSR and the edge walk both count a two-type edge once for an untyped or `E | F`hop. The guard is kept as`csrDegree`'s conservative rule, costing only speed on multi-type graphs |
+
+### MEASURED (200,000 vertices / fanout 8; median of 3 + cold; two alternated rounds; PRE = HEAD's two files)
+
+```text
+                                                              PRE warm / cold     POST warm / cold
+    OPTIONAL … (b:Q) RETURN a.k, count(b)   (K8)               71.6/149.2 65.9/150.1  14.4/143.8 13.5/150.1
+    OPTIONAL … (b)   RETURN a.k, count(b)   (ctl)                5.3/11.9   7.1/12.2    4.2/6.0    3.9/5.4
+    MATCH (a:Q)-[:E]->(b:Q) RETURN a.k, count(b) (ctl)          22.2/39.9  21.2/43.3   23.6/32.3  20.1/31.6
+```
+
+The REQUIRED labelled form (the last row, 20-24 ms) is now SLOWER than its optional sibling. It is the same per-start
+labelled degree, and the next candidate for this mask.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10138 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3326: SHIPPED + a WRONG ANSWER FIXED (TS GQL) — `RETURN DISTINCT <far key> ORDER BY … [SKIP] [LIMIT]` now takes the UNORDERED `chainDistinctLevels` rung and sorts its deduped rows (`distinctThenSorted` in `rewrites.ts`): one-hop `RETURN DISTINCT b.k AS k ORDER BY k LIMIT 10` 87-110 ms -> 13-15 warm; three-hop `RETURN DISTINCT z.n AS m ORDER BY m DESC LIMIT 4` 3407 -> 46 warm (74x, 3307 -> 275 cold), at 200,000 vertices / fanout 8. And item 2887's bounded ordered-chain buffer returned TOO FEW ROWS for a two-column DISTINCT page; it no longer compacts one. Census batch K (K1-K12) added
 
 ### THE SPELLING GAP

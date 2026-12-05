@@ -9,6 +9,7 @@
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { LabelExpr } from '../ast.js';
+import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes } from './adjacency.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 
@@ -600,6 +601,53 @@ export const csrDegree = (
     const at = idx.get(v);
 
     return at === undefined ? 0 : off[at + 1] - off[at];
+  };
+};
+
+/**
+ * Item 3327: a vertex's degree over `types` counting only the edges whose FAR end matches `far`, from the cached CSR
+ * and a per-call far-label mask over the CSR's vertex order — one label test per VERTEX instead of one per edge. The
+ * OPTIONAL grouped count with a far label (`OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k, count(b)`) walked every edge
+ * with `matchesLabel`: 64 ms at 200,000 vertices / fanout 8, against 5.3 for the unlabelled form's `csrDegree`.
+ * The same warm-or-asked policy and the same multi-type decline as {@link csrDegree}; `null` while cold.
+ */
+export const csrLabelledDegree = (
+  graph: Graph,
+  inward: boolean,
+  types: string[] | undefined,
+  far: LabelExpr,
+): ((v: Vertex) => number) | null => {
+  if ((types === undefined || types.length > 1) && graph.multiTypeEdgeCount > 0) {
+    return null;
+  }
+
+  const tables = csrIfWarm(graph, inward, types);
+
+  if (tables === null) {
+    return null;
+  }
+
+  const { off, nbr, idx, order } = tables;
+  const mask = new Uint8Array(order.length);
+
+  for (let i = 0; i < order.length; i += 1) {
+    mask[i] = matchesLabel(order[i], far) ? 1 : 0;
+  }
+
+  return (v: Vertex): number => {
+    const at = idx.get(v);
+
+    if (at === undefined) {
+      return 0;
+    }
+
+    let n = 0;
+
+    for (let j = off[at]; j < off[at + 1]; j += 1) {
+      n += mask[nbr[j]];
+    }
+
+    return n;
   };
 };
 
