@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import {
+  E,
   Scope,
   T,
   V,
@@ -101,6 +102,15 @@ const SHAPES: [string, Mk][] = [
     'V().project(a, b).by().by(k).count()',
     (o) => traversal(V(), project('a', 'b').by().by('k'), ...id(o), count()),
   ],
+  ['E().elementMap().count() (item 3224)', (o) => traversal(E(), elementMap(), ...id(o), count())],
+  [
+    'E().has(w, 2).project(a).by(w).count()',
+    (o) => traversal(E(), has('w', 2), project('a').by('w'), ...id(o), count()),
+  ],
+  [
+    'E().inV().valueMap(n).count() (edges to vertices)',
+    (o) => traversal(E(), inV(), valueMap('n'), ...id(o), count()),
+  ],
 ];
 
 describe('a map step before a global count is removed over elements (item 3220)', () => {
@@ -127,6 +137,12 @@ describe('a map step before a global count is removed over elements (item 3220)'
 
   test('NOT folded: a project with a TRAVERSAL by (item 3222)', () => {
     const plan = traversal(V(), project('a').by(traversal(out('E'), count())), count());
+
+    expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
+  });
+
+  test('NOT folded: a vertex hop on an E() frontier (it faults, and folding would hide that)', () => {
+    const plan = traversal(E(), out('E'), elementMap(), count());
 
     expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
   });

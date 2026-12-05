@@ -2556,8 +2556,8 @@ const FILTERS = new Set(['hasLabel', 'has', 'hasKey', 'hasNot', 'hasId']);
  * hops, `has*`, `values` and `is` in any order, so `local(outE().values(w).fold()).count()` declined (369 ms at 200,000
  * vertices / fanout 8). Anything outside these transitions declines, so a step that could fault is never removed.
  */
-const oneToOneBody = (steps: readonly Step[]): boolean => {
-  let at: 'vertex' | 'edge' | 'value' = 'vertex';
+const oneToOneBody = (steps: readonly Step[], start: 'vertex' | 'edge' = 'vertex'): boolean => {
+  let at: 'vertex' | 'edge' | 'value' = start;
 
   for (const s of steps) {
     if (at === 'value') {
@@ -2655,7 +2655,7 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
     plan.readsPath ||
     map === undefined ||
     !oneMapPerElement(map) ||
-    steps[0].kind !== 'V' ||
+    (steps[0].kind !== 'V' && steps[0].kind !== 'E') ||
     !bareStep(steps[0])
   ) {
     return plan;
@@ -2663,7 +2663,12 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
 
   const prefix = steps.slice(1, at);
 
-  if (!oneToOneBody(prefix) || prefix.some((s) => s.kind === 'values')) {
+  // Item 3224: an `E()` start too, whose frontier begins on EDGES (`E().elementMap().count()` read 460 ms,
+  // `E().project(a).by(w).count()` 111).
+  if (
+    !oneToOneBody(prefix, steps[0].kind === 'E' ? 'edge' : 'vertex') ||
+    prefix.some((s) => s.kind === 'values')
+  ) {
     return plan;
   }
 

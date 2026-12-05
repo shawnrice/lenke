@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3224: SHIPPED (>1000x, TS Gremlin) — items 3220 / 3222's map-before-count pass admits an `E()` start, whose frontier begins on EDGES (`oneToOneBody` takes a start state): `E().elementMap().count()` 460-468 ms -> 0.0 warm (1032-1034 -> 1.7-1.8 cold), `E().project(a).by(w).count()` 115-116 -> 0.0, at 200,000 vertices / 1.6M edges; identical counts. Probe 2's rows R1 and R2
+
+### THE CHANGE
+
+Item 3220's pass required a `V()` start, so `oneToOneBody`'s walk always began on vertices. It now takes the start
+state, `'edge'` after a bare `E()`. Its transitions are unchanged: `inV` / `outV` / `otherV` move to vertices, and a
+VERTEX hop on an edge frontier still declines, because it faults and folding the map away would hide that.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                       PRE warm / cold         POST warm / cold
+    E().elementMap().count()         460.5/1034.4 468.1/1031.8   0.0/1.8  0.0/1.7
+    E().project(a).by(w).count()     115.4/112.6  115.9/108.5    0.0/1.6  0.0/1.6
+    E().count()                (ctl)   0.0/1.5      0.0/1.5      0.0/1.5  0.0/1.5
+    out().values(n).sum()      (ctl)   4.9/192.3    5.0/209.7    5.1/197.2 5.6/184.4
+```
+
+### TEETH (`element-map-before-count.test.ts`, 4 tests added, 16 in all)
+
+Three `E()` shapes against the identity oracle:
+
+- `elementMap()`;
+- `has(w, 2).project(a).by(w)`;
+- `inV().valueMap(n)`, from edges to vertices.
+
+`E().out().elementMap().count()` is not folded.
+
+| Mutant (with the one-to-one suites) | Failures |
+| ----------------------------------- | -------- |
+| the `E()` start not admitted        | 3        |
+| the `E()` start walked as vertices  | 2        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8788 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3223: SHIPPED (~170x, TS Gremlin; an equivalent-spelling gap) + a second spelling probe — the sub-plan `where(body)` splices a body of pure element filters into the chain, as `filter(body)` has since item 1308 (`flattenFilterWrappers`): `V().out(E).where(has(k, 1)).count()` 587-602 ms -> 3.4-3.5 warm (659-702 -> 33-34 cold), level with the `filter` spelling, at 200,000 vertices / fanout 8; identical counts
 
 ### WHY IT IS THE SAME STEP
@@ -134197,9 +134233,9 @@ splicing it keeps the same elements in the same order. Item 2047 had unwrapped o
     702.0  out().choose(has(k), values(n), constant(0)).sum()   OPEN
     696.4  out().values(n).order().sum()                        OPEN (dropping the sort re-associates a float sum)
     578.3  out().where(has(k, 1)).count()                       TAKEN here (3.4)
-    460.4  E().elementMap().count()                             OPEN (item 3220's pass admits a V() start only)
+    460.4  E().elementMap().count()                             TAKEN item 3224 (0.0)
     424.0  out().simplePath().count()                           OPEN
-    110.9  E().project(a).by(w).count()                         OPEN (same as E().elementMap)
+    110.9  E().project(a).by(w).count()                         TAKEN item 3224 (0.0)
      82.2  E().properties(w).count()
      58.6  outE().properties(w).value().sum()                   (an edge-read floor row)
      57.0  outE().map(values(w)).sum()                          (an edge-read floor row)
