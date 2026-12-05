@@ -140,6 +140,7 @@ import {
   detectHop2Projection,
 } from './hop2-projection.js';
 import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equality-count.js';
+import { mergeAdjacentMatches } from './merge-adjacent-matches.js';
 import { detectMiddleAggregateGrouped } from './middle-aggregate-grouped.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
 import { detectMiddleDistinctProjection } from './middle-distinct-projection.js';
@@ -3313,6 +3314,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   splitAggregateExpressions,
   // Item 3211: FOR over a distinct literal list bound to one inline property, under count(*), is that property IN the list.
   inlineForInCount,
+  // Item 3274: adjacent bare non-optional MATCH clauses become one comma MATCH, just before the splice reads it.
+  mergeAdjacentMatches,
   spliceChainedPatterns,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's
   // `WHERE` entirely, and the rungs it is aiming at are selected on `pred.fn === alwaysTrue`, so a

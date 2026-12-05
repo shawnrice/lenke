@@ -111,8 +111,9 @@ describe('detectForCount', () => {
   });
 
   it('DECLINES when the clause before the RETURN is not a FOR, with three clauses present', () => {
-    // Reaches the `loop.kind !== 'for'` check, which the two-clause case above never does.
-    const text = 'MATCH (a:Person) MATCH (b:Person) RETURN count(*) AS c';
+    // Reaches the `loop.kind !== 'for'` check, which the two-clause case above never does. (An OPTIONAL second match
+    // since item 3274, which merges two bare adjacent MATCH clauses into one and would leave only two clauses.)
+    const text = 'MATCH (a:Person) OPTIONAL MATCH (b:Person) RETURN count(*) AS c';
     const compiled = routes(text);
 
     expect(compiled.clauses.map((c) => c.kind)).toStrictEqual(['match', 'match', 'return']);

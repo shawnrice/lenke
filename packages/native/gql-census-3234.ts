@@ -38,6 +38,42 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'D1 closing MATCH MATCH form',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) MATCH (a)-[:F]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'D2 closing reversed comma',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c), (c)<-[:F]-(a) RETURN count(*) AS c',
+  ],
+  [
+    'D3 fork of three comma',
+    'MATCH (a:Q)-[:E]->(b), (a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+  ],
+  ['D4 WHERE-joined pair', 'MATCH (a:Q)-[:E]->(b), (c)-[:E]->(d) WHERE b = c RETURN count(*) AS c'],
+  ['D5 chain as MATCH MATCH', 'MATCH (a:Q)-[:E]->(b) MATCH (b)-[:E]->(c) RETURN count(*) AS c'],
+  ['D6 chain comma reversed second', 'MATCH (a:Q)-[:E]->(b), (c)<-[:E]-(b) RETURN count(*) AS c'],
+  [
+    'D7 closing comma grouped',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'D8 closing one-pattern grouped (ctl)',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a) RETURN a.k AS k, count(*) AS c',
+  ],
+  ['D9 closing comma sum', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN sum(b.n) AS s'],
+  [
+    'D10 square comma',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)-[:E]->(d), (a)-[:F]->(d) RETURN count(*) AS c',
+  ],
+  [
+    'D11 closing hop on a middle node',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c), (b)-[:F]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'D12 two closing hops',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c), (a)-[:F]->(b) RETURN count(*) AS c',
+  ],
+  [
     'C17 triangle one pattern closed',
     'MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a) RETURN count(*) AS c',
   ],

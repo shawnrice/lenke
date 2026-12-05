@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3274: SHIPPED (~37x, TS GQL, an EQUIVALENT-SPELLING gap) + GQL census batch D — two ADJACENT bare non-optional `MATCH` clauses become ONE comma `MATCH` (new pass `mergeAdjacentMatches`, just before `spliceChainedPatterns`): `MATCH (a:Q)-[:E]->(b)-[:E]->(c) MATCH (a)-[:F]->(c) RETURN count(*)` 1728-1734 ms -> 46-48 (1838-1890 -> 516-556 cold), the comma spelling's own; identical answers
+
+### WHY IT IS THE SAME ANSWER
+
+The second clause joins its matches to every row of the first on their shared variables, which is what a multi-pattern
+`MATCH` does. The one way the two could differ is cross-pattern edge uniqueness. That was measured and settled
+earlier: this engine implements no `DIFFERENT EDGES` match mode (`()-[:E]->(), ()-[:E]->()` over 4 edges answers 16 in
+both engines, `docs/reviews/technique/product-of-counts-shortcut.md`).
+
+The pass declines:
+
+- a `WHERE` on either clause, which filters at its own clause;
+- OPTIONAL.
+
+Item 2203 had recorded "two adjacent MATCH clauses are already fast". That held for a CHAIN (9 ms either way, D5), not
+for a closing hop, which only the splice turns into a closed path.
+
+### ONE TEST REPOINTED, DELIBERATELY
+
+`for-route-detectors.test.ts` used `MATCH … MATCH … RETURN` only to build a THREE-clause shape whose middle is not a
+`FOR`. The pass merges it to two clauses, so it now uses `MATCH … OPTIONAL MATCH …`, which keeps three clauses and
+the same answer (4), with a pointer here. The pinned pass list grows to 34.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold            POST warm / cold
+    closing hop as MATCH … MATCH            1734.0/1890.3 1728.3/1838.3   47.5/515.5 46.0/556.4
+    closing hop as a comma (ctl)              48.7/513.6    46.6/512.5    42.9/510.7 42.5/527.1
+    chain as MATCH … MATCH (ctl)               9.4/230.8     9.6/244.7     9.6/234.0  9.4/239.6
+```
+
+### TEETH (`merge-adjacent-matches.test.ts`, new, 5 tests)
+
+- Four cases compared as MULTISETS with the same query whose second clause carries `WHERE true` (declined, so the
+  general clause sequence answers):
+  - a closing hop;
+  - a chain projecting rows;
+  - E then F on the same pair, where an E+F edge serves both;
+  - a disconnected product.
+- The rewrite itself:
+  - three clauses merge to one with three patterns;
+  - a WHERE on either clause and an OPTIONAL stay apart.
+
+| Mutant                            | Failures |
+| --------------------------------- | -------- |
+| a WHERE admitted                  | 1        |
+| OPTIONAL admitted                 | 1        |
+| the second clause's patterns lost | 5        |
+
+### BATCH D (census 3234 rows D1-D12, warm ms; spelling pairs)
+
+```text
+   2179.7 / 2127.9  closed triangle GROUPED by a.k, comma AND one-pattern   OPEN (no grouped closed-chain rung)
+   2162.2  closing comma then sum(b.n)                                       OPEN (same: closed chain, non-count)
+   1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        OPEN (closes onto b, not the start)
+   2132.2  two closing hops                                                  OPEN
+   1753.2  closing MATCH … MATCH                                             TAKEN here (46-48)
+    467.7  fork of three comma                                               OPEN
+    329.7  chain with a REVERSED second comma pattern (c)<-[:E]-(b)          OPEN (a splice case: right ENDS at the join)
+    139.4  square comma (4-cycle)
+   < 45    closing reversed comma, chain as MATCH … MATCH, chain spellings
+```
+
+D4 (a WHERE-joined pair) printed no row and needs a look.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9424 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3273: SHIPPED (~40x, TS GQL, an EQUIVALENT-SPELLING gap) — `spliceChainedPatterns` splices a CLOSING hop: `MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c)` becomes the closed path `(a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a)` (`closingHop`, `rewrites.ts`), which items 2730 / 2735's closed-chain count answers: 1746-1801 ms -> 45-47 (1882-1884 -> 518-530 cold), the one-pattern spelling's own 42-44, at 200,000 nodes / fanout 8; identical answers
 
 ### THE GAP
