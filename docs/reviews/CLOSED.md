@@ -134151,6 +134151,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3207: PRICED, NOT TAKEN — census 3206's E2 `MATCH (a:Q)-[r:F]->(b)-[s:F]->(c) RETURN sum(r.w + s.w)` (165-172 ms) is ALREADY item 3128's distributed rung (`detectEdgeSumDistributed`, `multiHopAggregate`), at ~1.2-1.7x its read floor. A new rung for it was written, never ran, and was deleted
+
+### WHAT HAPPENED
+
+A `two-edge-sum.ts` was written (the same per-middle distribution: `Σ_b [R(b)·|S| + |R|·S(b)]`, exact or declined)
+and wired into `laterChainFolds`. It timed NEUTRAL (165 ms). The route reader (`compileLinear`'s function-valued
+fields) then listed `chainFoldLevels` and `multiHopAggregate`. `runLinear` consults `multiHopAggregate` first, and it
+holds item 3128's `detectEdgeSumDistributed`, the SAME distribution, which item 3128 shipped at 353 ms.
+
+The new file was deleted and the wiring reverted. No code change ships.
+
+### THE FLOOR
+
+Item 3191's measured split on this fixture: about 48 ms to iterate the in-set and the out-set per vertex, plus ~48 to
+read `w` on both sides, at the 1.6M-edge `E` scale. `F` is a quarter of the edges, but the per-vertex set lookups
+still run for all 200,000 middles, and both `Q`-start label tests stay. 165 is within ~1.2-1.7x of what the
+distribution must touch.
+
+### THE PROCESS FIX, RECORDED IN MEMORY
+
+This was the THIRD rung of this session written before the route was read: item 3193's EXISTS rung never ran, item
+3197's edge aggregate duplicated item 3014, and this one duplicated item 3128. Each time the reader would have
+answered in seconds. `rung-precedence-decides-speed` now states the rule: the FIRST step of pricing a GQL census row
+is `compileLinear` on the exact query. A held slot means the lever is that rung's implementation, or the row is at
+its floor.
+
+GATES. No code change; `bun run fmt:check` 0.
+
 ## Item 3206: SHIPPED (~8.4x warm, TS GQL) + a NEW GQL census — item 3138 / 3194's one-hop cross-compare count takes `AND`ed conjuncts reading ONE end, as per-vertex GATES (`gatedCompareOf` / `applyGates`, `hop-compare-count.ts`): `MATCH (a:P)-[:E]->(b) WHERE a.n < b.n AND b.k = 1 RETURN count(*)` 211-213 ms -> 25-26 warm (cold 288-299 -> 268-275: the first ask declines by the CSR second-ask policy), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gql-census-3206.ts`
 
 ### THE CHANGE
@@ -134201,7 +134229,7 @@ tally, unchanged.
 
 ```text
     205.3 / 244.5   C2 hop cross compare AND far key            TAKEN here (25)
-    172.4 / 179.2   E2 two-hop sum(r.w + s.w)                   OPEN
+    172.4 / 179.2   E2 two-hop sum(r.w + s.w)                   PRICED item 3207 (item 3128's rung, near floor)
      81.9 / 75.7    A1 sum(a.n) / count(*)                      OPEN
      81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             OPEN
      80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   OPEN
