@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3242: SHIPPED (~20x, TS GQL) — an UNGROUPED aggregating RETURN delivers exactly ONE row, so its own `ORDER BY` (fault-free keys), a literal `LIMIT n >= 1` and `SKIP 0` are dropped (new pass `dropOneRowPage`, after `dropVacuousPage`; PASSES 32): `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c ORDER BY c` 196-221 ms -> 9.1-10.7, `… LIMIT 1` 201-202 -> 9.1-9.5, the bare count's ~10, at 200,000 nodes / fanout 8; identical answers. Census 3234's rows W9 / W10
+
+### WHY IT CANNOT CHANGE THE ANSWER
+
+The RETURN is ONE row when it is not `*`, has no GROUP BY / HAVING, and every item carries an aggregate (an item
+without one is an implicit group key). That holds whether or not anything matched. One row cannot be reordered, and
+`LIMIT n >= 1` / `SKIP 0` keep it.
+
+Unlike `oneOrderFreeRow`, which guards a sort IN FRONT of the aggregation, this sort runs AFTER it over the one row,
+so every aggregate (`collect` included) qualifies. The keys must be `faultFreeSortKey` (a variable or one property
+read), so dropping them skips nothing that could raise.
+
+Kept, because they can change the answer: `LIMIT 0`, `SKIP n >= 1` (both empty the result), and a PARAMETER bound.
+
+### FOUR GUARD TESTS RE-PINNED, NOT WEAKENED
+
+Four detector tests asserted that a rung's skip/limit/orderBy guard declines a windowed count:
+
+- `last-route-detectors` (shortest endpoint count);
+- `chain-level-detectors` (`chainStarCount`);
+- `var-length-count-detector`;
+- `multi-hop-aggregate-shape`.
+
+This pass removes those windows first, so the guard was no longer reached (memory note:
+rung-precedence-hides-the-code-under-test). Each now uses a window the pass KEEPS (`ORDER BY n + 0`, `LIMIT 0`,
+`SKIP 1`, `OFFSET 1`), so the same guard is still what declines.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                          PRE warm / cold         POST warm / cold
+    count(*) AS c ORDER BY c, two hops   195.9/307.0 220.5/294.5   10.7/241.1  9.1/239.7
+    count(*) AS c LIMIT 1, two hops      201.8/277.8 201.4/281.5    9.1/247.6  9.5/234.9
+    count(*), two hops            (ctl)    9.4/235.3  10.2/263.0   10.1/246.0  9.7/262.5
+```
+
+### TEETH (`packages/gql/src/one-row-page.test.ts`, new, 10 tests)
+
+- Five cases against the same page with a COMPUTED key (`c + 0`) and PARAMETER bounds, which the pass keeps:
+  - ORDER BY;
+  - LIMIT 1;
+  - SKIP 0 with LIMIT 5;
+  - `collect` + `max` sorted DESC;
+  - an empty match with LIMIT 1.
+- Four declines: LIMIT 0, SKIP 1, a grouped RETURN, a computed key.
+- LIMIT 0 and SKIP 1 still answer `[]`.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| a computed key dropped    | 6        |
+| LIMIT 0 dropped           | 2        |
+| any SKIP dropped          | 2        |
+| a grouped RETURN admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9358 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3241: SHIPPED (~18-105x, TS GQL) + a wrapped-aggregate census batch — item 3210's split takes ANY lone wrapped aggregate when the MATCH walks an EDGE: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1` 1640-1663 ms -> 15.7-16.2 (bare `avg(c.n)`'s 15.5-17.9), `sum(c.n) * 2` 1664-1707 -> 14.8-16.0, `count(DISTINCT c) + 1` 2072-2196 -> 67-68, one-hop `sum(b.n) * 2` 284-289 -> 15.4-15.7, at 200,000 nodes / fanout 8; identical answers
 
 ### WHY THE NODE-ONLY CASE STAYS OUT
@@ -134196,9 +134253,9 @@ the same aggregate value.
      998.4  CASE WHEN count(*) > 0 THEN 1 ELSE 0 END  OPEN (CASE is outside the split's whitelist)
      620.0  min(2) over two hops                      OPEN (a constant min / max / avg: the value itself, or null)
      280.9  sum(b.n) * 2, one hop                     TAKEN here (15)
-     197.1  RETURN count(*) AS c ORDER BY c           OPEN (ORDER BY over ONE ungrouped row)
+     197.1  RETURN count(*) AS c ORDER BY c           TAKEN item 3242 (9.9)
      192.0  count(r) over two hops                    OPEN (a bound edge is never null: count(*))
-     188.9  RETURN count(*) AS c LIMIT 1             OPEN (LIMIT n >= 1 over one ungrouped row)
+     188.9  RETURN count(*) AS c LIMIT 1             TAKEN item 3242 (9.3)
     46.5 / 40.2  avg(1) / max(2) over a hop           (a constant aggregate, the one-hop form of min(2))
     < 21    count(1), count(b), count(a), WITH count * 2, count = 0, coalesce(count), max - min
 ```

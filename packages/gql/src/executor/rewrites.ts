@@ -151,6 +151,7 @@ import {
   detectNodeDistinctProjection,
   detectNodeProjection,
 } from './node-scan.js';
+import { dropOneRowPage } from './one-row-page.js';
 import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional-hop.js';
 import {
   outputColumnSorts,
@@ -3252,6 +3253,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   foldLabelTestsIntoPatterns,
   dropVacuousQuantifier,
   dropVacuousPage,
+  // Item 3242: an ungrouped aggregating RETURN's own ORDER BY / LIMIT n >= 1 / SKIP 0, over its one row.
+  dropOneRowPage,
   // `dropUnreadEdgeVar` runs BEFORE `dropUnreadPathVar` for the same composition reason as the
   // entry below: the path-variable pass refuses on nothing the edge pass creates, but a pattern can
   // carry BOTH an unread `p` and an unread `r`, and only this order drops both in one compile. Each

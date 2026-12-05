@@ -170,7 +170,9 @@ describe('detectShortestEndpointCount — ANY SHORTEST with a BOUNDED quantifier
   });
 
   it('DECLINES a window on the count', () => {
-    for (const suffix of ['ORDER BY n', 'LIMIT 1', 'SKIP 1']) {
+    // Item 3242 drops a one-row aggregate's ORDER BY / LIMIT n>=1 / SKIP 0 before any detector, so these windows are
+    // ones it KEEPS (a computed key, LIMIT 0, SKIP 1): the guard under test must still be what declines.
+    for (const suffix of ['ORDER BY n + 0', 'LIMIT 0', 'SKIP 1']) {
       expect(routes(`${SHORTEST} ${suffix}`).shortestEndpointCount).toBeNull();
     }
   });

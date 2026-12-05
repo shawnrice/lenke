@@ -121,8 +121,9 @@ describe('item 2616: detectMultiHopAggregate', () => {
   });
 
   test('PAGING and a sort on an INPUT expression each refuse', () => {
-    expect(fires(`${HOP}RETURN max(b.k) AS m, min(b.k) AS n OFFSET 0`)).toBe(false);
-    expect(fires(`${HOP}RETURN max(b.k) AS m, min(b.k) AS n ORDER BY m LIMIT 1`)).toBe(false);
+    // Item 3242 drops OFFSET 0 / LIMIT 1 on a one-row aggregate first, so these pages are ones it keeps.
+    expect(fires(`${HOP}RETURN max(b.k) AS m, min(b.k) AS n OFFSET 1`)).toBe(false);
+    expect(fires(`${HOP}RETURN max(b.k) AS m, min(b.k) AS n ORDER BY m LIMIT 0`)).toBe(false);
 
     // `sortsOnOutputOnly`: an `ORDER BY` naming the aggregate EXPRESSION rather than its output
     // alias refuses, because the synthesised return drops the sort.

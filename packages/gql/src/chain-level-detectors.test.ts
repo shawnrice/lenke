@@ -149,7 +149,9 @@ describe('detectChainStarCount — two segments minimum', () => {
   });
 
   it('DECLINES a count under a WINDOW, reaching the skip/limit/orderBy guard', () => {
-    for (const suffix of ['LIMIT 1', 'SKIP 1', 'ORDER BY n']) {
+    // Item 3242 drops a one-row aggregate's ORDER BY / LIMIT n>=1 / SKIP 0 before any detector, so these windows are
+    // ones it KEEPS (a computed key, LIMIT 0, SKIP 1): the guard under test must still be what declines.
+    for (const suffix of ['LIMIT 0', 'SKIP 1', 'ORDER BY n + 0']) {
       expect(routes(`${C3} RETURN count(*) AS n ${suffix}`).chainStarCount).toBeNull();
     }
   });

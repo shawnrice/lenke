@@ -176,7 +176,8 @@ describe('detectVarLengthCount — declines, each naming the guard it reaches', 
   });
 
   it('DECLINES an ORDER BY, which the projection guard refuses alongside the count column', () => {
-    const text = 'MATCH (a:P)-[:E]->{1,2}(x:P) RETURN count(*) AS c ORDER BY c';
+    // Item 3242 drops a plain `ORDER BY c` on a one-row aggregate first, so the key is COMPUTED (kept).
+    const text = 'MATCH (a:P)-[:E]->{1,2}(x:P) RETURN count(*) AS c ORDER BY c + 0';
     const compiled = routes(text);
 
     expect(compiled.varLengthCount).toBeNull();
