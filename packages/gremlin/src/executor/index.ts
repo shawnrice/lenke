@@ -135,6 +135,7 @@ import {
   constantSumSplit,
   groupCountTailSplit,
   labelDedupeCountSplit,
+  localCountSumSplit,
   reducerIsSplit,
   skipCountSplit,
 } from './skip-count.js';
@@ -4669,6 +4670,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   reducerIsSplit(planned, run, graph) ??
   // Item 3230: distinct labels as the size of the label groupCount.
   labelDedupeCountSplit(planned, run, graph) ??
+  // Item 3266: a sum of per-traverser counts, as the counted walk (an empty prefix answers null).
+  localCountSumSplit(planned, run, graph) ??
   // Item 3253: a groupCount followed by stream-only steps, as the groupCount's route then the tail.
   groupCountTailSplit(planned, run, graph) ??
   // Item 3188: a one-hop walk's last n traversers, read backwards.

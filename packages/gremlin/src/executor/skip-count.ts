@@ -289,3 +289,60 @@ export const groupCountTailSplit = (
     return undefined;
   }
 };
+
+/**
+ * Item 3266: `<pure prefix>.local(<pure body>.count()).sum()` is `<prefix>.<body>.count()` when the prefix yields
+ * anything: `local(X.count())` emits exactly ONE number per traverser (X's count from it, 0 included), and summing those
+ * counts the `X` results over the whole prefix, an integer, so the sum is exact. An EMPTY prefix differs (probed: the
+ * `sum` of nothing is `[null]`, the count `[0]`), so a zero total asks `<prefix>.count()` which of the two it is. Both
+ * runs go through `run`, where the count rungs answer them. `out().local(out().count()).sum()` read 908 ms (200,000
+ * vertices / fanout 8). A raising prefix or body declines, so the generic path raises its own error.
+ */
+export const localCountSumSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const local = steps.at(-2);
+  const sum = steps.at(-1);
+  const prefix = steps.slice(0, -2);
+
+  if (
+    plan.readsPath ||
+    prefix.length === 0 ||
+    local?.kind !== 'local' ||
+    !bare(local, ['plan', 'memo']) ||
+    sum?.kind !== 'sum' ||
+    !bare(sum) ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  const inner = local.plan.steps;
+  const counted = inner.at(-1);
+  const body = inner.slice(0, -1);
+
+  if (counted?.kind !== 'count' || !bare(counted) || body.length === 0 || !pure(body)) {
+    return undefined;
+  }
+
+  try {
+    const [total] = [...run(planOf([...prefix, ...body, COUNT]), graph)];
+
+    if (typeof total !== 'number' || !Number.isSafeInteger(total)) {
+      return undefined;
+    }
+
+    if (total > 0) {
+      return [total];
+    }
+
+    const [n] = [...run(planOf([...prefix, COUNT]), graph)];
+
+    return typeof n === 'number' ? [n === 0 ? null : 0] : undefined;
+  } catch {
+    return undefined;
+  }
+};

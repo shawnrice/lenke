@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3266: SHIPPED (>1000x, TS Gremlin) — `<pure prefix>.local(<pure body>.count()).sum()` is `<prefix>.<body>.count()`, with an EMPTY prefix answering `[null]` (`localCountSumSplit`, `skip-count.ts`, in `wholePlanShortcut`): `out().local(out().count()).sum()` 857-969 ms -> 0.1 (968-989 -> 88-98 cold), at 200,000 vertices / fanout 8; identical answers. Probe 7's row W10
+
+### WHY IT IS THE SAME SUM
+
+`local(X.count())` emits exactly ONE number per traverser: X's count from it, 0 included. Summing those counts the `X`
+results over the whole prefix, which is an integer, so the sum is exact.
+
+The empty prefix DIFFERS (probed): the `sum` of nothing is `[null]` and the count is `[0]`. So the split runs
+`<prefix>.<body>.count()`, and when that total is 0 it asks `<prefix>.count()` which case it is:
+
+- an empty prefix answers `[null]`;
+- a body counting 0 everywhere answers `[0]`.
+
+Both runs go through `run`, where the count rungs answer them. A raising prefix or body declines, so the generic path
+raises its own error.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                     PRE warm / cold        POST warm / cold
+    out().local(out().count()).sum()               968.5/968.4 856.9/988.6   0.1/97.6 0.1/87.7
+    out().groupCount().by(k).unfold().count() (ctl)  34.6/223.6  31.9/211.1  33.7/229.4 33.8/227.1
+```
+
+### TEETH (`local-count-sum.test.ts`, new, 8 tests)
+
+- Six shapes, each comparing the split's OWN value with an `identity()`-before-`sum` oracle:
+  - a hop;
+  - `both` over self-loops;
+  - a filtered body;
+  - a `hasLabel` head with an `in` `values` body;
+  - an EMPTY prefix (`null`);
+  - a body counting 0 everywhere (`0`).
+- A pin that the empty and zero cases really differ.
+- Declines: a non-count body, an empty body, a path tail, and an impure prefix.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| the empty prefix as 0               | 1        |
+| the zero total as null              | 1        |
+| the body dropped (the prefix count) | 5        |
+| the count body not required         | 1        |
+| an empty body admitted              | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8991 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3265: SHIPPED (~38x, TS Gremlin) + a seventh spelling probe — `<vertex hops>.outE|inE|bothE(T).has|hasKey|hasNot(…)….[inV|outV|otherV].count()` is walk weights times each reached vertex's passing adjacent edges, tallied in ONE edge scan (`edgeFilterWalkCount`, `edge-filter-walk-count.ts`, in the `degreeWhereCount` chain): `out().outE().has(w, gt(3)).count()` 4678-4686 ms -> 121-123 (4492-4506 -> 487-488 cold), at 200,000 vertices / fanout 8; identical counts. Probe 7's row W16
 
 ### WHY IT IS THE SAME COUNT
@@ -134210,7 +134257,7 @@ The edge tests are each step's own: `has(k, p)` uses the predicate, `has(k)` nor
 
 ```text
    4656.4  out().outE().has(w, gt(3)).count()              TAKEN here (121-123)
-    907.9  out().local(out().count()).sum()                OPEN (Σ walks · out-degree)
+    907.9  out().local(out().count()).sum()                TAKEN item 3266 (0.1)
     635.7  out().optional(values(k)).count()               OPEN (one result per traverser either way: the hop count)
    < 70    E() has-count / sum, bothE.otherV sum, outE.has.inV count, inE count, within / multi-label has, coalesce
            values sum, union count, two-hop has mean, dedup values, outE values max, degree-where sum, both dedup
