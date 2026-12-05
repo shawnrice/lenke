@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3255: SHIPPED (~17x, TS Gremlin) — `values(k).is(P)` (one key, both bare) is normalized to `has(k, P).values(k)` (`normalizeValuesIsToHas`, `values-is-has.ts`, outermost in `normalizePlanForRun`), so item 3155's walk-count fold gate takes it: `V().out(E).values(n).is(gt(100)).sum()` 257-267 ms -> 13-18 (287-300 -> 207 cold), at 200,000 vertices / fanout 8; identical answers. Probe 4's row T14
+
+### WHY IT IS THE SAME STREAM
+
+`values(k)` emits `props[k]` when the element carries `k`, and `is(P)` keeps that value when `matches(P, value)`.
+`has(k, P)` keeps the element when `matches(P, props[k])`, and the `values(k)` after it emits the same `props[k]`
+only when `k` is present. On a MISSING key `has` may keep the element (a `neq` matches `undefined`), but `values(k)`
+then emits nothing, as the original did.
+
+- Several `is` steps fold one at a time.
+- A non-element frontier (`inject`) raises the same error either way.
+- A path-reading plan is refused, because the step positions differ.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold          POST warm / cold
+    out().values(n).is(gt(100)).sum()        256.8/287.2 266.5/300.3   17.6/206.9 12.7/206.8
+    out().values(n).math(_ * 2).max() (ctl)   10.4/203.6  10.3/217.8   10.1/235.3 10.6/196.6
+```
+
+### TEETH (`values-is-has.test.ts`, new, 8 tests)
+
+- Six shapes against an `identity()` between `values` and `is` (not folded):
+  - a hop sum;
+  - `neq` over missing keys and stored nulls;
+  - `within(null, string, number)`;
+  - two `is` folds then a count;
+  - an edge `max`;
+  - an `E()` start.
+- An injected frontier raises the same error either way.
+- Declines: two keys, and a path reader.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| `has` keyed on the wrong key | 4        |
+| the `is` dropped             | 5        |
+| the path guard off           | 1        |
+| multi-key admitted           | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8860 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3254: SHIPPED (>1000x, TS Gremlin) — items 3220 / 3222's map-before-count pass admits a `project` with a DEGREE-count `by` (`by(<vertex hops>.count())`) on a VERTEX frontier: `V().out(E).project(d).by(out(E).count()).count()` 972-1005 ms -> 0.0-0.1 (1058-1078 -> 1.9 cold), at 200,000 vertices / fanout 8; identical counts. Probe 4's row T7
 
 ### WHY THE COUNT IS UNCHANGED
@@ -134236,7 +134279,7 @@ The `plan.readsPath` guard is EQUIVALENT on reachable plans, because every path-
 ```text
     978.7  out().project(d).by(out().count()).count()        TAKEN item 3254 (0.1)
     490.9 / 488.6 / 469.9 / 476.9  groupCount + tail rows      TAKEN here (32-35)
-    271.7  out().values(n).is(gt(100)).sum()                 OPEN (a value-filtered hop sum)
+    271.7  out().values(n).is(gt(100)).sum()                 TAKEN item 3255 (13-18)
     146.9  out().aggregate(x).cap(x).unfold().count()        OPEN
     < 52   group().by(k).by(sum), order().by(n).limit, project by keys, sideEffect, math max, group count, dedup counts
 ```

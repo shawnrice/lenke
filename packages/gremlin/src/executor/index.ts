@@ -140,6 +140,7 @@ import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { unionCountSplit, unionSumSplit } from './union-count-split.js';
+import { normalizeValuesIsToHas } from './values-is-has.js';
 import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
@@ -3143,7 +3144,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                 normalizeFlatMapInline(
                                   normalizePureSideEffect(
                                     normalizeBarrierBeforeReducer(
-                                      normalizeFoldLocalReducer(normalizeOrderBeforeReducer(plan)),
+                                      normalizeFoldLocalReducer(
+                                        normalizeOrderBeforeReducer(normalizeValuesIsToHas(plan)),
+                                      ),
                                     ),
                                   ),
                                 ),
