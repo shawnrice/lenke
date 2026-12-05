@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3213: PRICED, DEFERRED — census 3206's A2 `MATCH (a:Q)-[:F]->(b:P) RETURN avg(b.n - a.n)` (73 ms) is `hopAggregate`'s projection evaluating an argument that reads BOTH ends; its far-only twin `avg(b.n)` reads 22 on the same route. The lever sits in item 1446 / 1447 / 1636's megamorphism-sensitive row builder, so it is recorded with its evidence rather than rushed. Census 3206 is EXHAUSTED
+
+### THE ROUTE AND THE GAP
+
+The route reader gives `hopAggregate`. `detectHopAggregate` hands the argument to the hop projection as a synthetic
+`RETURN <arg> AS ' hopagg'` and folds that column, so the 51 ms gap is how the projection evaluates `b.n - a.n`
+against `b.n` alone. Measured alone, warm (median of 3):
+
+```text
+    A2  avg(b.n - a.n)       73.3
+    Q1  avg(b.n)             21.3-22.1   same hop, a far-only argument
+    Q2  count(*)             14.6        same hop
+```
+
+### WHY IT IS DEFERRED, NOT TAKEN
+
+`hop-projection.ts`'s row builder is the site that items 1446 / 1447 / 1635 / 1636 measured in depth:
+
+- item 1446 found megamorphism worth 104.9 ns/row;
+- item 1447 BUILT a specialized row builder and REVERTED it (-4.8% / +0.7%), because one dispatch site holding two
+  closures went polymorphic;
+- item 1636 shipped it at 1.19-1.43x by giving the specialization its own `return`.
+
+A cross-end arithmetic arm (`a.p ± b.q`, read with `propOf` on both bound vertices) would be one more closure on that
+same site. The rule recorded there applies: it needs its own sibling `return` and an isolated A/B (one shape per
+process). A dedicated rung instead would need a compile-time gate ahead of `hopAggregate`, which `runLinear` consults
+early.
+
+Either is a full item. The open target: a cross-end `a.p ± b.q` argument under `avg` / `sum` / `min` / `max` over one
+hop, priced at ~3.3x against the far-only arm.
+
+Census 3206 is now exhausted: every OPEN row is taken, priced at its floor, or deferred here.
+
+GATES. No code change (census rows Q1-Q4 kept in `packages/native/gql-census-3206.ts`). `bun run fmt:check` 0.
+
 ## Item 3212: SHIPPED (~1.15x warm, ~1.4x cold, TS GQL) — item 2992's edge-key grouped count (`detectEdgeKeyGroupedCount`) reads a plain `r.p` key straight off the edge and, under a live START label, walks that label's bucket's typed edges instead of every edge of the type: `MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*)` 72-74 ms -> 58-66 warm (101-119 -> 76-81 cold), at 200,000 vertices / fanout 8; identical rows. Census 3206's E1 row (route reader: `chainGroupedFoldLevels`, item 2992's rung). A third lever was REFUTED
 
 ### THE LEVERS, ONE AT A TIME (each re-timed)
@@ -134490,7 +134525,7 @@ tally, unchanged.
      81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             TAKEN item 3208 (20)
      80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   TAKEN item 3211 (5)
      73.2 / 72.5    E1 e.w grouped count (one hop)              TAKEN item 3212 (62; edge reads are the floor)
-     72.2 / 76.6    A2 avg(b.n - a.n) over a hop                OPEN
+     72.2 / 76.6    A2 avg(b.n - a.n) over a hop                DEFERRED item 3213 (row-builder megamorphism; ~3.3x lever)
      63.2 / 140.5   W1 WITH a.k AS k WHERE k > 50 count        TAKEN item 3209 (5)
      34.4 / 40.9    P1 ORDER BY n DESC SKIP 10 LIMIT 10
     < 30            upper STARTS WITH, vl {2,2} sum, two-hop cycle, hop ORDER BY far LIMIT, vl {1,3} DISTINCT,
