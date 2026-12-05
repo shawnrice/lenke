@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3281: SHIPPED (~7x, TS Gremlin) — item 3087's weighted grouped fold takes a `T.label` / `T.id` key (a token by, or a by of one bare `label()` / `id()` step), read through `evalBy` itself (`weightedKeyOf` in `index.ts`; `groupOverWeighted` takes a key function): `out().group().by(label).by(values(n).sum())` 465-478 ms -> 67-68 (600-633 -> 335-337 cold), at 200,000 vertices / fanout 8; identical maps, bucket order included. Probe 8's row X7
+
+### WHY IT IS THE SAME MAP
+
+Item 3087 folds each reached vertex ONCE with its walk count, in the generic first-seen order. It needed only a key
+that is a function of the vertex alone, and took property keys. A label or id key is one too. It is read through the
+generic step's own `evalBy`, so whatever `T.label` yields for a MULTI-LABEL vertex is the generic answer by
+construction, and the fixture has multi-label vertices.
+
+`groupOverWeighted` now takes either a property name or a key function, and `NO_VALUE` drops the element exactly as an
+absent property does. Both spellings were slow before:
+
+- `by(T.label)`: 410.6 ms;
+- `by(label())`: 432.3 ms.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                      PRE warm / cold        POST warm / cold
+    out().group().by(label).by(values(n).sum())    477.8/599.5 465.3/633.2   66.6/336.8 67.5/334.9
+    out().group().by(k).by(values(n).max()) (ctl)   52.2/233.7  50.0/247.8   51.4/265.0 50.5/245.0
+```
+
+### TEETH (`weighted-token-key.test.ts`, new, 19 tests)
+
+- 16 combinations of four key spellings by four reducers, each comparing the ROUTE's own map with an
+  `identity()`-between-hops oracle as entry arrays:
+  - keys: `T.label`, `label()`, `T.id`, `id()`;
+  - reducers: `sum`, `count`, `max`, `mean`.
+- A GATE test on the exported `weightedKeyOf`: the route choice is answer-equivalent, because the fused walk answers a
+  declined key too, so only a gate test can see it.
+- A non-vacuity pin.
+- A longer key traversal agrees via the fused walk.
+
+| Mutant                                 | Failures                                                      |
+| -------------------------------------- | ------------------------------------------------------------- |
+| the key function returns the id always | 8                                                             |
+| token keys never admitted              | 1 (the gate test)                                             |
+| a longer traversal admitted            | 1 (the gate test)                                             |
+| `NO_VALUE` not dropped                 | 42, across `fused-hop-chain-group.test.ts`'s absent-key cases |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9036 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3280: SHIPPED (>1000x, TS Gremlin) — `<pure prefix ending on EDGES>.bothV().count()` is twice `<prefix>.count()` (`bothVCountSplit`, `skip-count.ts`, in `wholePlanShortcut`): `outE().bothV().count()` 189-211 ms -> 0.1 (210-217 -> 2.1-2.2 cold), at 200,000 vertices / fanout 8; identical counts. Probe 8's row X4
 
 ### WHY IT IS THE SAME COUNT (probed)
@@ -134293,7 +134337,7 @@ The split declines when:
 ```text
    5413.7  out().coalesce(out().values(n), constant(0)).sum()       TAKEN here (6.6-6.8)
     549.3  out().local(out().values(n).sum()).sum()                 TAKEN item 3279 (6.6-7.0)
-    424.3  out().group().by(label).by(values(n).sum())              OPEN (a label key on the fused group)
+    424.3  out().group().by(label).by(values(n).sum())              TAKEN item 3281 (67-68)
     405.4  outE().bothV().dedup().count()                           OPEN
     241.3  outE().bothV().count()                                   TAKEN item 3280 (0.1)
    < 57    repeat times sum / emit count, skip count, order range page, dedup fold count(local), optional sum,

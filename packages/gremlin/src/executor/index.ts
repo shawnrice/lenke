@@ -126,6 +126,7 @@ import { reachableDedupCount } from './reachable-dedup-count.js';
 import { repeatEmitCount } from './repeat-emit-count.js';
 import type { RunContext } from './runtime.js';
 import {
+  evalBy,
   keyToBy,
   newContext,
   planReadsPath,
@@ -3945,6 +3946,32 @@ const GROUP_REDUCERS: ReadonlySet<string> = new Set(['sum', 'max', 'min', 'mean'
  * far ELEMENTS. `groupOverWalk` keeps `groupStep`'s rules.
  */
 /** EXPORTED FOR ITS OWN TEST: a route choice is answer-equivalent, so only a gate test can see a mutant in it. */
+/**
+ * Item 3281: the key item 3087's weighted fold reads: a property name, or for a `T.label` / `T.id` key (a token by,
+ * or a by of one bare `label()` / `id()` step) the element's own `evalBy`, so the key is the generic step's to the
+ * bit. Anything else is `undefined` (the fused walk keeps it).
+ */
+/** EXPORTED FOR ITS OWN TEST: a route choice is answer-equivalent (the fused walk answers a declined key too). */
+export const weightedKeyOf = (
+  keyBy: By,
+  graph: Graph,
+  ctx: RunContext,
+): string | ((element: unknown) => unknown) | undefined => {
+  if (keyBy.kind === 'key') {
+    return keyBy.key;
+  }
+
+  const [only] = keyBy.kind === 'traversal' ? keyBy.plan.steps : [];
+  const tokenLike =
+    (keyBy.kind === 'token' && (keyBy.token === 'label' || keyBy.token === 'id')) ||
+    (keyBy.kind === 'traversal' &&
+      keyBy.plan.steps.length === 1 &&
+      (only.kind === 'label' || only.kind === 'id') &&
+      bareStep(only));
+
+  return tokenLike ? (element) => evalBy(keyBy, element, graph, ctx) : undefined;
+};
+
 export const fusedHopChainGroup = (
   plan: Plan,
   graph: Graph,
@@ -4000,14 +4027,16 @@ export const fusedHopChainGroup = (
 
   // Item 3087: a PROPERTY key over a plain vertex-hop chain folds each reached vertex ONCE with its walk count
   // (item 2950's `groupOverWeighted`, exact or `undefined`), in generic first-seen order; the walk answers otherwise.
-  const head = keyBy.kind === 'key' ? headOf(plan.steps) : undefined;
+  // Item 3281: a `T.label` / `T.id` key too (token or bare `label()` / `id()` traversal), read through `evalBy` itself.
+  const weightedKey = weightedKeyOf(keyBy, graph, ctx);
+  const head = weightedKey === undefined ? undefined : headOf(plan.steps);
   const hops = head === undefined ? undefined : hopsOf(plan, head.next);
   const weighted =
-    head === undefined || hops === undefined || keyBy.kind !== 'key'
+    head === undefined || hops === undefined || weightedKey === undefined
       ? undefined
       : groupOverWeighted(
           orderedWalkWeights(graph, head.label, hops),
-          keyBy.key,
+          weightedKey,
           read.keys[0],
           reduce.kind as GroupReducerKind,
         );
