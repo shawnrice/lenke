@@ -95,8 +95,7 @@ describe('the depth-1 simplePath rewrite', () => {
     // A multi-key or keyless `values` is a different projection shape.
     same(traversal(V(), out('E'), simplePath(), values('n', 'k')));
     same(traversal(V(), out('E'), simplePath(), values()));
-    // Anything else trailing.
-    same(traversal(V(), out('E'), simplePath(), count()));
+    // Anything else trailing (item 3226 admitted a bare `count()`: see the test below).
     same(traversal(V(), out('E'), simplePath(), limit(9)));
     // `V(id, …)` enumerates a given set rather than the whole graph.
     same(traversal(V('a'), out('E'), simplePath()));
@@ -118,6 +117,24 @@ describe('the depth-1 simplePath rewrite', () => {
     same(traversal(V(), out('E'), simplePath(), values('n'), values('n')));
     // And a plan with no simplePath at all.
     same(traversal(V(), out('E'), values('n')));
+  });
+});
+
+describe('a trailing bare count (item 3226)', () => {
+  it('is rewritten, and counts the hop minus its self-loops', () => {
+    const g = fixture();
+
+    for (const [kind, hop] of [
+      ['out', out('E')],
+      ['in', in_('E')],
+    ] as const) {
+      const p = traversal(V(), hop, simplePath(), count());
+      const rewrittenPlan = normalizeDepth1SimplePath(p);
+
+      expect(rewrittenPlan.steps.map((s) => s.kind)).toEqual(['V', 'as', kind, 'where', 'count']);
+      expect(rewrittenPlan.readsPath).toBe(false);
+      expect(toArray(p, g)).toStrictEqual([2]);
+    }
   });
 });
 

@@ -3159,8 +3159,13 @@ export const normalizeDepth1SimplePath = (plan: Plan): Plan => {
     return plan;
   }
 
-  // Only a single-key `values` may trail, which is the bound `tagged-hop-values` itself has.
-  if (proj !== undefined && (proj.kind !== 'values' || proj.keys.length !== 1)) {
+  // Only a single-key `values` may trail, which is the bound `tagged-hop-values` itself has. Item 3226: or a bare
+  // global `count()`: the rewrite keeps exactly the non-self-loop hops, whatever follows.
+  if (
+    proj !== undefined &&
+    (proj.kind !== 'values' || proj.keys.length !== 1) &&
+    !(proj.kind === 'count' && bareStep(proj))
+  ) {
     return plan;
   }
 

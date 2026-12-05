@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3226: SHIPPED (~46x warm, ~2.2x cold, TS Gremlin) — item 1912's depth-1 `simplePath` rewrite (`normalizeDepth1SimplePath`) admits a trailing bare `count()`: `V().out(E).simplePath().count()` 385-397 ms -> 8.4-8.5 warm (418-432 -> 186-203 cold), at 200,000 vertices / fanout 8; identical counts. Probe 2's row R16
+
+### THE CHANGE
+
+At depth one, `simplePath` keeps the hops whose far end is not the near end. The rewrite spells that as
+`V().as(t).<hop>.where(neq(t))`. The trailing step was limited to a single-key `values`, and its test even pinned
+`simplePath().count()` as REFUSED (no reason given: it sat under "anything else trailing"). A count of the kept hops
+is the same count whatever spelling keeps them, so a bare global `count()` is now admitted. That line of the test
+now asserts the rewrite. The length gate (item 1912's five-and-six-step mutant) and every other refusal are
+unchanged.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                       PRE warm / cold        POST warm / cold
+    out().simplePath().count()       385.4/432.4 396.8/417.6   8.5/202.8  8.4/186.3
+    out().values(n).sum()      (ctl)   5.3/194.7   5.3/219.0   5.1/184.5  5.0/189.0
+```
+
+### TEETH (`packages/gremlin/src/executor/simple-path-normalize.test.ts`, 1 test added, 27 in all with `plan-reads-path.test.ts`)
+
+- `out` and `in` with a trailing count are rewritten to `[V, as, <hop>, where, count]` with `readsPath` false, and
+  count 2 on the self-loop fixture.
+- A trailing `limit` stays refused.
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| `count` not admitted       | 1        |
+| any trailing step admitted | 1        |
+
+A `count(local)` is refused by `bareStep`, but no test covers it; it is recorded here as unguarded.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8800 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3225: SHIPPED (~13.5x warm, ~3x cold, TS Gremlin) — `V()[.hasLabel(L)]<vertex hops>.choose(<vertex filters>, A, B).sum()`, with each arm a safe-integer `constant` or a one-key `values(k)`, as a WEIGHTED sum over the reached vertices (`chooseArmSum`, new `choose-arm-sum.ts`, after item 3186's `chooseConstantSum`): `V().out(E).choose(has(k), values(n), constant(0)).sum()` 708-716 ms -> 52-53 warm (751-765 -> 228-252 cold), at 200,000 vertices / fanout 8; identical sums. Probe 2's row R8
 
 ### THE CHANGE
@@ -134288,7 +134323,7 @@ splicing it keeps the same elements in the same order. Item 2047 had unwrapped o
     696.4  out().values(n).order().sum()                        OPEN (dropping the sort re-associates a float sum)
     578.3  out().where(has(k, 1)).count()                       TAKEN here (3.4)
     460.4  E().elementMap().count()                             TAKEN item 3224 (0.0)
-    424.0  out().simplePath().count()                           OPEN
+    424.0  out().simplePath().count()                           TAKEN item 3226 (8.4)
     110.9  E().project(a).by(w).count()                         TAKEN item 3224 (0.0)
      82.2  E().properties(w).count()
      58.6  outE().properties(w).value().sum()                   (an edge-read floor row)
