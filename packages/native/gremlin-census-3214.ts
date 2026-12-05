@@ -5,6 +5,8 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  bothE,
+  otherV,
   barrier,
   tail,
   range,
@@ -90,6 +92,10 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'B1 hasLabel(Q).bothE().otherV().dedup().count() (item 3153)',
+    () => t(V(), hasLabel('Q'), bothE('E'), otherV(), dedupe(), count()),
+  ],
   ['Q1 out().order().by(n).count()', () => t(V(), out('E'), order().by('n'), count())],
   ['Q2 out().values(n).order().count()', () => t(V(), out('E'), values('n'), order(), count())],
   ['Q3 out().values(n).order().max()', () => t(V(), out('E'), values('n'), order(), max())],

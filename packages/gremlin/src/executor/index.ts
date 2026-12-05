@@ -3197,6 +3197,7 @@ export const normalizeDirectedOtherV = (plan: Plan): Plan => {
 
   let changed = false;
   const next: Step[] = [];
+  const otherReadsPath = steps.some((s) => s.kind !== 'otherV' && stepReadsPath(s));
 
   for (const [i, step] of steps.entries()) {
     const prev = i === 0 ? undefined : steps[i - 1];
@@ -3209,7 +3210,14 @@ export const normalizeDirectedOtherV = (plan: Plan): Plan => {
      * `bothE` cannot fix; folding the pair needs no fixed end. `hasLabel(Q).bothE(E).otherV().dedup().count()` read
      * 436 ms, against the `both` rungs' ~4.
      */
+    //
+    // Item 3229: NOT when the plan reads the PATH. `bothE().otherV()` puts the EDGE into each path and `both()` does
+    // not, so the fold dropped it: `V().bothE(…).otherV().dedup().path()` lost every edge (a wrong answer the Gremlin
+    // differential fuzz found at seed 309401639). The `inV` / `outV` mapping below keeps the edge step, so it stays.
+    // `otherV` ITSELF sets `readsPath` (it reads the arrival edge), so the guard asks about every OTHER step: a first
+    // cut tested `plan.readsPath` and switched the fold off everywhere.
     if (
+      !otherReadsPath &&
       step.kind === 'otherV' &&
       prev?.kind === 'bothE' &&
       bareStep(prev, ['labels']) &&

@@ -17,6 +17,7 @@ import {
   hasLabel,
   id,
   otherV,
+  path,
   sum,
   toArray,
   traversal,
@@ -92,4 +93,20 @@ describe('bothE(T).otherV() is both(T) (item 3153)', () => {
       });
     }
   }
+});
+
+describe('NOT folded when the plan reads the PATH (item 3229)', () => {
+  const g = build();
+  // Ids, not objects: `toStrictEqual` calls every Vertex equal, so it could not see a dropped edge's place in a path.
+  const ids = (rows: unknown[]): string[][] =>
+    rows.map((p) => (p as { id: string }[]).map((el) => String(el.id)));
+
+  test('bothE(E).otherV().dedup().path() keeps the edges, as the tagged oracle does', () => {
+    const plan = traversal(V(), bothE('E'), otherV(), dedupe(), path());
+    const oracle = traversal(V(), bothE('E'), as_('e'), otherV(), dedupe(), path());
+    const got = ids(toArray(plan, g));
+
+    expect(got).toEqual(ids(toArray(oracle, g)));
+    expect(got.every((p) => p.length === 3)).toBe(true);
+  });
 });

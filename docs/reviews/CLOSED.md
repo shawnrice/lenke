@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3229: FIXED, A WRONG ANSWER (TS Gremlin) — item 3153's `bothE(T).otherV()` -> `both(T)` fold dropped the EDGES from a path: `V().bothE(…).otherV().dedup().path()` answered two-element paths `[v, u]` where the engine's own generic pipeline and the Rust engine answer `[v, e, u]`. The fold now declines when any step other than an `otherV` reads the path. Found by the Gremlin differential fuzz (seed 309401639) during item 3228's gates
+
+### THE CAUSE
+
+`bothE().otherV()` puts each edge into the traverser's path; `both()` does not. The other branch of
+`normalizeDirectedOtherV` maps `otherV` to `inV` / `outV` and KEEPS the edge step, so it never had this problem. The
+pair fold REMOVES it, and nothing checked whether a later step reads the path. Item 3153's test compared counts, sums
+and ids, which all agree, and no path.
+
+### THE GUARD, AND A FIRST CUT THAT WOULD HAVE UNDONE ITEM 3153
+
+The first cut tested `plan.readsPath`. `otherV` ITSELF sets `readsPath` (it reads the arrival edge), so every
+`bothE().otherV()` plan has it, and the guard switched the fold off EVERYWHERE. Item 3153's own unit test caught this.
+The guard is now `steps.some((s) => s.kind !== 'otherV' && stepReadsPath(s))`. Item 3153's row still reads 9.1 ms
+(`hasLabel(Q).bothE().otherV().dedup().count()`; it shipped at 9.7).
+
+### TEETH
+
+`both-e-other-v.test.ts` adds `bothE(E).otherV().dedup().path()` against the tagged oracle, comparing element IDS
+(memory: `toStrictEqual` calls every Vertex equal) and asserting three-element paths.
+
+| Mutant                                        | Failures (with `other-v-normalize.test.ts`) |
+| --------------------------------------------- | ------------------------------------------- |
+| the guard off (the shipped bug)               | 1                                           |
+| the guard on `plan.readsPath` (the first cut) | 1                                           |
+
+The failing seed passes now: 45 / 0 at `FUZZ_SEED=309401639`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8815 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3228: SHIPPED (>1000x / ~45x, TS Gremlin) + a third spelling probe — `<pure prefix>.<reducer>().is(P)…` runs `<prefix>.<reducer>()` through `run` and applies the `is` filters to what it emits (`reducerIsSplit`, `skip-count.ts`, in `wholePlanShortcut`): `V().out(E).count().is(gt(0))` 147-169 ms -> 0.1 warm (161-166 -> 1.8 cold), `out().values(n).max().is(gt(0))` 229-356 -> 5.4, at 200,000 vertices / fanout 8; identical answers
 
 ### WHY IT IS THE SAME ANSWER
@@ -137900,7 +137931,7 @@ forms.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8546 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3153: SHIPPED (~46x warm, TS Gremlin; an EQUIVALENT-SPELLING gap) — the PAIR `bothE(T).otherV()` is normalized to `both(T)`: `V().hasLabel(Q).bothE(E).otherV().dedup().count()` 440-450 ms -> 9.6-9.8 warm (cold 464-469 -> 419-427, the twin's own CSR-build cold), at 200,000 vertices / fanout 8, level with `both(E)`; identical answers, positionally. Census 3150's row. SUPERSEDES the "bothE refused" half of item 1921 (below)
+## Item 3153: SHIPPED (~46x warm, TS Gremlin; an EQUIVALENT-SPELLING gap) — the PAIR `bothE(T).otherV()` is normalized to `both(T)`: `V().hasLabel(Q).bothE(E).otherV().dedup().count()` 440-450 ms -> 9.6-9.8 warm (cold 464-469 -> 419-427, the twin's own CSR-build cold), at 200,000 vertices / fanout 8, level with `both(E)`; identical answers, positionally. Census 3150's row. SUPERSEDES the "bothE refused" half of item 1921 (below) **(Item 3229: the fold dropped edges from a `path()`; now guarded.)**
 
 ### WHY IT WAS SLOW
 
