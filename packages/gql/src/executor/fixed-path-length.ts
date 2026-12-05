@@ -29,10 +29,48 @@ const isPathLength = (expr: Expr, name: string): boolean =>
   expr.args[0].kind === 'var' &&
   expr.args[0].name === name;
 
+const SIZE_FNS = new Set(['size', 'cardinality']);
+
+/**
+ * Item 3303: `size(nodes(p))` / `size(edges(p))` (or `cardinality(…)`) of a FIXED pattern is its node / edge count:
+ * `nodes(p)` keeps a repeated node (probed: a self-loop walk `b->b->b` has three nodes) and `edges(p)` a repeated edge, so
+ * the sizes are exactly `segments + 1` and `segments`. Returns the offset from the hop count, or `undefined`.
+ */
+const sizeOfPathList = (expr: Expr, name: string): number | undefined => {
+  if (expr.kind !== 'func' || !SIZE_FNS.has(expr.name.toLowerCase()) || expr.args.length !== 1) {
+    return undefined;
+  }
+
+  const [inner] = expr.args;
+
+  if (
+    inner.kind !== 'func' ||
+    inner.args.length !== 1 ||
+    inner.args[0].kind !== 'var' ||
+    inner.args[0].name !== name
+  ) {
+    return undefined;
+  }
+
+  const fn = inner.name.toLowerCase();
+
+  if (fn === 'nodes') {
+    return 1;
+  }
+
+  return fn === 'edges' ? 0 : undefined;
+};
+
 /** `expr` with every `path_length(<name>)` replaced by `value`, or the SAME object when none occurs. */
 const substitute = (expr: Expr, name: string, value: number): Expr => {
   if (isPathLength(expr, name)) {
     return { kind: 'lit', value };
+  }
+
+  const offset = sizeOfPathList(expr, name);
+
+  if (offset !== undefined) {
+    return { kind: 'lit', value: value + offset };
   }
 
   // Item 3239: arrays nest (`arith.tail` holds `[op, expr]` pairs), so descend into every array, not just one level.

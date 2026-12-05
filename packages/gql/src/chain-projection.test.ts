@@ -201,7 +201,10 @@ describe('the rung fires for its own shape and not for its neighbours', () => {
     const chain = 'MATCH p = (a:L)-[:R]->(b)-[:R]->(c)-[:R]->(d)';
 
     expect(takesRung(`${chain} RETURN nodes(p) AS n`)).toBe(false);
-    expect(takesRung(`${chain} RETURN size(edges(p)) AS n`)).toBe(false);
+    // Item 3303: `size(edges(p))` of this FIXED chain now folds to the literal 3, which leaves `p` unread, so that example
+    // became an elided one. A read the fold cannot remove: the list itself.
+    expect(takesRung(`${chain} RETURN edges(p) AS n`)).toBe(false);
+    expect(takesRung(`${chain} RETURN size(edges(p)) AS n`)).toBe(true);
     expect(takesRung(`${chain} RETURN d.k AS k`)).toBe(true);
   });
 

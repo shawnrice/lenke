@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3303: SHIPPED (~180x, TS GQL) + GQL batch H aimed at MEMORY — item 3237's fixed-path fold also takes `size(nodes(p))` and `size(edges(p))` (and `cardinality(…)`, any case) of a FIXED pattern, as the literals `segments + 1` and `segments` (`sizeOfPathList`, `fixed-path-length.ts`): `MATCH p = (a:Q)-[:E]->()-[:E]->(c) RETURN sum(size(nodes(p)))` 1649-1671 ms -> 8.9-9.4 warm (1812-1839 -> 229-233 cold), at 200,000 vertices / fanout 8; identical sums. Batch H's row H8
+
+### WHY IT IS A CONSTANT
+
+A probe settled it. `nodes(p)` keeps a REPEATED node: the self-loop walk `b -> b -> b` has three nodes. `edges(p)` keeps a
+repeated edge. So on a fixed pattern their sizes are exactly `segments + 1` and `segments`, the same reasoning as item
+3237's `path_length(p)`. The function names here are `nodes` / `edges`; `relationships` and `length` are not implemented
+(probed).
+
+With `p` no longer read, `dropUnreadPathVar` drops the binding and item 3239's `constantSumAsCount` makes the sum a
+count. The per-walk path, its node list and its edge list, three arrays per walk, are gone.
+
+`chain-projection.test.ts` had used `RETURN size(edges(p)) AS n` as its example of a path variable that is READ. On its
+fixed chain that is now the literal 3, so `p` is genuinely unread and the rung correctly fires. The example moved to
+`edges(p)` itself, with a note, and an assertion now pins the folded form taking the rung.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold         POST warm / cold
+    H8 sum(size(nodes(p))) two hops          1648.5/1839.2 1671.4/1811.7  9.4/233.0  8.9/228.9
+    H7 count(DISTINCT b.n) (ctl)               24.5/248.5    24.9/248.5  28.1/245.8 23.2/244.3
+```
+
+### TEETH (`fixed-path-size.test.ts`, new, 7 tests)
+
+- Five shapes, each checked for the FOLD and the values against the same expression UN-aliased (the fold leaves an
+  un-aliased column alone, since its name is its text):
+  - one and two hops;
+  - a three-hop mixed-direction `edges`;
+  - `CARDINALITY(Nodes(p))`;
+  - a sum of both inside `max`.
+- A non-vacuity pin: a self-loop walk's un-aliased `size(nodes(p))` is 3 and `size(edges(p))` is 2. It first passed
+  vacuously because the aliased form folds. Two un-aliased `size(…)` columns share a generated name and collide, so the
+  pin is one query per column.
+- Three declines:
+  - a quantified pattern;
+  - another function;
+  - another variable.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| the nodes offset 0        | 5        |
+| the edges offset 1        | 3        |
+| `cardinality` dropped     | 2        |
+| the variable unchecked    | 2        |
+| any inner function folded | 1        |
+
+### GQL BATCH H (census 3234 rows H1-H12, warm ms)
+
+```text
+   1639.3  H8 sum(size(nodes(p))) two hops                       TAKEN here (8.9-9.4)
+    475.7  H12 a.k, b.k, avg(b.n) (5239 groups)                  OPEN (a two-key grouped avg over one hop)
+     55.6  H9 WITH DISTINCT a.k, b.k count
+   < 30    size(collect), path count, node page, FOR over collect count, grouped collect size max, ORDER BY without
+           LIMIT count, count(DISTINCT), size(collect(DISTINCT)), two-hop DISTINCT page
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10036 / 0; gremlin 9153 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3302: SHIPPED (~2.3x, and 8x fewer maps built; TS Gremlin) — `<pure element prefix>.valueMap([k…]).dedup().count()` dedupes the ELEMENTS first (`normalizeDedupeBeforeValueMap`, `dedupe-before-projection.ts`, innermost in `normalizePlanForRun`): `out().valueMap(n).dedup().count()` 980-1013 ms -> 423-446 warm (1074-1091 -> 439-516 cold), at 200,000 vertices / fanout 8; identical counts. Probe 12's row AM10
 
 ### WHY THE COUNT IS THE SAME, AND WHY THE CHEAPER SPELLING IS NOT

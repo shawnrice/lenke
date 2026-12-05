@@ -37,6 +37,33 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['H1 collect far n size', 'MATCH (a:Q)-[:E]->(b) RETURN size(collect(b.n)) AS s'],
+  ['H2 path length count', 'MATCH p = (a:Q)-[:E]->(b) RETURN count(p) AS c'],
+  ['H3 return nodes page', 'MATCH (a:Q)-[:E]->(b) RETURN b LIMIT 5'],
+  [
+    'H4 FOR over collect count',
+    'MATCH (a:Q) WITH collect(a.n) AS xs FOR x IN xs RETURN count(*) AS c',
+  ],
+  [
+    'H5 grouped collect size max',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b.n) AS ns RETURN max(size(ns)) AS m',
+  ],
+  [
+    'H6 ORDER BY no LIMIT count',
+    'MATCH (a:Q)-[:E]->(b) WITH b.n AS n ORDER BY n RETURN count(*) AS c',
+  ],
+  ['H7 DISTINCT far n count', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT b.n) AS c'],
+  ['H8 nodes of path size', 'MATCH p = (a:Q)-[:E]->()-[:E]->(c) RETURN sum(size(nodes(p))) AS s'],
+  [
+    'H9 WITH DISTINCT pair count',
+    'MATCH (a:Q)-[:E]->(b) WITH DISTINCT a.k AS x, b.k AS y RETURN count(*) AS c',
+  ],
+  ['H10 collect DISTINCT size', 'MATCH (a:Q)-[:E]->(b) RETURN size(collect(DISTINCT b.k)) AS s'],
+  [
+    'H11 two-hop RETURN DISTINCT c page',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN DISTINCT c.n AS n LIMIT 5',
+  ],
+  ['H12 grouped avg two keys', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.k AS y, avg(b.n) AS m'],
   [
     'G1 three-hop chain far WHERE count',
     'MATCH (a:Q)-[:E]->(b)-[:E]->(c)-[:E]->(d) WHERE d.k = 3 RETURN count(*) AS c',
