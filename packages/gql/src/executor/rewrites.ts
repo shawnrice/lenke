@@ -159,6 +159,7 @@ import {
 } from './node-scan.js';
 import { dropOneRowPage } from './one-row-page.js';
 import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional-hop.js';
+import { optionalNullAntiJoinCount } from './optional-null-anti-join.js';
 import { optionalGroupedFolds } from './optional-start-grouped-fold.js';
 import {
   outputColumnSorts,
@@ -3353,6 +3354,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   withDistinctVarCount,
   // Item 3288: `WITH <keys>, collect(v) AS xs FOR x IN xs RETURN count(*)` over a required MATCH node is its row count.
   collectUnwindCount,
+  // Item 3297: OPTIONAL MATCH then `WITH … WHERE b IS NULL` under count(*) is a NOT EXISTS anti-join count.
+  optionalNullAntiJoinCount,
   // Item 3209: a non-aggregating WITH filtered then counted becomes the MATCH's own filtered count. After
   // `dropPassThroughWith`, which leaves a filtered WITH alone, and before the passes that read the folded WHERE.
   inlineWithFilterCount,

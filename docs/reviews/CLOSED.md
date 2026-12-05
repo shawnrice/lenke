@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3297: SHIPPED (~19x warm, ~8.6x cold, TS GQL) — `MATCH M OPTIONAL MATCH P WITH <vars> WHERE b IS NULL RETURN count(*)`, `b` first bound by `P`, is `MATCH M WHERE NOT EXISTS { P } RETURN count(*)` (`optionalNullAntiJoinCount`, `optional-null-anti-join.ts`, a 37th `PASSES` entry after `collectUnwindCount`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) WITH a, b WHERE b IS NULL RETURN count(*)` 129-134 ms -> 6.6-6.9 warm (181-191 -> 21-22 cold), at 200,000 vertices / fanout 8; identical counts. Batch G's row G13
+
+### WHY THE COUNT IS THE SAME
+
+For one row of `M`, the OPTIONAL clause yields either:
+
+- every match of `P`, each binding `b` to an element, which is never null; or
+- when there is none, ONE row with `P`'s new variables null.
+
+`b IS NULL` keeps exactly that padded row. So each `M` row contributes 1 when `P` has no match from it, and 0
+otherwise. The `WITH` must be bare variables, so it neither groups nor reorders.
+
+The pass is narrowed away from two open questions:
+
+- the OPTIONAL clause carries no `WHERE` (item 2638's open owner decision);
+- a variable `P` shares with `M` must be a BARE re-reference (item 2787's registered divergence).
+
+### THE NEW NODE IS MARKED, AND ITS TESTS SHOWED WHY
+
+The pass builds a new `exists` node, which the compile-time scope check never saw. An unmarked subquery is MEMOIZED
+once per execution (`rewrite-pass-correlation-mark`). The first cut answered 24 against 18 on a relationship-variable
+null test, and 0 against 21 on a chained shape, because the first `M` row's verdict served every row.
+
+The pass now records the node's outer reads (the variables `P` shares with `M`) in item 3296's `subqueryOuterReads`,
+and adds it to `correlatedSubqueries`. Dropping the mark fails 2 tests.
+
+That same first cut is how item 3296's pre-existing wrong answer was found: its `NOT EXISTS` oracle disagreed with a
+brute force over the OPTIONAL rows.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    G13 OPTIONAL hop, WHERE b IS NULL count  133.8/191.1 129.3/180.7   6.6/21.7  6.9/21.4
+    F8 NOT EXISTS hop grouped (ctl)           17.0/40.7   17.2/42.9   17.0/41.8 17.1/42.1
+```
+
+### TEETH (`optional-null-anti-join.test.ts`, new, 10 tests)
+
+- Seven admitted shapes, each checked for the REWRITE and the answer against a `WITH … , 1 AS one` oracle (not bare
+  variables, so the pass declines it, and not a pass-through, so it is not dropped):
+  - start-anchored;
+  - reversed;
+  - a relationship-variable null test;
+  - a chain before the OPTIONAL with a far label;
+  - a two-hop OPTIONAL;
+  - two UNCORRELATED patterns.
+- A non-vacuity pin.
+- Seven declines.
+- A pin that the `DISTINCT` decline matters. It first passed vacuously: the fixture's E edges are a bijection, so a
+  cross product was needed.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| a non-variable WITH admitted | 8        |
+| the correlation mark dropped | 2        |
+| DISTINCT admitted            | 2        |
+| IS NOT NULL admitted         | 1        |
+| an OPTIONAL WHERE admitted   | 1        |
+| a re-label admitted          | 1        |
+| `b` bound outside admitted   | 1        |
+| a non-count RETURN admitted  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10014 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3296: FIXED, A WRONG-ANSWER CLASS (TS GQL) — a CORRELATED subquery was read as a CONSTANT by conjunct classifiers: `MATCH (a:P)-[:E]->(x) WHERE EXISTS { MATCH (x)-[:F]->() } RETURN count(*)` answered 24 where its rows were 6 (NOT EXISTS: 0 against 18), and a nested `EXISTS { (a)-[:E]->(b) WHERE EXISTS { (b)-[:E]->(c:Q) } }` count answered 1 where its rows were 0 (one of 40 random graphs). Found while building item 3297's anti-join pass, whose `NOT EXISTS` oracle disagreed with a brute force
 
 ### THE CAUSE
@@ -134322,7 +134388,7 @@ The trail-term mutant first SURVIVED: no shape had a self-looped start failing t
 ```text
    1266.6  G5 {1,2} grouped by the start                          TAKEN here (172-181)
     247.2  G9 two-hop count, r.w > 2 AND s.w > 2                  OPEN; item 3295 REFUTED the product route (needs a specialized edge test)
-    137.0  G13 OPTIONAL hop, WITH … WHERE b IS NULL count         OPEN (an anti-join count)
+    137.0  G13 OPTIONAL hop, WITH … WHERE b IS NULL count         TAKEN item 3297 (6.6-6.9)
      86.6  (old G3) WITH DISTINCT b count
    < 82    three-hop chain far / middle WHERE counts, OPTIONAL two-hop count(c), var-length sum, UNION ALL counts,
            two-hop middle-and-far WHERE, two-hop start-keyed sum, star, two-hop DISTINCT far grouped, three-hop count,
