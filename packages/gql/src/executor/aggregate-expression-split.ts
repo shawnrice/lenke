@@ -26,6 +26,9 @@ import { AGGREGATES } from './scalars.js';
 
 type Agg = Extract<Expr, { kind: 'func' }>;
 
+/** Aggregates that cannot raise, so computing them eagerly ahead of a lazy CASE changes nothing (item 3248). */
+const NON_RAISING: ReadonlySet<string> = new Set(['count', 'min', 'max']);
+
 const loneCountStar = (agg: Agg): boolean =>
   agg.name.toLowerCase() === 'count' && agg.star && !agg.distinct;
 
@@ -88,6 +91,37 @@ const replaceAggregates = (e: Expr, aggs: Agg[]): Expr | undefined => {
       const items = all(e.items);
 
       return items === undefined ? undefined : { ...e, items };
+    }
+    case 'case': {
+      // Item 3248: a CASE whose aggregates cannot RAISE. The general path evaluates a CASE LAZILY (an aggregate in an
+      // untaken branch is never computed: `CASE WHEN true THEN count(*) ELSE sum(a.s) END` over strings answers), while
+      // the split computes every aggregate up front, so a raising one (`sum` / `avg` over a non-number) would raise
+      // where the general path does not. `count`, `min` and `max` (the total order) never raise.
+      const before = aggs.length;
+      const subject = e.subject === undefined ? undefined : replaceAggregates(e.subject, aggs);
+      const whens = e.whens.map(({ when, then }) => ({
+        when: replaceAggregates(when, aggs),
+        // `then` is the AST's own field name for a WHEN arm, not a Promise protocol.
+        // eslint-disable-next-line unicorn/no-thenable
+        then: replaceAggregates(then, aggs),
+      }));
+      const elseExpr = e.elseExpr === undefined ? undefined : replaceAggregates(e.elseExpr, aggs);
+
+      if (
+        (e.subject !== undefined && subject === undefined) ||
+        whens.some((w) => w.when === undefined || w.then === undefined) ||
+        (e.elseExpr !== undefined && elseExpr === undefined) ||
+        aggs.slice(before).some((a) => !NON_RAISING.has(a.name.toLowerCase()))
+      ) {
+        return undefined;
+      }
+
+      return {
+        ...e,
+        ...(subject === undefined ? {} : { subject }),
+        whens: whens as { when: Expr; then: Expr }[],
+        ...(elseExpr === undefined ? {} : { elseExpr }),
+      };
     }
     default:
       return undefined;

@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3248: SHIPPED (~105x, TS GQL) — item 3210's split whitelist takes a CASE whose aggregates cannot RAISE (`count`, `min`, `max`): `MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN count(*) > 0 THEN 1 ELSE 0 END` 966-979 ms -> 9.1-9.2, the count rung's, at 200,000 nodes / fanout 8; identical answers. Census 3234's row W12
+
+### WHY ONLY NON-RAISING AGGREGATES: THE GENERAL PATH'S CASE IS LAZY
+
+Probed first: `CASE WHEN true THEN count(*) ELSE sum(a.s) END` over STRING `s` answers `count(*)`, while `sum(a.s)`
+alone RAISES. An aggregate in an untaken branch is never computed. The split computes every aggregate up front in
+its WITH, so a CASE holding a `sum` / `avg` would raise where the general path answers. `count`, `min` and `max`
+(the total order) never raise, so computing them eagerly changes nothing. A CASE holding anything else is still
+refused. The subject, every WHEN, every THEN and the ELSE go through the same replacement.
+
+THE TEST PAD MOVED. Item 3210's tests, and item 3241's, used `+ CASE WHEN true THEN 0 ELSE 0 END` /
+`CASE WHEN true THEN … END` as the off-switch that keeps an item unsplit. A CASE is now whitelisted, so they use a
+list subscript, `[expr][0]`, which the whitelist still refuses.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                           PRE warm / cold          POST warm / cold
+    CASE WHEN count(*) > 0 …, two hops   966.4/1164.5 979.1/1138.9   9.1/236.1  9.2/243.3
+    count(*), two hops            (ctl)    8.9/240.4    9.7/231.6    9.5/246.6  9.6/239.0
+```
+
+### TEETH (`aggregate-expression-split.test.ts`, 2 tests added, 15 in all)
+
+- A CASE over `count(*)` and one over `max` / `min` are split, and answer as the `[…][0]` spelling does.
+- A CASE holding `sum` over strings in an UNTAKEN branch is NOT split and answers `4` without raising.
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| a raising aggregate (`sum`) admitted | 1        |
+| CASE never admitted                  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9386 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3247: SHIPPED (~4-65x, TS GQL) — `min(c)` / `max(c)` / `avg(c)` of a literal number are `nullif(count(*), 0) * 0 + c` (inside item 3239's `constantSumAsCount`), which item 3240's split lands on the count rungs: `min(2)` over two hops 612-616 ms -> 9.1-9.4, `avg(1)` over a hop 41-65 -> 10.8-11.3, `max(2)` 39 -> 10.1-10.3, at 200,000 nodes / fanout 8; identical answers. Census 3234's rows W18 / W1 / W2
 
 ### WHY IT IS THE SAME VALUE
@@ -134459,7 +134494,7 @@ the same aggregate value.
     2079.6  count(DISTINCT c) + 1, two hops           TAKEN here (68)
     1672.1  avg(c.n) + 1, two hops                    TAKEN here (16)
     1672.0  sum(c.n) * 2, two hops                    TAKEN here (15)
-     998.4  CASE WHEN count(*) > 0 THEN 1 ELSE 0 END  OPEN (CASE is outside the split's whitelist)
+     998.4  CASE WHEN count(*) > 0 THEN 1 ELSE 0 END  TAKEN item 3248 (9.2)
      620.0  min(2) over two hops                      TAKEN item 3247 (9.3)
      280.9  sum(b.n) * 2, one hop                     TAKEN here (15)
      197.1  RETURN count(*) AS c ORDER BY c           TAKEN item 3242 (9.9)

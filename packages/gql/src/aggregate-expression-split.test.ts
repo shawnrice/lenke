@@ -1,6 +1,6 @@
 /**
  * Item 3210: an ungrouped RETURN of expressions over aggregates splits into an aggregating WITH and a RETURN of the
- * expressions. ORACLE: the same item `+ CASE WHEN true THEN 0 ELSE 0 END` (CASE is outside the whitelist, so the split
+ * expressions. ORACLE: the same item `+ [0][0]` (a list subscript is outside the whitelist, so the split
  * declines and the general path answers the same value). Plus the pass directly: an un-aliased column keeps its NAME,
  * and a grouped / ordered / bare-aggregate RETURN is left alone.
  */
@@ -40,7 +40,8 @@ const build = (): Graph => {
 const clausesOf = (text: string): readonly Clause[] =>
   (parse(text) as unknown as { parts: readonly { clauses: readonly Clause[] }[] }).parts[0].clauses;
 
-const PAD = ' + CASE WHEN true THEN 0 ELSE 0 END';
+// Item 3248: a list SUBSCRIPT, not a CASE: the whitelist now takes a CASE whose aggregates cannot raise.
+const PAD = ' + [0][0]';
 
 const CASES: [string, string][] = [
   [
@@ -147,23 +148,23 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
     }
   });
 
-  test('item 3241: a LONE wrapped aggregate over a HOP is split, and answers as the unsplit CASE spelling does', () => {
+  test('item 3241: a LONE wrapped aggregate over a HOP is split, and answers as the unsplit `[expr][0]` spelling does', () => {
     for (const [text, oracle] of [
       [
         'MATCH (a:P)-[:E]->(b) RETURN sum(b.n) * 2 AS d',
-        'MATCH (a:P)-[:E]->(b) RETURN CASE WHEN true THEN sum(b.n) * 2 END AS d',
+        'MATCH (a:P)-[:E]->(b) RETURN [sum(b.n) * 2][0] AS d',
       ],
       [
         'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1 AS d',
-        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN true THEN avg(c.n) + 1 END AS d',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN [avg(c.n) + 1][0] AS d',
       ],
       [
         'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT c) + 1 AS d',
-        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN true THEN count(DISTINCT c) + 1 END AS d',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN [count(DISTINCT c) + 1][0] AS d',
       ],
       [
         'MATCH (a:P)-[:E]->(b) RETURN abs(min(b.n) - 10) AS d',
-        'MATCH (a:P)-[:E]->(b) RETURN CASE WHEN true THEN abs(min(b.n) - 10) END AS d',
+        'MATCH (a:P)-[:E]->(b) RETURN [abs(min(b.n) - 10)][0] AS d',
       ],
     ]) {
       const clauses = clausesOf(text);
@@ -179,5 +180,40 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
     const clauses = clausesOf('MATCH (a:P) RETURN sum(a.n) * 2 AS d');
 
     expect(splitAggregateExpressions(clauses)).toBe(clauses);
+  });
+
+  test('item 3248: a CASE over NON-RAISING aggregates (count / min / max) is split, and answers the same', () => {
+    for (const [text, oracle] of [
+      [
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN count(*) > 0 THEN 1 ELSE 0 END AS d',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN [CASE WHEN count(*) > 0 THEN 1 ELSE 0 END][0] AS d',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b) RETURN CASE WHEN max(b.n) > 10 THEN min(b.n) ELSE -1 END AS d',
+        'MATCH (a:P)-[:E]->(b) RETURN [CASE WHEN max(b.n) > 10 THEN min(b.n) ELSE -1 END][0] AS d',
+      ],
+    ]) {
+      const clauses = clausesOf(text);
+      const oracleClauses = clausesOf(oracle);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect(splitAggregateExpressions(oracleClauses)).toBe(oracleClauses);
+      expect([...query(g, text)]).toEqual([...query(g, oracle)]);
+    }
+  });
+
+  test('item 3248: a CASE holding a RAISING aggregate stays lazy (an untaken sum over strings must not raise)', () => {
+    const s = new Graph();
+
+    for (let i = 0; i < 4; i += 1) {
+      s.addVertex({ id: `s${i}`, labels: ['P'], properties: { t: `x${i}` } });
+    }
+
+    const text = 'MATCH (a:P) RETURN CASE WHEN true THEN count(*) ELSE sum(a.t) END AS d';
+
+    const clauses = clausesOf(text);
+
+    expect(splitAggregateExpressions(clauses)).toBe(clauses);
+    expect([...query(s, text)]).toEqual([{ d: 4 }]);
   });
 });
