@@ -66,7 +66,7 @@ import { coalesceHopCount } from './coalesce-hop-count.js';
 import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
-import { degreeWhereCount } from './degree-where-count.js';
+import { degreeWhereCount, denseWeights } from './degree-where-count.js';
 import { denseNeighbourExtremum } from './dense-neighbour-extremum.js';
 import { applyStep } from './dispatch.js';
 import { edgeEndpointsDedupCount } from './edge-endpoints-dedup.js';
@@ -77,6 +77,7 @@ import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
 import { edgeStepReduce } from './edge-step-reduce.js';
 import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { normalizeFlatMapInline } from './flat-map-inline.js';
+import { gatedWalkCount } from './gated-walk-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopTail } from './hop-tail.js';
@@ -4727,6 +4728,13 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   // Item 3188: a one-hop walk's last n traversers, read backwards.
   hopTail(planned, graph, runContextFor);
 
+/**
+ * Item 3292: vertex gates BETWEEN hops from the dense per-level weights, ahead of `countShortcut`, whose two-hop
+ * interleaved rung walks each edge (382 ms against 19). It declines a LEADING gate, so a seekable source is untouched.
+ */
+const gatedOrCountShortcut = (plan: Plan, graph: Graph): unknown =>
+  gatedWalkCount(plan, graph, denseWeights)?.[0] ?? countShortcut(plan, graph);
+
 /** The context `run` builds for a normalized plan (item 3188 shares it with `hopTail`). */
 const runContextFor = (planned: Plan): RunContext => ({
   ...newContext(
@@ -4805,7 +4813,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // A `count()` the graph already keeps a counter or bucket for is a READ, not a
   // walk — see `countShortcut`. Checked before seeding because it answers the
   // whole plan rather than narrowing its start.
-  const shortcut = countShortcut(effective, graph);
+  const shortcut = gatedOrCountShortcut(effective, graph);
 
   if (shortcut !== undefined) {
     return [shortcut];

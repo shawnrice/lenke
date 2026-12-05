@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3292: SHIPPED (~22x warm, ~2.6x cold, TS Gremlin) — vertex gates BETWEEN hops fold into the dense per-level walk weights (`gatedWalkCount`, `gated-walk-count.ts`, ahead of `countShortcut` via `gatedOrCountShortcut`; `denseWeights` takes an optional gate per hop): item 3291's rewritten `out().hasKey(n).out().hasKey(n).count()` — census row Z3, `select(a,b).by(n).count()` — 505 ms -> 22-24 warm (558-560 -> 212-217 cold), at 200,000 vertices / fanout 8; identical counts. Item 3291's OPEN mid-walk gate
+
+### THE CHANGE
+
+A gate is item 3225's `vertexGateOf` (`has`, `hasKey`, `hasNot`, `hasLabel`), the same test the step applies per
+traverser. It keeps or drops every walk reaching a vertex together, so zeroing the vertex's WEIGHT after the hop that
+reaches it filters exactly those walks. The count is the sum of the last level's weights, checked safe.
+
+The route declines:
+
+- a gate after the last hop only (the existing end-filtered routes');
+- a gate before the first hop (the starts are the head's, and a seekable source must stay seekable);
+- any other step;
+- anything `denseWeights` declines (item 2987's multi-type guard).
+
+### WHY AHEAD OF `countShortcut`
+
+`countShortcut`'s two-hop interleaved rung (`trailingFilteredHopChainCount`, items 1602 / 2355ff) already took this
+shape, walking each edge into the far vertex: 382 ms against the dense route's 19 in a standalone probe. Other gated
+shapes (`out.has.out.out`, three hops) already reached the route at the same cost either way (16.6 / 29.8 ms).
+
+The rung still answers what the dense route declines. Its own tests (`gremlin-interleaved-hop-count.test.ts`, including
+`interior-seek`) pass through the new route.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                                              PRE warm / cold        POST warm / cold
+    Z3 select(a,b).by(n).count() (as hasKey gates)           504.7/560.3 505.3/557.7  23.8/216.8 22.0/212.3
+    out().out().values(n).sum() (ctl)                          7.0/200.6   7.0/202.0   6.6/204.1  6.8/192.1
+```
+
+The original `select` spelling read 7634-7804 ms before items 3291-3292.
+
+### TEETH (`gated-walk-count.test.ts`, new, 12 tests)
+
+- Five shapes over two graphs, comparing the ROUTE's own value and the full run against an `identity()`-after-the-
+  first-hop oracle (the route declines it):
+  - `hasKey` twice;
+  - `has(gt)` then two hops;
+  - `in` / `hasNot` / `both`;
+  - a labelled start with two stacked gates;
+  - untyped hops, which must decline only on the multi-label graph.
+- A non-vacuity pin: the mid gate lowers the count below the end-only gate.
+- Four declines.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| the gate never zeroes    | 9        |
+| the gate shifted a level | 9        |
+| stacked gates OR-ed      | 2        |
+| a leading gate admitted  | 1        |
+| end-only gates admitted  | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9926 / 0; gremlin 9138 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3291: SHIPPED (~14x, TS Gremlin) — `<element prefix with as(l…)>.select(l…).by(k).count()` is normalized to a `hasKey(k)` at each selected tag, every `as` dropped and no `select` (`normalizeSelectByKeyCount`, `select-by-key-count.ts`, innermost in `normalizePlanForRun`): `out().as(a).out().as(b).select(a,b).by(n).count()` 7734-7804 ms -> 515-564 warm (7477-8261 -> 562-616 cold), at 200,000 vertices / fanout 8; identical counts. Probe 10's row Z3
 
 ### WHY THE COUNT IS THE SAME
@@ -134176,7 +134233,7 @@ The pass requires:
 
 With the `select` gone nothing reads a tag, so every `as` is dropped.
 
-### OPEN: THE MID-WALK GATE
+### ~~OPEN: THE MID-WALK GATE~~ TAKEN at item 3292 (22-24 ms)
 
 The rewritten `out().hasKey(n).out().hasKey(n).count()` still reads ~540 ms. The walk-weighted count folds an END
 filter, but not one between hops. The same fixture's `hasKey`-only spelling measured 138 ms against 801 for `select`
@@ -134318,7 +134375,7 @@ A key `Object.prototype` carries is left alone (the settled prototype-key class)
 ### THE TENTH PROBE (census 3214 rows Z1-Z14, warm ms)
 
 ```text
-   7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        TAKEN item 3291 (515-564; a mid-walk gate remains)
+   7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        TAKEN items 3291-3292 (22-24)
    4330.0  out().out().cyclicPath().count()                         OPEN (2-hop walks revisiting a vertex)
    3364.2  out().choose(values(n).is(gt(100000)), out(), in())      TAKEN here (53-55)
    3245.8  out().out().tail(5).values(n)                            OPEN (the LAST five walks: walk order is the answer)

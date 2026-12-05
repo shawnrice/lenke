@@ -1,0 +1,92 @@
+/**
+ * Item 3292: `V()[.hasLabel(L)].<hop>[.<gates>]….<hop>[.<gates>].count()` with a vertex GATE BETWEEN two hops, as the
+ * dense per-level walk weights with each gate zeroing the slots it fails (`denseWeights`' `gates`). A gate is item
+ * 3225's `vertexGateOf` (`has`, `hasKey`, `hasNot`, `hasLabel`), the same test the step applies per traverser, and it
+ * keeps or drops every walk reaching a vertex together, so filtering the WEIGHT is filtering those walks. The count is
+ * the sum of the last level's weights, checked safe.
+ *
+ * Only where a gate sits between hops: gates after the LAST hop alone are the existing end-filtered routes', and a
+ * gate before the first hop declines (the starts are the head's). Only where the dense tables are sound (`denseWeights`
+ * declines otherwise). `out().hasKey(n).out().hasKey(n).count()` — item 3291's rewritten `select(a,b).by(n).count()` —
+ * read ~540 ms (200,000 vertices / fanout 8).
+ */
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { Plan } from '../ast.js';
+import type { hopsOf } from './element-group-count.js';
+import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
+
+type Hops = NonNullable<ReturnType<typeof hopsOf>>;
+type Gate = (v: Vertex) => boolean;
+type DenseWeights = (
+  graph: Graph,
+  label: string | undefined,
+  hops: Hops,
+  gates?: readonly (Gate | undefined)[],
+) => { vtx: readonly Vertex[]; ways: Float64Array } | undefined;
+
+const andGates = (gs: readonly Gate[]): Gate | undefined => {
+  if (gs.length === 0) {
+    return undefined;
+  }
+
+  return gs.length === 1 ? gs[0] : (v) => gs.every((g) => g(v));
+};
+
+export const gatedWalkCount = (
+  plan: Plan,
+  graph: Graph,
+  denseWeights: DenseWeights,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const count = steps.at(-1);
+
+  if (head === undefined || count?.kind !== 'count' || !bare(count)) {
+    return undefined;
+  }
+
+  const hops: { kind: 'out' | 'in' | 'both'; labels: readonly string[] }[] = [];
+  const gates: Gate[][] = [];
+
+  for (let i = head.next; i < steps.length - 1; i += 1) {
+    const step = steps[i];
+
+    if (
+      (step.kind === 'out' || step.kind === 'in' || step.kind === 'both') &&
+      bare(step, ['labels'])
+    ) {
+      hops.push({ kind: step.kind, labels: step.labels });
+      gates.push([]);
+      continue;
+    }
+
+    const gate = vertexGateOf(step);
+
+    // A gate before the first hop, or any other step, declines.
+    if (gate === undefined || hops.length === 0) {
+      return undefined;
+    }
+
+    gates[gates.length - 1].push(gate);
+  }
+
+  // A gate BETWEEN hops: some hop other than the last carries one.
+  if (hops.length < 2 || !gates.slice(0, -1).some((g) => g.length > 0)) {
+    return undefined;
+  }
+
+  const dense = denseWeights(graph, head.label, hops, gates.map(andGates));
+
+  if (dense === undefined) {
+    return undefined;
+  }
+
+  let total = 0;
+
+  for (const w of dense.ways) {
+    total += w;
+  }
+
+  return Number.isSafeInteger(total) ? [total] : undefined;
+};

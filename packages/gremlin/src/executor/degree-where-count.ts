@@ -47,6 +47,8 @@ export const denseWeights = (
   graph: Graph,
   label: string | undefined,
   hops: Hops,
+  // Item 3292: a vertex gate per hop, applied to the level that hop reaches (a failing vertex's weight is zeroed).
+  gates?: readonly (((v: Vertex) => boolean) | undefined)[],
 ): { vtx: readonly Vertex[]; ways: Float64Array } | undefined => {
   if (hops.some((h) => h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)) {
     return undefined;
@@ -69,7 +71,7 @@ export const denseWeights = (
     }
   }
 
-  for (const level of tables) {
+  for (const [h, level] of tables.entries()) {
     const next = new Float64Array(vtx.length);
 
     for (const { memo } of level) {
@@ -82,6 +84,16 @@ export const denseWeights = (
           for (let i = off[slot], end = off[slot] + len[slot]; i < end; i += 1) {
             next[flat[i]] += m;
           }
+        }
+      }
+    }
+
+    const gate = gates?.[h];
+
+    if (gate !== undefined) {
+      for (let slot = 0; slot < vtx.length; slot += 1) {
+        if (next[slot] !== 0 && !gate(vtx[slot])) {
+          next[slot] = 0;
         }
       }
     }
