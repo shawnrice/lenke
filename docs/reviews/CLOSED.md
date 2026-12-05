@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3314: AUDIT CLEAN, and pinned (both engines) — no OTHER page rung skips a raising filter: item 3313's gap (a WHERE evaluated only on the rows a pruned page walks) was the start-pruned page's alone. `paged-where-fault.test.ts` (new, 34 tests) pins it across the page shapes, on a plain and a range-indexed graph
+
+### THE AUDIT
+
+The question was: does any rung that answers `ORDER BY … LIMIT` skip a raise the general path keeps? The general path
+filters and groups EVERY row before it pages.
+
+The fixture puts the raising value (`'x' + 1`) on the LOWEST `n`, which a DESC page would prune first. It sits on a
+start vertex, a far end (`v17 -> v0`) and an edge.
+
+Twenty page shapes were each run WITH and WITHOUT the page, on both engines (TS and the Rust FFI build), plain and
+range-indexed. That is 80 comparisons, and all 80 agree. Every raising filter raises with the page too. The shapes:
+
+- node pages: by alias, by property, element return, OFFSET;
+- grouped pages and a count;
+- `WITH … ORDER BY … LIMIT`;
+- a filter after `WITH`;
+- an `EXISTS` filter;
+- one-hop pages keyed on the start or the far end;
+- a two-hop page;
+- an edge-property filter;
+- grouped and DISTINCT hop pages;
+- a quantified hop;
+- an AND whose cheap conjunct excludes the raising row (no raise on either path, by conjunct order: item 1285's ruling).
+
+The only rows answering where the unpaged query raises are item 610's documented half. A faulting PROJECTED item under a
+window does not raise, because the windowed general path projects only the survivors (item 604). Both engines agree on
+it, and two tests pin it so the line is visible.
+
+### TEETH
+
+Reverting item 3313's `filterCannotFault` check fails 6 of the 34 tests: the start-keyed one-hop page, the page with a
+non-key column, and the two-hop page, each plain and indexed. A grouped page whose `sum` raises in a discarded group is
+pinned too (J8's refutation, item 3313).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10095 / 0; gremlin 9170 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. Test-only change.
+
 ## Item 3313: FIXED, a WRONG ANSWER since item 3308 (TS GQL) — the start-pruned page (`hop-page-topk.ts`) evaluated its clause WHERE only on the starts it walked, so a WHERE that RAISES on a pruned start returned a page where the general path raises; it now admits only a WHERE that `filterCannotFault` (new, `expr-analysis.ts`) clears. And J8 (`sum` on a grouped start-key page) is REFUTED as a pruning target for the same reason
 
 ### THE WRONG ANSWER
