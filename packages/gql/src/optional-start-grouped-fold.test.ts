@@ -101,6 +101,18 @@ const SHAPES: [string, string, string][] = [
   ],
   ['far label', 'MATCH (a) OPTIONAL MATCH (a)-[:E]->(b:Q)', 'a.k AS k, sum(b.n) AS s'],
   ['inbound', 'MATCH (a:Q) OPTIONAL MATCH (a)<-[:E]-(b)', 'a.k AS k, max(b.n) AS m'],
+  // Item 3269: chains.
+  ['two hops max', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(b)', 'a.k AS k, max(b.n) AS m'],
+  [
+    'two hops, a middle label, sum + count(b.n)',
+    'MATCH (a) OPTIONAL MATCH (a)-[:E]->(:Q)-[:E]->(b)',
+    'a.k AS k, sum(b.n) AS s, count(b.n) AS c',
+  ],
+  [
+    'three hops avg',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->()-[:E]->(b)',
+    'a.k AS k, avg(b.n) AS av',
+  ],
 ];
 
 describe('the OPTIONAL one-hop start-keyed grouped fold (item 3268)', () => {

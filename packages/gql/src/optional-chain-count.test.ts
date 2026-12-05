@@ -128,7 +128,7 @@ describe('an OPTIONAL chain grouped by the start (item 2979)', () => {
       'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(z) WHERE z.n > 3 RETURN a.k AS k, count(z) AS c',
       'MATCH (a:P) WHERE a.n > 3 OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(z) RETURN a.k AS k, count(z) AS c',
       'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(z) RETURN a.k AS k, count(DISTINCT z) AS c',
-      'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(z) RETURN a.k AS k, sum(z.n) AS c',
+      // (`sum(z.n)` left this list at item 3269: the same slot now takes it through `detectOptionalStartGroupedFold`.)
       'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(z) RETURN z.k AS k, count(z) AS c',
       'MATCH (a:P) OPTIONAL MATCH (a:Q)-[:E]->(b)-[:E]->(z) RETURN a.k AS k, count(z) AS c',
     ]) {

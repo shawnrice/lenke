@@ -37,6 +37,59 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  [
+    'B17 OPTIONAL two hops grouped count (2979 ctl)',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(c) RETURN a.k AS k, count(c) AS m',
+  ],
+  [
+    'B1 OPTIONAL two hops grouped max',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(c) RETURN a.k AS k, max(c.n) AS m',
+  ],
+  [
+    'B2 OPTIONAL far-keyed sum',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN b.k AS k, sum(a.n) AS s',
+  ],
+  ['B3 grouped size(collect)', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, size(collect(b.n)) AS c'],
+  ['B4 reduce over collect', 'MATCH (a:Q)-[:E]->(b) WITH collect(b.n) AS xs RETURN size(xs) AS c'],
+  [
+    'B5 path length sum var-length',
+    'MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p)) AS s',
+  ],
+  [
+    'B6 nested WITH grouped then avg',
+    'MATCH (a:Q)-[:E]->(b) WITH a.k AS k, count(*) AS c RETURN avg(c) AS a',
+  ],
+  ['B7 FOR then aggregate', 'MATCH (a:Q) FOR x IN [1, 2] RETURN sum(x * a.n) AS s'],
+  [
+    'B8 EXISTS with property grouped',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:E]->(b) WHERE b.n > 100000 } RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'B9 grouped count DISTINCT far key',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(DISTINCT b.k) AS c',
+  ],
+  [
+    'B10 two keys grouped count',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS ak, b.k AS bk, count(*) AS c',
+  ],
+  ['B11 grouped min string', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.s) AS m'],
+  [
+    'B12 WHERE on both ends grouped sum',
+    'MATCH (a:Q)-[:E]->(b) WHERE a.n < b.n RETURN a.k AS k, sum(b.n) AS s',
+  ],
+  [
+    'B13 OPTIONAL grouped avg',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m',
+  ],
+  [
+    'B14 OPTIONAL with far label grouped max',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k AS k, max(b.n) AS m',
+  ],
+  [
+    'B15 grouped collect then size outside',
+    'MATCH (a:Q)-[:E]->(b) WITH a.k AS k, collect(b.n) AS xs RETURN k, size(xs) AS c',
+  ],
+  ['B16 coalesce sum grouped', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, sum(coalesce(b.k, 0)) AS s'],
   ['A19 hop grouped max (no OPTIONAL)', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, max(b.n) AS m'],
   [
     'A20 OPTIONAL hop grouped sum',

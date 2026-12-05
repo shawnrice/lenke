@@ -49,7 +49,8 @@ export const detectOptionalStartGroupedFold = (
     anchor.segments.length !== 0 ||
     anchor.pathVar !== undefined ||
     hop.pathVar !== undefined ||
-    hop.segments.length !== 1 ||
+    // Item 3269: a CHAIN too (`OPTIONAL MATCH (a)-[:E]->()-[:E]->(c)`): a start with no walk keeps one null row as well.
+    hop.segments.length === 0 ||
     hop.start.variable !== a ||
     hop.start.label !== undefined ||
     (hop.start.properties?.length ?? 0) > 0 ||

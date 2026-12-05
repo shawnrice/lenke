@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3269: SHIPPED (~27x, TS GQL) + GQL census batch B — item 3268's OPTIONAL grouped fold takes a CHAIN (`OPTIONAL MATCH (a)-[:E]->()-[:E]->(c)`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(c) RETURN a.k, max(c.n)` 1561-1584 ms -> 56-62 (1720-1723 -> 300-303 cold), at 200,000 nodes / fanout 8; identical rows (multisets). Batch B's row B1
+
+### WHY A CHAIN IS THE SAME ANSWER
+
+A start with no walk of the optional chain keeps ONE null-filled row, exactly as with one hop, so `openEmpty` opens its
+group and folds nothing in. The chain fold already answers the plain chain (item 2928), with intermediate labels
+applied per level.
+
+The gate changed from `segments.length !== 1` to `=== 0`. Item 2979's chain count still runs FIRST in
+`optionalGroupedFolds`: B17, `count(c)` over the same OPTIONAL chain, reads 13 ms, its level.
+
+### ONE ROUTE ROW MOVED, DELIBERATELY
+
+Item 2979's route test listed `OPTIONAL … (a)-[:E]->(b)-[:E]->(z) RETURN a.k, sum(z.n)` among the shapes the
+`chainStartGroupedFold` SLOT declines. That held only because 2979's detector was the slot's sole OPTIONAL user. The
+slot now answers it through this rung, so the row left that list with a pointer here, per `routes-fired`'s rule ("if
+a future change deliberately re-routes a shape, update the row and say why").
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                               PRE warm / cold            POST warm / cold
+    OPTIONAL two hops grouped max          1584.0/1720.3 1561.2/1722.7    56.2/303.2 61.7/299.6
+    OPTIONAL one hop grouped max (ctl)       53.1/290.4    53.7/283.2     52.4/281.8 53.1/285.3
+```
+
+### TEETH (`optional-start-grouped-fold.test.ts`, 11 tests, up from 8)
+
+Three chain shapes, each comparing the route slot and the full run with the general path:
+
+- two hops `max`;
+- two hops through a MIDDLE label with `sum` and `count(b.n)`;
+- three hops `avg`.
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| chains refused (the pre-3269 gate) | 3        |
+
+### BATCH B (census 3234 rows B1-B17, warm ms)
+
+```text
+   2859.9  MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))   OPEN
+   1529.7  OPTIONAL two hops grouped max                              TAKEN here (56-62)
+    358.8  OPTIONAL far-keyed sum (b.k, sum(a.n))                     OPEN
+    343.0  grouped min of a STRING (the chain fold declines non-numbers for extrema)   OPEN
+    275.3  WHERE a.n < b.n grouped sum                                OPEN
+   < 80    grouped size(collect), collect size, nested WITH avg, FOR aggregate, EXISTS grouped, count DISTINCT far key,
+           two-key count, OPTIONAL avg / far-label max, collect-then-size, coalesce sum
+```
+
+B7 was rewritten from `UNWIND` (not GQL) to `FOR`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9402 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3268: SHIPPED (~6.2x, TS GQL) + a new GQL census batch A — `MATCH (a[:L]) OPTIONAL MATCH (a)-[:T]->(b…) RETURN <a key>, <aggregates of b>` runs item 2928's start-keyed chain fold over the one-hop chain with `openEmpty`, so a start whose optional hop finds nothing opens its group and folds nothing in (`detectOptionalStartGroupedFold`, `optional-start-grouped-fold.ts`): `… RETURN a.k, max(b.n)` 327-337 ms -> 53-55 (365-371 -> 283-298 cold), `sum` 337 -> 54, `count(b.n)` 322 -> 52, at 200,000 nodes / fanout 8; identical rows (multisets). Batch A's only open row
 
 ### WHY IT IS THE SAME ANSWER
