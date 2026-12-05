@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3323: SHIPPED (SPEED + MEMORY, TS GQL) — the abbreviated var-length walk (`trailEnds`, item 239's flat fast path) now also answers when the PATH is wanted, reading the walk's vertices and edges off its frame stack (`walkOfFrames`, `matching.ts`) instead of falling back to the general unit matcher: `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p` 627-634 ms -> 411-432 (1.5x) and 1836.8 -> 1120.0 MB/run (4012 -> 2447 B per row, -39%) at 20,000 vertices / fanout 8 (item 3318's probe, new row M13). Reaches every `ALL` / `ANY` / `SHORTEST k` var-length pattern with a path variable
+
+### WHY IT WAS SLOW
+
+Item 239 gave the abbreviated `-[]->{m,n}` form a flat walk, but kept the general matcher (`trailEndsUnit` via
+`trailEndsViaUnit`) whenever `wantPath` was set. That matcher re-resolves its cursor stack (`resolve`) on every frame,
+building string keys (`p.map(…).join(';')`) and a fresh `Set` per hop, and it builds structured per-hop `steps`.
+
+M13's profile:
+
+- `trailEndsUnit` 22.8%;
+- `bindEndAndPath` 18.0%;
+- `resolve` 17.8%;
+- iterator `next` 12.2%;
+- `Map` 11.9%.
+
+### THE PATH IS ALREADY ON THE STACK
+
+When the walk yields, frame `i` has just advanced past the edge it chose, so that edge is `adj.edges[idx - 1]`. Its
+far vertex is `adj.nodes[idx - 1]`, or the edge's endpoint on the walk's side. `walkOfFrames` reads both off the frames
+into EXACT-SIZE arrays (item 3322's lesson).
+
+`steps` stays empty: the flat-unit consumers read `verts` / `edges`, and `shortestKWalk` reads `edges.length`. A `min`
+of 0 yields `verts: [from]`, as the general matcher did.
+
+### TEETH (`trail-ends-fast-path.test.ts`, now 37 tests)
+
+Item 239's sequence-equality grid now also compares, WITH the path, every yielded walk against `trailEndsViaUnit`, as
+`end:verts|edges` element by element, in sequence. It covers 4 modes × 8 quantifiers × 3 hops (out, in, an edge
+predicate) × 5 seeds, on a fixture with a cycle, a parallel edge and a self-loop.
+
+| Mutant                            | Failures |
+| --------------------------------- | -------- |
+| edge index off by one             | 31       |
+| `in` hop endpoint wrong           | 27       |
+| `nodes` ignored                   | 27       |
+| a `min`-0 walk yielding no vertex | 8        |
+
+### MEASURED (item 3318's probe, node 26; two alternated rounds; PRE = HEAD's matching.ts)
+
+```text
+                                         PRE ms / MB / B-per-row          POST ms / MB / B-per-row
+    M13 MATCH p = (a:Q)-[:E]->{1,2}(b)    634.1 / 1836.8 / 4012           410.8 / 1120.0 / 2447
+         RETURN p  (480,024 rows)         626.8 / 1836.8 / 4012           431.7 / 1120.0 / 2447
+    M10 fixed path (ctl, item 3321 rung)   23.3-25.1 / 48.0                21.6-22.5 / 48.0
+    M9 a.n, b.n (ctl)                      25.4-32.2 / 16.0-19.2           26.1-28.7 / 16.0
+```
+
+What remains in M13 is `bindEndAndPath`'s `steps` mapping, the `Path` itself and the general matcher's per-row binding.
+That last is the closed binding-allocation question.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10116 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged: the TS / Rust path fuzzers agree); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3322: SHIPPED (MEMORY, TS Gremlin) — a traverser's path grows by an EXACT-SIZE array literal for paths of 1-3 elements instead of `[...path, value]` (`appendPath` in `runtime.ts`'s `extend`), and `path()` copies with `slice()`: `hasLabel(Q).out().path()` allocates 48.0-51.2 -> 32.0 MB/run (944-1007 -> 629 B per row, -35%) at 20,000 vertices / fanout 8 (item 3318's probe, M1); time flat within noise. Every path-tracking traverser pays `extend` at every step, so the saving reaches every path-tracking plan
 
 ### WHY A SPREAD COSTS 3.5x

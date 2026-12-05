@@ -2935,6 +2935,40 @@ export const trailEndsViaUnit = function* (
   });
 };
 
+/**
+ * The current path of a flat walk, read off its frames (item 3323): frame `i` entered its chosen edge at
+ * `adj.edges[idx - 1]`, and that edge's far vertex is `adj.nodes[idx - 1]` or the edge's endpoint on the walk's side.
+ * `steps` stays empty, as `trailEndsViaUnit` leaves it for a flat unit's consumers (they read `verts`/`edges`).
+ */
+const walkOfFrames = (
+  from: Vertex,
+  stack: readonly { readonly adj: FlatAdj; readonly idx: number }[],
+  end: Vertex,
+): TrailEnd => {
+  const n = stack.length;
+  const edges: Edge[] = new Array<Edge>(n);
+  const verts: Vertex[] = new Array<Vertex>(n + 1);
+
+  verts[0] = from;
+
+  for (let i = 0; i < n; i += 1) {
+    const { adj, idx } = stack[i];
+    const edge = adj.edges[idx - 1];
+
+    edges[i] = edge;
+
+    if (adj.nodes === null) {
+      verts[i + 1] = adj.fwd ? edge.to : edge.from;
+    } else {
+      verts[i + 1] = adj.nodes[idx - 1];
+    }
+  }
+
+  verts[n] = end;
+
+  return { end, verts, edges, steps: [] };
+};
+
 export const trailEnds = function* (
   graph: Graph,
   from: Vertex,
@@ -2967,13 +3001,12 @@ export const trailEnds = function* (
   // the seed. The order within a hop is collision check, budget, mark, emit, descend — the
   // general loop's order, because the emission SEQUENCE is observable and a differential test
   // compares it.
-  if (opts.wantPath === true) {
-    yield* trailEndsViaUnit(graph, from, rel, q, opts);
-
-    return;
-  }
-
+  // Item 3323: `wantPath` rides the flat walk too. The stack already holds the path: frame `i`'s chosen edge is
+  // `adj.edges[idx - 1]` (its `idx` was advanced past it), so the walk's vertices and edges are read off the frames at
+  // each yield, sized exactly. The general matcher (`trailEndsViaUnit`) answered it before, re-resolving its cursor
+  // stack with string keys per hop: `MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p` allocated 1.84 GB/run, 4 KB a row.
   const { mode, binding, params } = opts;
+  const wantPath = opts.wantPath === true;
   const vertexMode = mode === 'simple' || mode === 'acyclic';
   // WALK marks nothing, so it allocates nothing. The other three need the set: `hopCollides` and
   // `hopMark` read EDGES under trail and VERTICES under simple/acyclic.
@@ -2984,7 +3017,7 @@ export const trailEnds = function* (
   }
 
   if (q.min === 0) {
-    yield { end: from, verts: [], edges: [], steps: [] };
+    yield { end: from, verts: wantPath ? [from] : [], edges: [], steps: [] };
   }
 
   type FlatFrame = {
@@ -3056,7 +3089,9 @@ export const trailEnds = function* (
     }
 
     if (rep >= q.min && (q.max === null || rep <= q.max)) {
-      yield { end: nbr, verts: [], edges: [], steps: [] };
+      yield wantPath
+        ? walkOfFrames(from, stack, nbr)
+        : { end: nbr, verts: [], edges: [], steps: [] };
     }
 
     // A SIMPLE close emits but does not extend; nor does a rep that has reached `max`.

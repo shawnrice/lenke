@@ -113,6 +113,11 @@ const SHAPES = [
   ['M10 gql path per edge', gq('MATCH p = (a:Q)-[:E]->(b) RETURN p')],
   ['M11 gql collect per start', gq('MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, collect(b.n) AS c')],
   ['M12 gql element return per edge', gq('MATCH (a:Q)-[:E]->(b) RETURN b')],
+  ['M13 gql var-length path {1,2}', gq('MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p')],
+  [
+    'M14 gremlin repeat(out()).times(2).path()',
+    gr(() => t(V(), hasLabel('Q'), out('E'), out('E'), path())),
+  ],
 ];
 // PROFILE=1: sample allocations (COLLECTED ones included) over the timed runs only, and print the top allocating
 // frames (self bytes, then the nearest frame inside the engine's dist for each sample).

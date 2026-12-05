@@ -4,13 +4,13 @@ import { Graph, type Vertex } from '@lenke/core';
 
 import type { PathMode, RelPattern } from './ast.js';
 import { compileRel } from './executor/core.js';
-import { trailEnds, trailEndsViaUnit } from './executor/matching.js';
+import { type TrailEnd, trailEnds, trailEndsViaUnit } from './executor/matching.js';
 import { parse } from './parser.js';
 
 // Item 239. `trailEnds` answered the abbreviated `-[]->{n,m}` form through the general nested-unit
 // matcher, which costs 7.82us an outer row where a hand-written walk of the same question costs
-// 0.82 (audit item 237). It now takes a flat walk when no path reconstruction is wanted, and keeps
-// the general matcher for `wantPath` and as `trailEndsViaUnit`.
+// 0.82 (audit item 237). It now takes a flat walk, which since item 3323 also reconstructs the path
+// (`wantPath`); the general matcher remains as `trailEndsViaUnit`.
 //
 // THE EMISSION SEQUENCE IS THE CONTRACT, not the set of ends. A caller may count, dedup, or take
 // the first — and row order for an unordered query is unspecified only BETWEEN runs of the same
@@ -88,6 +88,24 @@ describe('the flat walk and the general matcher agree, element by element', () =
 
             const fast = [...trailEnds(g, from, rel, q, opts)].map((t) => t.end.id);
             const general = [...trailEndsViaUnit(g, from, rel, q, opts)].map((t) => t.end.id);
+            // Item 3323: WITH the path, the flat walk now answers too — the whole path, element by element.
+            const pathed = { ...opts, wantPath: true };
+            const walkOf = (t: TrailEnd): string =>
+              `${t.end.id}:${t.verts.map((x) => x.id).join(',')}|${t.edges.map((x) => String(x.id)).join(',')}`;
+
+            expect({
+              mode,
+              quant,
+              hop,
+              id,
+              paths: [...trailEnds(g, from, rel, q, pathed)].map(walkOf),
+            }).toEqual({
+              mode,
+              quant,
+              hop,
+              id,
+              paths: [...trailEndsViaUnit(g, from, rel, q, pathed)].map(walkOf),
+            });
 
             // SEQUENCE equality, not set equality.
             expect({ mode, quant, hop, id, ends: fast }).toEqual({
@@ -107,7 +125,7 @@ describe('the flat walk and the general matcher agree, element by element', () =
 describe('the cases the fast path declines', () => {
   const g = build();
 
-  test('wantPath keeps the general matcher, and the path is still built', () => {
+  test('wantPath builds the path (item 3323: on the flat walk)', () => {
     const { rel, q } = relOf('-[:E]->', '{1,2}');
     const from = g.getVertexById('1') as Vertex;
     const opts = { mode: 'trail' as PathMode, binding: new Map<string, unknown>(), params: {} };
