@@ -4,6 +4,7 @@
 // warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
 import { Graph } from '@lenke/core';
 import {
+  eq,
   T,
   cyclicPath,
   outV,
@@ -108,6 +109,53 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'AN1 out().math(_ * 2).sum() over values',
+    () => t(V(), out('E'), values('n'), math('_ * 2'), sum()),
+  ],
+  [
+    'AN2 repeat(out()).times(2).values(n).sum()',
+    () => t(V(), repeat(t(out('E'))).times(2), values('n'), sum()),
+  ],
+  [
+    'AN3 repeat(out()).emit().times(2).count()',
+    () =>
+      t(
+        V(),
+        repeat(t(out('E')))
+          .emit()
+          .times(2),
+        count(),
+      ),
+  ],
+  [
+    'AN4 out().coalesce(values(k), constant(0)).sum()',
+    () => t(V(), out('E'), coalesce(t(values('k')), t(constant(0))), sum()),
+  ],
+  ['AN5 out().optional(out()).count()', () => t(V(), out('E'), optional(t(out('E'))), count())],
+  ['AN6 out().sideEffect(out()).count()', () => t(V(), out('E'), sideEffect(t(out('E'))), count())],
+  ['AN7 out().aggregate(x).count()', () => t(V(), out('E'), aggregate('x'), count())],
+  [
+    'AN8 out().store(x).cap(x).count(local)',
+    () => t(V(), out('E'), store('x'), cap('x'), count(Scope.local)),
+  ],
+  [
+    'AN9 out().where(out().count().is(0)).count()',
+    () => t(V(), out('E'), where(t(out('E'), count(), is(eq(0)))), count()),
+  ],
+  [
+    'AN10 out().values(n).is(gt(100000)).count()',
+    () => t(V(), out('E'), values('n'), is(gt(100000)), count()),
+  ],
+  [
+    'AN11 out().out().math(_ + 1).max() over n',
+    () => t(V(), out('E'), out('E'), values('n'), math('_ + 1'), max()),
+  ],
+  [
+    'AN12 out().choose(values(k).is(lt(50)), values(n), constant(0)).sum()',
+    () =>
+      t(V(), out('E'), choose(t(values('k'), is(lt(50))), t(values('n')), t(constant(0))), sum()),
+  ],
   ['AM1 out().path().count()', () => t(V(), out('E'), path(), count())],
   ['AM2 out().out().path().limit(5)', () => t(V(), out('E'), out('E'), path(), limit(5))],
   ['AM3 out().valueMap().count()', () => t(V(), out('E'), valueMap(), count())],

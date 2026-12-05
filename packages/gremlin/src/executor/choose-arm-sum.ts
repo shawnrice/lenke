@@ -1,3 +1,6 @@
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { Plan, Step } from '../ast.js';
 /**
  * Item 3225: `V()[.hasLabel(L)]<vertex hops>.choose(<vertex filters>, A, B).sum()`, where each arm is a safe-integer
  * `constant(c)` or a one-key `values(k)`, as a WEIGHTED sum over the reached vertices: each reached vertex contributes
@@ -17,9 +20,7 @@
  * else (a float, a string, a null, a huge value) DECLINES to the generic path, which also keeps its errors. A missing
  * `else` arm (the traverser passes through) declines.
  */
-import type { Graph, Vertex } from '@lenke/core';
-
-import type { Plan, Step } from '../ast.js';
+import { testAsGates } from './choose-arm-count.js';
 import { hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
@@ -48,7 +49,8 @@ const armOf = (plan: Plan | undefined): Arm | undefined => {
 const gatesOf = (test: Plan): ((v: Vertex) => boolean)[] | undefined => {
   const gates: ((v: Vertex) => boolean)[] = [];
 
-  for (const step of test.steps) {
+  // Item 3306: a `values(k).is(P)` test reads as `hasKey(k)` + `has(k, P)` gates, as item 3289's arm count reads it.
+  for (const step of testAsGates(test.steps)) {
     const gate = vertexGateOf(step);
 
     if (gate === undefined) {

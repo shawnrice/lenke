@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3306: SHIPPED (~15x warm, ~3.3x cold, TS Gremlin) + a thirteenth spelling probe — item 3225's weighted arm SUM takes a `values(k).is(P)` test too, read as item 3289's `hasKey(k)` + `has(k, P)` gates (`testAsGates`, now exported from `choose-arm-count.ts`, used in `choose-arm-sum.ts`'s `gatesOf`): `out().choose(values(k).is(lt(50)), values(n), constant(0)).sum()` 821-828 ms -> 54 warm (863-871 -> 251-264 cold), at 200,000 vertices / fanout 8; identical sums. Probe 13's row AN12
+
+### THE SIBLING OF ITEM 3289
+
+Item 3289 taught the arm COUNT to read a `values(k).is(P)` test. The arm SUM, item 3225, has its own `gatesOf`, which
+read only raw vertex gates, so the same test declined there. That is `audit-the-siblings-of-a-fix`, and it went unapplied
+for 17 items.
+
+Item 3289's argument carries over unchanged. `choose` asks only whether the test yields, which happens exactly when `k`
+is owned and every predicate matches. The `hasKey` gate keeps a missing key out of `then`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                              PRE warm / cold        POST warm / cold
+    AN12 choose(values(k).is(lt(50)), values(n), constant(0)).sum()  820.9/862.6 827.9/871.0  53.7/250.7 54.0/263.9
+    X15 out().out().values(n).sum() (ctl)                       8.6/208.1   9.2/195.9   8.2/196.6 10.0/188.9
+```
+
+### TEETH (`choose-values-is-sum.test.ts`, new, 4 tests)
+
+- Three shapes, comparing the ROUTE's own value and the full run against an `identity()`-suffixed test (declined):
+  - `lt`, with `values` / `constant` arms;
+  - `neq`, where a missing key must take `else`;
+  - two `is` steps after two hops, with the arms reversed.
+- A non-vacuity pin.
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| the test reverted to raw steps (the pre-change behaviour) | 3        |
+| the `hasKey` gate dropped                                 | 1        |
+| only the first `is` kept                                  | 1        |
+
+### THE THIRTEENTH PROBE (census 3214 rows AN1-AN12, warm ms)
+
+```text
+    813.8  AN12 choose(values(k).is(lt(50)), values(n), constant(0)).sum()   TAKEN here (54)
+   < 22    math(_ * 2) sum, repeat.times(2).values sum, repeat.emit.times(2) count, coalesce(values, constant) sum,
+           optional(out) count, sideEffect count, aggregate count, store.cap count(local), where(count.is(eq 0)) count,
+           values.is count, math(_ + 1) max
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10043 / 0; gremlin 9157 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3305: SURVEYED, NOTHING TAKEN (TS GQL) — GQL batch I (string functions, `CASE` and arithmetic grouping keys, `IN` / `NOT IN`, cross-end arithmetic, concatenated keys) is flat at the cheap end: eleven rows, all under 30 ms but three, and each of those three is priced below. No code change; the census rows are committed
 
 ### GQL BATCH I (census 3234 rows I1-I12, warm ms)

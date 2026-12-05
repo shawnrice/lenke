@@ -58,7 +58,7 @@ const armCountOf = (plan: Plan | undefined, graph: Graph): ((v: Vertex) => numbe
  * `undefined`) where `values(k)` yields nothing. A key `Object.prototype` carries is left alone (the settled
  * prototype-key class: `in` sees it, `hasKey` may not). Any other test is returned as written.
  */
-const testAsGates = (steps: readonly Step[]): readonly Step[] => {
+export const testAsGates = (steps: readonly Step[]): readonly Step[] => {
   const [first, ...rest] = steps;
 
   if (
