@@ -2618,15 +2618,32 @@ export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
  * is `V()` then item 3183's walk (`oneToOneBody`) with no `values`, so it ends on vertices or edges. A `by` modulator
  * or a path-reading plan declines. `out().elementMap().count()` built 1.6M maps to return one number (693 ms at
  * 200,000 vertices / fanout 8), `out().valueMap(n).count()` 481.
+ *
+ * Item 3222: and a `project(…)` whose every `by` is a property key, an `id` / `label` token or identity. `projectStep`
+ * emits exactly ONE map per traverser (a `by` with no value OMITS its key and keeps the traverser), and none of those
+ * `by`s can raise on an element. A traversal `by`, or a `T.key` / `T.value` token (property-object facets), declines.
+ * `out().project(a).by(n).count()` read 512 ms.
  */
 const ELEMENT_MAPS = new Set(['valueMap', 'elementMap', 'propertyMap']);
+
+const plainBy = (by: By): boolean =>
+  by.kind === 'identity' ||
+  by.kind === 'key' ||
+  (by.kind === 'token' && (by.token === 'id' || by.token === 'label'));
+
+const oneMapPerElement = (step: Step): boolean =>
+  ELEMENT_MAPS.has(step.kind)
+    ? bareStep(step, ['keys', 'includeTokens'])
+    : step.kind === 'project' && bareStep(step, ['keys', 'bys']) && (step.bys ?? []).every(plainBy);
 
 export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
   const { steps } = plan;
   const at = steps.findIndex((s, i) => {
     const next = steps[i + 1];
 
-    return ELEMENT_MAPS.has(s.kind) && next?.kind === 'count' && bareStep(next);
+    return (
+      (ELEMENT_MAPS.has(s.kind) || s.kind === 'project') && next?.kind === 'count' && bareStep(next)
+    );
   });
   const map = steps[at];
 
@@ -2634,7 +2651,7 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
     at < 1 ||
     plan.readsPath ||
     map === undefined ||
-    !bareStep(map, ['keys', 'includeTokens']) ||
+    !oneMapPerElement(map) ||
     steps[0].kind !== 'V' ||
     !bareStep(steps[0])
   ) {

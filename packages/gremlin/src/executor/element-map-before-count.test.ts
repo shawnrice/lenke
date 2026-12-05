@@ -9,6 +9,7 @@ import { Graph } from '@lenke/core';
 
 import {
   Scope,
+  T,
   V,
   count,
   elementMap,
@@ -20,6 +21,7 @@ import {
   out,
   outE,
   path,
+  project,
   propertyMap,
   toArray,
   traversal,
@@ -80,6 +82,25 @@ const SHAPES: [string, Mk][] = [
     'V().has(k, 1).out().elementMap(nope).count()',
     (o) => traversal(V(), has('k', 1), out('E'), elementMap('nope'), ...id(o), count()),
   ],
+  [
+    'out().project(a).by(n).count() (item 3222; some lack n)',
+    (o) => traversal(V(), out('E'), project('a').by('n'), ...id(o), count()),
+  ],
+  [
+    'outE().project(a, b, c).by(T.label).by(T.id).by(w).count() (edges)',
+    (o) =>
+      traversal(
+        V(),
+        outE('E'),
+        project('a', 'b', 'c').by(T.label).by(T.id).by('w'),
+        ...id(o),
+        count(),
+      ),
+  ],
+  [
+    'V().project(a, b).by().by(k).count()',
+    (o) => traversal(V(), project('a', 'b').by().by('k'), ...id(o), count()),
+  ],
 ];
 
 describe('a map step before a global count is removed over elements (item 3220)', () => {
@@ -102,6 +123,12 @@ describe('a map step before a global count is removed over elements (item 3220)'
 
     expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
     expect(() => toArray(plan, g)).toThrow('frontier is a projected scalar');
+  });
+
+  test('NOT folded: a project with a TRAVERSAL by (item 3222)', () => {
+    const plan = traversal(V(), project('a').by(traversal(out('E'), count())), count());
+
+    expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
   });
 
   test('NOT folded: a LOCAL count, and a path-reading plan', () => {

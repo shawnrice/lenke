@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3222: SHIPPED (>1000x, TS Gremlin) — item 3220's pass also removes a `project(…)` before a global `count()` over an element frontier, when every `by` is a property key, an `id` / `label` token or identity: `V().out(E).project(a).by(n).count()` 484-527 ms -> 0.0 warm (488-499 -> 1.7 cold), at 200,000 vertices / fanout 8; identical counts. The spelling probe's row S8
+
+### WHY THE COUNT IS UNCHANGED
+
+`projectStep` emits exactly ONE map per traverser: a `by` with no value OMITS its key and keeps the traverser
+(TinkerPop's rule, cited in the code). None of the admitted `by`s can raise on an element.
+
+Declined, as possible faults or unmeasured:
+
+- a traversal `by`;
+- a `T.key` / `T.value` token, which applies to property objects.
+
+The frontier, bareness, global-count and path conditions are item 3220's.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                       PRE warm / cold        POST warm / cold
+    out().project(a).by(n).count()   526.5/499.2 484.3/488.4   0.0/1.7  0.0/1.7
+    out().elementMap().count() (3220)  0.0/1.7     0.0/1.7     0.0/1.7  0.0/1.7
+    out().values(n).sum()      (ctl)   5.1/185.6   5.1/191.9   5.2/183.6 5.4/203.9
+```
+
+### TEETH (`element-map-before-count.test.ts`, 4 tests added, 12 in all)
+
+Three `project` shapes against the identity oracle:
+
+- `by(n)` where some vertices lack `n`;
+- `by(T.label).by(T.id).by(w)` on EDGES;
+- `by()` then `by(k)`.
+
+A traversal `by` is not folded.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| `project` not admitted    | 3        |
+| a traversal `by` admitted | 1        |
+
+The `T.key` / `T.value` exclusion has no case of its own: it is a guard, recorded here as untested.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8776 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3221: SHIPPED (~115x / ~60x, TS Gremlin) — a rewritten plan's `kinds` mask now carries its NEW steps' bits (`withSteps`, `ast.ts`), and `map(P)` is `local(P)` when `P` emits AT MOST one value (`map-one-to-local.ts`): `out().map(values(n)).sum()` 590-625 ms -> 5.1-5.3, and item 3168's own `out().properties(n).value().is(gt).count()` 200-251 -> 3.7-3.8 (cold 274-278 -> 49-50), at 200,000 vertices / fanout 8; identical answers. Census 3214's spelling-probe rows S6 and S11
 
 ### THE CAUSE: A STALE MASK, NOT A MISSING PASS
@@ -134274,7 +134317,7 @@ hide that error, which is why `values` is excluded and why the test asserts the 
     692.9  out().elementMap().count()                     TAKEN here
     582.7  out().properties(k).hasValue(1).count()        OPEN (not a respelling: item 3221)
     574.1  out().map(values(n)).sum()                     TAKEN item 3221 (5.2)
-    511.8  out().project(a).by(n).count()                 OPEN (a `by` on an absent key: check before folding)
+    511.8  out().project(a).by(n).count()                 TAKEN item 3222 (0.0)
     480.7  out().valueMap(n).count()                      TAKEN here
     435.2  out().valueMap(n).count()  (S13, a duplicate of S1)
     305.8  out().properties(n).value().is(gt).count()     TAKEN item 3221 (3.8; a stale kinds mask)
