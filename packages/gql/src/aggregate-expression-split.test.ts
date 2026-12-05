@@ -122,4 +122,28 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
     expect(Object.keys(row)).toEqual(Object.keys(want));
     expect(Object.values(row)).toEqual(Object.values(want));
   });
+
+  test('item 3240: a LONE wrapped count(*) is split (the count rungs answer only a bare one), and answers the same', () => {
+    for (const text of [
+      'MATCH (a:P)-[:E]->(b) RETURN 2 * count(*) AS d',
+      'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN count(*) + 1 AS d',
+      'MATCH (a:P) RETURN -count(*) AS d',
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect([...query(g, text)]).toEqual([...query(g, text.replace('count(*)', 'sum(1 + 0)'))]);
+    }
+  });
+
+  test("item 3240: a lone count(DISTINCT …) or count(x) stays item 1197's", () => {
+    for (const text of [
+      'MATCH (a:P) RETURN 2 * count(DISTINCT a.k) AS d',
+      'MATCH (a:P) RETURN 2 * count(a.k) AS d',
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(splitAggregateExpressions(clauses)).toBe(clauses);
+    }
+  });
 });

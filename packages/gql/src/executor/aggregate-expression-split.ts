@@ -26,6 +26,9 @@ import { AGGREGATES } from './scalars.js';
 
 type Agg = Extract<Expr, { kind: 'func' }>;
 
+const loneCountStar = (agg: Agg): boolean =>
+  agg.name.toLowerCase() === 'count' && agg.star && !agg.distinct;
+
 /** `e` with each aggregate replaced by a hidden name (recorded in `aggs`), or `undefined` outside the whitelist. */
 const replaceAggregates = (e: Expr, aggs: Agg[]): Expr | undefined => {
   const all = (xs: readonly Expr[]): Expr[] | undefined => {
@@ -128,8 +131,10 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
   }
 
   // TWO OR MORE aggregates: ONE wrapped aggregate (`size(collect(…))`, `abs(min(…) - 10)`) is item 1197's, which routes
-  // it to `nodeAggregate` directly, and its route tests pin that.
-  if (aggs.length < 2) {
+  // it to `nodeAggregate` directly, and its route tests pin that. Item 3240: EXCEPT a lone bare `count(*)`, which item
+  // 1197 does not route and which the count rungs answer only BARE (item 3238 made them refuse `2 * count(*)`, so a
+  // wrapped two-hop count fell to the general path: ~970 ms against the bare count's 9).
+  if (aggs.length < 2 && !(aggs.length === 1 && loneCountStar(aggs[0]))) {
     return clauses;
   }
 

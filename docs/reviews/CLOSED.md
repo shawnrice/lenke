@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3240: SHIPPED (~200x, TS GQL; restores what item 3238's correctness fix cost) — item 3210's `splitAggregateExpressions` splits a LONE wrapped `count(*)` too (`RETURN 2 * count(*)` -> `WITH count(*) AS ' agg0' RETURN 2 * ' agg0'`), so the count rungs, which item 3238 made answer only a BARE count, take it: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN 2 * count(*)` 1919 ms -> 9.4, the one-hop form 173 -> 10.3, at 200,000 nodes / fanout 8; correct answers (54, not item 3238's shipped-wrong 27)
+
+### WHY ONLY A BARE count(*)
+
+Item 3210 required two or more aggregates, because a lone wrapped aggregate (`size(collect(…))`, `abs(min(…) - 10)`)
+is item 1197's route to `nodeAggregate`, and its route tests pin that. A lone `count(*)` is not that route. It is
+admitted alone, non-DISTINCT and star-form; `count(DISTINCT …)` and `count(x)` stay item 1197's. The split is exact
+by item 3210's argument: one ungrouped row on both sides, and the expression evaluated once.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; PRE = HEAD's file)
+
+Round 1 ran under machine load: the control read 23.8 against its usual ~10. Round 2:
+
+```text
+                                       PRE warm / cold         POST warm / cold
+    2 * count(*) over two hops       1918.8/2060.7             9.4/248.2
+    2 * count(*) over one hop         173.0/212.5             10.3/25.8
+    count(*) over two hops    (ctl)    10.2/273.2              9.4/233.4
+    count(*) over one hop     (ctl)    10.5/43.7              10.9/44.3
+```
+
+### TEETH (`aggregate-expression-split.test.ts`, 2 tests added)
+
+- Three lone wrapped counts (`2 * count(*)` over a hop, `count(*) + 1` over two hops, `-count(*)` over nodes) are
+  split and answer as `sum(1 + 0)` does.
+- `2 * count(DISTINCT a.k)` and `2 * count(a.k)` are not split.
+
+| Mutant (with item 3238's suite)                       | Failures |
+| ----------------------------------------------------- | -------- |
+| any single aggregate split (item 1197's routes break) | 2        |
+| the lone exception removed                            | 1        |
+| a DISTINCT or non-star count admitted                 | 1        |
+
+UNBLOCKS item 3239 (parked at `crates/lenke-engine/target/3239-park`): `sum(<int literal>)` -> `c * count(*)`
+now lands on a fast route.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9331 / 0, before the 2 added tests; gremlin 8843 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3238: FIXED, A WRONG-ANSWER FAMILY (TS GQL) — four count rungs answered an EXPRESSION over `count(*)` with the bare count: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) * 2` answered 27 where the generic path answers 54. The same held for `count(*) + 1`, `-count(*)`, a two- and three-hop count grouped by a far or middle key, a `WHERE a <> c` endpoint count, and a one-hop `WHERE a.n < b.n` count. Found while building item 3239, whose `sum(2)` -> `2 * count(*)` rewrite produced the shape
 
 ### THE CAUSE
