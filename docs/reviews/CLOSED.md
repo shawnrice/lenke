@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3257: SHIPPED (25-60x, TS Gremlin) + a fifth spelling probe — `<hops>.not|and|or(<per-vertex tests>)` then `count()` or `values(k).sum|mean|min|max()` is a walk weighted by the zero-hop chain's own `filterTests` (`hopFilterWalk`, `degree-where-count.ts`), and an `and` / `or` branch of plain vertex filters reads `vertexGateOf` (`has`, `hasKey`, `hasNot`, `hasLabel`): `out().not(out()).count()` 914-916 ms -> 28, `out().and(out(), has(k)).count()` 2146-2201 -> 36-37, `out().not(out()).values(n).sum()` 908-928 -> 33-42, at 200,000 vertices / fanout 8; identical answers
+
+### WHY IT IS THE SAME ANSWER
+
+A hop's count is Σ over reached vertices of (walks reaching it) · [it passes the filter], when the filter is a function
+of the vertex alone. That is item 3016's argument, already used after a hop for `where` / `filter`. `not`, `and` and
+`or` take item 3177's zero-hop `filterTests`:
+
+- `not` keeps a vertex whose test is `false`;
+- `undefined` fails both `where` and `not`.
+
+The reducer form is item 3084's exact `fold`. `where` / `filter` keep their tuned paths (the slot test, item 3203), and
+the new route sits LAST in the chain.
+
+`has(k)` normalizes to `hasKey`, which `branchTestOf` (only `has`) did not read, so `and(out(), has(k))` declined even
+at zero hops. Each `vertexGateOf` gate is the step's own test, and a branch of them yields exactly when every gate
+passes.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold            POST warm / cold
+    out().not(out()).count()                 916.1/976.0   914.4/890.4    27.7/225.2 27.5/210.2
+    out().and(out(), has(k)).count()        2146.2/2240.7 2200.9/2260.6   36.4/223.9 37.2/211.0
+    out().not(out()).values(n).sum()         928.4/981.4   907.9/969.1    41.9/215.6 33.4/222.2
+    out().where(out()).count() (ctl)          20.6/221.9    21.3/201.7    21.1/217.7 20.3/219.2
+```
+
+### TEETH (`hop-filter-walk.test.ts`, new, 9 tests)
+
+- Eight shapes against an `identity()` after the hops (declined). The fixture has vertices with no out-edges, missing
+  keys, a second label and a parallel edge.
+  - `not(out)`, `not(in)` after two hops, and the `not` sum;
+  - `and(out, has(k))` and `and(out, hasLabel)` `max`;
+  - `or(out, hasNot)` and an `or` with a TWO-filter branch;
+  - `not(out().has(k, 1))`.
+- A non-vacuity pin: the `not` keeps some walks and drops others.
+
+| Mutant                        | Failures                                        |
+| ----------------------------- | ----------------------------------------------- |
+| `want` ignored                | 4                                               |
+| the walk weights ignored      | 4                                               |
+| `and`: the first test only    | 2                                               |
+| a branch: the first gate only | 1 (survived until the two-filter row was added) |
+
+### THE FIFTH PROBE (census 3214 rows U1-U22, warm ms)
+
+```text
+   3188.5  out().choose(has(k), out(), constant(0)).count()   OPEN
+   2067.1  out().local(out().limit(1)).count()                OPEN (is `where(out())`'s count)
+   2218.8 / 889.9 / 916.9  and / not / not-sum rows           TAKEN here
+    125.8  out().store(x).cap(x).unfold().count()             OPEN (item 3256's fold for `store`)
+     55.6  out().as(a).out().select(a).dedup().count()
+   < 22    repeat/times/emit counts and sums, as/select, fold/unfold, tail, range, union, coalesce, where
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8878 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3256: SHIPPED (>1000x, TS Gremlin) — `<pure prefix>.aggregate(x).cap(x).unfold().<stream-only tail>` is normalized to `<prefix>.<tail>` (`normalizeAggregateCapUnfold`, `aggregate-cap-unfold.ts`, outermost in `normalizePlanForRun`): `V().out(E).aggregate(x).cap(x).unfold().count()` 115-149 ms -> 0.0 (203-210 -> 1.8-1.9 cold), at 200,000 vertices / fanout 8; identical answers. Probe 4's last open row (T9); probe 4 is exhausted
 
 ### WHY IT IS THE SAME STREAM

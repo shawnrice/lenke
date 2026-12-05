@@ -5,6 +5,7 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  store,
   sideEffect,
   aggregate,
   cap,
@@ -97,6 +98,77 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['U19 V().not(out()).count()', () => t(V(), not(t(out('E'))), count())],
+  ['U20 out().where(out()).count()', () => t(V(), out('E'), where(t(out('E'))), count())],
+  ['U21 out().filter(has(k)).count()', () => t(V(), out('E'), filter(t(has('k'))), count())],
+  [
+    'U22 out().not(out()).values(n).sum()',
+    () => t(V(), out('E'), not(t(out('E'))), values('n'), sum()),
+  ],
+  ['U1 repeat(out()).times(2).count()', () => t(V(), repeat(t(out('E'))).times(2), count())],
+  [
+    'U2 repeat(out()).times(2).dedup().count()',
+    () => t(V(), repeat(t(out('E'))).times(2), dedupe(), count()),
+  ],
+  [
+    'U3 repeat(out()).times(2).values(n).sum()',
+    () => t(V(), repeat(t(out('E'))).times(2), values('n'), sum()),
+  ],
+  [
+    'U4 repeat(out()).emit().times(2).count()',
+    () =>
+      t(
+        V(),
+        repeat(t(out('E')))
+          .emit()
+          .times(2),
+        count(),
+      ),
+  ],
+  ['U5 as(a).out().select(a).count()', () => t(V(), as_('a'), out('E'), select('a'), count())],
+  [
+    'U6 as(a).out().as(b).select(a, b).count()',
+    () => t(V(), as_('a'), out('E'), as_('b'), select('a', 'b'), count()),
+  ],
+  [
+    'U7 out().store(x).cap(x).unfold().count()',
+    () => t(V(), out('E'), store('x'), cap('x'), unfold(), count()),
+  ],
+  ['U8 out().fold().unfold().count()', () => t(V(), out('E'), fold(), unfold(), count())],
+  ['U9 out().tail(5).count()', () => t(V(), out('E'), tail(5), count())],
+  [
+    'U10 out().range(10, 20).values(n).sum()',
+    () => t(V(), out('E'), range(10, 20), values('n'), sum()),
+  ],
+  [
+    'U11 out().union(values(n), values(k)).count()',
+    () => t(V(), out('E'), union(t(values('n')), t(values('k'))), count()),
+  ],
+  ['U12 out().not(out()).count()', () => t(V(), out('E'), not(t(out('E'))), count())],
+  [
+    'U13 out().and(out(), has(k)).count()',
+    () => t(V(), out('E'), and(t(out('E')), t(has('k'))), count()),
+  ],
+  [
+    'U14 out().local(out().limit(1)).count()',
+    () => t(V(), out('E'), local(t(out('E'), limit(1))), count()),
+  ],
+  [
+    'U15 out().choose(has(k), out(), constant(0)).count()',
+    () => t(V(), out('E'), choose(t(has('k')), t(out('E')), t(constant(0))), count()),
+  ],
+  [
+    'U16 out().coalesce(out(), constant(0)).count()',
+    () => t(V(), out('E'), coalesce(t(out('E')), t(constant(0))), count()),
+  ],
+  [
+    'U17 out().values(n).fold().unfold().sum()',
+    () => t(V(), out('E'), values('n'), fold(), unfold(), sum()),
+  ],
+  [
+    'U18 out().as(a).out().where(neq(a)).count()',
+    () => t(V(), out('E'), as_('a'), out('E'), select('a'), dedupe(), count()),
+  ],
   [
     'T1 out().group().by(k).by(values(n).sum())',
     () =>

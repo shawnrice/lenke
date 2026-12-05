@@ -29,7 +29,7 @@ import {
   hopThenHasExistence,
   singleHopExistence,
 } from './sub-plan-existence.js';
-import { bare, fold, headOf, type Reducer } from './walk-count-reduce.js';
+import { bare, fold, headOf, type Reducer, vertexGateOf } from './walk-count-reduce.js';
 
 type Hops = NonNullable<ReturnType<typeof hopsOf>>;
 
@@ -456,16 +456,15 @@ const branchTestOf = (
   graph: Graph,
 ): ((v: Vertex) => boolean | undefined) | undefined => {
   const { steps } = plan;
+  // Item 3257: any vertex filter `vertexGateOf` reads (`has`, `hasKey`, `hasNot`, `hasLabel`), each the step's own test;
+  // `has(k)` normalizes to `hasKey`, so `and(out(), has(k))` fell to the per-traverser path.
+  const gates = steps.map(vertexGateOf);
 
-  if (steps.length === 0 || !steps.every((s) => s.kind === 'has' && bare(s, ['key', 'pred']))) {
+  if (steps.length === 0 || !gates.every((g) => g !== undefined)) {
     return vertexTestOf(plan, graph);
   }
 
-  const checks = (steps as Extract<Step, { kind: 'has' }>[]).map(({ key, pred }) => {
-    const test = specializePredicate(pred) ?? ((x: unknown) => matches(pred, x));
-
-    return (v: Vertex): boolean => test(v.properties[key]);
-  });
+  const checks = gates as ((v: Vertex) => boolean)[];
 
   // One `has` (the common branch) is its own closure: no per-vertex `every` over a one-element list.
   return checks.length === 1 ? checks[0] : (v) => checks.every((check) => check(v));
@@ -486,7 +485,8 @@ const filterTests = (
 
   // Item 3177: `and(a, b, …)` keeps a traverser when EVERY sub-traversal yields, so it is those tests in conjunction.
   if (step?.kind === 'and') {
-    const tests = step.plans.map((p) => vertexTestOf(p, graph));
+    // Item 3257: a branch of plain `has` steps too (`and(out(), has(k))`), as `or` already takes (item 3202).
+    const tests = step.plans.map((p) => branchTestOf(p, graph));
 
     return tests.every((t) => t !== undefined) ? { tests, want: true } : undefined;
   }
@@ -662,6 +662,79 @@ const denseEntries = function* (dense: {
   }
 };
 
+/**
+ * Item 3257: `<hops>.not|and|or(<per-vertex tests>)` then a bare `count()` or `values(k).sum|mean|min|max()`, as a walk
+ * weighted by the filter's `filterTests` (the zero-hop chain's own, item 3177: `not` keeps a vertex whose test is
+ * `false`, `undefined` fails both). `where` / `filter` keep item 3016 / 3084's tuned paths above. After a hop these
+ * ran per traverser: `out().not(out()).count()` 890 ms and `out().and(out(), has(k)).count()` 2219 at 200,000
+ * vertices / fanout 8, against `out().where(out()).count()`'s 22.
+ */
+const hopFilterWalk = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const last = steps.at(-1);
+  const reduce = last !== undefined && REDUCERS.has(last.kind);
+  const at = steps.length - (reduce ? 3 : 2);
+  const filter = steps[at];
+  const read = steps[at + 1];
+
+  if (
+    head === undefined ||
+    at <= head.next ||
+    last === undefined ||
+    !bare(last) ||
+    (last.kind !== 'count' && !reduce) ||
+    (reduce && (read?.kind !== 'values' || read.keys.length !== 1 || !bare(read, ['keys']))) ||
+    (filter?.kind !== 'not' && filter?.kind !== 'and' && filter?.kind !== 'or')
+  ) {
+    return undefined;
+  }
+
+  const hops = hopsOf(plan, head.next, at);
+  const parsed = hops === undefined ? undefined : filterTests(filter, graph);
+
+  if (hops === undefined || parsed === undefined) {
+    return undefined;
+  }
+
+  const { tests, want } = parsed;
+  const keep =
+    tests.length === 1
+      ? (v: Vertex): boolean => tests[0](v) === want
+      : (v: Vertex): boolean => tests.every((t) => t(v) === want);
+  const dense = denseWeights(graph, head.label, hops);
+  const pairs = dense === undefined ? walkWeights(graph, head.label, hops) : denseEntries(dense);
+
+  if (!reduce) {
+    let total = 0;
+
+    for (const [v, w] of pairs) {
+      if (keep(v)) {
+        total += w;
+      }
+    }
+
+    return [total];
+  }
+
+  const vtx: Vertex[] = [];
+  const kept: number[] = [];
+
+  for (const [v, w] of pairs) {
+    if (keep(v)) {
+      vtx.push(v);
+      kept.push(w);
+    }
+  }
+
+  return fold(
+    vtx,
+    Float64Array.from(kept),
+    (read as Extract<Step, { kind: 'values' }>).keys[0],
+    last.kind as Reducer,
+  );
+};
+
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const zeroHop =
     zeroHopWhereCount(plan, graph) ??
@@ -672,7 +745,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     // Item 3186: `choose(<per-vertex test>, constant(a), constant(b)).sum()` from the passing count.
     chooseConstantSum(plan, graph, vertexTestOf) ??
     // Item 3225: hops and a `values(k)` arm too, with a vertex-filter test, as a weighted sum.
-    chooseArmSum(plan, graph);
+    chooseArmSum(plan, graph) ??
+    hopFilterWalk(plan, graph);
 
   if (zeroHop !== undefined) {
     return zeroHop;
