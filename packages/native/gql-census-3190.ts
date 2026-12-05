@@ -35,6 +35,9 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['L1 label expr P&!Q count', 'MATCH (a:P&!Q) RETURN count(*) AS c'],
+  ['L2 label P&Q count', 'MATCH (a:P&Q) RETURN count(*) AS c'],
+  ['L3 WHERE a:Q count', 'MATCH (a:P) WHERE a:Q RETURN count(*) AS c'],
   [
     'Z1 group z.n count(*) ORDER LIMIT',
     'MATCH (a:P)-[:F]->(z) RETURN z.n AS n, count(*) AS c ORDER BY c DESC, n LIMIT 3',

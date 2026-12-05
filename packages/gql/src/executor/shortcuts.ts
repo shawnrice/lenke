@@ -83,6 +83,7 @@ import { composeInlineGate, inlineHolds, inlineOf, inlinePredOf, predFor } from 
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { interiorConstrained, interiorPredOf } from './interior-route-choice.js';
 import type { InteriorGates } from './interior-route-choice.js';
+import { labelExprCount } from './label-expr-count.js';
 import { anyEmptyLabel, effectiveLabel, vacuousLabel } from './labels.js';
 import { indexCandidates, seekIsWorthIt } from './matching.js';
 import type { SeedCandidate } from './matching.js';
@@ -354,7 +355,7 @@ const buildNodeCount = <T>(
   const { label } = start;
 
   if (label !== undefined && label.kind !== 'label') {
-    return null;
+    return preds.length === 0 ? labelExprCount(label, rowOf) : null;
   }
 
   const name = label?.name;

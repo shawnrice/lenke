@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3196: SHIPPED (~5-10x warm, TS GQL) — an UNCONSTRAINED `count(*)` of a label EXPRESSION is counted by `matchesLabel` over the smallest bucket the expression requires (or every vertex), where `buildNodeCount` declined every non-plain label to the general path (`labelExprCount`, new `label-expr-count.ts`): `MATCH (a:P) WHERE NOT a:Q RETURN count(*)` 51-58 ms -> 7-14 warm (118-123 -> 65-73 cold), `(a:P&!Q)` 52-53 -> 9-13, `(a:P&Q)` 38-41 -> 4, at 200,000 vertices; identical counts. Census 3190's N1 row
+
+### THE CHANGE (`shortcuts.ts` -> `label-expr-count.ts`)
+
+`buildNodeCount` answers `MATCH (a:L) RETURN count(*)` in O(1) from the bucket size, but returned `null` for any
+other label expression. That covers `WHERE NOT a:Q` as well, which `foldLabelTestsIntoPatterns` folds into the
+pattern label `P&!Q`.
+
+With no predicate, the count is the vertices `matchesLabel` (the general path's own test) accepts:
+
+- `requiredLabels` collects every plain label an `and` requires;
+- at run time the smallest of those buckets is walked, or every vertex for `!Q`, `P|R` or `%`.
+
+Reading a bucket trusts `verticesByLabel` exactly as the plain-label arm's O(1) answer already does; its header
+records the setter-maintenance question, which is unchanged. The helpers live in a new file because `shortcuts.ts` is
+at its line cap.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `shortcuts.ts`)
+
+```text
+                                     PRE warm / cold        POST warm / cold
+    N1 (a:P) WHERE NOT a:Q          57.8/118.2  51.5/123.4    7.4/64.5   14.1/73.0
+    L1 (a:P&!Q)                     53.4/156.2  51.8/118.8    9.0/66.6   13.1/71.1
+    L2 (a:P&Q)                      41.4/100.8  38.4/98.7     4.4/27.2    3.7/27.0
+    S6 avg node  (ctl)              10.3/19.1    5.8/19.0     5.2/19.0    5.7/18.8
+```
+
+### TEETH (`packages/gql/src/label-expr-count.test.ts`, new, 10 tests)
+
+Ten expressions against the same query with a vacuous `WHERE a IS NOT NULL` (a predicate, so declined to the general
+path):
+
+- `P&!Q`, `WHERE NOT a:Q`, `WHERE a:Q`;
+- `!Q`, `P|R`, `%`;
+- `(P&Q)&!R`, `R&Q&P`;
+- `P&Z` and `Z|R`, where `Z` is an absent bucket.
+
+The fixture has vertices with no label, one label, and two or three labels.
+
+| Mutant                                    | Failures                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| no `matchesLabel` test (count the bucket) | 9                                                                                                |
+| `not` treated as requiring its label      | 3                                                                                                |
+| `or` treated as requiring both sides      | 2                                                                                                |
+| the LARGEST required bucket walked        | EQUIVALENT by construction: every required bucket holds every match, so the choice is speed only |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8705 / 0; native `bun test`
+3051 / 0. `bun run fuzz` 57 / 0, but the differential fuzzer LOGGED one seed on a first attempt that its retry then
+passed: seed 1285684534, `OPTIONAL MATCH (t)-[:E]->(n WHERE (n.nu AND (1 IN [0, '中Z\t']))) … ORDER BY x, y`. TS
+raises `E_INVALID_VALUE` and native answers rows; the harness auto-labels it evaluation order, with no registry entry.
+It cannot reach this change (no `count(*)`, no label expression), and it belongs with the OPEN `AND` evaluation-order
+seeds awaiting an owner decision. No Rust change.
+
 ## Item 3195: SHIPPED (~1.4-1.6x warm, TS GQL; MEMORY) — the far-grouped level fold's `count(*)`-only arm (`starGroups`, new `star-groups.ts`) keeps an index and a running sum per group instead of an `at` array, a `Float64Array`, a vertex array and a `foldLevel` call per group: `MATCH (a:P)-[:F]->(z) RETURN z.n AS n, count(a) AS c ORDER BY c DESC, n LIMIT 3` 75-91 ms -> 51-52 warm, its unordered 200,000-group form 68-69 -> 49-51, the 98-group `z.k` form 28 -> 18, at 200,000 vertices / fanout 8; identical rows. Census 3190's G1 row
 
 ### THE CHANGE (`chain-fold-levels.ts` / `star-groups.ts`)
@@ -134529,7 +134582,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
     110.9 / 103.7   X2 cross-var k equal (a.k = z.k)           TAKEN item 3194 (18)
      72.4 / 80.0    G1 group by z.n, count a, ORDER BY LIMIT   TAKEN item 3195 (52)
      58.3 / 59.6    E3 min(r.w) by z.k
-     51.2 / 59.3    N1 NOT label count
+     51.2 / 59.3    N1 NOT label count                         TAKEN item 3196 (10)
      45.6 / 52.5    G2 size(collect) by a.k
      40.6 / 70.4    E1 edge prop filter count
      34.4 / 182.4   T1 triangle Q
