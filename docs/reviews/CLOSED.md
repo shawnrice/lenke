@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3283: SHIPPED (~450x, TS Gremlin, an EQUIVALENT-SPELLING gap) + a ninth spelling probe — `<pure element prefix>.order().by(k[, dir]).values(k)` is normalized to `values(k).order()[.by(dir)]` (`normalizeOrderByKeyThenValues`, `order-by-key-values.ts`, outermost in `normalizePlanForRun`), whatever follows: `out().out().order().by(n, desc).values(n).limit(3)` 8161-8344 ms -> 18-19 (9636-9922 -> 207-215 cold), at 200,000 vertices / fanout 8; identical streams, positionally. Probe 9's row Y9
+
+### WHY IT IS THE SAME STREAM
+
+`values(k)` is one-to-one on the elements that OWN `k`, and keeps their order. `order().by(k)` keeps exactly those
+elements: a missing key is dropped and a stored null kept, per item 3233's probe. So sorting elements by `k` and then
+projecting gives the values in sorted order. Projecting first and sorting by identity gives the same multiset in the
+SAME order, because both sorts are STABLE over the same arrival order and compare the same values with the same
+comparator. Ties, `0` against `-0` included, therefore come out in one order either way, and the tests compare `-0`
+per position.
+
+The rewritten shape reaches the projected-values order routes: item 3263's weighted top-K for a page, and item 1630's
+in-place sort otherwise. The pass requires:
+
+- a `pure` prefix with no `values` (an element frontier);
+- no path reader;
+- an order step bare but for ONE key `by` naming the same key;
+- a one-key `values`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                              PRE warm / cold            POST warm / cold
+    out().out().order().by(n, desc).values(n).limit(3)     8343.5/9922.1 8160.9/9635.8   18.1/215.4 18.9/207.2
+    out().order().by(n, desc).limit(5).values(n) (ctl)       18.6/196.3    18.4/222.6    18.4/196.6 17.0/211.1
+```
+
+### TEETH (`order-by-key-values.test.ts`, new, 6 tests)
+
+- Five shapes compared POSITIONALLY, with `-0` marked so a 0 / -0 swap would show, against an `identity()` between
+  `order` and `values`:
+  - ascending, the whole stream;
+  - descending, `limit` 3;
+  - descending, `range` 2..9;
+  - ascending, `tail` 4;
+  - edges by `w`.
+- The fixture: ties, 0 / -0, a missing and a null key, mixed numbers and strings.
+- Declines:
+  - another key;
+  - two bys;
+  - two keys;
+  - a values prefix;
+  - a path reader.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| the direction dropped    | 3        |
+| the key match off        | 1        |
+| a values prefix admitted | 1        |
+| the order dropped        | 5        |
+
+### THE NINTH PROBE (census 3214 rows Y1-Y12, warm ms)
+
+```text
+   8253.9  out().out().order().by(n, desc).values(n).limit(3)      TAKEN here (18-19)
+    560.3  out().properties().count()                              OPEN (every property of every reached vertex)
+   < 14    flatMap(out) count, map(out.count) sum, flatMap(out.values) sum, match(as.out.as) count, where(values.is)
+           count, union(out, out) count, properties(n).value sum, flatMap(out.out) count, map(values).fold.count(local),
+           filter(values.is).values sum
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9056 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3282: SHIPPED (>1000x warm, TS Gremlin) — `<pure vertex prefix>.outE|inE|bothE(T).<edge filters>.bothV().dedup().count()` is the size of a SET of endpoints (`edgeEndpointsDedupCount`, `edge-endpoints-dedup.ts`, in `wholePlanShortcut`): `V().outE(E).bothV().dedup().count()` 396-422 ms -> 0.3-0.4 warm; cold 426-445 -> 388-408 (the first run builds both CSR tables), at 200,000 vertices / fanout 8; identical counts. Probe 8's last row (X5); probe 8 is exhausted
 
 ### WHY IT IS THE SAME COUNT

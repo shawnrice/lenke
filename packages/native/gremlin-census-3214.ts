@@ -4,6 +4,7 @@
 // warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
 import { Graph } from '@lenke/core';
 import {
+  match,
   skip,
   bothV,
   E,
@@ -104,6 +105,42 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['Y1 out().flatMap(out()).count()', () => t(V(), out('E'), flatMap(t(out('E'))), count())],
+  ['Y2 out().map(out().count()).sum()', () => t(V(), out('E'), map(t(out('E'), count())), sum())],
+  [
+    'Y3 out().flatMap(out().values(n)).sum()',
+    () => t(V(), out('E'), flatMap(t(out('E'), values('n'))), sum()),
+  ],
+  [
+    'Y4 match(as(a).out().as(b)).count()',
+    () => t(V(), match(t(as_('a'), out('E'), as_('b'))), count()),
+  ],
+  [
+    'Y5 out().where(values(n).is(gt(100000))).count()',
+    () => t(V(), out('E'), where(t(values('n'), is(gt(100000)))), count()),
+  ],
+  [
+    'Y6 out().union(out(), out()).count()',
+    () => t(V(), out('E'), union(t(out('E')), t(out('E'))), count()),
+  ],
+  ['Y7 out().properties().count()', () => t(V(), out('E'), properties(), count())],
+  ['Y8 out().properties(n).value().sum()', () => t(V(), out('E'), properties('n'), value(), sum())],
+  [
+    'Y9 out().out().order().by(n, desc).values(n).limit(3)',
+    () => t(V(), out('E'), out('E'), order().by('n', Order.desc), values('n'), limit(3)),
+  ],
+  [
+    'Y10 out().flatMap(out().out()).count()',
+    () => t(V(), out('E'), flatMap(t(out('E'), out('E'))), count()),
+  ],
+  [
+    'Y11 out().map(values(n)).fold().count(local)',
+    () => t(V(), out('E'), map(t(values('n'))), fold(), count(Scope.local)),
+  ],
+  [
+    'Y12 out().filter(values(n).is(gt(100000))).values(n).sum()',
+    () => t(V(), out('E'), filter(t(values('n'), is(gt(100000)))), values('n'), sum()),
+  ],
   [
     'X17 union(where(outE()), out()).dedup().count()',
     () => t(V(), union(t(where(t(outE('E')))), t(out('E'))), dedupe(), count()),

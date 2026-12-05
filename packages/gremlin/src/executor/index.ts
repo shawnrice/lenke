@@ -111,6 +111,7 @@ import {
 } from './node-values.js';
 import { normalizeOptionalAtMostOneBeforeCount } from './optional-at-most-one.js';
 import { optionalHopValues } from './optional-hop-values.js';
+import { normalizeOrderByKeyThenValues } from './order-by-key-values.js';
 import { pathHopValues } from './path-hop-values.js';
 import { normalizeProjectSelectValues } from './project-select-values.js';
 import {
@@ -3162,7 +3163,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                               normalizeLocalLimitOneBeforeCount(
                                                 normalizeProjectSelectValues(
                                                   normalizeOptionalAtMostOneBeforeCount(
-                                                    normalizeLocalSumSum(plan),
+                                                    normalizeLocalSumSum(
+                                                      normalizeOrderByKeyThenValues(plan),
+                                                    ),
                                                   ),
                                                 ),
                                               ),
