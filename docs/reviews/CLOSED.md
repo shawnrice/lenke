@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3284: SHIPPED (~44x, TS Gremlin) — `<vertex hops>.properties([k…]).count()` / `.values([k…]).count()` is walk weights times each reached vertex's owned-property count (`propertyCountWalk`, `property-count-walk.ts`, in the `degreeWhereCount` chain): `out().properties().count()` 541-558 ms -> 12-13 (577-592 -> 201-205 cold), at 200,000 vertices / fanout 8; identical counts. Probe 9's row Y7, its last open one; probe 9 is exhausted
+
+### WHY IT IS THE SAME COUNT
+
+Both steps emit one result per OWNED property, a stored null included. A probe showed `{n: 1, k: null, s: [1, 2]}`
+giving 3 either way, and edges giving 1. With no key that is all of them; with keys, those named keys the vertex owns.
+So the count is Σ walks(v) · owned(v) over the reached vertices.
+
+A key inherited from `Object.prototype` declines, per the settled prototype-key class: `values` reads through the
+prototype. The route needs one or more hops, and the total must be a safe integer. `values().count()` read 634 ms
+before; the two spellings were equally slow.
+
+### A FIXTURE THAT HID THE NULL CASE, CAUGHT BY ITS MUTANT
+
+Counting only non-null values survived the first tests. The stored null `k` sat on vertices ≡ 1 mod 3, and this
+fixture's hop targets are never ≡ 1 mod 3 (`(i + 2j + 1) mod 3` over its sources), so no walk ever reached one. A
+non-vacuity pin (`out().values(k).count() > 0`) failed and showed it. The null `k` moved to ≡ 2 mod 3, and the mutant
+now fails four tests.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    out().properties().count()              540.7/592.0 558.1/577.3   13.0/204.6 12.1/200.7
+    out().out().values(n).sum() (ctl)         7.4/215.7   6.6/189.7    6.9/198.3  7.1/209.5
+```
+
+### TEETH (`property-count-walk.test.ts`, new, 14 tests)
+
+- Six shapes, each over two graphs (the second with a two-label edge, so an unlabeled hop reaches the `walkWeights`
+  fallback), comparing the ROUTE's own value with an `identity()`-after-hops oracle:
+  - `properties()` and `values()` with no key;
+  - two keys, with a null counted;
+  - a named missing key;
+  - `values(k)` over stored nulls;
+  - an unlabeled hop.
+- A non-vacuity pin.
+- Declines: a prototype key, and zero hops.
+
+| Mutant                    | Failures                  |
+| ------------------------- | ------------------------- |
+| null-valued keys skipped  | 4 (after the fixture fix) |
+| the keys ignored          | 2                         |
+| the dense weights ignored | 7                         |
+| the walk weights ignored  | 1                         |
+| the prototype guard off   | 1                         |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 9070 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3283: SHIPPED (~450x, TS Gremlin, an EQUIVALENT-SPELLING gap) + a ninth spelling probe — `<pure element prefix>.order().by(k[, dir]).values(k)` is normalized to `values(k).order()[.by(dir)]` (`normalizeOrderByKeyThenValues`, `order-by-key-values.ts`, outermost in `normalizePlanForRun`), whatever follows: `out().out().order().by(n, desc).values(n).limit(3)` 8161-8344 ms -> 18-19 (9636-9922 -> 207-215 cold), at 200,000 vertices / fanout 8; identical streams, positionally. Probe 9's row Y9
 
 ### WHY IT IS THE SAME STREAM
@@ -134206,7 +134256,7 @@ in-place sort otherwise. The pass requires:
 
 ```text
    8253.9  out().out().order().by(n, desc).values(n).limit(3)      TAKEN here (18-19)
-    560.3  out().properties().count()                              OPEN (every property of every reached vertex)
+    560.3  out().properties().count()                              TAKEN item 3284 (12-13)
    < 14    flatMap(out) count, map(out.count) sum, flatMap(out.values) sum, match(as.out.as) count, where(values.is)
            count, union(out, out) count, properties(n).value sum, flatMap(out.out) count, map(values).fold.count(local),
            filter(values.is).values sum

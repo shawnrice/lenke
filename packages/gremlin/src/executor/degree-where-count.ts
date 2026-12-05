@@ -20,6 +20,7 @@ import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
+import { propertyCountWalk } from './property-count-walk.js';
 import { vertexDegreeTestOf } from './runtime.js';
 import {
   edgeHasExistence,
@@ -755,6 +756,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     tagNeqCount(plan, graph, denseWeights) ??
     // Item 3265: `<hops>.outE|inE|bothE(T).has(…)[.inV].count()`, the passing adjacent edges, walk-weighted.
     edgeFilterWalkCount(plan, graph, denseWeights) ??
+    // Item 3284: `<hops>.properties|values([k…]).count()`, each reached vertex's owned-property count, walk-weighted.
+    propertyCountWalk(plan, graph, denseWeights) ??
     hopFilterWalk(plan, graph);
 
   if (zeroHop !== undefined) {
