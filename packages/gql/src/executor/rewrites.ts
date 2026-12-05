@@ -2409,6 +2409,50 @@ const closingHop = (left: PathPattern, right: PathPattern, joinOn: string): Path
   };
 };
 
+/**
+ * Item 3275: `left, right` as ONE chain when `right` is a single plain hop that ENDS on a bare reference of `left`'s END
+ * from a start `left` does not bind: `(a)-[:E]->(b), (c)<-[:E]-(b)` is `(a)-[:E]->(b)-[:E]->(c)`. The hop reversed binds
+ * the same elements under the same conditions (`right.start` keeps its own label, properties and WHERE, moved as the
+ * same NodePattern object). A start the left pattern already binds would close the path back onto it, which is
+ * `closingHop`'s question for the left's start and is declined for any other node. The comma spelling ran the general
+ * join (330 ms at 200,000 nodes / fanout 8) where the chain reads ~9.
+ */
+const reversedTail = (
+  left: PathPattern,
+  right: PathPattern,
+  joinOn: string,
+): PathPattern | null => {
+  if (
+    right.segments.length !== 1 ||
+    (right.start.variable !== undefined && patternVars([left]).includes(right.start.variable))
+  ) {
+    return null;
+  }
+
+  const [seg] = right.segments;
+  const flipped = REVERSED[seg.rel.direction];
+
+  if (
+    flipped === undefined ||
+    seg.node.variable !== joinOn ||
+    !bareBackReference(seg.node) ||
+    seg.hopFrom !== undefined ||
+    seg.hopTo !== undefined ||
+    (seg.unitRest?.length ?? 0) > 0 ||
+    seg.innerQ !== undefined
+  ) {
+    return null;
+  }
+
+  return {
+    ...left,
+    segments: [
+      ...left.segments,
+      { ...seg, rel: { ...seg.rel, direction: flipped }, node: right.start },
+    ],
+  };
+};
+
 const spliceOnce = (patterns: readonly PathPattern[]): readonly PathPattern[] | null => {
   for (let i = 0; i + 1 < patterns.length; i += 1) {
     const left = patterns[i];
@@ -2440,7 +2484,9 @@ const spliceOnce = (patterns: readonly PathPattern[]): readonly PathPattern[] | 
     if (right.start.variable !== joinOn) {
       // Item 3273: THE CLOSING HOP, `(a)-…->(c), (a)-[:F]->(c)`: one hop from the left's START to a bare reference of its
       // END is that hop reversed and appended, closing the path back onto `a`, `(a)-…->(c)<-[:F]-(a)`.
-      const closing = closingHop(left, right, joinOn);
+      // Item 3275: a right hop that ENDS at the join, from a FRESH start, reversed and appended: `(a)-…->(b), (c)<-[:E]-(b)`
+      // is `(a)-…->(b)-[:E]->(c)`.
+      const closing = closingHop(left, right, joinOn) ?? reversedTail(left, right, joinOn);
 
       if (closing !== null) {
         return [...patterns.slice(0, i), closing, ...patterns.slice(i + 2)];

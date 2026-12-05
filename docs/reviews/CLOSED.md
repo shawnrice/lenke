@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3275: SHIPPED (~35x, TS GQL, an EQUIVALENT-SPELLING gap) — `spliceChainedPatterns` splices a right hop that ENDS at the join from a fresh start, reversed (`reversedTail`, `rewrites.ts`): `MATCH (a:Q)-[:E]->(b), (c)<-[:E]-(b) RETURN count(*)` 323-338 ms -> 9.3-9.5 (345-350 -> 234-238 cold), the chain spellings' own; identical answers. Batch D's row D6
+
+### WHY IT IS THE SAME ANSWER
+
+`(c)<-[:E]-(b)` and `(b)-[:E]->(c)` match the same edges and bind the same variables. The right pattern's start node
+becomes the chain's new end, moved as the SAME NodePattern object, so its label, properties and WHERE all go with it.
+
+A start the left pattern already binds would close the path back onto that node:
+
+- for the left's START, that is `closingHop`'s question (item 3273), which runs first;
+- for any other node it is declined.
+
+### TWO GUARDS THAT ARE WRONG ANSWERS WHEN MISSING, CAUGHT BY THEIR MUTANTS
+
+The first tests let two mutants live:
+
+- dropping the end-variable check would splice `(c)<-[:E]-(d)` onto `b`;
+- admitting a two-hop right would splice `(c)<-[:E]-(b)<-[:E]-(d)` and drop its second hop.
+
+Neither shape was in the decline list. Both are now, and both mutants fail. The same pair of shapes is the lesson for
+any future splice case.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                   PRE warm / cold        POST warm / cold
+    chain with a reversed second comma pattern   337.7/350.0 323.4/345.1   9.5/234.3 9.3/237.9
+    chain as MATCH … MATCH (ctl)                   9.0/234.4   9.7/231.3   9.1/229.1 9.0/235.4
+    closing comma (ctl, item 3273's branch)       46.1/515.8  43.4/521.6  41.4/511.4 43.2/502.1
+```
+
+### TEETH (`splice-reversed-tail.test.ts`, new, 4 tests)
+
+- Three cases compared as MULTISETS with the right start written `(c:P)` (declined by the splice gate):
+  - an inward right hop;
+  - an outward right hop;
+  - a row projection over a two-hop left.
+- The rewrite itself: ONE pattern for the plain shape, two for:
+  - a start bound mid-path;
+  - an end on another node;
+  - a first hop ending at the join plus a second;
+  - an anonymous-middle two-hop right;
+  - a labelled end.
+
+| Mutant                                        | Failures                                      |
+| --------------------------------------------- | --------------------------------------------- |
+| the direction not flipped                     | 3                                             |
+| the node set to the join instead of the start | 3                                             |
+| the bare end check off                        | 1                                             |
+| the end variable not checked                  | 1 (after the other-node case was pinned)      |
+| a multi-hop right admitted                    | 1 (after the first-hop-joins case was pinned) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9428 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3274: SHIPPED (~37x, TS GQL, an EQUIVALENT-SPELLING gap) + GQL census batch D — two ADJACENT bare non-optional `MATCH` clauses become ONE comma `MATCH` (new pass `mergeAdjacentMatches`, just before `spliceChainedPatterns`): `MATCH (a:Q)-[:E]->(b)-[:E]->(c) MATCH (a)-[:F]->(c) RETURN count(*)` 1728-1734 ms -> 46-48 (1838-1890 -> 516-556 cold), the comma spelling's own; identical answers
 
 ### WHY IT IS THE SAME ANSWER
@@ -134210,7 +134265,7 @@ the same answer (4), with a pointer here. The pinned pass list grows to 34.
    2132.2  two closing hops                                                  OPEN
    1753.2  closing MATCH … MATCH                                             TAKEN here (46-48)
     467.7  fork of three comma                                               OPEN
-    329.7  chain with a REVERSED second comma pattern (c)<-[:E]-(b)          OPEN (a splice case: right ENDS at the join)
+    329.7  chain with a REVERSED second comma pattern (c)<-[:E]-(b)          TAKEN item 3275 (9.3-9.5)
     139.4  square comma (4-cycle)
    < 45    closing reversed comma, chain as MATCH … MATCH, chain spellings
 ```
