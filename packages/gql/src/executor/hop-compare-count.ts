@@ -202,7 +202,8 @@ const applyGates = (
 /** A lone `count(*)`: no grouping, DISTINCT, paging or ordering (`LIMIT 0` must yield no row, so it is refused). */
 const loneCountStar = (proj: CProjection): boolean =>
   proj.aggregating &&
-  proj.countedGroups &&
+  // Item 3238: the item must BE `count(*)`, not an expression over it.
+  proj.countsAreBare === true &&
   proj.items.length === 1 &&
   !proj.star &&
   !proj.distinct &&

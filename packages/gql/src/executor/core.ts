@@ -2427,6 +2427,13 @@ export type CProjection = {
    *  bindings. See `compileProjection`; the saving is O(rows) → O(groups). */
   countedGroups: boolean;
   /**
+   * Item 3238: `countedGroups` AND every aggregating item IS a bare `count(*)` (not an expression over one). A rung
+   * that answers an item with the COUNT itself needs this, not `countedGroups`: `count(*) * 2`, `count(*) + 1` and
+   * `-count(*)` also have only `count(*)` aggregates, and four rungs returned the bare count for them. Optional: a
+   * projection built by hand (a rung's synthetic one) leaves it unset, which reads as NOT bare.
+   */
+  countsAreBare?: boolean;
+  /**
    * Every aggregate in the projection is a pure LEFT FOLD (`foldFor`), so a group needs an
    * ACCUMULATOR per aggregate plus a representative — not its bindings. The saving is the
    * same O(rows) -> O(groups) as `countedGroups`, extended past `count(*)` (item 377).
@@ -2630,6 +2637,16 @@ export const compileProjection = (projection: Projection): CProjection => {
     having === undefined &&
     projection.items.every((i) => everyAggregateIsCountStar(i.expr)) &&
     (projection.orderBy ?? []).every((o) => everyAggregateIsCountStar(o.expr));
+  const countsAreBare =
+    countedGroups &&
+    projection.items.every(
+      (i, n) =>
+        !items[n].isAgg ||
+        (i.expr.kind === 'func' &&
+          i.expr.name.toLowerCase() === 'count' &&
+          i.expr.star &&
+          !i.expr.distinct),
+    );
   // MAY THE GROUPS BE FOLDED rather than kept? The same question `countedGroups` asks, for
   // the aggregates that are left folds. Admission is deliberately narrow:
   //   - every aggregate in every projection item AND every ORDER BY key must be foldable,
@@ -2767,6 +2784,7 @@ export const compileProjection = (projection: Projection): CProjection => {
     items,
     aggregating,
     countedGroups,
+    countsAreBare,
     ...(foldedAggs ? { foldedAggs } : {}),
     ...(groupFolds ? { groupFolds } : {}),
     cannotFault,

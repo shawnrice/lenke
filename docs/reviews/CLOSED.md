@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3238: FIXED, A WRONG-ANSWER FAMILY (TS GQL) — four count rungs answered an EXPRESSION over `count(*)` with the bare count: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) * 2` answered 27 where the generic path answers 54. The same held for `count(*) + 1`, `-count(*)`, a two- and three-hop count grouped by a far or middle key, a `WHERE a <> c` endpoint count, and a one-hop `WHERE a.n < b.n` count. Found while building item 3239, whose `sum(2)` -> `2 * count(*)` rewrite produced the shape
+
+### THE CAUSE
+
+The rungs gated on `countedGroups`, which means "every aggregate in the projection is `count(*)`". That is true of
+`count(*) * 2` too, and each rung then wrote the COUNT into the item: `[{ [outName]: total }]`. The rungs:
+
+- `chainStarCount` (`detectChainStarCount`, `chain-fold-levels.ts`), whose single-level form also answers one hop;
+- the grouped chain count (`chain-projection.ts`);
+- the grouped two-hop count (`hop2-projection.ts`);
+- `hop-compare-count.ts`'s lone count.
+
+`countedGroups` is right for `projection.ts`, which counts groups and then EVALUATES the item over them. A rung that
+answers the item with the count needs a stronger fact.
+
+### THE FIX
+
+A new compiled flag `countsAreBare` (`core.ts`): `countedGroups` AND every aggregating item IS a bare `count(*)`
+(non-DISTINCT). It is optional, so a hand-built projection reads as not bare. The four rungs now gate on it.
+
+Correctness costs speed on the wrapped shape. `2 * count(*)` over two hops now reads ~970 ms (the generic path) where
+it read 9 WRONGLY. Making an expression over a single count take the count rung is a separate lever: item 3210's
+split refused single wrapped aggregates because it broke item 1197's route tests. Item 3239's parked `sum(c)` ->
+`c * count(*)` rewrite needs that lever first. Bare counts are unchanged: hop 12.2, two-hop 9.2, grouped chain 16.9.
+
+### TEETH (`packages/gql/src/count-expression-rungs.test.ts`, new, 11 tests)
+
+- Ten cases against the same aggregate spelled `sum(<c> + 0)`, which no count rung claims:
+  - `* 2`, `+ 1` and unary minus over the two-hop count;
+  - the endpoint `<>` count;
+  - grouped far-key counts at two and three hops;
+  - the middle-key count;
+  - the one-hop compare count;
+  - the bare counts, which must still answer.
+- A pin of the shipped wrong answer: 54, not 27.
+
+| Mutant                                 | Failures                                                                                                                      |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `countsAreBare` set to `countedGroups` | 9                                                                                                                             |
+| the `chainStarCount` gate reverted     | 5                                                                                                                             |
+| the grouped two-hop gate reverted      | 2                                                                                                                             |
+| the grouped chain gate reverted        | 1                                                                                                                             |
+| the `hop-compare-count` gate reverted  | 0: no reachable failing case (the one-hop compare query is answered by `chainStarCount`'s single-level form); kept as a guard |
+
+### A PROBING TRAP, FOR THE RECORD
+
+Probes that import `@lenke/core` FROM SOURCE (an absolute path to `packages/core/src`) while gql imports the BUILT
+`@lenke/core` run a Graph from a second module copy, and the routes differ. One such probe made the `hop-compare`
+mutant look like a live wrong answer that the test missed. Run route and answer probes from INSIDE the package
+(importing `@lenke/core` as the tests do), or not at all.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9331 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3237: SHIPPED (~6.5x one hop, ~2.5x two hops, TS GQL) — `path_length(p)` of a FIXED pattern bound by a non-optional MATCH is the literal hop count (new pass `foldFixedPathLength`, right before `dropUnreadPathVar` in `PASSES`, now 30): `MATCH p = (a:Q)-[:E]->(b) RETURN sum(path_length(p))` 256-259 ms -> 38-41 (`sum(1)`'s 37-38), `max(path_length(p))` 230-285 -> 37-38, the two-hop sum 1573-1647 -> 632-682, at 200,000 nodes / fanout 8; identical answers. Census 3234's row G16
 
 ### WHY IT IS THE SAME VALUE

@@ -1111,7 +1111,8 @@ export const detectHop2GroupedCount = (
    */
   if (
     !proj.aggregating ||
-    !proj.countedGroups ||
+    // Item 3238: the count item must BE `count(*)`, not an expression over it.
+    !proj.countsAreBare ||
     proj.groupKeys.length !== 1 ||
     proj.items.length !== 2 ||
     !plainRowProjectionIgnoringDistinct(ret.projection) ||

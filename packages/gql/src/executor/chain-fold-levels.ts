@@ -488,7 +488,8 @@ export const detectChainStarCount = (
    * code: timing cannot tell a declined rung from a starved one, and the field name alone looks
    * plausible either way.
    */
-  if (!proj.aggregating || !proj.countedGroups || proj.items.length !== 1) {
+  // Item 3238: `countsAreBare`, not `countedGroups`: the item must BE `count(*)`, not an expression over it.
+  if (!proj.aggregating || !proj.countsAreBare || proj.items.length !== 1) {
     return null;
   }
 

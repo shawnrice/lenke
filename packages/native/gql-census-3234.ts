@@ -37,6 +37,11 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['B2 grouped chain count', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN c.k AS k, count(*) AS c'],
+  ['K1 2 * count(*) over the hop', 'MATCH (a:Q)-[:E]->(b) RETURN 2 * count(*) AS s'],
+  ['K2 sum(2) over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN sum(2) AS s'],
+  ['K3 count(*) over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) AS s'],
+  ['K4 2 * count(*) over two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN 2 * count(*) AS s'],
   ['L1 sum(1) over the hop', 'MATCH (a:Q)-[:E]->(b) RETURN sum(1) AS s'],
   ['L2 count(*) over the hop', 'MATCH (a:Q)-[:E]->(b) RETURN count(*) AS s'],
   [
