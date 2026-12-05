@@ -134151,6 +134151,22 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3252: PRICED, NOTHING TO TAKE — census 3234's Z batch (OPTIONAL MATCH aggregates, COUNT / EXISTS / VALUE subqueries, LET, FOR, UNION ALL) is already at its rungs: every row reads under 60 ms at 200,000 nodes / fanout 8
+
+```text
+    59.7  MATCH (a:Q) RETURN a.k AS k, sum(COUNT { (a)-[:E]->() })   (grouped: the per-start degree fold)
+    19.5  … LET x = b.n * 2 RETURN sum(x)
+    16.8  OPTIONAL MATCH … WHERE b.k > 1 RETURN count(b)
+    16.2  WHERE EXISTS { (a)-[:E]->()-[:E]->(:Q) } count
+    14.6  WHERE NOT EXISTS { (a)-[:E]->(:Q) } count
+    < 11  OPTIONAL count(b) (one and two hops, grouped), COUNT subquery sum, VALUE subquery max, FOR, UNION ALL
+```
+
+The GQL survey is exhausted across items 3234-3252 (batches G, W, X, Y, Z). The next survey moves to Gremlin, last
+probed at items 3214-3233.
+
+GATES. No engine change; the census gains rows Z1-Z12. `bun run fmt:check` 0.
+
 ## Item 3251: SHIPPED (~80x, TS GQL) — the aggregate split takes an aggregating WITH followed by more clauses: `[MATCH, WITH k, f(agg), …rest]` -> `[MATCH, WITH k, agg, WITH k, f(…), …rest]`: `MATCH (a:P)-[:E]->(b)-[:E]->(c) WITH a.k AS k, avg(c.n) * 2 AS m RETURN max(m)` 4955-4975 ms -> 60-65, at 200,000 nodes / fanout 8; identical answers. Census 3234's row Y5
 
 ### WHY IT IS THE SAME PIPELINE

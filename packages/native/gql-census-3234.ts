@@ -37,6 +37,39 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['Z1 OPTIONAL hop count(b)', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN count(b) AS c'],
+  [
+    'Z2 OPTIONAL hop grouped count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, count(b) AS c',
+  ],
+  [
+    'Z3 OPTIONAL two hops count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN count(c) AS c',
+  ],
+  ['Z4 COUNT subquery sum', 'MATCH (a:Q) RETURN sum(COUNT { (a)-[:E]->(b) }) AS s'],
+  ['Z5 COUNT subquery grouped', 'MATCH (a:Q) RETURN a.k AS k, sum(COUNT { (a)-[:E]->() }) AS s'],
+  [
+    'Z6 EXISTS two hop count',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:E]->()-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
+  [
+    'Z7 VALUE subquery max',
+    'MATCH (a:Q) RETURN max(VALUE { MATCH (a)-[:E]->(b) RETURN count(*) }) AS m',
+  ],
+  ['Z8 LET then count', 'MATCH (a:Q)-[:E]->(b) LET x = b.n * 2 RETURN sum(x) AS s'],
+  ['Z9 FOR over collect', 'MATCH (a:Q) FOR x IN [1, 2, 3] RETURN count(*) AS c'],
+  [
+    'Z10 UNION ALL counts',
+    'MATCH (a:Q) RETURN count(*) AS c UNION ALL MATCH (a:P) RETURN count(*) AS c',
+  ],
+  [
+    'Z11 OPTIONAL with WHERE count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) WHERE b.k > 1 RETURN count(b) AS c',
+  ],
+  [
+    'Z12 NOT EXISTS hop with label',
+    'MATCH (a:Q) WHERE NOT EXISTS { (a)-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
   [
     'Y1 grouped wrapped ORDER BY LIMIT',
     'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s ORDER BY s DESC LIMIT 5',
