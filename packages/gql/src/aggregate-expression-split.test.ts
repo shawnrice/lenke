@@ -97,9 +97,8 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
     expect(Object.values(row)).toEqual(Object.values(want));
   });
 
-  test('left alone: a group key, ORDER BY, DISTINCT, bare aggregates only, a CASE wrapper, ONE wrapped aggregate', () => {
+  test('left alone: ORDER BY, DISTINCT, bare aggregates only, a CASE wrapper, ONE wrapped aggregate', () => {
     for (const text of [
-      'MATCH (a:P) RETURN a.k AS k, sum(a.n) / count(*) AS m',
       'MATCH (a:P) RETURN sum(a.n) / count(*) AS m ORDER BY m',
       'MATCH (a:P) RETURN DISTINCT sum(a.n) / count(*) AS m',
       'MATCH (a:P) RETURN sum(a.n) AS s, count(*) AS c',
@@ -215,5 +214,49 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
 
     expect(splitAggregateExpressions(clauses)).toBe(clauses);
     expect([...query(s, text)]).toEqual([{ d: 4 }]);
+  });
+
+  test('item 3249: a GROUPED RETURN (plain keys beside wrapped aggregates) is split, and answers the same bag', () => {
+    const bag = (rows: readonly unknown[]): string[] =>
+      rows.map((r) => JSON.stringify(r)).toSorted();
+
+    for (const [text, oracle] of [
+      [
+        'MATCH (a:P) RETURN a.k AS k, sum(a.n) / count(*) AS m',
+        'MATCH (a:P) RETURN a.k AS k, [sum(a.n) / count(*)][0] AS m',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s',
+        'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, [2 * count(*)][0] AS s',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b) RETURN b.k AS k, a.k AS j, avg(b.n) + 1 AS s',
+        'MATCH (a:P)-[:E]->(b) RETURN b.k AS k, a.k AS j, [avg(b.n) + 1][0] AS s',
+      ],
+      [
+        'MATCH (a:P)-[:E]->(b) RETURN avg(b.n) * 2 AS s, a.k',
+        'MATCH (a:P)-[:E]->(b) RETURN [avg(b.n) * 2][0] AS s, a.k',
+      ],
+    ]) {
+      const clauses = clausesOf(text);
+      const oracleClauses = clausesOf(oracle);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      expect(splitAggregateExpressions(oracleClauses)).toBe(oracleClauses);
+      expect(bag([...query(g, text)])).toEqual(bag([...query(g, oracle)]));
+    }
+  });
+
+  test('item 3249: left alone — a computed key, a key read inside the expression, only bare aggregates', () => {
+    for (const text of [
+      // Over a HOP, so the computed key is the ONLY refusal (a node-only lone wrapped sum is item 1197's anyway).
+      'MATCH (a:P)-[:E]->(b) RETURN a.k + 1 AS k, sum(b.n) * 2 AS m',
+      'MATCH (a:P) RETURN a.k AS k, a.k + count(*) AS m',
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS k, count(*) AS c, sum(b.n) AS s',
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(splitAggregateExpressions(clauses)).toBe(clauses);
+    }
   });
 });

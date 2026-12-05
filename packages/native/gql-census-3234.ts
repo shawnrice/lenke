@@ -37,6 +37,27 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['X1 grouped sum(2)', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, sum(2) AS s'],
+  ['X2 grouped 2*count(*)', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, 2 * count(*) AS s'],
+  ['X3 grouped count(*) bare', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, count(*) AS s'],
+  ['X4 grouped count(r)', 'MATCH (a:P)-[r:E]->(b)-[:E]->(c) RETURN a.k AS k, count(r) AS s'],
+  ['X5 grouped avg(c.n) + 1', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, avg(c.n) + 1 AS s'],
+  ['X6 grouped avg(c.n) bare', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, avg(c.n) AS s'],
+  [
+    'X7 grouped CASE count',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, CASE WHEN count(*) > 5 THEN 1 ELSE 0 END AS s',
+  ],
+  ['X8 grouped sum(c.n) * 2 one hop', 'MATCH (a:P)-[:E]->(b) RETURN a.k AS k, sum(b.n) * 2 AS s'],
+  ['X9 grouped count + 1 one hop', 'MATCH (a:P)-[:E]->(b) RETURN a.k AS k, count(*) + 1 AS s'],
+  ['X10 grouped max(2) two hops', 'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, max(2) AS s'],
+  [
+    'X11 grouped by c.k sum * 2',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN c.k AS k, sum(c.n) * 2 AS s',
+  ],
+  [
+    'X12 grouped by b.k count / 2',
+    'MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN b.k AS k, count(*) / 2 AS s',
+  ],
   ['W19 count(*) named r', 'MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*) AS x'],
   ['W0 avg(c.n) bare two hops', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) AS x'],
   ['W1 avg(1) over hop', 'MATCH (a:Q)-[:E]->(b) RETURN avg(1) AS x'],

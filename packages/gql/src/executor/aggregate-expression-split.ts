@@ -22,7 +22,7 @@
  */
 import type { Clause, Expr } from '../ast.js';
 import { columnName } from './rows.js';
-import { AGGREGATES } from './scalars.js';
+import { AGGREGATES, hasAggregate } from './scalars.js';
 
 type Agg = Extract<Expr, { kind: 'func' }>;
 
@@ -153,8 +153,33 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
 
   const aggs: Agg[] = [];
   const items = [];
+  // Item 3249: GROUP KEYS. An item with no aggregate that is a plain variable or property is a key: it is carried
+  // through the WITH under a hidden name and read back under its own, so the WITH groups exactly as the RETURN would
+  // have (one row per distinct key tuple) and the RETURN maps each group's row once. Any other aggregate-free item
+  // declines, and a key read INSIDE an aggregate expression still fails the whitelist (no variable outside an
+  // aggregate), as item 3210 required.
+  const keys: { expr: Expr; alias: string }[] = [];
+  let wrapped = false;
 
   for (const it of projection.items) {
+    if (!hasAggregate(it.expr)) {
+      if (it.expr.kind !== 'var' && it.expr.kind !== 'prop') {
+        return clauses;
+      }
+
+      const hidden = ` key${keys.length}`;
+
+      keys.push({ expr: it.expr, alias: hidden });
+      items.push({
+        ...it,
+        expr: { kind: 'var', name: hidden } as Expr,
+        alias: it.alias ?? columnName(it.expr),
+      });
+      continue;
+    }
+
+    wrapped ||= !(it.expr.kind === 'func' && AGGREGATES.has(it.expr.name));
+
     const expr = replaceAggregates(it.expr, aggs);
 
     if (expr === undefined) {
@@ -173,7 +198,10 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
   // `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1` read 1672 ms against `avg(c.n)`'s fold.
   const walksAnEdge = m.patterns.some((p) => p.segments.length > 0);
 
-  if (aggs.length < 2 && !(aggs.length === 1 && (loneCountStar(aggs[0]) || walksAnEdge))) {
+  if (
+    !wrapped ||
+    (aggs.length < 2 && !(aggs.length === 1 && (loneCountStar(aggs[0]) || walksAnEdge)))
+  ) {
     return clauses;
   }
 
@@ -182,7 +210,7 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
     projection: {
       star: false,
       distinct: false,
-      items: aggs.map((agg, i) => ({ expr: agg, alias: ` agg${i}` })),
+      items: [...keys, ...aggs.map((agg, i) => ({ expr: agg, alias: ` agg${i}` }))],
     },
   };
 

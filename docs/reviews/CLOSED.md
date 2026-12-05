@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3249: SHIPPED (~14-150x, TS GQL) + a grouped census batch — item 3210's aggregate split takes GROUP KEYS: a plain variable or property beside wrapped aggregates rides the WITH under a hidden name: grouped `sum(2)` 2902-2930 ms -> 19.3-19.4, grouped `2 * count(*)` 2858-2924 -> 19.3-19.4, `c.k`-grouped `sum(c.n) * 2` 5094-5171 -> 50-52, grouped `avg(c.n) + 1` 4963-4988 -> 60, one-hop grouped `sum * 2` 790-808 -> 56-58, at 200,000 nodes / fanout 8; identical answer BAGS
+
+### WHY THE GROUPS ARE THE SAME
+
+`RETURN k, f(agg)` groups implicitly by the non-aggregate items. The split writes:
+
+```text
+WITH k AS ' key0', agg AS ' agg0' RETURN ' key0' AS k, f(' agg0')
+```
+
+The WITH groups by the same keys, giving one row per distinct key tuple, and the RETURN maps each group's row once.
+The guards:
+
+- a key must be a plain variable or property; a computed key declines (it would be equivalent, but is kept out
+  conservatively);
+- a key read INSIDE an aggregate expression still fails the whitelist, item 3210's "no variable outside an
+  aggregate";
+- some item must be a WRAPPED aggregate, so a bare grouped count, already fast, is not split for nothing;
+- each key keeps its output name: the alias, or `columnName` of the original.
+
+Row order of a grouped result is unspecified, so the tests compare BAGS. All earlier conditions still hold: no
+DISTINCT, ORDER BY or paging, and item 1197's node-only lone-aggregate rule. Item 3210's "left alone: a group key"
+pin is replaced by a grouped-answers test.
+
+### MEASURED (census rows alone, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                          PRE            POST
+    a.k, sum(2), two hops              2929.6 2902.1     19.3 19.4
+    a.k, 2 * count(*), two hops        2858.3 2923.7     19.3 19.4
+    a.k, avg(c.n) + 1, two hops        4963.2 4988.1     59.9 60.2
+    a.k, sum(b.n) * 2, one hop          808.4  790.3     57.5 55.8
+    c.k, sum(c.n) * 2, two hops        5093.6 5170.5     52.0 49.9
+    a.k, count(*) bare          (ctl)    19.0   20.3     18.9 19.7
+```
+
+### TEETH (`aggregate-expression-split.test.ts`, 2 tests added, 17 in all)
+
+- Four grouped shapes are split and answer the same BAG as the `[expr][0]` spelling:
+  - a node-only key with two aggregates;
+  - a two-hop `2 * count(*)`;
+  - two keys with `avg + 1`;
+  - an un-aliased key placed after the aggregate.
+- Three are left alone: a computed key (over a hop, so the key is the only refusal), a key read inside the
+  expression, and only bare aggregates.
+
+| Mutant                                              | Failures                                                                                 |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| bare-only grouped split too (the wrapped check off) | 2                                                                                        |
+| the keys not carried into the WITH                  | 1                                                                                        |
+| a computed key admitted                             | 1 (it SURVIVED while its case was node-only, refused for another reason; now over a hop) |
+
+### THE GROUPED CENSUS BATCH (census 3234 rows X1-X12, warm ms)
+
+Before, every grouped wrapped aggregate read 2.9-5.1 s against 19-60 for the bare grouped form; after, all twelve
+rows read 19-67.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9388 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3248: SHIPPED (~105x, TS GQL) — item 3210's split whitelist takes a CASE whose aggregates cannot RAISE (`count`, `min`, `max`): `MATCH (a:P)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN count(*) > 0 THEN 1 ELSE 0 END` 966-979 ms -> 9.1-9.2, the count rung's, at 200,000 nodes / fanout 8; identical answers. Census 3234's row W12
 
 ### WHY ONLY NON-RAISING AGGREGATES: THE GENERAL PATH'S CASE IS LAZY
