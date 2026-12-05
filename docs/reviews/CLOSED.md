@@ -134151,6 +134151,97 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3300: SHIPPED (MEMORY, ~37% less RSS growth; ~5-10% faster; TS Gremlin) + an eleventh spelling probe — `walkCountReduce`'s edge-hop fold no longer materializes every reached edge and its weight into two arrays: `fold` became an accumulator (`folder`), and `sum` / `mean` with no `math` map fold inline per vertex (`edgeSumFold`). `out().inE().values(w).sum()` 199-204 ms -> 181-183 warm, RSS growth over 5 runs 633-673 MB -> 424-428 (a standalone probe, 200,000 vertices / fanout 8); identical values. Probe 11's rows Z20 / Z25. ALSO PRICED: GQL F3's two-column page (below)
+
+### THE CHANGE
+
+`edgeFold` pushed each reached edge and its walk weight into a `{properties}[]` and a `number[]`, then copied the
+weights into a `Float64Array` and called `fold`. That is ~38 MB of transient allocation per run at 1.6M edges.
+
+Two changes replace it:
+
+- `fold`'s loop body is now `folder(key, reducer, map)`, with `add(bag, w)` returning `false` to decline and `result()`
+  to finish. `fold` drives it over its array exactly as before, so its other callers are unchanged.
+- `edgeFold` feeds `folder` straight from the buckets. Its `sum` / `mean` arm without `math` goes further
+  (`edgeSumFold`): it sums each vertex's bucket values and magnitudes locally and weights them once.
+
+The checks are `folder`'s:
+
+- a non-safe-integer declines;
+- a weighted magnitude past 2^53 declines;
+- a null is skipped.
+
+Integer arithmetic below 2^53 is exact in any grouping, so the totals are bit-identical.
+
+THE ACCUMULATOR ALONE COST TIME. Routing the edges through `folder.add` cut RSS growth (428 / 17.5 MB, noisy) but read
+~5% SLOWER (200 against 190 ms), which is a closure call per edge. The inline sum arm recovered it, and more.
+
+### MEASURED
+
+```text
+    standalone, 5 runs each, two alternations:   PRE  rss +671 / +633 MB   193.0 / 190.2 ms per run
+                                                 POST rss +425 / +424 MB   177.7 / 180.3 ms per run
+    census rows alone (cold = first run, warm = median of 3):
+                                              PRE warm / cold        POST warm / cold
+    Z25 out().inE().values(w).sum()          203.5/430.3 198.9/433.3  182.6/460.0 181.4/387.2
+    Z20 out().outE().values(w).mean()        115.8/317.2 112.6/302.5  111.2/312.0 109.4/297.1
+    X15 out().out().values(n).sum() (ctl)      7.3/208.9   6.8/219.7    7.6/201.2   7.4/189.9
+```
+
+The time gain is under this repo's ~10% noise floor; the claim is the allocation cut, with time no worse. The rest of
+the cost is the per-edge property read through the adjacency Sets. An edge-property column would need a
+property-version-keyed cache, which `graph-counters-are-async` warns against.
+
+### TEETH
+
+- `walk-count-reduce` and its four sibling test files, 449 tests. The mutants on the new loop:
+  - the weight dropped: 41 failures;
+  - nulls counted: 41;
+  - the mean count unweighted: 20.
+- `edge-sum-fold.test.ts`, new, 3 tests, for what those files did not reach:
+  - the ROUTE's own value against an `identity()` oracle;
+  - an all-absent edge set answering `null`;
+  - declines on a fraction and on a 2^51-scale magnitude.
+
+| Mutant                  | Failures in the new file |
+| ----------------------- | ------------------------ |
+| the magnitude check off | 1                        |
+| a fraction admitted     | 1                        |
+| empty is 0, not null    | 1                        |
+| the weight dropped      | 1                        |
+
+All of these survived the existing 449 tests.
+
+### PRICED, NOT TAKEN: GQL F3, a two-column `ORDER BY … LIMIT` page over one hop (122-185 ms)
+
+Projecting a start AND a far column costs 4x either alone, whatever the sort keys:
+
+| Projection                       | ms  |
+| -------------------------------- | --- |
+| `x, y` with `ORDER BY x DESC, y` | 185 |
+| `x, y` with `ORDER BY x DESC`    | 168 |
+| `x, y` with `ORDER BY y DESC`    | 170 |
+| `y` only                         | 43  |
+| `x` only                         | 36  |
+
+`hopProjection`'s ordered walk builds a keyed row per edge (~800k) before `sortRowsByColumns` takes the top-k. The lever
+is a streaming top-k inside the walk that allocates only rows entering the window, tie-broken by arrival so the stable
+sort's choice among ties is reproduced exactly. It is a refactor of a hot shared walk, where this file records closure
+size as load-bearing (items 119, 141, 159, 1033), so it is priced and left.
+
+### THE ELEVENTH PROBE (census 3214 rows Z15-Z26, warm ms)
+
+```text
+    194.9  Z25 out().inE().values(w).sum()            TAKEN here (memory; 181-183)
+    112.3  Z20 out().outE().values(w).mean()          TAKEN here (memory; 109-111)
+   < 42    groupCount by label, values fold count(local), out.out.has.values.max, order by desc limit values, out.both
+           dedup count, where(in.count.is) count, project by count, group by count unfold count, out.out.values dedup
+           count, not(out.has) count
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10029 / 0; gremlin 9141 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3299: SHIPPED (~9x warm, ~1.4x cold, TS GQL) — `MATCH (a[:L])-[:T]->(b[:M]) RETURN sum(a.p * b.q)` by distributing the product per start, Σ a.p · S(a), with each far value read ONCE into a column over the CSR (`detectHopProductSum`, `hop-product-sum.ts`, in the `chainStarCount` slot via `extraStarCount`): `MATCH (a:Q)-[:E]->(b) RETURN sum(a.n * b.n)` 126-144 ms -> 14-16 warm (157 -> 110-112 cold), at 200,000 vertices / fanout 8; identical sums. Batch F's row F11
 
 ### SEMANTICS, NOT RE-DERIVED BUT DECLINED
@@ -134587,7 +134678,7 @@ item 1466's user ruling declined, so it is not built.
 ```text
     127.2  F7 a.k = 3 OR b.k = 3 count                            TAKEN here (21-22)
     125.6  F11 sum(a.n * b.n)                                     TAKEN item 3299 (14-16)
-    122.4  F3 two-key ORDER BY page after a hop                   OPEN
+    122.4  F3 two-key ORDER BY page after a hop                   PRICED item 3300 (a streaming top-k in the hop walk; not taken)
      89.0  F2 nested EXISTS count
      83.5  F9 b.k IN [1,2,3] grouped count                        (item 3287's memoized far test)
    < 72    CASE in WHERE count, var-length 1..2 count and DISTINCT endpoints, coalesce key grouped, NOT EXISTS grouped,

@@ -126,8 +126,11 @@ const edgeFold = (
   reducer: Reducer,
   map?: (x: unknown) => number,
 ): unknown[] | undefined => {
-  const edges: { properties: Readonly<Record<string, unknown>> }[] = [];
-  const weights: number[] = [];
+  if (map === undefined && (reducer === 'sum' || reducer === 'mean')) {
+    return edgeSumFold(vtx, c, edgeHop, key, reducer);
+  }
+
+  const f = folder(key, reducer, map);
   const sides = edgeHop.kind === 'bothE' ? [true, false] : [edgeHop.kind === 'outE'];
 
   for (let v = 0; v < vtx.length; v += 1) {
@@ -151,14 +154,98 @@ const edgeFold = (
 
       for (const bucket of buckets) {
         for (const e of bucket) {
-          edges.push(e);
-          weights.push(w);
+          if (!f.add(e.properties, w)) {
+            return undefined;
+          }
         }
       }
     }
   }
 
-  return fold(edges, Float64Array.from(weights), key, reducer, map);
+  return f.result();
+};
+
+/**
+ * Item 3300: `edgeFold`'s `sum` / `mean` with no `math` map, inline: each vertex's bucket values and magnitudes are
+ * summed locally and weighted ONCE by the vertex's walk count, so the per-edge work is one property read and two adds.
+ * The checks are `folder`'s exactly — a non-safe-integer value or a weighted magnitude past 2^53 declines — and
+ * integer arithmetic below 2^53 is exact in any grouping, so the total is the per-edge fold's to the bit.
+ */
+const edgeSumFold = (
+  vtx: Parameters<typeof edgeFold>[0],
+  c: Float64Array,
+  edgeHop: EdgeHopStep,
+  key: string,
+  reducer: 'sum' | 'mean',
+): unknown[] | undefined => {
+  const sides = edgeHop.kind === 'bothE' ? [true, false] : [edgeHop.kind === 'outE'];
+  let total = 0;
+  let magnitude = 0;
+  let count = 0;
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    const w = c[v];
+
+    if (w === 0) {
+      continue;
+    }
+
+    let s = 0;
+    let abs = 0;
+    let n = 0;
+
+    for (const forward of sides) {
+      const byType = forward ? vtx[v].adjFrom : vtx[v].adjTo;
+
+      if (byType === undefined) {
+        continue;
+      }
+
+      const buckets =
+        edgeHop.labels.length === 0
+          ? [...byType.values()]
+          : edgeHop.labels.map((t) => byType.get(t)).filter((b) => b !== undefined);
+
+      for (const bucket of buckets) {
+        for (const e of bucket) {
+          const bag = e.properties;
+
+          if (!Object.hasOwn(bag, key)) {
+            continue;
+          }
+
+          const x = bag[key];
+
+          if (x === null) {
+            continue;
+          }
+
+          if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
+            return undefined;
+          }
+
+          s += x;
+          abs += Math.abs(x);
+          n += 1;
+        }
+      }
+    }
+
+    magnitude += abs * w;
+
+    if (magnitude > 2 ** 53) {
+      return undefined;
+    }
+
+    total += s * w;
+    count += n * w;
+  }
+
+  if (count === 0) {
+    return [null];
+  }
+
+  return [reducer === 'sum' ? total : total / count];
 };
 
 /** EXPORTED for item 2962's tag-compare tails, which fold far vertices with the same gates. */
@@ -190,25 +277,23 @@ const filteredTotal = (
   return total;
 };
 
-export const fold = (
-  vtx: readonly { properties: Readonly<Record<string, unknown>> }[],
-  c: Float64Array,
-  key: string,
-  reducer: Reducer,
-  map?: (x: unknown) => number,
-): unknown[] | undefined => {
+/**
+ * Item 3300: `fold`'s loop body as an ACCUMULATOR, so a caller can feed it elements without first materializing them:
+ * `add` returns `false` to DECLINE (the caller returns `undefined` at once), `result` finishes. `fold` drives it over
+ * an array exactly as its loop did; `edgeFold` feeds each edge straight from its bucket, where it used to push 1.6M
+ * edges and weights into two arrays first (item 3300 measured those arrays as most of `out().inE().values(w).sum()`).
+ * Same visit order either way, so the first-seen tie rule of `min` / `max` cannot move.
+ */
+const folder = (key: string, reducer: Reducer, map?: (x: unknown) => number) => {
   let total = 0;
   let magnitude = 0;
   let count = 0;
   let best: unknown = null;
   let seen = false;
 
-  for (let v = 0; v < vtx.length; v += 1) {
-    const w = c[v];
-    const bag = vtx[v].properties;
-
+  const add = (bag: Readonly<Record<string, unknown>>, w: number): boolean => {
     if (w === 0 || !Object.hasOwn(bag, key)) {
-      continue;
+      return true;
     }
 
     let x = bag[key];
@@ -218,21 +303,21 @@ export const fold = (
       try {
         x = map(x);
       } catch {
-        return undefined;
+        return false;
       }
     } else if (x === null) {
-      continue;
+      return true;
     }
 
     if (reducer === 'sum' || reducer === 'mean') {
       if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
-        return undefined;
+        return false;
       }
 
       magnitude += Math.abs(x) * w;
 
       if (magnitude > 2 ** 53) {
-        return undefined;
+        return false;
       }
 
       total += x * w;
@@ -243,7 +328,7 @@ export const fold = (
       typeof x === 'function' ||
       Object.is(x, -0)
     ) {
-      return undefined;
+      return false;
     } else if (!seen) {
       best = x;
       seen = true;
@@ -254,17 +339,41 @@ export const fold = (
         best = x;
       }
     }
+
+    return true;
+  };
+
+  const result = (): unknown[] => {
+    if (reducer === 'min' || reducer === 'max') {
+      return [best];
+    }
+
+    if (count === 0) {
+      return [null];
+    }
+
+    return [reducer === 'sum' ? total : total / count];
+  };
+
+  return { add, result };
+};
+
+export const fold = (
+  vtx: readonly { properties: Readonly<Record<string, unknown>> }[],
+  c: Float64Array,
+  key: string,
+  reducer: Reducer,
+  map?: (x: unknown) => number,
+): unknown[] | undefined => {
+  const f = folder(key, reducer, map);
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    if (!f.add(vtx[v].properties, c[v])) {
+      return undefined;
+    }
   }
 
-  if (reducer === 'min' || reducer === 'max') {
-    return [best];
-  }
-
-  if (count === 0) {
-    return [null];
-  }
-
-  return [reducer === 'sum' ? total : total / count];
+  return f.result();
 };
 
 /** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */

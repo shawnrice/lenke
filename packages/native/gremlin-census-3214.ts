@@ -4,6 +4,7 @@
 // warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
 import { Graph } from '@lenke/core';
 import {
+  T,
   cyclicPath,
   outV,
   match,
@@ -107,6 +108,53 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'Z15 out().groupCount().by(label).select(values)',
+    () => t(V(), out('E'), groupCount().by(T.label)),
+  ],
+  [
+    'Z16 out().values(n).fold().count(local)',
+    () => t(V(), out('E'), values('n'), fold(), count(Scope.local)),
+  ],
+  [
+    'Z17 out().out().has(n, gt(100000)).values(n).max()',
+    () => t(V(), out('E'), out('E'), has('n', gt(100000)), values('n'), max()),
+  ],
+  [
+    'Z18 out().order().by(n, desc).limit(3).values(n)',
+    () => t(V(), out('E'), order().by('n', Order.desc), limit(3), values('n')),
+  ],
+  ['Z19 out().both().dedup().count()', () => t(V(), out('E'), both('E'), dedupe(), count())],
+  ['Z20 out().outE().values(w).mean()', () => t(V(), out('E'), outE('E'), values('w'), mean())],
+  [
+    'Z21 out().where(in().count().is(gt(8))).count()',
+    () => t(V(), out('E'), where(t(in_('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'Z22 out().project(a, b).by(n).by(out().count()).count()',
+    () =>
+      t(
+        V(),
+        out('E'),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), count())),
+        count(),
+      ),
+  ],
+  [
+    'Z23 out().group().by(k).by(count()).unfold().count()',
+    () => t(V(), out('E'), group().by('k').by(t(count())), unfold(), count()),
+  ],
+  [
+    'Z24 out().out().values(k).dedup().count()',
+    () => t(V(), out('E'), out('E'), values('k'), dedupe(), count()),
+  ],
+  ['Z25 out().inE().values(w).sum()', () => t(V(), out('E'), inE('E'), values('w'), sum())],
+  [
+    'Z26 out().not(out().has(n, gt(100000))).count()',
+    () => t(V(), out('E'), not(t(out('E'), has('n', gt(100000)))), count()),
+  ],
   ['Z1 out().skip(5).count()', () => t(V(), out('E'), skip(5), count())],
   ['Z2 out().out().cyclicPath().count()', () => t(V(), out('E'), out('E'), cyclicPath(), count())],
   [
