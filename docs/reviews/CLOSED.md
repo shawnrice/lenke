@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3244: FIXED, A COLUMN-ORDER BUG (TS GQL) — a grouped chain count written COUNT-FIRST answered KEY-FIRST rows: `MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c, a.n AS g` gave `{g, c}`, and so did every count-first key over two and three hops (7 of 7 probed). Column order is observable (memory: column-order-is-observable). `chainGroupedLevels` and `hop2GroupedCount` now emit the projection's order. Found by re-running item 2497's refused widening, as item 3243 proposed
+
+### WHAT ITEM 2497'S WIDENING ACTUALLY BREAKS (21 failures, read one by one)
+
+Re-applied: `dropUnreadEdgeVar` without its multi-segment refusal. The full GQL suite read 9337 / 21.
+
+| Failures      | What they were                                                                                                                                                                                                                                                                                                                    |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1             | the refusal's own pin                                                                                                                                                                                                                                                                                                             |
+| 4             | item 2981's grouped-by-start tests: `RETURN count(*) AS c, a AS g` against an oracle on another route. The VALUES agree; the COLUMN ORDER differs, because the widening sends the chain to `chainGroupedLevels`, which wrote key-first. That rung ALREADY answered anonymous-edge chains this way at HEAD: a live bug, fixed here |
+| the rest (16) | `chain-projection.test.ts`'s `agrees` helper and its siblings. Their ORACLE names an edge so that the general matcher answers (`takesRung(oracle) === false`); the widening drops that name and the oracle takes the rung too. Route oracles, not wrong answers                                                                   |
+
+So no answer VALUE differed, and the column order was the one real defect. The widening is now blocked only by test
+oracles that use a named edge as an off-switch. Re-pointing them at another switch (a node `WHERE` the rungs refuse)
+would unblock it, and with it item 3243's parked `count(r)` pass: `count(*)` over a two-hop chain with a named edge
+reads 192 ms against 9.
+
+### THE FIX
+
+Both rungs know which item is the count: `chainGroupedLevels` has `countAt`, and `hop2GroupedCount` can compare
+`proj.items[0]` with its aggregate item. A count-first projection now writes `{count, key}`.
+
+`hop2GroupedCount`'s fix has NO reachable test. `chainGroupedLevels` sits above it and answered every count-first
+shape tried (middle-node WHERE, endpoint compare, unlabelled, inbound, DISTINCT). It is kept as a guard, as item
+3238 kept `hop-compare-count`'s.
+
+### TEETH (`packages/gql/src/grouped-count-column-order.test.ts`, new, 9 tests)
+
+- Seven count-first shapes over two and three hops (start, middle, far keys; an element key) assert `['c', 'g']`
+  on every row.
+- A key-first projection keeps `['g', 'c']`.
+- The values equal the named-edge spelling's, which takes another route.
+
+| Mutant                                | Failures              |
+| ------------------------------------- | --------------------- |
+| the `chainGroupedLevels` fix reverted | 8                     |
+| the `hop2GroupedCount` fix reverted   | 0 (shadowed; a guard) |
+
+WHY NO HARNESS CAUGHT IT: the row comparisons here (bags of `JSON.stringify(row)`, `toEqual` on objects) are blind to
+KEY ORDER whenever both sides come from the same rung or the comparison ignores keys. Only a cross-ROUTE oracle with a
+serialized row, which item 2497's widening happened to produce, saw it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9367 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3243: PRICED, DEFERRED — `count(r)` of a NAMED edge over a two-hop chain (192 ms against `count(*)`'s 9) is NOT a count respelling: `count(r)` -> `count(*)` was built and fires, but `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*)` with `r` named reads the same 192. The named edge is what keeps the chain off the count rungs, and dropping it is item 2497's refused widening. Census 3234's row W16
 
 ### WHAT WAS BUILT AND MEASURED

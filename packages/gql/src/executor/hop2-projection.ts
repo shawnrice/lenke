@@ -1183,8 +1183,16 @@ export const detectHop2GroupedCount = (
 
     const out: Row[] = [];
 
+    // Item 3244: COLUMN ORDER IS OBSERVABLE. `RETURN count(*) AS c, b.k AS k` must answer `{c, k}`, in the order the
+    // projection names them; this rung wrote the key first whatever the order.
+    const countFirst = proj.items[0] === aggItem;
+
     for (const { key, n } of groups.values()) {
-      out.push({ [keyItem.name]: key, [aggItem.name]: n });
+      out.push(
+        countFirst
+          ? { [aggItem.name]: n, [keyItem.name]: key }
+          : { [keyItem.name]: key, [aggItem.name]: n },
+      );
     }
 
     return out;

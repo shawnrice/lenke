@@ -1844,8 +1844,9 @@ export const detectChainGroupedLevels = (clauses: readonly Clause[]): AlwaysRows
 
     const rows: Row[] = [];
 
+    // Item 3244: COLUMN ORDER IS OBSERVABLE: the projection's order, not key-first (`count(*) AS c, a AS g` is `{c, g}`).
     for (const { key: kv, n } of groups.values()) {
-      rows.push({ [keyCol]: kv, [countCol]: n });
+      rows.push(countAt === 0 ? { [countCol]: n, [keyCol]: kv } : { [keyCol]: kv, [countCol]: n });
     }
 
     const sorted = applySort(rows);
