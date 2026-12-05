@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3319: SHIPPED (MEMORY, TS Gremlin) — `select` resolves a label to its value or a `MISSING` symbol instead of allocating a `{ ok, value }` object per label per row, and `as` stops spreading an allocated empty default for a new label (`projection.ts`): `as(a).out().as(b).select(a, b).by(n)` allocates 208.0 -> 166.4 MB/run (1363 -> 1091 B per output row, -20%), and runs 95-109 -> 87-90 ms, at 20,000 vertices / fanout 8 (item 3318's probe, M5). The tag-map COPY per `as` remains: a structural change, priced separately
+
+### THE CHANGE
+
+`selectStep.resolve` used to return `recallTag`'s object for every label of every row: `{ ok: false }`, or
+`{ ok: true, value }` (with the `all` pop, a copy of the list). It also built its own `{ ok, value }` for the Map and
+object fallback.
+
+It now returns the value itself, or a module-level `MISSING` symbol. A stored value can never be that symbol.
+`recallTag`'s rule is inlined unchanged:
+
+- an absent or empty tag list is unresolved;
+- `first` and `last` pick one end;
+- `all` copies the list.
+
+`asStep` read `tags.get(label) ?? []` and then spread that empty array. A new label is now `[value]`.
+
+### MEASURED (item 3318's probe, node 26; MB/run by fixed-nursery collection count; two alternated rounds; PRE = HEAD's `projection.ts`)
+
+```text
+                                       PRE ms / MB / B-per-row       POST ms / MB / B-per-row
+    M5 as(a).out().as(b).select(a,b)    108.7 / 208.0 / 1363          89.7 / 166.4 / 1091
+                                         94.9 / 208.0 / 1363          87.3 / 166.4 / 1091
+    M12 gql element return (ctl)          5.1 /   3.2                  6.2 /   3.2
+                                          5.8 /   3.2                  4.5 /   3.2
+```
+
+### WHAT REMAINS
+
+`asStep` still COPIES the whole tag `Map` and spreads the traverser for every `as`. That copy is about 27% of the
+remaining allocation for this shape, by item 3318's attribution, and it is how a branching traverser keeps its own
+tags.
+
+Removing it means a persistent (shared-tail) tag structure, which touches every tag reader. Item 1559's notes apply:
+deferring the copy to the leaf was REFUTED in `match()`'s branching search, and a `tracksTags` flag is the reachable
+lever.
+
+### TEETH
+
+The gremlin suite was run against five mutants:
+
+| Mutant                                      | Failures                                                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `first` / `last` swapped                    | 1                                                                                                                              |
+| a new label's value dropped                 | 2                                                                                                                              |
+| `all` returning the list itself, not a copy | 0. Nothing downstream mutates a selected list in place, so this is behaviourally equivalent today; the copy is kept, as before |
+| an empty tag list resolving                 | 0. Unreachable, because `as` always appends                                                                                    |
+| the Map or object fallback dropped          | 0, a REAL gap                                                                                                                  |
+
+The fallback gap is closed by `select-fallback.test.ts` (new, 3 tests):
+
+- a `groupCount` Map row;
+- a `project` object row;
+- the multi-label forms;
+- a missing key that filters;
+- a tag winning over a same-named entry.
+
+Each fallback mutant now fails 1 test.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10107 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3318: PROBE (MEMORY) — the first ALLOCATION census, `packages/native/memprobe-3318.mjs`: twelve Gremlin and GQL result-producing shapes, measured as MB allocated per run and BYTES PER OUTPUT ROW, with the allocating frames attributed. Two targets: Gremlin `as/select` allocates 13x what GQL does for the same pairs, with `asStep` + `selectStep` 45% of it; and GQL's general matcher allocates ~2 KB per walked row, which is item-closed territory (binding allocation)
 
 ### THE INSTRUMENT
