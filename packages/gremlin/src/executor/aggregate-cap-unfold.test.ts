@@ -22,6 +22,7 @@ import {
   out,
   outE,
   path,
+  store,
   sum,
   toArray,
   traversal,
@@ -63,7 +64,10 @@ type Mk = (o: boolean) => ReturnType<typeof traversal>;
 
 const id = (o: boolean): never[] => (o ? [identity()] : []) as never[];
 
-const acu = (o: boolean): never[] => [aggregate('x'), cap('x'), ...id(o), unfold()] as never[];
+// Item 3260: every shape runs under `store` as well as `aggregate`.
+let collect: (key: string) => ReturnType<typeof aggregate> = aggregate;
+
+const acu = (o: boolean): never[] => [collect('x'), cap('x'), ...id(o), unfold()] as never[];
 
 const SHAPES: [string, Mk][] = [
   ['out().aggregate.cap.unfold.count()', (o) => traversal(V(), out('E'), ...acu(o), count())],
@@ -102,15 +106,23 @@ describe('aggregate(x).cap(x).unfold() is dropped (item 3256)', () => {
     expect(toArray(plan, g)).toEqual(toArray(dropped, g));
   });
 
-  for (const [name, mk] of SHAPES) {
-    test(name, () => {
-      const plan = mk(false);
-      const oracle = mk(true);
+  for (const [step, using] of [
+    ['aggregate', aggregate],
+    ['store', store],
+  ] as const) {
+    for (const [name, mk] of SHAPES) {
+      test(`${name} [${step}]`, () => {
+        collect = using;
 
-      expect(normalizeAggregateCapUnfold(plan)).not.toBe(plan);
-      expect(normalizeAggregateCapUnfold(oracle)).toBe(oracle);
-      expect(JSON.stringify(toArray(plan, g))).toBe(JSON.stringify(toArray(oracle, g)));
-    });
+        const plan = mk(false);
+        const oracle = mk(true);
+
+        expect(plan.steps.some((s) => s.kind === step)).toBe(true);
+        expect(normalizeAggregateCapUnfold(plan)).not.toBe(plan);
+        expect(normalizeAggregateCapUnfold(oracle)).toBe(oracle);
+        expect(JSON.stringify(toArray(plan, g))).toBe(JSON.stringify(toArray(oracle, g)));
+      });
+    }
   }
 
   test('declines: another key capped, a path tail, and a side-effect reader in the prefix', () => {

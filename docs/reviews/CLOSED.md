@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3260: SHIPPED (>1000x, TS Gremlin) — item 3256's `aggregate(x).cap(x).unfold()` drop takes `store(x)` too: `out().store(x).cap(x).unfold().count()` 133-149 ms -> 0.0 (193-197 -> 1.9 cold), at 200,000 vertices / fanout 8; identical answers. Probe 5's last open row (U7); probe 5 is exhausted
+
+### WHY `store` IS THE SAME
+
+`store(x)` fills `x` LAZILY, as each traverser passes, where `aggregate` fills it at a barrier. But `cap(x)` is itself a
+barrier that emits only once the prefix is drained, so it sees the same list in the same arrival order. A probe showed
+the two equal, both for scalars and for list values. Item 3256's other guards are unchanged:
+
+- a pure prefix;
+- a stream-only tail;
+- no path reader.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    out().store(x).cap(x).unfold().count()      132.9/196.7 148.6/193.1   0.0/1.9 0.0/1.9
+    out().aggregate(x).cap(x).unfold().count() (ctl)  0.1/1.8  0.0/1.9    0.1/2.0 0.0/2.0
+```
+
+### TEETH (`aggregate-cap-unfold.test.ts`, 16 tests, up from 9)
+
+Every one of item 3256's seven shapes now runs under BOTH `aggregate` and `store`. Each run asserts that the plan
+carries the step it names, because a parametrized arm that silently built the other step would pass vacuously.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| `store` not found        | 7        |
+| the `store` kind refused | 7        |
+
+### PROBE 5 IS EXHAUSTED
+
+Rows taken:
+
+| Item | Rows                            |
+| ---- | ------------------------------- |
+| 3257 | `not` / `and` / `or` after hops |
+| 3258 | `choose` arm count              |
+| 3259 | `local(P.limit(1))`             |
+| 3260 | `store`                         |
+
+Every remaining U row reads under 56 ms. The slowest is `as(a).out().select(a).dedup().count()` at 55.6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8900 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3259: SHIPPED (~97x, TS Gremlin) — `local(<pure steps>.limit(1))` right before a bare `count()` is normalized to `where(<pure steps>)` (`normalizeLocalLimitOneBeforeCount`, `local-limit-one.ts`, outermost in `normalizePlanForRun`), which item 3016's walk-weighted count answers: `out().local(out().limit(1)).count()` 1989-2073 ms -> 21 (2141-2174 -> 203-207 cold), at 200,000 vertices / fanout 8; identical counts. Probe 5's row U14
 
 ### WHY THE COUNT IS THE SAME
@@ -134316,7 +134362,7 @@ passes.
    3188.5  out().choose(has(k), out(), constant(0)).count()   TAKEN item 3258 (32-37)
    2067.1  out().local(out().limit(1)).count()                TAKEN item 3259 (21)
    2218.8 / 889.9 / 916.9  and / not / not-sum rows           TAKEN here
-    125.8  out().store(x).cap(x).unfold().count()             OPEN (item 3256's fold for `store`)
+    125.8  out().store(x).cap(x).unfold().count()             TAKEN item 3260 (0.0)
      55.6  out().as(a).out().select(a).dedup().count()
    < 22    repeat/times/emit counts and sums, as/select, fold/unfold, tail, range, union, coalesce, where
 ```
