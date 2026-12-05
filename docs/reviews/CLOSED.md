@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3206: SHIPPED (~8.4x warm, TS GQL) + a NEW GQL census — item 3138 / 3194's one-hop cross-compare count takes `AND`ed conjuncts reading ONE end, as per-vertex GATES (`gatedCompareOf` / `applyGates`, `hop-compare-count.ts`): `MATCH (a:P)-[:E]->(b) WHERE a.n < b.n AND b.k = 1 RETURN count(*)` 211-213 ms -> 25-26 warm (cold 288-299 -> 268-275: the first ask declines by the CSR second-ask policy), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gql-census-3206.ts`
+
+### THE CHANGE
+
+The `WHERE` is split into conjuncts:
+
+- exactly ONE is the cross compare (`compareOf`);
+- every other one must read ONLY the start or ONLY the far variable, and must be unable to raise (`truthCannotRaise`).
+
+A one-variable conjunct is a per-VERTEX gate, evaluated once per vertex rather than once per edge, and it clears that
+side's `ok` bit. A gate is kept only on TRUE, so UNKNOWN drops, which is the general filter rule.
+
+The cannot-raise gate is what makes the reordering sound. With a raising conjunct, the evaluation order would decide
+WHETHER the query raises: the OPEN `AND` evaluation-order question, whose fuzz seeds keep appearing (items 3196 /
+3205). A second cross compare, a conjunct reading both ends, or a raising one declines to `countShortcut`'s per-edge
+tally, unchanged.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                       PRE warm / cold        POST warm / cold
+    C2 a.n < b.n AND b.k = 1 count(*)                 211.3/288.0 212.6/298.5   25.2/268.2  25.7/274.9
+    X2 a.k = z.k count(*)  (3194's shape, ctl)          18.2  17.3               17.8  19.5
+    ctl node avg                                         6.6/18.6    6.6/19.1     6.2/19.2   6.7/18.8
+```
+
+### TEETH (`packages/gql/src/hop-compare-count.test.ts`, extended: 46 tests)
+
+- Six gated combinations against the `(…) = TRUE` oracle, each asserting the first-ask decline and the second-ask
+  answer:
+  - a far gate;
+  - a start gate written BEFORE the compare;
+  - two gates including `IS NOT NULL`;
+  - an `IS NULL` gate;
+  - `=` with two gates;
+  - a gate that is UNKNOWN on null / absent `n`.
+- Three refusals: a raising gate (`z.m + 1 > 0`), a conjunct reading both ends, and two cross compares.
+
+| Mutant                  | Failures                                                                                             |
+| ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| gates on the wrong side | 4                                                                                                    |
+| start gates ignored     | 3                                                                                                    |
+| far gates ignored       | 3                                                                                                    |
+| a raising gate admitted | 1                                                                                                    |
+| an UNKNOWN gate kept    | 1 (it SURVIVED until the null / absent `n` gate was added: every other gate read the always-set `m`) |
+
+### THE NEW CENSUS (each row alone; warm / cold ms)
+
+```text
+    205.3 / 244.5   C2 hop cross compare AND far key            TAKEN here (25)
+    172.4 / 179.2   E2 two-hop sum(r.w + s.w)                   OPEN
+     81.9 / 75.7    A1 sum(a.n) / count(*)                      OPEN
+     81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             OPEN
+     80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   OPEN
+     73.2 / 72.5    E1 e.w grouped count (one hop)              OPEN
+     72.2 / 76.6    A2 avg(b.n - a.n) over a hop                OPEN
+     63.2 / 140.5   W1 WITH a.k AS k WHERE k > 50 count
+     34.4 / 40.9    P1 ORDER BY n DESC SKIP 10 LIMIT 10
+    < 30            upper STARTS WITH, vl {2,2} sum, two-hop cycle, hop ORDER BY far LIMIT, vl {1,3} DISTINCT,
+                    char_length grouped, two-hop min/max, coalesce key grouped, IN AND range, WITH grouped filter,
+                    DISTINCT a.k % 10, CASE key grouped, OPTIONAL grouped count, node avg (ctl)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9261 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3205: SHIPPED (~4x, TS GQL) — `MATCH (a…) WHERE [NOT] EXISTS { (a)-[r:T]->(z) WHERE f(r) } RETURN count(*)` takes item 3192's per-start runner from the `chainStarCount` slot, which `runLinear` consults BEFORE `countShortcut` (`detectEdgeExistsCount`, `edge-exists-distinct.ts`, through `extraStarCount`): `NOT EXISTS { (a)-[r:E]->() WHERE r.w > 2 }` 406-421 ms -> 101-110 warm (456-485 -> 117-120 cold), at 200,000 vertices / fanout 8; identical counts. Item 3193's OPEN `NOT EXISTS` lead
 
 ### THE CHANGE

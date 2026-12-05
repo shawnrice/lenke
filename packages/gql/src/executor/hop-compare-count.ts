@@ -20,8 +20,10 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, CompareOp, Expr } from '../ast.js';
 import { twoClauseReturn } from './clause-shape.js';
-import type { CClause, CProjection, Params, Row } from './core.js';
+import type { CClause, CProjection, CompiledExpr, EvalEnv, Params, Row } from './core.js';
+import { compileExpr } from './core.js';
 import { csrIfWarm } from './csr-cache.js';
+import { freePredicateVars, truthCannotRaise } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 
 type Op = '<' | '<=' | '>' | '>=' | '=' | '<>';
@@ -93,6 +95,8 @@ const holds = (op: Op, x: number, y: number): boolean => {
   }
 };
 
+type Cmp = { op: Op; startKey: string; farKey: string };
+
 /** `<startVar>.k1 op <farVar>.k2`, normalised to start-on-the-left, or `null`. */
 const compareOf = (
   where: Expr | undefined,
@@ -118,6 +122,81 @@ const compareOf = (
   }
 
   return null;
+};
+
+/**
+ * Item 3206: the WHERE as ONE cross compare (`compareOf`) AND any number of conjuncts reading ONLY the start or ONLY the
+ * far variable, each unable to raise (`truthCannotRaise`). A one-variable conjunct is a per-VERTEX gate, evaluated once
+ * per vertex instead of once per edge. The cannot-raise gate is what makes evaluating it out of the general path's
+ * order sound: with a raising conjunct the order would decide WHETHER the query raises (the open AND evaluation-order
+ * question). `MATCH (a:P)-[:E]->(b) WHERE a.n < b.n AND b.k = 1 RETURN count(*)` fell to `countShortcut`'s per-edge
+ * tally (205 ms at 200,000 nodes / fanout 8).
+ */
+const gatedCompareOf = (
+  where: Expr | undefined,
+  startVar: string,
+  farVar: string,
+): { cmp: Cmp; startGates: CompiledExpr[]; farGates: CompiledExpr[] } | null => {
+  if (where === undefined) {
+    return null;
+  }
+
+  const conjuncts = where.kind === 'and' ? where.items : [where];
+  let cmp: Cmp | null = null;
+  const startGates: CompiledExpr[] = [];
+  const farGates: CompiledExpr[] = [];
+
+  for (const c of conjuncts) {
+    const asCompare: Cmp | null = cmp === null ? compareOf(c, startVar, farVar) : null;
+
+    if (asCompare !== null) {
+      cmp = asCompare;
+      continue;
+    }
+
+    const reads = freePredicateVars(c);
+
+    if (reads.size !== 1 || !truthCannotRaise(c)) {
+      return null;
+    }
+
+    if (reads.has(startVar)) {
+      startGates.push(compileExpr(c));
+    } else if (reads.has(farVar)) {
+      farGates.push(compileExpr(c));
+    } else {
+      return null;
+    }
+  }
+
+  return cmp === null ? null : { cmp, startGates, farGates };
+};
+
+/** Clear `ok[v]` for every vertex some gate does not hold TRUE for (the general filter rule: UNKNOWN drops too). */
+const applyGates = (
+  ok: Uint8Array,
+  order: readonly Vertex[],
+  variable: string,
+  gates: readonly CompiledExpr[],
+  graph: Graph,
+  params: Params,
+): void => {
+  if (gates.length === 0) {
+    return;
+  }
+
+  const binding = new Map<string, unknown>();
+  const env: EvalEnv = { binding, params, graph };
+
+  for (let v = 0; v < order.length; v += 1) {
+    if (ok[v] === 1) {
+      binding.set(variable, order[v]);
+
+      if (!gates.every((g) => g(env) === true)) {
+        ok[v] = 0;
+      }
+    }
+  }
 };
 
 /** A lone `count(*)`: no grouping, DISTINCT, paging or ordering (`LIMIT 0` must yield no row, so it is refused). */
@@ -172,11 +251,13 @@ export const detectHopCompareCount = (
     return null;
   }
 
-  const cmp = compareOf(m.where, start.variable, segment.node.variable);
+  const split = gatedCompareOf(m.where, start.variable, segment.node.variable);
 
-  if (cmp === null) {
+  if (split === null) {
     return null;
   }
+
+  const { cmp, startGates, farGates } = split;
 
   const { op, startKey, farKey } = cmp;
   const types = [segment.rel.label.name];
@@ -186,7 +267,10 @@ export const detectHopCompareCount = (
   const farLabel = segment.node.label?.name;
   const outName = proj.items[0].name;
 
-  return (graph: Graph) => {
+  const startVar = start.variable;
+  const farVar = segment.node.variable;
+
+  return (graph: Graph, params: Params) => {
     const csr = csrIfWarm(graph, inward, types);
 
     if (csr === null) {
@@ -200,6 +284,10 @@ export const detectHopCompareCount = (
     if (a === null || z === null) {
       return undefined;
     }
+
+    // Item 3206: each side's one-variable conjuncts, once per vertex, clear its `ok` bit.
+    applyGates(a.ok, order, startVar, startGates, graph, params);
+    applyGates(z.ok, order, farVar, farGates, graph, params);
 
     let n = 0;
 

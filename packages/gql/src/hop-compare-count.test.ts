@@ -173,4 +173,41 @@ describe('one-hop start-vs-far comparison count (item 3138)', () => {
       expect(slot?.(g, {}), text).toBeUndefined();
     }
   });
+
+  // Item 3206: the cross compare AND one-variable, non-raising conjuncts (per-vertex gates).
+  for (const where of [
+    'a.n < z.n AND z.m = 1',
+    'a.m > 0 AND z.n >= a.n',
+    'a.n <= z.n AND a.m <> 0 AND z.m IS NOT NULL',
+    'z.n IS NULL AND a.n < z.m',
+    'a.n = z.n AND z.m < 2 AND a.m >= -1',
+    // A gate that is UNKNOWN (z.n null / absent) must drop the edge, as the general filter does.
+    'a.m < z.m AND z.n > 2',
+  ]) {
+    const text = `MATCH (a:Q)-[:E]->(z) WHERE ${where} RETURN count(*) AS c`;
+
+    test(`item 3206: ${text}`, () => {
+      const g = build();
+      const slot = routes(text).chainStarCount;
+      const want = query(g, `MATCH (a:Q)-[:E]->(z) WHERE (${where}) = TRUE RETURN count(*) AS c`);
+
+      expect(slot?.(g, {})).toBeUndefined();
+      expect(slot?.(g, {})).toEqual(want);
+      expect(query(g, text)).toEqual(want);
+    });
+  }
+
+  test('item 3206: declined: a raising gate, a gate reading both ends, two cross compares', () => {
+    for (const where of [
+      'a.n < z.n AND z.m + 1 > 0',
+      'a.n < z.n AND a.m = z.m',
+      'a.n < z.n AND a.m < z.m',
+    ]) {
+      const g = build();
+      const slot = routes(`MATCH (a)-[:E]->(z) WHERE ${where} RETURN count(*) AS c`).chainStarCount;
+
+      slot?.(g, {});
+      expect(slot?.(g, {}), where).toBeUndefined();
+    }
+  });
 });
