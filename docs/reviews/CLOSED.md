@@ -134151,6 +134151,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3198: PRICED, NOT TAKEN — census 3190's last two rows sit at their floors, so the census is EXHAUSTED: `size(collect(z.n))` by `a.k` runs level with its `count(z.n)` twin, and the inline edge-filter count is within 1.2x of its clause-WHERE spelling
+
+Each row alone, warm (median of 3), at 200,000 vertices / fanout 8:
+
+```text
+    G2 a.k, size(collect(z.n))                  36.7 39.0 40.5     (three runs)
+    C1 a.k, count(z.n)  (the same answer)       42.4 36.8 37.8
+
+    E1 (a:P)-[r:F WHERE r.w = 2]->(z) count(*)  30.7
+    K1 (a:P)-[r:F]->(z) WHERE r.w = 2 count(*)  25.5   the clause spelling
+    K2 (a)-[r:F WHERE r.w = 2]->(z) count(*)    18.9   no start label to test
+    K3 (a:P)-[r:F]->(z) count(*)                11.3   no edge read at all
+```
+
+- **G2.** Probed first: `size(collect(x))` = `count(x)`, with or without DISTINCT, over a null, a list, NaN, `-0` /
+  `0` and an empty match (8 / 8, 5 / 5, 0 / 0). The rewrite would therefore be sound, but there is nothing to buy:
+  item 1197 already routes the wrapped aggregate, and the census's 46 ms was noise against this pair's 37-42.
+- **E1.** The cost is reading `w` on 400k `F` edges (item 3191's split: ~48 ms per 1.6M edge-property reads) plus
+  the start-label test. The inline/clause gap is 1.2x, under the spelling probe's 2x flag.
+
+Census 3190 is now exhausted. Two leads remain open:
+
+- `NOT EXISTS { (a)-[r]->() WHERE f }` under `count(*)` (item 3193: no `count(DISTINCT)` spelling, so it needs the
+  starts-minus-hits complement through a rung that runs AHEAD of the node-only EXISTS rung);
+- a fresh census.
+
+GATES. No code change (census rows C1 / K1-K3 kept in `packages/native/gql-census-3190.ts`). `bun run fmt:check` 0.
+
 ## Item 3197: REFUTED x2, NO CODE — census 3190's E3 row `MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, min(r.w) AS m` (~45-58 ms) is ALREADY item 3014's rung (`detectEndKeyedEdgeAggregate`, edge-bucket walk), and neither lever on it pays: a direct `r.p` read is NEUTRAL, and walking the start bucket instead of the edge bucket is SLOWER (63 against 47)
 
 ### WHAT WAS TRIED, IN ORDER

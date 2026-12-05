@@ -35,6 +35,10 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['K1 clause WHERE r.w = 2 count', 'MATCH (a:P)-[r:F]->(z) WHERE r.w = 2 RETURN count(*) AS c'],
+  ['K2 unlabelled start r.w = 2', 'MATCH (a)-[r:F WHERE r.w = 2]->(z) RETURN count(*) AS c'],
+  ['K3 hop count no filter', 'MATCH (a:P)-[r:F]->(z) RETURN count(*) AS c'],
+  ['C1 count(z.n) by a.k (G2 twin)', 'MATCH (a:Q)-[:F]->(z) RETURN a.k AS k, count(z.n) AS c'],
   ['M1 z.k min(r.w) (E3 twin)', 'MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, min(r.w) AS m'],
   ['M2 a.k min(r.w)', 'MATCH (a:Q)-[r:F]->(z) RETURN a.k AS k, min(r.w) AS m'],
   ['M3 z.k sum(r.w)', 'MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, sum(r.w) AS m'],
