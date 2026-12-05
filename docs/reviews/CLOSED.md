@@ -134369,7 +134369,8 @@ walk's END, which is the start, so they move to after the reversed hops.
 ### THE COLD COST, RECORDED
 
 AN17's first run is SLOWER, 276-281 ms against 164-172. Its old route needed no CSR, and the dense weights build one
-eagerly on the first ask. Gremlin's walk-weight routes all build eagerly. GQL's `csrIfWarm` second-ask policy (item 3127) has no Gremlin counterpart, and adding one is the lever if a cold-heavy workload needs it. Warm, the row is 7x;
+eagerly on the first ask. Gremlin's walk-weight routes all build eagerly. GQL's `csrIfWarm` second-ask policy (item 3127) has no Gremlin counterpart, and ~~adding one is the lever if a cold-heavy workload needs it~~ REFUTED item 3316 (under write churn AN17 pays
++15% steady, and the policy would double AN18). Warm, the row is 7x;
 AN18's cold run improved too.
 
 ### A FIXTURE THAT HID BOTH GATES
