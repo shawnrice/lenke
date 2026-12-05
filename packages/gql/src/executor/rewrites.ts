@@ -170,6 +170,7 @@ import { detectVarLengthGroupedCount } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
 import { detectWithCount } from './with-count-histogram.js';
 import { inlineWithFilterCount } from './with-filter-count.js';
+import { dropWithOrderBeforeAggregate } from './with-order-aggregate.js';
 
 /**
  * Attribute a MULTI-PATTERN clause's `WHERE` conjuncts to the patterns they constrain, so the
@@ -3222,6 +3223,9 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3193: right after it, so `COUNT { (a)-[r]->() WHERE f } > 0` reaches it as `EXISTS` too: a one-hop edge-filtered
   // EXISTS under `count(*)` becomes item 3192's `count(DISTINCT a)` shape.
   normalizeExistsEdgeCount,
+  // Item 3235: a WITH's ORDER BY (no SKIP / LIMIT) before a RETURN of order-free aggregates only is dropped, BEFORE
+  // `dropPassThroughWith`, which can then remove the WITH itself.
+  dropWithOrderBeforeAggregate,
   dropPassThroughWith,
   // Item 3209: a non-aggregating WITH filtered then counted becomes the MATCH's own filtered count. After
   // `dropPassThroughWith`, which leaves a filtered WITH alone, and before the passes that read the folded WHERE.

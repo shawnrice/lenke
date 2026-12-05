@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3235: SHIPPED (~150x / ~110x, TS GQL) + item 3234, a NEW GQL census — a `WITH … ORDER BY` (no SKIP / LIMIT) before a RETURN of only `count` / `sum` / `avg` / `min` / `max` drops its sort (new pass `dropWithOrderBeforeAggregate`, `with-order-aggregate.ts`, right before `dropPassThroughWith` in `PASSES`, now 28): `MATCH (a:P)-[:E]->(b) WITH b ORDER BY b.n RETURN count(*)` 1591-1636 ms -> 10.7-10.8 (the plain hop count's 10.4-11.2), `… WITH b.n AS n ORDER BY n RETURN max(n)` 1735-1859 -> 15.8-16.1, at 200,000 nodes / fanout 8; identical answers
+
+### WHY IT CANNOT CHANGE THE ANSWER
+
+With no SKIP / LIMIT the sort selects no rows; it only orders them, and an aggregate's input order is not part of
+its result:
+
+- `count` ignores order;
+- `min` / `max` are order-insensitive up to which of two EQUAL values is returned;
+- `sum` / `avg` fall under the float-aggregate PRECISION contract (item 2401: reassociation is permitted).
+
+`collect` is EXCLUDED. Its element order is unspecified by contract (item 2404), but tests pin the walk order.
+
+The sort keys must be plain variables or properties, so dropping them skips no evaluation that could raise. The
+RETURN must aggregate only: no grouping key, GROUP BY, HAVING, DISTINCT, or its own ORDER BY / SKIP / LIMIT.
+
+Placed before `dropPassThroughWith`: once the sort is gone, `WITH b` is a pass-through, that pass removes it, and
+G1 reaches the plain hop count.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold          POST warm / cold
+    WITH b ORDER BY b.n RETURN count(*)    1591.4/1576.9 1635.8/1613.5   10.8/42.7   10.7/52.3
+    WITH b.n AS n ORDER BY n RETURN max(n) 1858.7/1805.9 1735.0/1757.7   15.8/239.7  16.1/245.3
+    MATCH … RETURN count(*)         (ctl)    10.4/43.5     11.1/44.2     11.0/42.8   11.2/45.3
+```
+
+### TEETH (`packages/gql/src/with-order-aggregate.test.ts`, new, 9 tests)
+
+- Four cases against the same query with `SKIP 0` on the WITH (it selects nothing away, but the pass declines, so
+  the sort runs). Each asserts the pass rewrote one and not the other:
+  - count;
+  - DESC with max + min;
+  - two sort keys with sum + avg;
+  - string min / max with count.
+- The values are integers and strings: a float sum's bits may move under the precision contract, which `toEqual`
+  cannot express.
+- Five declines:
+  - LIMIT;
+  - collect;
+  - a grouped RETURN;
+  - a computed sort key;
+  - a RETURN with its own ORDER BY.
+- `rewrite-passes.test.ts` pins the new pass (28).
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| LIMIT admitted             | 1        |
+| collect admitted           | 1        |
+| a grouped RETURN admitted  | 1        |
+| a computed key admitted    | 1        |
+| a RETURN ORDER BY admitted | 1        |
+
+### THE NEW GQL CENSUS (`packages/native/gql-census-3234.ts`, each row alone, warm ms)
+
+```text
+    1839.3  WITH b.n AS n ORDER BY n RETURN max(n)                  TAKEN here (16)
+    1575.0  WITH b ORDER BY b.n RETURN count(*)                     TAKEN here (10.7)
+    1502.3  WITH DISTINCT b RETURN count(*)                         OPEN
+     290.8  sum(path_length(p)) over a one-hop path                 OPEN
+      45.3  labels(b) grouped count;  44.3 count(DISTINCT labels(b))
+    < 24    count(DISTINCT b.k), min(b.s), size(collect), IS NOT NULL count, sum CASE / coalesce, NOT EXISTS,
+            count(b.k), WITH count filter, OPTIONAL count, count(p), WITH LIMIT count
+    ERROR   UNWIND (not ISO GQL; FOR is the spelling): the row is dropped
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9299 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3233: SHIPPED (~150-200x / ~120x, TS Gremlin) — a global `order()` before a bare `count` / `min` / `max` is dropped where exact (`normalizeOrderBeforeReducer`, first in `normalizePlanForRun`): `V().out(E).values(n).order().count()` 669-676 ms -> 3.4, `.max()` 647-711 -> 5.6, and `out().order().by(n).count()` (as `hasKey(n).count()`) 490-545 -> 3.3-3.4, at 200,000 vertices / fanout 8; identical answers. Probe 3's rows Q1-Q3
 
 ### WHAT IS EXACT, PROBED FIRST
