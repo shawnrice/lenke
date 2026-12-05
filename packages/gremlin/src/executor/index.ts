@@ -74,6 +74,7 @@ import { edgeKeyGroupCount } from './edge-key-group-count.js';
 import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
 import { edgeStepReduce } from './edge-step-reduce.js';
 import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
+import { normalizeFlatMapInline } from './flat-map-inline.js';
 import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopTail } from './hop-tail.js';
@@ -2893,7 +2894,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                     normalizeValuesKeyBy(
                       normalizePropertiesValue(
                         normalizeMapOneToLocal(
-                          normalizeAggregateCapCount(normalizeEdgeSourceDedup(plan)),
+                          normalizeAggregateCapCount(
+                            normalizeEdgeSourceDedup(normalizeFlatMapInline(plan)),
+                          ),
                         ),
                       ),
                     ),

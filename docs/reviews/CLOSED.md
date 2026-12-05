@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3200: SHIPPED (>1000x / ~40x warm, TS Gremlin) — a STREAMING `flatMap(P)` is inlined as `P`'s steps (`normalizeFlatMapInline`, new `flat-map-inline.ts`, innermost in `normalizePlanForRun`): `V().flatMap(out(E)).count()` 191-197 ms -> < 0.05 warm (188-210 -> 1.6 cold), `flatMap(out(E).has(k, 1)).values(n).sum()` 587-597 -> 14-15, at 200,000 vertices / fanout 8; identical answers, in order. Census 3199's row
+
+### THE CHANGE
+
+`flatMap(P)` emits, per traverser, everything `P` emits from it, in order. When every step of `P` is a one-in /
+many-out streaming step, `P`'s steps placed in line emit the same stream: a traverser's results stay contiguous, and
+no step sees a neighbour's. Every rung then sees the plain spelling.
+
+The allowlist is the vertex and edge hops, `inV` / `outV`, the `has*` filters, `values`, `id`, `label`, `identity` and
+`is`. NOT admitted:
+
+- a reducing or windowed step (`count`, `fold`, `dedup`, `limit`, `order`, …), which is LOCAL inside `flatMap` and
+  would become global;
+- `otherV`, `as` and `select`, which read the path or tags;
+- any plan that READS PATHS.
+
+Sub-plans are normalized first, so a nested `flatMap(flatMap(out()).has(…))` flattens inside out. Without that, the
+outer sub-plan held a `flatMap` the allowlist refused; the first test run caught it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                                  PRE warm / cold        POST warm / cold
+    flatMap(out()).count()                      190.5/188.1 196.9/209.7   0.0/1.6    0.0/1.7
+    flatMap(out().has(k,1)).values(n).sum()     587.1/602.7 596.7/588.3  14.0/213.7 15.0/254.2
+    out().values(n).sum()  (ctl)                  5.8/220.1   6.1/245.4   5.5/225.5  5.4/230.0
+```
+
+### TEETH (`packages/gremlin/src/executor/flat-map-inline.test.ts`, new, 7 tests)
+
+- Six shapes against the same sub-plan ending in a neutral `sideEffect(identity())` (not on the allowlist, so the
+  `flatMap` runs as written), compared IN ORDER, asserting that the inlining happened or not:
+  - `flatMap(out())` then `values`;
+  - a `has` then `sum`;
+  - an edge hop then `inV().id()`;
+  - list-valued `values`;
+  - a nested `flatMap`;
+  - `count`.
+- Kept: a local `count()` inside (its sum is the edge count) and a path-reading plan.
+
+| Mutant                          | Failures (with the flatMap step suites) |
+| ------------------------------- | --------------------------------------- |
+| any step admitted               | 7                                       |
+| `count` admitted                | 1                                       |
+| `readsPath` ignored             | 1                                       |
+| nested sub-plans not normalized | 1                                       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8719 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3199: SHIPPED (~180x warm, ~2.4x cold, TS Gremlin) + a NEW Gremlin census — item 3088's distinct-values set rung takes a `union` of single vertex hops as one segment's ALTERNATIVES (`unionOfHops`, `count-shortcut.ts`): `V().union(out(E), in(E)).values(k).dedup().count()` 1074-1104 ms -> 5.7-6.2 warm (1052-1140 -> 428-456 cold, now the two CSR table builds), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gremlin-census-3199.ts`
 
 ### THE CHANGE
@@ -134193,7 +134243,7 @@ branch order cannot show.
 
 ```text
     958.3 / 968.2   union(out(), in()).values(k).dedup().count()        TAKEN here (6)
-    173.8 / 186.0   flatMap(out()).count()                              OPEN
+    173.8 / 186.0   flatMap(out()).count()                              TAKEN item 3200 (< 0.05)
     164.4 / 172.5   sideEffect(out()).count()                           OPEN
     126.1 / 94.5    out().values(k).fold()  (a 1.6M-element list; ctl)
      84.4 / 90.3    E().has(w, 0).outV().dedup().count()                OPEN
