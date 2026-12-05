@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3218: REFUTED, NOT TAKEN — pre-summing item 3150's label-keyed groupCount per label in a plain Map, before the tally's `groupKey` / bucket rules: `out().groupCount().by(label)` 40.7 / 42.2 ms -> 41.2 / 42.6, NEUTRAL; the tally's cost is the per-vertex LABEL READ, not the Map
+
+### THE SPLIT (temporary timers around item 3150's dense branch, removed)
+
+Three warm runs at 200,000 reached vertices / fanout 8:
+
+```text
+    walk (denseOrderedArrays, 1.6M edges on typed arrays)    12.2-13.1 ms
+    tally (tallyWeightedGroupCountIndexed over 200,000)      24.3-26.5 ms
+```
+
+### THE IDEA AND ITS RESULT
+
+A label has a handful of values. The idea was to sum the walk weights per label in a `Map<string | null, number>`,
+whose insertion order is still first-seen order, and pass only those few pairs through `tallyWeightedGroupCount`.
+That skips the per-vertex `groupKey` call and bucket lookup. Weights are integer walk counts, so the regrouped sum is
+exact.
+
+Alternated arms, each with its symbol asserted (`grep -c perLabel` = 0 / 3):
+
+```text
+    HEAD      40.7   42.2
+    per-label 41.2   42.6      (a first single run read 43.1)
+```
+
+NEUTRAL. The per-vertex cost left after the change is the same `labelOf(vtx[slot])`: a load from each of 200,000
+scattered vertex objects (and a Set walk for a multi-label one). The Map work it removed was not the term.
+
+THE LEVER UNDER IT, NOT BUILT. A per-slot label index in the chain table would turn each read into a typed-array
+load. It is a cache over labels, and labels can change through the public setter, which is memory note
+`label-index-vs-setter`'s OPEN wrong-answer decision. It waits on that decision, as item 3217's value column waits on
+the cache rulings.
+
+GATES. No engine change; `element-group-count.ts` restored to HEAD (`cmp` against the saved copy). Census rows G1-G4
+kept in `packages/native/gremlin-census-3214.ts`. `bun run fmt:check` 0.
+
 ## Item 3217: ALREADY TAKEN (item 3172), PRICED AT THE PROPERTY-READ FLOOR — census 3214's `local(out().values(n).sum()).max()` row (62-66 ms) is item 3172's dense neighbour sum, level with its `max` twin; the census row was written without checking CLOSED.md first
 
 Each row alone, warm (median of 3), at 200,000 vertices / fanout 8:
@@ -134285,7 +134321,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremli
      67.7 / 63.9    E().has(w, 3).count()                                PRICED item 3216 (edge-read floor)
      65.5 / 58.6    local(out().values(n).sum()).max()                   TAKEN item 3172; floor, item 3217
      52.3 / 67.5    outE().has(w, gt(2)).count()                         PRICED item 3216 (edge-read floor)
-     36.9 / 48.6    out().groupCount().by(label)
+     36.9 / 48.6    out().groupCount().by(label)                         TAKEN item 3150; per-label pre-sum REFUTED item 3218
      26.8 / 24.5    properties(k).count()
     < 21            where(degree).values(n).sum(), group().by(k).by(out().count()), label().groupCount(),
                     order().by(n, desc).limit(3), constant(1).sum(), outE().inV().values(n).max(),
