@@ -134151,6 +134151,23 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3216: PRICED, NOT TAKEN — census 3214's two edge-filter counts are AT the edge-property read floor: `E().has(w, 3).count()` 67-69 ms and `outE().has(w, gt(2)).count()` 54-57 against `E().values(w).max()` 64-83 on the same fixture
+
+Each row alone, warm (median of 3), two runs, at 200,000 vertices / 1.6M edges:
+
+```text
+    E().has(w, 3).count()                  67.3  68.7
+    outE().has(w, gt(2)).count()           54.0  56.7
+    E().values(w).max()  (the floor)       82.9  63.6    every edge's `w` read once, item 3189's floor
+```
+
+Both rows must read every edge's `w`, and both already run at or under the cost of reading it. Item 3163 recorded that
+floor first, and items 3189 / 3191 measured its parts (iterating the sets, then the property reads). There is no
+algorithmic lever left: a count cannot skip an edge whose `w` it has not read. An index on an edge property is the
+only way under it, and that is a schema feature, not a rung.
+
+GATES. No code change (census row F1 kept in `packages/native/gremlin-census-3214.ts`). `bun run fmt:check` 0.
+
 ## Item 3215: SHIPPED (~5.5x / ~12x warm, TS Gremlin; COLD trade recorded) — `hasLabel(…)` after the hops is a walk-count fold GATE (item 3155's `vertexGateOf`, which took `has` / `hasKey` / `hasNot`); gates now take the VERTEX, not just its properties: `V().hasLabel(Q).out(E).hasLabel(Q).values(n).sum()` 130-133 ms -> 23-24 warm, `out().hasLabel(Q).values(n).sum()` 276-292 -> 22-24, at 200,000 vertices / fanout 8; identical answers. Census 3214's row
 
 ### THE CHANGE (`walk-count-reduce.ts`)
@@ -134240,9 +134257,9 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremli
 ```text
     170.1 / 177.1   out().constant(1).sum()                              TAKEN here (0.1)
     122.1 / 130.1   hasLabel(Q).out().hasLabel(Q).values(n).sum()        TAKEN item 3215 (23)
-     67.7 / 63.9    E().has(w, 3).count()                                OPEN
+     67.7 / 63.9    E().has(w, 3).count()                                PRICED item 3216 (edge-read floor)
      65.5 / 58.6    local(out().values(n).sum()).max()                   OPEN
-     52.3 / 67.5    outE().has(w, gt(2)).count()                         OPEN
+     52.3 / 67.5    outE().has(w, gt(2)).count()                         PRICED item 3216 (edge-read floor)
      36.9 / 48.6    out().groupCount().by(label)
      26.8 / 24.5    properties(k).count()
     < 21            where(degree).values(n).sum(), group().by(k).by(out().count()), label().groupCount(),

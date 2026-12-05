@@ -62,6 +62,7 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['F1 E().values(w).max() (edge-read floor)', () => t(E(), values('w'), max())],
   [
     'L1 hasLabel(Q).out().values(n).sum()',
     () => t(V(), hasLabel('Q'), out('E'), values('n'), sum()),
