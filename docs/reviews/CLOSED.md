@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3211: SHIPPED (~15-19x warm, ~8.5x cold, TS GQL) — `FOR x IN [distinct literals] MATCH (a… {k: x}) … RETURN count(*)` is NORMALIZED to `MATCH (a…) … WHERE a.k IN [...] RETURN count(*)` (`inlineForInCount`, new `for-in-count.ts`, the sixth of 27 `PASSES`): `FOR x IN [1, 2, 3] MATCH (a:P {k: x}) RETURN count(*)` 86-91 ms -> 4.8-6.0 warm (152-159 -> 18 cold), level with its IN twin (4.7-5.6), at 200,000 vertices; identical counts. Census 3206's FOR1 row (route reader: NO rung)
+
+### THE CHANGE
+
+`FOR` runs the MATCH once per element, and `count(*)` adds the rows up: `Σ_i |rows with a.k = v_i|`. With elements
+DISTINCT under `=`, those row sets are DISJOINT (a value equals at most one of them), so they add up to the rows where
+`a.k` equals SOME element, which is exactly `a.k IN [...]`. That is a filtered count the existing rungs serve.
+
+It is exact only for:
+
+- **A list LITERAL** of number / string / boolean literals. There may be NO null, because an inline `{k: null}` is
+  `IS NULL` (the open conformance note `inline-props-null-is-is-null`), which `IN` is not. There may be no NaN.
+- **DISTINCT values.** SameValueZero merges `0` / `-0`, as `=` does. A duplicate counts its rows TWICE under `FOR` and
+  once under `IN`, so it declines.
+- **`x` read ONLY as that one inline property's value**, with no ordinality. It may not appear in another property, a
+  `WHERE`, or a segment.
+- **A non-optional, single-pattern MATCH**, with a bare `count(*)` RETURN.
+
+An existing MATCH `WHERE` is `AND`ed first, so its order is unchanged.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                            PRE warm / cold        POST warm / cold
+    FOR1 FOR x IN [1,2,3] MATCH (a {k:x})  86.4/159.1  91.2/152.0    6.0/18.0   4.8/18.0
+    FOR2 the IN twin  (ctl)                 4.7/17.5    5.1/18.1     5.6/18.3   5.1/18.1
+    node avg  (ctl)                         4.2/18.8    5.7/18.9     6.3/19.2   5.0/18.9
+```
+
+### TEETH (`packages/gql/src/for-in-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 27)
+
+- Five shapes against the same query with ONE list item written as an expression (`1 + 2`, `'b' || ''`,
+  `NOT false`), no longer a literal, so the pass declines and `FOR` runs per element:
+  - numbers;
+  - strings on a labelled start;
+  - an existing `WHERE`;
+  - a boolean beside a second inline property;
+  - a hop pattern.
+- A `-0` element.
+- Seven left alone: a duplicate, `0` with `-0`, null, `x` in a `WHERE`, `x` in a second property, a non-count
+  RETURN, and OPTIONAL.
+
+| Mutant                              | Failures (with the pass pin) |
+| ----------------------------------- | ---------------------------- |
+| duplicates admitted                 | 1                            |
+| null admitted                       | 1                            |
+| `x` read elsewhere admitted         | 1                            |
+| the MATCH `WHERE` dropped           | 1                            |
+| the other inline properties dropped | 1                            |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3210: SHIPPED (~4.5-5x warm, ~5x cold, TS GQL) — an UNGROUPED `RETURN` of expressions over TWO OR MORE aggregates is split into an aggregating `WITH` of the bare aggregates and a `RETURN` of the expressions (`splitAggregateExpressions`, new `aggregate-expression-split.ts`, the fifth of 26 `PASSES`): `MATCH (a:P) RETURN sum(a.n) / count(*) AS m` 61-76 ms -> 13.6-15.6 warm (137-162 -> 28-30 cold), at 200,000 vertices; identical values. Census 3206's A1 row (route reader: NO rung)
 
 ### THE CHANGE
@@ -134397,7 +134450,7 @@ tally, unchanged.
     172.4 / 179.2   E2 two-hop sum(r.w + s.w)                   PRICED item 3207 (item 3128's rung, near floor)
      81.9 / 75.7    A1 sum(a.n) / count(*)                      TAKEN item 3210 (15)
      81.0 / 119.8   N1 (a:P|Q) grouped count by a.k             TAKEN item 3208 (20)
-     80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   OPEN
+     80.8 / 89.8    FOR1 FOR x IN list MATCH (a {k: x}) count   TAKEN item 3211 (5)
      73.2 / 72.5    E1 e.w grouped count (one hop)              OPEN
      72.2 / 76.6    A2 avg(b.n - a.n) over a hop                OPEN
      63.2 / 140.5   W1 WITH a.k AS k WHERE k > 50 count        TAKEN item 3209 (5)

@@ -36,6 +36,7 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['FOR2 IN-list twin of FOR1', 'MATCH (a:P) WHERE a.k IN [1, 2, 3] RETURN count(*) AS c'],
   ['W1 WITH filter then count', 'MATCH (a:P) WITH a.k AS k WHERE k > 50 RETURN count(*) AS c'],
   [
     'W2 WITH grouped HAVING-like',

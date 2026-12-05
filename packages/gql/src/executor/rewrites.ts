@@ -112,6 +112,7 @@ import {
   substituteVarsDeep,
   hasSubquery,
 } from './expr-analysis.js';
+import { inlineForInCount } from './for-in-count.js';
 import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
 import { detectHopCompareCount } from './hop-compare-count.js';
@@ -3228,6 +3229,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3210: an ungrouped RETURN of expressions over aggregates becomes an aggregating WITH of the bare aggregates
   // (item 2977's prefix runs it on the aggregate rungs) and a RETURN of the expressions.
   splitAggregateExpressions,
+  // Item 3211: FOR over a distinct literal list bound to one inline property, under count(*), is that property IN the list.
+  inlineForInCount,
   spliceChainedPatterns,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's
   // `WHERE` entirely, and the rungs it is aiming at are selected on `pred.fn === alwaysTrue`, so a
