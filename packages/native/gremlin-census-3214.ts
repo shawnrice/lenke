@@ -5,6 +5,14 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  barrier,
+  tail,
+  range,
+  mean,
+  min,
+  both,
+  inE,
+  Scope,
   and,
   choose,
   coalesce,
@@ -82,6 +90,38 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['Q1 out().order().by(n).count()', () => t(V(), out('E'), order().by('n'), count())],
+  ['Q2 out().values(n).order().count()', () => t(V(), out('E'), values('n'), order(), count())],
+  ['Q3 out().values(n).order().max()', () => t(V(), out('E'), values('n'), order(), max())],
+  ['Q4 out().barrier().count()', () => t(V(), out('E'), barrier(), count())],
+  ['Q5 out().tail(5).count()', () => t(V(), out('E'), tail(5), count())],
+  ['Q6 out().range(10, 20).count()', () => t(V(), out('E'), range(10, 20), count())],
+  ['Q7 out().limit(10).values(n).sum()', () => t(V(), out('E'), limit(10), values('n'), sum())],
+  [
+    'Q8 out().values(n).fold().count(local)',
+    () => t(V(), out('E'), values('n'), fold(), count(Scope.local)),
+  ],
+  [
+    'Q9 out().values(n).fold().sum(local)',
+    () => t(V(), out('E'), values('n'), fold(), sum(Scope.local)),
+  ],
+  ['Q10 out().label().dedup().count()', () => t(V(), out('E'), label(), dedupe(), count())],
+  ['Q11 out().values(n).max().is(gt(0))', () => t(V(), out('E'), values('n'), max(), is(gt(0)))],
+  ['Q12 out().values(n).mean()', () => t(V(), out('E'), values('n'), mean())],
+  ['Q13 out().values(n).min()', () => t(V(), out('E'), values('n'), min())],
+  ['Q14 out().both().count()', () => t(V(), out('E'), both('E'), count())],
+  ['Q15 out().inE().count()', () => t(V(), out('E'), inE('E'), count())],
+  ['Q16 out().outE().inV().count()', () => t(V(), out('E'), outE('E'), inV(), count())],
+  ['Q17 out().count().is(gt(0))', () => t(V(), out('E'), count(), is(gt(0)))],
+  ['Q18 out().values(n).dedup().count()', () => t(V(), out('E'), values('n'), dedupe(), count())],
+  [
+    'Q19 out().values(n).fold().unfold().count()',
+    () => t(V(), out('E'), values('n'), fold(), unfold(), count()),
+  ],
+  [
+    'Q20 out().order().by(n).values(n).sum()',
+    () => t(V(), out('E'), order().by('n'), values('n'), sum()),
+  ],
   ['R1 E().elementMap().count()', () => t(E(), elementMap(), count())],
   ['R2 E().project(a).by(w).count()', () => t(E(), project('a').by('w'), count())],
   ['R3 E().properties(w).count()', () => t(E(), properties('w'), count())],

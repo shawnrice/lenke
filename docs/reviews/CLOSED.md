@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3228: SHIPPED (>1000x / ~45x, TS Gremlin) + a third spelling probe — `<pure prefix>.<reducer>().is(P)…` runs `<prefix>.<reducer>()` through `run` and applies the `is` filters to what it emits (`reducerIsSplit`, `skip-count.ts`, in `wholePlanShortcut`): `V().out(E).count().is(gt(0))` 147-169 ms -> 0.1 warm (161-166 -> 1.8 cold), `out().values(n).max().is(gt(0))` 229-356 -> 5.4, at 200,000 vertices / fanout 8; identical answers
+
+### WHY IT IS THE SAME ANSWER
+
+A global reducer (`count`, `sum`, `min`, `max`, `mean`) is a BARRIER that emits its result. A trailing `is` filters
+that result with `matches`, which is exactly what the `is` step applies. Filtering afterwards is therefore the
+generic order of work, for any output length: an empty `sum`'s `[null]` passes no `gt`.
+
+The rules:
+
+- the reducer must be bare (a local reducer declines);
+- the prefix must be item 3151's `pure` set;
+- a raising prefix declines, and the generic path raises the same error.
+
+The trailing `is` had hidden every reducer rung.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    out().count().is(gt(0))           147.4/166.1 169.0/160.7   0.1/1.8   0.1/1.8
+    out().values(n).max().is(gt(0))   229.2/368.1 356.4/476.3   5.4/206.4 5.4/194.9
+    out().values(n).sum()      (ctl)    5.9/191.7   4.8/196.7   4.8/192.0 5.1/189.2
+```
+
+### TEETH (`packages/gremlin/src/executor/reducer-is-split.test.ts`, new, 8 tests)
+
+- Seven shapes against an `identity()` between the reducer and the first `is` (refused), asserting the split took
+  one and declined the other:
+  - a passing count;
+  - a count filtered OUT;
+  - `max`;
+  - `min` with TWO `is` steps;
+  - a string `max` with `eq`;
+  - `mean`;
+  - an EMPTY sum (`null`, filtered).
+- Declines: a local reducer, and no trailing `is`.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| `identity` treated as an `is` | 7        |
+| the filters ignored           | 3        |
+| only the first `is` applied   | 1        |
+| a local reducer admitted      | 1        |
+
+### THE THIRD SPELLING PROBE (census 3214 rows Q1-Q20, each alone, warm ms)
+
+```text
+    783.1  out().order().by(n).values(n).sum()       OPEN (a sort before a float sum: the reassociation question)
+    641.7  out().values(n).order().count()           OPEN (a sort before a count: exact if order cannot raise)
+    599.3  out().values(n).order().max()             OPEN
+    576.1  out().label().dedup().count()             OPEN (item 3152 took id().dedup())
+    508.8  out().order().by(n).count()               OPEN (does by(n) filter a vertex without n?)
+    288.4  out().values(n).fold().sum(local)         OPEN
+    247.5  out().values(n).max().is(gt(0))           TAKEN here (5.4)
+    195.1  out().barrier().count()                   OPEN
+    186.5  out().count().is(gt(0))                   TAKEN here (0.1)
+    < 18   tail, range, limit, fold().count(local), mean, min, both, inE, outE().inV(), dedup, fold().unfold()
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8814 / 0; `bun run fuzz` 57 / 0.
+Native `bun test` 3050 / 1. The one failure is NOT this change: the Gremlin differential fuzz, seed 309401639, found
+`bothE(…).otherV().dedup().path()` dropping its edges. That is a WRONG ANSWER from item 3153's pair fold, which has no
+path guard; it is fixed as item 3229. No Rust change.
+
 ## Item 3227: SHIPPED (~157x warm, ~20x cold, TS Gremlin; an equivalent-spelling gap) — `properties(k).hasValue(v…).count()` is normalized to `has(k, within(v…)).count()` (`foldHasValueCount`, inside item 3168's `normalizePropertiesValue`): `V().out(E).properties(k).hasValue(1).count()` 583-586 ms -> 3.7 warm (576-581 -> 28-30 cold), at 200,000 vertices / fanout 8; identical counts. The last open row of the first spelling probe
 
 ### WHY THE COUNT IS UNCHANGED

@@ -13,7 +13,8 @@
  */
 import type { Graph } from '@lenke/core';
 
-import type { Plan, Step } from '../ast.js';
+import type { Plan, Predicate, Step } from '../ast.js';
+import { matches } from '../predicates.js';
 import { planOf, pure } from './union-count-split.js';
 import { bare } from './walk-count-reduce.js';
 
@@ -127,4 +128,52 @@ export const constantSumSplit = (
   }
 
   return Number.isSafeInteger(c * n) ? [c * n] : undefined;
+};
+
+const REDUCERS = new Set(['count', 'sum', 'min', 'max', 'mean']);
+
+/**
+ * Item 3228: `<pure prefix>.<reducer>().is(P)…` runs `<prefix>.<reducer>()` through `run` (so whatever rung answers it
+ * does) and applies each trailing `is` to what it emits, with `matches`, the test the `is` step itself applies. A global
+ * reducer is a BARRIER that emits its result, so filtering that result afterwards is the generic order of work, for any
+ * output length. A trailing `is` hid every reducer rung: `out().count().is(gt(0))` read 187 ms against `out().count()`'s
+ * ~0, `out().values(n).max().is(gt(0))` 248 against 5.8 (200,000 vertices / fanout 8). A raising prefix declines, and
+ * the general path raises the same error.
+ */
+export const reducerIsSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  let at = steps.length;
+
+  while (at > 0 && steps[at - 1].kind === 'is' && bare(steps[at - 1], ['pred'])) {
+    at -= 1;
+  }
+
+  const reducer = steps[at - 1];
+  const prefix = steps.slice(0, at - 1);
+
+  if (
+    at === steps.length ||
+    reducer === undefined ||
+    !REDUCERS.has(reducer.kind) ||
+    !bare(reducer) ||
+    prefix.length === 0 ||
+    !pure(prefix)
+  ) {
+    return undefined;
+  }
+
+  const preds = steps.slice(at).map((s) => (s as { pred: Predicate }).pred);
+  let out: unknown[];
+
+  try {
+    out = [...run(planOf([...prefix, reducer]), graph)];
+  } catch {
+    return undefined;
+  }
+
+  return out.filter((v) => preds.every((p) => matches(p, v)));
 };
