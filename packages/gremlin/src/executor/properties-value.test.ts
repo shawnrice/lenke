@@ -2,13 +2,14 @@
  * Item 3168: `properties(k…).value()` is normalized to `values(k…)` (`normalizePropertiesValue`, first in
  * `normalizePlanForRun`). ORACLE: an `identity()` between the two steps, which breaks the pair, so the stream runs as
  * written. The fixture has a LIST value, a stored NULL, a MISSING key, edges with properties, and two keys at once.
- * A path-reading plan must NOT be normalized.
+ * A path-reading plan must NOT be normalized. Item 3219: so is `properties(k…).count()`, to `values(k…).count()`.
  */
 import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
 import {
+  Scope,
   V,
   count,
   identity,
@@ -117,5 +118,55 @@ describe('properties(k).value() is values(k) (item 3168)', () => {
 
     expect(normalizePropertiesValue(withPath)).toBe(withPath);
     expect(normalizePlanForRun(withPath).steps.some((s) => s.kind === 'properties')).toBe(true);
+  });
+});
+
+const COUNTS: [string, Mk][] = [
+  [
+    'V().properties(m).count() (list, null, string, missing)',
+    (o) => traversal(V(), properties('m'), ...(id(o) as never[]), count()),
+  ],
+  [
+    'V().properties(n, m).count()',
+    (o) => traversal(V(), properties('n', 'm'), ...(id(o) as never[]), count()),
+  ],
+  ['V().properties().count()', (o) => traversal(V(), properties(), ...(id(o) as never[]), count())],
+  [
+    'V().properties(nope).count()',
+    (o) => traversal(V(), properties('nope'), ...(id(o) as never[]), count()),
+  ],
+  [
+    'out().properties(m).count()',
+    (o) => traversal(V(), out('E'), properties('m'), ...(id(o) as never[]), count()),
+  ],
+  [
+    'outE().properties(w).count() (edges, some without w)',
+    (o) => traversal(V(), outE('E'), properties('w'), ...(id(o) as never[]), count()),
+  ],
+];
+
+describe('properties(k).count() is values(k).count() (item 3219)', () => {
+  const g = build();
+
+  for (const [name, mk] of COUNTS) {
+    test(name, () => {
+      const plan = mk(false);
+
+      expect(normalizePlanForRun(plan).steps.some((s) => s.kind === 'properties')).toBe(false);
+      expect(normalizePlanForRun(mk(true)).steps.some((s) => s.kind === 'properties')).toBe(true);
+      expect(toArray(plan, g)).toEqual(toArray(mk(true), g));
+    });
+  }
+
+  test("NOT folded: a LOCAL count (it would count a list value's items)", () => {
+    const local = traversal(V(), properties('m'), count(Scope.local));
+
+    expect(normalizePropertiesValue(local)).toBe(local);
+  });
+
+  test('NOT folded: a path-reading plan', () => {
+    const withPath = traversal(V(), properties('n'), count(), path());
+
+    expect(normalizePropertiesValue(withPath)).toBe(withPath);
   });
 });

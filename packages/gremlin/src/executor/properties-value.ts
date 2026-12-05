@@ -12,6 +12,12 @@
  *
  * NOT when the plan reads the PATH: `properties()` puts its property objects into each traverser's path, and
  * `values()` does not, so `path()` would differ. Both steps must be BARE (no `as` label, no modulator).
+ *
+ * Item 3219: so is the pair `properties(k…).count()`, normalized to `values(k…).count()`. Both steps emit one traverser
+ * per present key (the same `key in props` test, and `Object.keys` against `Object.values` for no keys), and skip a
+ * non-element alike, so only the emitted VALUE differs, which a GLOBAL `count()` ignores. A LOCAL count is refused
+ * (`bare` rejects a `scope`): it would count a list value's items. `out().properties(k).count()` read 578-594 ms
+ * against `out().values(k).count()`'s rung at 200,000 vertices / fanout 8.
  */
 import type { Plan, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
@@ -20,7 +26,7 @@ import { bare } from './walk-count-reduce.js';
 export const normalizePropertiesValue = (plan: Plan): Plan => {
   const { steps } = plan;
 
-  if (plan.readsPath || !steps.some((s) => s.kind === 'value')) {
+  if (plan.readsPath || !steps.some((s) => s.kind === 'value' || s.kind === 'count')) {
     return plan;
   }
 
@@ -39,6 +45,16 @@ export const normalizePropertiesValue = (plan: Plan): Plan => {
       next[next.length - 1] = { kind: 'values', keys: prev.keys };
       changed = true;
       continue;
+    }
+
+    if (
+      step.kind === 'count' &&
+      prev?.kind === 'properties' &&
+      bare(prev, ['keys']) &&
+      bare(step)
+    ) {
+      next[next.length - 1] = { kind: 'values', keys: prev.keys };
+      changed = true;
     }
 
     next.push(step);

@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3219: SHIPPED (~160x warm, ~9x cold, TS Gremlin; an equivalent-spelling gap) — `properties(k…).count()` is normalized to `values(k…).count()` (item 3168's `normalizePropertiesValue`, `properties-value.ts`): `V().out(E).properties(k).count()` 579-591 ms -> 3.5-3.6 warm (576-600 -> 65-67 cold), at 200,000 vertices / fanout 8; identical counts. Found pricing census 3214's `properties(k).count()` row (24 ms; its hop form was the gap)
+
+### WHY IT IS THE SAME COUNT
+
+Both steps emit one traverser per present key. They use the same `key in props` test, and with no keys
+`Object.keys(props)` against `Object.values(props)`. Both skip a non-element alike, so only the emitted VALUE differs,
+and a GLOBAL `count()` ignores it. A list value is ONE property and ONE value in both.
+
+Refused:
+
+- a LOCAL count (`bare` rejects a `scope`), which would count a list value's items;
+- a path-reading plan (item 3168's guard: `properties` puts property objects into the path).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                          PRE warm / cold        POST warm / cold
+    out().properties(k).count()         578.9/599.8 591.0/576.0   3.6/67.2  3.5/64.5
+    values(k).count()             (ctl)   3.0/6.6     2.8/6.7     2.6/6.3   2.6/6.6
+    out().values(n).sum()         (ctl)   5.2/210.1   5.1/184.0   5.0/195.6 5.0/181.1
+```
+
+### TEETH (`packages/gremlin/src/executor/properties-value.test.ts`, 8 tests added, 18 in all)
+
+- Six count shapes against an `identity()` between `properties` and `count`, each asserting the fold happened (and did
+  not for the oracle):
+  - a key holding a list, a null, a string, or missing;
+  - two keys;
+  - no keys;
+  - an absent key;
+  - after a hop;
+  - edge properties, some missing.
+- `count(Scope.local)` is not folded.
+- A path-reading plan is not folded.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| the count fold off          | 6        |
+| the keys dropped (all keys) | 3        |
+| the path guard off          | 2        |
+| the scope not checked       | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8756 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3218: REFUTED, NOT TAKEN — pre-summing item 3150's label-keyed groupCount per label in a plain Map, before the tally's `groupKey` / bucket rules: `out().groupCount().by(label)` 40.7 / 42.2 ms -> 41.2 / 42.6, NEUTRAL; the tally's cost is the per-vertex LABEL READ, not the Map
 
 ### THE SPLIT (temporary timers around item 3150's dense branch, removed)
@@ -134322,7 +134367,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremli
      65.5 / 58.6    local(out().values(n).sum()).max()                   TAKEN item 3172; floor, item 3217
      52.3 / 67.5    outE().has(w, gt(2)).count()                         PRICED item 3216 (edge-read floor)
      36.9 / 48.6    out().groupCount().by(label)                         TAKEN item 3150; per-label pre-sum REFUTED item 3218
-     26.8 / 24.5    properties(k).count()
+     26.8 / 24.5    properties(k).count()                                its hop form TAKEN item 3219 (585 -> 3.6)
     < 21            where(degree).values(n).sum(), group().by(k).by(out().count()), label().groupCount(),
                     order().by(n, desc).limit(3), constant(1).sum(), outE().inV().values(n).max(),
                     out().values(n).is(gt).count(), values(n).is(gt).count(), hasNot(k).count(),
