@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3225: SHIPPED (~13.5x warm, ~3x cold, TS Gremlin) — `V()[.hasLabel(L)]<vertex hops>.choose(<vertex filters>, A, B).sum()`, with each arm a safe-integer `constant` or a one-key `values(k)`, as a WEIGHTED sum over the reached vertices (`chooseArmSum`, new `choose-arm-sum.ts`, after item 3186's `chooseConstantSum`): `V().out(E).choose(has(k), values(n), constant(0)).sum()` 708-716 ms -> 52-53 warm (751-765 -> 228-252 cold), at 200,000 vertices / fanout 8; identical sums. Probe 2's row R8
+
+### THE CHANGE
+
+Each reached vertex contributes its arm's value once per walk reaching it, using item 3011's `orderedWalkWeights`, or
+weight 1 per start with no hop. The test is a chain of item 3155's vertex GATES (`vertexGateOf`, now exported:
+`has`, `hasKey`, `hasNot`, `hasLabel`). `choose` takes `then` exactly when the test sub-plan yields, and a chain of
+element filters yields the vertex or nothing.
+
+How each arm contributes:
+
+- `constant(c)` contributes `c`;
+- `values(k)` contributes `props[k]` when `k in props` (`projectValues`' own test), and nothing otherwise;
+- a sum with no terms is `[null]`.
+
+EXACT ONLY OVER SAFE INTEGERS. Each value, each `value · ways` product and the running total must be a safe integer,
+not `-0`. A stored NULL, a float or a string DECLINES. The generic `sum` skips a null, which was probed: a null-only
+stream sums to `[null]`, and `-0` alone to `0`. A missing `else` arm declines.
+
+The remaining ~50 ms is the generic `orderedWalkWeights` iterable (a generator of pairs) plus per-vertex gate
+closures, against the ~5 ms of `out().values(n).sum()`'s fused walk. That is a second lever if a caller needs it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                         PRE warm / cold        POST warm / cold
+    out().choose(has(k), values(n), constant(0)).sum() 708.3/765.4 715.8/751.3   52.0/228.2  53.1/252.3
+    out().values(n).sum()                       (ctl)    5.4/190.6   5.0/202.6    5.1/191.4   5.0/192.4
+```
+
+### TEETH (`packages/gremlin/src/executor/choose-arm-sum.test.ts`, new, 11 tests)
+
+- Four shapes, each on two fixtures, against an `identity()` appended to the TEST (not a gate, so `chooseStep`
+  runs):
+  - a hop with `values` / `constant` arms;
+  - no hop with a negative constant;
+  - two hops from a label with a two-gate test and two `values` arms;
+  - a no-term `[null]`.
+- The second fixture holds nulls, floats and strings; a test asserts it DECLINES.
+- A null-only `values` arm declines and answers `[null]`.
+
+| Mutant (with item 3186's suite)          | Failures                                                                                                   |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| the arms swapped                         | 5                                                                                                          |
+| a missing key giving 0                   | 3                                                                                                          |
+| an empty sum answering 0                 | 3                                                                                                          |
+| the walk weights ignored                 | 2                                                                                                          |
+| only the first gate read                 | 1 (it SURVIVED while the second gate was `hasNot(z)`, true everywhere; now `hasNot(n)`)                    |
+| a null read as 0                         | 1 (a first mutant returned `x` itself, and for a null that IS the decline sentinel, so it changed nothing) |
+| the per-value safe-integer check dropped | EQUIVALENT: the product check rejects every float, and a `-0` term changes no total; kept as a guard       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8799 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3224: SHIPPED (>1000x, TS Gremlin) — items 3220 / 3222's map-before-count pass admits an `E()` start, whose frontier begins on EDGES (`oneToOneBody` takes a start state): `E().elementMap().count()` 460-468 ms -> 0.0 warm (1032-1034 -> 1.7-1.8 cold), `E().project(a).by(w).count()` 115-116 -> 0.0, at 200,000 vertices / 1.6M edges; identical counts. Probe 2's rows R1 and R2
 
 ### THE CHANGE
@@ -134230,7 +134284,7 @@ splicing it keeps the same elements in the same order. Item 2047 had unwrapped o
 ### THE SECOND SPELLING PROBE (census 3214 rows R1-R18, each alone, warm ms)
 
 ```text
-    702.0  out().choose(has(k), values(n), constant(0)).sum()   OPEN
+    702.0  out().choose(has(k), values(n), constant(0)).sum()   TAKEN item 3225 (52)
     696.4  out().values(n).order().sum()                        OPEN (dropping the sort re-associates a float sum)
     578.3  out().where(has(k, 1)).count()                       TAKEN here (3.4)
     460.4  E().elementMap().count()                             TAKEN item 3224 (0.0)

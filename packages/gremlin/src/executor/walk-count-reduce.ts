@@ -498,7 +498,7 @@ const mathOf = (step: Step | undefined): string | undefined =>
  * properties: `out().hasLabel(Q).values(n).sum()` fell to the generic pipeline (281 ms at 200,000 vertices / fanout 8,
  * against 14 for `out().has(k, 1)`).
  */
-const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) | undefined => {
+export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) | undefined => {
   if (step?.kind === 'has' && bare(step, ['key', 'pred'])) {
     const { key, pred } = step;
     const test = specializePredicate(pred) ?? ((x: unknown): boolean => matches(pred, x));

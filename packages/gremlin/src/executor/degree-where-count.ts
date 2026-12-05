@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { chooseArmSum } from './choose-arm-sum.js';
 import { chooseConstantSum } from './choose-constant-sum.js';
 /**
  * Item 3016: `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` — a walk count filtered by
@@ -669,7 +670,9 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     // Item 3122: a `coalesce` of single vertex hops under a values reducer, as a weighted fold.
     coalesceHopReduce(plan, graph) ??
     // Item 3186: `choose(<per-vertex test>, constant(a), constant(b)).sum()` from the passing count.
-    chooseConstantSum(plan, graph, vertexTestOf);
+    chooseConstantSum(plan, graph, vertexTestOf) ??
+    // Item 3225: hops and a `values(k)` arm too, with a vertex-filter test, as a weighted sum.
+    chooseArmSum(plan, graph);
 
   if (zeroHop !== undefined) {
     return zeroHop;
