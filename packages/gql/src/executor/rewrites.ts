@@ -112,6 +112,7 @@ import {
   substituteVarsDeep,
   hasSubquery,
 } from './expr-analysis.js';
+import { foldFixedPathLength } from './fixed-path-length.js';
 import { inlineForInCount } from './for-in-count.js';
 import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
@@ -3255,6 +3256,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // pattern carrying a `pathVar` — so stripping an unread one first is what lets the two compose
   // instead of the first blocking the second. Both require exactly `[match, return]`, so neither
   // can see a shape the other created.
+  // Item 3237: `path_length(p)` of a fixed pattern is a literal, which can leave `p` unread for the pass below.
+  foldFixedPathLength,
   dropUnreadPathVar,
   dropUnreadGroupBinds,
   /*

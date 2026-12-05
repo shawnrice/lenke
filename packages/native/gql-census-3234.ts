@@ -37,6 +37,13 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['L1 sum(1) over the hop', 'MATCH (a:Q)-[:E]->(b) RETURN sum(1) AS s'],
+  ['L2 count(*) over the hop', 'MATCH (a:Q)-[:E]->(b) RETURN count(*) AS s'],
+  [
+    'L3 sum(path_length(p)) two hops',
+    'MATCH p = (a:Q)-[:E]->(b)-[:E]->(c) RETURN sum(path_length(p)) AS s',
+  ],
+  ['L4 max(path_length(p))', 'MATCH p = (a:Q)-[:E]->(b) RETURN max(path_length(p)) AS s'],
   ['D1 count(DISTINCT b) twin', 'MATCH (a:P)-[:E]->(b) RETURN count(DISTINCT b) AS c'],
   [
     'D2 WITH DISTINCT b.k count',

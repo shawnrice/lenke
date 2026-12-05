@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3237: SHIPPED (~6.5x one hop, ~2.5x two hops, TS GQL) — `path_length(p)` of a FIXED pattern bound by a non-optional MATCH is the literal hop count (new pass `foldFixedPathLength`, right before `dropUnreadPathVar` in `PASSES`, now 30): `MATCH p = (a:Q)-[:E]->(b) RETURN sum(path_length(p))` 256-259 ms -> 38-41 (`sum(1)`'s 37-38), `max(path_length(p))` 230-285 -> 37-38, the two-hop sum 1573-1647 -> 632-682, at 200,000 nodes / fanout 8; identical answers. Census 3234's row G16
+
+### WHY IT IS THE SAME VALUE
+
+A pattern is FIXED when no segment carries a quantifier, a multi-hop unit or an inner subpath (`rel.quantifier`,
+`unitRest`, `hopFrom` / `hopTo`). Every match then has exactly `segments.length` edges, which is what `path_length`
+reads (`lengthOf`).
+
+With `p` no longer read, `dropUnreadPathVar`, which runs next, drops the path binding, and the RETURN takes the plain
+hop's route.
+
+Guards:
+
+- the clauses are exactly `MATCH…, RETURN`, so nothing can rebind `p`;
+- the binding MATCH is not OPTIONAL, because a null `p` has a null length;
+- only ALIASED items are rewritten, because an un-aliased column is NAMED after its expression text.
+
+The two-hop row's 632-682 is now the cost of a `sum(2)` over the two-hop walk, which is a separate lever (a constant
+sum over a chain).
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                                PRE warm / cold          POST warm / cold
+    sum(path_length(p)), one hop               256.1/315.2   258.6/362.1   37.8/68.3   41.4/71.3
+    sum(path_length(p)), two hops             1573.1/1706.9 1647.0/1704.2  681.8/680.5 632.4/687.0
+    max(path_length(p)), one hop               230.1/303.5   285.2/336.5   37.7/69.4   36.5/79.7
+    sum(1), one hop                     (ctl)   38.1/66.2     38.0/65.7    37.3/64.4   37.3/65.3
+```
+
+### TEETH (`packages/gql/src/fixed-path-length.test.ts`, new, 9 tests)
+
+- Four cases against a `WITH p` between MATCH and RETURN (it narrows scope, so it survives `dropPassThroughWith`,
+  and the fold declines). Each asserts the fold on one and not the other:
+  - a one-hop sum;
+  - a two-hop max + min;
+  - an expression `path_length(p) * 3 + 1` under avg, on an inbound hop;
+  - an undirected hop beside `count(*)`.
+- Four declines:
+  - OPTIONAL;
+  - a `{1,3}` quantifier;
+  - an un-aliased item;
+  - a WITH in between.
+- The OPTIONAL and var-length declines are also checked against their answers.
+- `rewrite-passes.test.ts` pins 30.
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the length off by one         | 4        |
+| a top-level substitution only | 4        |
+| OPTIONAL admitted             | 2        |
+| a quantifier ignored          | 2        |
+| an un-aliased item admitted   | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9320 / 0; gremlin 8843 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3236: SHIPPED (~13-16x, TS GQL; an equivalent-spelling gap) — `<non-optional MATCHes binding v> WITH DISTINCT v RETURN count(*)` is normalized to `RETURN count(DISTINCT v)` (new pass `withDistinctVarCount`, after `dropPassThroughWith` in `PASSES`, now 29): `MATCH (a:P)-[:E]->(b) WITH DISTINCT b RETURN count(*)` 1452-1456 ms -> 88-112, level with `count(DISTINCT b)` (82-108 in the same runs), at 200,000 nodes / fanout 8; identical counts. Census 3234's row G3
 
 ### WHY IT IS THE SAME NUMBER
@@ -134269,7 +134326,7 @@ G1 reaches the plain hop count.
     1839.3  WITH b.n AS n ORDER BY n RETURN max(n)                  TAKEN here (16)
     1575.0  WITH b ORDER BY b.n RETURN count(*)                     TAKEN here (10.7)
     1502.3  WITH DISTINCT b RETURN count(*)                         TAKEN item 3236 (~100, the count(DISTINCT b) twin)
-     290.8  sum(path_length(p)) over a one-hop path                 OPEN
+     290.8  sum(path_length(p)) over a one-hop path                 TAKEN item 3237 (39)
       45.3  labels(b) grouped count;  44.3 count(DISTINCT labels(b))
     < 24    count(DISTINCT b.k), min(b.s), size(collect), IS NOT NULL count, sum CASE / coalesce, NOT EXISTS,
             count(b.k), WITH count filter, OPTIONAL count, count(p), WITH LIMIT count
