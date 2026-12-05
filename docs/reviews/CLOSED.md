@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3310: SHIPPED (~29x warm, ~7.5x cold, TS GQL) — the start-pruned page (items 3307-3309) admits NON-KEY columns, as the ordering contract allows, and stops claiming every row is evaluated (`hop-page-topk.ts`): `MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, b.n AS y ORDER BY x DESC LIMIT 5` 133-140 ms -> 4.6-4.9 warm (151-158 -> 20 cold), at 200,000 vertices / fanout 8; the same page under the contract. Census row J11 (a page-sibling probe on both surfaces, J7-J12 and AN13-AN16)
+
+### WHY A NON-KEY COLUMN IS ADMITTED NOW
+
+Item 3307 required every projected column to be a sort key, so rows tied on every key were identical and the window's
+choice among ties was unobservable. That was stricter than the CONTRACT. CLAUDE.md (decided 2026-11-22) says an
+equal-key group under a sort is a MULTISET, and the order within it, including which tied rows a LIMIT keeps, is the
+walk's. Same-query determinism is the guarantee that is not relaxed.
+
+The rung is deterministic, and the heap now breaks first-key ties by BUCKET position, so equal-key starts are walked in
+the general path's bucket order. The tests check exactly the contract:
+
+- the page's KEY sequence, positionally, against the general path's window;
+- every row, with multiplicity, drawn from the general path's FULL candidate set for its key.
+
+### A FLAG THAT HAD BEEN UNTRUE SINCE ITEM 3307
+
+The rung called `outputColumnSorts(…, everyRowEvaluated = true)`, which waives item 610's fault rule. That rule says a
+window may ride a sort only when no projected item can fault, because a faulting item on a discarded row must not
+change the outcome. Pruning means pruned starts never evaluate their items, so the claim was false. No admitted shape
+had a faulting item, so no answer was wrong.
+
+The call now passes `false`. A decline test with a faultable item (`b.s + 1`) fails when the flag is flipped back.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = item 3309's file)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    J11 a.n, b.n ORDER BY a.n DESC LIMIT 5   132.9/157.8 140.0/151.4    4.6/20.5   4.9/20.2
+    F3 a.k, b.n page                           7.9/22.8    8.2/24.6     6.9/23.2   8.0/22.9
+    J4 a.n page                                4.7/20.1    4.9/20.2     4.8/20.2   4.8/20.6
+    H7 count(DISTINCT) (ctl)                  22.8/247.0  23.7/249.2   23.9/245.7 26.5/245.6
+```
+
+### THE PAGE-SIBLING PROBE (warm ms)
+
+```text
+    417.4  AN14 Gremlin as(a).out().select(a).by(n).order().by(desc).limit(5)   OPEN
+    140.7  J11 page with a non-key column                                        TAKEN here (4.6-4.9)
+     72.8  J8 grouped page on the start key with sum(b.n)                        OPEN
+   < 24    grouped count page, DISTINCT page, WITH-carried page, two start keys, Gremlin order.by.limit after hasLabel,
+           out.order.by.limit.values, values.order.limit
+```
+
+### TEETH (`hop-page-topk.test.ts`, now 17 tests)
+
+- Three non-key shapes over 40 random graphs, checked at the contract level:
+  - `x DESC` returning `b.n`;
+  - two hops with `SKIP` and two non-key columns;
+  - a far `WHERE` with the key column second.
+- The non-key decline was removed.
+- A faulting-item decline was added.
+
+| Mutant                                | Failures                                                                                  |
+| ------------------------------------- | ----------------------------------------------------------------------------------------- |
+| a non-key value dropped               | 12                                                                                        |
+| the fault rule claimed (`true`)       | 1                                                                                         |
+| the tie-break by bucket index dropped | 0, EQUIVALENT under the contract (still deterministic; order within a tie is unspecified) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10060 / 0; gremlin 9157 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3309: SHIPPED (~13x warm, ~5x cold, TS GQL) — the start-pruned page (items 3307-3308) pops starts BEST-FIRST from a heap on their first-key value and STOPS at the first start strictly worse than a full window's worst; a start-only item that is a bare property is read with `propOf` (`hop-page-topk.ts`): `MATCH (a:Q)-[:E]->(b) RETURN a.n AS x ORDER BY x DESC LIMIT 5` 64-66 ms -> 4.7-5.0 warm (98-100 -> 20 cold), at 200,000 vertices / fanout 8; identical pages, positionally. Census row J4
 
 ### WHY BUCKET ORDER DEFEATED THE PRUNING

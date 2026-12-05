@@ -38,6 +38,30 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'J7 grouped page start key DESC',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, count(*) AS c ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'J8 grouped page start key with sum',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, sum(b.n) AS s ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'J9 DISTINCT page start key',
+    'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT a.n AS x ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'J10 WITH then page',
+    'MATCH (a:Q)-[:E]->(b) WITH a, b RETURN a.n AS x, b.n AS y ORDER BY x DESC, y LIMIT 5',
+  ],
+  [
+    'J11 page start key non-key column',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, b.n AS y ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'J12 page two start keys',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, a.n AS z, b.n AS y ORDER BY x DESC, z, y LIMIT 5',
+  ],
+  [
     'J1 two-hop page start key first',
     'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN a.k AS x, c.n AS y ORDER BY x DESC, y LIMIT 5',
   ],

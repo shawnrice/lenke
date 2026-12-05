@@ -109,6 +109,52 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
     });
   }
 
+  // Item 3310: a NON-KEY column. The contract leaves the order within a tie, and which tied rows the LIMIT keeps, to the
+  // walk, so this checks exactly what it fixes: the KEY sequence positionally, and every row (with multiplicity) drawn
+  // from the general path's full candidate set for its key.
+  const NON_KEY: [string, string, string, number, number][] = [
+    // [head, RETURN, ORDER BY, skip, limit]
+    ['MATCH (a:P)-[:E]->(b)', 'a.k AS x, b.n AS y', 'x DESC', 0, 5],
+    ['MATCH (a:P)-[:E]->()-[:E]->(c)', 'a.i AS x, c.s AS y, c.k AS z', 'x', 2, 4],
+    ['MATCH (a:Q)<-[:E]-(b) WHERE b.n > 1', 'b.k AS y, a.n AS x', 'x DESC', 0, 6],
+  ];
+
+  for (const [head, ret, order, skip, limit] of NON_KEY) {
+    const text = `${head} RETURN ${ret} ORDER BY ${order}${skip > 0 ? ` SKIP ${skip}` : ''} LIMIT ${limit}`;
+
+    test(`non-key column: ${text}`, () => {
+      expect(routeOf(text)).not.toBeNull();
+
+      for (let seed = 1; seed <= 40; seed += 1) {
+        const g = randomGraph(seed);
+        const all = query(
+          g,
+          `${head} WITH ${varsOf(head)}, 1 AS one RETURN ${ret} ORDER BY ${order}`,
+        );
+        const got = query(g, text);
+        const keyOf = (r: Record<string, unknown>): string => JSON.stringify(r.x);
+
+        expect(got.map(keyOf), `seed ${seed} keys`).toEqual(
+          all.slice(skip, skip + limit).map(keyOf),
+        );
+
+        const pool = new Map<string, number>();
+
+        for (const r of all) {
+          pool.set(JSON.stringify(r), (pool.get(JSON.stringify(r)) ?? 0) + 1);
+        }
+
+        for (const r of got) {
+          const k = JSON.stringify(r);
+          const left = pool.get(k) ?? 0;
+
+          expect(left, `seed ${seed} row ${k}`).toBeGreaterThan(0);
+          pool.set(k, left - 1);
+        }
+      }
+    });
+  }
+
   test('not vacuous: the window boundary falls inside a tie on the first key', () => {
     let tied = false;
 
@@ -124,11 +170,12 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
     expect(tied).toBe(true);
   });
 
-  test('declines: a far or both-end first key, a projected column that is not a sort key, no LIMIT, an aggregate, a relationship variable, a quantifier, four hops', () => {
+  test('declines: a far or both-end first key, no LIMIT, an aggregate, a relationship variable, a quantifier, four hops', () => {
     for (const text of [
-      'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x LIMIT 5',
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.n AS y ORDER BY x, y',
       'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, count(*) AS c ORDER BY x, c LIMIT 5',
+      // A projected item that can FAULT (string + number): pruned starts would skip a raise the general path keeps (item 610).
+      'MATCH (a:P)-[:E]->(b) RETURN a.k AS x, b.s + 1 AS y ORDER BY x LIMIT 5',
       // A cycle back to the start: a JOIN on `a` the walk does not enforce.
       'MATCH (a:P)-[:E]->(b)-[:E]->(a) RETURN a.k AS x, b.n AS y ORDER BY x, y LIMIT 5',
       // A relationship variable, a quantified hop, four hops.

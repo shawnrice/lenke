@@ -110,6 +110,22 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 const t = traversal;
 const rows: [string, () => unknown][] = [
   [
+    'AN13 hasLabel(Q).order().by(n, desc).limit(5).out().values(n)',
+    () => t(V(), hasLabel('Q'), order().by('n', Order.desc), limit(5), out('E'), values('n')),
+  ],
+  [
+    'AN14 as(a).out().select(a).by(n).order().by(desc).limit(5)',
+    () => t(V(), as_('a'), out('E'), select('a').by('n'), order().by(Order.desc), limit(5)),
+  ],
+  [
+    'AN15 out().order().by(n, desc).limit(5).values(n)',
+    () => t(V(), out('E'), order().by('n', Order.desc), limit(5), values('n')),
+  ],
+  [
+    'AN16 group().by(n).by(out().count()).order(local) page',
+    () => t(V(), hasLabel('Q'), values('n'), order().by(Order.desc), limit(5)),
+  ],
+  [
     'AN1 out().math(_ * 2).sum() over values',
     () => t(V(), out('E'), values('n'), math('_ * 2'), sum()),
   ],

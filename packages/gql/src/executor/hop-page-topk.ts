@@ -6,9 +6,12 @@
  * DESC, y LIMIT 5` read 122-185 ms and `RETURN a.s || '-' || b.s AS p ORDER BY p LIMIT 3` 267.
  *
  * THE ORDER IS `boundedTopRows`'s: `compareSort` per sort column with its direction and nulls placement, ties broken by
- * ARRIVAL. And because every projected column is a sort key, two rows that tie on every key are IDENTICAL rows, so which
- * of them a window keeps is unobservable — the condition that lets this rung's walk order differ from the general path's.
- * Every item is evaluated for every edge (as the general path's projection does), so a faulting item raises here too.
+ * ARRIVAL. Item 3307 also required every projected column to be a sort key, so tied rows were identical; item 3310
+ * lifted that, because the CONTRACT already leaves it free (CLAUDE.md: an equal-key group under a sort is a MULTISET,
+ * and which tied rows a LIMIT keeps is the walk's): the rung is deterministic, and its first-key ties are walked in
+ * bucket order. A page may now carry non-key columns (`ORDER BY a.n DESC LIMIT 5` returning `b.n`).
+ * Items 3307-3309 also PRUNE starts, so an item is not evaluated for every edge: a window is admitted only when no
+ * projected item can fault (item 610's rule, `outputColumnSorts(…, false)`).
  * The rung is separate from `hopProjection`'s walk on purpose: that walk's closure size is load-bearing (items 119, 141,
  * 159, 1033). The window is a sorted array, so `skip + limit` is capped at 256.
  */
@@ -112,7 +115,9 @@ export const detectHopPageTopK = (
   }
 
   const names = proj.items.map((i) => i.name);
-  const plan = outputColumnSorts(ret, names, true);
+  // `false`, item 3310: pruned starts never evaluate their items, so a window is admitted only when no projected item
+  // can FAULT (item 610's rule) — `true` claimed every row was evaluated, which pruning made untrue at item 3307.
+  const plan = outputColumnSorts(ret, names, false);
 
   if (
     plan === null ||
@@ -120,9 +125,7 @@ export const detectHopPageTopK = (
     plan.page !== undefined ||
     plan.limit === undefined ||
     plan.limit === 0 ||
-    plan.skip + plan.limit > MAX_WINDOW ||
-    // EVERY projected column is a sort key, so rows tied on every key are identical (the header's condition).
-    !names.every((n) => plan.sorts.some((s) => s.col === n))
+    plan.skip + plan.limit > MAX_WINDOW
   ) {
     return null;
   }
@@ -270,8 +273,14 @@ const topKRun =
       return fns[first.at](env);
     };
     const keys = starts.map(keyOf);
-    const better = (x: number, y: number): boolean =>
-      compareSort(keys[x], keys[y], first.descending, first.nullsFirst) < 0;
+    // Ties on the first key pop in BUCKET order (item 3310), so equal-key starts are walked in the order the general
+    // path walks them: the run is deterministic, and its order within a tie is the general path's wherever both walk
+    // the same buckets. (The contract asks only for the first: an equal-key group is a multiset.)
+    const better = (x: number, y: number): boolean => {
+      const c = compareSort(keys[x], keys[y], first.descending, first.nullsFirst);
+
+      return c !== 0 ? c < 0 : x < y;
+    };
     const heap = starts.map((_, i) => i);
 
     for (let i = (heap.length >> 1) - 1; i >= 0; i -= 1) {
