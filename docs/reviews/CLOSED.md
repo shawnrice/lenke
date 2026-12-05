@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3265: SHIPPED (~38x, TS Gremlin) + a seventh spelling probe — `<vertex hops>.outE|inE|bothE(T).has|hasKey|hasNot(…)….[inV|outV|otherV].count()` is walk weights times each reached vertex's passing adjacent edges, tallied in ONE edge scan (`edgeFilterWalkCount`, `edge-filter-walk-count.ts`, in the `degreeWhereCount` chain): `out().outE().has(w, gt(3)).count()` 4678-4686 ms -> 121-123 (4492-4506 -> 487-488 cold), at 200,000 vertices / fanout 8; identical counts. Probe 7's row W16
+
+### WHY IT IS THE SAME COUNT
+
+Each walk reaching v contributes one result per passing adjacent edge, and a trailing `inV` / `outV` / `otherV` maps each
+edge to exactly one vertex. The scan follows the step iterator's rules:
+
+- `outE` tallies at `from`, `inE` at `to`, and `bothE` at both, so a self-loop counts twice, as the out-then-in
+  iterator yields it.
+- An edge passes the label filter on ANY named label, ONCE.
+
+The edge tests are each step's own: `has(k, p)` uses the predicate, `has(k)` normalizes to `hasKey` (`k in props`), and
+`hasNot` is the negation. The first test file caught that `has('w')` is a `hasKey`.
+
+### TWO MEASURED CORRECTIONS ON THE WAY
+
+- **Zero hops PRE-EMPTED a faster rung.** Admitting zero hops took `V().outE().has(w, gt(3)).inV().count()` from 43.7 to
+  229 ms, because this route sits before that shape's own rung. Zero hops now decline, and the control stays at 42-45.
+- **One scan, not a per-vertex walk.** The first cut walked each reached vertex's `adjacentEdges` generator: 241 ms. One
+  scan of `graph.edges`, a tally per endpoint and a weighted sum read 121-123. `E().has(w, gt(3)).count()` over every
+  edge reads ~64.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE warm / cold            POST warm / cold
+    out().outE().has(w, gt(3)).count()         4678.2/4491.8 4686.0/4506.3   120.9/486.8 123.1/488.0
+    V().outE().has(w, gt(3)).inV().count() (ctl)  43.7/101.9    45.5/112.7    44.1/100.8  42.2/115.0
+```
+
+### TEETH (`edge-filter-walk-count.test.ts`, new, 9 tests)
+
+- Seven shapes, each comparing the ROUTE's own value with an `identity()`-after-hops oracle:
+  - `outE` `gt`;
+  - `inE` `lt` `outV`;
+  - `bothE` `otherV` over self-loops;
+  - a two-label edge under `outE(E, F)` with `hasKey`;
+  - an unlabeled `outE` with `neq` (a missing `w` passes);
+  - a `hasLabel` head with two `has`;
+  - an UNLABELED hop on the multi-label graph, which reaches the `walkWeights` fallback.
+- The fixture: self-loops, a parallel pair, an E+F edge, an F-only edge, missing / null / string `w`.
+- A non-vacuity pin.
+- Declines: zero hops, a non-has tail, and no count.
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| `bothE` counts one end             | 1        |
+| the label filter off               | 2        |
+| the label filter needs every label | 1        |
+| the edge tests ignored             | 7        |
+| `hasKey` always true               | 1        |
+| the dense weights ignored          | 6        |
+| the walk weights ignored           | 1        |
+| `inE` tallied at `from`            | 1        |
+
+### THE SEVENTH PROBE (census 3214 rows W1-W18, warm ms)
+
+```text
+   4656.4  out().outE().has(w, gt(3)).count()              TAKEN here (121-123)
+    907.9  out().local(out().count()).sum()                OPEN (Σ walks · out-degree)
+    635.7  out().optional(values(k)).count()               OPEN (one result per traverser either way: the hop count)
+   < 70    E() has-count / sum, bothE.otherV sum, outE.has.inV count, inE count, within / multi-label has, coalesce
+           values sum, union count, two-hop has mean, dedup values, outE values max, degree-where sum, both dedup
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8983 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3264: SHIPPED (~2.6x, TS Gremlin) — item 2940's fused hop-chain group (`fusedHopChainGroup`) takes a `values(<v>).fold()` value-by, each bucket's list built in WALK order over the fused walk (`groupFoldOverWalk`, `projection.ts`): `out().group().by(k).by(values(n).fold())` 646-651 ms -> 237-260 (631-648 -> 309-322 cold), at 200,000 vertices / fanout 8; identical maps, list order included. Probe 6's row V1, the last open one; probe 6 is exhausted apart from the ruled-out `simplePath` row
 
 ### PRICED FIRST, AGAINST A FLOOR

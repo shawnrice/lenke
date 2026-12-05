@@ -5,6 +5,8 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  within,
+  lt,
   neq,
   path,
   store,
@@ -100,6 +102,54 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['W1 E().has(w, gt(3)).count()', () => t(E(), has('w', gt(3)), count())],
+  ['W2 E().values(w).sum()', () => t(E(), values('w'), sum())],
+  ['W3 bothE().otherV().values(n).sum()', () => t(V(), bothE('E'), otherV(), values('n'), sum())],
+  [
+    'W4 out().inV()-free outE().has(w, gt(3)).inV().count()',
+    () => t(V(), outE('E'), has('w', gt(3)), inV(), count()),
+  ],
+  ['W5 out().inE().count()', () => t(V(), out('E'), inE('E'), count())],
+  [
+    'W6 out().has(k, within(1, 2)).count()',
+    () => t(V(), out('E'), has('k', within(1, 2)), count()),
+  ],
+  ['W7 out().hasLabel(P, Q).count()', () => t(V(), out('E'), hasLabel('P', 'Q'), count())],
+  [
+    'W8 out().coalesce(values(k), values(n)).sum()',
+    () => t(V(), out('E'), coalesce(t(values('k')), t(values('n'))), sum()),
+  ],
+  [
+    'W9 out().optional(values(k)).count()',
+    () => t(V(), out('E'), optional(t(values('k'))), count()),
+  ],
+  [
+    'W10 out().local(out().count()).sum()',
+    () => t(V(), out('E'), local(t(out('E'), count())), sum()),
+  ],
+  [
+    'W11 out().union(out(), in()).count()',
+    () => t(V(), out('E'), union(t(out('E')), t(in_('E'))), count()),
+  ],
+  [
+    'W12 out().inV-free out().out().has(k, lt(2)).values(n).mean()',
+    () => t(V(), out('E'), out('E'), has('k', lt(2)), values('n'), mean()),
+  ],
+  ['W13 out().dedup().values(n).sum()', () => t(V(), out('E'), dedupe(), values('n'), sum())],
+  [
+    'W14 out().out().dedup().values(n).max()',
+    () => t(V(), out('E'), out('E'), dedupe(), values('n'), max()),
+  ],
+  ['W15 outE().values(w).max()', () => t(V(), outE('E'), values('w'), max())],
+  [
+    'W16 out().outE().has(w, gt(3)).count()',
+    () => t(V(), out('E'), outE('E'), has('w', gt(3)), count()),
+  ],
+  [
+    'W17 out().where(out().count().is(gt(3))).values(n).sum()',
+    () => t(V(), out('E'), where(t(out('E'), count(), is(gt(3)))), values('n'), sum()),
+  ],
+  ['W18 out().both().dedup().count()', () => t(V(), out('E'), both('E'), dedupe(), count())],
   [
     'V1 out().group().by(k).by(values(n).fold())',
     () =>
