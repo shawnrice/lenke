@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3246: SHIPPED (~20x, TS GQL) — `count(v)` of a node or edge variable bound by non-optional MATCHes is `count(*)` (new pass `boundVarCountAsStar`, ahead of the split and of `dropUnreadEdgeVar`; PASSES 33). Built at item 3243 and parked until item 3245 lifted item 2497's refusal: `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(r)` 192-201 ms -> 9.4-9.5, the bare count's, at 200,000 nodes / fanout 8; identical answers. Census 3234's row W16
+
+### WHY IT IS THE SAME COUNT
+
+A bound element is never null, so `count(v)` counts every row. Declined:
+
+- an OPTIONAL match, which can bind null (a test pins that the answers DIFFER);
+- a quantified segment, whose variables are GROUP variables bound to lists;
+- a path variable;
+- DISTINCT;
+- an un-aliased item, because its column is named after its text.
+
+Once `count(r)` is `count(*)`, `r` is unread, item 3245's `dropUnreadEdgeVar` drops it on the chain, and the count
+rung takes the query.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                        PRE warm / cold        POST warm / cold
+    count(r), two hops                200.6/292.9 191.9/288.8   9.5/241.2  9.4/231.7
+    count(*), two hops       (ctl)      9.1/233.3   9.5/237.9   9.0/238.0  9.7/232.9
+```
+
+### TEETH (`packages/gql/src/bound-var-count.test.ts`, new, 10 tests)
+
+- Four cases against `count(coalesce(v, v))` (the same non-null count, not a bare variable, so declined):
+  - an edge over two hops;
+  - a far node;
+  - a grouped, filtered edge count;
+  - two counts across two MATCH clauses.
+- Five declines: OPTIONAL, a quantifier, a path variable, DISTINCT, un-aliased.
+- A pin that the OPTIONAL answers differ.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| OPTIONAL admitted           | 2        |
+| a quantifier admitted       | 1        |
+| a path variable admitted    | 1        |
+| DISTINCT admitted           | 1        |
+| an un-aliased item admitted | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9377 / 0; gremlin 8843 / 0; native `bun test` 3051 /
+0; `bun run fuzz` 57 / 0. The fuzz runner LOGGED one first-attempt divergence that passed on retry: seed 3086015346,
+`… FILTER ((n.n = 4 OR COUNT {…} <= 0) AND (character_length(n.nan) IS UNKNOWN)) …`, where TS raises E_INVALID_VALUE
+and native answers. That is the AND evaluation-order family the owner has open (seeds 1285684534 / 1527586107). It
+has no `count(<var>)`, so this pass cannot reach it; it is added to that open item. No Rust change.
+
 ## Item 3245: SHIPPED (~20x, TS GQL) — item 2497's refused widening, now landed: `dropUnreadEdgeVar` drops an unread rel variable on a MULTI-SEGMENT chain too, with a new guard for the one wrong answer the refusal had been hiding (a REPEATED rel variable, a self-join): `MATCH (a:Q)-[r:E]->(b)-[:E]->(c) RETURN count(*)` 190-206 ms -> 9.2-9.3, the unnamed spelling's, at 200,000 nodes / fanout 8; identical answers
 
 ### WHAT THE REFUSAL WAS PROTECTING, READ FROM ITS 21 FAILURES (items 3244 + 3245)

@@ -36,6 +36,7 @@ import type {
 } from '../ast.js';
 import { isSyntheticParam } from '../auto-param.js';
 import { splitAggregateExpressions } from './aggregate-expression-split.js';
+import { boundVarCountAsStar } from './bound-var-count.js';
 import {
   openClosedChainClauses,
   detectChainDistinctLevels,
@@ -3257,6 +3258,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // `2 * count(*)`, which item 3240's split then turns into a bare count the count rungs answer.
   foldFixedPathLength,
   constantSumAsCount,
+  // Item 3246: `count(<bound node / edge>)` is `count(*)`; the now-unread edge is then dropped by `dropUnreadEdgeVar`.
+  boundVarCountAsStar,
   splitAggregateExpressions,
   // Item 3211: FOR over a distinct literal list bound to one inline property, under count(*), is that property IN the list.
   inlineForInCount,
