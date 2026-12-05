@@ -3750,6 +3750,50 @@ const extraStarCount = (
   );
 };
 
+/**
+ * Item 3326: `RETURN DISTINCT <cols> ORDER BY <output cols> [SKIP] [LIMIT]` through the UNORDERED distinct rung, then
+ * the engine's own sort and window over its rows. The distinct rungs refuse any sort (a `LIMIT` does not commute with
+ * a dedupe that keeps the first row per key), so adding `ORDER BY k` to a one-column far-key DISTINCT (`chainDistinctLevels`'s shape)
+ * sent it from 12.9 ms to `distinctProjection`'s 76 (92 with `LIMIT 10`): the equivalent-spellings bug class. Sorting AFTER the
+ * dedupe is exactly the general path's order of operations (dedupe, then sort, then window), and the deduped rows are
+ * few. `everyRowEvaluated` is TRUE: a DISTINCT projection evaluates every item of every row before it can dedupe, so
+ * item 610's fault rule (about a window that projects only its survivors) does not apply.
+ */
+export const distinctThenSorted = (
+  detect: typeof detectChainDistinctLevels,
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+): ReturnType<typeof detectChainDistinctLevels> => {
+  const [, ret] = fast;
+  const [, cret] = clauses;
+
+  if (
+    fast.length !== 2 ||
+    ret?.kind !== 'return' ||
+    cret?.kind !== 'return' ||
+    !ret.projection.distinct ||
+    (ret.projection.orderBy?.length ?? 0) === 0
+  ) {
+    return detect(fast, clauses);
+  }
+
+  const plan = outputColumnSorts(
+    ret,
+    cret.projection.items.map((i) => i.name),
+    true,
+  );
+
+  if (plan === null || plan === undefined) {
+    return null;
+  }
+
+  const inner = detect(fast.map(withoutSortOrWindow), clauses.map(withoutSortOrWindow));
+
+  return inner === null
+    ? null
+    : (graph, params) => sortRowsByColumns(inner(graph, params), plan, params);
+};
+
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
 const declineAsUndefined = (
   rung: RowsFn | null,
@@ -3921,7 +3965,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
      * `RETURN DISTINCT <far>.<k>` off the SAME recurrence (item 2119) — the row twin of the fold
      * below, which the row spelling was paying 27x to do without.
      */
-    chainDistinctLevels: detectChainDistinctLevels(fast, clauses),
+    // Item 3326: the same rung under an `ORDER BY` / page over its output columns, sorted after the dedupe.
+    chainDistinctLevels: distinctThenSorted(detectChainDistinctLevels, fast, clauses),
     chainFoldLevels,
     // `count(*)` over the same chain, off the same recurrence (item 2087). Its neighbour REFUSES the
     // star, so the two partition cleanly and neither can shadow the other.

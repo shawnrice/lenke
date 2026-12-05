@@ -61,7 +61,8 @@ describe('the ordered chain rung bounds its buffer (item 2887)', () => {
     // Every other case's tied rows are IDENTICAL, which is why a tie-reversing compaction passed them.
     `${H3} RETURN z.k AS k, a.n AS s ORDER BY k LIMIT 10`,
     `${H3} RETURN z.k AS k, a.n AS s ORDER BY k DESC, s SKIP 3 LIMIT 7`,
-    `${H3} RETURN DISTINCT z.n AS m ORDER BY m DESC LIMIT 4`,
+    // Item 3326: the FAR-ONLY `DISTINCT z.n` page left too, for item 2920's reason: `chainDistinctLevels` answers it
+    // (sorted after the dedupe), with no path buffer. A WIDER DISTINCT must NOT compact: see the test below.
   ])('compaction changes nothing, row for row: %s', (q) => {
     const g = fixture();
 
@@ -74,5 +75,25 @@ describe('the ordered chain rung bounds its buffer (item 2887)', () => {
 
     expect(orderedPageCompactionsForTest()).toBeGreaterThan(before);
     expect(got).toBe(want);
+  });
+
+  it('a WIDER DISTINCT never compacts, and answers the whole page (item 3326, a wrong answer since 2887)', () => {
+    const g = fixture();
+    const q = `${H3} RETURN DISTINCT z.k AS m, a.k AS s ORDER BY m DESC, s LIMIT 4`;
+    // The GENERAL path: three clauses, so no chain rung takes it.
+    const want = query(
+      g,
+      `${H3} WITH a, z, 1 AS one RETURN DISTINCT z.k AS m, a.k AS s ORDER BY m DESC, s LIMIT 4`,
+      {},
+    );
+
+    setOrderedPageCompactFloorForTest(1);
+    const before = orderedPageCompactionsForTest();
+    const got = query(g, q, {});
+
+    // Compacting the UNDEDUPED buffer to the window kept duplicates: one row where the page has four.
+    expect(got).toEqual(want);
+    expect(got).toHaveLength(4);
+    expect(orderedPageCompactionsForTest()).toBe(before);
   });
 });

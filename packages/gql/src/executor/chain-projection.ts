@@ -1343,7 +1343,18 @@ export const detectChainOrderedProjection = (
 
   // Item 2887: a LITERAL window bounds the walk's buffer (see `pendingCompact`). A parameterized one
   // (`plan.page`) resolves per call and keeps the materializing form.
-  if (rows === null || plan.limit === undefined || plan.page !== undefined) {
+  //
+  // Item 3326, a WRONG ANSWER since item 2887: a WIDER `DISTINCT` (two columns or more) is deduped only AFTER the walk
+  // (`distinctRows` over the buffer; only a one-column projection dedupes inside it), so compacting the buffer to the
+  // window's top rows kept DUPLICATES in place of distinct rows — `RETURN DISTINCT z.k AS m, a.k AS s ORDER BY m DESC,
+  // s LIMIT 4` answered ONE row where the query has four, on any graph whose buffer crossed the 65,536-row floor. It
+  // keeps the materializing form.
+  if (
+    rows === null ||
+    plan.limit === undefined ||
+    plan.page !== undefined ||
+    (projection.distinct && projection.items.length > 1)
+  ) {
     return sortedRows(rows, plan);
   }
 

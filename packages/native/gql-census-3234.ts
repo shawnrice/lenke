@@ -38,6 +38,39 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'K1 grouped count DISTINCT far',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(DISTINCT b) AS c',
+  ],
+  [
+    'K2 NOT EXISTS far label',
+    'MATCH (a:Q) WHERE NOT EXISTS { MATCH (a)-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
+  [
+    'K3 WITH degree filter count',
+    'MATCH (a:Q)-[:E]->(b) WITH a, count(b) AS d WHERE d > 6 RETURN count(*) AS c',
+  ],
+  [
+    'K4 grouped avg page by agg',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 5',
+  ],
+  ['K5 two-cycle count', 'MATCH (a:Q)-[:E]->(b)-[:E]->(a) RETURN count(*) AS c'],
+  ['K6 far IN list count', 'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3] RETURN count(*) AS c'],
+  [
+    'K7 DISTINCT far key page',
+    'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k ORDER BY k LIMIT 10',
+  ],
+  [
+    'K8 OPTIONAL grouped count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c',
+  ],
+  ['K9 edge-property group', 'MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*) AS c'],
+  ['K10 min max far', 'MATCH (a:Q)-[:E]->(b) RETURN min(b.n) AS lo, max(b.n) AS hi'],
+  ['K11 cross-end compare count', 'MATCH (a:Q)-[:E]->(b) WHERE a.n < b.n RETURN count(*) AS c'],
+  [
+    'K12 two-hop distinct end count',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c) AS c',
+  ],
+  [
     'J7 grouped page start key DESC',
     'MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, count(*) AS c ORDER BY x DESC LIMIT 5',
   ],

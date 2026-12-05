@@ -134151,6 +134151,89 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3326: SHIPPED + a WRONG ANSWER FIXED (TS GQL) — `RETURN DISTINCT <far key> ORDER BY … [SKIP] [LIMIT]` now takes the UNORDERED `chainDistinctLevels` rung and sorts its deduped rows (`distinctThenSorted` in `rewrites.ts`): one-hop `RETURN DISTINCT b.k AS k ORDER BY k LIMIT 10` 87-110 ms -> 13-15 warm; three-hop `RETURN DISTINCT z.n AS m ORDER BY m DESC LIMIT 4` 3407 -> 46 warm (74x, 3307 -> 275 cold), at 200,000 vertices / fanout 8. And item 2887's bounded ordered-chain buffer returned TOO FEW ROWS for a two-column DISTINCT page; it no longer compacts one. Census batch K (K1-K12) added
+
+### THE SPELLING GAP
+
+| Spelling                   | Rung                           | Time    |
+| -------------------------- | ------------------------------ | ------- |
+| `RETURN DISTINCT b.k AS k` | `chainDistinctLevels`          | 12.9 ms |
+| the same with `ORDER BY k` | `distinctProjection` (ordered) | 76 ms   |
+| the same with `LIMIT 10`   | `distinctProjection` (ordered) | 92 ms   |
+
+Every distinct rung refuses a sort, because a `LIMIT` does not commute with a dedupe that keeps the first row per key.
+But the GENERAL path's order of operations is dedupe, then sort, then window. So the wrapper hands the rung the clause
+WITHOUT its sort or window (`withoutSortOrWindow`, both AST and compiled), then applies `sortRowsByColumns` with
+`outputColumnSorts`'s plan. That plan includes a parameterized page, resolved per call.
+
+`everyRowEvaluated` is TRUE: a DISTINCT projection evaluates every item of every row before it dedupes, so item 610's
+fault rule does not apply.
+
+### THE COLD TRADE, RECORDED
+
+The one-hop page is now 247 ms on its first run, against 99 before. That is the unordered spelling's own first run
+(233-255 ms, the rung's CSR build), so the two spellings now cost the same cold and warm. The three-hop page is faster
+cold too: 3307 -> 275.
+
+### THE WRONG ANSWER (item 2887, `detectChainOrderedProjection`)
+
+A ONE-column DISTINCT dedupes INSIDE the walk (item 1843). A WIDER one dedupes only AFTER it, through `distinctRows`
+over the buffer. Item 2887's compaction trims the buffer to the window's top rows, so with a wider DISTINCT it kept
+DUPLICATES in place of distinct rows:
+
+```text
+    MATCH (a:P)-[:E]->(x:P)-[:E]->(y:P)-[:E]->(z:P) RETURN DISTINCT z.k AS m, a.k AS s ORDER BY m DESC, s LIMIT 4
+        compacting:  [{"m":6,"s":0}]
+        correct:     [{"m":6,"s":0},{"m":6,"s":1},{"m":6,"s":2},{"m":6,"s":3}]
+```
+
+This was reachable at the default floor on any graph whose buffer crossed 65,536 rows. Item 2887's test had used a
+one-column DISTINCT, which is safe, so it never saw the bug. It surfaced here because this item moved that one-column
+case to `chainDistinctLevels`, and its two-column replacement failed.
+
+A wider DISTINCT now keeps the materializing form. The test `a WIDER DISTINCT never compacts, and answers the whole
+page` compares against the general path with compaction forced on, and fails without the fix.
+
+### MEASURED (census row K7, 200,000 vertices / fanout 8; cold = first run, warm = median of 3; PRE = HEAD's rewrites.ts)
+
+```text
+                                        PRE warm / cold         POST warm / cold
+    K7 DISTINCT b.k ORDER BY k LIMIT 10  109.7/100.5 107.7/98.9   14.4/243.5 14.5/237.0
+    H7 DISTINCT count (ctl)               25.6/250.8 25.8/262.1   23.4/258.5 23.3/258.6
+    three-hop DISTINCT z.n page (1 run)  3406.6/3306.8             46.2/275.3
+```
+
+### TEETH
+
+- `distinct-then-sorted.test.ts`, new, 7 tests. Five shapes over 30 random graphs with mixed-kind keys, compared
+  POSITIONALLY against a `WITH <vars>, 1 AS one` oracle, with a ROUTE pin on the wrapper:
+  - ascending, descending and NULLS FIRST;
+  - SKIP and LIMIT;
+  - an `in` hop;
+  - two hops.
+
+  Also a parameterized page, and a non-vacuity pin.
+
+- `chain-ordered-page-bounded.test.ts`: the far-only DISTINCT case left the compaction list (item 2920's precedent),
+  and the wider-DISTINCT test was added.
+
+| Mutant                            | Failures                                                                                                 |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| no sort                           | 6                                                                                                        |
+| window dropped                    | 5                                                                                                        |
+| direction ignored                 | 3                                                                                                        |
+| the rung handed the sorted clause | 5. It declines, and the slow `distinctProjection` still answers correctly, so only the route pin sees it |
+
+### BATCH K (warm ms at the probe)
+
+```text
+    K7 126 (TAKEN here, 15) · K8 OPTIONAL grouped count 71 · K12 two-hop count(DISTINCT c) 66 · K9 edge-property group 60
+    · K4 grouped avg page by aggregate 49 · K5 two-cycle 26 · K1 25 · K10 22 · K6 21 · K11 16 · K2 15 · K3 12
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10126 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3325: REFUTED, NOT BUILT (MEMORY, TS Gremlin) — dropping the path growth of `path()`'s OUTPUT traverser when nothing downstream reads the path, priced by ablation on the two-hop `hasLabel(Q).out().out().path()` (item 3318's probe, new row M14): the ceiling is 11% of allocation (288.0 -> 256.0-259.2 MB/run) and ~5% of time (158-162 -> 152-153 ms). It needs a plan-level "is the path read after this step" analysis. Not worth it; the rest is path tracking itself
 
 ### THE ABLATION
