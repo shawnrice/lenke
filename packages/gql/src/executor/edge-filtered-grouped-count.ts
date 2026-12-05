@@ -288,9 +288,9 @@ export const detectEdgeFilteredGroupedAggregate = (
   };
 };
 
-type Acc = NonNullable<ReturnType<typeof groupedAccs>>['accs'][number];
+export type Acc = NonNullable<ReturnType<typeof groupedAccs>>['accs'][number];
 
-const accInit = (a: Acc): unknown => {
+export const accInit = (a: Acc): unknown => {
   if (a.kind === 'fold') {
     return a.fold.init();
   }
@@ -298,7 +298,7 @@ const accInit = (a: Acc): unknown => {
   return a.kind === 'values' ? [] : 0;
 };
 
-const stepAccs = (
+export const stepAccs = (
   accs: readonly Acc[],
   state: unknown[],
   env: { binding: Map<string, unknown>; params: Params; graph: Graph },

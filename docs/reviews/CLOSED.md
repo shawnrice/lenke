@@ -134151,6 +134151,83 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3304: SHIPPED (~2.4-2.9x warm, ~2.5x cold, TS GQL) — a one-hop grouping on one key from EACH end, `MATCH (a[:L])-[:T]->(b[:M]) RETURN a.p, b.q, <aggregates over a or b>` (any item order), as one walk into a two-level `Map` with the engine's own accumulators (`detectTwoKeyGroupedHop`, `two-key-grouped-hop.ts`, in the `chainStarCount` slot): `MATCH (a:Q)-[:E]->(b) RETURN a.k, b.k, avg(b.n)` 369-476 ms -> 156-163 warm (445-536 -> 187-191 cold), at 200,000 vertices / fanout 8 (5239 groups); identical answers. Batch H's row H12
+
+### THE CHANGE
+
+Every grouped-hop rung takes ONE key, so this shape bound a row per edge. The new walk:
+
+- reads the start's key once;
+- reads each passing edge's far key once;
+- steps the `(x, y)` group's accumulators from `groupedAccs` (item 3286's `accInit` / `stepAccs`, now exported).
+
+GROUP EQUALITY IS NOT RE-DERIVED. A key that is not a plain primitive makes the run DECLINE (the slot takes
+`undefined`), so the general path groups it. That covers:
+
+- objects;
+- lists;
+- temporals;
+- `NaN`;
+- `-0`, whose grouping representative is item 3162's open note.
+
+On strings, booleans, null and finite numbers that are not `-0`, a `Map` and the general grouping agree. `collect` is
+refused (its element order), and every aggregate must read one end.
+
+### A WRONG ANSWER THE SUITE CAUGHT BEFORE COMMIT — ITEM 3286'S LESSON, RE-LEARNED
+
+The first cut admitted `RETURN a.n, b.n`. `groupedAccs` accepts a lone key, so a plain two-column PROJECTION became a
+GROUPING and lost duplicate rows. Five tests in other files failed:
+
+- three gql route tests (`a skip-only page on the node-projection rung`, `a far-end filter is carried…`, `fused hop
+projection declines…`);
+- two native TS-vs-native quantified-path tests.
+
+`bun run fuzz` PASSED with the bug present. The rung now requires at least three items: two keys and an aggregate. A
+decline test pins it, and its mutant fails.
+
+The rule is now in the testing-discipline hub: a new grouping rung built on `groupedAccs` must require an aggregate.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                              PRE warm / cold        POST warm / cold
+    H12 a.k, b.k, avg(b.n)                   369.4/535.9 476.2/444.6  163.4/190.8 156.2/186.9
+    H7 count(DISTINCT b.n) (ctl)              23.7/250.2  24.1/253.1   23.6/247.3  23.9/256.8
+```
+
+### TEETH (`two-key-grouped-hop.test.ts`, new, 7 tests)
+
+- Four shapes over 40 random graphs (HIGH LCG bits), comparing the ROUTE's own value and the full answer, as
+  multisets keeping column order, against a `WITH a, b, 1 AS one` oracle. The keys are missing, null, strings and
+  booleans. The shapes are:
+  - `avg`;
+  - count with keys in reversed order and both labels;
+  - `in` with sum / min / max;
+  - `count(b.n)` first.
+- A non-vacuity pin.
+- Run-time declines on a `-0`, `NaN` and list key, with the query still matching the oracle.
+- Six compile-time declines:
+  - `collect`;
+  - a plain projection;
+  - a page;
+  - a WHERE;
+  - both keys on one end;
+  - an aggregate over neither end.
+
+| Mutant                   | Failures                                                                  |
+| ------------------------ | ------------------------------------------------------------------------- |
+| x and y swapped          | 4                                                                         |
+| the far end not bound    | 3                                                                         |
+| the far label ignored    | 1 (0 before the shape moved from `(b:P)` to `(b:Q)`: every vertex is `P`) |
+| `-0` admitted            | 1                                                                         |
+| objects admitted         | 1                                                                         |
+| `collect` admitted       | 1                                                                         |
+| a lone pair admitted     | 1                                                                         |
+| a missing key not nulled | 0, EQUIVALENT (`propOf` already maps a missing key to null)               |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10043 / 0; gremlin 9153 / 0; `bun run fuzz` 57 / 0
+(no divergence logged; it also passed with the bug present); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3303: SHIPPED (~180x, TS GQL) + GQL batch H aimed at MEMORY — item 3237's fixed-path fold also takes `size(nodes(p))` and `size(edges(p))` (and `cardinality(…)`, any case) of a FIXED pattern, as the literals `segments + 1` and `segments` (`sizeOfPathList`, `fixed-path-length.ts`): `MATCH p = (a:Q)-[:E]->()-[:E]->(c) RETURN sum(size(nodes(p)))` 1649-1671 ms -> 8.9-9.4 warm (1812-1839 -> 229-233 cold), at 200,000 vertices / fanout 8; identical sums. Batch H's row H8
 
 ### WHY IT IS A CONSTANT
@@ -134203,7 +134280,7 @@ fixed chain that is now the literal 3, so `p` is genuinely unread and the rung c
 
 ```text
    1639.3  H8 sum(size(nodes(p))) two hops                       TAKEN here (8.9-9.4)
-    475.7  H12 a.k, b.k, avg(b.n) (5239 groups)                  OPEN (a two-key grouped avg over one hop)
+    475.7  H12 a.k, b.k, avg(b.n) (5239 groups)                  TAKEN item 3304 (156-163)
      55.6  H9 WITH DISTINCT a.k, b.k count
    < 30    size(collect), path count, node page, FOR over collect count, grouped collect size max, ORDER BY without
            LIMIT count, count(DISTINCT), size(collect(DISTINCT)), two-hop DISTINCT page

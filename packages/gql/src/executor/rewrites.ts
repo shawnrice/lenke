@@ -176,6 +176,7 @@ import { collectAggregates, hasAggregate } from './scalars.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
+import { detectTwoKeyGroupedHop } from './two-key-grouped-hop.js';
 import { detectUndirectedDistinctCount } from './undirected-distinct-count.js';
 import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
 import { propOf } from './values.js';
@@ -3733,6 +3734,8 @@ const extraStarCount = (
     detectHopCompareCount(fast, clauses) ??
     // Item 3299: `sum(a.p * b.q)` over one hop, distributed per start (safe integers, else a run-time decline).
     detectHopProductSum(fast, clauses) ??
+    // Item 3304: a grouping on one key from each end of one hop (run-time decline on a non-plain key).
+    detectTwoKeyGroupedHop(fast, clauses) ??
     // Item 3205: a node-only match under `[NOT] EXISTS { <one edge-filtered hop> }`, ahead of `countShortcut`.
     declineAsUndefined(detectEdgeExistsCount(fast, clauses))
   );
