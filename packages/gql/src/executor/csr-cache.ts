@@ -651,6 +651,17 @@ export const csrLabelledDegree = (
   };
 };
 
+/** {@link csrDegree}, or {@link csrLabelledDegree} under a far label (items 3327/3328); `null` while the CSR is cold. */
+export const csrStartDegree = (
+  graph: Graph,
+  inward: boolean,
+  types: string[] | undefined,
+  far: LabelExpr | undefined,
+): ((v: Vertex) => number) | null =>
+  far === undefined
+    ? csrDegree(graph, inward, types)
+    : csrLabelledDegree(graph, inward, types, far);
+
 /** Slow-path work spent per graph, topology version and table shape — `csrAfterWork`'s ledger. */
 const spent = new WeakMap<Graph, { tv: number; by: Map<string, number> }>();
 

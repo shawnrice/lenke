@@ -25,7 +25,7 @@ import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { CClause, CNode, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
-import { csrDegree, csrLabelledDegree, csrIfWarm } from './csr-cache.js';
+import { csrIfWarm, csrStartDegree } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
@@ -541,7 +541,7 @@ export const detectOptionalGroupedHopCount = (
     // Item 3327: a far LABEL reads the CSR too, through a per-call far-label mask (`csrLabelledDegree`).
     const startDeg =
       !onFar && walk === null && !seeded && edgeOk === undefined
-        ? startDegreeOf(graph, !out, types, far)
+        ? csrStartDegree(graph, !out, types, far)
         : null;
     let at = -1;
     // ONE binding map for the whole scan, as the ungrouped rung does.
@@ -650,17 +650,6 @@ export const detectOptionalGroupedHopCount = (
  * The compiled anchor node to seek on (item 2827): only for a plain anchor (no chain) that carries a filter, and only
  * from a one-pattern first clause; else `undefined`.
  */
-/** The CSR start degree, plain or counting only far ends matching `far` (item 3327); `null` while the CSR is cold. */
-const startDegreeOf = (
-  graph: Graph,
-  inward: boolean,
-  types: string[] | undefined,
-  far: LabelExpr | undefined,
-): ((v: Vertex) => number) | null =>
-  far === undefined
-    ? csrDegree(graph, inward, types)
-    : csrLabelledDegree(graph, inward, types, far);
-
 const compiledAnchor = (
   compiled: readonly CClause[],
   plainAnchor: boolean,

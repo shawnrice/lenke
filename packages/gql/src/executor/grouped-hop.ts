@@ -38,7 +38,7 @@ import type { Adjacency } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
 import { aggregateOverValues, compileExpr, compilePredicate } from './core.js';
 import type { AggFold, CClause, CompiledExpr, Params, Row } from './core.js';
-import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
+import { csrAskedBefore, csrFor, csrIsBuilt, csrStartDegree } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
@@ -573,6 +573,26 @@ const undirectedArms = (
   startCountShape: both && onStart && noPair,
 });
 
+/**
+ * Item 3328: the warm-CSR start degree for a START-keyed, DIRECTED count with no pair test and no tally already taken,
+ * else `null` (the bucket / far-counter walk answers). Module scope so the rung's closure stays under the complexity cap.
+ */
+const plainStartDegree = (
+  graph: Graph,
+  shape: {
+    readonly tallied: boolean;
+    readonly onStart: boolean;
+    readonly both: boolean;
+    readonly paired: boolean;
+  },
+  inward: boolean,
+  types: string[] | undefined,
+  far: LabelExpr | undefined,
+): ((v: Vertex) => number) | null =>
+  shape.tallied || !shape.onStart || shape.both || shape.paired
+    ? null
+    : csrStartDegree(graph, inward, types, far);
+
 export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | null => {
   const shape = groupedClauses(clauses);
 
@@ -874,7 +894,23 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
         add,
       });
 
+    // Item 3328: a START-keyed directed count with no pair test reads each start's degree from the warm CSR — the plain
+    // `csrDegree`, or item 3327's far-label mask (`csrLabelledDegree`) under a far label — instead of hashing the start's
+    // id into the bucket index (and walking its edges for a far label). `null` while the CSR is cold.
+    const csrDeg = plainStartDegree(
+      graph,
+      { tallied, onStart, both, paired: pair !== undefined },
+      !out,
+      types,
+      farPb,
+    );
+
     for (const v of tallied ? [] : candidateVertexSource(graph, startLabel)) {
+      if (csrDeg !== null) {
+        addCounted(v, csrDeg(v));
+        continue;
+      }
+
       const byType = both ? undefined : index.get(v.id);
 
       if (!both && byType === undefined) {

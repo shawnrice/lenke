@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3328: SHIPPED (~2.3x, TS GQL) — the REQUIRED start-keyed grouped hop count (`detectGroupedHopCount`) reads each start's degree from the warm CSR, plain or through item 3327's far-label mask (`plainStartDegree` → `csrStartDegree`): `MATCH (a:Q)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c` 21.4 ms -> 8.5-10.1 warm (32.3-32.7 -> 14.3-14.7 cold), at 200,000 vertices / fanout 8. Item 3327 had left the required form SLOWER than its optional sibling
+
+### THE CHANGE
+
+The start-keyed directed path hashed each start's id into the bucket index (`graph.edgesFromByLabel.get(v.id)`) and
+summed bucket sizes. Under a far label it walked the start's edges, testing the far end's label per edge.
+
+A start-keyed, directed count with no pair test and no tally already taken now reads `csrStartDegree`:
+
+- `csrDegree` when unlabelled;
+- `csrLabelledDegree` (item 3327's per-call mask) under a far label.
+
+It follows the same warm-or-asked policy (`null` while cold, so the first ask walks) and the same multi-type decline.
+The start gate (inline properties, a start-only WHERE) is still applied through `addCounted`.
+
+`csrStartDegree` now lives in `csr-cache.ts`, and the optional rung (item 3327) uses it too.
+
+### TEETH (`grouped-hop-csr-degree.test.ts`, new, 16 tests)
+
+Eight shapes, each on plain and multi-type-edge graphs, over 30 random graphs. Each query runs THREE times (cold,
+warm, warm again), and every run is compared as a multiset against a `WITH a, b, 1 AS one` oracle. The shapes:
+
+- a far label, no far label, `in` hops and `count(*)`;
+- the label expression `Q|R`;
+- an inline-property start gate;
+- a start-only WHERE;
+- untyped and `E|F` hops.
+
+| Mutant             | Failures |
+| ------------------ | -------- |
+| start gate skipped | 4        |
+| far label ignored  | 9        |
+| direction flipped  | 14       |
+
+### MEASURED (200,000 vertices / fanout 8; median of 3 + cold; two alternated rounds; PRE = item 3327's three files)
+
+```text
+                                                              PRE warm / cold     POST warm / cold
+    MATCH (a:Q)-[:E]->(b:Q) RETURN a.k, count(b)               21.4/32.3 21.4/32.7    8.5/14.3 10.1/14.7
+    OPTIONAL … (b:Q) RETURN a.k, count(b)   (K8, ctl)          14.7/151.3 16.6/147.3  14.3/145.3 15.2/147.4
+    OPTIONAL … (b)   RETURN a.k, count(b)   (ctl)                4.5/6.2   5.3/7.0     4.3/5.8    4.1/5.6
+```
+
+The GQL batch K regression pass was flat on every row.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10154 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3327: SHIPPED (~5x warm, TS GQL) — the start-keyed OPTIONAL grouped count with a FAR LABEL reads the CSR through a per-call far-label mask (`csrLabelledDegree` in `csr-cache.ts`, used by `detectOptionalGroupedHopCount`): `MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c` 65.9-71.6 ms -> 13.5-14.4 warm at 200,000 vertices / fanout 8; cold unchanged (143.8-150.1, the first ask still walks). Census row K8
 
 ### WHY IT WAS 12x ITS UNLABELLED SIBLING
@@ -134194,8 +134242,8 @@ AS one` oracle. The shapes:
     MATCH (a:Q)-[:E]->(b:Q) RETURN a.k, count(b) (ctl)          22.2/39.9  21.2/43.3   23.6/32.3  20.1/31.6
 ```
 
-The REQUIRED labelled form (the last row, 20-24 ms) is now SLOWER than its optional sibling. It is the same per-start
-labelled degree, and the next candidate for this mask.
+~~The REQUIRED labelled form (the last row, 20-24 ms) is now SLOWER than its optional sibling. It is the same per-start
+labelled degree, and the next candidate for this mask.~~ TAKEN item 3328 (8.5-10.1 ms).
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10138 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
