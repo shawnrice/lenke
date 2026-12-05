@@ -324,7 +324,7 @@ export const stepAccs = (
   }
 };
 
-const finishRow = (
+export const finishRow = (
   accs: readonly Acc[],
   slot: { readonly key: unknown; readonly n: number; readonly state: unknown[] },
   keyAt: number,

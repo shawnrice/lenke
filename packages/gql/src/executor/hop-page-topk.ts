@@ -34,7 +34,7 @@ const MAX_WINDOW = 256;
 type Entry = { readonly vals: unknown[]; readonly seq: number };
 
 /** One plain directed hop between two distinct named plain ends, the start label simple, no relationship variable. */
-type Hop = {
+export type Hop = {
   readonly types: string[];
   readonly out: boolean;
   readonly label: LabelExpr | undefined;
@@ -47,7 +47,7 @@ const MAX_HOPS = 3;
  * Item 3308: the pattern as 1-3 plain directed single-type hops from a plain start (a simple label or none), each node
  * plain but for its label, no relationship variable and no node named twice; `null` otherwise.
  */
-const chainOf = (pattern: PathPattern): Hop[] | null => {
+export const chainOf = (pattern: PathPattern): Hop[] | null => {
   const { start } = pattern;
 
   if (
@@ -357,7 +357,7 @@ const topKRun =
   };
 
 /** Restore the heap property below `i` in `heap[0, size)`, `better(x, y)` meaning `x` should sit above `y`. */
-const siftDown = (
+export const siftDown = (
   heap: number[],
   from: number,
   size: number,

@@ -125,6 +125,7 @@ import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
 import { detectHopCompareCount } from './hop-compare-count.js';
 import { detectHopDistinctEndCount } from './hop-distinct-end-count.js';
+import { detectHopGroupPage } from './hop-group-page.js';
 import { detectHopPageTopK } from './hop-page-topk.js';
 import { detectHopProductSum } from './hop-product-sum.js';
 import {
@@ -3739,6 +3740,8 @@ const extraStarCount = (
     detectTwoKeyGroupedHop(fast, clauses) ??
     // Item 3307: a one-hop page whose every column is a sort key, as a streaming top-k.
     detectHopPageTopK(fast, clauses) ??
+    // Item 3315: a grouped page keyed on the start, with only aggregates that cannot raise.
+    detectHopGroupPage(fast, clauses) ??
     // Item 3205: a node-only match under `[NOT] EXISTS { <one edge-filtered hop> }`, ahead of `countShortcut`.
     declineAsUndefined(detectEdgeExistsCount(fast, clauses))
   );

@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3315: SHIPPED (~15x warm, ~16x cold, TS GQL) — a GROUPED page keyed on the START, with only aggregates that cannot raise, walks the starts best-first and stops once its groups are complete (`detectHopGroupPage`, `hop-group-page.ts`, in the `chainStarCount` slot after item 3307's page): `RETURN a.n AS x, max(b.n) AS s ORDER BY x DESC LIMIT 5` 74-77 ms -> 4.7-4.9 warm (322-323 -> 20-21 cold); `min(b.s), count(*)` 91-92 -> 5.0 (321-324 -> 20 cold); the count-only page J7 23-24 -> 4.6-5.5 (40-41 -> 21-23 cold); at 200,000 vertices / fanout 8; identical pages. Census rows J13 / J14 (added at item 3313)
+
+### WHY STOPPING EARLY IS EXACT
+
+The group key is a START property, so every row of a start lands in that start's group. Item 3309's heap pops the starts
+in key order, so once a pop moves past a key, the group for that key is COMPLETE.
+
+The run stops when `skip + limit` groups exist AND the popped start is STRICTLY worse than the last group made, which is
+the worst one collected. Every group tied with it on the first key has been collected, so `groupedSortApplier` (the
+engine's `compareSort`) ranks them on any later key exactly as the general path does.
+
+A group is created on its FIRST ROW, so a start with no row makes none, as in the general path.
+
+### ONLY WHAT CANNOT RAISE (items 3313/3314)
+
+- **Aggregates:** `count(*)`, or `count` / `min` / `max` over a plain property. They answer for every kind, which was
+  probed over strings, lists and maps.
+- **The clause WHERE:** it rides `filterCannotFault`.
+- **`sum` / `avg`:** these raise on a string, and the general path computes every group before it pages (J8 was refuted
+  at item 3313). `groupedAccs(…, false)` refuses them today anyway, because `foldFor` has streaming folds only for
+  count / min / max. So the `SAFE_AGGREGATES` guard is defence in depth, and a mutant adding `sum` to it is EQUIVALENT.
+- **The bound:** the first sort key must be the group key, and the page needs a numeric LIMIT.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+                                     PRE warm / cold          POST warm / cold
+    J13 max page                     74.3/322.3  76.6/323.3    4.9/20.2   4.7/20.8
+    J14 min + count page             92.3/324.3  90.9/321.0    5.0/20.2   5.0/20.1
+    J7 count page                    23.0/41.4   23.7/40.5     5.5/22.6   4.6/20.7
+    J8 sum page (declines, ctl)      69.7/298.8  58.2/318.8   75.0/322.6 70.1/295.7
+    H7 DISTINCT count (ctl)          22.9/252.2  23.6/245.4   22.7/257.9 24.5/247.5
+```
+
+### TEETH (`hop-group-page.test.ts`, new, 12 tests)
+
+- Nine shapes over 40 random graphs, each compared POSITIONALLY on the ROUTE's own rows and on the full run against a
+  `WITH <vars>, 1 AS one` oracle:
+  - DESC, ascending, SKIP, and NULLS FIRST;
+  - `ORDER BY a.k` spelled as an expression;
+  - a secondary key on an aggregate;
+  - an `in` hop;
+  - two hops;
+  - an OR / IS NULL WHERE.
+- A non-vacuity pin: groups merge several starts.
+- An auto-parameterized route pin.
+- Ten declines.
+
+| Mutant                                          | Failures              |
+| ----------------------------------------------- | --------------------- |
+| stop at `cap - 1` groups                        | 9                     |
+| stop on a tie (`>= 0`)                          | 8                     |
+| WHERE unchecked                                 | 3                     |
+| first sort key not required to be the group key | 1                     |
+| aggregate argument unchecked                    | 1                     |
+| `sum` admitted                                  | 0, EQUIVALENT (above) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10107 / 0; gremlin 9170 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3314: AUDIT CLEAN, and pinned (both engines) — no OTHER page rung skips a raising filter: item 3313's gap (a WHERE evaluated only on the rows a pruned page walks) was the start-pruned page's alone. `paged-where-fault.test.ts` (new, 34 tests) pins it across the page shapes, on a plain and a range-indexed graph
 
 ### THE AUDIT
@@ -134229,8 +134289,8 @@ the general path computes every group before it pages. Probed: a pruned group su
 The same holds for `avg` and the stddevs. `count`, `min` and `max` never raise on any kind (probed over strings, lists
 and maps), so a grouped start-key page with only those is prunable. Two probe rows were added for the next tick:
 
-- J13 `max(b.n)`, 72.6 ms;
-- J14 `min(b.s), count(*)`, 87.8 ms.
+- ~~J13 `max(b.n)`, 72.6 ms;~~ TAKEN item 3315 (4.7-4.9);
+- ~~J14 `min(b.s), count(*)`, 87.8 ms.~~ TAKEN item 3315 (5.0).
 
 ### TEETH (`hop-page-topk.test.ts`, now 18 tests)
 
