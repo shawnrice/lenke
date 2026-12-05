@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3201: SHIPPED (>1000x, TS Gremlin) — an INERT `sideEffect(P)` (hops and filters only, no mutation) is dropped (`normalizePureSideEffect`, new `pure-side-effect.ts`, innermost in `normalizePlanForRun`): `V().sideEffect(out(E)).count()` 171-185 ms -> < 0.05 warm (185-188 -> 1.6 cold), at 200,000 vertices / fanout 8; identical answers, in order. Census 3199's row
+
+### THE CHANGE
+
+`sideEffect(P)` passes every traverser through unchanged, and runs `P` only for what it does to the world: a
+`store` / `aggregate`, a mutation, a user callback, or a raise. A `P` built only from inert steps does none of those,
+so the step is the identity, and the plan becomes `V().count()`.
+
+The inert steps are:
+
+- `out` / `in` / `both`, `outE` / `inE` / `bothE`, `inV` / `outV`;
+- `has` / `hasLabel` / `hasKey` / `hasNot` / `hasId`;
+- `identity`, `is`.
+
+Each was PROBED not to raise on a number, a list or an edge input, all fifteen. `values`, `id` and `label` stay out
+(they may fault on a non-element), and so does everything that writes a bag.
+
+The sub-plan must also not mutate, read as `=== false` through the optional view, exactly as `run` reads it: a plan
+deserialized before the flag existed has none, and absent must mean "may mutate" (item 2867). `mayFault` is not the
+gate: it is pessimistic, true even for a bare `out`.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's `index.ts`)
+
+```text
+                                   PRE warm / cold        POST warm / cold
+    sideEffect(out()).count()    185.3/188.1 170.5/185.0   0.0/1.6   0.0/1.6
+    out().values(n).sum()  (ctl)   5.2/189.7   5.6/174.2   6.7/197.7  5.3/197.1
+```
+
+### TEETH (`packages/gremlin/src/executor/pure-side-effect.test.ts`, new, 5 tests)
+
+- Four shapes against the same sub-plan ending in `fold()` (no effect and no fault, but not on the list, so the
+  `sideEffect` stays), compared IN ORDER, asserting that the drop happened or not:
+  - `count`;
+  - `outE().inV().has()` then `values`;
+  - after a hop, then `id`;
+  - `is` over NUMBER and LIST inputs.
+- A `store` inside keeps its `sideEffect`, and its bag fills to the edge count.
+
+| Mutant            | Failures (with the sideEffect step suites) |
+| ----------------- | ------------------------------------------ |
+| any step admitted | 7                                          |
+| `store` admitted  | 1                                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8724 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3200: SHIPPED (>1000x / ~40x warm, TS Gremlin) — a STREAMING `flatMap(P)` is inlined as `P`'s steps (`normalizeFlatMapInline`, new `flat-map-inline.ts`, innermost in `normalizePlanForRun`): `V().flatMap(out(E)).count()` 191-197 ms -> < 0.05 warm (188-210 -> 1.6 cold), `flatMap(out(E).has(k, 1)).values(n).sum()` 587-597 -> 14-15, at 200,000 vertices / fanout 8; identical answers, in order. Census 3199's row
 
 ### THE CHANGE
@@ -134244,7 +134291,7 @@ branch order cannot show.
 ```text
     958.3 / 968.2   union(out(), in()).values(k).dedup().count()        TAKEN here (6)
     173.8 / 186.0   flatMap(out()).count()                              TAKEN item 3200 (< 0.05)
-    164.4 / 172.5   sideEffect(out()).count()                           OPEN
+    164.4 / 172.5   sideEffect(out()).count()                           TAKEN item 3201 (< 0.05)
     126.1 / 94.5    out().values(k).fold()  (a 1.6M-element list; ctl)
      84.4 / 90.3    E().has(w, 0).outV().dedup().count()                OPEN
      52.6 / 61.9    outE().values(w).sum()

@@ -115,6 +115,7 @@ import {
   tallyProjectedGroupCount,
 } from './projection.js';
 import { normalizePropertiesValue } from './properties-value.js';
+import { normalizePureSideEffect } from './pure-side-effect.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
 import { repeatEmitCount } from './repeat-emit-count.js';
 import type { RunContext } from './runtime.js';
@@ -2895,7 +2896,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                       normalizePropertiesValue(
                         normalizeMapOneToLocal(
                           normalizeAggregateCapCount(
-                            normalizeEdgeSourceDedup(normalizeFlatMapInline(plan)),
+                            normalizeEdgeSourceDedup(
+                              normalizeFlatMapInline(normalizePureSideEffect(plan)),
+                            ),
                           ),
                         ),
                       ),
