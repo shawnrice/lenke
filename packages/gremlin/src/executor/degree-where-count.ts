@@ -276,6 +276,51 @@ const passingNeighbourCount = (check: HopHasExistence, graph: Graph): ((v: Verte
   };
 };
 
+/**
+ * Item 3203: `[out|in|both(T…), count(), is(pred)]` (item 2989's degree filter) as a test of a chain-table SLOT: the
+ * degree is the sum of the hop's tables' `len[slot]` (both = out + in, so a self-loop counts from each side, as
+ * `hopDegree` and the walk have it), tested with the `is` step's own predicate. Sound under `vertexDegreeOf`'s guard
+ * (one label, or no edge carrying two). ONLY when every table is WARM (item 3134's policy; every table ASKED first,
+ * item 3177's lesson). The adjacency read was the cost: an IN-degree test read 52 ms over 200,000 vertices against 17
+ * for the out-degree one, the in-edge sets being scattered across the heap where the out-edge sets were built in order.
+ */
+const denseDegreeTest = (
+  plan: Plan,
+  graph: Graph,
+): { test: (slot: number) => boolean; vtx: readonly Vertex[] } | undefined => {
+  const [hop, count, is] = plan.steps;
+
+  if (
+    plan.steps.length !== 3 ||
+    (hop.kind !== 'out' && hop.kind !== 'in' && hop.kind !== 'both') ||
+    !bare(hop, ['labels']) ||
+    count.kind !== 'count' ||
+    !bare(count) ||
+    is.kind !== 'is' ||
+    (hop.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)
+  ) {
+    return undefined;
+  }
+
+  const sides = hop.kind === 'both' ? [true, false] : [hop.kind === 'out'];
+  const warm = sides.map((forward) => chainCsrWarm(graph, forward, hop.labels));
+
+  if (!warm.every(Boolean)) {
+    return undefined;
+  }
+
+  const tables = sides.map((forward) => chainCsrFor(graph, forward, hop.labels));
+  const { pred } = is;
+  const accept = specializePredicate(pred) ?? ((x: unknown) => matches(pred, x));
+  const [first, second] = tables.map((t) => t.memo.len);
+  // The slot list of a table just confirmed warm (every chain table numbers vertices the same way).
+  const [{ vtx }] = tables;
+
+  return second === undefined
+    ? { test: (slot) => accept(first[slot]), vtx }
+    : { test: (slot) => accept(first[slot] + second[slot]), vtx };
+};
+
 /** A filter step's plain hop EXISTENCES with the value they must give (`not` wants false), or `undefined`. */
 const hopExistences = (step: Step): { hops: HopExistence[]; want: boolean } | undefined => {
   if ((step.kind === 'where' || step.kind === 'filter' || step.kind === 'not') && 'plan' in step) {
@@ -450,6 +495,26 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
     return [dense];
   }
 
+  // Item 3203: one `where` / `filter` DEGREE filter, as a pass over the warm tables' slots.
+  const lone = steps.length === head.next + 2 ? steps[head.next] : undefined;
+  const slotTest =
+    (lone?.kind === 'where' || lone?.kind === 'filter') && 'plan' in lone
+      ? denseDegreeTest(lone.plan, graph)
+      : undefined;
+
+  if (slotTest !== undefined) {
+    const { vtx, test } = slotTest;
+    let n = 0;
+
+    for (let v = 0; v < vtx.length; v += 1) {
+      if ((head.label === undefined || vtx[v].labelSet.has(head.label)) && test(v)) {
+        n += 1;
+      }
+    }
+
+    return [n];
+  }
+
   const chain = steps.slice(head.next, -1);
 
   // A lone `and` keeps its existing fused per-traverser path while the tables are cold: it measured 102-105 ms on a
@@ -601,8 +666,14 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
   if (dense !== undefined) {
     const { vtx, ways } = dense;
 
+    // Item 3203: a degree filter reads the tables' slot lengths when they are warm, not each vertex's adjacency boxes.
+    const slotTest = denseDegreeTest(filter.plan, graph)?.test;
+
     for (let slot = 0; slot < vtx.length; slot += 1) {
-      if (ways[slot] !== 0 && test(vtx[slot]) === true) {
+      if (
+        ways[slot] !== 0 &&
+        (slotTest === undefined ? test(vtx[slot]) === true : slotTest(slot))
+      ) {
         total += ways[slot];
       }
     }

@@ -76,6 +76,23 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'D4 where(out().count().is(gt(8))).count()',
+    () => t(V(), where(t(out('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'D5 in().where(in().count().is(gt(8))).count()',
+    () => t(V(), in_('E'), where(t(in_('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'D1 where(in().count().is(gt(8))).count()',
+    () => t(V(), where(t(in_('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'D2 out().where(out().count().is(gt(8))).count()',
+    () => t(V(), out('E'), where(t(out('E'), count(), is(gt(8)))), count()),
+  ],
+  ['D3 out().where(in()).count()', () => t(V(), out('E'), where(t(in_('E'))), count())],
   ['O1 has(k,1).count()', () => t(V(), has('k', 1), count())],
   ['O2 has(n,lt(10)).count()', () => t(V(), has('n', lt(10)), count())],
   ['O3 or(has(k,1), has(k,2)).count()', () => t(V(), or(t(has('k', 1)), t(has('k', 2))), count())],

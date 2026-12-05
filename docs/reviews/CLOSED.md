@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3203: SHIPPED (~4x after a hop, ~25x zero-hop, warm; TS Gremlin) — a DEGREE filter `where|filter(<hop>.count().is(p))` reads the warm chain tables' SLOT LENGTHS (`denseDegreeTest`, `degree-where-count.ts`), in item 3016's walk-weight loop and as a zero-hop slot pass: `V().out(E).where(in(E).count().is(gt(8))).count()` 39.6-39.7 ms -> 9.3-9.6 warm, `where(in(E).count().is(gt(8))).count()` 51-53 -> 1.6-2.1, its out-degree twin 17-18 -> 1.5-2.5, at 200,000 vertices / fanout 8; identical counts. Census 3199's row
+
+### WHY THE IN-DEGREE TEST WAS THE SLOW ONE
+
+`hopDegree` reads `v.adjTo` / `v.adjFrom` (symmetric getters) and sums bucket sizes. An IN-degree test read 52 ms over
+200,000 vertices against 17 for the OUT-degree one, on the same code. The out-edge sets were built in vertex order,
+but the in-edge sets were filled by scattered targets and sit scattered across the heap. The tables' `len` arrays are
+dense and in slot order.
+
+### THE CHANGE
+
+`[out|in|both(T…), count(), is(pred)]` becomes a test of a SLOT:
+
+- the degree is the sum of the hop's tables' `len[slot]` (`both` = out + in, so a self-loop counts from each side, as
+  `hopDegree` and the walk have it);
+- it is tested with the `is` step's own predicate.
+
+It is gated as follows:
+
+- **Soundness:** under `vertexDegreeOf`'s guard (one label, or no two-type edge).
+- **Cold cost:** ONLY when every table is WARM, with every table asked first (item 3134's second-ask policy, item
+  3177's ask-them-all lesson).
+- **Table reuse:** the slot list comes from a table it has just confirmed warm. A first cut asked the untyped table for
+  it, which could have BUILT a cold one; caught before measuring.
+
+It applies in two places:
+
+- **The walk-weight loop.** It tests `slotTest(slot)` in place of `test(vtx[slot])`.
+- **Zero hops.** A lone `where` / `filter` degree filter becomes one pass over the slots with the start label.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                 PRE warm / cold        POST warm / cold
+    out().where(in().count().is(gt(8))).count()  39.7/231.4  39.6/243.6    9.6/233.4   9.3/242.5
+    where(in().count().is(gt(8))).count()        52.9/71.8   50.7/69.3     1.6/73.7    2.1/78.2
+    where(out().count().is(gt(8))).count()       16.8/37.6   18.2/43.6     2.5/42.5    1.5/50.0
+    out().values(n).sum()  (ctl)                  5.0/189.9   5.2/191.4    5.1/203.1   6.0/185.9
+```
+
+The cold first run is the unchanged fallback (the tables are not warm yet). The out-degree zero-hop row's cold reads
+5-6 ms higher post (42-50 against 38-44), which is the warm-check asks. It is inside this row's spread and NOT chased.
+
+### TEETH (`packages/gremlin/src/executor/dense-degree-test.test.ts`, new, 6 tests)
+
+Six shapes, each run twice to warm the tables, against an `identity()` inside the sub-plan (no longer the degree
+shape, so the generic path answers):
+
+- zero-hop `in`, a labelled-start `filter(out … lt)`, and `both` with self loops;
+- `out` then an `in` degree, and `in(F)` then a `both(F)` degree;
+- an UNTYPED hop over two-label edges, which must keep the sound route.
+
+| Mutant                           | Failures (with the degree-where suites) |
+| -------------------------------- | --------------------------------------- |
+| the predicate ignored            | 399                                     |
+| the direction flipped            | 306                                     |
+| `both` reading one side          | 98                                      |
+| the multi-type guard dropped     | 5                                       |
+| the zero-hop start label ignored | 2                                       |
+
+The large counts are the existing degree-filter suites, which now run through this path too.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8735 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3202: SHIPPED (~5.5-6.5x, TS Gremlin) — `or(a, b, …)` joins item 3177's per-vertex filter-chain count as ONE disjunctive test (`filterTests` / `branchTestOf`, `degree-where-count.ts`): `V().or(has(k, 1), has(n, lt(10))).count()` 49 ms -> 7.5-9.0 warm (55 -> 11-14 cold), at 200,000 vertices; identical counts. Census 3199's row. A same-key `or` already folded to `within` (item 1312: 4 ms)
 
 ### THE CHANGE
@@ -134346,7 +134411,7 @@ branch order cannot show.
      84.4 / 90.3    E().has(w, 0).outV().dedup().count()                PRICED item 3202 (~1.5x the edge-scan floor; not taken)
      52.6 / 61.9    outE().values(w).sum()
      43.8 / 40.5    or(has(k,1), has(n,lt(10))).count()                 TAKEN item 3202 (8)
-     43.6 / 64.2    out().where(in().count().is(gt(8))).count()
+     43.6 / 64.2    out().where(in().count().is(gt(8))).count()       TAKEN item 3203 (9.5)
      43.4 / 60.1    out().group().by(k).by(values(n).sum())
      36.7 / 36.4    filter(out().has(k,1)).count()
     < 30            project(d).by(out().count()).select(d).max(), map(out().count()).sum(), where(out().count().is(0)),
