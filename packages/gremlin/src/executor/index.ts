@@ -129,6 +129,7 @@ import {
 } from './runtime.js';
 import {
   constantSumSplit,
+  groupCountTailSplit,
   labelDedupeCountSplit,
   reducerIsSplit,
   skipCountSplit,
@@ -4598,6 +4599,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   reducerIsSplit(planned, run, graph) ??
   // Item 3230: distinct labels as the size of the label groupCount.
   labelDedupeCountSplit(planned, run, graph) ??
+  // Item 3253: a groupCount followed by stream-only steps, as the groupCount's route then the tail.
+  groupCountTailSplit(planned, run, graph) ??
   // Item 3188: a one-hop walk's last n traversers, read backwards.
   hopTail(planned, graph, runContextFor);
 

@@ -5,6 +5,11 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  sideEffect,
+  aggregate,
+  cap,
+  select,
+  Column,
   bothE,
   otherV,
   barrier,
@@ -92,6 +97,65 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  [
+    'T1 out().group().by(k).by(values(n).sum())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), sum())),
+      ),
+  ],
+  [
+    'T2 out().groupCount().by(k).select(values).unfold().sum()',
+    () => t(V(), out('E'), groupCount().by('k'), select(Column.values), unfold(), sum()),
+  ],
+  [
+    'T3 out().groupCount().by(k).unfold().count()',
+    () => t(V(), out('E'), groupCount().by('k'), unfold(), count()),
+  ],
+  [
+    'T4 out().order().by(n).limit(5).values(n)',
+    () => t(V(), out('E'), order().by('n'), limit(5), values('n')),
+  ],
+  ['T5 out().values(n).order().limit(5)', () => t(V(), out('E'), values('n'), order(), limit(5))],
+  [
+    'T6 out().project(a, b).by(n).by(k).count()',
+    () => t(V(), out('E'), project('a', 'b').by('n').by('k'), count()),
+  ],
+  [
+    'T7 out().project(d).by(out().count()).count()',
+    () => t(V(), out('E'), project('d').by(t(out('E'), count())), count()),
+  ],
+  ['T8 out().sideEffect(out()).count()', () => t(V(), out('E'), sideEffect(t(out('E'))), count())],
+  [
+    'T9 out().aggregate(x).cap(x).unfold().count()',
+    () => t(V(), out('E'), aggregate('x'), cap('x'), unfold(), count()),
+  ],
+  [
+    'T10 out().values(n).math(_ * 2).max()',
+    () => t(V(), out('E'), values('n'), math('_ * 2'), max()),
+  ],
+  ['T11 out().group().by(k).by(count())', () => t(V(), out('E'), group().by('k').by(t(count())))],
+  ['T12 out().out().dedup().count()', () => t(V(), out('E'), out('E'), dedupe(), count())],
+  [
+    'T13 out().out().values(k).dedup().count()',
+    () => t(V(), out('E'), out('E'), values('k'), dedupe(), count()),
+  ],
+  [
+    'T14 out().values(n).is(gt(100)).sum()',
+    () => t(V(), out('E'), values('n'), is(gt(100)), sum()),
+  ],
+  [
+    'T15 out().groupCount().by(k).select(keys).unfold().count()',
+    () => t(V(), out('E'), groupCount().by('k'), select(Column.keys), unfold(), count()),
+  ],
+  [
+    'T16 out().values(k).groupCount().unfold().count()',
+    () => t(V(), out('E'), values('k'), groupCount(), unfold(), count()),
+  ],
   [
     'B1 hasLabel(Q).bothE().otherV().dedup().count() (item 3153)',
     () => t(V(), hasLabel('Q'), bothE('E'), otherV(), dedupe(), count()),

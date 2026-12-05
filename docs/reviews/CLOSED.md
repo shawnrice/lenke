@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3253: SHIPPED (~14x, TS Gremlin) + a fourth spelling probe — `<pure prefix>.groupCount()[.by(k)].<stream-only tail>` runs the groupCount through `run` (its rungs) and the tail over its ONE Map, injected as a fresh start (`groupCountTailSplit`, `skip-count.ts`, in `wholePlanShortcut`): `out().groupCount().by(k).unfold().count()` 473-494 ms -> 32-33, `.select(values).unfold().sum()` 463-498 -> 34-35, `.select(keys).unfold().count()` 446-475 -> 33-36, `values(k).groupCount().unfold().count()` 464-474 -> 32-33, at 200,000 vertices / fanout 8; identical answers
+
+### WHY IT IS THE SAME ANSWER
+
+A groupCount is a BARRIER that emits one Map on a fresh traverser, so the tail sees the same single value whether it
+follows the groupCount in one pipeline or starts from `inject(map)`. The rules:
+
+- the tail is limited to steps that read only that stream: `unfold`, `select(Column.*)`, the global reducers, `is`
+  and `dedup`, each bare apart from its own fields (a scope or modulator declines);
+- the prefix must be item 3151's `pure` set;
+- a raising prefix or tail declines, so the generic path raises its own error.
+
+The `plan.readsPath` guard is EQUIVALENT on reachable plans, because every path-reading step lies outside both the
+`pure` set and the tail set. Its mutant survives, and the guard is kept.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                          PRE warm / cold          POST warm / cold
+    groupCount().by(k).select(values).unfold().sum()   498.2/488.9 463.0/461.9   33.8/237.8 34.8/223.9
+    groupCount().by(k).unfold().count()                494.4/496.6 473.4/450.6   32.5/241.6 32.1/223.2
+    groupCount().by(k).select(keys).unfold().count()   446.0/505.7 474.5/486.6   33.2/221.9 35.5/226.6
+    values(k).groupCount().unfold().count()            474.2/458.4 463.5/477.3   33.4/222.8 32.5/238.0
+    group().by(k).by(count())                   (ctl)   33.5/230.5  31.9/221.2   32.6/228.6 32.7/220.4
+```
+
+### TEETH (`packages/gremlin/src/executor/group-count-tail.test.ts`, new, 7 tests)
+
+- Six shapes against an `identity()` right after the groupCount (not a tail step, so declined). The fixture has
+  missing, null and repeated keys.
+  - `unfold().count()`;
+  - `select(values)` `sum`;
+  - `select(keys)` `dedup` `count`;
+  - `values(k).groupCount()` `max`;
+  - an EMPTY prefix;
+  - an `is`-filtered count.
+- Declines: a local count, and a path tail.
+
+| Mutant                              | Failures                  |
+| ----------------------------------- | ------------------------- |
+| the tail not run (the Map returned) | 6                         |
+| any tail step admitted              | 6                         |
+| the path guard off                  | 0 (EQUIVALENT, see above) |
+
+### THE FOURTH PROBE (census 3214 rows T1-T16, warm ms)
+
+```text
+    978.7  out().project(d).by(out().count()).count()        OPEN (item 3222 excludes a traversal `by`; a degree by cannot raise)
+    490.9 / 488.6 / 469.9 / 476.9  groupCount + tail rows      TAKEN here (32-35)
+    271.7  out().values(n).is(gt(100)).sum()                 OPEN (a value-filtered hop sum)
+    146.9  out().aggregate(x).cap(x).unfold().count()        OPEN
+    < 52   group().by(k).by(sum), order().by(n).limit, project by keys, sideEffect, math max, group count, dedup counts
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8850 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3252: PRICED, NOTHING TO TAKE — census 3234's Z batch (OPTIONAL MATCH aggregates, COUNT / EXISTS / VALUE subqueries, LET, FOR, UNION ALL) is already at its rungs: every row reads under 60 ms at 200,000 nodes / fanout 8
 
 ```text

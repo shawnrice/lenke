@@ -219,3 +219,73 @@ export const labelDedupeCountSplit = (
 
   return out.length === 1 && counts instanceof Map ? [counts.size] : undefined;
 };
+
+/** Steps that read only the stream they are given, so they behave the same on a groupCount's one Map however it came. */
+const TAIL_OK = new Set([
+  'unfold',
+  'selectColumn',
+  'count',
+  'sum',
+  'min',
+  'max',
+  'mean',
+  'is',
+  'dedupe',
+]);
+
+/** The fields each tail step may carry (any other field, a scope or a modulator, declines). */
+const TAIL_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  selectColumn: ['column'],
+  is: ['pred'],
+};
+
+/**
+ * Item 3253: `<pure prefix>.groupCount()[.by(k)].<tail>` runs `<prefix>.groupCount()` through `run` (so the groupCount
+ * rungs answer it) and the tail over its ONE Map, injected as a fresh start. A groupCount is a BARRIER that emits one
+ * Map on a fresh traverser, so the tail sees the same single value either way. The tail is limited to steps that read
+ * only that stream (`unfold`, `select(Column.*)`, the global reducers, `is`, `dedup`), each bare but for their own
+ * fields; the plan must not read the path. A raising prefix or tail declines, so the generic path raises its own
+ * error. `out().groupCount().by(k).unfold().count()` read 489 ms against the groupCount's ~32 (200,000 vertices /
+ * fanout 8).
+ */
+export const groupCountTailSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const at = steps.findIndex((s) => s.kind === 'groupCount');
+  const gc = steps[at];
+
+  if (
+    plan.readsPath ||
+    at < 1 ||
+    gc?.kind !== 'groupCount' ||
+    !bare(gc, ['by', 'bys']) ||
+    !pure(steps.slice(0, at))
+  ) {
+    return undefined;
+  }
+
+  const tail = steps.slice(at + 1);
+
+  if (
+    tail.length === 0 ||
+    !tail.every((s) => TAIL_OK.has(s.kind) && bare(s, TAIL_FIELDS[s.kind] ?? []))
+  ) {
+    return undefined;
+  }
+
+  try {
+    const counted = [...run(planOf([...steps.slice(0, at), gc]), graph)];
+    const [map] = counted;
+
+    if (counted.length !== 1 || !(map instanceof Map)) {
+      return undefined;
+    }
+
+    return [...run(planOf([{ kind: 'inject', values: [map] }, ...tail]), graph)];
+  } catch {
+    return undefined;
+  }
+};
