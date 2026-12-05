@@ -5,6 +5,14 @@
 import { Graph } from '@lenke/core';
 import {
   E,
+  as_,
+  dedupe,
+  elementMap,
+  hasValue,
+  map,
+  math,
+  project,
+  valueMap,
   Order,
   V,
   constant,
@@ -30,6 +38,7 @@ import {
   repeat,
   sum,
   traversal,
+  value,
   values,
   where,
 } from '@lenke/gremlin';
@@ -62,6 +71,32 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['S1 out().valueMap(n).count()', () => t(V(), out('E'), valueMap('n'), count())],
+  ['S2 out().elementMap().count()', () => t(V(), out('E'), elementMap(), count())],
+  ['S3 out().id().count()', () => t(V(), out('E'), id(), count())],
+  ['S4 out().label().count()', () => t(V(), out('E'), label(), count())],
+  [
+    'S5 out().properties(k).hasValue(1).count()',
+    () => t(V(), out('E'), properties('k'), hasValue(1), count()),
+  ],
+  ['S6 out().map(values(n)).sum()', () => t(V(), out('E'), map(t(values('n'))), sum())],
+  [
+    'S7 out().values(n).math(_ + 1).sum()',
+    () => t(V(), out('E'), values('n'), math('_ + 1'), sum()),
+  ],
+  ['S8 out().project(a).by(n).count()', () => t(V(), out('E'), project('a').by('n'), count())],
+  ['S9 out().as(a).values(n).sum()', () => t(V(), out('E'), as_('a'), values('n'), sum())],
+  ['S10 out().values(k).dedup().count()', () => t(V(), out('E'), values('k'), dedupe(), count())],
+  [
+    'S11 out().properties(n).value().is(gt).count()',
+    () => t(V(), out('E'), properties('n'), value(), is(gt(100000)), count()),
+  ],
+  [
+    'S12 out().has(k).properties(k).count()',
+    () => t(V(), out('E'), has('k'), properties('k'), count()),
+  ],
+  ['S13 out().valueMap(n).fold().count(local)', () => t(V(), out('E'), valueMap('n'), count())],
+  ['S14 out().local(values(n)).sum()', () => t(V(), out('E'), local(t(values('n'))), sum())],
   ['P1 has(k).count()', () => t(V(), has('k'), count())],
   ['P2 values(k).count()', () => t(V(), values('k'), count())],
   ['P3 out().properties(k).count()', () => t(V(), out('E'), properties('k'), count())],

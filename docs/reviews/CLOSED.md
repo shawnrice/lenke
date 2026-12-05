@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3220: SHIPPED (>1000x, TS Gremlin; an equivalent-spelling gap) + a spelling probe — a bare `valueMap` / `elementMap` / `propertyMap` right before a global `count()` is removed over an ELEMENT frontier (new pass `normalizeElementMapBeforeCount`, `executor/index.ts`): `V().out(E).elementMap().count()` 658-662 ms -> 0.0 warm (773-794 -> 1.7-1.9 cold), `out().valueMap(n).count()` 483 -> 0.0, at 200,000 vertices / fanout 8; identical counts
+
+### WHY THE COUNT IS UNCHANGED
+
+Each of the three steps emits exactly ONE map per vertex or edge (`projection.ts`; `copyProps` only reads) and skips
+anything else. The pass admits only:
+
+- a frontier of `V()` followed by item 3183's walk (`oneToOneBody`: vertex hops, `outE` / `inE` / `bothE`, `inV` /
+  `outV` / `otherV`, `has*` filters) with NO `values`, so it ends on vertices or edges;
+- the map step bare (only `keys` / `includeTokens`);
+- a bare (global) `count`;
+- a plan that does not read the path.
+
+A map step after `values()` is REFUSED at plan time ("the frontier is a projected scalar"). Folding it away would
+hide that error, which is why `values` is excluded and why the test asserts the throw.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                       PRE warm / cold        POST warm / cold
+    out().valueMap(n).count()        482.7/453.2 482.8/448.6   0.0/1.7  0.0/1.7
+    out().elementMap().count()       662.4/793.7 658.1/773.1   0.0/1.7  0.0/1.9
+    out().id().count()        (ctl)    0.0/1.6     0.0/1.7     0.0/1.7  0.0/1.7
+    out().values(n).sum()     (ctl)    6.1/217.2   5.0/189.2   5.0/197.8 5.4/200.2
+```
+
+### TEETH (`packages/gremlin/src/executor/element-map-before-count.test.ts`, new, 8 tests)
+
+- Six shapes against an `identity()` between the map and the count, each asserting the pass folded one and not the
+  other:
+  - `valueMap()` on vertices;
+  - `elementMap()` after a hop;
+  - `elementMap()` on EDGES;
+  - `propertyMap(k)` after `outE().inV()`;
+  - `valueMap(true, n)` on a labelled start;
+  - `elementMap(absent key)` after a `has`.
+- A values frontier is not folded, and still throws.
+- A local count is not folded, nor is a path-reading plan.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the pass off                    | 6        |
+| `values` admitted in the prefix | 1        |
+| a local count admitted          | 1        |
+| the path guard off              | 1        |
+
+### THE SPELLING PROBE (census 3214 rows S1-S14, each alone, warm ms)
+
+```text
+    692.9  out().elementMap().count()                     TAKEN here
+    582.7  out().properties(k).hasValue(1).count()        OPEN
+    574.1  out().map(values(n)).sum()                     OPEN
+    511.8  out().project(a).by(n).count()                 OPEN (a `by` on an absent key: check before folding)
+    480.7  out().valueMap(n).count()                      TAKEN here
+    435.2  out().valueMap(n).count()  (S13, a duplicate of S1)
+    305.8  out().properties(n).value().is(gt).count()     OPEN (item 3168 folds the pair; the is-count still 306)
+    < 9    id().count(), label().count(), values(n).math().sum(), as(a).values(n).sum(),
+           values(k).dedup().count(), has(k).properties(k).count(), local(values(n)).sum()
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8764 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3219: SHIPPED (~160x warm, ~9x cold, TS Gremlin; an equivalent-spelling gap) — `properties(k…).count()` is normalized to `values(k…).count()` (item 3168's `normalizePropertiesValue`, `properties-value.ts`): `V().out(E).properties(k).count()` 579-591 ms -> 3.5-3.6 warm (576-600 -> 65-67 cold), at 200,000 vertices / fanout 8; identical counts. Found pricing census 3214's `properties(k).count()` row (24 ms; its hop form was the gap)
 
 ### WHY IT IS THE SAME COUNT

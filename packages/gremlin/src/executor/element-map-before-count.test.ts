@@ -1,0 +1,114 @@
+/**
+ * Item 3220: a bare `valueMap` / `elementMap` / `propertyMap` right before a global `count()` is removed over an
+ * ELEMENT frontier (`normalizeElementMapBeforeCount`). ORACLE: an `identity()` between the map and the count, which
+ * keeps the map step. A map step SKIPS a non-element, so a frontier of plain values must not fold.
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { Graph } from '@lenke/core';
+
+import {
+  Scope,
+  V,
+  count,
+  elementMap,
+  has,
+  hasLabel,
+  identity,
+  inV,
+  normalizePlanForRun,
+  out,
+  outE,
+  path,
+  propertyMap,
+  toArray,
+  traversal,
+  valueMap,
+  values,
+} from '../index.js';
+import { normalizeElementMapBeforeCount } from './index.js';
+
+const build = (): Graph => {
+  const g = new Graph();
+
+  for (let i = 0; i < 30; i += 1) {
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 3 === 0 ? ['Q'] : ['P'],
+      properties: i % 4 === 0 ? {} : { k: i % 2, n: i },
+    });
+  }
+
+  for (let i = 0; i < 30; i += 1) {
+    for (let j = 0; j < i % 4; j += 1) {
+      g.addEdge({
+        id: `e${i}-${j}`,
+        from: g.getVertexById(`v${i}`)!,
+        to: g.getVertexById(`v${(i * 7 + j + 2) % 30}`)!,
+        labels: ['E'],
+        properties: j === 0 ? {} : { w: j },
+      });
+    }
+  }
+
+  return g;
+};
+
+type Mk = (o: boolean) => ReturnType<typeof traversal>;
+
+const id = (o: boolean): never[] => (o ? [identity()] : []) as never[];
+
+const SHAPES: [string, Mk][] = [
+  ['V().valueMap().count()', (o) => traversal(V(), valueMap(), ...id(o), count())],
+  [
+    'V().out().elementMap().count()',
+    (o) => traversal(V(), out('E'), elementMap(), ...id(o), count()),
+  ],
+  [
+    'V().outE().elementMap().count() (edges)',
+    (o) => traversal(V(), outE('E'), elementMap(), ...id(o), count()),
+  ],
+  [
+    'V().outE().inV().propertyMap(k).count()',
+    (o) => traversal(V(), outE('E'), inV(), propertyMap('k'), ...id(o), count()),
+  ],
+  [
+    'hasLabel(Q).valueMap(true, n).count()',
+    (o) => traversal(V(), hasLabel('Q'), valueMap(true, 'n'), ...id(o), count()),
+  ],
+  [
+    'V().has(k, 1).out().elementMap(nope).count()',
+    (o) => traversal(V(), has('k', 1), out('E'), elementMap('nope'), ...id(o), count()),
+  ],
+];
+
+describe('a map step before a global count is removed over elements (item 3220)', () => {
+  const g = build();
+
+  for (const [name, mk] of SHAPES) {
+    test(name, () => {
+      const plan = mk(false);
+
+      expect(normalizeElementMapBeforeCount(plan)).not.toBe(plan);
+      const oracle = mk(true);
+
+      expect(normalizeElementMapBeforeCount(oracle)).toBe(oracle);
+      expect(toArray(plan, g)).toEqual(toArray(oracle, g));
+    });
+  }
+
+  test('NOT folded: a frontier of VALUES (the plan is refused, and folding would hide that)', () => {
+    const plan = traversal(V(), values('n'), valueMap(), count());
+
+    expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
+    expect(() => toArray(plan, g)).toThrow('frontier is a projected scalar');
+  });
+
+  test('NOT folded: a LOCAL count, and a path-reading plan', () => {
+    const local = traversal(V(), out('E'), elementMap(), count(Scope.local));
+    const withPath = traversal(V(), out('E'), elementMap(), count(), path());
+
+    expect(normalizeElementMapBeforeCount(local)).toBe(local);
+    expect(normalizePlanForRun(withPath).steps.some((s) => s.kind === 'elementMap')).toBe(true);
+  });
+});

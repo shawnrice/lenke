@@ -2612,6 +2612,45 @@ export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3220: a bare `valueMap` / `elementMap` / `propertyMap` RIGHT BEFORE a global `count()` is removed when every
+ * traverser reaching it is an ELEMENT: each of the three emits exactly one map per vertex or edge (`projection.ts`;
+ * `copyProps` only reads), and skips anything else, so over an element frontier the count is unchanged. The frontier
+ * is `V()` then item 3183's walk (`oneToOneBody`) with no `values`, so it ends on vertices or edges. A `by` modulator
+ * or a path-reading plan declines. `out().elementMap().count()` built 1.6M maps to return one number (693 ms at
+ * 200,000 vertices / fanout 8), `out().valueMap(n).count()` 481.
+ */
+const ELEMENT_MAPS = new Set(['valueMap', 'elementMap', 'propertyMap']);
+
+export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex((s, i) => {
+    const next = steps[i + 1];
+
+    return ELEMENT_MAPS.has(s.kind) && next?.kind === 'count' && bareStep(next);
+  });
+  const map = steps[at];
+
+  if (
+    at < 1 ||
+    plan.readsPath ||
+    map === undefined ||
+    !bareStep(map, ['keys', 'includeTokens']) ||
+    steps[0].kind !== 'V' ||
+    !bareStep(steps[0])
+  ) {
+    return plan;
+  }
+
+  const prefix = steps.slice(1, at);
+
+  if (!oneToOneBody(prefix) || prefix.some((s) => s.kind === 'values')) {
+    return plan;
+  }
+
+  return rewritten(plan, [...steps.slice(0, at), ...steps.slice(at + 1)]);
+};
+
+/**
  * A bare `path()` RIGHT BEFORE a global `count()` is removed (item 2955): `path()` maps each traverser to exactly one
  * path, so the count of paths IS the count of traversers. `out()x3.path().count()` built 3.2M path objects to
  * return one number (1108 ms); without them it is the count shortcut's closed form. Native did this at item 2659.
@@ -2889,15 +2928,17 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
         normalizeKeyedOrderAndDedupe(
           normalizeRepeatUnderReducer(
             normalizePathBeforeCount(
-              normalizeSelectBeforeCount(
-                normalizeOneToOneLocalBeforeCount(
-                  normalizeFoldUnfold(
-                    normalizeValuesKeyBy(
-                      normalizePropertiesValue(
-                        normalizeMapOneToLocal(
-                          normalizeAggregateCapCount(
-                            normalizeEdgeSourceDedup(
-                              normalizeFlatMapInline(normalizePureSideEffect(plan)),
+              normalizeElementMapBeforeCount(
+                normalizeSelectBeforeCount(
+                  normalizeOneToOneLocalBeforeCount(
+                    normalizeFoldUnfold(
+                      normalizeValuesKeyBy(
+                        normalizePropertiesValue(
+                          normalizeMapOneToLocal(
+                            normalizeAggregateCapCount(
+                              normalizeEdgeSourceDedup(
+                                normalizeFlatMapInline(normalizePureSideEffect(plan)),
+                              ),
                             ),
                           ),
                         ),
