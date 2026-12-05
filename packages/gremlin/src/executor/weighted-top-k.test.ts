@@ -19,6 +19,7 @@ import {
   order,
   out,
   range,
+  tail,
   toArray,
   traversal,
   values,
@@ -88,6 +89,10 @@ describe('a projected ordered page over a hop chain, from walk weights (item 306
     ['limit(500)', () => limit(500)],
     ['range(3,9)', () => range(3, 9)],
     ['range(40,45)', () => range(40, 45)],
+    // Item 3263: the tail page, the flipped direction reversed.
+    ['tail(1)', () => tail(1)],
+    ['tail(7)', () => tail(7)],
+    ['tail(500)', () => tail(500)],
   ];
 
   for (const [hn, head] of [
@@ -103,7 +108,11 @@ describe('a projected ordered page over a hop chain, from walk weights (item 306
             const fast = traversal(...head(), ...chain(), values('k'), ord(), page());
             const slow = traversal(...head(), ...chain(), values('k'), identity(), ord(), page());
 
-            expect(toArray(fast, g)).toEqual(toArray(slow, g));
+            const want = toArray(slow, g);
+
+            // The ROUTE's own value (an earlier rung may answer `toArray(fast)`), and the full run.
+            expect(weightedProjectedTopK(effectivePlan(fast, g, false), g, false)).toEqual(want);
+            expect(toArray(fast, g)).toEqual(want);
           });
         }
       }

@@ -10,6 +10,8 @@
  * `-0` declines. The comparator is the generic order's `compareTotal`, so mixed types sort as the generic sort does.
  * A missing key emits nothing (as `values(k)` does); a stored null is a value.
  *
+ * Item 3263: and `order().tail(n)`, as the flipped page reversed.
+ *
  * Declined: a path-reading plan (the caller's guard), a keyed or local order, an order with no cap, `bothE`-style or
  * edge hops (`hopsOf` admits vertex hops only), and anything after the page.
  */
@@ -17,7 +19,7 @@ import type { Graph } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import { compareTotal } from '../predicates.js';
-import { fusableProjectedTopK } from './aggregation.js';
+import { fusableProjectedOrderTail, fusableProjectedTopK } from './aggregation.js';
 import { denseWeights } from './degree-where-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
 import { headOf } from './walk-count-reduce.js';
@@ -40,7 +42,17 @@ export const weightedProjectedTopK = (
   }
 
   const read = steps[at];
-  const page = fusableProjectedTopK(steps.slice(at + 1), read);
+  const rest = steps.slice(at + 1);
+  /*
+   * Item 3263: `order().tail(n)` too, as `fusableProjectedOrderTail` reads it (item 2914): the n GREATEST under the
+   * order, which is the flipped direction's top n, reversed into the generic sort's ascending tail. Item 2914 kept
+   * LATER arrivals among equal keys; the output here is VALUES, and equal values under `compareTotal` are the same value
+   * (a `-0` declines, as above), so which walk supplied one cannot show. `out().values(n).order().tail(3)` streamed every
+   * walk through item 2914's heap (126 ms at 200,000 vertices / fanout 8) against the `limit` spelling's 11 here.
+   */
+  const tail = fusableProjectedOrderTail(rest, read);
+  const topK = fusableProjectedTopK(rest, read);
+  const page = topK ?? tail;
   const hops = hopsOf(plan, head.next, at);
 
   if (page === undefined || hops === undefined || read.kind !== 'values') {
@@ -137,5 +149,10 @@ export const weightedProjectedTopK = (
     }
   }
 
-  return page.skip === undefined ? out : out.slice(page.skip);
+  // The tail page (the flipped direction) reads back ascending.
+  if (topK === undefined) {
+    return out.toReversed();
+  }
+
+  return topK.skip === undefined ? out : out.slice(topK.skip);
 };

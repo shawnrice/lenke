@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3263: SHIPPED (~12x, TS Gremlin) — item 3065's walk-weighted top-K (`weightedProjectedTopK`) takes `order().tail(n)` too, as item 2914's flipped page reversed: `out().values(n).order().tail(3)` 180-212 ms -> 16-18 (265-267 -> 202-245 cold), at 200,000 vertices / fanout 8; identical rows in identical order. Probe 6's row V16
+
+### WHERE THE TIME WAS
+
+Item 2914's `tail` selection fired, as instrumented, but over item 2902's projected walk, which streams EVERY walk
+through its heap: 1.6M values at one hop. The `limit` spelling instead takes item 3065's route, which sorts the
+DISTINCT reached vertices by value from walk weights and emits each value up to its multiplicity: 11 ms against 126.
+
+### WHY IT IS THE SAME PAGE
+
+`fusableProjectedOrderTail` (item 2914) reads the tail as the flipped direction's top n, reversed into the generic
+stable sort's ascending tail. Item 2914 kept LATER arrivals among equal keys. Here the output is VALUES, and equal
+values under `compareTotal` are the same value: item 3065 already declines a `-0`. So which walk supplied a value
+cannot show.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold          POST warm / cold
+    out().values(n).order().tail(3)          179.6/265.0 212.1/267.4   16.0/244.8 17.9/201.7
+    out().values(n).order().limit(5) (ctl)    12.4/193.2  11.9/192.7   11.3/191.4 11.6/213.4
+```
+
+### TEETH (`weighted-top-k.test.ts`, 129 tests, up from 81)
+
+- The 3065 matrix gains `tail(1)`, `tail(7)` and `tail(500)`. That is 48 new cases over:
+  - two heads;
+  - four hop chains;
+  - both directions;
+  - a fixture mixing numbers with many ties, strings, a null, a list and an absent key.
+- EVERY case, `limit` and `range` included, now also compares the ROUTE's own value from the effective plan, not only
+  the full run (item 3258's lesson).
+
+| Mutant                        | Failures |
+| ----------------------------- | -------- |
+| the tail page not reversed    | 29       |
+| the tail page not admitted    | 48       |
+| the `limit` page reversed too | 61       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9391 / 0; gremlin 8967 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3262: SHIPPED (~100x, TS Gremlin) — `<pure element prefix>.project(a).by(k).select(a)` is normalized to `values(k)` (`normalizeProjectSelectValues`, `project-select-values.ts`, outermost in `normalizePlanForRun`), so the values rungs answer it: `out().project(a).by(n).select(a).sum()` 529-563 ms -> 5-6 (558-577 -> 188-199 cold), at 200,000 vertices / fanout 8; identical answers. Probe 6's row V6
 
 ### WHY IT IS THE SAME STREAM (probed before writing it)
@@ -134271,7 +134313,7 @@ Two further tests:
    2925.6  out().as(a).in().where(neq(a)).count()        TAKEN here (14-17)
     650.6  out().group().by(k).by(values(n).fold())      OPEN (output-heavy: a list per group)
     583.2  out().project(a).by(n).select(a).sum()        TAKEN item 3262 (5-6)
-    232.4  out().values(n).order().tail(3)               OPEN
+    232.4  out().values(n).order().tail(3)               TAKEN item 3263 (16-18)
    < 72    group by max / label count, path count, order desc limit, both-both dedup, edge mean / has count,
            outE.inV sum, values dedup, two-hop max, id dedup, label groupCount, two-hop groupCount
 ```
