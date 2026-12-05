@@ -66,6 +66,7 @@ import { coalesceHopCount } from './coalesce-hop-count.js';
 import { coalesceHopValues } from './coalesce-hop-values.js';
 import { countShortcut, expandRepeats } from './count-shortcut.js';
 import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
+import { normalizeDedupeBeforeValueMap } from './dedupe-before-projection.js';
 import { degreeWhereCount, denseWeights } from './degree-where-count.js';
 import { denseNeighbourExtremum } from './dense-neighbour-extremum.js';
 import { applyStep } from './dispatch.js';
@@ -3169,7 +3170,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                                     normalizeLocalSumSum(
                                                       normalizeOrderByKeyThenValues(
                                                         normalizeSelectByKeyCount(
-                                                          normalizePathByKeyCount(plan),
+                                                          normalizePathByKeyCount(
+                                                            normalizeDedupeBeforeValueMap(plan),
+                                                          ),
                                                         ),
                                                       ),
                                                     ),

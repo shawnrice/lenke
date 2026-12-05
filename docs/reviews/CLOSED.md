@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3302: SHIPPED (~2.3x, and 8x fewer maps built; TS Gremlin) — `<pure element prefix>.valueMap([k…]).dedup().count()` dedupes the ELEMENTS first (`normalizeDedupeBeforeValueMap`, `dedupe-before-projection.ts`, innermost in `normalizePlanForRun`): `out().valueMap(n).dedup().count()` 980-1013 ms -> 423-446 warm (1074-1091 -> 439-516 cold), at 200,000 vertices / fanout 8; identical counts. Probe 12's row AM10
+
+### WHY THE COUNT IS THE SAME, AND WHY THE CHEAPER SPELLING IS NOT
+
+A map is a function of its element. An element reached twice yields an equal map twice, and the trailing `dedup()`
+drops the repeat anyway. Deduping the elements first removes only those repeats. The trailing `dedup()` still decides
+what is distinct, with its own key function, on the same maps.
+
+The prefix is item 3151's `pure` element steps, so element dedup is identity on vertices and edges.
+
+The cheaper idea, `values(k).dedup().count()` plus 1 for an element lacking `k`, is a DIFFERENT question, and a probe
+showed it. Map equality merges what bare-value equality keeps, including `{n: -0}` with `{n: 0}`. On one fixture the
+map count was 7 against 8 + 1 = 9. The test pins that disagreement.
+
+The remaining ~430 ms is the trailing map dedup's structural key over ~200,000 one-entry maps. That is the step's own
+equality, so it is left as it is.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                              PRE warm / cold         POST warm / cold
+    AM10 out().valueMap(n).dedup().count()  1013.4/1091.4 979.7/1073.5  446.4/438.8 423.0/515.6
+    X15 out().out().values(n).sum() (ctl)      8.3/197.3    8.1/208.3     7.6/205.0   8.1/193.5
+```
+
+### TEETH (`dedupe-before-projection.test.ts`, new, 6 tests)
+
+The fixture is the probe's, reached repeatedly on vertices AND edges: `-0` / `0`, `NaN`, equal lists, equal objects,
+stored nulls and missing keys.
+
+- Four shapes, each checked for the REWRITE and the answer against an `identity()`-before-`valueMap` oracle:
+  - one key;
+  - two keys after two hops;
+  - all keys after `both`;
+  - edges.
+- A non-vacuity pin: elements repeat, and the `values` spelling disagrees.
+- Four declines:
+  - a values prefix;
+  - a non-count end;
+  - a missing `dedup`;
+  - `valueMap(n).identity().count()`.
+
+| Mutant                      | Failures                                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| the trailing dedupe dropped | 4                                                                                                               |
+| a values prefix admitted    | 1                                                                                                               |
+| the dedupe unchecked        | 1 (0 before the `identity()` decline)                                                                           |
+| the count unchecked         | 0, EQUIVALENT: the deduped map stream is identical, in first-seen order, for any consumer; recorded in the code |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10029 / 0; gremlin 9153 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3301: SHIPPED (TS Gremlin) + a twelfth spelling probe aimed at MEMORY — `<pure element prefix>.path().by(k)….count()` is normalized to `path().count()` (`normalizePathByKeyCount`, `path-by-key-count.ts`, innermost in `normalizePlanForRun`): `out().path().by(n).count()` 583-597 ms -> 0.0 warm (588-607 -> 2.2 cold), at 200,000 vertices / fanout 8; identical counts. Probe 12's row AM12
 
 ### WHY THE COUNT IS THE SAME
@@ -134201,7 +134253,7 @@ one array per traverser, are gone.
 ### THE TWELFTH PROBE (census 3214 rows AM1-AM12, warm ms)
 
 ```text
-   1020.4  AM10 out().valueMap(n).dedup().count()           OPEN: = distinct values(n) + [some reached vertex lacks n]
+   1020.4  AM10 out().valueMap(n).dedup().count()           TAKEN item 3302 (423-446; NOT the values+1 spelling, which differs)
     586.2  AM12 out().path().by(n).count()                  TAKEN here (0.0)
    < 4     path count / page, valueMap count, elementMap page / count, project count, values fold unfold count,
            local(out.values.fold) count, path.by page, select(a) count
