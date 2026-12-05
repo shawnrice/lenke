@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3277: SHIPPED (~38x, TS GQL) — a START-keyed grouped `count(*)` over a chain CLOSED on its start (`MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a) RETURN a.k, count(*)`) is offered item 3137's OPENED form, which the start-keyed chain fold answers through item 2980's endpoint `eq` (`closedStartGroupedFold`, `optional-start-grouped-fold.ts`, inside `optionalGroupedFolds` with the un-emptied clause list): 2144-2188 ms -> 56-58 (2412-2517 -> 551-558 cold), at 200,000 nodes / fanout 8; the comma spelling D7 rides it too after items 3273 / 3274's splice
+
+### WHERE THE TIME WAS
+
+`compileLinear` hands every detector an EMPTY clause list when a pattern repeats a node variable:
+`const fast = repeatsNodeVariable(source) ? [] : source`. A self-join that the fast paths would answer wrongly must not
+reach them, and every closed chain repeats its start.
+
+Item 3137 already opened the closed chain to `(a)-…->(z) WHERE a = z`, but offered it to `detectChainStarCount` ALONE.
+`detectChainGroupedLevels` cannot be offered it, because its `chainShapeOf` takes no WHERE. The start-keyed fold reads
+exactly that equality: item 2980's `endpointAdjust` computes the per-start CLOSED walks, for `count(*)` items with a
+START key only. So it is offered the same opened list. The compiled RETURN is unchanged by the opening.
+
+### WHY IT IS THE SAME ANSWER
+
+`(a)-…->(a)` and `(a)-…->(z) WHERE a = z` keep the same rows: the walks whose far vertex IS their start. This is item
+3137's argument, with its refusals:
+
+- a WHERE already present;
+- a constrained closing node;
+- the start reused mid-pattern.
+
+Grouped by a key on the start, each start's closed-walk count lands in its own group. A MIDDLE key declines (item
+2980's `at !== 0`), and the general path answers it.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                    PRE warm / cold            POST warm / cold
+    closed triangle grouped by a.k (D8)          2144.2/2411.8 2187.8/2516.5   57.5/557.9 56.5/551.1
+    closed triangle count(*) (ctl, item 3137)      41.8/522.8    44.2/516.0    46.5/522.4 41.3/509.3
+    open hop grouped max (ctl, same fold)          49.9/297.2    53.5/279.4    50.5/290.0 53.0/286.3
+```
+
+The census fixture has NO such triangle (zero rows either way), so correctness rests on the test fixture below, which
+is dense with cycles.
+
+### TEETH (`closed-start-grouped-fold.test.ts`, new, 8 tests)
+
+- Six shapes compared as MULTISETS with an always-true `WHERE a.k = a.k OR a.k IS NULL` (a WHERE stops the opening;
+  the general matcher answers):
+  - a triangle;
+  - a triangle with `count` first;
+  - a 2-cycle;
+  - a square;
+  - the comma spelling;
+  - a MIDDLE key (declines).
+- The fixture: self-loops, a parallel pair, an E+F edge, a null and a missing key.
+- The ROUTE slot fires, and its own rows match, for the triangle and the square.
+- A non-vacuity pin: closed walks are fewer than open ones, and non-zero.
+
+| Mutant                                         | Failures |
+| ---------------------------------------------- | -------- |
+| the route never fires                          | 1        |
+| the closure ignored (the opened WHERE dropped) | 7        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9445 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3276: SHIPPED (> 60,000x, TS GQL, an EQUIVALENT-SPELLING gap) — a `MATCH` conjunct `WHERE x = y` over two node variables first bound in that non-optional MATCH becomes a SHARED variable (new pass `unifyEqualNodeVars`, before `mergeAdjacentMatches`): `MATCH (a:Q)-[:E]->(b), (c)-[:E]->(d) WHERE b = c RETURN count(*)` did NOT FINISH in 600 s (nor 120 s per A/B arm) -> 9.5-9.6 ms (237-244 cold), the chain spelling's own, at 200,000 nodes / fanout 8
 
 ### WHY IT IS THE SAME ANSWER
@@ -134320,7 +134379,7 @@ the same answer (4), with a pointer here. The pinned pass list grows to 34.
 ### BATCH D (census 3234 rows D1-D12, warm ms; spelling pairs)
 
 ```text
-   2179.7 / 2127.9  closed triangle GROUPED by a.k, comma AND one-pattern   OPEN (no grouped closed-chain rung)
+   2179.7 / 2127.9  closed triangle GROUPED by a.k, comma AND one-pattern   TAKEN item 3277 (56-58)
    2162.2  closing comma then sum(b.n)                                       OPEN (same: closed chain, non-count)
    1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        OPEN (closes onto b, not the start)
    2132.2  two closing hops                                                  OPEN

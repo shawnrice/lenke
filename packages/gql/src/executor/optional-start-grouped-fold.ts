@@ -2,6 +2,7 @@ import type { Clause } from '../ast.js';
 import {
   detectChainStartGroupedFold,
   detectOptionalChainGroupedCount,
+  openClosedChainClauses,
 } from './chain-fold-levels.js';
 import type { CClause } from './core.js';
 
@@ -85,6 +86,28 @@ export const detectOptionalStartGroupedFold = (
 export const optionalGroupedFolds = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  // Item 3277: the un-emptied clause list, for the closed-chain fold below.
+  source: readonly Clause[] = clauses,
 ): RowsFn | null =>
   detectOptionalChainGroupedCount(clauses, compiled) ??
-  detectOptionalStartGroupedFold(clauses, compiled);
+  detectOptionalStartGroupedFold(clauses, compiled) ??
+  closedStartGroupedFold(clauses, source, compiled);
+
+/**
+ * Item 3277: a START-keyed grouped `count(*)` over a chain CLOSED on its start (`(a:Q)-…->(a) RETURN a.k, count(*)`).
+ * `compileLinear` hands every detector an EMPTY list for a repeated node variable; item 3137 opens the closed chain to
+ * `(a)-…->(z) WHERE a = z` and offers it to `detectChainStarCount` alone. The start-keyed fold reads exactly that
+ * equality too (item 2980's endpoint `eq`, `count(*)` items with a start key only, per-start closed walks from
+ * `endpointAdjust`), so it is offered the same opened list. The compiled RETURN is unchanged by the opening.
+ * `MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(a) RETURN a.k, count(*)` ran the general matcher (2128 ms at 200,000 nodes /
+ * fanout 8).
+ */
+export const closedStartGroupedFold = (
+  fast: readonly Clause[],
+  source: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const opened = fast.length === 0 && source.length !== 0 ? openClosedChainClauses(source) : null;
+
+  return opened === null ? null : detectChainStartGroupedFold(opened, compiled, 2);
+};

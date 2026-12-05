@@ -3992,7 +3992,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
             // the reversed chain.
             groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??
             // Item 2979's OPTIONAL chain count, then item 3268's one-hop OPTIONAL grouped fold of the far node.
-            optionalGroupedFolds(fast, clauses) ??
+            // Item 3277: and a start-keyed grouped count over a chain CLOSED on its start (the un-emptied `source`).
+            optionalGroupedFolds(fast, clauses, source) ??
             // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
             detectChainDistinctPairCount(fast, clauses) ??
             // Item 3003: distinct (start key, far key) VALUE pairs.
