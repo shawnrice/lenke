@@ -76,6 +76,13 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  ['O1 has(k,1).count()', () => t(V(), has('k', 1), count())],
+  ['O2 has(n,lt(10)).count()', () => t(V(), has('n', lt(10)), count())],
+  ['O3 or(has(k,1), has(k,2)).count()', () => t(V(), or(t(has('k', 1)), t(has('k', 2))), count())],
+  [
+    'O4 and(has(k,1), has(n,lt(1000))).count()',
+    () => t(V(), has('k', 1), has('n', lt(1000)), count()),
+  ],
   ['F1 out().count() (flatMap twin)', () => t(V(), out('E'), count())],
   [
     'F2 flatMap(out().has(k,1)).values(n).sum()',

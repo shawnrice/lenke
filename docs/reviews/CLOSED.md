@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3202: SHIPPED (~5.5-6.5x, TS Gremlin) — `or(a, b, …)` joins item 3177's per-vertex filter-chain count as ONE disjunctive test (`filterTests` / `branchTestOf`, `degree-where-count.ts`): `V().or(has(k, 1), has(n, lt(10))).count()` 49 ms -> 7.5-9.0 warm (55 -> 11-14 cold), at 200,000 vertices; identical counts. Census 3199's row. A same-key `or` already folded to `within` (item 1312: 4 ms)
+
+### THE CHANGE
+
+`or(…)` keeps a traverser when ANY sub-traversal yields, so it is one per-vertex test: the OR of its branches.
+
+- A branch of `has` steps only is those property tests in conjunction, each the general `has` step's own
+  (`specializePredicate ?? matches` on `v.properties[key]`).
+- Any other branch is the `vertexTestOf` sub-plan test that `where` already uses (degree, existence, hop-with-`has`,
+  edge filter).
+- A branch neither reads declines the whole `or`.
+
+A first cut with nested `some` / `every` closures read 31 ms. A single-`has` branch is now its own closure and two
+branches are a plain `||`: 7.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                PRE warm / cold        POST warm / cold
+    or(has(k,1), has(n,lt(10))).count()        48.9/55.1  49.1/54.7    9.0/14.0  7.5/10.9
+    or(has(k,1), has(k,2)).count()  (1312's)    4.2/8.6    4.0/8.1     4.0/7.8   4.2/8.6
+    out().values(n).sum()  (ctl)                5.5/197.6  5.0/191.7   5.4/177.4  5.2/184.4
+```
+
+### TEETH (`packages/gremlin/src/executor/or-filter-count.test.ts`, new, 5 tests)
+
+Five shapes against an `identity()` appended to the first branch (unreadable, so the `or` declines to the generic
+path), asserting that the rung took one and declined the other:
+
+- two keys;
+- three branches;
+- a conjunction branch beside `has(n, null)`;
+- an existence branch;
+- after `hasLabel` and a `where`.
+
+The `n` values cover missing, null, NaN, a list and a string.
+
+| Mutant                                            | Failures (with the degree-where suites) |
+| ------------------------------------------------- | --------------------------------------- |
+| two-branch `or` as `and`                          | 4                                       |
+| the second branch ignored                         | 4                                       |
+| a many-branch `or` as `and`                       | 1                                       |
+| a conjunction branch reading its first `has` only | 1                                       |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8729 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+Census 3199's `E().has(w, 0).outV().dedup().count()` (84 ms) is within ~1.5x of the 57 ms edge-scan floor (item
+3189), and item 3184's `where` spelling reads ~89. NOT TAKEN.
+
 ## Item 3201: SHIPPED (>1000x, TS Gremlin) — an INERT `sideEffect(P)` (hops and filters only, no mutation) is dropped (`normalizePureSideEffect`, new `pure-side-effect.ts`, innermost in `normalizePlanForRun`): `V().sideEffect(out(E)).count()` 171-185 ms -> < 0.05 warm (185-188 -> 1.6 cold), at 200,000 vertices / fanout 8; identical answers, in order. Census 3199's row
 
 ### THE CHANGE
@@ -134293,9 +134343,9 @@ branch order cannot show.
     173.8 / 186.0   flatMap(out()).count()                              TAKEN item 3200 (< 0.05)
     164.4 / 172.5   sideEffect(out()).count()                           TAKEN item 3201 (< 0.05)
     126.1 / 94.5    out().values(k).fold()  (a 1.6M-element list; ctl)
-     84.4 / 90.3    E().has(w, 0).outV().dedup().count()                OPEN
+     84.4 / 90.3    E().has(w, 0).outV().dedup().count()                PRICED item 3202 (~1.5x the edge-scan floor; not taken)
      52.6 / 61.9    outE().values(w).sum()
-     43.8 / 40.5    or(has(k,1), has(n,lt(10))).count()
+     43.8 / 40.5    or(has(k,1), has(n,lt(10))).count()                 TAKEN item 3202 (8)
      43.6 / 64.2    out().where(in().count().is(gt(8))).count()
      43.4 / 60.1    out().group().by(k).by(values(n).sum())
      36.7 / 36.4    filter(out().has(k,1)).count()

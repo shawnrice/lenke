@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { matches, specializePredicate } from '../predicates.js';
 import { chooseConstantSum } from './choose-constant-sum.js';
 /**
  * Item 3016: `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` — a walk count filtered by
@@ -360,6 +361,32 @@ const denseExistenceCount = (
 };
 
 /** One filter step as `[its per-vertex tests, the value each must give]`, or `undefined`. */
+/**
+ * Item 3202: one `or` branch as a per-vertex test. A branch of `has` steps ONLY is those property tests in conjunction,
+ * each the general `has` step's own (`specializePredicate ?? matches` on `v.properties[key]`); anything else is the
+ * sub-plan test `vertexTestOf` hands `where`. `or(has(k, 1), has(n, lt(10))).count()` read 44-46 ms at 200,000 vertices
+ * on the generic path, against ~3 for each half alone (a same-key `or` already folds to `within`, item 1312).
+ */
+const branchTestOf = (
+  plan: Plan,
+  graph: Graph,
+): ((v: Vertex) => boolean | undefined) | undefined => {
+  const { steps } = plan;
+
+  if (steps.length === 0 || !steps.every((s) => s.kind === 'has' && bare(s, ['key', 'pred']))) {
+    return vertexTestOf(plan, graph);
+  }
+
+  const checks = (steps as Extract<Step, { kind: 'has' }>[]).map(({ key, pred }) => {
+    const test = specializePredicate(pred) ?? ((x: unknown) => matches(pred, x));
+
+    return (v: Vertex): boolean => test(v.properties[key]);
+  });
+
+  // One `has` (the common branch) is its own closure: no per-vertex `every` over a one-element list.
+  return checks.length === 1 ? checks[0] : (v) => checks.every((check) => check(v));
+};
+
 const filterTests = (
   step: Step | undefined,
   graph: Graph,
@@ -378,6 +405,25 @@ const filterTests = (
     const tests = step.plans.map((p) => vertexTestOf(p, graph));
 
     return tests.every((t) => t !== undefined) ? { tests, want: true } : undefined;
+  }
+
+  // Item 3202: `or(a, b, …)` keeps a traverser when ANY sub-traversal yields: one disjunctive test.
+  if (step?.kind === 'or' && step.plans.length > 0) {
+    const tests = step.plans.map((p) => branchTestOf(p, graph));
+
+    if (!tests.every((t) => t !== undefined)) {
+      return undefined;
+    }
+
+    const branches = tests as ((v: Vertex) => boolean | undefined)[];
+    const [first, second] = branches;
+    // Two branches (the common `or`) as a plain `||`, not a per-vertex `some`.
+    const either =
+      branches.length === 2
+        ? (v: Vertex): boolean => first(v) === true || second(v) === true
+        : (v: Vertex): boolean => branches.some((t) => t(v) === true);
+
+    return { tests: [either], want: true };
   }
 
   return undefined;
