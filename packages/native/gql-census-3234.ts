@@ -38,6 +38,15 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'D13 middle close one pattern',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(b) RETURN count(*) AS c',
+  ],
+  [
+    'D14 fork of three as chain+fork',
+    'MATCH (b)<-[:E]-(a:Q)-[:F]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+  ],
+  ['D15 fork of two comma', 'MATCH (a:Q)-[:E]->(b), (a)-[:F]->(c) RETURN count(*) AS c'],
+  [
     'D1 closing MATCH MATCH form',
     'MATCH (a:Q)-[:E]->(b)-[:E]->(c) MATCH (a)-[:F]->(c) RETURN count(*) AS c',
   ],

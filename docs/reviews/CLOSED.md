@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3276: SHIPPED (> 60,000x, TS GQL, an EQUIVALENT-SPELLING gap) — a `MATCH` conjunct `WHERE x = y` over two node variables first bound in that non-optional MATCH becomes a SHARED variable (new pass `unifyEqualNodeVars`, before `mergeAdjacentMatches`): `MATCH (a:Q)-[:E]->(b), (c)-[:E]->(d) WHERE b = c RETURN count(*)` did NOT FINISH in 600 s (nor 120 s per A/B arm) -> 9.5-9.6 ms (237-244 cold), the chain spelling's own, at 200,000 nodes / fanout 8
+
+### WHY IT IS THE SAME ANSWER
+
+Both variables are bound to non-null nodes by the match, and node equality is identity. So the conjunct keeps exactly
+the rows where they are the same node, which is what binding both positions to ONE variable means. The renamed
+patterns are then merged and spliced into the chain by items 3274 / 3273 / 3275.
+
+The pass keeps whichever side is safe to drop. The dropped variable must be:
+
+- named nowhere else (another conjunct, a later clause, a projection). This is a conservative search of the rest of the
+  query for its quoted name, so even a property key spelled the same declines;
+- BARE in every pattern occurrence (no label, properties or node WHERE).
+
+So `RETURN c.k` keeps `c` and drops `b`, and a labelled `(c:Q)` keeps `c`. The pass declines when:
+
+- an earlier clause binds either variable;
+- the clause is OPTIONAL;
+- the variables are edges (a repeated edge variable is a different join).
+
+### WHY IT WAS SO SLOW
+
+The general path evaluated the equality over the CROSS PRODUCT of the two patterns: about 533,000 × 1,600,000 rows.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                     PRE                            POST warm / cold
+    WHERE-joined pair (D4)       no result within 120 s (and 600 s)   9.6/244.3  9.5/237.5
+    chain as MATCH … MATCH (ctl)   9.9/236.6  9.1/226.1               9.5/238.4  8.9/240.1
+```
+
+### TEETH (`unify-equal-node-vars.test.ts`, new, 9 tests)
+
+- Seven queries compared as MULTISETS with the equality written `NOT (x <> y)` (the same truth for two bound nodes,
+  which the pass does not read, so the general path runs on a small fixture):
+  - a chain join;
+  - a reversed equality projecting rows;
+  - an extra conjunct;
+  - a TRIANGLE from three equalities;
+  - the dropped variable occurring twice;
+  - the read side kept;
+  - the labelled side kept.
+- A non-vacuity pin.
+- The rewrite: unified when safe; kept when both sides are read, both are labelled, they are edges, an earlier clause
+  binds one, or the clause is OPTIONAL.
+
+| Mutant                                  | Failures                                                               |
+| --------------------------------------- | ---------------------------------------------------------------------- |
+| the elsewhere check off                 | 2                                                                      |
+| the earlier check off                   | 1                                                                      |
+| the bare check off                      | 1                                                                      |
+| the other conjuncts lost                | 2                                                                      |
+| not renamed (the conjunct just dropped) | 8                                                                      |
+| edge variables admitted                 | 0 (EQUIVALENT: `nodeVars.has` already refuses a relationship variable) |
+
+The pinned pass list grows to 35.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9437 / 0; gremlin 8998 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3275: SHIPPED (~35x, TS GQL, an EQUIVALENT-SPELLING gap) — `spliceChainedPatterns` splices a right hop that ENDS at the join from a fresh start, reversed (`reversedTail`, `rewrites.ts`): `MATCH (a:Q)-[:E]->(b), (c)<-[:E]-(b) RETURN count(*)` 323-338 ms -> 9.3-9.5 (345-350 -> 234-238 cold), the chain spellings' own; identical answers. Batch D's row D6
 
 ### WHY IT IS THE SAME ANSWER

@@ -48,6 +48,8 @@ const EXPECTED: readonly string[] = [
   'splitAggregateExpressions',
   'inlineForInCount',
   // Item 3274: adjacent bare MATCH clauses merge, so the splice sees one comma MATCH.
+  // Item 3276: an equality between two node variables of one MATCH becomes a shared variable.
+  'unifyEqualNodeVars',
   'mergeAdjacentMatches',
   'spliceChainedPatterns',
   // `foldLabelTestsIntoPatterns` must precede the two below it: it can empty a clause's `WHERE`
@@ -91,6 +93,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(34);
+    expect(REWRITE_PASS_NAMES.length).toBe(35);
   });
 });

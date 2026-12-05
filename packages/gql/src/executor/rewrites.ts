@@ -169,6 +169,7 @@ import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
 import { detectUndirectedDistinctCount } from './undirected-distinct-count.js';
+import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
@@ -3360,6 +3361,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   splitAggregateExpressions,
   // Item 3211: FOR over a distinct literal list bound to one inline property, under count(*), is that property IN the list.
   inlineForInCount,
+  // Item 3276: `WHERE x = y` over two node variables of one MATCH is a join: rename y to x (before the merge and splice).
+  unifyEqualNodeVars,
   // Item 3274: adjacent bare non-optional MATCH clauses become one comma MATCH, just before the splice reads it.
   mergeAdjacentMatches,
   spliceChainedPatterns,
