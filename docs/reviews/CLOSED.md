@@ -134151,6 +134151,83 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3418: SHIPPED (~1.75x / ~1.85x, TS GQL) — an ungrouped WHERE-less one-hop aggregate over bare relationship / end properties folds in its walk (`detectEdgeHopAggregate`, `edge-hop-aggregate.ts`, ahead of `detectHopAggregate` in its slot), with an inline path for one aggregate. `MATCH (a:Q)-[e:E]->(b) RETURN sum(e.w)` 73.5-73.9 ms -> 41.4-43.5; `MATCH (a:P)-[e:E]->(b) RETURN max(e.w)` 164-171 -> 87-93, at 200,000 vertices / fanout 8
+
+### HOW, AND WHY THIS ONE WORKED WHERE ITEMS 3412 / 3417 DID NOT
+
+Item 3417 left a 2.9x gap (74 ms against a 27 ms hand loop) and an instruction: price the terms before building
+anything. Two ladders did that.
+
+Ladder 1 (hand loop adding the engine's terms one at a time):
+
+| Term                  | Added | Total |
+| --------------------- | ----- | ----- |
+| hand loop             | —     | 27    |
+| binding writes        | +14   | 41    |
+| a row per edge        | +15   | 56    |
+| the rest of the route | +19   | 74    |
+
+Ladder 2: the first cut of this rung still read ~68 ms when called DIRECTLY. Its own terms:
+
+| Term                                                             | Added |
+| ---------------------------------------------------------------- | ----- |
+| `candidateVertexSource` + `edgesOfTypes` over direct `Map` reads | +16   |
+| the `values` array + `aggregateOverValues`                       | +7    |
+| the generic per-aggregate step loop                              | ~25   |
+
+A local property-read site in place of `propOf` gained nothing, so megamorphism was not the cost.
+
+So the rung has two paths:
+
+- With one simple start label, one type and ONE aggregate (plus any `count(*)`), it walks the label bucket and the
+  type's bucket directly and steps that single accumulator inline.
+- Anything else takes the generic step over `groupedAccs`' accumulators, as the grouped rungs do. That path measured
+  ~1.1x (MULTI below).
+
+`sum` / `avg` are `values` aggregates (no streaming fold), collected and finished by `aggregateOverValues`, the
+engine's own. The walk is the general path's order. `collect` is refused, since its element order is its answer.
+
+Items 3412 / 3417 had an edge FILTER or a far LABEL. Those tests were the cost there, so this rung takes no WHERE.
+
+### TEETH (`edge-hop-aggregate.test.ts`, new, 11 tests)
+
+- Eight shapes against the read-path-variable oracle, fixture with missing and null `w`. They cover:
+  - sum / max / count / avg / min;
+  - out, in, a far label, an unlabelled start;
+  - a start property;
+  - `count(*)` beside one aggregate;
+  - a four-aggregate generic row.
+- An empty input answers one row.
+- Declines: a WHERE; a computed argument; `collect`; undirected; a grouping key.
+- Non-vacuity.
+
+| Mutant                                   | Failures                                                              |
+| ---------------------------------------- | --------------------------------------------------------------------- |
+| the far label ignored                    | 1                                                                     |
+| nulls not skipped                        | 5                                                                     |
+| the direction flipped                    | 1                                                                     |
+| the relationship read off the far vertex | 6                                                                     |
+| the generic step skipped                 | 1                                                                     |
+| the inline edge tally off by one         | 0 at first; 1 once the `count(*)`-beside-one-aggregate case was added |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; arms asserted by `grep -c`)
+
+```text
+              SUM     MAX (all P)  MULTI (avg + min, generic)  ctl (edge-filtered sum, not admitted)
+    PRE      73.9    163.6        156.3                       88.8
+    POST     41.4     86.5        139.8                       90.1
+    PRE      73.5    171.0        155.2                       92.8
+    POST     43.5     93.2        135.3                       90.6
+```
+
+STILL OPEN:
+
+- the generic multi-aggregate path, still ~4x its floor;
+- the edge-FILTERED forms (census Q1 / Q2 / Q4 / Q9), where the filter's own cost needs the same kind of ladder.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10397 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3417: REFUTED, NOT SHIPPED (TS GQL) — admitting ONE segment to item 2973's edge-chain fold (so a one-hop aggregate over the relationship folds without rows) is MIXED, not a win: `sum(e.w)` 78.6 -> 70.9 ms and `max(e.w)` 164 -> 137, but the edge-filtered `sum(e.w)` REGRESSED 91.5 -> 110.0 and the edge-filtered `count(*)` 68.3 -> 74.2 (200,000 vertices / fanout 8, one process per arm)
 
 ### THE TARGET, AND ITS FLOOR

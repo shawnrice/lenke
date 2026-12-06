@@ -116,6 +116,7 @@ import {
   detectEdgeFilteredGroupedCount,
   groupedHopOrEdgeFiltered,
 } from './edge-filtered-grouped-count.js';
+import { detectEdgeHopAggregate } from './edge-hop-aggregate.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
@@ -4216,6 +4217,13 @@ const seekDeclining = <D extends null | undefined = null>(
       : declined;
 };
 
+/** Item 3418: an ungrouped WHERE-less aggregate over bare r / end properties folds in its walk, ahead of the rows. */
+const hopAggregateOf = (
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+): ReturnType<typeof detectHopAggregate> =>
+  detectEdgeHopAggregate(fast, compiled) ?? detectHopAggregate(fast, compiled);
+
 const inlineRelGroupCount = (
   fast: readonly Clause[],
   compiled: readonly CClause[],
@@ -4432,7 +4440,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
   // could hand the query to an index seek on the end it does not drive are exactly the shapes where
   // `distinctCount` is null and this gate does nothing.
   const hopAggregate =
-    distinctCount === null && chainFoldLevels === null ? detectHopAggregate(fast, clauses) : null;
+    distinctCount === null && chainFoldLevels === null ? hopAggregateOf(fast, clauses) : null;
 
   return {
     clauses,
