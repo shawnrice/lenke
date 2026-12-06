@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3440: SHIPPED (~4x, TS GQL) — item 3116's WITH-count fold (`detectWithCountFold`) folds an aggregate over a PROPERTY of the `WITH` key too (`WITH b, count(*) AS d WHERE d > 2 RETURN sum(b.n)`), one read per surviving key vertex. Census S14 82-86 ms -> 21-22; a start-keyed `avg(a.k)` 29-38 -> 12.5, at 200,000 vertices / fanout 8. Census batch S is CLOSED (state below)
+
+### WHAT IT TAKES
+
+The rung already had each `WITH` row as one key vertex with its walk count, tested by the `WHERE` on `d` alone. The
+`RETURN` could fold only `d`. It now also folds `count` / `sum` / `avg` / `min` / `max` of `<key>.<prop>`
+(`keyPropFoldOf`, `keyPropFold`) over the surviving vertices. `withValues` now hands back its vertex `order`.
+
+It declines at run time, so that the general path answers or raises as it always did, for:
+
+- a value that is neither null nor a FINITE number (a string, a temporal, NaN, infinity);
+- an integer sum past 2^53;
+- an EMPTY non-`count` fold.
+
+A float `sum` / `avg` adds in vertex order, inside item 2401's precision contract.
+
+### TEETH (`with-count-key-prop-fold.test.ts`, new, 21 tests; item 3116's three suites unchanged, 63 in all)
+
+The grid is ten shapes × two fixtures:
+
+- start-keyed and far-keyed;
+- one and two hops;
+- `sum` / `avg` / `min` / `max` / `count`;
+- integer and quarter-step values, absent and null;
+- an empty filtered `sum` and `count`;
+- a non-key argument that declines.
+
+One fixture holds a STRING `n`, so `sum` / `avg` raise. Each case is compared by OUTCOME with the `a IS NOT NULL`
+oracle. On the plain fixture each case also pins whether the fold itself answers.
+
+| Mutant                                    | Failures |
+| ----------------------------------------- | -------- |
+| the type check dropped                    | 3        |
+| nulls not skipped                         | 5        |
+| the empty fold not declined               | 1        |
+| the `WHERE` ignored for the kept vertices | 6        |
+| a non-key variable admitted               | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.3-1.6; arms asserted by `grep -c`)
+
+```text
+              S14     AVG (start-keyed avg(a.k))   ctl (item 3116's count(*), same rung)
+    PRE      85.7    28.7                         11.4
+    POST     20.7    12.5                         11.1
+    PRE      82.2    38.4                         10.9
+    POST     21.9    12.6                         11.6
+```
+
+### CENSUS BATCH S, CLOSED
+
+| Row | Item | ms (PRE -> POST)                                             |
+| --- | ---- | ------------------------------------------------------------ |
+| S2  | 3431 | 370 -> 8                                                     |
+| S12 | 3432 | 785 -> 7                                                     |
+| S9  | 3433 | 408 -> 17 (and one hop, 3434: 555 -> 7)                      |
+| S8  | 3435 | 745 -> 64                                                    |
+| S1  | 3436 | 234 -> 15 (and the multi-aggregate one hop, 3438: 261 -> 21) |
+| S15 | 3437 | 92 -> 12                                                     |
+| S5  | 3439 | 76 -> 62 (partial; still ~2.3x its unfiltered twin)          |
+| S14 | 3440 | 84 -> 21                                                     |
+| S16 | —    | item 3014's edge rung at its floor (3437's note)             |
+
+The rest (S3-S4, S6-S7, S10-S11, S13) read 13-49 ms in the first census.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10577 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3439: SHIPPED (~1.2x / ~1.5x, TS GQL) — `varLengthCount`'s per-source walk and trail arms ask the far test once per vertex SLOT (`slotPasses`, a per-query `Uint8Array` memo) instead of on every visit. Census S5 `MATCH (a:Q WHERE a.k < 20)-[:E]->{1,2}(b) WHERE b.k = 3 RETURN count(*)` 75-76 ms -> 60-65; a depth-3 WALK with a far filter 132-134 -> 86-89, at 200,000 vertices / fanout 8
 
 ### WHAT IT IS, AND WHY IT IS SAFE

@@ -36,6 +36,73 @@ const isStarCount = (e: Expr): boolean =>
   e.kind === 'func' && e.name.toLowerCase() === 'count' && e.star;
 
 /** The `RETURN`'s one aggregate as a fold over `c`, or `null`. */
+/**
+ * Item 3440: the `RETURN`'s aggregate over a PROPERTY of the `WITH` key (`sum(b.n)`), as (fold, property), or `null`.
+ * Each surviving `WITH` row is one key vertex, so the fold reads that vertex's property once.
+ */
+const keyPropFoldOf = (
+  e: Expr,
+  keyVar: string,
+): { readonly fold: 'count' | 'sum' | 'avg' | 'min' | 'max'; readonly prop: string } | null => {
+  if (e.kind !== 'func' || e.distinct || e.star || e.args.length !== 1) {
+    return null;
+  }
+
+  const [arg] = e.args;
+  const name = e.name.toLowerCase();
+
+  if (arg.kind !== 'prop' || arg.variable !== keyVar) {
+    return null;
+  }
+
+  return name === 'count' || name === 'sum' || name === 'avg' || name === 'min' || name === 'max'
+    ? { fold: name, prop: arg.key }
+    : null;
+};
+
+/**
+ * Item 3440: fold `prop` over the surviving key vertices. A value that is neither null nor a FINITE number declines (the
+ * general path's type checks, NaN and infinity rules are its own), as does an integer `sum` past 2^53 and an empty
+ * non-`count` fold (its null-or-zero is the general path's to give). A float `sum` / `avg` adds in vertex order, inside
+ * item 2401's precision contract.
+ */
+const keyPropFold = (
+  kept: readonly Vertex[],
+  spec: { readonly fold: 'count' | 'sum' | 'avg' | 'min' | 'max'; readonly prop: string },
+): number | null => {
+  let n = 0;
+  let sum = 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+
+  for (const v of kept) {
+    const x = propOf(v, spec.prop);
+
+    if (x === null || x === undefined) {
+      continue;
+    }
+
+    if (typeof x !== 'number' || !Number.isFinite(x)) {
+      return null;
+    }
+
+    n += 1;
+    sum += x;
+    min = Math.min(min, x);
+    max = Math.max(max, x);
+  }
+
+  if (spec.fold === 'count') {
+    return n;
+  }
+
+  if (n === 0 || Math.abs(sum) > Number.MAX_SAFE_INTEGER) {
+    return null;
+  }
+
+  return valueOf(spec.fold, sum, n, min, max);
+};
+
 const foldOf = (e: Expr, countVar: string, keyVar: string): Fold | null => {
   if (isStarCount(e)) {
     return 'count*';
@@ -180,14 +247,20 @@ const withValues = (
   reversed: ChainShape | null,
   onStart: boolean,
   agg: WithAgg,
-): { readonly walks: Float64Array; readonly values: Float64Array } | null => {
+): {
+  readonly walks: Float64Array;
+  readonly values: Float64Array;
+  readonly order: readonly Vertex[];
+} | null => {
   const { levels, startLabel } = shape;
-  const walks = onStart
-    ? walksFromStart(graph, levels, startLabel).f
-    : levelWalk(graph, levels, startLabel).u;
+  const walked = onStart
+    ? walksFromStart(graph, levels, startLabel)
+    : levelWalk(graph, levels, startLabel);
+  const walks = 'f' in walked ? walked.f : walked.u;
+  const keyOrder = walked.order;
 
   if (agg.kind === 'star') {
-    return { walks, values: walks };
+    return { walks, values: walks, order: keyOrder };
   }
 
   const seeded = onStart ? shape : reversed;
@@ -216,10 +289,14 @@ const withValues = (
   const nonNull = walksFromStart(graph, seeded.levels, seeded.startLabel, seeds.nn).f;
 
   if (agg.kind === 'count') {
-    return { walks, values: nonNull };
+    return { walks, values: nonNull, order: keyOrder };
   }
 
-  return { walks, values: walksFromStart(graph, seeded.levels, seeded.startLabel, seeds.x).f };
+  return {
+    walks,
+    values: walksFromStart(graph, seeded.levels, seeded.startLabel, seeds.x).f,
+    order: keyOrder,
+  };
 };
 
 const valueOf = (fold: Fold, sum: number, rows: number, min: number, max: number): number => {
@@ -292,7 +369,8 @@ export const detectWithCountFold = (
   const reversedMatch = onStart || wc.agg.kind === 'star' ? null : reversedChainMatch(m);
   const reversed = reversedMatch === null ? null : chainShapeOf(reversedMatch, 1);
   const [item] = r.projection.items;
-  const fold = foldOf(item.expr, wc.count, wc.key);
+  const keyProp = keyPropFoldOf(item.expr, wc.key);
+  const fold = keyProp === null ? foldOf(item.expr, wc.count, wc.key) : 'count*';
   const { where } = w;
 
   if (
@@ -328,7 +406,8 @@ export const detectWithCountFold = (
       return null;
     }
 
-    const { walks, values } = got;
+    const { walks, values, order } = got;
+    const kept: Vertex[] | undefined = keyProp === null ? undefined : [];
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     let rows = 0;
@@ -355,6 +434,13 @@ export const detectWithCountFold = (
       sum += c;
       min = Math.min(min, c);
       max = Math.max(max, c);
+      kept?.push(order[v]);
+    }
+
+    if (keyProp !== null) {
+      const value = keyPropFold(kept!, keyProp);
+
+      return value === null ? null : [{ [outName]: value }];
     }
 
     if (fold === 'count*' || fold === 'count') {
