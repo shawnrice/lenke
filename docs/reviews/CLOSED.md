@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3367: SHIPPED (~3.4x, TS GQL; an equivalent-spelling gap) — `foldPassThroughWithFilter`: a WITH that would pass through but for its `WHERE` hands the filter to the preceding non-optional MATCH (as `existing AND moved`), leaving a bare WITH for item 2203's `dropPassThroughWith`: `MATCH (a:Q) WITH a WHERE a.k < 10 MATCH (a)-[:E]->(b) RETURN sum(b.n)` 62.6-63.6 ms -> 17.9-18.8, at 200,000 vertices / fanout 8. Census row N16
+
+### THE GAP
+
+Item 2203 removed a bare pass-through WITH, because a MATCH after a WITH reaches no hop rung (35x). It REFUSES a
+filtered WITH, rightly, since eliding it would drop the filter. So the filtered spelling kept the WITH:
+
+| Spelling                                                                | Time             |
+| ----------------------------------------------------------------------- | ---------------- |
+| `MATCH (a:Q) WITH a WHERE a.k < 10 MATCH (a)-[:E]->(b) RETURN sum(b.n)` | 56-64 ms         |
+| the same filter on the first MATCH                                      | 14-16 ms         |
+| the `count(*)` twin                                                     | 48 ms, against 8 |
+
+### WHY THE MOVE IS EXACT
+
+The WITH projects exactly the bound variables (`passesThrough` on the WITH minus its `WHERE`), so its rows ARE the
+MATCH's rows, and a filter reading only those variables means the same on either. It joins as `existing AND moved`, so
+the moved filter still sees only the rows the MATCH's own `WHERE` passed. The original evaluation order is kept, and a
+test pins it: a filter that RAISES on exactly the removed rows stays silent.
+
+Declined, each by the same rule as `passesThrough`:
+
+- `DISTINCT`;
+- `ORDER BY` / `SKIP` / `LIMIT`;
+- an alias;
+- a computed item;
+- a narrowing projection;
+- a filter reading a variable the WITH does not carry.
+
+Also declined: an OPTIONAL MATCH before the WITH (the filter after it sees null-padded rows, and inside it would not),
+and anything but MATCH clauses before it.
+
+### TEETH (`with-filter-fold.test.ts`, new, 9 tests; `rewrite-passes.test.ts` now 41 names)
+
+- Seven shapes against an oracle whose WITH carries `1 AS one` (refused, so the WITH and its filter run as written),
+  answers or errors compared:
+  - a hop sum;
+  - a count;
+  - rows;
+  - an existing MATCH `WHERE` (the `AND`);
+  - two carried variables;
+  - the filter last before RETURN;
+  - the EVALUATION-ORDER shape, where `a.s STARTS WITH 's'` raises on the numeric `s` rows that `a.n % 4 <> 0` removes.
+- A non-vacuity check: the filter filters, and the raising filter does raise on its own.
+- A unit pin: the pass folds the plain shape, and refuses OPTIONAL, narrowing, DISTINCT, a page, an alias and a computed
+  item.
+
+| Mutant                    | Failures                     |
+| ------------------------- | ---------------------------- |
+| the `AND` order reversed  | 1 (the evaluation-order row) |
+| OPTIONAL admitted         | 1                            |
+| a narrowing WITH admitted | 1                            |
+| the pass unwired          | 2                            |
+
+### MEASURED (GQL census rows alone, warm median of 3, two rounds; PRE = HEAD's rewrites.ts)
+
+```text
+                                              PRE          POST
+    N16 WITH a WHERE a.k < 10 MATCH hop sum   62.6 63.6    17.9 18.8
+    N3 OPTIONAL 2-hop chain count (ctl)        9.5  9.5     9.8  9.2
+    M5 WITH count(b) AS d WHERE d > 3 (ctl)   12.1 12.4    12.2 11.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9507 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3366: SHIPPED (~8x count, ~2.3x grouped, ~8x on census N15; TS GQL; an equivalent-spelling gap) — `liftFarFilters`, the FAR-node twin of item 778's `liftStartProps`: a non-optional single-pattern MATCH's last node's inline map and element `WHERE` become the clause `WHERE`, so the far-filtered rungs take every spelling: `MATCH (a:Q)-[:E]->(b {k: 3}) RETURN count(*)` 109.5-112.7 ms -> 12.9-13.4, `(b WHERE b.k = 3)` 111-113 -> 15.4-15.7, the grouped form 184 -> 81, and census N15 `OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(b)` 89-94 -> 11.4-12.1, at 200,000 vertices / fanout 8
 
 ### THE GAP

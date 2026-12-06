@@ -40,6 +40,7 @@ const EXPECTED: readonly string[] = [
   'flattenNestedExists',
   'normalizeExistsEdgeCount',
   'dropWithOrderBeforeAggregate',
+  'foldPassThroughWithFilter',
   'dropPassThroughWith',
   'withDistinctVarCount',
   'collectUnwindCount',
@@ -98,6 +99,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(40);
+    expect(REWRITE_PASS_NAMES.length).toBe(41);
   });
 });

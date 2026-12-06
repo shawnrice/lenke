@@ -2674,6 +2674,58 @@ export const dropPassThroughWith = (clauses: readonly Clause[]): readonly Clause
   return kept;
 };
 
+/**
+ * Item 3367: `MATCH … WITH <every bound variable> WHERE f <more>` — a WITH that would pass through but for its filter —
+ * hands `f` to the preceding NON-OPTIONAL `MATCH` (as `existing AND f`, so the original evaluation order is kept: `f`
+ * still sees only the rows the MATCH's own `WHERE` passed), which leaves a bare pass-through WITH for
+ * `dropPassThroughWith` to remove. `MATCH (a:Q) WITH a WHERE a.k < 10 MATCH (a)-[:E]->(b) RETURN sum(b.n)` read 56 ms
+ * against the merged spelling's 14 (200,000 vertices / fanout 8): the filtered WITH blocked the elision, and a MATCH
+ * after a WITH reaches no hop rung.
+ *
+ * `f` may read only the projected (= bound) variables, so it means the same on the MATCH's rows. Declined as
+ * `passesThrough` declines (DISTINCT, ORDER BY / SKIP / LIMIT, an alias, a computed item, a narrowing projection), on
+ * an OPTIONAL MATCH (a filter after the WITH sees its null-padded rows; inside it would not), when anything but MATCH
+ * clauses precede, and for a trailing WITH.
+ */
+export const foldPassThroughWithFilter = (clauses: readonly Clause[]): readonly Clause[] => {
+  const at = clauses.findIndex((c) => c?.kind === 'with' && c.where !== undefined);
+  const w = clauses[at];
+  const prev = clauses[at - 1];
+
+  if (
+    at < 1 ||
+    at === clauses.length - 1 ||
+    w?.kind !== 'with' ||
+    w.where === undefined ||
+    prev?.kind !== 'match' ||
+    prev.optional ||
+    !clauses.slice(0, at).every((c) => c?.kind === 'match')
+  ) {
+    return clauses;
+  }
+
+  const bound = new Set<string>();
+
+  for (const c of clauses.slice(0, at)) {
+    if (c.kind === 'match') {
+      for (const name of patternVars(c.patterns)) {
+        bound.add(name);
+      }
+    }
+  }
+
+  const bare = { ...w, where: undefined };
+
+  if (!passesThrough(bare, bound) || [...freePredicateVars(w.where)].some((v) => !bound.has(v))) {
+    return clauses;
+  }
+
+  const where: Expr =
+    prev.where === undefined ? w.where : { kind: 'and', items: [prev.where, w.where] };
+
+  return [...clauses.slice(0, at - 1), { ...prev, where }, bare, ...clauses.slice(at + 1)];
+};
+
 /** Does this `WITH` project exactly the already-bound variables and nothing else? */
 const passesThrough = (clause: Clause & { kind: 'with' }, bound: ReadonlySet<string>): boolean => {
   const { projection } = clause;
@@ -3436,6 +3488,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3235: a WITH's ORDER BY (no SKIP / LIMIT) before a RETURN of order-free aggregates only is dropped, BEFORE
   // `dropPassThroughWith`, which can then remove the WITH itself.
   dropWithOrderBeforeAggregate,
+  // Item 3367: a pass-through WITH's filter moves onto the preceding MATCH, so the bare WITH below can be dropped.
+  foldPassThroughWithFilter,
   dropPassThroughWith,
   // Item 3236: `WITH DISTINCT v RETURN count(*)` over non-optional matches is `RETURN count(DISTINCT v)`.
   withDistinctVarCount,
