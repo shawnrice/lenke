@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3348: CLOSED, NOT BUILT (TS Gremlin) — item 3347's lever (an order-free fold reading the unordered `denseWeights`) has NO other taker; census rows AQ7 and AQ6 are at their hand floors
+
+### THE AUDIT: every `walkWeights` / `orderedWalkWeights` caller
+
+| Caller                                                                                                                                                                                                            | Finding                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `choose-arm-count.ts`, `choose-walk-count.ts`, `degree-where-count.ts` (three sites), `edge-filter-walk-count.ts`, `local-limit-count-walk.ts`, `property-count-walk.ts`, `tag-neq-count.ts`, `weighted-top-k.ts` | already try `denseWeights` FIRST; the `Map` walk is only their fallback                           |
+| `element-group-count.ts` (two sites)                                                                                                                                                                              | `groupCount`: the key order of the emitted Map is observable, so first-seen order is load-bearing |
+| `index.ts`'s `group().by(<key>).by(values(v).<reducer>)`                                                                                                                                                          | the same: a Map whose key order a caller sees                                                     |
+| `choose-arm-sum.ts`                                                                                                                                                                                               | taken by item 3347                                                                                |
+
+### AQ7 / AQ6 AT THE FLOOR (warm, median of 5, 200,000 vertices / fanout 8)
+
+| Row                                              | Engine  | Hand loop |
+| ------------------------------------------------ | ------- | --------- |
+| AQ7 `hasLabel(Q).not(out().hasLabel(Q)).count()` | 27.0 ms | 19.1      |
+| AQ6 `hasLabel(Q).where(out().has(k, 3)).count()` | 32.6 ms | 37.5      |
+
+The hand loops run the typed out-bucket of each Q start with an early exit on the first passing neighbour. Both rows are
+per-start existence checks that must read neighbours until one passes (AQ6) or until all fail (AQ7, where every Q start
+reaches a Q vertex). The `where(out()).count()` sibling is 9.1 ms because it needs no neighbour read at all.
+
+### BATCH AQ, CLOSED
+
+| Row                                        | Result                               |
+| ------------------------------------------ | ------------------------------------ |
+| AQ15                                       | 270 -> 26 (item 3344)                |
+| AQ12                                       | allocation halved (item 3345)        |
+| AQ3                                        | 89 -> 25 (item 3346)                 |
+| AQ16                                       | 46 -> 13 (item 3347)                 |
+| AQ11                                       | item 3216's edge-property read floor |
+| AQ7 / AQ6                                  | at the floor (here)                  |
+| AQ14 `groupCount().by(k).unfold().count()` | 25 (item 3253's tail split)          |
+| the remaining rows                         | 0.2-15 ms                            |
+
+No code change.
+
 ## Item 3347: SHIPPED (~3.5x warm, TS Gremlin) — item 3225's `chooseArmSum` reads the UNORDERED dense walk weights (`denseWeights`, moved to the new `dense-weights.ts` and re-exported from `degree-where-count.ts`) instead of the first-seen `orderedWalkWeights` generator: `hasLabel(Q).out(E).choose(has(k), values(k), constant(0)).sum()` 45.8-46.9 ms -> 13.2-13.5 warm (cold 235-236 -> 214-219), at 200,000 vertices / fanout 8. Census row AQ16. ALSO: census row AQ11 `E().has(w, gt(2)).count()` (76 ms) is item 3216's edge-property read floor, not re-priced
 
 ### THE CHANGE
