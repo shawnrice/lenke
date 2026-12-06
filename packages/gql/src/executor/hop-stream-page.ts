@@ -293,3 +293,245 @@ const streamPage =
 
     return rows;
   };
+
+/** Item 3426: a middle node of a chain page: an optional variable, at most a simple label, nothing inline. */
+const plainMiddle = (n: NodePattern): boolean =>
+  (n.properties?.length ?? 0) === 0 &&
+  n.where === undefined &&
+  (n.label === undefined || n.label.kind === 'label');
+
+/** Item 3426: 2-3 plain directed single-type hops, simple ends, distinct node names, the default selector. */
+const chainOk = (pattern: PathPattern): boolean => {
+  const { segments, start } = pattern;
+  const names = [start.variable, ...segments.map((seg) => seg.node.variable)].filter(
+    (n): n is string => n !== undefined,
+  );
+  const far = segments.at(-1)?.node;
+
+  return (
+    segments.length >= 2 &&
+    segments.length <= 3 &&
+    pattern.pathVar === undefined &&
+    (pattern.selector ?? 'walk') === 'walk' &&
+    simpleNode(start) &&
+    far !== undefined &&
+    simpleNode(far) &&
+    far.where === undefined &&
+    new Set(names).size === names.length &&
+    segments.every(
+      (seg, i) =>
+        seg.rel.variable === undefined &&
+        seg.rel.direction !== 'both' &&
+        (seg.rel.properties?.length ?? 0) === 0 &&
+        seg.rel.where === undefined &&
+        seg.rel.quantifier === undefined &&
+        seg.hopFrom === undefined &&
+        seg.hopTo === undefined &&
+        relTypeNames(seg.rel.label)?.length === 1 &&
+        (i === segments.length - 1 || plainMiddle(seg.node)),
+    )
+  );
+};
+
+/**
+ * Item 3426: item 3406's streaming page over a CHAIN of 2-3 hops from a GATED start. Census R9's non-optional twin
+ * `MATCH (a:Q WHERE a.k < 10)-[:E]->(b)-[:E]->(c) RETURN a.n AS x, c.n AS y ORDER BY y DESC LIMIT 5` read 174 ms on the
+ * general path (212,064 rows; their count reads 14). Same rules as the one-hop page: a gated start (an ungated one is
+ * the level page's, item 3410), every filter fault-free, the clause WHERE split into start-only conjuncts (per start)
+ * and the rest (per row, every chain name bound), keys evaluated per row, items for the survivors only, ties kept in
+ * arrival order. A SIBLING of `streamPage`, not a branch in it (item 3419 measured a shared walk body taxing the
+ * shape it already served).
+ */
+export const detectChainStreamPage = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): ((graph: Graph, params: Params) => Row[]) | null => {
+  const shape = twoClauseReturn(clauses, compiled);
+  const m = shape?.first;
+
+  if (
+    shape === null ||
+    m?.kind !== 'match' ||
+    m.optional ||
+    m.patterns.length !== 1 ||
+    shape.cfirst.kind !== 'match' ||
+    !chainOk(m.patterns[0]) ||
+    !projectionOk(shape.cret.projection) ||
+    (m.patterns[0].start.where !== undefined && !filterCannotFault(m.patterns[0].start.where)) ||
+    (m.where !== undefined && !filterCannotFault(m.where))
+  ) {
+    return null;
+  }
+
+  const [pattern] = m.patterns;
+  const { start } = pattern;
+  const a = start.variable!;
+  const conjuncts: Expr[] = [];
+
+  if (m.where !== undefined) {
+    flattenAnd(m.where, conjuncts);
+  }
+
+  const startOnly = (e: Expr): boolean => [...freePredicateVars(e)].every((n) => n === a);
+  const startConj = [
+    ...(start.where === undefined ? [] : [start.where]),
+    ...conjuncts.filter(startOnly),
+  ];
+  const rowConj = conjuncts.filter((e) => !startOnly(e));
+
+  if (startConj.length === 0) {
+    return null;
+  }
+
+  const proj = shape.cret.projection;
+  const far = pattern.segments.at(-1)!.node.variable!;
+
+  return chainPage({
+    a,
+    hops: pattern.segments.map((seg) => ({
+      type: relTypeNames(seg.rel.label)![0],
+      out: seg.rel.direction === 'out',
+      label: seg.node.label,
+      variable: seg.node.variable,
+    })),
+    startLabel: start.label,
+    startGate: predFor(compilePredicate(undefined, andOf(startConj), a), a, true),
+    perRow: rowConj.length === 0 ? undefined : compileExpr(andOf(rowConj)),
+    cstart: shape.cfirst.patterns[0].start,
+    proj,
+    keyFns: proj.orderBy.map((k) => k.fn),
+    farKeys: (shape.ret.projection.orderBy ?? []).map((k) =>
+      k.expr.kind === 'prop' && k.expr.variable === far ? k.expr.key : undefined,
+    ),
+    sorts: proj.orderBy,
+    cap: ((proj.skip as number | undefined) ?? 0) + (proj.limit as number),
+    skip: (proj.skip as number | undefined) ?? 0,
+  });
+};
+
+type ChainHop = {
+  readonly type: string;
+  readonly out: boolean;
+  readonly label: LabelExpr | undefined;
+  readonly variable: string | undefined;
+};
+
+const chainPage =
+  (q: {
+    readonly a: string;
+    readonly hops: readonly ChainHop[];
+    readonly startLabel: LabelExpr | undefined;
+    readonly startGate: InlinePred;
+    readonly perRow: CompiledExpr | undefined;
+    readonly cstart: Parameters<typeof hopSeek>[1];
+    readonly proj: Parameters<typeof projectRow>[0];
+    readonly keyFns: readonly CompiledExpr[];
+    readonly farKeys: readonly (string | undefined)[];
+    readonly sorts: readonly { descending: boolean; nullsFirst?: boolean }[];
+    readonly cap: number;
+    readonly skip: number;
+  }) =>
+  (graph: Graph, params: Params): Row[] => {
+    const { a, hops, startLabel, startGate, perRow, keyFns, farKeys, sorts, cap } = q;
+    const binding = new Map<string, unknown>();
+    const env = { binding, params, graph };
+    const width = keyFns.length;
+    const buf: unknown[] = Array.from({ length: width });
+    const window: { keys: unknown[]; bound: unknown[] }[] = [];
+    const names = [a, ...hops.map((h) => h.variable).filter((n): n is string => n !== undefined)];
+    const last = hops.length - 1;
+    const cmp = (x: readonly unknown[], y: readonly unknown[]): number => {
+      for (let i = 0; i < width; i += 1) {
+        const c = compareSort(x[i], y[i], sorts[i].descending, sorts[i].nullsFirst);
+
+        if (c !== 0) {
+          return c;
+        }
+      }
+
+      return 0;
+    };
+    const emit = (far: Vertex): void => {
+      if (perRow !== undefined && asTruth(perRow(env)) !== true) {
+        return;
+      }
+
+      for (let i = 0; i < width; i += 1) {
+        const key = farKeys[i];
+
+        buf[i] = key === undefined ? keyFns[i](env) : propOf(far, key);
+      }
+
+      if (window.length === cap && cmp(buf, window[cap - 1].keys) >= 0) {
+        return;
+      }
+
+      let lo = 0;
+      let hi = window.length;
+
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+
+        if (cmp(window[mid].keys, buf) <= 0) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+
+      window.splice(lo, 0, { keys: [...buf], bound: names.map((n) => binding.get(n)) });
+
+      if (window.length > cap) {
+        window.pop();
+      }
+    };
+    const walk = (v: Vertex, h: number): void => {
+      const { type, out, label, variable } = hops[h];
+      const bucket = (out ? v.adjFrom : v.adjTo)?.get(type);
+
+      if (bucket === undefined) {
+        return;
+      }
+
+      for (const e of bucket) {
+        const w = out ? e.to : e.from;
+
+        if (label !== undefined && !matchesLabel(w, label)) {
+          continue;
+        }
+
+        if (variable !== undefined) {
+          binding.set(variable, w);
+        }
+
+        if (h === last) {
+          emit(w);
+        } else {
+          walk(w, h + 1);
+        }
+      }
+    };
+    const seeded = hopSeek(graph, q.cstart, startLabel, env);
+
+    for (const v of seeded ?? candidateVertexSource(graph, startLabel)) {
+      if (seeded !== undefined && !matchesLabel(v, startLabel)) {
+        continue;
+      }
+
+      if (!inlineHolds(startGate, v, binding, params, graph)) {
+        continue;
+      }
+
+      binding.set(a, v);
+      walk(v, 0);
+    }
+
+    const rows: Row[] = [];
+
+    for (let i = q.skip; i < window.length; i += 1) {
+      names.forEach((n, j) => binding.set(n, window[i].bound[j]));
+      rows.push(projectRow(q.proj, binding, params, graph));
+    }
+
+    return rows;
+  };

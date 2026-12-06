@@ -134151,6 +134151,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3426: SHIPPED (~2.5x / ~37x, TS GQL) — item 3406's streaming top-k page extends to a CHAIN of 2-3 hops from a gated start (`detectChainStreamPage`, a sibling of the one-hop rung). At 200,000 vertices / fanout 8:
+
+| Query                                                                                                                              | PRE         | POST  |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ----------- | ----- |
+| `MATCH (a:Q WHERE a.k < 10)-[:E]->(b)-[:E]->(c) RETURN a.n AS x, c.n AS y ORDER BY y DESC LIMIT 5` (census R9's non-optional twin) | 155-158 ms  | 61-65 |
+| a three-hop page with a middle-node filter                                                                                         | 2,219-2,285 | 60-63 |
+
+### HOW IT WAS FOUND
+
+Census R9, an OPTIONAL two-hop page (`MATCH (a:Q WHERE a.k < 10) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN …
+ORDER BY y DESC LIMIT 5`), read 162 ms. Its NON-optional twin read 174: both on the general path with no rung (empty
+slot lists), while the 212,064 rows' `count(*)` reads 14. Item 3406's page took one hop only.
+
+### THE CHANGE
+
+`detectChainStreamPage` uses the one-hop rung's rules unchanged:
+
+- a gated start (an ungated chain page is item 3410's level page);
+- every filter fault-free;
+- the clause WHERE split: start-only conjuncts (with the node WHERE) become one lifted gate per start, and the rest
+  are evaluated per row with every chain name bound;
+- keys evaluated per row; items projected for the survivors only;
+- ties kept in arrival order;
+- `hopSeek` for an indexed start.
+
+The pattern is 2-3 plain directed single-type hops: simple start and far nodes, plain middles (an optional variable,
+at most a simple label), distinct names, the default selector. A recursive walk binds each named node, and each
+window entry stores the bound names for the survivors' re-projection.
+
+It is a SIBLING function, not a branch in `streamPage` (item 3419 measured a shared walk body taxing the shape it
+already served). The one-hop page (control below) is unchanged.
+
+STILL OPEN: R9 itself, the OPTIONAL form. The rung requires a non-optional match. An OPTIONAL chain page adds
+null-padded rows for starts with no chain, and those take a null key.
+
+### TEETH (`chain-stream-page.test.ts`, new, 6 tests)
+
+- Four pages against the read-path-variable oracle, compared under the ordering contract (`validPage`, item 3410),
+  since keys tie:
+  - an inline-gated two-hop page;
+  - a clause-gated one on a hidden key;
+  - a three-hop page with a middle node read in the WHERE and in an item, and a SKIP;
+  - an inbound chain with labelled middle and far nodes.
+- Declines: ungated, one hop, a relationship variable, an unwindowed sort.
+- Non-vacuity.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| the start gate ignored       | 5        |
+| the row filter ignored       | 1        |
+| the middle label ignored     | 1        |
+| emitting one hop early       | 4        |
+| the bound names not restored | 4        |
+| the skip ignored             | 1        |
+| the window never evicting    | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.4-3.5; arms asserted by `grep -c`)
+
+```text
+              C2      C3        ctl (one-hop gated page, item 3406's rung)
+    PRE      155.0   2218.9    41.6
+    POST      60.9     60.3    45.0
+    PRE      157.8   2285.4    40.8
+    POST      65.2     62.9    41.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10434 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3425: SHIPPED (~6.5x, TS GQL) — a rewrite pass `sumCountSubqueryAsHop` turns `MATCH (a…) [WHERE w] RETURN sum(COUNT { (a)-[…]->… [WHERE v] }) AS s` into `MATCH (a…)-[…]->… [WHERE w AND v] RETURN count(*) AS s`, so the hop count's rungs answer it. Census R4 `MATCH (a:Q) RETURN sum(COUNT { (a)-[:E]->(b) WHERE b.k > 50 })` 120-137 ms -> 16-21, level with its hop-count twin (18-19), at 200,000 vertices / fanout 8
 
 ### WHY IT IS EXACT

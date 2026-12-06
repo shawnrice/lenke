@@ -155,7 +155,7 @@ import {
   detectOptionalOrderedProjection,
 } from './hop-projection.js';
 import type { RowsFn } from './hop-projection.js';
-import { detectHopStreamPage } from './hop-stream-page.js';
+import { detectChainStreamPage, detectHopStreamPage } from './hop-stream-page.js';
 import { detectHopValuePairDistinctCount } from './hop-value-pair-distinct.js';
 import { detectHop1LevelPage } from './hop1-level-page.js';
 import {
@@ -4164,6 +4164,8 @@ const extraStarCount = (
     detectHopPageTopK(fast, clauses) ??
     // Item 3406: a one-hop page over a GATED start, any sort keys, as a streaming top-k (the level page declines it).
     detectHopStreamPage(fast, clauses) ??
+    // Item 3426: the same page over a 2-3 hop chain from a gated start.
+    detectChainStreamPage(fast, clauses) ??
     // Item 3315: a grouped page keyed on the start, with only aggregates that cannot raise.
     detectHopGroupPage(fast, clauses) ??
     // Item 3321: a fixed chain's READ path variable, built straight from the walk.
