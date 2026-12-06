@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3458: PRICED, NOT BUILT (TS GQL) — census batch V's remaining rows are within ~1.5x of their measured levels; batch V is CLOSED
+
+### bV20, `RETURN a.k, count(DISTINCT b.k) AS d ORDER BY d DESC, k LIMIT 5` (69-94 ms)
+
+The PAGE is not the cost: paged and unpaged both read ~69 ms, against 4.8 for the `count(*)` grouping. The cost is
+the start-keyed fold's per-group DISTINCT sweep (item 3446 traced it to `groupReach`).
+
+The same groups through item 3056's key-pair route read:
+
+- `WITH DISTINCT a.k AS k, b.k AS bk RETURN k, count(bk)`: 57.7 ms (identical rows);
+- `count(DISTINCT [a.k, b.k])`: 69.
+
+So rerouting buys at most ~1.5x. A rewrite from the DISTINCT-count spelling to the pair spelling would be exact:
+
+- `count` skips a null `bk`, exactly as `count(DISTINCT b.k)` does;
+- a group whose keys are all null survives `WITH DISTINCT` and counts 0.
+
+It is unbuilt. Its risk is the general one: other `count(DISTINCT x)` shapes the start-keyed fold answers faster
+(element keys) would need excluding.
+
+### The rest
+
+| Row                                                               | ms    | Why it is left                                                                               |
+| ----------------------------------------------------------------- | ----- | -------------------------------------------------------------------------------------------- |
+| bV9 edge-key ordered group                                        | 60    | item 2992's edge-bucket walk over 1.2M `E` edges, the per-edge read items 3197 / 3014 priced |
+| bV13 undirected 2-hop DISTINCT                                    | 44    | item 3090's reached set                                                                      |
+| bV15 top-3 `avg` by far key                                       | 42    | —                                                                                            |
+| bV17 WALK `{1,3}` DISTINCT                                        | 34    | a RANGE, which item 3455's expansion (fixed `{k}` only) does not take                        |
+| bV10, bV1, bV11, bV12, bV6, bV19, bV5, bV18, bV16, bV7, bV14, bV3 | 10-31 | —                                                                                            |
+
+### Batch V, closed
+
+| Row  | Item | ms                         |
+| ---- | ---- | -------------------------- |
+| bV8  | 3456 | 1,137 -> 42                |
+| bV2  | 3457 | 555 -> 10                  |
+| bV20 | —    | ~1.5x lever recorded above |
+
+Census rows live in `packages/native/gql-census-3234.ts` (`ONLY=bV`).
+
+GATES. Not run: nothing shipped (documentation only).
+
 ## Item 3457: SHIPPED (~55x, TS GQL) — item 2151's `ANY SHORTEST` endpoint count (`detectShortestEndpointCount`) admits a start's INLINE `WHERE`: census bV2 `MATCH ANY SHORTEST (a:Q WHERE a.k = 1)-[:E]->{1,4}(b) RETURN count(*)` 554-557 ms -> 10-11, level with the clause spelling `… WHERE a.k = 1` (10-12), at 200,000 vertices / fanout 8. An equivalent-spelling gap
 
 ### THE GAP
