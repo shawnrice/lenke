@@ -204,6 +204,7 @@ import {
   detectUndirectedDistinctCount,
 } from './undirected-distinct-count.js';
 import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
+import { unreadWithAggregateAsCount } from './unread-with-aggregate.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount } from './var-length-grouped.js';
@@ -3719,6 +3720,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // it `count(*)`. Late alone (below), `WITH a, size(collect(b)) AS d` reached the rungs as `count(b)`, which only
   // `count(*)` takes: 272 ms against `WITH a, count(b)`'s 11. The late run stays for shapes the folding passes create.
   normalizeSizeOfCollectEarly,
+  // Item 3448: a WITH `collect` / `count` nothing later reads becomes `count(*)` (its groups are its keys').
+  unreadWithAggregateAsCount,
   // Item 3246: `count(<bound node / edge>)` is `count(*)`; the now-unread edge is then dropped by `dropUnreadEdgeVar`.
   boundVarCountAsStar,
   splitAggregateExpressions,

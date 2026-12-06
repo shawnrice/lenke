@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3448: SHIPPED (~30x / ~60x, TS GQL) — new rewrite pass `unreadWithAggregateAsCount`: a WITH's `collect` / `collect_list` / `count` whose alias nothing later reads becomes `count(*)` under the same alias. Census bU18 `MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs RETURN count(*)` 244-248 ms -> 7-8; `WITH a.k AS k, collect(DISTINCT b.n) AS xs RETURN count(*)` 304 -> 3-5, at 200,000 vertices / fanout 8. Census batch U opened (`ONLY=bU`)
+
+### WHY IT IS THE SAME ANSWER
+
+A WITH's rows are its GROUPS, and groups depend on the keys alone. Two further facts make the swap safe:
+
+- a WITH column is never output;
+- these aggregates cannot raise.
+
+So swapping an unread one for `count(*)` leaves exactly the same rows to continue, and the WITH-count rungs answer
+them. An ungrouped WITH is one row either way.
+
+"Unread" is `mentionsName` over everything after the item: the WITH's own `WHERE`, `HAVING` and `ORDER BY`, and every
+later clause. That walk is over-broad, so it can only decline. `sum` / `avg` / `min` / `max` are never touched, because
+a string can make them raise.
+
+Placed beside item 3365's `normalizeSizeOfCollectEarly`, so the count rungs see the result. PASSES is now 44, and
+`rewrite-passes.test.ts` was updated.
+
+### TEETH (`unread-with-aggregate.test.ts`, new, 7 tests)
+
+Six shapes against an oracle that READS the alias vacuously (`WHERE size([alias]) >= 0`, which blocks the rewrite):
+
+- a grouped `collect`;
+- `collect(DISTINCT …)` under a property key;
+- `count(x)` over two hops;
+- an OPTIONAL MATCH whose `collect` skips nulls;
+- an ungrouped `collect`;
+- an unread `collect` beside a read `count(*)`.
+
+The pass itself is pinned too: rewritten when unread, untouched when a later clause, the WITH's `WHERE` or its
+`ORDER BY` reads the alias, and untouched for `sum`.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the read check dropped          | 1        |
+| the WITH `WHERE` not checked    | 1        |
+| the WITH `ORDER BY` not checked | 1        |
+| `sum` admitted                  | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.7-2.4; arms asserted by `grep -c`)
+
+```text
+              U18     KEYD (collect DISTINCT, key prop)   ctlC (WITH a, count(*))   ctlR (collect READ by size)
+    PRE      243.6   304.3                                7.7                       7.4
+    POST       7.4     5.2                                7.4                       7.7
+    PRE      248.0   304.5                                8.0                       7.5
+    POST       8.2     3.0                                7.1                       7.6
+```
+
+### CENSUS BATCH U (first read, in-sweep median of 3; `gql-census-3234.ts`, `ONLY=bU`)
+
+| Row      | Shape                             | ms              |
+| -------- | --------------------------------- | --------------- |
+| bU18     | unread `collect` per start        | 266 (this item) |
+| bU14     | middle-far key equality, two hops | 163             |
+| bU4      | `avg` + `stddev_samp`             | 138             |
+| bU11     | `count(*)` + `sum` + `avg`        | 135             |
+| bU15     | `COUNT { }` top-5                 | 98              |
+| bU12     | edge `IN` list                    | 57              |
+| bU3      | WITH-count top-10                 | 55              |
+| bU10     | `{2}` DISTINCT far                | 46              |
+| bU20     | gated two-hop far-key group       | 33              |
+| the rest | —                                 | 8-27            |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10615 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3447: SHIPPED (~140x, TS GQL) — in the `chainStarCount` slot, item 3393's `EXISTS` chain count is consulted BEFORE the pair-predicate rung, which took an `EXISTS` on one end beside a conjunct on the other as a per-(start, far) predicate and ran the subquery per PAIR. `MATCH (a)-[:E]->(x)-[:E]->(c) WHERE NOT EXISTS { (a)-[:F]->() } AND c.k = 3 RETURN count(*)` 1,658-1,665 ms -> 11-12, at 200,000 vertices / fanout 8 (item 3445's STILL OPEN line)
 
 ### HOW IT WAS FOUND

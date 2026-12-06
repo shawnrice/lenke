@@ -37,6 +37,57 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3448: census batch U (cross-end compares, co-occurrence, WITH top-k, stddev, CONTAINS, computed keys, {2}).
+  ['bU1 cross-end compare', 'MATCH (a:Q)-[:E]->(b) WHERE b.k > a.k RETURN count(*) AS c'],
+  ['bU2 co-occurrence a <> c', 'MATCH (a:Q)-[:E]->(b)<-[:E]-(c) WHERE a <> c RETURN count(*) AS c'],
+  [
+    'bU3 top-10 by WITH count',
+    'MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d ORDER BY d DESC, b.n LIMIT 10 RETURN b.n AS n, d',
+  ],
+  ['bU4 avg and stddev', 'MATCH (a:Q)-[:E]->(b) RETURN avg(b.n) AS m, stddev_samp(b.n) AS s'],
+  ['bU5 CONTAINS far', "MATCH (a:Q)-[:E]->(b) WHERE b.s CONTAINS 'b' RETURN count(*) AS c"],
+  [
+    'bU6 middle DISTINCT two types',
+    'MATCH (a:Q)-[:E]->(b)-[:F]->(c) RETURN count(DISTINCT b) AS c',
+  ],
+  ['bU7 far IS NULL', 'MATCH (a:Q)-[:E]->(b) WHERE b.k IS NULL RETURN count(*) AS c'],
+  ['bU8 computed far key', 'MATCH (a:Q)-[:E]->(b) RETURN b.k % 10 AS g, count(*) AS c'],
+  [
+    'bU9 WITH key count filter',
+    'MATCH (a:Q)-[:E]->(b) WITH b.k AS k, count(*) AS c WHERE c > 100 RETURN count(*) AS n',
+  ],
+  ['bU10 {2} DISTINCT far', 'MATCH (a:Q)-[:E]->{2}(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'bU11 count star plus aggs',
+    'MATCH (a:Q)-[:E]->(b) RETURN count(*) AS c, sum(b.n) AS s, avg(b.k) AS m',
+  ],
+  ['bU12 edge IN list', 'MATCH (a:Q)-[r:E]->(b) WHERE r.w IN [1, 3] RETURN count(*) AS c'],
+  [
+    'bU13 DISTINCT far key page',
+    'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k ORDER BY k LIMIT 5',
+  ],
+  [
+    'bU14 middle-far key equal',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE b.k = c.k RETURN count(*) AS c',
+  ],
+  [
+    'bU15 COUNT subquery top-5',
+    'MATCH (a:Q) RETURN a.n AS n, COUNT { (a)-[:E]->() } AS d ORDER BY d DESC, n LIMIT 5',
+  ],
+  [
+    'bU16 gated hop page',
+    'MATCH (a:Q)-[:E]->(b) WHERE a.k = 1 RETURN b.n AS n ORDER BY n LIMIT 10',
+  ],
+  ['bU17 three-label chain', 'MATCH (a:Q)-[:E]->(b:Q)-[:E]->(c:Q) RETURN count(*) AS c'],
+  [
+    'bU18 collect per start count',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs RETURN count(*) AS c',
+  ],
+  ['bU19 max minus min', 'MATCH (a:Q)-[:E]->(b) RETURN max(b.n) - min(b.n) AS r'],
+  [
+    'bU20 two-hop gated far key group',
+    'MATCH (a:Q WHERE a.k < 10)-[:E]->(b)-[:E]->(c) RETURN c.k AS k, count(*) AS n',
+  ],
   // Item 3441: census batch T (top-k groups, OPTIONAL groups, CASE keys, IN lists, quantified edge WHERE, subqueries, OR).
   [
     'bT1 top-5 groups by count',
