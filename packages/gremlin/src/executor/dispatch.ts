@@ -9,7 +9,7 @@
 // neither side dereferences the other at module-init — `applyStep` and
 // `applyPlanToStream` are only called inside generator bodies.
 
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { Plan, Step } from '../ast.js';
@@ -113,6 +113,7 @@ import {
   hopThenHasExistence,
   hopHasExistenceStep,
 } from './sub-plan-existence.js';
+import { gateChainOf } from './vertex-gate.js';
 
 export const applyPlanToStream = (
   plan: Plan,
@@ -402,9 +403,22 @@ export const applyStep = (
       // Item 3010: `not(<vertex hop>.has(…)…)`.
       const passing = hopThenHasExistence(step.plan);
 
-      return passing === undefined
+      if (passing !== undefined) {
+        return hopHasExistenceStep(stream, passing, false);
+      }
+
+      // Item 3372: `not(<vertex gates>)` — the sub-plan is a chain of filters on the traverser itself, so on a VERTEX it
+      // yields exactly when every gate passes (`vertexGateOf` IS the test each step applies). Evaluated directly instead
+      // of as a sub-plan run per traverser; any other value runs the sub-plan, as before.
+      const gates = gateChainOf(step.plan);
+
+      return gates === undefined
         ? filterTraverser(stream, (t) => !hasAny(applyPlanToStream(step.plan, [t], graph, ctx)))
-        : hopHasExistenceStep(stream, passing, false);
+        : filterTraverser(stream, (t) =>
+            isVertex(t.value)
+              ? !gates.every((gate) => gate(t.value as Vertex))
+              : !hasAny(applyPlanToStream(step.plan, [t], graph, ctx)),
+          );
     }
 
     case 'union':

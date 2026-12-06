@@ -4,6 +4,9 @@ import type { Plan, Step } from '../ast.js';
 import { compareTotal, matches, specializePredicate } from '../predicates.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { evalMath, mathVars } from './misc.js';
+import { bare, vertexGateOf } from './vertex-gate.js';
+
+export { bare, gateChainOf, vertexGateOf } from './vertex-gate.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
 type EdgeHopStep = Extract<Step, { kind: 'outE' | 'inE' | 'bothE' }>;
@@ -385,16 +388,6 @@ export const fold = (
   return f.result();
 };
 
-/** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */
-export const bare = (step: Step, allowed: readonly string[] = []): boolean =>
-  Object.entries(step).every(
-    ([f, v]) =>
-      f === 'kind' ||
-      allowed.includes(f) ||
-      v === undefined ||
-      (Array.isArray(v) && v.length === 0),
-  );
-
 /** A bare `V()` and an optional single-label `hasLabel`: the start label and the index after them. */
 export const headOf = (
   steps: readonly Step[],
@@ -619,38 +612,3 @@ const mathOf = (step: Step | undefined): string | undefined =>
   step?.kind === 'math' && bare(step, ['expr']) && mathVars(step.expr).every((v) => v === '_')
     ? step.expr
     : undefined;
-
-/**
- * Item 3155: a `has` / `hasKey` / `hasNot` step as a test on a reached vertex, else `undefined`. Item 3215: `hasLabel`
- * too (any of its labels, as the step keeps a vertex carrying any), which is why a gate takes the VERTEX, not just its
- * properties: `out().hasLabel(Q).values(n).sum()` fell to the generic pipeline (281 ms at 200,000 vertices / fanout 8,
- * against 14 for `out().has(k, 1)`).
- */
-export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) | undefined => {
-  if (step?.kind === 'has' && bare(step, ['key', 'pred'])) {
-    const { key, pred } = step;
-    const test = specializePredicate(pred) ?? ((x: unknown): boolean => matches(pred, x));
-
-    return (v) => test(v.properties[key]);
-  }
-
-  if (step?.kind === 'hasKey' && bare(step, ['keys'])) {
-    const { keys } = step;
-
-    return (v) => keys.some((k) => k in v.properties);
-  }
-
-  if (step?.kind === 'hasNot' && bare(step, ['keys'])) {
-    const { keys } = step;
-
-    return (v) => keys.every((k) => !(k in v.properties));
-  }
-
-  if (step?.kind === 'hasLabel' && bare(step, ['labels']) && step.labels.length > 0) {
-    const { labels } = step;
-
-    return (v) => labels.some((l) => v.labelSet.has(l));
-  }
-
-  return undefined;
-};

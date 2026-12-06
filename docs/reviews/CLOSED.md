@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3372: SHIPPED (9-50x, TS Gremlin) — `not(<vertex gate chain>)` is a GATE: `vertexGateOf` returns the negated chain, so every gate consumer (the walk-count folds, the reachable sets, the multi-hop existence) takes it, and `dispatch.ts` evaluates `not(<gates>)` on a vertex without running a sub-plan per traverser. The gate helpers move to a LEAF module, `vertex-gate.ts` (re-exported from `walk-count-reduce.ts`): `out().not(has(k, lt(50))).in().dedup().count()` 853-863 ms -> 16-22, `out().not(hasLabel(Q)).values(n).sum()` 280-282 -> 30, `where(out().out().not(has(k))).count()` 249 -> 26-29, `V().not(has(k, lt(50))).count()` 20-21 -> 11, at 200,000 vertices / fanout 8. The lever item 3371 priced
+
+### WHY IT IS THE SAME FILTER
+
+A gate chain (`has` / `hasKey` / `hasNot` / `hasLabel`, item 3155's `vertexGateOf`) yields the vertex or nothing and
+never raises. So `not(<chain>)` keeps a vertex exactly when some gate fails, which is a gate itself. Every rung that
+reads a gate on a reached vertex therefore reads `not(…)` the same way.
+
+In `dispatch.ts`, a non-vertex value (an edge, a scalar) still runs the sub-plan, exactly as before.
+
+THE LEAF MODULE. Importing the gate helpers from `walk-count-reduce.ts` into `dispatch.ts` closed an import cycle
+(`import/no-cycle`). `bare`, `vertexGateOf` and the new `gateChainOf` now live in `vertex-gate.ts`, which imports only
+the AST types and predicates, and `walk-count-reduce.ts` re-exports them for its existing importers.
+
+A first move script took `bare`'s extent to the next `};` (it ends `);`) and removed `headOf`. The typecheck caught it,
+the file was restored from the item's saved copy, and the move was redone with each extent printed first.
+
+### TEETH (`not-gate.test.ts`, new, 12 tests)
+
+- Ten shapes against an oracle with `identity()` inside the `not` (not a gate, so the generic `not` runs):
+  - `V().not(has(k, lt(3))).count()` and `V().not(hasLabel(Q)).values(n)`;
+  - fold tails with `out().not(…)`: `sum`, `max`, and `in().dedup().count()`;
+  - `where(out().out().not(has(k)))`;
+  - a two-gate chain;
+  - nested `not(not(has(k)))`;
+  - a SCALAR stream, `values(n).not(has(k))`;
+  - an EDGE stream, `E().not(has(k, lt(2)))`.
+- A gate pin: `not(hasLabel(Q))` negates on two vertices; `not(… identity())` and `not(out())` are not gates.
+- A non-vacuity check.
+
+| Mutant                            | Failures                         |
+| --------------------------------- | -------------------------------- |
+| the gate's negation dropped       | 5                                |
+| `dispatch`'s negation dropped     | 4                                |
+| `dispatch`'s vertex check removed | 0: EQUIVALENT on reachable plans |
+
+On that last one: an edge carries `properties` and `labelSet`, so the gates answer correctly on edges, and no tested
+scalar stream reaches this branch. The check stays as defence, and the scalar row pins the answer either way.
+
+### MEASURED (one process per arm, median of 5, two rounds; PRE = HEAD's dispatch.ts + the leaf without the `not` gate)
+
+```text
+                                                     PRE            POST
+    out().not(hasLabel(Q)).values(n).sum()           281.6 279.5    29.6 30.0
+    out().not(has(k,lt(50))).in().dedup().count()    863.0 853.2    16.4 22.0
+    V().not(has(k, lt(50))).count()                   19.9  20.7    11.4 11.2
+    where(out().out().not(has(k))).count()           248.6 249.3    28.9 25.5
+    ctl out().hasLabel(Q).values(n).sum()             26.1  26.2    23.5 21.3
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9577 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3371: SHIPPED (~1.75x, TS Gremlin) — `choose(<key gate>, A[, B])` before a global reducer is normalized to `union(<gate>.A, <complement>.B)`, where the test is one `hasKey` / `hasNot` gate whose complement is the other and an arm starts with a hop (`normalizeChooseGateAsUnion`, new `choose-gate-union.ts`, OUTERMOST in `normalizePlanForRun`): `hasLabel(Q).choose(has(k), out(E), in(E)).values(n).sum()` 207-212 ms -> 119-121 (cold 225-227 -> 156-171), at 200,000 vertices / fanout 8. Census row AU7. AND A LEVER PRICED FOR LATER: `not(<gates>)`
 
 ### WHY IT IS THE SAME MULTISET
