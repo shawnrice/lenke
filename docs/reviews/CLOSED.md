@@ -134151,6 +134151,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3423: REFUTED, NOT SHIPPED (TS GQL) — census R11 `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) RETURN sum(r.w + s.w)` by LINEARITY (Σ_r x_r · paths(r) + Σ_s x_s · paths(s), each from item 3422's `innerEdgeWeights`) read 402 ms against the existing route's 347, and 547 behind a last-segment filter (200,000 vertices / fanout 8)
+
+### WHAT WAS BUILT
+
+`linearEdgeSum`:
+
+- `sum` over two or more `+`-joined bare properties of DIFFERENT relationships of item 2973's chain;
+- one `innerEdgeWeights` per term;
+- a run-time decline on any non-finite-number value (a null drops the whole path's row; `+` concatenates strings);
+- a run-time decline on a chain with no paths (the empty `sum` is the general path's to answer).
+
+It answered correctly (9,599,976, as the existing route).
+
+### WHY IT LOST
+
+R11 is not on the general matcher. It takes `multiHopAggregate` at 347 ms, unlike `sum(r.w)` alone, which hit the
+general matcher at 1,232 before item 3422.
+
+Per term, the linear form re-runs the prefix walk and the suffix pass. It then collects that segment's kept edges into
+arrays with a `Map` lookup (`idx.get(far)`) per edge. Two terms cost about the same as `multiHopAggregate`'s whole
+walk.
+
+A win would need ONE pass that keeps prefix and suffix counts for every level in CSR arrays (`off` / `nbr`, as the
+level walks do) rather than `Vertex -> index` Map lookups. The same lookup is the remaining cost in item 3422's
+`innerEdgeWeights`, and that is the lever if reopened.
+
+Reverted in full. No code or test change; this entry is the record.
+
 ## Item 3422: SHIPPED (~6.5x / ~9.6x / ~33x, TS GQL) — item 2973's edge-chain aggregate folds an aggregate over ANY relationship of the chain, not only the last: each kept edge of segment `at` weighs (walks reaching its source) x (walks leaving its far end), prefix by `walkToLastSegment` over segments `0..at`, suffix by a new backward pass `suffixWalks`. At 200,000 vertices / fanout 8:
 
 | Query                                               | PRE            | POST       |
