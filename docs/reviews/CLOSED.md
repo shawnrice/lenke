@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3439: SHIPPED (~1.2x / ~1.5x, TS GQL) — `varLengthCount`'s per-source walk and trail arms ask the far test once per vertex SLOT (`slotPasses`, a per-query `Uint8Array` memo) instead of on every visit. Census S5 `MATCH (a:Q WHERE a.k < 20)-[:E]->{1,2}(b) WHERE b.k = 3 RETURN count(*)` 75-76 ms -> 60-65; a depth-3 WALK with a far filter 132-134 -> 86-89, at 200,000 vertices / fanout 8
+
+### WHAT IT IS, AND WHY IT IS SAFE
+
+Many sources reach the same far vertex, so S5 made ~495,000 `inlineHolds` calls over 200,000 vertices. The memo
+changes only HOW OFTEN a vertex is asked, never WHICH vertices are. So a raising predicate raises on the same set, in
+the same first-reach order.
+
+It is PER QUERY and never cached. The predicate reads properties, and `topologyVersion` does not track a property
+write (the rule items 1674/1675 set for the two-hop mask). A vacuous far test skips the memo entirely.
+
+NOT THE FLOOR, recorded so the next pricing starts from it. S5 still reads ~2.3x its unfiltered twin (27 ms). Most
+reached vertices are distinct, so the remaining cost is one predicate evaluation per distinct reached vertex. A
+cheaper per-vertex test (a direct property read) or a far-seeded reversal without an index would be the next lever;
+both are unpriced.
+
+### TEETH (`var-length-far-memo.test.ts`, new, 5 tests)
+
+Three gated sources fan into a small middle that is reached over and over, covering trail and walk, `= / <>`
+filters, depths 1-4, and a `sum(path_length(p))` case (item 3435). The oracle is a READ path variable.
+
+The first draft's five mutants mostly SURVIVED:
+
+- `perSourceBudget` is `levels × (V + E)`, and the 64-vertex fan blew it;
+- the arms then returned `undefined`, and the level recurrence, which has no memo, answered;
+- the arms were reached (instrumented) but their answers were discarded.
+
+An UNREACHABLE 3,000-vertex ring now raises the budget.
+
+| Mutant                         | Failures                                          |
+| ------------------------------ | ------------------------------------------------- |
+| the memo records a pass always | 5 (it SURVIVED the 221 existing var-length tests) |
+| the memo records a fail always | 5                                                 |
+| the memo read inverted         | 5                                                 |
+| the walk arm passes always     | 2                                                 |
+| the trail arm passes always    | 3                                                 |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, THREE alternated rounds, load average ~1.5-1.7; arms asserted by `grep -c`)
+
+```text
+              S5      W3 (WALK {1,3}, far filter)   TINY (~5 sources; the 200 KB memo is pure overhead)
+    PRE      76.27   134.38                        5.85
+    POST     64.96    88.89                        2.27
+    PRE      75.83   134.02                        4.46
+    POST     60.41    86.22                        2.34
+    PRE      74.70   131.69                        2.05
+    POST     59.88    85.66                        4.73
+```
+
+TINY spreads 2-6 ms in BOTH arms with no direction, so the memo's allocation shows no cost there.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10556 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3438: SHIPPED (~12x / ~7x, TS GQL) — item 3012's multi-aggregate far fold (`detectChainMultiFarFold`) admits ONE hop, a lone undirected one included: `MATCH (a:Q)-[:E]-(b) RETURN min(b.k), count(b.k)` 261 ms -> 21; `MATCH (a:Q)-[:E]->(b) RETURN sum(b.n), max(b.k), avg(b.n)` 179-183 -> 25-27, at 200,000 vertices / fanout 8. Item 3436's STILL OPEN row
 
 ### THE BLOCKER, CHECKED

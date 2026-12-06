@@ -510,6 +510,37 @@ export const perSourceBudget = (levels: number, vertices: number, edges: number)
   levels * (vertices + edges);
 
 /**
+ * Item 3439: the far test per vertex SLOT, evaluated at most once per query. Both per-source arms ask it on every
+ * visit, and a vertex is reached from many sources (S5: ~495,000 visits over 200,000 vertices, each an `inlineHolds`).
+ * The memo changes only HOW OFTEN a vertex is asked, never WHICH vertices are, so a raising predicate raises on the
+ * same set. Per query, never cached: the predicate reads properties, which `topologyVersion` does not track.
+ */
+const slotPasses = (order: readonly Vertex[], spec: DegreeCountSpec): ((v: number) => boolean) => {
+  const { passes } = spec;
+
+  if (spec.passesIsVacuous) {
+    return (v) => passes(order[v]);
+  }
+
+  // 0 = not yet asked, 1 = passes, 2 = fails.
+  const memo = new Uint8Array(order.length);
+
+  return (v) => {
+    const known = memo[v];
+
+    if (known !== 0) {
+      return known === 1;
+    }
+
+    const ok = passes(order[v]);
+
+    memo[v] = ok ? 1 : 2;
+
+    return ok;
+  };
+};
+
+/**
  * A WALK count from each source, as a frontier carrying multiplicity.
  *
  * `u_0 = passes` propagated BACKWARDS is what the recurrence computes, so `u_j(s)` is the number of
@@ -535,6 +566,7 @@ const perSourceWalkCount = (
   const { order, idx, off, nbr } = tables;
   const { min, max, passes } = spec;
   const weighed = spec.byLength === true;
+  const holds = slotPasses(order, spec);
   let work = 0;
   let total = 0;
 
@@ -568,7 +600,7 @@ const perSourceWalkCount = (
 
       if (len >= min) {
         for (const [v, c] of frontier) {
-          if (passes(order[v])) {
+          if (holds(v)) {
             total += weighed ? c * len : c;
           }
         }
@@ -611,6 +643,7 @@ const perSourceTrailCount = (
   const { order, idx, off, nbr } = tables;
   const { min, max, passes } = spec;
   const weighed = spec.byLength === true;
+  const holds = slotPasses(order, spec);
   const used = new Set<number>();
   let work = 0;
   let total = 0;
@@ -621,7 +654,7 @@ const perSourceTrailCount = (
       return;
     }
 
-    if (len >= 1 && len >= min && passes(order[v])) {
+    if (len >= 1 && len >= min && holds(v)) {
       total += weighed ? len : 1;
     }
 
