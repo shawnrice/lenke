@@ -135,9 +135,11 @@ describe('item 2628: every member of the admission set, pinned', () => {
     // A constant argument and an inline far constraint are the other two ways down to this rung. Item 3239: a FLOAT
     // constant, because an integer `sum(1)` is now rewritten to `1 * count(*)` and answered by the count rungs.
     expect(routes('MATCH (a:L)-[:R]->(b:L) RETURN sum(0.5) AS r')).toEqual(['hopAggregate']);
-    expect(routes("MATCH (a:L)-[:R]->(b:L {k: 'c'}) RETURN avg(b.n) AS r")).toEqual([
-      'hopAggregate',
-    ]);
+    // Item 3366: an inline FAR constraint is no longer a way down to this rung: `liftFarFilters` lifts it into the
+    // clause WHERE, and it routes exactly as its clause twin does.
+    expect(routes("MATCH (a:L)-[:R]->(b:L {k: 'c'}) RETURN avg(b.n) AS r")).toEqual(
+      routes("MATCH (a:L)-[:R]->(b:L) WHERE b.k = 'c' RETURN avg(b.n) AS r"),
+    );
   });
 
   test('the four ORDER-SENSITIVE members are live on the plain shape', () => {

@@ -134151,6 +134151,91 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3366: SHIPPED (~8x count, ~2.3x grouped, ~8x on census N15; TS GQL; an equivalent-spelling gap) — `liftFarFilters`, the FAR-node twin of item 778's `liftStartProps`: a non-optional single-pattern MATCH's last node's inline map and element `WHERE` become the clause `WHERE`, so the far-filtered rungs take every spelling: `MATCH (a:Q)-[:E]->(b {k: 3}) RETURN count(*)` 109.5-112.7 ms -> 12.9-13.4, `(b WHERE b.k = 3)` 111-113 -> 15.4-15.7, the grouped form 184 -> 81, and census N15 `OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(b)` 89-94 -> 11.4-12.1, at 200,000 vertices / fanout 8
+
+### THE GAP
+
+Item 778 lifted START-node inline properties and recorded that the far node "has no such problem" (`closedFarPred`
+pushes a far inline predicate into the hop projection's walk). That held for the ROW projection, but not for the
+COUNT / grouped rungs, which gate on a clause `WHERE`:
+
+| Spelling            | Count     |
+| ------------------- | --------- |
+| far inline `{k: 3}` | 79-113 ms |
+| far element `WHERE` | 56-113 ms |
+| clause `WHERE`      | 11-16 ms  |
+
+N15, the OPTIONAL form, reached the same shape through `unoptionalizeForAggregate`, and stopped there.
+
+### THE RULES (each a case where the lifted form would not mean the same)
+
+- **NON-OPTIONAL only.** An OPTIONAL clause's `WHERE` placement is item 2638's open owner question. N15 is reached
+  AFTER `unoptionalizeForAggregate` has already cleared `optional`.
+- **ONE pattern, no clause `WHERE`, no path variable, an unquantified last hop.** A clause that already has a `WHERE`
+  would need an `AND` whose operand order carries items 258/259's contract, which is `liftStartProps`' refusal and
+  reason.
+- **Inline values follow `liftStartProps`' rule.** A non-null literal or a synthetic auto-parameter lifts. A caller's
+  `$p` or a `null` stays inline, because `{k: null}` is IS NULL (item 260), and the test pins both, `$p = null`
+  included.
+- **The element `WHERE` is a plain conjunct.** In a single-pattern non-optional match both forms filter the same row.
+
+### TWO ROUTE PINS UPDATED, AND WHY
+
+- `hop2-projection.test.ts` pinned `(c {id: 'c'})` as declining `hop2Projection`.
+- `hop-aggregate-admission-2628.test.ts` pinned `(b:L {k: 'c'})` + `avg` as reaching `hopAggregate`.
+
+Both pinned the OLD spelling gap. Probed: each inline spelling now routes EXACTLY as its clause twin does
+(`hop2Projection` / `chainFoldLevels`). That is the equivalent-spelling property, and `hop2-projection`'s own comment
+already welcomed it for the start node ("the equivalent-spelling property … working in the right direction"). Each is
+now pinned as route AGREEMENT with the clause twin.
+
+### TEETH (`lift-far-filters.test.ts`, new, 8 tests; `rewrite-passes.test.ts` now 40 names)
+
+- Six shapes × four spellings agree as multisets:
+  - inline, element `WHERE`, clause `WHERE`;
+  - a labelled far map;
+  - a two-key map plus element `WHERE`.
+- The six shapes:
+  - a count;
+  - rows;
+  - a grouped count;
+  - two hops with the far filter on the `F` hop;
+  - the OPTIONAL `count(b)`;
+  - a sum.
+- Non-vacuity: the filter filters; `{k: null}` = `IS NULL` = `{k: $p}` with `p = null`.
+- The pass unit-tested to refuse seven forms:
+  - OPTIONAL;
+  - an existing clause `WHERE`;
+  - a user `$p`;
+  - `null`;
+  - a quantifier;
+  - a path variable;
+  - no filter.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| OPTIONAL admitted           | 1        |
+| a user param admitted       | 2        |
+| a null literal admitted     | 2        |
+| the element `WHERE` dropped | 6        |
+| the pass unwired            | 2        |
+
+### MEASURED (census fixture, median of 3, two rounds; PRE = HEAD's rewrites.ts)
+
+```text
+                                       PRE            POST
+    far inline count                   112.7 109.5    12.9  13.4
+    far element WHERE count            113.4 111.1    15.7  15.4
+    far inline rows                     78.2  77.8    75.3  79.1   (row projection: unchanged)
+    far inline grouped                 184.1 184.6    81.9  80.8
+    2-hop far inline count              24.4  34.9    26.0  24.7
+    N15 OPTIONAL element count(b)       88.7  94.1    12.1  11.4
+    ctl far clause count                13.0  14.8    12.8  10.7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10225 / 0; gremlin 9507 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3365: SHIPPED (~27x, TS GQL; an equivalent-spelling gap in the PASS ORDER) + GQL census batch N — item 2923's `size(collect(x))` -> `count(x)` pass also runs EARLY, just before `boundVarCountAsStar` (`normalizeSizeOfCollectEarly` in `PASSES`): `MATCH (a:Q)-[:E]->(b) WITH a, size(collect(b)) AS d RETURN max(d)` 277.6-285.8 ms -> 10.5-10.6, level with `WITH a, count(b)`'s 11, at 200,000 vertices / fanout 8. Census row N12
 
 ### THE GAP WAS THE ORDER, NOT THE PASS

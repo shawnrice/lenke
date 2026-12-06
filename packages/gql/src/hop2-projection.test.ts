@@ -358,7 +358,11 @@ describe('the rung declines what it must — and the answer stays right', () => 
      */
     declines("MATCH (a:L {id: 'a'})-[:R]->(b)-[:R]->(c) RETURN c.k AS k");
     declines("MATCH (a:L)-[:R]->(b {id: 'b'})-[:R]->(c) RETURN c.k AS k");
-    declines("MATCH (a:L)-[:R]->(b)-[:R]->(c {id: 'c'}) RETURN c.k AS k");
+    // Item 3366: the FAR node's inline map is now lifted too (`liftFarFilters`), so it routes exactly as its clause
+    // twin does — the equivalent-spelling property, asserted as route agreement rather than as a decline.
+    expect(routes("MATCH (a:L)-[:R]->(b)-[:R]->(c {id: 'c'}) RETURN c.k AS k")).toEqual(
+      routes("MATCH (a:L)-[:R]->(b)-[:R]->(c) WHERE c.id = 'c' RETURN c.k AS k"),
+    );
     declines('MATCH (a:L)-[:R]->(b WHERE b.k > 1)-[:R]->(c) RETURN c.k AS k');
     declines('MATCH (a:L)-[:R {w: 1}]->(b)-[:R]->(c) RETURN c.k AS k');
   });

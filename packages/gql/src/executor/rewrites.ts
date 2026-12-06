@@ -2021,6 +2021,78 @@ export const liftStartProps = (clauses: readonly Clause[]): readonly Clause[] =>
       where: conjuncts.length === 1 ? conjuncts[0] : { kind: 'and', items: conjuncts },
     };
   });
+/**
+ * Item 3366: the FAR-node twin of `liftStartProps`. `MATCH (a:Q)-[:E]->(b {k: 3}) RETURN count(*)` and
+ * `MATCH (a:Q)-[:E]->(b WHERE b.k = 3) RETURN count(*)` read 79 and 56 ms against the clause spelling's 16 (200,000
+ * vertices / fanout 8): the far-filtered count rungs gate on a CLAUSE `WHERE` reading the far node.
+ *
+ * For a NON-OPTIONAL clause of ONE pattern with no clause `WHERE` and no path variable, whose last segment is a plain
+ * (unquantified) hop: the last node's inline properties (under `liftStartProps`' rule: a non-null literal or a
+ * synthetic auto-parameter, never a caller's `$p`, which could be the null that means IS NULL) and its element `WHERE`
+ * become the clause `WHERE`, in that order. In a non-optional single-pattern match both are filters on the same row, so
+ * the conjunction keeps every answer. An OPTIONAL clause is left alone (its `WHERE` placement is item 2638's open
+ * question).
+ */
+export const liftFarFilters = (clauses: readonly Clause[]): readonly Clause[] => {
+  let changed = false;
+  const out = clauses.map((c): Clause => {
+    if (c.kind !== 'match' || c.optional || c.where !== undefined || c.patterns.length !== 1) {
+      return c;
+    }
+
+    const [pattern] = c.patterns;
+    const last = pattern.segments.at(-1);
+    const far = last?.node;
+    const name = far?.variable;
+    const props = far?.properties ?? [];
+
+    if (
+      last === undefined ||
+      far === undefined ||
+      name === undefined ||
+      pattern.pathVar !== undefined ||
+      last.rel.quantifier !== undefined ||
+      (props.length === 0 && far.where === undefined) ||
+      !props.every(
+        (pc) =>
+          (pc.value.kind === 'lit' && pc.value.value !== null) ||
+          (pc.value.kind === 'param' && isSyntheticParam(pc.value.name)),
+      )
+    ) {
+      return c;
+    }
+
+    const conjuncts: Expr[] = props.map((pc) => ({
+      kind: 'compare',
+      op: '=',
+      left: { kind: 'prop', variable: name, key: pc.key },
+      right: pc.value,
+    }));
+
+    if (far.where !== undefined) {
+      conjuncts.push(far.where);
+    }
+
+    changed = true;
+
+    return {
+      ...c,
+      patterns: [
+        {
+          ...pattern,
+          segments: [
+            ...pattern.segments.slice(0, -1),
+            { ...last, node: { ...far, properties: undefined, where: undefined } },
+          ],
+        },
+      ],
+      where: conjuncts.length === 1 ? conjuncts[0] : { kind: 'and', items: conjuncts },
+    };
+  });
+
+  return changed ? out : clauses;
+};
+
 const fuseAnchorThenHop = (clauses: readonly Clause[]): readonly Clause[] => {
   const out: Clause[] = [];
 
@@ -3479,6 +3551,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // pattern's start is the anchor's, and an anchor written `MATCH (a:P {k: 5})` carries exactly the
   // inline property this lifts (item 778).
   liftStartProps,
+  // Item 3366: the far-node twin, AFTER `liftStartProps` (which refuses a clause that already has a `WHERE`).
+  liftFarFilters,
 ];
 
 /**
