@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3331: CLOSED, NOT BUILT (TS GQL) — census row K4, `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 5` (38-47 ms at 200,000 vertices / fanout 8), has NO spelling gap and already beats a hand-written loop. GQL census batch K is CLOSED with it
+
+### NO SPELLING GAP
+
+```text
+    RETURN a.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 5   38.4 ms
+    RETURN a.k AS k, avg(b.n) AS m                           35.9      (unordered)
+    RETURN a.k AS k, avg(b.n) AS m ORDER BY k LIMIT 5        41.9      (paged on the key)
+    RETURN a.k AS k, sum(b.n) AS m                           36.3
+```
+
+The page costs only its sort over 98 groups. Pruning starts cannot help a page ordered BY THE AGGREGATE: every group is
+needed to rank them. `avg` also faults on a string, so every group must be evaluated anyway (item 3313).
+
+### ALREADY BELOW A HAND LOOP
+
+A hand loop runs over the same 400,000 `E` edges: per start, it sums the far `n` and adds it to the start key's slot.
+It measured 63.8 ms against the engine's 40.0. The engine's level fold with the CSR beats the naive loop, so there is no
+lever left in the walk.
+
+### BATCH K, CLOSED
+
+| Row                                               | Result                   |
+| ------------------------------------------------- | ------------------------ |
+| K7                                                | 126 -> 15 (item 3326)    |
+| K8                                                | 71 -> 14 (item 3327)     |
+| K12                                               | 66 -> 6 (item 3329)      |
+| required labelled grouped count, found on the way | 21 -> 9 (item 3328)      |
+| K9                                                | at the floor (item 3330) |
+| K4                                                | here                     |
+| the remaining rows                                | 12-26 ms                 |
+
+The wrong answer item 3326 surfaced and fixed (item 2887's compaction under a wide DISTINCT) came out of this batch.
+
+No code change.
+
 ## Item 3330: CLOSED AT THE FLOOR, NOT BUILT (TS GQL) — census row K9, `MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*) AS c` (59.7 ms at 200,000 vertices / fanout 8, answered by `chainGroupedFoldLevels`), is already at a hand-written loop's floor: 58.5 ms for the same walk, `propOf(e, 'w')` and the engine's `groupIndex().bump`
 
 ### THE FLOOR
