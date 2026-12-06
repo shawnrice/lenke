@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3407: SHIPPED (~43x / ~27x, TS GQL) — item 2997's MIDDLE-node fold (`detectChainMiddleFold`) takes a WHERE reading only the START, as a per-start keep on its prefix walk (`startOnlyGate` -> `levelWalk`'s `startKeep`). Census Q14 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT b)` 657-665 ms -> 15, and `… WHERE a.k < 50 RETURN sum(b.n)` 576-593 -> 21, at 200,000 vertices / fanout 8 (census batch Q, new)
+
+### HOW IT WAS FOUND
+
+GQL census batch Q (16 rows; `gql-census-3234.ts`) covers:
+
+- edge filters under min / avg / grouping;
+- inbound and mixed-direction chains;
+- filtered two-hop pages;
+- `collect` / `size`;
+- DISTINCT over a gated start.
+
+Q14 stood out: the ungated twin read 14 ms through `chainFoldLevels`, the `EXISTS` spelling 44, and the gated query
+675, the general matcher, with no rung claiming it. The fold required `m.where === undefined`.
+
+### THE CHANGE
+
+A start-only clause WHERE (an inline start WHERE arrives as one through item 3390's lift) is admitted when:
+
+- every free variable is the start's;
+- it cannot raise (`predicateCannotRaise`). The general path evaluates it only for a start with a complete walk, which
+  a per-start keep does not know.
+
+It gates the PREFIX walk's seeds, which is item 2936's existing `startKeep` hook. The suffix walk is unchanged.
+
+### TEETH (`chain-middle-start-gate.test.ts`, new, 7 tests; plus the 42 middle-fold tests)
+
+- Four clause-gated chains, each pinned at the detector and checked against the read-path-variable oracle:
+  - `count(DISTINCT b)`;
+  - `sum(b.n)` behind an IS NULL gate;
+  - `min(b.k)` over a labelled middle with an AND gate;
+  - a THREE-hop chain with the middle at position 2.
+- The inline spelling, pinned to the `chainFoldLevels` slot.
+- Declines, each still answering or raising as the oracle does: a WHERE on the middle, a cross-variable comparison,
+  a CAST that can raise.
+- Non-vacuity.
+
+| Mutant                           | Failures |
+| -------------------------------- | -------- |
+| the gate not applied             | 4        |
+| the raise guard dropped          | 2        |
+| the other-variable guard dropped | 3        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; each arm asserted by `grep -c`)
+
+```text
+              Q14     SUM     ctl (ungated, unchanged)
+    PRE      656.6   593.2   12.5
+    POST      14.9    21.5   12.2
+    PRE      664.6   576.1   12.3
+    POST      15.4    21.4   12.4
+```
+
+Batch Q, the rest (median of 3, as first read): Q8 199 (two-hop page on a far key, gated start), Q13 197 (grouped by
+start, max far, edge filter), Q7 154, Q12 146, Q15 134, Q2 111, Q4 110, Q11 102, Q9 94, Q1 88, Q3 77, Q10 66, Q16 21,
+Q5 9, Q6 8. All are OPEN, unpriced.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10361 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3406: SHIPPED (1.35-1.7x, TS GQL) — a one-hop `RETURN … ORDER BY <keys> [SKIP s] LIMIT k` over a GATED start (a node `WHERE`, inline properties, or a clause `WHERE` reading the start) streams as a top-k (`detectHopStreamPage`, `hop-stream-page.ts`, in the `chainStarCount` slot after item 3307's page): census P5 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN b.n AS x ORDER BY b.k LIMIT 5` 57 ms -> 40-44, at 200,000 vertices / fanout 8
 
 ### WHERE IT FELL

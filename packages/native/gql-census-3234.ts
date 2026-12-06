@@ -37,6 +37,59 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3407: census batch Q (edge filters under other aggregates and groupings, inbound / mixed chains, gated pages).
+  ['Q1 edge-filtered hop min far', 'MATCH (a:Q)-[e:E]->(b) WHERE e.w = 2 RETURN min(b.n) AS m'],
+  ['Q2 edge-filtered hop avg edge', 'MATCH (a:Q)-[e:E]->(b) WHERE b.k < 20 RETURN avg(e.w) AS m'],
+  [
+    'Q3 edge-filtered hop grouped by start',
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w < 2 RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'Q4 edge-filtered hop grouped by far',
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w < 2 RETURN b.k AS k, count(*) AS c',
+  ],
+  ['Q5 inbound 2-hop count', 'MATCH (a:Q)<-[:E]-(b)<-[:E]-(c) RETURN count(*) AS c'],
+  ['Q6 mixed-direction 2-hop count', 'MATCH (a:Q)-[:E]->(b)<-[:F]-(c) RETURN count(*) AS c'],
+  [
+    'Q7 both edges filtered 2-hop count',
+    'MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w = 1 AND s.w = 2 RETURN count(*) AS c',
+  ],
+  [
+    'Q8 2-hop page far key, gated start',
+    'MATCH (a:Q WHERE a.k < 10)-[:E]->(b)-[:E]->(c) RETURN c.n AS x ORDER BY c.k DESC LIMIT 5',
+  ],
+  [
+    'Q9 edge-filtered hop page',
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w = 4 RETURN b.n AS x ORDER BY b.n DESC LIMIT 5',
+  ],
+  [
+    'Q10 collect size over filtered hop',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) WITH a, collect(b.n) AS xs RETURN sum(size(xs)) AS s',
+  ],
+  [
+    'Q11 DISTINCT far rows, gated start',
+    'MATCH (a:Q WHERE a.k < 20)-[:E]->(b) RETURN DISTINCT b.k AS k',
+  ],
+  [
+    'Q12 edge-filtered hop sum far by label',
+    'MATCH (a:P)-[e:F]->(b:Q) WHERE e.w > 2 RETURN sum(b.n) AS s',
+  ],
+  [
+    'Q13 grouped by start, max far, edge filter',
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w <> 0 RETURN a.k AS k, max(b.n) AS m',
+  ],
+  [
+    'Q14 2-hop DISTINCT middle count, gated',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT b) AS c',
+  ],
+  [
+    'Q15 edge prop CASE sum',
+    'MATCH (a:Q)-[e:E]->(b) RETURN sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END) AS s',
+  ],
+  [
+    'Q16 hop count with far IN list',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 5, 9, 33] RETURN count(*) AS c',
+  ],
   // Item 3390: census batch P (GQL twins of items 3374-3389's start-gated Gremlin shapes).
   [
     'P1 start-filtered 2-hop count',

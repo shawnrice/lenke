@@ -4295,6 +4295,22 @@ export const detectLastHopPairCount = (
  * engine's own compiled `=`. Each key is evaluated only for a vertex some counted walk binds (a start with a middle
  * that has an end, and vice versa), the vertices the general path evaluates it on.
  */
+/** Item 3407: a WHERE as a compiled START gate — `undefined` for none, `null` when it reads more than the start or can raise. */
+const startOnlyGate = (
+  where: Expr | undefined,
+  startVar: string | undefined,
+): CompiledExpr | undefined | null => {
+  if (where === undefined) {
+    return undefined;
+  }
+
+  return startVar !== undefined &&
+    [...freePredicateVars(where)].every((v) => v === startVar) &&
+    predicateCannotRaise(where)
+    ? compileExpr(where)
+    : null;
+};
+
 /**
  * Item 2997: `MATCH <plain chain> RETURN <one aggregate reading only a MIDDLE node>` — `count(DISTINCT b)`, `sum(b.n)`,
  * `min(b.k)`. Every walk binds the middle variable at its position `at`, so the multiset of its values is each vertex
@@ -4314,7 +4330,16 @@ export const detectChainMiddleFold = (
   }
 
   const { first: m, ret, cret } = twoClause;
-  const shape = m.kind === 'match' && m.where === undefined ? chainShapeOf(m, 2) : null;
+  // Item 3407: a WHERE reading only the START gates the prefix walk's starts (`startKeep`), when it cannot raise: the
+  // general path evaluates it only for a start with a complete walk, which a per-start keep does not know.
+  const shape = m.kind === 'match' ? chainShapeOf(withoutWhere(m), 2) : null;
+  const startVar = shape?.pattern.start.variable;
+  const startGate = startOnlyGate(m.kind === 'match' ? m.where : undefined, startVar);
+
+  if (startGate === null) {
+    return null;
+  }
+
   const [item] = ret.projection.items;
   const agg = item?.expr;
 
@@ -4363,7 +4388,12 @@ export const detectChainMiddleFold = (
   const outName = cret.projection.items[0].name;
 
   return (graph: Graph, params: Params) => {
-    const { u: prefix, order } = levelWalk(graph, levels.slice(0, at), startLabel);
+    const { u: prefix, order } = levelWalk(
+      graph,
+      levels.slice(0, at),
+      startLabel,
+      startKeepOf(startGate, startVar, params, graph),
+    );
     // No label at the suffix's own start: the PREFIX walk already masks position `at` by its label, so a vertex
     // failing it has prefix 0 (passing it here too was a surviving mutant, i.e. redundant).
     const suffix = walksFromStart(graph, levels.slice(at), undefined).f;
