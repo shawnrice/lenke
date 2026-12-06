@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3368: CLOSED, NOT BUILT (TS GQL) — census row N11 (`RETURN count(DISTINCT [a.k, b.k])`, one hop, 49 ms) has no spelling gap and runs on item 3056's `oneHopKeyPairs`, which already memoizes each key per vertex; GQL census batch N is CLOSED
+
+### THE SPELLINGS AGREE (bun, census fixture, median of 3)
+
+| Spelling                                                             | Time    |
+| -------------------------------------------------------------------- | ------- |
+| `count(DISTINCT [a.k, b.k])` (item 3026 rewrites it to the next row) | 48.9 ms |
+| `WITH DISTINCT a.k, b.k RETURN count(*)`                             | 50.9 ms |
+| `RETURN DISTINCT a.k, b.k` (5,239 rows)                              | 44.2 ms |
+| one key, `count(DISTINCT b.k)`                                       | 14.2 ms |
+
+### WHERE THE TIME IS (node, 20 runs)
+
+| Frame            | Self  |
+| ---------------- | ----- |
+| `propOf`         | 45.3% |
+| `get properties` | 21.1% |
+| `oneHopKeyPairs` | 19.0% |
+
+The rung already computes each key ONCE PER VERTEX (`farId` memo, and the start key once per start with a qualifying
+edge), and packs a pair into one number in a `Set`. So the property reads are ~66,667 starts plus ~170,000 distinct
+reached far vertices, each through the compiled key expression. A naive string-keyed hand loop over the same edges reads
+140 ms, so the engine is already ~2.6x under it.
+
+A direct property read in place of the compiled expression might save 15-20 ms of 49. That is a special case in a
+generic key path, for under the noise floor of a whole-row change. Not built.
+
+### BATCH N, CLOSED
+
+| Row                | Result                                                |
+| ------------------ | ----------------------------------------------------- |
+| N12                | 280 -> 11 (item 3365: the early `size(collect)` pass) |
+| N15                | 91 -> 12 (item 3366: `liftFarFilters`)                |
+| N16                | 63 -> 18 (item 3367: `foldPassThroughWithFilter`)     |
+| N11                | here                                                  |
+| N4, N9             | mis-written rows                                      |
+| the remaining rows | 9-28 ms                                               |
+
+No code change.
+
 ## Item 3367: SHIPPED (~3.4x, TS GQL; an equivalent-spelling gap) — `foldPassThroughWithFilter`: a WITH that would pass through but for its `WHERE` hands the filter to the preceding non-optional MATCH (as `existing AND moved`), leaving a bare WITH for item 2203's `dropPassThroughWith`: `MATCH (a:Q) WITH a WHERE a.k < 10 MATCH (a)-[:E]->(b) RETURN sum(b.n)` 62.6-63.6 ms -> 17.9-18.8, at 200,000 vertices / fanout 8. Census row N16
 
 ### THE GAP
