@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3386: SHIPPED (~10-17x, TS Gremlin) — two per-vertex walk rungs take vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard), through `denseWeights` / `walkWeights`' start test: `localLimitCountWalk` (item 3290) `hasLabel(Q).has(k, lt(50)).out(E).local(out(E).limit(2)).count()` 358-361 ms -> 21-22, and `propertyCountWalk` (item 3284) `….out(E).properties().count()` 100-103 -> 9.7-10.6, at 200,000 vertices / fanout 8
+
+The two rungs had IDENTICAL head / hop parsing (`at === head.next ? undefined : hopsOf(plan, head.next, at)`), and both
+need at least one hop, so there is no zero-hop branch to gate. One edit was applied to each.
+
+### TEETH (`per-vertex-walk-start-gates.test.ts`, new, 44 tests)
+
+- Two heads × five gate forms × four tails (two per rung), against the `identity()`-before-the-gates oracle (both rungs
+  asserted to decline). The tails:
+  - `out.local(out.limit(2))`;
+  - `in.out.local(in.limit(1))`;
+  - `out.properties()`;
+  - `out.out.values(k, s)`.
+- The fixture has a missing `k` and a stored-null `s`.
+- Non-vacuity.
+- The `walkWeights` fallback for both rungs.
+- The indexed gate declines and answers the same.
+- A gated start with no hop still declines.
+
+| Mutant                                | Failures       |
+| ------------------------------------- | -------------- |
+| dense drops the start test, per rung  | 20 / 20        |
+| walk drops it, per rung               | 1 / 1          |
+| the `at === start.from` guard removed | 0 (equivalent) |
+
+The guard mutant is EQUIVALENT: `hopsOf` returns `undefined` for an empty range on its own, so the guard only states
+the intent.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                                    | PRE          | POST       |
+| ---------------------------------------- | ------------ | ---------- |
+| gL gated `out.local(out.limit(2)).count` | 360.7, 357.5 | 22.3, 21.1 |
+| uL ungated, the same                     | 17.0, 16.5   | 16.8, 16.5 |
+| gP gated `out.properties.count`          | 103.1, 100.4 | 10.6, 9.7  |
+| uP ungated, the same                     | 7.2, 7.5     | 7.3, 7.0   |
+
+STILL OPEN from item 3382's screen:
+
+| Rung                    | Gated | Ungated |
+| ----------------------- | ----- | ------- |
+| `chooseConstantSum`     | 129   | 12      |
+| `tagNeqCount`           | 76    | 15      |
+| `coalesceHopReduce`     | 49    | 16      |
+| `optionalFilteredCount` | 31    | 11      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 10100 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3385: SHIPPED (~13-20x, TS Gremlin) — item 3292's `gatedWalkCount` (a vertex gate BETWEEN hops) takes vertex GATES on the starts too (item 3377's `startGatesOf`, with the index-seek guard), as `denseWeights`' start test. This was the real refusal behind item 3382's 457 ms `choose` row: `hasLabel(Q).has(k, lt(50)).out(E).choose(has(k), out(E), in(E)).count()` 456-463 ms -> 33.6-35.1, and its branch `….out(E).has(k).out(E).count()` 312-323 -> 16.0-16.6, at 200,000 vertices / fanout 8
 
 ### FINDING THE RUNG

@@ -9,7 +9,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
-import { hopsOf, walkWeights } from './element-group-count.js';
+import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { vertexDegreeOf } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -17,6 +17,8 @@ type DenseWeights = (
   graph: Graph,
   label: string | undefined,
   hops: NonNullable<ReturnType<typeof hopsOf>>,
+  gates?: undefined,
+  startTest?: (v: Vertex) => boolean,
 ) => { vtx: readonly Vertex[]; ways: Float64Array } | undefined;
 
 const COUNT: Step = { kind: 'count' };
@@ -56,7 +58,10 @@ export const localLimitCountWalk = (
 
   const degree = vertexDegreeOf({ ...local.plan, steps: [hop, COUNT] }, graph);
   const at = steps.length - 2;
-  const hops = at === head.next ? undefined : hopsOf(plan, head.next, at);
+  // Item 3386: vertex GATES on the starts (item 3377's `startGatesOf`, declining an index-seekable one).
+  const start = startGatesOf(plan, head.next, graph);
+  const hops = start === undefined || at === start.from ? undefined : hopsOf(plan, start.from, at);
+  const startTest = start?.startTest;
 
   if (degree === undefined || hops === undefined || hops.length === 0) {
     return undefined;
@@ -64,11 +69,11 @@ export const localLimitCountWalk = (
 
   const cap = take.n;
   const per = (v: Vertex): number => Math.min(cap, degree(v) ?? Number.NaN);
-  const dense = denseWeights(graph, head.label, hops);
+  const dense = denseWeights(graph, head.label, hops, undefined, startTest);
   let total = 0;
 
   if (dense === undefined) {
-    for (const [v, w] of walkWeights(graph, head.label, hops)) {
+    for (const [v, w] of walkWeights(graph, head.label, hops, startTest)) {
       total += w * per(v);
     }
   } else {
