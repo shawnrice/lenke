@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3388: SHIPPED (14-50x, TS Gremlin) — item 3261's `tagNeqCount` (`<hops>.as(a).<hop>.where(neq(a)).count()`, the hop minus self-loops) takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard) on its zero-hop and walked paths. Results at 200,000 vertices / fanout 8: zero-hop `hasLabel(Q).has(k, lt(50)).as(a).out(E).where(neq(a)).count()` 68-69 ms -> 4.8; the one-hop `….out(E).as(a).out(E).where(neq(a)).count()` 582-596 -> 11.6-12.0
+
+THE ONE-HOP ROW WAS THE BIGGER GAP, and item 3382's screen did not price it: 590 ms against the ungated 8. The rung's
+body was over the complexity cap with the gates added, so the gate-and-hop parse (`gatedHops`) and the weighted sum
+(`weightedSum`) became helpers.
+
+### TEETH (`tag-neq-start-gates.test.ts`, new, 43 tests)
+
+- Two heads × five gate forms × four tails, against the `identity()`-before-the-gates oracle (asserted to decline). The
+  tails:
+  - zero-hop `as.out.where(neq)`;
+  - zero-hop `as.both.where(neq)`;
+  - `out.as.in.where(neq)`;
+  - `in.out.as.out.where(neq)`.
+- The fixture has self-loops, which the shape subtracts.
+- Non-vacuity on every tail.
+- The `walkWeights` fallback.
+- The indexed gate declines and answers the same.
+
+| Mutant                                      | Failures |
+| ------------------------------------------- | -------- |
+| zero-hop drops the start test (in the loop) | 20       |
+| zero-hop drops it (the parse)               | 20       |
+| dense drops it                              | 20       |
+| walk drops it                               | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape               | PRE          | POST       |
+| ------------------- | ------------ | ---------- |
+| gZ gated zero-hop   | 69.4, 68.1   | 4.8, 4.8   |
+| uZ ungated zero-hop | 12.0, 11.6   | 11.2, 10.8 |
+| gW gated one-hop    | 582.1, 595.7 | 12.0, 11.6 |
+| uW ungated one-hop  | 8.1, 8.6     | 8.1, 8.4   |
+
+STILL OPEN from item 3382's screen:
+
+| Rung                    | Gated | Ungated |
+| ----------------------- | ----- | ------- |
+| `coalesceHopReduce`     | 49    | 16      |
+| `optionalFilteredCount` | 31    | 11      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 10188 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3387: SHIPPED (~8-9x, TS Gremlin) — item 3225's `chooseArmSum` takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard) on its dense, zero-hop and ordered-walk paths; `orderedWalkWeights` gains an optional start test that it passes to both builders. Results at 200,000 vertices / fanout 8: `hasLabel(Q).has(k, lt(50)).out(E).choose(has(k), constant(1), constant(2)).sum()` 124-128 ms -> 13-16; `….choose(has(k), values(n), constant(0)).sum()` 131 -> 14-16
 
 Item 3382's screen named `chooseConstantSum` for this row. That rung is ZERO-HOP only, and its gated zero-hop form

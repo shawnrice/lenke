@@ -17,7 +17,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
-import { hopsOf, walkWeights } from './element-group-count.js';
+import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -25,6 +25,8 @@ type DenseWeights = (
   graph: Graph,
   label: string | undefined,
   hops: NonNullable<ReturnType<typeof hopsOf>>,
+  gates?: undefined,
+  startTest?: (v: Vertex) => boolean,
 ) => { vtx: readonly Vertex[]; ways: Float64Array } | undefined;
 
 /** How many results of the hop from `v` are not `v` itself. */
@@ -102,40 +104,88 @@ export const tagNeqCount = (
     return undefined;
   }
 
-  const tagAt = steps.length - 4;
-  const hops = head.next === tagAt ? [] : hopsOf(plan, head.next, tagAt);
+  const parsed = gatedHops(plan, head.next, steps.length - 4, graph);
 
-  if (hops === undefined) {
+  if (parsed === undefined) {
     return undefined;
   }
 
-  const per = nonSelfCount(hop.kind, hop.labels, graph);
+  const total = weightedSum(
+    graph,
+    head.label,
+    parsed,
+    nonSelfCount(hop.kind, hop.labels, graph),
+    denseWeights,
+  );
+
+  return Number.isSafeInteger(total) ? [total] : undefined;
+};
+
+type Gated = {
+  readonly hops: NonNullable<ReturnType<typeof hopsOf>> | [];
+  readonly startTest: ((v: Vertex) => boolean) | undefined;
+};
+
+/**
+ * Item 3388: the hops between the head and the tag, after any vertex GATES on the starts (item 3377's `startGatesOf`,
+ * declining an index-seekable one). `hasLabel(Q).has(k, lt(50)).as(a).out(E).where(neq(a)).count()` read 76 ms at
+ * 200,000 vertices / fanout 8, against the ungated 15.
+ */
+const gatedHops = (plan: Plan, next: number, tagAt: number, graph: Graph): Gated | undefined => {
+  const start = startGatesOf(plan, next, graph);
+
+  if (start === undefined) {
+    return undefined;
+  }
+
+  if (start.from === tagAt) {
+    return { hops: [], startTest: start.startTest };
+  }
+
+  const hops = hopsOf(plan, start.from, tagAt);
+
+  return hops === undefined ? undefined : { hops, startTest: start.startTest };
+};
+
+/** Σ over the passing starts (zero hops) or the reached vertices (walk-weighted) of `per(v)`. */
+const weightedSum = (
+  graph: Graph,
+  label: string | undefined,
+  { hops, startTest }: Gated,
+  per: (v: Vertex) => number,
+  denseWeights: DenseWeights,
+): number => {
   let total = 0;
 
   if (hops.length === 0) {
-    const starts =
-      head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
+    const starts = label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? []);
 
     for (const v of starts) {
-      total += per(v);
+      if (startTest === undefined || startTest(v)) {
+        total += per(v);
+      }
     }
-  } else {
-    const dense = denseWeights(graph, head.label, hops);
 
-    if (dense === undefined) {
-      for (const [v, w] of walkWeights(graph, head.label, hops)) {
-        total += w * per(v);
-      }
-    } else {
-      const { vtx, ways } = dense;
+    return total;
+  }
 
-      for (let slot = 0; slot < vtx.length; slot += 1) {
-        if (ways[slot] !== 0) {
-          total += ways[slot] * per(vtx[slot]);
-        }
-      }
+  const dense = denseWeights(graph, label, hops, undefined, startTest);
+
+  if (dense === undefined) {
+    for (const [v, w] of walkWeights(graph, label, hops, startTest)) {
+      total += w * per(v);
+    }
+
+    return total;
+  }
+
+  const { vtx, ways } = dense;
+
+  for (let slot = 0; slot < vtx.length; slot += 1) {
+    if (ways[slot] !== 0) {
+      total += ways[slot] * per(vtx[slot]);
     }
   }
 
-  return Number.isSafeInteger(total) ? [total] : undefined;
+  return total;
 };
