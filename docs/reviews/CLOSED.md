@@ -134151,6 +134151,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3343: CLOSED, NOT BUILT (TS Gremlin) — census row AP4, `hasLabel(Q).out(E).groupCount().by(T.label)` (28-29 ms at 200,000 vertices / fanout 8), has NO spelling gap: it is the FASTEST of its siblings, each a walk-count fold over the reached vertices. Gremlin census batch AP is CLOSED with it
+
+### THE SIBLINGS
+
+| Spelling                         | Time    |
+| -------------------------------- | ------- |
+| `out().groupCount().by(T.label)` | 28.0 ms |
+| `out().label().groupCount()`     | 30.7 ms |
+| `out().groupCount().by(k)`       | 35.5 ms |
+| `out().groupCount()`, by element | 42.0 ms |
+
+All four read the reached vertices once, weighted by their walk counts. Nothing is left in the label form that its key
+twin does not also pay.
+
+### BATCH AP, CLOSED
+
+| Row                | Result                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| AP9                | 199 -> 15 (item 3340: the reachable set takes gates)                                  |
+| AP10               | 101 -> 56 (item 3341: a zero-hop labelled edge fold)                                  |
+| AP2                | 51 -> 0.1 (item 3342: an extremum `by` drops before a count)                          |
+| AP4                | no gap (here)                                                                         |
+| AP7 `simplePath()` | 1442, not a target (a fused simplePath walk is the user's DECLINED ruling, item 1466) |
+| the remaining rows | 7-20 ms                                                                               |
+
+No code change.
+
 ## Item 3342: SHIPPED (>500x, TS Gremlin) — items 3220 / 3222 / 3254's map-before-count pass admits a `project` `by(<vertex hops>.values(k).max())` (or `min()`) on a VERTEX frontier (`extremumBy`, `index.ts`): `hasLabel(Q).project(d, m).by(out(E).count()).by(out(E).values(n).max()).count()` 51.2 ms -> 0.1 (cold 271 -> 2.4), at 200,000 vertices / fanout 8. Census row AP2
 
 ### WHY THE COUNT IS UNCHANGED
