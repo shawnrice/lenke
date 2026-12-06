@@ -109,6 +109,87 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3359: census batch AT.
+  [
+    'AT1 hasLabel(Q).local(out().values(n).sum()).sum()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), sum())), sum()),
+  ],
+  [
+    'AT2 hasLabel(Q).flatMap(out().out()).count()',
+    () => t(V(), hasLabel('Q'), flatMap(t(out('E'), out('E'))), count()),
+  ],
+  [
+    'AT3 hasLabel(Q).coalesce(out().has(k, 3), constant(0)).count()',
+    () => t(V(), hasLabel('Q'), coalesce(t(out('E'), has('k', 3)), t(constant(0))), count()),
+  ],
+  [
+    'AT4 hasLabel(Q).union(out().values(n), in().values(n)).sum()',
+    () => t(V(), hasLabel('Q'), union(t(out('E'), values('n')), t(in_('E'), values('n'))), sum()),
+  ],
+  [
+    'AT5 hasLabel(Q).values(n).math(_ * 2).sum()',
+    () => t(V(), hasLabel('Q'), values('n'), math('_ * 2'), sum()),
+  ],
+  [
+    'AT6 hasLabel(Q).out().values(n).fold().unfold().count()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), fold(), unfold(), count()),
+  ],
+  [
+    'AT7 hasLabel(Q).aggregate(x).out().where(within(x)).count()',
+    () => t(V(), hasLabel('Q'), aggregate('x'), out('E'), where(within('x')), count()),
+  ],
+  [
+    'AT8 hasLabel(Q).out().values(n).order().tail(5)',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), order(), tail(5)),
+  ],
+  [
+    'AT9 hasLabel(Q).out().skip(1000).limit(10).values(n)',
+    () => t(V(), hasLabel('Q'), out('E'), skip(1000), limit(10), values('n')),
+  ],
+  [
+    'AT10 hasLabel(Q).choose(out().count().is(gt(5)), constant(1), constant(0)).sum()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        choose(t(out('E'), count(), is(gt(5))), t(constant(1)), t(constant(0))),
+        sum(),
+      ),
+  ],
+  [
+    'AT11 hasLabel(Q).project(a, b).by(n).by(out().values(n).sum()).select(b).sum()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), values('n'), sum())),
+        select('b'),
+        sum(),
+      ),
+  ],
+  [
+    'AT12 hasLabel(Q).out().groupCount().by(k).select(values).unfold().max()',
+    () =>
+      t(V(), hasLabel('Q'), out('E'), groupCount().by('k'), select(Column.values), unfold(), max()),
+  ],
+  [
+    'AT13 hasLabel(Q).local(out().limit(1)).values(n).sum()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), limit(1))), values('n'), sum()),
+  ],
+  [
+    'AT14 hasLabel(Q).out().range(0, 50000).dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), range(0, 50000), dedupe(), count()),
+  ],
+  [
+    'AT15 hasLabel(Q).where(out().out().has(k, 3)).count()',
+    () => t(V(), hasLabel('Q'), where(t(out('E'), out('E'), has('k', 3))), count()),
+  ],
+  [
+    'AT16 hasLabel(Q).out().values(n).mean()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), mean()),
+  ],
   // Item 3344: census batch AQ.
   [
     'AQ1 hasLabel(Q).out().values(n).order().limit(10)',

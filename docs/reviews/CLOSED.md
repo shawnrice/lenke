@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3359: SHIPPED (~60x warm, ~5.7x cold, TS Gremlin) + Gremlin census batch AT — a `where` / `filter` / `not` sub-plan of TWO hops or more with vertex gates is a per-vertex existence test from a BACKWARD mask pass over the CSR (`multiHopExistenceSlots`, new `multi-hop-existence.ts`; read by `vertexTestOf` and `slotTestOf`): `hasLabel(Q).where(out(E).out(E).has(k, 3)).count()` 1404-1424 ms -> 23.5-23.8 warm (cold 1362-1417 -> 243-247), at 200,000 vertices / fanout 8. Census row AT15
+
+### THE CHANGE
+
+`vertexTestOf` knew three one-hop sub-plans, and a two-hop one ran per traverser: it built every 2-hop walk from every
+start until one passed. The levels are bare hops, each followed by item 3155's vertex gates. The pass works backward:
+
+1. The LAST level's mask is its gates.
+2. Each earlier level's vertex passes when its own gates pass and some neighbour along the next hop is marked.
+3. The start level has no gates, since the sub-plan starts at the tested vertex.
+
+That is one O(E) pass per hop over the hop's typed table. Every chain table shares one slot numbering, so a mask from
+one hop indexes the next.
+
+Existence ignores order and duplicates, so the tables' per-type order, and a multi-label edge appended once per label,
+change nothing (item 3063's argument). A gate never raises on a vertex. One hop, a non-gate step, or a gate before the
+first hop declines.
+
+### TEETH (`multi-hop-existence.test.ts`, new, 14 tests)
+
+- Six chains × the plain and two-type-edge graphs × `where` and `not` × three heads (`V()`, `V().hasLabel(Q)`,
+  `V().out()`), with counts AND rows against an oracle with `identity()` after the first hop. The chains:
+  - `out.out.has`;
+  - `out.in.hasLabel`;
+  - `both.has(gt).out`;
+  - `out.out.out`;
+  - `out(E,F).hasNot.out(F)`;
+  - `in.has(lt).in.has(lt)`.
+- A route pin on each: the fused sub-plan takes the pass; the oracle declines it.
+- A non-vacuity check: every chain passes some vertices and fails others.
+- Three decline pins.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| the gates shifted a level      | 10       |
+| the last level's gates ignored | 4        |
+| `both` reading only out        | 2        |
+| the direction inverted         | 12       |
+| one hop admitted               | 1        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's degree-where-count.ts)
+
+```text
+                                                         PRE warm / cold          POST warm / cold
+    AT15 where(out().out().has(k, 3)).count()            1404.5/1417.4 1423.8/1362.1   23.8/243.4 23.5/247.0
+    AQ6 where(out().has(k, 3)).count() (ctl, one hop)      26.7/241.4   32.3/240.6     29.8/244.2 28.0/251.0
+    AQ7 not(out().hasLabel(Q)).count() (ctl)               27.7/247.7   29.6/248.1     27.0/234.1 25.9/240.1
+```
+
+### BATCH AT (warm ms at the probe; 16 new rows in `gremlin-census-3214.ts`)
+
+```text
+    AT15 1402 -> 24 (here) · AT13 local(out().limit(1)).values(n).sum() 56 · AT11 project(a, b).by(n).by(sum).select(b).sum() 45
+    · AT4 union(out().values(n), in().values(n)).sum() 28 · AT12 groupCount select(values) max 26 · AT3 coalesce count 19
+    · AT6 fold().unfold().count() 16 · AT14 16 · AT8 14 · AT1 13 · AT16 11 · AT2 10 · AT5 9 · AT10 8 · AT9 0.3
+    · AT7 `where(within(x))` over an `aggregate`: rejected ("only single-value predicates"), noted, not a target
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10183 / 0; gremlin 9466 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3358: CLOSED, NOT BUILT (TS GQL) — GQL census batch M (16 new read shapes in `gql-census-3234.ts`) has no spelling gap above ~1.5x and no row off its floor: the three leaders are each priced against a floor or an earlier item
 
 ### THE BATCH (warm ms, bun, 200,000 vertices / fanout 8)

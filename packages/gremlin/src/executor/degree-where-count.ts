@@ -22,6 +22,7 @@ import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
 import { localLimitCountWalk } from './local-limit-count-walk.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
+import { multiHopExistenceSlots } from './multi-hop-existence.js';
 import { propertyCountWalk } from './property-count-walk.js';
 import { vertexDegreeTestOf } from './runtime.js';
 import {
@@ -69,7 +70,25 @@ const vertexTestOf = (
   // Item 3184: an edge hop with `has` filters on the EDGE.
   const edgeHas = edgeHasExistence(plan);
 
-  return edgeHas === undefined ? undefined : (v) => hasPassingEdge(v, edgeHas);
+  if (edgeHas !== undefined) {
+    return (v) => hasPassingEdge(v, edgeHas);
+  }
+
+  // Item 3359: two hops or more, with vertex gates.
+  const multi = multiHopExistenceSlots(plan, graph);
+
+  if (multi === undefined) {
+    return undefined;
+  }
+
+  const { test, slotOf } = multi;
+
+  // A vertex the tables do not know has no edge of those types, so no walk leaves it.
+  return (v) => {
+    const slot = slotOf.get(v);
+
+    return slot !== undefined && test(slot);
+  };
 };
 
 /**
@@ -152,7 +171,12 @@ const slotTestOf = (
   const passing =
     vertexDegreeTestOf(plan, graph) === undefined ? hopThenHasExistence(plan) : undefined;
 
-  return passing === undefined ? undefined : passingNeighbourSlots(passing, graph);
+  if (passing !== undefined) {
+    return passingNeighbourSlots(passing, graph);
+  }
+
+  // Item 3359: two hops or more, with vertex gates.
+  return multiHopExistenceSlots(plan, graph);
 };
 
 /**
