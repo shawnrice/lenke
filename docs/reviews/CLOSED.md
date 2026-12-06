@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3374: SHIPPED (3-16x, TS Gremlin) — `walkCountReduce` takes vertex GATES on the START, between the head and the first hop, applied to the initial walk weights (`startGates`, `walk-count-reduce.ts`), and keeps item 3340's rule by declining when an INDEX can seek a start gate (`seekWorthTaking`): `hasLabel(Q).has(k, lt(50)).out(E).values(n).sum()` 50.2-51.8 ms -> 16.7-17.1, `hasLabel(Q).hasNot(k).out(E).out(E).values(n).max()` 256-269 -> 20-21, `V().not(has(k, lt(50))).out(E).values(n).sum()` 270-291 -> 17.6-17.8, at 200,000 vertices / fanout 8. The lever items 3371 / 3373 priced
+
+### THE CHANGE
+
+A start gate is item 3155's `vertexGateOf` (`has`, `hasKey`, `hasNot`, `hasLabel`, and since item 3372 `not(<gates>)`),
+the test the step applies to each start traverser. A failing start carries no walks, so its initial weight is 0. The
+zero-hop edge tail (item 3341) filters its starts by the same gates.
+
+THE SEEK RULE. Item 3340 refused a start gate in its reachable-set rung because "a seekable source must stay seekable".
+Here the rung would scan every vertex where the generic path seeks an index. So when any start gate is worth an index
+seek (`seekWorthTaking`, the count shortcut's own gate), the rung declines. A test pins it on a hash-indexed `k`.
+
+### TEETH (`walk-count-start-gates.test.ts`, new, 63 tests)
+
+- Two heads (`V()`, `V().hasLabel(P)`) × five gate forms × six tails, against an oracle with `identity()` between the
+  head and the gates (it ends the gate parse, so the rung declines; asserted). The gate forms:
+  - `has(k, lt(3))` and `hasNot(k)`;
+  - `hasLabel(R)`;
+  - `hasKey(k).has(n, lt(40))`;
+  - `not(has(k, lt(3)))`.
+- The six tails:
+  - `sum` and `min` / `mean`;
+  - a two-hop `max`;
+  - the filtered `count`;
+  - the edge tail `outE().values(w).sum()`.
+- A route pin with non-vacuity: the gated sum is answered and differs from the ungated one.
+- The zero-hop edge tail with a start gate.
+- The INDEXED start gate declines and still answers the same.
+
+| Mutant                                        | Failures |
+| --------------------------------------------- | -------- |
+| start gates ignored in the weights            | 32       |
+| start gates ignored on the zero-hop edge path | 1        |
+| the seek guard removed                        | 1        |
+
+### MEASURED (one process per arm, median of 5, two rounds; PRE = HEAD's walk-count-reduce.ts)
+
+```text
+                                                    PRE           POST
+    hasLabel(Q).has(k,lt(50)).out.values(n).sum     51.8  50.2    17.1 16.7
+    hasLabel(Q).hasNot(k).out.out.values(n).max    255.6 269.4    20.7 20.2
+    V().not(has(k,lt(50))).out.values(n).sum       290.5 270.2    17.6 17.8
+    ctl hasLabel(Q).out.values(n).sum               12.4  13.4    14.1 14.1
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9640 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3373: PRICED, NOT BUILT (TS Gremlin) — item 3371's `choose` -> `union` rewrite does NOT gain from item 3372's `not` gate: complementing a general gate test as `not(<test>)` inside the union still reads 196 ms against the `choose`'s 216, while 3371's `hasKey` / `hasNot` spelling reads 97. The restriction to key gates stays
 
 ### THE RE-PRICE (bun, census fixture, median of 5)

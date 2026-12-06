@@ -3,6 +3,7 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { compareTotal, matches, specializePredicate } from '../predicates.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { seekWorthTaking } from './index-seed.js';
 import { evalMath, mathVars } from './misc.js';
 import { bare, vertexGateOf } from './vertex-gate.js';
 
@@ -40,7 +41,30 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
-  const { label, hops, edgeHop, distinct, key, reducer, counted, gates, math } = shape;
+  const {
+    label,
+    startGates,
+    startGateSteps,
+    hops,
+    edgeHop,
+    distinct,
+    key,
+    reducer,
+    counted,
+    gates,
+    math,
+  } = shape;
+
+  // Item 3374: a start gate an INDEX can seek stays with the generic path, which seeks it (item 3340's rule: a seekable
+  // source must stay seekable; this rung would scan every vertex).
+  if (
+    startGateSteps.some((step) =>
+      seekWorthTaking(step, graph.vertexPropertyIndex, graph.verticesById.size),
+    )
+  ) {
+    return undefined;
+  }
+
   const map =
     math === undefined
       ? undefined
@@ -58,7 +82,12 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
 
   // Item 3341: no vertex hop — the edge tail runs on the label's own vertices, each reached once.
   if (hops.length === 0) {
-    const starts = label === undefined ? [] : [...(graph.verticesByLabel.get(label) ?? [])];
+    const starts =
+      label === undefined
+        ? []
+        : [...(graph.verticesByLabel.get(label) ?? [])].filter((v) =>
+            startGates.every((gate) => gate(v)),
+          );
 
     return edgeHop === undefined
       ? undefined
@@ -71,7 +100,11 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   let c = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    c[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
+    c[v] =
+      (label === undefined || vtx[v].labelSet.has(label)) &&
+      startGates.every((gate) => gate(vtx[v]))
+        ? 1
+        : 0;
   }
 
   for (const hop of hops) {
@@ -487,6 +520,9 @@ const shapeOf = (
 ):
   | {
       label: string | undefined;
+      /** Item 3374: gates on the start vertices (a failing start weighs 0). */
+      startGates: readonly ((v: Vertex) => boolean)[];
+      startGateSteps: readonly Step[];
       hops: readonly HopStep[];
       edgeHop: EdgeHopStep | undefined;
       /** Item 2957: a bare `dedup()` after the vertex hops — each reached vertex counts ONCE. */
@@ -510,6 +546,17 @@ const shapeOf = (
 
   const { label } = head;
   let { next: i } = head;
+
+  // Item 3374: vertex GATES on the START (between the head and the first hop), applied to the initial walk weights.
+  // `hasLabel(Q).has(k, lt(50)).out().values(n).sum()` read 49 ms against the ungated 12.
+  const startGates: ((v: Vertex) => boolean)[] = [];
+  const startGateSteps: Step[] = [];
+
+  for (let gate = vertexGateOf(steps[i]); gate !== undefined; gate = vertexGateOf(steps[i])) {
+    startGates.push(gate);
+    startGateSteps.push(steps[i]);
+    i += 1;
+  }
 
   const hops: HopStep[] = [];
 
@@ -542,7 +589,17 @@ const shapeOf = (
   const counted = edgeHop === undefined && !distinct ? filteredCountOf(tail) : undefined;
 
   if (counted !== undefined && hops.length > 0) {
-    return { label, hops, edgeHop, distinct, key: '', reducer: 'sum', counted };
+    return {
+      label,
+      startGates,
+      startGateSteps,
+      hops,
+      edgeHop,
+      distinct,
+      key: '',
+      reducer: 'sum',
+      counted,
+    };
   }
 
   // Item 3155: `has(k, p)` / `hasKey(k…)` / `hasNot(k…)` between the vertex hops and the reducer, each the generic step's
@@ -587,6 +644,8 @@ const shapeOf = (
 
   return {
     label,
+    startGates,
+    startGateSteps,
     hops,
     edgeHop,
     distinct,
