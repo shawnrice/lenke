@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3434: SHIPPED (~80x, TS GQL) — item 2982's distinct (start, far) pair count admits ONE hop: `detectChainDistinctPairCount` asks `chainShapeOf(m, 1)` (depth is each caller's policy, per that function's header; no other detector changes). `MATCH (a:Q)-[:E]->(b) WITH DISTINCT a, b RETURN count(*)` 547-562 ms -> 7; its list spelling `count(DISTINCT [a, b])` (item 3433's pass) 541-556 -> 6.5, at 200,000 vertices / fanout 8. Takes item 3433's STILL OPEN line
+
+### WHY IT IS EXACT
+
+The per-start, epoch-stamped frontier is level-agnostic: with one level, the final frontier is the start's distinct
+neighbours that pass the far label. Only a PARALLEL edge can make a one-hop pair repeat, and the stamp folds it.
+
+### TEETH (`distinct-pair-count.test.ts`, 20 tests)
+
+Added:
+
+- three one-hop chains (a labelled start, inbound to a labelled far, a two-type `E|F`), each in both item orders,
+  against the vacuous-WHERE oracle;
+- a check that the one-hop pair count is the walk count minus exactly one (the fixture's parallel pair);
+- a route pin.
+
+| Mutant                  | Failures                                             |
+| ----------------------- | ---------------------------------------------------- |
+| depth back to 2         | 1, the route pin (the answer is the same either way) |
+| the dedup stamp dropped | 17                                                   |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2.5-3; arms asserted by `grep -c`)
+
+```text
+              H1 (WITH DISTINCT a, b)   L1 (count(DISTINCT [a, b]))   ctl (two-hop, unchanged rung)
+    PRE      561.7                     540.8                          17.2
+    POST       6.9                       6.5                          17.2
+    PRE      547.0                     556.1                          16.0
+    POST       7.0                       6.6                          17.5
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10462 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3433: SHIPPED (~24x, TS GQL) — item 3026's `normalizeDistinctListCount` keeps a bare VARIABLE's own name in the `WITH DISTINCT` it writes (`count(DISTINCT [a, c])` -> `WITH DISTINCT a, c`, as the hand spelling reads), so the list spelling reaches the same pair rung. Census S9 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT [a, c])` 398-419 ms -> 16-17, level with `WITH DISTINCT a, c RETURN count(*)` (16-17), at 200,000 vertices / fanout 8
 
 ### THE GAP
@@ -134163,7 +134197,7 @@ For variables, that had stopped being true.
 A bare variable now keeps its own name. A REPEATED variable (`[a, a]`, two columns of one name) or any other
 expression keeps the synthetic alias.
 
-STILL OPEN, found beside it: the ONE-hop `count(DISTINCT [a, b])` reads 594 ms, and so does its hand spelling. That
+~~STILL OPEN~~ TAKEN by item 3434 (594 -> 7). Found beside it: the ONE-hop `count(DISTINCT [a, b])` reads 594 ms, and so does its hand spelling. That
 is a separate gap: no rung takes a one-hop `WITH DISTINCT a, b`.
 
 ### TEETH (`distinct-list-pair-names.test.ts`, new, 4 tests; plus item 3026's suites, 194 tests in all)

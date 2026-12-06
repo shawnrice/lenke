@@ -64,6 +64,10 @@ describe('distinct (start, far) pairs of a chain (item 2982)', () => {
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(c:P)<-[:E]-(z:P)',
     'MATCH (a)-[:E|F]->(b)-[:E]->(z)',
     'MATCH (a:P)-[:E]->(b)-[:E]->(c)-[:E]->(d)-[:E]->(z:Q)',
+    // Item 3434: ONE hop (the parallel pair v6->v9 is a pair DISTINCT must fold).
+    'MATCH (a:P)-[:E]->(z)',
+    'MATCH (a)<-[:E]-(z:Q)',
+    'MATCH (a)-[:E|F]->(z)',
   ];
 
   for (const chain of chains) {
@@ -84,6 +88,13 @@ describe('distinct (start, far) pairs of a chain (item 2982)', () => {
 
     expect(pairs).toBeLessThan(one(`${chain} RETURN count(*) AS c`));
     expect(pairs).toBeGreaterThan(one(`${chain} WITH DISTINCT a RETURN count(*) AS c`));
+
+    // Item 3434: one hop, where only a parallel edge can make a pair repeat.
+    const hop = 'MATCH (a:P)-[:E]->(z)';
+
+    expect(one(`${hop} WITH DISTINCT a, z RETURN count(*) AS c`)).toBe(
+      one(`${hop} RETURN count(*) AS c`) - 1,
+    );
   });
 
   test('the route: taken for the plain pair; declined otherwise', () => {
@@ -91,6 +102,10 @@ describe('distinct (start, far) pairs of a chain (item 2982)', () => {
 
     expect(
       routes(`${chain} WITH DISTINCT a, z RETURN count(*) AS c`).chainStartGroupedFold,
+    ).not.toBeNull();
+    // Item 3434: one hop is taken too.
+    expect(
+      routes('MATCH (a:P)-[:E]->(z) WITH DISTINCT a, z RETURN count(*) AS c').chainStartGroupedFold,
     ).not.toBeNull();
 
     for (const tail of [

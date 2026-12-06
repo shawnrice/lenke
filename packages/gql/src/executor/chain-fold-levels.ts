@@ -3931,7 +3931,9 @@ export const detectChainDistinctPairCount = (
     return null;
   }
 
-  const shape = chainShapeOf(m, 2);
+  // Item 3434: ONE hop too (`WITH DISTINCT a, b` over a single hop read 594 ms on the general path); depth is this
+  // caller's policy, per `chainShapeOf`'s header, so no other detector sees one-hop shapes.
+  const shape = chainShapeOf(m, 1);
 
   if (shape === null) {
     return null;
