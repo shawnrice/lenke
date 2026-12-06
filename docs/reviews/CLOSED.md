@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3383: SHIPPED (2.2-26x, TS Gremlin) — `forwardCounts` (under `edgeFilteredChainCount` and `optionalChainReduce`, items 2963 / 2969 / 3133 / 3344) takes vertex GATES on the starts through item 3377's `startGatesOf`, now typed to read only `steps`, with the index-seek guard. The gates are applied to the initial counts. Results at 200,000 vertices / fanout 8, all `hasLabel(Q).has(k, lt(50))`-gated: `….out(E).optional(out(E)).count()` 394-395 ms -> 15.1-15.3; `….optional(out(E)).values(n).sum()` 50-52 -> 14.7-15.0; the two-filtered-segment count `….outE(E).has(w, 3).inV().outE(E).has(w, 1).inV().count()` 211-212 -> 97. The worst row of item 3382's screen
+
+### TEETH (`chain-start-gates.test.ts`, new, 62 tests)
+
+- Two heads × five gate forms × six tails, against the `identity()`-before-the-gates oracle (both rungs asserted to
+  decline). The tails:
+  - `out.optional(out).count`;
+  - `optional(out.has(k, 2)).count`, with far gates (item 3344);
+  - `optional(out).values(n).sum`;
+  - `out.optional(in).values(n).max`;
+  - two filtered edge segments;
+  - a filtered segment then a plain hop.
+- Non-vacuity on the count and sum tails.
+- The indexed gate declines on every tail and answers the same.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| the start test ignored in the seeds | 49       |
+| the shared seek guard removed       | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                                  | PRE          | POST         |
+| -------------------------------------- | ------------ | ------------ |
+| gO gated `out.optional(out).count`     | 394.0, 395.3 | 15.1, 15.3   |
+| uO ungated, the same                   | 12.9, 13.3   | 12.7, 12.7   |
+| gS gated `optional(out).values(n).sum` | 51.6, 50.2   | 14.7, 15.0   |
+| uS ungated, the same                   | 13.5, 13.4   | 12.4, 13.3   |
+| gF gated two filtered segments         | 212.1, 211.3 | 96.8, 97.1   |
+| uF ungated, the same                   | 168.4, 169.8 | 167.5, 170.4 |
+
+gF's floor is the edge-property reads of item 3216, so the gate only removes starts. The ungated uF reads all 533k
+first-segment edges, which is why it is slower than the gated POST.
+
+STILL OPEN from item 3382's screen:
+
+| Rung                    | Gated | Ungated |
+| ----------------------- | ----- | ------- |
+| `chooseArmCount`        | 457   | 37      |
+| `localLimitCountWalk`   | 361   | 19      |
+| `chooseConstantSum`     | 129   | 12      |
+| `propertyCountWalk`     | 107   | 9       |
+| `tagNeqCount`           | 76    | 15      |
+| `coalesceHopReduce`     | 49    | 16      |
+| `optionalFilteredCount` | 31    | 11      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9980 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3382: SHIPPED (4.6-11x, TS Gremlin) + a START-GATE SCREEN of the walk rungs — three rungs in `degree-where-count.ts` take vertex gates on the starts through one helper, `gatedHops` (item 3377's `startGatesOf` with its index-seek guard, plus the start test to `denseWeights` / `walkWeights`). Results at 200,000 vertices / fanout 8: the walked `where` count `hasLabel(Q).has(k, lt(50)).out(E).where(out(E).has(k, 3)).count()` 301-309 ms -> 27-29; `degreeWhereReduce`'s `….out(E).where(out(E)).values(n).sum()` 153-156 -> 34; `hopFilterWalk`'s `….out(E).not(out(E)).count()` 144-151 -> 24-26
 
 ### THE SCREEN (one process, median of 3, ungated vs `has(k, lt(50))`-gated after `hasLabel(Q)`)

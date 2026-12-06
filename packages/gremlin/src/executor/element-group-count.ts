@@ -199,7 +199,8 @@ export const orderedWalkWeights = (
  * `hasLabel(Q).has(k, lt(50)).out().groupCount().by(k)` read 49 ms against the ungated 26.
  */
 export const startGatesOf = (
-  plan: Plan,
+  // Only the steps are read (item 3383: `forwardCounts` passes its step list).
+  plan: Pick<Plan, 'steps'>,
   head: number,
   graph: Graph,
 ): { from: number; startTest: ((v: Vertex) => boolean) | undefined } | undefined => {

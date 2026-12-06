@@ -3,6 +3,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { compileEdgeTests } from './edge-filtered-hop-values.js';
+import { startGatesOf } from './element-group-count.js';
 import type { Reducer } from './walk-count-reduce.js';
 import { fold, vertexGateOf } from './walk-count-reduce.js';
 
@@ -219,7 +220,17 @@ const forwardCounts = (
     return undefined;
   }
 
-  const segments = segmentsOf(steps, label === undefined ? 1 : 2, end);
+  // Item 3383: vertex GATES on the starts (item 3377's `startGatesOf`, declining an index-seekable one), applied to the
+  // initial counts. `hasLabel(Q).has(k, lt(50)).out(E).optional(out(E)).count()` read 394 ms at 200,000 vertices /
+  // fanout 8, against the ungated 12.
+  const start = startGatesOf({ steps }, label === undefined ? 1 : 2, graph);
+
+  if (start === undefined) {
+    return undefined;
+  }
+
+  const { from, startTest } = start;
+  const segments = segmentsOf(steps, from, end);
 
   if (
     segments === undefined ||
@@ -233,7 +244,11 @@ const forwardCounts = (
   let c: Float64Array = new Float64Array(vtx.length);
 
   for (let v = 0; v < vtx.length; v += 1) {
-    c[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
+    c[v] =
+      (label === undefined || vtx[v].labelSet.has(label)) &&
+      (startTest === undefined || startTest(vtx[v]))
+        ? 1
+        : 0;
   }
 
   for (const segment of segments) {
