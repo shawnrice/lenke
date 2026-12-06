@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3432: SHIPPED (~100x / ~22x, TS GQL) — item 3275's REVERSED-TAIL splice now takes a right pattern whose fresh start carries a label, properties or a WHERE: `spliceOnce` turned such a pair away at its bare-back-reference test before `reversedTail` was asked. Census S12 `MATCH (a:Q)-[:E]->(c), (b:Q)-[:F]->(c) WHERE a.k = 1 RETURN count(*)` 783-788 ms -> 7-8 (the chain spelling `(a:Q)-[:E]->(c)<-[:F]-(b:Q)` reads 8-10); ungated 254-265 -> 12, at 200,000 vertices / fanout 8
+
+### THE GAP
+
+The comma spelling and the chain spelling are the same query: `reversedTail` appends the right hop reversed, moving
+the right start's NodePattern whole, label and all. But `spliceOnce` skips any pair whose right START is not a bare
+back-reference. That test belongs to the chain reading (right starts at the join). The reversed tail starts from a
+FRESH node, which item 3275's own header says "keeps its own label, properties and WHERE". So every labelled fresh
+start fell to the general join.
+
+The bare-start test now applies only after `reversedTail` has been asked. `reversedTail`'s own guards are unchanged:
+
+- the right is ONE hop;
+- it ends on a BARE reference of the left's end;
+- its start is not bound by the left.
+
+### A TEST THAT HAD QUIETLY STOPPED TESTING
+
+`splice-reversed-tail.test.ts`'s oracle wrote the right start as `(c:P)`, so that the splice gate would decline it and
+the general join would answer. This change makes `(c:P)` splice too, so that oracle compared the splice with itself.
+
+A second-MATCH-clause oracle, tried next, is no better: the pipeline merges consecutive MATCH clauses into one comma
+match. A dropped-label mutant SURVIVED both. The oracle is now the left pattern with a READ path variable
+(`p = …`, `path_length(p) > 0`): `spliceable` refuses a path variable, so the general join really runs.
+
+### TEETH (`splice-reversed-tail.test.ts`: the oracle fixed, two labelled-start cases and a splice-count pin added; now 6 tests)
+
+| Mutant                          | Failures                         |
+| ------------------------------- | -------------------------------- |
+| the tail not flipped            | 5                                |
+| the fresh start's label dropped | 2 (0 under both earlier oracles) |
+| the new branch removed          | 1                                |
+
+The other splice suites (chained, closing-hop, forked) pass unchanged.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2.6-4; arms asserted by `grep -c`)
+
+```text
+              S12     UNG     ctl (the chain spelling)
+    PRE      788.3   253.6    8.6
+    POST       7.2    12.0    8.0
+    PRE      782.5   265.4    9.8
+    POST       7.6    11.6    8.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10452 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3431: SHIPPED (~45x / ~12x, TS GQL) — `MATCH (a[:L])-[r]->(b) RETURN type(r) AS t, count(*) AS c` is answered from each start's per-type bucket SIZES (`detectTypeGroupCount`, `type-group-count.ts`), declining to the general path unless every edge sits in exactly one type bucket. Census S2 370-372 ms -> 8; inbound 390-401 -> 33, at 200,000 vertices / fanout 8 (census batch S, new)
 
 ### WHY IT IS EXACT, AND THE GUARD

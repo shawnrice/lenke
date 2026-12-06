@@ -1,7 +1,9 @@
 /**
  * Item 3275: `(a)-…->(b), (c)<-[:E]-(b)` (a right hop ENDING at the join from a fresh start) is spliced into the chain
- * `(a)-…->(b)-[:E]->(c)`. ORACLE: the same query with the right pattern's start written `(c:P)` (every vertex is `P`,
- * so the answer is unchanged, but the splice gate declines a non-bare start and the general join runs). Compared as
+ * `(a)-…->(b)-[:E]->(c)`. ORACLE: the left pattern with a READ path variable (`p = …`, `path_length(p) > 0`): a path
+ * variable makes the pattern unspliceable, so the general join runs. (It was the right start written `(c:P)` until item
+ * 3432, which lets a labelled fresh start splice too; a second `MATCH` clause is merged back into one match, so it
+ * cannot serve.) Compared as
  * MULTISETS, counts and row projections. The fixture has self-loops, a parallel pair and an `E`+`F` edge.
  */
 import { describe, expect, test } from 'bun:test';
@@ -60,6 +62,14 @@ const CASES: [string, string, string, string][] = [
   ['count, inward right hop', 'MATCH (a:Q)-[:E]->(b), ', '(c)<-[:E]-(b)', 'count(*) AS n'],
   ['count, outward right hop', 'MATCH (a:Q)-[:E]->(b), ', '(c)-[:F]->(b)', 'count(*) AS n'],
   ['rows', 'MATCH (a:Q)-[:E]->(b)-[:E]->(d), ', '(c)<-[:F]-(d)', 'a.k AS x, d.k AS y, c.k AS z'],
+  // Item 3432: a LABELLED fresh start (census S12's shape), and one with a start-only WHERE beside a left filter.
+  ['labelled fresh start', 'MATCH (a:Q)-[:E]->(b), ', '(c:Q)-[:F]->(b)', 'count(*) AS n'],
+  [
+    'labelled fresh start, rows',
+    'MATCH (a:Q)-[:E]->(b), ',
+    '(c:Q)-[:E]->(b)',
+    'a.k AS x, c.k AS z',
+  ],
 ];
 
 describe('the reversed-tail splice (item 3275)', () => {
@@ -67,7 +77,12 @@ describe('the reversed-tail splice (item 3275)', () => {
 
   for (const [name, left, right, ret] of CASES) {
     test(name, () => {
-      const want = canon(query(g, `${left}${right.replace('(c)', '(c:P)')} RETURN ${ret}`));
+      const want = canon(
+        query(
+          g,
+          `${left.replace('MATCH ', 'MATCH p = ')}${right} WHERE path_length(p) > 0 RETURN ${ret}`,
+        ),
+      );
 
       expect(want.length).toBeGreaterThan(0);
       expect(canon(query(g, `${left}${right} RETURN ${ret}`))).toEqual(want);
@@ -83,6 +98,8 @@ describe('the reversed-tail splice (item 3275)', () => {
     };
 
     expect(patterns('MATCH (a)-[:E]->(b), (c)<-[:E]-(b) RETURN count(*) AS n')).toBe(1);
+    // Item 3432: a fresh start with a label, properties or a WHERE splices too.
+    expect(patterns('MATCH (a:Q)-[:E]->(b), (c:Q {k: 1})-[:F]->(b) RETURN count(*) AS n')).toBe(1);
 
     for (const src of [
       // The start is BOUND in the left pattern (its middle node): that would close the path, and is declined.

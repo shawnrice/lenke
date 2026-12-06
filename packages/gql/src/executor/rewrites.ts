@@ -2742,9 +2742,22 @@ const spliceOnce = (patterns: readonly PathPattern[]): readonly PathPattern[] | 
       joinOn === undefined ||
       right.segments.length === 0 ||
       !spliceable(left) ||
-      !spliceable(right) ||
-      !bareBackReference(right.start)
+      !spliceable(right)
     ) {
+      continue;
+    }
+
+    // Item 3432: item 3275's REVERSED TAIL starts from a FRESH node, which may carry a label, properties or a WHERE
+    // (`reversedTail` moves that NodePattern whole). The bare-back-reference test below is the chain reading's, and it
+    // turned `(a:Q)-[:E]->(c), (b:Q)-[:F]->(c)` away before `reversedTail` was asked: 795 ms against the chain
+    // spelling's 11.6 (200,000 vertices / fanout 8, census S12).
+    if (!bareBackReference(right.start)) {
+      const tail = reversedTail(left, right, joinOn);
+
+      if (tail !== null) {
+        return [...patterns.slice(0, i), tail, ...patterns.slice(i + 2)];
+      }
+
       continue;
     }
 
