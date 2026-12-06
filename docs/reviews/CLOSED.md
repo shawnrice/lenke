@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3459: AUDITED, NOTHING ELSE FOUND (TS GQL + Gremlin) — item 3454's defect class (state cached inside a compiled plan, shared across graphs by the per-text plan cache, keyed on a per-graph counter without graph identity) has no other instance
+
+### WHAT WAS SEARCHED
+
+Every non-test source line in `packages/gql/src` and `packages/gremlin/src` comparing or storing a graph version
+(`topologyVersion`, or anything named `*Version`), and every plan-level memo or cache constructor (`*Memo()`,
+`memo = new Map`, `cache = new Map`, `let cached…`, `let memo`).
+
+### WHAT WAS FOUND, AND WHY EACH IS SAFE
+
+| Site                                                                              | Keyed by                                                                       |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| gql `csr-cache.ts` (3 sites)                                                      | a per-graph `WeakMap` (`csrCache.get(graph)`), then the version                |
+| gql `hop-sides.ts` (2 caches)                                                     | `hit.graph === graph && hit.tv === …`, so identity is checked                  |
+| gql `three-hop-degree-product.ts`                                                 | fixed at item 3454 (per-graph `WeakMap`)                                       |
+| gremlin `count-shortcut.ts`: `unfilteredChainMemo`, `chainCsrWarm`, `chainCsrFor` | per-graph `WeakMap`s                                                           |
+| gremlin `second-ask.ts` `seenBefore`                                              | per-graph `WeakMap`                                                            |
+| gremlin `edge-flat.ts`                                                            | per-graph `WeakMap`                                                            |
+| gql `clauses.ts` `hoistedMatch`'s `cached`; gql `matching.ts` `repOk`'s `cached`  | locals of ONE execution (a generator or a per-work-item closure), never shared |
+
+### THE RULE, FOR THE NEXT CACHE
+
+A compiled plan is cached per query TEXT and outlives any one graph, so anything a rung's closure stores must be keyed
+by GRAPH IDENTITY, not just by a counter that every graph has. The idiom is a `WeakMap<Graph, …>`, which also holds no
+graph alive. Item 3454's regression test (`topology-memo-per-graph.test.ts`) is the template: two graphs built to the
+same `topologyVersion`, the plan warmed on one, then asked on the other.
+
+GATES. Not run: nothing changed (audit only).
+
 ## Item 3458: PRICED, NOT BUILT (TS GQL) — census batch V's remaining rows are within ~1.5x of their measured levels; batch V is CLOSED
 
 ### bV20, `RETURN a.k, count(DISTINCT b.k) AS d ORDER BY d DESC, k LIMIT 5` (69-94 ms)
