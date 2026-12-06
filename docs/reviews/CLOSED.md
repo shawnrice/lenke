@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3353: SHIPPED (~1.9x min on a no-op label add, TS core) — `addLabelToVertex` / `removeLabelFromVertex` skip the label-set copy and re-commit when nothing changes, and a transactional label add takes item 2181's `hasDeferrableVertexChecks` guard: a repeated `MATCH (n:Q) SET n:R` over 66,667 vertices 75.8 / 73.4 ms -> 39.5 / 40.0 (min of 12, one shape per process), at 200,000 nodes. Census rows AR5 / AR6. AND AN OPEN CONVENTION QUESTION IS RECORDED, NOT ACTED ON
+
+### THE CHANGE
+
+A label add the vertex already carries used to copy its label set (`new Set(labelSetIn(id))`), re-commit it, read
+`labelSetIn` twice, and record the vertex in `txTouched`. The remove of an absent label did the same. Now:
+
+- the membership is read once;
+- the copy and the commit run only when the label set actually changes;
+- the transactional `txTouched.add` is guarded as `deferConstraint`'s is (item 2181). That guard reached `deferConstraint`
+  and, at item 2184, `addVertex`, but not this call site.
+
+WHAT DOES NOT CHANGE, on purpose:
+
+- **The EVENT.** `@graph/LabelAddedToVertex` / `LabelRemovedFromVertex` still fire for a no-op. Probed, the
+  convention is inconsistent, so this is an owner question:
+
+  | Write                               | Emits?             |
+  | ----------------------------------- | ------------------ |
+  | `setProperty` of the same value     | yes                |
+  | a no-op vertex label add            | yes                |
+  | `addLabelToEdge` of a present label | no (returns early) |
+
+- **The INDEX write.** It stays unconditional. The `labels` setter bypasses the index (item 1917, an open decision),
+  and today a redundant add is what re-syncs a stale entry. A first version made it conditional too, and the
+  item-1917 test below would have caught it.
+
+### MEASURED (one shape per process, 15 reps, drop 3; median / min; two rounds; PRE = HEAD's Graph.ts, core + gql rebuilt)
+
+```text
+                                       PRE                        POST
+    no-op SET n:R (vertex has R)       111.5/75.8  137.7/73.4     70.8/39.5  41.4/40.0
+    no-op REMOVE n:R (vertex lacks R)  133.4/65.2  116.1/58.1     88.8/55.2  48.1/42.9
+    ctl SET n.z = 1                     62.0/36.4   71.2/32.0     68.6/32.2  34.3/31.3
+```
+
+The medians are GC-noisy (a write leaves garbage for the next rep), and the minimums are the clean reading. A first
+INTERLEAVED harness, with every shape in one process, read the control from 37 to 61 and was discarded as an instrument.
+
+### TEETH (`packages/core/src/label-noop-write.test.ts`, new, 7 tests)
+
+- No-op add and remove: labels and index unchanged, and the event STILL emitted.
+- A real add and remove still change both labels and index.
+- Rollback: a no-op add inside an aborted transaction leaves the label; a real add is rolled back.
+- A label add inside a transaction is still checked against a declared required constraint.
+- A redundant add still re-syncs an index entry the setter bypassed (item 1917).
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the add guard inverted          | 1        |
+| the add index made conditional  | 2        |
+| the add skips its real write    | 3        |
+| the remove skips its real write | 3        |
+| the no-op add event dropped     | 1        |
+
+A test-writing mistake, recorded: the constraint test first seeded a vertex that already carried `R` without `req`, so
+`createRequiredConstraint` threw on existing data and the test failed on PRE too. An eager / transactional probe showed
+both modes enforce, and the fixture was fixed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 547 / 0; gql 10183 / 0; gremlin 9418 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3352: CLOSED, NOT BUILT (TS GQL / core) — census row AR11 (`MATCH ()-[r:G]->() DELETE r`, 20,000 edges, 175 ms; 122 with an `(a:Q)` start) splits into the matcher and `deIndexEdgeLabel`, both already priced
 
 ### THE PROFILE (node; 20,000 fresh G self-edges re-inserted before each of 6 timed deletes; 136 ms per delete)

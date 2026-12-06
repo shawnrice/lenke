@@ -2011,14 +2011,19 @@ export class Graph {
   public addLabelToVertex = (label: string, vertex: Vertex): Vertex => {
     validateLabel(label);
 
-    const hadLabel = (this.labelSetIn(vertex.id) ?? new Set<string>()).has(label);
+    const current = this.labelSetIn(vertex.id);
+    const hadLabel = current?.has(label) === true;
 
     // Adding a label brings its required keys into force for this vertex. Inside
     // a transaction the check defers to commit (via the touched set).
     if (this.applyingUndo) {
       // rollback replay — skip the check.
     } else if (this.txDepth > 0) {
-      this.txTouched.add(vertex.id);
+      // Item 3353: item 2181's guard, at this call site too — with no vertex constraint declared, the commit-time pass
+      // has nothing to find for this id.
+      if (this.hasDeferrableVertexChecks) {
+        this.txTouched.add(vertex.id);
+      }
     } else {
       // Adding a label brings ITS full constraint suite into force — not just
       // required keys. Run the same checks the commit path (runDeferredChecks) runs
@@ -2064,14 +2069,22 @@ export class Graph {
       }
     }
 
+    // THE EVENT IS EMITTED EVEN WHEN THE LABEL WAS ALREADY PRESENT — unchanged by item 3353. Whether a no-op add should
+    // emit is an open convention question (a same-value `setProperty` emits; `addLabelToEdge` returns early and does
+    // not), so it is left exactly as it was.
     this.emit(new EmitterEvent('@graph/LabelAddedToVertex', { label, vertex }));
 
+    // The index write stays UNCONDITIONAL: the `labels` setter bypasses the index (item 1917, an open decision), and a
+    // redundant add is what re-syncs a stale entry today. It is a no-op `Set.add` otherwise.
     this.indexVertexLabel(label, vertex);
-    const next = new Set(this.labelSetIn(vertex.id) ?? []);
-    next.add(label);
-    this.commitElementLabels(vertex.id, next);
 
+    // Item 3353: an add of a label the vertex already carries does not copy and re-commit the label set:
+    // `MATCH (n:Q) SET n:R` repeated over 66,667 vertices read 81 ms against 58 for a property SET.
     if (!hadLabel) {
+      const next = new Set(current ?? []);
+      next.add(label);
+      this.commitElementLabels(vertex.id, next);
+
       // Re-resolve by id at replay — never capture the instance. A later write may
       // remove and (on rollback) re-create this element under a FRESH instance,
       // leaving the captured one severed from the graph; touching it throws a raw
@@ -2093,16 +2106,21 @@ export class Graph {
   };
 
   public removeLabelFromVertex = (label: string, vertex: Vertex): Vertex => {
-    const hadLabel = (this.labelSetIn(vertex.id) ?? new Set<string>()).has(label);
+    const current = this.labelSetIn(vertex.id);
+    const hadLabel = current?.has(label) === true;
 
+    // The event is emitted for an absent label too — unchanged; see `addLabelToVertex` (item 3353).
     this.emit(new EmitterEvent('@graph/LabelRemovedFromVertex', { label, vertex }));
 
+    // The de-index stays UNCONDITIONAL, for the same item-1917 reason as `addLabelToVertex`'s index write.
     this.deIndexVertexLabel(label, vertex);
-    const next = new Set(this.labelSetIn(vertex.id) ?? []);
-    next.delete(label);
-    this.commitElementLabels(vertex.id, next);
 
+    // Item 3353: removing a label the vertex does not carry does not copy and re-commit the label set.
     if (hadLabel) {
+      const next = new Set(current);
+      next.delete(label);
+      this.commitElementLabels(vertex.id, next);
+
       // Re-resolve by id at replay — never capture the instance. A later write may
       // remove and (on rollback) re-create this element under a FRESH instance,
       // leaving the captured one severed from the graph; touching it throws a raw

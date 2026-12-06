@@ -1,0 +1,120 @@
+/*
+ * Item 3353 — adding a label a vertex already carries (or removing one it does not carry) no longer copies and
+ * re-commits its label set, and an add inside a transaction records the vertex for the commit pass only when a vertex
+ * constraint exists (item 2181's guard, at this call site). WHAT MUST NOT CHANGE is pinned here:
+ *
+ * - the EVENT is still emitted for a no-op add / remove (whether it should be is an open convention question: a
+ *   same-value `setProperty` emits, `addLabelToEdge` returns early);
+ * - the INDEX write stays unconditional, so a redundant add still re-syncs an index entry the `labels` setter bypassed
+ *   (item 1917, an open decision);
+ * - rollback, and constraint enforcement inside a transaction.
+ */
+import { describe, expect, test } from 'bun:test';
+
+import { Graph } from './index.js';
+
+const seed = (): Graph => {
+  const g = new Graph();
+
+  g.addVertex({ id: 'a', labels: ['P', 'R'], properties: {} });
+  g.addVertex({ id: 'b', labels: ['P'], properties: {} });
+
+  return g;
+};
+
+describe('a no-op label write (item 3353)', () => {
+  test('a no-op add keeps the labels and the index, and STILL emits the event', () => {
+    const g = seed();
+    const a = g.getVertexById('a')!;
+    const seen: string[] = [];
+
+    g.on('@graph/LabelAddedToVertex', () => seen.push('added'));
+    g.addLabelToVertex('R', a);
+
+    expect([...a.labels].sort()).toEqual(['P', 'R']);
+    expect(g.verticesByLabel.get('R')?.has(a)).toBe(true);
+    expect(seen).toEqual(['added']);
+  });
+
+  test('a no-op remove keeps the labels, and STILL emits the event', () => {
+    const g = seed();
+    const b = g.getVertexById('b')!;
+    const seen: string[] = [];
+
+    g.on('@graph/LabelRemovedFromVertex', () => seen.push('removed'));
+    g.removeLabelFromVertex('R', b);
+
+    expect([...b.labels]).toEqual(['P']);
+    expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
+    expect(seen).toEqual(['removed']);
+  });
+
+  test('a real add and remove still change the labels and the index', () => {
+    const g = seed();
+    const b = g.getVertexById('b')!;
+
+    g.addLabelToVertex('R', b);
+    expect([...b.labels].sort()).toEqual(['P', 'R']);
+    expect(g.verticesByLabel.get('R')?.has(b)).toBe(true);
+
+    g.removeLabelFromVertex('R', b);
+    expect([...b.labels]).toEqual(['P']);
+    expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
+  });
+
+  test('a no-op add inside an aborted transaction leaves the label (no undo entry removes it)', () => {
+    const g = seed();
+    const a = g.getVertexById('a')!;
+
+    expect(() => {
+      g.transaction(() => {
+        g.addLabelToVertex('R', a);
+
+        throw new Error('abort');
+      });
+    }).toThrow();
+    expect([...a.labels].sort()).toEqual(['P', 'R']);
+  });
+
+  test('a real add inside an aborted transaction is rolled back', () => {
+    const g = seed();
+    const b = g.getVertexById('b')!;
+
+    expect(() => {
+      g.transaction(() => {
+        g.addLabelToVertex('R', b);
+
+        throw new Error('abort');
+      });
+    }).toThrow();
+    expect([...b.labels]).toEqual(['P']);
+    expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
+  });
+
+  test('a label add inside a transaction is still checked against a declared constraint', () => {
+    // A graph with no `R` vertex yet: declaring the constraint validates existing data, and the seed's `a` lacks `req`.
+    const g = new Graph();
+    const b = g.addVertex({ id: 'b', labels: ['P'], properties: {} });
+
+    g.createRequiredConstraint('R', 'req');
+
+    expect(() => {
+      g.transaction(() => {
+        g.addLabelToVertex('R', b);
+      });
+    }).toThrow();
+    expect([...b.labels]).toEqual(['P']);
+  });
+
+  test('a redundant add still re-syncs an index entry the labels setter bypassed (item 1917)', () => {
+    const g = seed();
+    const b = g.getVertexById('b')!;
+
+    // The setter writes the label box but not the index.
+    b.labels = ['P', 'R'];
+    expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
+
+    g.addLabelToVertex('R', b);
+    expect(g.verticesByLabel.get('R')?.has(b)).toBe(true);
+  });
+});
