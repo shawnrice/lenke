@@ -134151,6 +134151,90 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3422: SHIPPED (~6.5x / ~9.6x / ~33x, TS GQL) — item 2973's edge-chain aggregate folds an aggregate over ANY relationship of the chain, not only the last: each kept edge of segment `at` weighs (walks reaching its source) x (walks leaving its far end), prefix by `walkToLastSegment` over segments `0..at`, suffix by a new backward pass `suffixWalks`. At 200,000 vertices / fanout 8:
+
+| Query                                               | PRE            | POST       |
+| --------------------------------------------------- | -------------- | ---------- |
+| `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) RETURN sum(r.w)` | 1,272-1,307 ms | 193-209    |
+| `… WHERE s.w = 1 RETURN max(r.w)`                   | 1,853-1,877    | 188-200    |
+| the middle relationship of three, `sum(m.w)`        | 9.8-10.1 s     | 299-306 ms |
+
+### HOW IT WAS FOUND
+
+GQL census batch R (new, 16 rows): comma joins, string predicates, `COUNT { }`, WITH-after-aggregate, `labels()`, FOR,
+OPTIONAL pages.
+
+R11 (`sum(r.w + s.w)` over two hops) read 391 ms. Pricing its spellings found the real gap:
+
+- `sum(s.w)` (last relationship, item 3405's path): 115 ms;
+- `sum(r.w)` (first relationship): 1,232 ms, the general matcher;
+- `sum(r.w) + sum(s.w)`: 1,932.
+
+The fold took the LAST relationship only.
+
+### THE CHANGE
+
+- `aggregateSegment` finds the segment whose relationship the aggregate reads (the last for `count(*)`).
+- The last keeps item 3404 / 3405's code unchanged.
+- Any other takes `innerEdgeFold` -> `innerEdgeWeights` (`edge-segment-walk.ts`):
+  - prefix counts at the segment's sources;
+  - `suffixWalks`: backward from 1, each later segment's kept edges (far label, lifted filter, the same keep rule as
+    `stepEdgeSegment`) summing the next level's counts;
+  - each kept edge of `at` with weight `u[src] x suffix[far]`, folded by `foldLevel` (its null skip, DISTINCT and
+    weighted bail unchanged).
+
+`chain-fold-levels.ts` sits at its 3,000-line lint cap, so the walk, `aggregateSegment` and item 3407's
+`startOnlyGate` moved to `edge-segment-walk.ts`.
+
+STILL OPEN: R11 itself, `sum(r.w + s.w)`. It reads TWO relationships, so it still declines. It is
+`sum(r.w) + sum(s.w)` by linearity, and that spelling reads 1,932, because the general path computes two sums over
+rows.
+
+### TEETH (`chain-inner-edge-fold.test.ts`, new, 8 tests; item 2973's decline list loses `sum(r1.w)`, now admitted)
+
+- Seven shapes against the read-path-variable oracle, each also through the `chainFoldLevels` slot:
+  - first-relationship sum / max / count / avg;
+  - a later far label;
+  - a later segment filter;
+  - the middle relationship of three behind a last-segment filter;
+  - three-hop `min`.
+- Non-vacuity: the later filter changes the first relationship's sum.
+
+| Mutant                       | Failures                                                         |
+| ---------------------------- | ---------------------------------------------------------------- |
+| suffix ignored               | 5                                                                |
+| suffix far label ignored     | 1, after adding the later-label `sum` (a `max` could not see it) |
+| suffix lifted filter ignored | 3                                                                |
+| prefix one segment short     | 1                                                                |
+| suffix read at the near end  | 5                                                                |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds; arms asserted by `grep -c innerEdgeWeights`)
+
+```text
+              FIRST    FILT     MID3      ctl (last relationship, unchanged)
+    PRE      1271.5   1876.6   10050.0   117.9
+    POST      208.7    200.0     298.6   117.5
+    PRE      1306.6   1853.0    9809.1   120.3
+    POST      192.9    188.1     306.4   124.7
+```
+
+### CENSUS BATCH R (first read, in-sweep median of 3)
+
+| Row                          | ms    |
+| ---------------------------- | ----- |
+| R11 two-hop `sum(r.w + s.w)` | 391   |
+| R9 OPTIONAL 2-hop page       | 195   |
+| R4 COUNT subquery per start  | 149   |
+| R3 CONTAINS far, grouped     | 145   |
+| R16 two-key grouping, gated  | 67    |
+| R6 `labels(b)` grouping      | 46    |
+| R13                          | 39    |
+| R2 / R8 / R12 / R14 / R15    | 21-26 |
+| R1 / R5 / R7 / R10           | 9-12  |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10414 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3421: CLOSED AT THE FLOOR, NOT BUILT (TS GQL) — census Q9 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 4 RETURN b.n AS x ORDER BY b.n DESC LIMIT 5` (94-99 ms) sits ~1.1x its own floor, the edge-filtered `count(*)` (86); and GQL census batch Q is CLOSED
 
 ### Q9

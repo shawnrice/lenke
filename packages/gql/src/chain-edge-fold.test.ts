@@ -108,12 +108,11 @@ describe('edge-variable chains from walk counts (item 2973)', () => {
     ).not.toBeNull();
   });
 
-  test('declines: one segment, a repeated variable, a cross-edge conjunct, an aggregate over an earlier edge', () => {
+  test("declines: one segment, a repeated variable, a cross-edge conjunct (an earlier edge's aggregate is admitted since item 3422)", () => {
     for (const [i, text] of [
       'MATCH (a:P)-[r:E]->(z:P) RETURN sum(r.w) AS x',
       'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(a) RETURN count(*) AS x',
       'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P) WHERE r1.w > r2.w RETURN count(*) AS x',
-      'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P) RETURN sum(r1.w) AS x',
       'MATCH (a:P)-[r1:E]->(b:P)-[r2:E]->(z:P) RETURN z.n AS k, sum(r2.w) AS x',
     ].entries()) {
       expect(`${i} ${routes(text).chainFoldLevels === null}`).toBe(`${i} true`);

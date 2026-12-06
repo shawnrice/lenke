@@ -12,6 +12,9 @@ import {
   countEdgeSegment,
   liftedSegmentFilter,
   type EdgeSegment,
+  aggregateSegment,
+  innerEdgeWeights,
+  startOnlyGate,
   stepTableSegment,
   visitKeptEdges,
   walkToLastSegment,
@@ -3300,21 +3303,24 @@ export const detectChainEdgeFold = (
       ? node
       : undefined;
 
-  if (!star && (agg === undefined || shape.lastRel === undefined)) {
+  if (!star && agg === undefined) {
     return null;
   }
 
-  if (agg !== undefined) {
-    const reads = freePredicateVars(agg);
+  // Item 3422: the aggregate may read ANY segment's relationship, not only the last one's.
+  const at = aggregateSegment(agg, shape.segments);
 
-    if (reads.size !== 1 || !reads.has(shape.lastRel ?? '')) {
-      return null;
-    }
+  if (at < 0) {
+    return null;
   }
 
   const outName = proj.items[0].name;
   const argFn = agg === undefined ? undefined : compileExpr(agg.args[0]);
   const { startLabel, segments } = shape;
+
+  if (agg !== undefined && argFn !== undefined && at < segments.length - 1) {
+    return innerEdgeFold(shape, at, agg, argFn, outName);
+  }
 
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
@@ -3364,6 +3370,36 @@ export const detectChainEdgeFold = (
     return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
   };
 };
+
+/** Item 3422: the chain aggregate over a NON-last relationship, weighted per kept edge (`innerEdgeWeights`). */
+const innerEdgeFold =
+  (
+    shape: NonNullable<ReturnType<typeof edgeChainOf>>,
+    at: number,
+    agg: Extract<Expr, { kind: 'func' }>,
+    argFn: CompiledExpr,
+    outName: string,
+  ): RowsFn =>
+  (graph: Graph, params: Params) => {
+    const binding = new Map<string, unknown>();
+    const env: FoldEnv = { binding, params, graph };
+    const { edges, weights } = innerEdgeWeights(graph, shape.startLabel, shape.segments, at, env, {
+      variable: shape.startVar,
+      filter: shape.startFilter,
+    });
+    const value = foldLevel({
+      u: weights,
+      order: edges as Vertex[],
+      name: agg.name as FoldPass['name'],
+      distinct: Boolean(agg.distinct),
+      argFn,
+      env,
+      binding,
+      farVar: shape.segments[at].relVar!,
+    });
+
+    return value === WEIGHTED_BAIL ? null : [{ [outName]: value }];
+  };
 
 /**
  * Item 2976: item 2973's edge chain GROUPED by a key reading only the FAR node — `RETURN z.k AS g, sum(r.w)` —
@@ -4285,22 +4321,6 @@ export const detectLastHopPairCount = (
  * engine's own compiled `=`. Each key is evaluated only for a vertex some counted walk binds (a start with a middle
  * that has an end, and vice versa), the vertices the general path evaluates it on.
  */
-/** Item 3407: a WHERE as a compiled START gate — `undefined` for none, `null` when it reads more than the start or can raise. */
-const startOnlyGate = (
-  where: Expr | undefined,
-  startVar: string | undefined,
-): CompiledExpr | undefined | null => {
-  if (where === undefined) {
-    return undefined;
-  }
-
-  return startVar !== undefined &&
-    [...freePredicateVars(where)].every((v) => v === startVar) &&
-    predicateCannotRaise(where)
-    ? compileExpr(where)
-    : null;
-};
-
 /**
  * Item 2997: `MATCH <plain chain> RETURN <one aggregate reading only a MIDDLE node>` — `count(DISTINCT b)`, `sum(b.n)`,
  * `min(b.k)`. Every walk binds the middle variable at its position `at`, so the multiset of its values is each vertex

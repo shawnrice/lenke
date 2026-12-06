@@ -37,6 +37,59 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3422: census batch R (comma joins, string predicates, COUNT subqueries, WITH-after-aggregate, labels(), FOR, OPTIONAL pages).
+  ['R1 comma join on shared node', 'MATCH (a:Q)-[:E]->(b), (b)-[:F]->(c) RETURN count(*) AS c'],
+  [
+    'R2 hop STARTS WITH far',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH 'ax' RETURN count(*) AS c",
+  ],
+  [
+    'R3 hop CONTAINS far grouped',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s CONTAINS 'z1' RETURN a.k AS k, count(*) AS c",
+  ],
+  [
+    'R4 COUNT subquery per start',
+    'MATCH (a:Q) RETURN sum(COUNT { (a)-[:E]->(b) WHERE b.k > 50 }) AS s',
+  ],
+  [
+    'R5 WITH agg then filter',
+    'MATCH (a:Q)-[:E]->(b) WITH a, count(b) AS d WHERE d > 5 RETURN count(*) AS c',
+  ],
+  ['R6 group by labels(b)', 'MATCH (a:Q)-[:E]->(b) RETURN labels(b) AS l, count(*) AS c'],
+  [
+    'R7 FOR list then hop',
+    'FOR x IN [1, 2, 3, 4, 5] MATCH (a:Q {k: x})-[:E]->(b) RETURN count(*) AS c',
+  ],
+  [
+    'R8 ORDER BY count DESC LIMIT far',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.k AS k, count(*) AS c ORDER BY c DESC LIMIT 5',
+  ],
+  [
+    'R9 OPTIONAL 2-hop page',
+    'MATCH (a:Q WHERE a.k < 10) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.n AS x, c.n AS y ORDER BY y DESC LIMIT 5',
+  ],
+  ['R10 avg degree via WITH', 'MATCH (a:Q)-[:E]->(b) WITH a, count(*) AS d RETURN avg(d) AS m'],
+  ['R11 two-hop sum of edge props', 'MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) RETURN sum(r.w + s.w) AS t'],
+  [
+    'R12 hop far IS NOT NULL count',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IS NOT NULL RETURN count(*) AS c',
+  ],
+  [
+    'R13 COUNT DISTINCT far key gated',
+    'MATCH (a:Q WHERE a.k < 30)-[:E]->(b) RETURN count(DISTINCT b.k) AS c',
+  ],
+  [
+    'R14 max start key over hop exists',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:F]->(:Q) } RETURN max(a.n) AS m',
+  ],
+  [
+    'R15 hop far key IN param list',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [3, 7, 11, 13, 17, 19] RETURN sum(b.n) AS s',
+  ],
+  [
+    'R16 grouped 2-key start far',
+    'MATCH (a:Q)-[:E]->(b) WHERE a.k < 10 RETURN a.k AS x, b.k AS y, count(*) AS c',
+  ],
   // Item 3407: census batch Q (edge filters under other aggregates and groupings, inbound / mixed chains, gated pages).
   ['Q1 edge-filtered hop min far', 'MATCH (a:Q)-[e:E]->(b) WHERE e.w = 2 RETURN min(b.n) AS m'],
   ['Q2 edge-filtered hop avg edge', 'MATCH (a:Q)-[e:E]->(b) WHERE b.k < 20 RETURN avg(e.w) AS m'],

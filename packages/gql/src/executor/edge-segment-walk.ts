@@ -7,9 +7,11 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Expr } from '../ast.js';
 import type { CompiledExpr, Params } from './core.js';
-import { compilePredicate } from './core.js';
+import { compileExpr, compilePredicate } from './core.js';
 import { csrFor } from './csr-cache.js';
+import { freePredicateVars } from './expr-analysis.js';
 import { inlineHolds, predFor, type InlinePred } from './inline-gate.js';
+import { predicateCannotRaise } from './predicate-raise.js';
 import { asTruth } from './scalars.js';
 
 type FoldEnv = { binding: Map<string, unknown>; params: Params; graph: Graph };
@@ -265,4 +267,131 @@ export const visitKeptEdges = (
       visit(edge, w);
     }
   }
+};
+
+/**
+ * Item 3422: per vertex, the walks LEAVING it over `segments` (each kept by the segment's far label and filter, as
+ * `stepEdgeSegment` keeps them), computed backward from 1 at the end. With `segments` empty every vertex has one walk.
+ * Item 2973's chain aggregate over a NON-last relationship weights each kept edge by its source's prefix count times
+ * this count at its far end.
+ */
+export const suffixWalks = (
+  order: readonly Vertex[],
+  idx: ReadonlyMap<Vertex, number>,
+  segments: readonly EdgeSegment[],
+  env: FoldEnv,
+): Float64Array => {
+  const { binding, params, graph } = env;
+  let s = new Float64Array(order.length).fill(1);
+
+  for (let j = segments.length - 1; j >= 0; j -= 1) {
+    const { type, forward, label, relVar, filter, lifted } = segments[j];
+    const next = new Float64Array(order.length);
+
+    for (let v = 0; v < order.length; v += 1) {
+      const bucket = (forward ? order[v].adjFrom : order[v].adjTo)?.get(type);
+
+      if (bucket === undefined) {
+        continue;
+      }
+
+      let total = 0;
+
+      for (const edge of bucket) {
+        const far = forward ? edge.to : edge.from;
+
+        if (label !== undefined && !far.labelSet.has(label)) {
+          continue;
+        }
+
+        if (lifted !== undefined) {
+          if (!inlineHolds(lifted, edge, binding, params, graph)) {
+            continue;
+          }
+        } else if (filter !== undefined && relVar !== undefined) {
+          binding.set(relVar, edge);
+
+          if (asTruth(filter(env)) !== true) {
+            continue;
+          }
+        }
+
+        total += s[idx.get(far) ?? 0];
+      }
+
+      next[v] = total;
+    }
+
+    s = next;
+  }
+
+  return s;
+};
+
+/**
+ * Item 3422: segment `at`'s kept edges, each weighted by (walks reaching its source) x (walks leaving its far end): the
+ * prefix over segments `0..at` (`walkToLastSegment`) times `suffixWalks` over the rest. Edges of weight 0 are dropped.
+ */
+export const innerEdgeWeights = (
+  graph: Graph,
+  startLabel: string | undefined,
+  segments: readonly EdgeSegment[],
+  at: number,
+  env: FoldEnv,
+  start: { readonly variable: string | undefined; readonly filter: CompiledExpr | undefined },
+): { edges: unknown[]; weights: Float64Array } => {
+  const segment = segments[at];
+  const { order, idx, u } = walkToLastSegment(
+    graph,
+    startLabel,
+    segments.slice(0, at + 1),
+    env,
+    start,
+  );
+  const suffix = suffixWalks(order, idx, segments.slice(at + 1), env);
+  const edges: unknown[] = [];
+  const weights: number[] = [];
+
+  visitKeptEdges(order, u, segment, env, (edge, w) => {
+    const weight = w * suffix[idx.get(segment.forward ? edge.to : edge.from) ?? 0];
+
+    if (weight !== 0) {
+      edges.push(edge);
+      weights.push(weight);
+    }
+  });
+
+  return { edges, weights: Float64Array.from(weights) };
+};
+
+/** Item 3407: a WHERE as a compiled START gate — `undefined` for none, `null` when it reads more than the start or can raise. */
+export const startOnlyGate = (
+  where: Expr | undefined,
+  startVar: string | undefined,
+): CompiledExpr | undefined | null => {
+  if (where === undefined) {
+    return undefined;
+  }
+
+  return startVar !== undefined &&
+    [...freePredicateVars(where)].every((v) => v === startVar) &&
+    predicateCannotRaise(where)
+    ? compileExpr(where)
+    : null;
+};
+
+/** Item 3422: the segment whose relationship the aggregate reads (the last for `count(*)`), or -1. */
+export const aggregateSegment = (
+  agg: Expr | undefined,
+  segments: readonly EdgeSegment[],
+): number => {
+  const reads = agg === undefined ? undefined : freePredicateVars(agg);
+
+  if (reads === undefined) {
+    return segments.length - 1;
+  }
+
+  return reads.size === 1
+    ? segments.findIndex((seg) => seg.relVar !== undefined && reads.has(seg.relVar))
+    : -1;
 };
