@@ -198,6 +198,7 @@ import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
 import { detectTwoKeyGroupedHop } from './two-key-grouped-hop.js';
+import { detectTypeGroupCount } from './type-group-count.js';
 import {
   detectDirectedChainDistinctCount,
   detectUndirectedDistinctCount,
@@ -4215,6 +4216,8 @@ const extraStarCount = (
     detectChainStreamPage(fast, clauses) ??
     // Item 3430: and over an OPTIONAL chain from a gated single-node match.
     optionalChainPage(fast, clauses) ??
+    // Item 3431: a start's edges grouped by `type(r)`, from its per-type bucket sizes.
+    detectTypeGroupCount(fast, clauses) ??
     // Item 3315: a grouped page keyed on the start, with only aggregates that cannot raise.
     detectHopGroupPage(fast, clauses) ??
     // Item 3321: a fixed chain's READ path variable, built straight from the walk.

@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3431: SHIPPED (~45x / ~12x, TS GQL) — `MATCH (a[:L])-[r]->(b) RETURN type(r) AS t, count(*) AS c` is answered from each start's per-type bucket SIZES (`detectTypeGroupCount`, `type-group-count.ts`), declining to the general path unless every edge sits in exactly one type bucket. Census S2 370-372 ms -> 8; inbound 390-401 -> 33, at 200,000 vertices / fanout 8 (census batch S, new)
+
+### WHY IT IS EXACT, AND THE GUARD
+
+The adjacency index already partitions a vertex's edges by type, so the per-type count is the bucket size.
+`type(e)`, though, is an edge's FIRST label, while the index files:
+
+- a multi-label edge under EVERY label (it would be counted twice);
+- an unlabelled edge under none.
+
+So the closure first checks, in O(labels), that the per-label edge counts sum to the edge count. That holds exactly
+when no edge has two labels or none. Otherwise it returns `undefined`, the slot's run-time decline.
+
+Plain nodes, an UNTYPED relationship variable read only by `type(r)`, a directed hop, no far label, no WHERE, exactly
+the two items in either order, no sort, window or GROUP BY.
+
+### TEETH (`type-group-count.test.ts`, new, 5 tests)
+
+- Three shapes through the detector and the query, against the read-path-variable oracle (multisets): a labelled
+  start, inbound with count first, an unlabelled start.
+- A TWO-label edge makes the rung decline, and the query still counts that edge once, under its first label.
+- Declines: a typed relationship, a far label, a WHERE, a third item, a window.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| the bucket guard removed | 1        |
+| the direction flipped    | 2        |
+| the columns swapped      | 3        |
+| the start label ignored  | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~3-6; arms asserted by `grep -c`)
+
+```text
+              S2      IN (inbound)  ctl (plain count, countShortcut)
+    PRE      371.5   400.8         5.5
+    POST       8.3    33.4         5.4
+    PRE      369.7   390.3         5.7
+    POST       7.8    32.8         5.4
+```
+
+### CENSUS BATCH S (first read, in-sweep median of 3)
+
+| Row                                        | ms              |
+| ------------------------------------------ | --------------- |
+| S12 two patterns sharing a far node, gated | 887             |
+| S8 `sum(path_length(p))` over `{1,3}`      | 847             |
+| S9 `count(DISTINCT [a, c])` over two hops  | 438             |
+| S2 `type(r)` grouping                      | 380 (this item) |
+| S1 undirected far sum                      | 245             |
+| S16 min edge prop grouped by far           | 121             |
+| S15 undirected two-hop count               | 97              |
+| S14 WITH count filter then sum             | 91              |
+| S5 quantified far filter count             | 81              |
+| S7 2-hop avg grouped by start              | 49              |
+| S3 / S11                                   | ~40             |
+| S4 / S6 / S10 / S13                        | 13-18           |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10450 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3430: SHIPPED (~2.2x / ~2.7x, TS GQL) — `MATCH (a…) OPTIONAL MATCH (a)-[…]->…->(c) RETURN … ORDER BY … LIMIT k` through item 3426's chain page in an OPTIONAL mode (`optionalChainPage` merges the single-node match and the optional chain; a start with no chain contributes ONE null-padded row). Census R9 `MATCH (a:Q WHERE a.k < 10) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.n AS x, c.n AS y ORDER BY y DESC LIMIT 5` 139-140 ms -> 62-66; a mostly null-padded ascending page 27-31 -> 9-12, at 200,000 vertices / fanout 8
 
 ### THE SEMANTICS

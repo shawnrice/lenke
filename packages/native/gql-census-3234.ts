@@ -37,6 +37,56 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3431: census batch S (undirected / inbound aggregates, type(r), top-k WITH, collect-FOR, quantified filters, path_length, DISTINCT pairs).
+  ['S1 undirected hop sum far', 'MATCH (a:Q)-[:E]-(b) RETURN sum(b.n) AS s'],
+  ['S2 group by type(r)', 'MATCH (a:Q)-[r]->(b) RETURN type(r) AS t, count(*) AS c'],
+  [
+    'S3 top-k WITH then hop count',
+    'MATCH (a:Q) WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(b) RETURN count(*) AS c',
+  ],
+  [
+    'S4 collect then FOR count',
+    'MATCH (a:Q WHERE a.k < 5)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN bs RETURN count(*) AS c',
+  ],
+  [
+    'S5 quantified {1,2} far filter count',
+    'MATCH (a:Q WHERE a.k < 20)-[:E]->{1,2}(b) WHERE b.k = 3 RETURN count(*) AS c',
+  ],
+  ['S6 coalesce key grouped', 'MATCH (a:Q)-[:E]->(b) RETURN coalesce(b.k, -1) AS k, count(*) AS c'],
+  [
+    'S7 2-hop avg grouped by start',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, avg(c.n) AS m',
+  ],
+  [
+    'S8 path_length sum var-length',
+    'MATCH p = (a:Q WHERE a.k < 10)-[:E]->{1,3}(b) RETURN sum(path_length(p)) AS s',
+  ],
+  [
+    'S9 DISTINCT start far pairs count',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT [a, c]) AS c',
+  ],
+  ['S10 inbound hop max start', 'MATCH (a:Q)<-[:E]-(b) RETURN max(b.n) AS m'],
+  [
+    'S11 string concat key grouped',
+    "MATCH (a:Q)-[:E]->(b) WHERE a.k < 20 RETURN b.s || '-' AS k, count(*) AS c",
+  ],
+  [
+    'S12 two patterns shared far',
+    'MATCH (a:Q)-[:E]->(c), (b:Q)-[:F]->(c) WHERE a.k = 1 RETURN count(*) AS c',
+  ],
+  [
+    'S13 hop count where start in list',
+    'MATCH (a:Q)-[:E]->(b) WHERE a.k IN [1, 2, 3, 4, 5] RETURN count(*) AS c',
+  ],
+  [
+    'S14 WITH count filter then sum',
+    'MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 2 RETURN sum(b.n) AS s',
+  ],
+  [
+    'S15 undirected 2-hop count',
+    'MATCH (a:Q WHERE a.k < 10)-[:E]-(b)-[:E]-(c) RETURN count(*) AS c',
+  ],
+  ['S16 min edge prop grouped by far', 'MATCH (a:Q)-[e:E]->(b) RETURN b.k AS k, min(e.w) AS m'],
   // Item 3422: census batch R (comma joins, string predicates, COUNT subqueries, WITH-after-aggregate, labels(), FOR, OPTIONAL pages).
   ['R1 comma join on shared node', 'MATCH (a:Q)-[:E]->(b), (b)-[:F]->(c) RETURN count(*) AS c'],
   [
