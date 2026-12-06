@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3402: SHIPPED (~1.4-1.5x, TS GQL) — a SPELLING GAP: an inline relationship `WHERE` alone (`relHopPred`'s carried channel, item 633) now carries item 1034's `relLifted` as its clause twin does, so both spellings take the dedicated lifted per-edge walk. Results at 200,000 vertices / fanout 8: `MATCH (a:Q)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` 87.5-88.3 ms -> 57.7-57.9, level with the clause spelling (60-62); `MATCH (a)-[e:E WHERE e.w < 2]->(b) RETURN count(*)` 67-69 -> 48-51
+
+Item 1034 gave the CLAUSE spelling `relLifted` (`liftedOwnPred`), so the one-hop tally reads the edge directly through a
+lifted `CPredicate`. Item 633's carried inline `WHERE` built only `fn`, so its spelling stayed on
+`binding.set(relVar, edge)` + `fn(env)` per edge, 1.5x the twin: the defect class CLAUDE.md names. Item 3401 measured
+this row as its open remainder.
+
+### TEETH (`rel-inline-lift.test.ts`, new, 5 tests)
+
+- `relHopPred`'s output pinned DIRECTLY: an own-variable inline `WHERE` carries `relLifted`, and a correlated one is not
+  the carried channel. The lift is answer-equivalent, so an answer test cannot see it (`perf-gate-needs-its-own-test`).
+- Four inline / clause pairs answer the same, and equal the read-path-variable oracle. The fixture has a null, a
+  missing `w` and self-loops. The pairs:
+  - `=`;
+  - IS NULL;
+  - inbound with a far label;
+  - a two-conjunct `<>`.
+
+| Mutant              | Failures                                                  |
+| ------------------- | --------------------------------------------------------- |
+| `relLifted` dropped | 1 (the direct pin; every answer test passes, as expected) |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+```text
+              I (inline, Q starts)  IA (inline, all starts)  ctl (clause spelling)
+    PRE       87.5                  68.6                     60.1
+    POST      57.9                  50.9                     73.3
+    PRE       88.3                  67.3                     62.1
+    POST      57.7                  47.6                     60.0
+```
+
+The control's 73.3 is one reading; the second round is 60.0. Its path is untouched.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10331 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3401: SHIPPED (1.5-3.1x, TS GQL) — the one-hop tally takes a clause `WHERE` BESIDE an inline relationship `WHERE` (item 633 declined the pair) by SPLITTING it, item 3400's lever. Start-only conjuncts become the per-vertex near gate (`gateWith`, with the start's inline constraint); relationship-only conjuncts join the inline `WHERE` as one per-edge predicate (with item 1034's `relLifted`); any other conjunct still declines. Results at 200,000 vertices / fanout 8: census P7 `MATCH (a:Q WHERE a.k < 50)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` 104 ms -> 70-71; `MATCH (a:Q)-[e:E WHERE e.w = 3]->(b) WHERE e.w > 1 RETURN count(*)` 197-201 -> 61-65
 
 The relationship-predicate helpers (`relInlineOf`, `relInlineWhereOnly`, `relHopPred`, `liftedOwnPred`) moved to the new

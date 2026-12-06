@@ -113,7 +113,18 @@ export const relHopPred = (
   // apply. Returning both would evaluate the SAME predicate twice per edge: answer-identical,
   // so all 2505 tests passed when a first version did exactly that, and a stable 1.12x on the
   // inline-`WHERE` spelling was the only symptom.
-  return { pred: { fn: compileExpr(relWhere), relVar: rel.variable }, carried: true };
+  // Item 3402: with item 1034's `relLifted` too, as the clause twin gets it. Without it the inline spelling stayed on the
+  // generic `binding.set(relVar, edge)` + `fn(env)` per edge: `MATCH (a:Q)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` read
+  // ~80 ms against `… WHERE e.w = 3`'s ~62 (200,000 vertices / fanout 8).
+  return {
+    pred: {
+      fn: compileExpr(relWhere),
+      relVar: rel.variable,
+      relLifted: liftedOwnPred(relWhere, freePredicateVars(relWhere), rel.variable),
+      where: relWhere,
+    },
+    carried: true,
+  };
 };
 
 /**
