@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3444: SHIPPED (~40x / ~16x, TS GQL) — an `EXISTS` pattern that ENDS on the outer variable is read reversed from it (`orientedOn` in `existsChainOf`): `(:Q)-[:E]->(b)` is `(b)<-[:E]-(:Q)`. `MATCH (b) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)` 313-321 ms -> 8, level with its start-oriented twin; `MATCH (b:Q) WHERE NOT EXISTS { (:Q)-[:E]->()-[:E]->(b) } RETURN count(*)` 224-230 -> 14, at 200,000 vertices / fanout 8
+
+### THE GAP
+
+Every `EXISTS` chain rung reads its pattern through `existsChainOf`. That reader requires the pattern to START on the
+outer variable, so a pattern written toward the outer variable fell to per-row subquery evaluation, ~1.5 µs a vertex.
+Found pricing census bT17's `EXISTS` spelling.
+
+Only plain segments reverse. `reverseRawPath` flips direction and node order and carries nothing else, so a pattern
+with any of these keeps its written form:
+
+- a quantifier;
+- an inner hop;
+- a unit or nested group;
+- a path variable.
+
+STILL OPEN: bT17's EXISTS spelling itself, a HOP with an `EXISTS` gate on its start
+(`MATCH (b)-[:F]->(c) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)`), reads 356-368 ms either way. No hop rung
+takes an `EXISTS` start gate; item 3441's `WITH DISTINCT` spelling reads 5.
+
+### TEETH (`exists-end-oriented.test.ts`, new, 7 tests)
+
+The fixture has a self-loop, a parallel pair, an `E+F` edge and edgeless vertices. The oracle wraps the `EXISTS` as
+`false OR EXISTS { … }`, which no rung reads as a bare `EXISTS`. Coverage:
+
+- five end-oriented shapes, each also checked against its start-oriented twin: `EXISTS`, `NOT EXISTS`, an inline far
+  property, two hops, and an inner `WHERE` on the far variable;
+- a route pin through `existsChainOf` itself: every end-oriented case is read, and a `{2}` quantified one is not;
+- the quantified case's answer.
+
+| Mutant                       | Failures                                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------------------- |
+| not reversed                 | 1, the route pin (the general path's answer is the same)                                        |
+| reversed without flipping    | 5                                                                                               |
+| the quantifier guard dropped | 1, once the pin used `{2}` (`twoHopQuantified` reads it); `{1,2}` was refused downstream anyway |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.2-1.8; arms asserted by `grep -c`)
+
+```text
+              END     NOT2 (two hops, NOT EXISTS)   ctl (start-oriented twin)
+    PRE      321.1   224.2                         7.4
+    POST       8.0    14.2                         8.4
+    PRE      313.3   230.2                         8.2
+    POST       8.1    13.9                         7.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10601 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3443: SHIPPED (~3.6x, TS GQL) — a one-hop `count(*)` with BOTH ends labelled by any label EXPRESSION (`(a:Q)-[:E]->(b:P&Q)`, `b:P|Q`, `WHERE b:P AND b:Q`, `!Q`) counts from per-vertex label masks over the CSR (`maskedHopCount`, `both-labelled-hop.ts`, the fourth arm of `labelOnlyHopCount`). Census bT5 73-78 ms -> 19.5-21.6; `(b:P|Q)` 60-66 -> 18, at 200,000 vertices / fanout 8; the single-label spelling reads 12-14
 
 ### THE GAP

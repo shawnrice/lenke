@@ -21,6 +21,7 @@ import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { inlineHolds, inlinePredOf, type InlinePred } from './inline-gate.js';
+import { reverseRawPath } from './matching.js';
 import { asTruth } from './scalars.js';
 
 type CountOf<T> = (graph: Graph, params: Params) => T;
@@ -29,6 +30,36 @@ type CountOf<T> = (graph: Graph, params: Params) => T;
  * The chain an `EXISTS` (peeled of one `NOT`) asks about from `startVar`, or `undefined`. Item 3145: an inner `WHERE`
  * reading ONLY the chain's last node is returned as `farGate`; any other inner `WHERE` declines.
  */
+/**
+ * Item 3444: an `EXISTS` pattern that ENDS on the outer variable, read from it: `(:Q)-[:E]->(b)` is `(b)<-[:E]-(:Q)`,
+ * the same edges under the same conditions, so the chain reader below (which needs the pattern to START on the outer
+ * variable) takes it. `MATCH (b) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)` read 314 ms evaluating the subquery
+ * per vertex. Only plain segments reverse (`reverseRawPath` flips direction and node order and carries nothing else):
+ * no quantifier, inner hop, unit or nested group, and no path variable.
+ */
+const orientedOn = (pattern: PathPattern, startVar: string): PathPattern => {
+  const last = pattern.segments.at(-1)?.node;
+
+  if (
+    pattern.start.variable === startVar ||
+    last?.variable !== startVar ||
+    pattern.pathVar !== undefined ||
+    pattern.segments.some(
+      (seg) =>
+        seg.rel.quantifier !== undefined ||
+        seg.hopFrom !== undefined ||
+        seg.hopTo !== undefined ||
+        (seg.unitRest?.length ?? 0) > 0 ||
+        seg.innerQ !== undefined ||
+        seg.nested !== undefined,
+    )
+  ) {
+    return pattern;
+  }
+
+  return reverseRawPath(pattern);
+};
+
 export const existsChainOf = (
   where: Expr | undefined,
   startVar: string,
@@ -49,7 +80,7 @@ export const existsChainOf = (
     return undefined;
   }
 
-  const [written] = inner.patterns;
+  const written = orientedOn(inner.patterns[0], startVar);
   const quantified = twoHopQuantified(written);
 
   if (quantified === null) {
