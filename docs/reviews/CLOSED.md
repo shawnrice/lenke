@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3394: SHIPPED (~11-38x, TS GQL) + a GLOBAL middle-node lift REFUTED twice — `starAsFarCount` (item 3098, a `count(*)` whose `WHERE` reads a MIDDLE node, folded as `count(<far>)`) moves a middle node's own element `WHERE` into the clause `WHERE` LOCALLY (`liftMiddleWheres`), under item 3390's guards: the predicate cannot raise and reads only that node. Census P2 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b WHERE b.k IS NOT NULL)-[:E]->(c) RETURN count(*)` 680-686 ms -> 17.9-18.7, and the middle-only inline form 192-198 -> 17-18, at 200,000 vertices / fanout 8
+
+### WHY LOCAL: TWO GLOBAL LIFTS PRICED AND REFUSED
+
+The clause spelling of a middle-node filter is FAST for the folds (P2's all-clause read 19 ms) and the GENERAL
+matcher's SLOW one: an inline node filter prunes during expansion, a clause conjunct filters completed paths.
+
+| Lift                                  | Shape                                                | Inline | Clause |
+| ------------------------------------- | ---------------------------------------------------- | ------ | ------ |
+| global pass                           | rows behind a selective start                        | 15.8   | 1554   |
+| global pass                           | rows, three hops                                     | 39     | 11,864 |
+| restricted to an aggregating `RETURN` | `sum(c.n - b.n)` (falls through to the general path) | 44     | 1537   |
+| restricted to an aggregating `RETURN` | grouped `max`                                        | 36     | 1519   |
+| restricted to an aggregating `RETURN` | `count(DISTINCT [..])`                               | 53     | 1564   |
+
+Item 3392 found the same for relationship filters. So the lift lives INSIDE the one rung whose result goes only to
+the level fold, and the general path never sees it. Both regression rows read flat here.
+
+STILL OPEN: aggregates over the far node behind an inline middle filter read 184-208 ms against the clause spelling's
+15-19:
+
+- `sum(c.n)`;
+- grouped `count`;
+- `count(DISTINCT c)`.
+
+Their rungs (`chainFoldLevels` / grouped folds) would need the same local lift, each one opting in.
+
+### TEETH (`star-middle-inline.test.ts`, new, 7 tests)
+
+- Four `count(*)` shapes against the path-variable oracle (`MATCH p = …`, which every chain fold refuses), each also
+  answered by the `chainStarCount` slot. The shapes:
+  - a middle IS NOT NULL;
+  - with an inline start;
+  - two inline middles over three hops;
+  - an OR middle with a far label.
+- The inline and clause spellings agree.
+- The rung takes the inline spelling, and declines a raising CAST (which still raises through the general path) and a
+  cross-variable predicate.
+- Non-vacuity.
+
+| Mutant                         | Failures             |
+| ------------------------------ | -------------------- |
+| the lift not used              | 5                    |
+| the raise guard removed        | 1                    |
+| the lifted filter dropped      | 5                    |
+| the own-variable guard removed | 0 (equivalent today) |
+
+The own-variable survivor is EQUIVALENT TODAY: the fold behind `starAsFarCount` declines a two-variable conjunct
+anyway, so the forward reference `(b WHERE b.k > c.k)` never reaches it with or without the guard. The guard stays,
+like item 2973's repeated-variable check, because dropping it would become a wrong answer the moment the fold widens.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+              P2     M      R (rows)  X (fall-through sum)  ctl (clause)
+    PRE     679.6  191.5   18.4      42.1                  18.5
+    POST     18.7   17.4   17.5      42.7                  19.2
+    PRE     685.7  197.7   17.6      43.6                  17.0
+    POST     17.9   18.2   16.0      46.3                  17.9
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10290 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3393: SHIPPED (17-130x, TS GQL) — a hop chain BEFORE a far-node `[NOT] EXISTS` under `count(*)` (new rung `detectChainExistsFarCount`, `chain-exists-far.ts`): Σ over the far vertices of the outer chain's forward walk counts (`levelWalk`, start-only conjuncts as its keep) times each vertex's EXISTS test. That test is item 2985's backward walk, split out of `existsChainNodeCount` as `existsPasses`. Results at 200,000 vertices / fanout 8:
 
 | Query                                                                                                                | PRE        | POST      |

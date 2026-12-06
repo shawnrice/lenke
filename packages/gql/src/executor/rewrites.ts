@@ -3842,8 +3842,57 @@ const propertySortedRows = (
  * read 388 ms at two hops over 200,000 nodes / fanout 8 while the `count(z)` spelling read 8.4. The column keeps the
  * `count(*)` item's own name through an alias.
  */
+/**
+ * Item 3394: a MIDDLE node's own element `WHERE` (`(b WHERE b.k IS NOT NULL)`) moved into the clause `WHERE`, for
+ * `starAsFarCount` ONLY — when it cannot raise and reads only that node (item 3390's guards). `MATCH (a:Q)-[:E]->(b WHERE
+ * b.k IS NOT NULL)-[:E]->(c) RETURN count(*)` read 190 ms against the clause spelling's 15 (200,000 vertices / fanout 8).
+ *
+ * NOT A REWRITE PASS, and that is measured: the clause spelling is the general matcher's SLOW one (an inline node
+ * filter prunes during expansion, a clause conjunct only filters completed paths). A global lift took a row
+ * projection behind a selective start 15.8 -> 1554 ms (three hops: 39 -> 11,864), and even aggregates that fall through
+ * to the general path regressed 35x (`sum(c.n - b.n)` 44 -> 1537). Here the result goes ONLY to the level fold.
+ */
+const liftMiddleWheres = (m: Clause): Clause => {
+  if (m.kind !== 'match' || m.patterns.length !== 1) {
+    return m;
+  }
+
+  const [pattern] = m.patterns;
+  const lifted: Expr[] = [];
+  const segments = pattern.segments.map((seg, i) => {
+    const { node } = seg;
+
+    if (
+      i === pattern.segments.length - 1 ||
+      node.where === undefined ||
+      node.variable === undefined ||
+      !predicateCannotRaise(node.where) ||
+      ![...freePredicateVars(node.where)].every((name) => name === node.variable)
+    ) {
+      return seg;
+    }
+
+    lifted.push(node.where);
+
+    return { ...seg, node: { ...node, where: undefined } };
+  });
+
+  if (lifted.length === 0) {
+    return m;
+  }
+
+  const items = m.where === undefined ? lifted : [m.where, ...lifted];
+
+  return {
+    ...m,
+    patterns: [{ ...pattern, segments }],
+    where: items.length === 1 ? items[0] : { kind: 'and', items },
+  };
+};
+
 const starAsFarCount = (clauses: readonly Clause[]): RowsFn | null => {
-  const [m, ret] = clauses;
+  const [written, ret] = clauses;
+  const m = written === undefined ? written : liftMiddleWheres(written);
 
   if (
     clauses.length !== 2 ||
