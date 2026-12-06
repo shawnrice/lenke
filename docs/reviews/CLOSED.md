@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3339: CLOSED AT THE FLOOR, NOT BUILT (TS GQL) — census row L7, `RETURN a.k AS k, count(*) AS c, max(b.n) AS m ORDER BY c DESC, m DESC LIMIT 5` (43-53 ms at 200,000 vertices / fanout 8), has NO spelling gap (unordered 45.3, the `max` alone 45.9) and its `max(b.n)` term is item 2929's dense extremum fold, level with item 3336's hand-loop floor (44.7). And a MEASUREMENT trap: the inspector's CPU profile charged 56% of the query to GC, which a `--trace-gc` count refuted
+
+### NO GAP, AT THE FLOOR
+
+```text
+    RETURN a.k, count(*), max(b.n) ORDER BY c DESC, m DESC LIMIT 5   42.8 ms
+    RETURN a.k, count(*), max(b.n)                                    45.3      (unordered)
+    RETURN a.k, max(b.n)                                              45.9
+    RETURN a.k, count(*)                                               3.9      (degree sums; no far read)
+```
+
+The fold is `chainStartGroupedFold`, with item 2929's `extremaFromStart`. It already reads the CSR into dense
+`Float64Array`s. Its phases are:
+
+1. a forward walk (`levelWalk`) over about 1.2M typed edges;
+2. one seed evaluation per reached far vertex (164k);
+3. the backward extremum pass.
+
+Item 3336 measured the hand-written per-start bucket loop for the same `max` at 44.7 ms.
+
+### THE TRAP: A PROFILER'S GC SHARE IS NOT A GC COST
+
+The inspector's sampling CPU profile (node, 20 runs) reported `(garbage collector)` at 56.4%. That pointed at the
+fold's per-query `Float64Array`s, nine or more vertex-sized buffers, about 1.6 MB each. Two checks refuted it:
+
+| Check                                                                   | Result                                                                                                                                   |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| allocation in isolation: ten 200k-element `Float64Array`s per iteration | 0.62 ms on bun, 0.68 on node (a pooled `fill(0)` 0.21 / 0.13)                                                                            |
+| `node --trace-gc` with the census graph loaded, 10 queries              | ONE incremental mark-compact (25.6 ms, so about 3 ms per query against 44.4 ms per query) and NO scavenges; the `count(*)` sibling, none |
+
+A buffer pool would therefore save under 1 ms, and it carries a real risk: a reused buffer still referenced by a caller
+corrupts answers silently. Not built.
+
+The lesson goes in the technique notes: **count collections with `--trace-gc` before acting on a profiler's GC
+share.** The sampling profiler inflates GC time, so a GC share is a lead for a collection count, never a measurement.
+
+No code change. The probe gains row M15 (this shape); the sampled JS-heap allocation is 4.2 MB per run, because typed
+array backing stores are external and the sampler does not count them.
+
 ## Item 3338: SHIPPED (~1.9x, TS GQL; MEMORY + SPEED) — `objectKeyInterner` keys an object that has an `id` (an element) by the FIRST object seen with that id, instead of building a `valueKey` string and a `Symbol` per distinct element (`rows.ts`): grouping by the far VERTEX, `MATCH (a:Q)-[:E]->(b) RETURN b, count(*) AS d` (163,924 groups), 82.3-82.8 ms -> 42.6-43.6; census row L11, `WITH b, count(*) AS d WHERE d > 1 RETURN b.n ORDER BY n DESC LIMIT 5`, 127-128 -> 78-89, at 200,000 vertices / fanout 8. Census row L13 (new)
 
 ### WHERE THE TIME WAS

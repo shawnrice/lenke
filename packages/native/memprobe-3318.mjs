@@ -113,6 +113,7 @@ const SHAPES = [
   ['M10 gql path per edge', gq('MATCH p = (a:Q)-[:E]->(b) RETURN p')],
   ['M11 gql collect per start', gq('MATCH (a:Q)-[:E]->(b) RETURN a.n AS x, collect(b.n) AS c')],
   ['M12 gql element return per edge', gq('MATCH (a:Q)-[:E]->(b) RETURN b')],
+  ['M15 gql start-keyed grouped max', gq('MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, max(b.n) AS m')],
   ['M13 gql var-length path {1,2}', gq('MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN p')],
   [
     'M14 gremlin repeat(out()).times(2).path()',
