@@ -1223,7 +1223,9 @@ export const detectChainFoldLevels = (
   // of its paths. The shape is read WITHOUT the `WHERE` (the shared `chainShapeOf` still refuses one, for
   // its other callers), and the gate is admitted below only once `freePredicateVars` proves it reads
   // the far variable and nothing else.
-  const shape = chainShapeOf(withoutWhere(m), 1);
+  // Item 3436: a lone UNDIRECTED hop too. Item 3125's refusal protects a GROUPED tally's first-seen order; this fold
+  // answers one row, which has no order (`MATCH (a:Q)-[:E]-(b) RETURN sum(b.n)` read 238 ms on `hopAggregate`).
+  const shape = chainShapeOf(withoutWhere(m), 1, true);
 
   if (shape === null) {
     return null;

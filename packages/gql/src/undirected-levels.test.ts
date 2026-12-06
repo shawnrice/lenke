@@ -6,10 +6,15 @@ import { describe, expect, test } from 'bun:test';
  * more; one undirected hop stays with item 3096's tally. ORACLE: the first relationship named and READ in the MATCH,
  * which the chain shape refuses. Rows compare as MULTISETS. The fixture has self-loops (one multi-label), multi-label
  * edges and three types, so both the once-only rule and deduplication are load-bearing.
+ *
+ * Item 3436: the UNGROUPED fold (`chainFoldLevels`) takes ONE undirected hop too: item 3125's refusal protects a grouped
+ * tally's first-seen order, and an ungrouped aggregate is one row.
  */
 import { Graph } from '@lenke/core';
 
+import { compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
+import { parse } from './parser.js';
 
 const labelsOf = (i: number): string[] => {
   if (i % 5 === 0) {
@@ -83,6 +88,10 @@ describe('undirected levels in a chain (item 3125)', () => {
     'MATCH (a)-[:E]-(b)-[:E]-(z) RETURN z.n AS n ORDER BY n DESC LIMIT 6',
     'MATCH (a)-[:E]-(b)-[:E]-(z) WITH a, count(*) AS c WHERE c > 2 RETURN count(*) AS n',
     'MATCH (a)<-[:F]-(b)-[:E]-(z) RETURN a.k AS j, z.k AS k, count(*) AS c',
+    // Item 3436: one undirected hop, ungrouped.
+    'MATCH (a:Q)-[:E]-(z) RETURN sum(z.n) AS s',
+    'MATCH (a)-[:E|F]-(z:P) RETURN sum(z.n) AS s',
+    'MATCH (a:P)-[:F]-(z) RETURN sum(z.k) AS s, count(z.k) AS c',
   ]) {
     test(text, () => {
       const fast = bag(query(g, text));
@@ -92,4 +101,14 @@ describe('undirected levels in a chain (item 3125)', () => {
       expect(fast).toEqual(bag(query(g, oracle(text))));
     });
   }
+});
+
+test('item 3436: one undirected hop takes the ungrouped fold', () => {
+  const [part] = (
+    parse('MATCH (a:Q)-[:E]-(z) RETURN sum(z.n) AS s') as never as { parts: readonly never[] }
+  ).parts;
+
+  expect(
+    (compileLinear(part) as unknown as { chainFoldLevels: unknown }).chainFoldLevels,
+  ).not.toBeNull();
 });

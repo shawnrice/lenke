@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3436: SHIPPED (~16x, TS GQL) — the UNGROUPED chain fold (`detectChainFoldLevels`) takes ONE undirected hop (`chainShapeOf(…, 1, true)`, item 3272's flag). Census S1 `MATCH (a:Q)-[:E]-(b) RETURN sum(b.n)` 234-235 ms on `hopAggregate` -> 15, at 200,000 vertices / fanout 8
+
+### WHY IT IS SAFE
+
+Item 3125 refused a lone undirected level to protect item 3096's GROUPED tally, whose first-seen group order is a
+pinned contract. An ungrouped aggregate is ONE row, so it has no order to protect.
+
+The undirected level's symmetric CSR (out bucket, then in bucket minus self-loops) already matches a self-loop ONCE,
+`expand`'s rule. On the census fixture the two directed sums add to 79,999,816,328, while the undirected sum and its
+oracle both read 79,999,709,264.
+
+### TEETH (`undirected-levels.test.ts`, now 14 tests)
+
+Added:
+
+- three one-hop ungrouped cases (a sum, a two-type `E|F` with a far label, and two aggregates), each against the
+  named-relationship oracle (multisets), on a fixture with self-loops, a multi-label self-loop and multi-label edges;
+- a route pin.
+
+| Mutant                    | Failures                                             |
+| ------------------------- | ---------------------------------------------------- |
+| the lone hop not admitted | 1, the route pin (the answer is the same either way) |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2-3.6; arms asserted by `grep -c`)
+
+```text
+              S1      ctlD (directed sum, same fold)   ctlC (undirected count)
+    PRE      233.6   15.1                             26.8
+    POST      15.2   17.0                             25.0
+    PRE      235.0   15.2                             27.0
+    POST      14.7   16.7                             25.9
+```
+
+`ctlD`'s +11% was re-measured alone: 11 reps, three alternated rounds, POST first. POST medians 15.2 / 14.5 / 16.0
+against PRE 15.7 / 15.3 / 15.6, so it is noise. The change is compile-time only, and that shape's plan is unchanged.
+
+STILL OPEN beside it: the same undirected hop with `avg` / `min` / `count(prop)` reads 389 ms (oracle 784). It takes
+another route; unpriced.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10480 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3435: SHIPPED (~11x / ~200x, TS GQL) — `MATCH p = (a)-[:T]->{m,n}(b) RETURN sum(path_length(p))` is `varLengthCount`'s walk count with each depth weighted by its length (`byLength` on `DegreeCountSpec`), in the level-recurrence arm and both per-source arms. Census S8 (gated start, `{1,3}`) 735-757 ms -> 64; ungated `{1,2}` 1369-1399 -> 6.5-6.9, at 200,000 vertices / fanout 8
 
 ### WHY IT IS EXACT
