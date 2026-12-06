@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3403: SHIPPED (~5.5x, TS GQL) — `count(DISTINCT <far>)` over a one-hop edge-filtered pattern is answered as the MIRRORED pattern's `count(DISTINCT <start>)` by item 3192 / 3337's edge-exists rung (`mirroredEdgeExistsDistinct`, after `laterChainFolds` in the `chainFoldLevels` slot): `MATCH (a)-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b)` 333-336 ms -> 60-61, level with the start-side twin `count(DISTINCT a)` (63-66), at 200,000 vertices / fanout 8
+
+Found beside census P6. P6 itself (`count(DISTINCT a)` with an inline edge filter) now reads ~62 in every spelling,
+1.3x the 47 ms edge-read floor, so it is closed at the floor. Its FAR-side mirror read 336.
+
+`(a)-[r:T]->(z)` and `(z)<-[r:T]-(a)` are the same pattern read from the other end. So the distinct far ends are the
+mirrored pattern's distinct starts: each far vertex is counted once it has one passing in-edge. A start-only clause
+conjunct becomes a far-node filter there, which item 3337's rung already takes. The mirrored rung's own gates decide
+the rest (a bare far node, which is now the original start; the filter's raise and variable rules).
+
+The labelled-start variant `(a:Q)-…-(b)` gains little, 146-148 -> 136-137. In the mirror, `a:Q` is a far LABEL tested
+per edge.
+
+### TEETH (`edge-exists-distinct-far.test.ts`, new, 7 tests)
+
+- Five shapes, each asserting the `chainFoldLevels` slot answers and equals the read-path-variable oracle. The shapes:
+  - a clause filter;
+  - an inline IS NULL;
+  - a labelled start;
+  - inbound with a far label;
+  - a start-only conjunct, which becomes a far filter in the mirror.
+- Mixed `E` / `F` types, a null and a missing `w`, self-loops.
+- Declines (an inline-property start; `count(DISTINCT b.k)`), each still answering.
+- Non-vacuity.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| the mirror removed        | 4        |
+| the direction not flipped | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+```text
+              B (distinct far)  BL (labelled start)  ctl (distinct start)
+    PRE       332.6             146.4                66.0
+    POST       60.8             136.9                63.4
+    PRE       336.0             148.3                64.9
+    POST       59.9             135.9                65.3
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10338 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3402: SHIPPED (~1.4-1.5x, TS GQL) — a SPELLING GAP: an inline relationship `WHERE` alone (`relHopPred`'s carried channel, item 633) now carries item 1034's `relLifted` as its clause twin does, so both spellings take the dedicated lifted per-edge walk. Results at 200,000 vertices / fanout 8: `MATCH (a:Q)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` 87.5-88.3 ms -> 57.7-57.9, level with the clause spelling (60-62); `MATCH (a)-[e:E WHERE e.w < 2]->(b) RETURN count(*)` 67-69 -> 48-51
 
 Item 1034 gave the CLAUSE spelling `relLifted` (`liftedOwnPred`), so the one-hop tally reads the edge directly through a

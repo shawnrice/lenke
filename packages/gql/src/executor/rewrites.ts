@@ -99,6 +99,7 @@ import { detectCountShortcut } from './count-shortcut.js';
 import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeExistsCount } from './edge-exists-distinct.js';
+import { detectEdgeExistsDistinct } from './edge-exists-distinct.js';
 import {
   detectEdgeFilteredGroupedAggregate,
   groupedHopOrEdgeFiltered,
@@ -4049,7 +4050,9 @@ const chainFoldLevelsOf = (fast: readonly Clause[], clauses: readonly CClause[])
   // Item 2997: one aggregate over a MIDDLE node, weighted by the walks through it.
   detectChainMiddleFold(fast, clauses) ??
   // Item 3012: several far-node aggregates in one RETURN, over one walk; item 3190: a short trail's `sum(b.k)`.
-  laterChainFolds(fast, clauses);
+  laterChainFolds(fast, clauses) ??
+  // Item 3403: `count(DISTINCT <far>)` is the mirrored pattern's `count(DISTINCT <start>)`.
+  mirroredEdgeExistsDistinct(fast);
 
 /**
  * Item 3395: a fold slot's detector again (`detect`; first `chainFoldLevels`, item 3396 the far-keyed grouped fold), over the clause list with each MIDDLE node's element `WHERE` moved into
@@ -4091,6 +4094,68 @@ const liftedRetry = (
 /** Item 3045's far-keyed grouped level fold, one hop and up. */
 const farGroupedFoldOf = (fast: readonly Clause[], compiled: readonly CClause[]): RowsFn | null =>
   detectChainGroupedFoldLevels(fast, compiled, 1);
+
+/**
+ * Item 3403: `MATCH (a)-[r:T]->(z) WHERE … RETURN count(DISTINCT z)` — distinct FAR ends — is exactly the MIRRORED
+ * pattern `(z)<-[r:T]-(a)`'s `count(DISTINCT z)` of its START, which item 3192 / 3337's `detectEdgeExistsDistinct` answers
+ * (each far vertex stops at its first passing in-edge). The pattern means the same read either way; the rung's own
+ * gates (a bare far node — now `a` — the filter's raise and variable rules) decide what it takes. `MATCH (a)-[e:E]->(b)
+ * WHERE e.w < 2 RETURN count(DISTINCT b)` read 336 ms (200,000 vertices / fanout 8) against the start-side twin's 62.
+ */
+const mirroredEdgeExistsDistinct = (fast: readonly Clause[]): RowsFn | null => {
+  const [m, ret] = fast;
+
+  if (
+    fast.length !== 2 ||
+    m?.kind !== 'match' ||
+    m.patterns.length !== 1 ||
+    ret?.kind !== 'return'
+  ) {
+    return null;
+  }
+
+  const [pattern] = m.patterns;
+  const [seg, ...more] = pattern.segments;
+  const [item, ...others] = ret.projection.items;
+  const e = item?.expr;
+  const far = seg?.node.variable;
+
+  if (
+    seg === undefined ||
+    more.length > 0 ||
+    others.length > 0 ||
+    far === undefined ||
+    seg.rel.direction === 'both' ||
+    e?.kind !== 'func' ||
+    e.name !== 'count' ||
+    !e.distinct ||
+    e.args.length !== 1 ||
+    e.args[0].kind !== 'var' ||
+    e.args[0].name !== far
+  ) {
+    return null;
+  }
+
+  const mirrored: Clause = {
+    ...m,
+    patterns: [
+      {
+        ...pattern,
+        start: seg.node,
+        segments: [
+          {
+            ...seg,
+            rel: { ...seg.rel, direction: seg.rel.direction === 'out' ? 'in' : 'out' },
+            node: pattern.start,
+          },
+        ],
+      },
+    ],
+  };
+  const both = [mirrored, ret];
+
+  return detectEdgeExistsDistinct(both, both.map(compileClause));
+};
 
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
 const declineAsUndefined = (
