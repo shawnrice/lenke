@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3357: REFUTED (TS core) — the core shape guards (`isVertexShaped` / `isEdgeShaped`) are NOT a lever: in isolation they cost ~3.4 ns per element on bun and ~9 ns on node, and an `instanceof`-first fast path measures the same. The 24% (item 3345, AQ12) and 11% (item 3356, AS4) profiler shares were attribution, not cost
+
+### THE MEASUREMENT
+
+1,000,000 REAL elements: 200,000 vertices plus 800,000 edges from their typed buckets, a mixed stream. For each, ask
+`isVertex` and then `isEdge`, as `evalBy` and `propertyStep` do. Median of 7, two rounds:
+
+| Runtime | Structural (today's guards) | `instanceof`-first, structural fallback |
+| ------- | --------------------------- | --------------------------------------- |
+| bun     | 3.36 / 3.40 ms              | 3.12 / 3.37 ms                          |
+| node    | 9.71 / 8.98 ms              | 9.65 / 9.68 ms                          |
+
+So the lever's ceiling on AQ12 (~1.5M guard calls per run) is ~5-15 ms of ~160, not the 24% the sampler showed. The
+sampler charges a small inlined frame for the surrounding megamorphic property-access cost: the frame-attribution
+trap [[frame-attribution-trap]] records, met again. Item 3339's [[profiler-gc-share-is-not-gc-cost]] is the GC-share
+form of the same lesson.
+
+THE DESIGN CONSTRAINT, found on the way. The guards are structural ON PURPOSE (`element-shape.test.ts`: a plain
+`{ id: 'x' }` is vertex-shaped), and two core copies can be loaded at once. So a class check could only ever be a fast
+path IN FRONT of the structural test, never a replacement, and it buys nothing.
+
+Items 3345's and 3356's entries named this as "the next lever". Their text is corrected to point here.
+
+No code change.
+
 ## Item 3356: CLOSED, NOT BUILT (TS Gremlin / core) — census row AS4 (`hasLabel(Q).outE(E).property(w2, 2)` over 533,336 edges, 220 ms on bun) runs at 1.46x a bare `setProperty` loop; the floor is the copy-on-write property bag, and the overhead is the cross-cutting shape guards item 3345 recorded
 
 ### PRICED AGAINST THE API (node, median of 5, two rounds)
@@ -134181,8 +134206,8 @@ The API floor is ~0.48 µs per edge. The traversal adds ~0.22 µs per edge.
   `#commitNormalized`), the copy-on-write design [[ts-set-is-o-width]] records. That is a storage decision, not a
   rung.
 - THE OVERHEAD. `propertyStep` asks `isVertex(el)` and then `isEdge(el)`: four `in`-operator probes per edge, through
-  `@lenke/core`'s single shape-guard definition. It is item 3345's next lever (AQ12's 24% `isVertexShaped`): a
-  cross-cutting change to the core guards, priced there and left for its own item. The traversal machinery
+  `@lenke/core`'s single shape-guard definition. ~~It is item 3345's next lever (AQ12's 24% `isVertexShaped`)~~
+  REFUTED at item 3357: the guards cost 3-9 ns per element in isolation, so the 11% is attribution. The traversal machinery
   (`iterLabeled`, `traverseToEdge`, `outEdgesOf`) is the generic edge walk.
 
 No code change.
@@ -134706,8 +134731,8 @@ which is a standing drift hazard, so it was not built. The profile of what remai
 | `evalBy`         | 17%       |
 | `iterLabeled`    | 12%       |
 
-`evalBy`'s `key` arm asks `isVertex` and then `isEdge`: two `in`-operator shape checks per edge. That is the next lever
-on this row, and a cross-cutting one, because the shape guards are `@lenke/core`'s single definition.
+`evalBy`'s `key` arm asks `isVertex` and then `isEdge`: two `in`-operator shape checks per edge. ~~That is the next lever
+on this row~~ REFUTED at item 3357: the guards cost 3-9 ns per element in isolation; the 24% was attribution.
 
 ### TEETH (the existing suite: 58 gremlin test files exercise `order(`)
 
