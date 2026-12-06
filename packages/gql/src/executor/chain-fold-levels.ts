@@ -9,6 +9,8 @@ import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr, repeatsNodeVariable } from './core.js';
 import { csrFor } from './csr-cache.js';
 import {
+  countEdgeSegment,
+  liftedSegmentFilter,
   type EdgeSegment,
   stepEdgeSegment,
   stepTableSegment,
@@ -3239,7 +3241,7 @@ const edgeChainOf = (
         ? undefined
         : compileExpr(own.length === 1 ? own[0] : { kind: 'and', items: own });
 
-    return { ...g, filter };
+    return { ...g, filter, lifted: liftedSegmentFilter(own, g.relVar) };
   });
 
   return {
@@ -3344,22 +3346,18 @@ export const detectChainEdgeFold = (
       return [{ [outName]: total }];
     }
 
+    // Item 3404: a filtered last segment under `count(*)` is a weighted edge count, not a next level.
+    if (argFn === undefined) {
+      return [{ [outName]: countEdgeSegment(order, u, lastSegment, env) }];
+    }
+
     const edges: unknown[] = [];
     const weights: number[] = [];
-    const last = stepEdgeSegment(order, idx, u, segments[segments.length - 1], env, (edge, w) => {
+
+    stepEdgeSegment(order, idx, u, lastSegment, env, (edge, w) => {
       edges.push(edge);
       weights.push(w);
     });
-
-    if (argFn === undefined) {
-      let total = 0;
-
-      for (const w of last) {
-        total += w;
-      }
-
-      return [{ [outName]: total }];
-    }
 
     const value = foldLevel({
       u: Float64Array.from(weights),

@@ -5,8 +5,11 @@
  */
 import type { Graph, Vertex } from '@lenke/core';
 
+import type { Expr } from '../ast.js';
 import type { CompiledExpr, Params } from './core.js';
+import { compilePredicate } from './core.js';
 import { csrFor } from './csr-cache.js';
+import { inlineHolds, predFor, type InlinePred } from './inline-gate.js';
 import { asTruth } from './scalars.js';
 
 type FoldEnv = { binding: Map<string, unknown>; params: Params; graph: Graph };
@@ -18,7 +21,26 @@ export type EdgeSegment = {
   readonly label: string | undefined;
   readonly relVar: string | undefined;
   readonly filter: CompiledExpr | undefined;
+  /** Item 3404: the same filter LIFTED (`compilePredicate`, read off the edge directly), for `countEdgeSegment`. */
+  readonly lifted?: InlinePred;
 };
+
+/** Item 3404: a segment filter's lifted form (the conjuncts all read only `relVar`, `edgeChainOf`'s rule). */
+export const liftedSegmentFilter = (
+  own: readonly Expr[],
+  relVar: string | undefined,
+): InlinePred | undefined =>
+  own.length === 0 || relVar === undefined
+    ? undefined
+    : predFor(
+        compilePredicate(
+          undefined,
+          own.length === 1 ? own[0] : { kind: 'and', items: own },
+          relVar,
+        ),
+        relVar,
+        true,
+      );
 
 /**
  * An UNFILTERED segment's forward step over the cached `csrFor` tables (item 2974) — `levelWalk`'s own step and
@@ -138,4 +160,57 @@ export const walkToLastSegment = (
   }
 
   return { order, idx, u };
+};
+
+/**
+ * Item 3404: the LAST segment of a `count(*)` — Σ over sources `v` of `u[v]` × (v's kept edges). `stepEdgeSegment` built
+ * the next level's whole vector (a `Map` lookup per kept edge) and the caller pushed every kept edge and weight into
+ * arrays, only to sum them: census P8 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[e:E WHERE e.w = 3]->(c) RETURN count(*)`
+ * read 167 ms (200,000 vertices / fanout 8), `stepEdgeSegment`'s own frame the largest. The keep rule (far label, then
+ * the filter with the relationship bound) is `stepEdgeSegment`'s exactly.
+ */
+export const countEdgeSegment = (
+  order: readonly Vertex[],
+  u: Float64Array,
+  segment: EdgeSegment,
+  env: FoldEnv,
+): number => {
+  const { type, forward, label, relVar, filter, lifted } = segment;
+  const { binding, params, graph } = env;
+  let total = 0;
+
+  for (let v = 0; v < order.length; v += 1) {
+    const w = u[v];
+    const bucket = w === 0 ? undefined : (forward ? order[v].adjFrom : order[v].adjTo)?.get(type);
+
+    if (bucket === undefined) {
+      continue;
+    }
+
+    let kept = 0;
+
+    for (const edge of bucket) {
+      if (label !== undefined && !(forward ? edge.to : edge.from).labelSet.has(label)) {
+        continue;
+      }
+
+      if (lifted !== undefined) {
+        if (!inlineHolds(lifted, edge, binding, params, graph)) {
+          continue;
+        }
+      } else if (filter !== undefined && relVar !== undefined) {
+        binding.set(relVar, edge);
+
+        if (asTruth(filter(env)) !== true) {
+          continue;
+        }
+      }
+
+      kept += 1;
+    }
+
+    total += w * kept;
+  }
+
+  return total;
 };

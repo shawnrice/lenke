@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3404: SHIPPED (~1.75x, TS GQL) — item 2973's edge-chain fold answers a FILTERED last segment under `count(*)` as a weighted edge count (`countEdgeSegment`), not a next level, and tests that segment's filter through its LIFTED predicate (`liftedSegmentFilter`: `compilePredicate` + `predFor`, read off the edge). Census P8 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[e:E WHERE e.w = 3]->(c) RETURN count(*)` 174-175 ms -> 98-101, and the ungated `… WHERE e.w = 3 RETURN count(*)` 171-180 -> 98-102, at 200,000 vertices / fanout 8
+
+### WHERE THE TIME WAS
+
+A CPU profile put the largest self time in `stepEdgeSegment`. For the last segment under `count(*)` it built the whole
+next-level vector (a `Map` lookup per kept edge to find the far slot), and its caller pushed every kept edge and weight
+into two arrays, only to sum the vector. The count is Σ over sources of u(v) × (v's kept edges), which needs none of
+that.
+
+That alone measured ~176 -> 137. The rest was the compiled closure evaluating `e.w = 3` with the relationship bound.
+The lifted predicate (item 1034's spelling) took it to ~98.
+
+The aggregate path (`sum(e.w)` etc., the control) keeps `stepEdgeSegment` and the compiled filter, unchanged.
+
+### TEETH (`edge-segment-count.test.ts`, new, 4 tests; plus the 153 edge-chain tests the change runs under)
+
+- Three `count(*)` chains against the read-path-variable oracle. The fixture has a null and a missing `w`, and
+  self-loops. The chains:
+  - a far LABEL on the last node;
+  - a labelled middle plus IS NULL;
+  - two filtered segments.
+- `liftedSegmentFilter` pinned directly: defined for own conjuncts; undefined with none or without a variable.
+
+| Mutant                      | Failures                                                                                            |
+| --------------------------- | --------------------------------------------------------------------------------------------------- |
+| the lifted filter ignored   | 8                                                                                                   |
+| the lifted filter inverted  | 7                                                                                                   |
+| the walk weight not applied | 6                                                                                                   |
+| the far-label check dropped | 0 on the existing suites (none labelled the far node under `count(*)`), 2 on the new far-label rows |
+| no lift                     | 0 (answer-equivalent), then 1 on the direct pin                                                     |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds)
+
+```text
+              P8      L (ungated last filtered)  ctl (sum(e.w), unchanged path)
+    PRE      174.8   170.7                       322.5
+    POST     101.4    98.3                       306.0
+    PRE      174.1   180.2                       311.8
+    POST      98.1   101.8                       306.7
+```
+
+STILL OPEN: the aggregate path (`sum(e.w)` over a filtered last segment, ~310 ms) uses the compiled closure and the
+per-edge arrays. The same lift would apply there.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10342 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3403: SHIPPED (~5.5x, TS GQL) — `count(DISTINCT <far>)` over a one-hop edge-filtered pattern is answered as the MIRRORED pattern's `count(DISTINCT <start>)` by item 3192 / 3337's edge-exists rung (`mirroredEdgeExistsDistinct`, after `laterChainFolds` in the `chainFoldLevels` slot): `MATCH (a)-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b)` 333-336 ms -> 60-61, level with the start-side twin `count(DISTINCT a)` (63-66), at 200,000 vertices / fanout 8
 
 Found beside census P6. P6 itself (`count(DISTINCT a)` with an inline edge filter) now reads ~62 in every spelling,
