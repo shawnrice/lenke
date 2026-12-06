@@ -14,9 +14,13 @@ import {
   both,
   count,
   dedupe,
+  gt,
+  has,
   hasLabel,
+  hasNot,
   identity,
   in_ as inV,
+  lt,
   out,
   toArray,
   traversal,
@@ -69,6 +73,15 @@ describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
     ['both x2', () => [both('E'), both('E')]],
     ['union then out', () => [union(traversal(out('E')), traversal(inV('F'))), out()]],
     ['unlabeled out.in', () => [out(), inV()]],
+    // Item 3340: vertex GATES after a segment mask that level's frontier.
+    ['out.has(n, lt(15)).in', () => [out('E'), has('n', lt(15)), inV('E')]],
+    ['out.hasLabel(Q).out', () => [out('E'), hasLabel('Q'), out()]],
+    [
+      'both.hasNot(z).has(n, gt(4)).both',
+      () => [both('E'), hasNot('z'), has('n', gt(4)), both('E')],
+    ],
+    ['out.out.has(n, lt(20)) (gate at the end)', () => [out(), out(), has('n', lt(20))]],
+    ['union then has', () => [union(traversal(out('E')), traversal(inV('F'))), has('n', gt(10))]],
   ] as const;
 
   for (const twoLabel of [false, true]) {
@@ -111,6 +124,9 @@ describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
       traversal(V(), out('E'), dedupe(), count(Scope.local)),
       traversal(V('v1'), out('E'), dedupe(), count()),
       traversal(V(), dedupe(), count()),
+      // Item 3340: a gate BEFORE the first segment (beyond the head label) declines.
+      traversal(V(), has('n', lt(10)), out('E'), dedupe(), count()),
+      traversal(V(), hasLabel('Q'), has('n', lt(10)), out('E'), dedupe(), count()),
     ].entries()) {
       expect(`${i} ${reachableDedupCount(plan, g) === undefined}`).toBe(`${i} true`);
     }

@@ -1,7 +1,8 @@
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { vertexGateOf } from './walk-count-reduce.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
 type Csr = { flat: ArrayLike<number>; off: ArrayLike<number>; len: ArrayLike<number> };
@@ -87,15 +88,27 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
 
   const label = labeled ? maybeLabel.labels[0] : undefined;
   const segments: (readonly HopStep[])[] = [];
+  // Item 3340: vertex GATES (`has`, `hasKey`, `hasNot`, `hasLabel`, item 3225's `vertexGateOf`) after a segment mask
+  // that level's frontier: a traverser on a failing vertex is dropped, so the vertex leaves the reached SET.
+  const gates: Gate[][] = [];
 
   for (const step of steps.slice(labeled ? 2 : 1, -2)) {
     const alternatives = alternativesOf(step);
 
-    if (alternatives === undefined) {
+    if (alternatives !== undefined) {
+      segments.push(alternatives);
+      gates.push([]);
+      continue;
+    }
+
+    const gate = vertexGateOf(step);
+
+    // A gate before the first segment (a filter on the starts other than the head label), or any other step, declines.
+    if (gate === undefined || segments.length === 0) {
       return undefined;
     }
 
-    segments.push(alternatives);
+    gates[gates.length - 1].push(gate);
   }
 
   if (segments.length === 0) {
@@ -110,7 +123,7 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
     frontier[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
   }
 
-  for (const alternatives of segments) {
+  for (const [i, alternatives] of segments.entries()) {
     const next = new Uint8Array(n);
 
     for (const hop of alternatives) {
@@ -119,6 +132,7 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
       }
     }
 
+    maskByGates(next, vtx, gates[i]);
     frontier = next;
   }
 
@@ -129,6 +143,21 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   }
 
   return [reached];
+};
+
+type Gate = (v: Vertex) => boolean;
+
+/** Item 3340: clear every reached slot whose vertex fails one of the level's gates (each tested once per slot). */
+const maskByGates = (next: Uint8Array, vtx: readonly Vertex[], gates: readonly Gate[]): void => {
+  if (gates.length === 0) {
+    return;
+  }
+
+  for (let w = 0; w < next.length; w += 1) {
+    if (next[w] === 1 && !gates.every((g) => g(vtx[w]))) {
+      next[w] = 0;
+    }
+  }
 };
 
 /** Mark every slot one table reaches from a frontier member. */

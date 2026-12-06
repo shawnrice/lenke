@@ -110,6 +110,62 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 const t = traversal;
 const rows: [string, () => unknown][] = [
   [
+    'AP1 hasLabel(Q).out().out().where(neq(a))-style: as(a).out().out().where(P.neq(a)).count()',
+    () => t(V(), hasLabel('Q'), as_('a'), out('E'), out('E'), where(neq('a')), count()),
+  ],
+  [
+    'AP2 hasLabel(Q).project(d,m).by(out().count()).by(out().values(n).max()).count()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('d', 'm')
+          .by(t(out('E'), count()))
+          .by(t(out('E'), values('n'), max())),
+        count(),
+      ),
+  ],
+  [
+    'AP3 hasLabel(Q).out().order().by(n, desc).limit(5).values(n)',
+    () => t(V(), hasLabel('Q'), out('E'), order().by('n', Order.desc), limit(5), values('n')),
+  ],
+  [
+    'AP4 hasLabel(Q).out().groupCount().by(label)',
+    () => t(V(), hasLabel('Q'), out('E'), groupCount().by(T.label)),
+  ],
+  [
+    'AP5 hasLabel(Q).out().values(n).is(gt(100000)).count()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), is(gt(100000)), count()),
+  ],
+  [
+    'AP6 hasLabel(Q).both().dedup().count()',
+    () => t(V(), hasLabel('Q'), both('E'), dedupe(), count()),
+  ],
+  [
+    'AP7 hasLabel(Q).out().out().simplePath().count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), simplePath(), count()),
+  ],
+  [
+    'AP8 hasLabel(Q).out().values(n).fold().count(local)',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), fold(), count(Scope.local)),
+  ],
+  [
+    'AP9 hasLabel(Q).out().has(n, lt(1000)).in().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), has('n', lt(1000)), in_('E'), dedupe(), count()),
+  ],
+  [
+    'AP10 hasLabel(Q).outE().values(w).sum()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), sum()),
+  ],
+  [
+    'AP11 hasLabel(Q).out().values(n).min()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), min()),
+  ],
+  [
+    'AP12 hasLabel(Q).out().where(out().count().is(gt(8))).count()',
+    () => t(V(), hasLabel('Q'), out('E'), where(t(out('E'), count(), is(gt(8)))), count()),
+  ],
+  [
     'AO17 hasLabel(Q).where(out().has(n, gt(100000))).count() (ctl)',
     () => t(V(), hasLabel('Q'), where(t(out('E'), has('n', gt(100000)))), count()),
   ],

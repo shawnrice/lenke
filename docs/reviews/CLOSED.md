@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3340: SHIPPED (~13x warm, TS Gremlin; cold SLOWER, recorded) + Gremlin census batch AP — item 2964's reachable-set `…dedup().count()` (`reachableDedupCount`) takes vertex GATES after any segment, each masking that level's frontier (`maskByGates`): `hasLabel(Q).out(E).has(n, lt(1000)).in(E).dedup().count()` 199.3-199.7 ms -> 14.9-15.9 warm (cold 204-211 -> 422-432), at 200,000 vertices / fanout 8. Census row AP9
+
+### THE CHANGE
+
+A gate is item 3225's `vertexGateOf`: `has`, `hasKey`, `hasNot` or `hasLabel`, the test the step applies per traverser.
+A traverser on a failing vertex is dropped, so that vertex leaves the reached SET at that level. Clearing its slot in
+the level's `next` frontier is therefore exact, and stacked gates must all pass.
+
+A gate before the first segment, other than the head label, declines: those are the starts, and a seekable source must
+stay seekable.
+
+### THE COLD COST
+
+The route reads `chainCsrFor`'s tables, built on the first ask. That is the cold cost its ungated siblings already pay:
+AO13 `out().in().dedup().count()` reads 413-452 cold, AP6 418-429. Item 3316 refuted a second-ask policy for Gremlin.
+
+### TEETH (`reachable-dedup-count.test.ts`, now 50 tests)
+
+- Five gated chains, × start label and × the two-label-edge graph, against the `identity()`-before-`dedup()` oracle:
+  - `out.has(lt).in`;
+  - `out.hasLabel(Q).out`;
+  - `both.hasNot.has(gt).both`;
+  - a gate at the end;
+  - a union then a gate.
+- Two new declines: a leading gate, with and without the head label.
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| gates never mask        | 16       |
+| stacked gates OR-ed     | 4        |
+| a gate shifted a level  | 10       |
+| a leading gate admitted | 1        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                   PRE warm / cold        POST warm / cold
+    AP9 out().has(n, lt(1000)).in().dedup().count() 199.7/203.7 199.3/210.8  15.9/432.1 14.9/422.4
+    AO13 out().in().dedup().count() (ctl)            10.4/413.3  11.4/430.1   9.7/451.6  9.0/426.6
+    AP6 both().dedup().count() (ctl)                 10.7/418.0   9.4/421.5  10.8/429.1  9.8/427.9
+```
+
+### BATCH AP (warm ms at the probe)
+
+```text
+    AP7 out().out().simplePath().count() 1442 (a fused simplePath walk is DECLINED by the user, item 1466: not a target)
+    · AP9 193 -> 15 (here) · AP10 outE().values(w).sum() 99 · AP2 project(…).by(out().count()).by(…max()).count() 52
+    · AP4 groupCount().by(label) 29 · AP1 where(neq(a)) 20 · AP5 17 · AP8 15 · AP3 13 · AP11 13 · AP6 9 · AP12 7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9308 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run logged a GQL differential divergence that this Gremlin item cannot reach: seed 1996887410, the same
+`OPTIONAL MATCH … WHERE (<raising> AND …)` evaluation-order class as item 3334's seed 2185737647. TS answers where native
+raises, and it passed on retry. It is added to the owner-decision seeds.
+
 ## Item 3339: CLOSED AT THE FLOOR, NOT BUILT (TS GQL) — census row L7, `RETURN a.k AS k, count(*) AS c, max(b.n) AS m ORDER BY c DESC, m DESC LIMIT 5` (43-53 ms at 200,000 vertices / fanout 8), has NO spelling gap (unordered 45.3, the `max` alone 45.9) and its `max(b.n)` term is item 2929's dense extremum fold, level with item 3336's hand-loop floor (44.7). And a MEASUREMENT trap: the inspector's CPU profile charged 56% of the query to GC, which a `--trace-gc` count refuted
 
 ### NO GAP, AT THE FLOOR
