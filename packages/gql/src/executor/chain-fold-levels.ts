@@ -421,8 +421,9 @@ export const detectChainStarCount = (
 
   const { first: m, ret, cret } = twoClause;
   // Item 2972: a `WHERE start <> far` / `start = far` is read off the walk counts; any other `WHERE` declines below.
-  // Item 3398: ANDed with conjuncts reading only the start, which gate the starts.
-  const bare = chainShapeOf(withoutWhere(m));
+  // Item 3398: ANDed with conjuncts reading only the start, which gate the starts. Item 3399: ONE segment too (the
+  // closed walks are then the start's self-loops); `bare` is used only beside an endpoint comparison.
+  const bare = chainShapeOf(withoutWhere(m), 1);
   const split =
     bare === null
       ? null

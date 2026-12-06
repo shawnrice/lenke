@@ -98,11 +98,59 @@ describe('a start conjunct beside the chain count endpoint comparison (item 3398
     for (const text of [
       'MATCH (a:P)-[:E]->(b)-[:E]->(c) WHERE a.k < 2 AND a <> c RETURN count(*) AS x',
       'MATCH (a)-[:E]->(b)-[:E]->(m)-[:E]->(c) WHERE c <> a AND a.n > 3 AND a.k IS NOT NULL RETURN count(*) AS x',
+      // Item 3399: one hop.
+      'MATCH (a:P)-[:E]->(c) WHERE a.k < 2 AND a <> c RETURN count(*) AS x',
+      'MATCH (a)-[:E]->(c) WHERE a <> c RETURN count(*) AS x',
     ]) {
       const parsed = parse(text) as never as { parts: readonly { clauses: readonly never[] }[] };
       const [{ clauses }] = parsed.parts;
 
       expect(detectChainStarCount(clauses, clauses.map(compileClause))).not.toBeNull();
+    }
+  });
+
+  // Item 3399: ONE hop, where the closed walks are the start's self-loops. The one-level walk runs only past
+  // `oneLevelWalkWorth` (>= 2 edges per vertex, tables built or asked before), so this fixture is denser and asks twice.
+  test('one hop: the rung answers (dense fixture, second ask), equal to the oracle', () => {
+    const dense = new Graph();
+
+    for (let i = 0; i < 20; i += 1) {
+      dense.addVertex({
+        id: `d${i}`,
+        labels: i % 2 === 0 ? ['P', 'Q'] : ['P'],
+        properties: i % 5 === 2 ? { n: i } : { n: i, k: i % 4 },
+      });
+    }
+
+    for (let i = 0; i < 20; i += 1) {
+      for (const to of [(i * 3 + 1) % 20, (i * 7 + 2) % 20, i % 3 === 0 ? i : (i + 5) % 20]) {
+        dense.addEdge({
+          from: dense.getVertexById(`d${i}`)!,
+          to: dense.getVertexById(`d${to}`)!,
+          labels: ['E'],
+          properties: {},
+        });
+      }
+    }
+
+    for (const text of [
+      'MATCH (a:P)-[:E]->(c) WHERE c <> a RETURN count(*) AS x',
+      'MATCH (a:Q)-[:E]->(c) WHERE a.k < 2 AND a <> c RETURN count(*) AS x',
+      'MATCH (a)<-[:E]-(c) WHERE a = c AND a.n > 2 RETURN count(*) AS x',
+    ]) {
+      const slot = linear(text).chainStarCount;
+      const oracle = query(
+        dense,
+        text.replace('MATCH ', 'MATCH p = ').replace(' RETURN', ' AND path_length(p) > 0 RETURN'),
+      );
+
+      // `a = c` is reopened upstream as a closed chain (item 3137), so only `<>` reaches this rung.
+      if (text.includes(' <> ')) {
+        slot?.(dense, {});
+        expect(slot?.(dense, {})).toEqual(oracle);
+      }
+
+      expect(query(dense, text)).toEqual(oracle);
     }
   });
 

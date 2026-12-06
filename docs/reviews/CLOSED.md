@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3399: SHIPPED (~3.4x, TS GQL) — `detectChainStarCount`'s endpoint comparison takes ONE segment (`bare` is `chainShapeOf(…, 1)`; the closed walks are then the start's self-loops): census P13 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b) WHERE b <> a RETURN count(*)` 89-91 ms -> 26-28, and the ungated `MATCH (a:Q)-[:E]->(b) WHERE b <> a RETURN count(*)` 76-86 -> 21-23, at 200,000 vertices / fanout 8. The open row item 3398 recorded
+
+Only the endpoint path changes: `bare` is read only beside an endpoint comparison. Without one, the shape stays
+`chainShapeOf(m, 1)` as before. The one-level walk still runs behind `oneLevelWalkWorth` (>= 2 edges per vertex, tables
+built or asked before). Below it the rung declines at run time and the prior route answers, as for every other
+one-level count.
+
+### TEETH (`chain-endpoint-start.test.ts`, +1 test; +2 detector pins)
+
+A one-hop test on a DENSE fixture (3 out-edges per vertex, self-loops) that asks twice, so the one-level walk runs. On
+the sparse fixture the policy declines and the slot returned `undefined`. The test covers:
+
+- `<>`;
+- a start conjunct with `<>`;
+- an inbound `a = c` (reopened upstream by item 3137, answer-checked only);
+- all against the real `path_length(p)` oracle.
+
+The detector pins cover the one-hop shape with and without a start conjunct.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| one segment refused, as before         | 2        |
+| self-loops not subtracted at one level | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds)
+
+```text
+              P13    U (ungated)  ctl (gated count, no compare)
+    PRE      89.4   75.8         6.9
+    POST     28.2   23.0         6.8
+    PRE      90.7   86.2         6.7
+    POST     26.2   20.6         7.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10320 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3398: SHIPPED (5-25x, TS GQL) + a TEST-ORACLE HOLE FIXED in items 3394-3396 — `detectChainStarCount`'s endpoint comparison (item 2972, `WHERE a <> c` / `a = c`) takes conjuncts reading only the START (`endpointWithStart`, new module `endpoint-compare.ts`), gating BOTH the walk counts (`levelWalk`'s start keep) and the closed-walk adjustment (`endpointAdjust`'s `{ op, keep }`). Results at 200,000 vertices / fanout 8: `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) WHERE a <> c RETURN count(*)` 170-173 ms -> 30-33; three hops 1464-1540 -> 62
 
 THE ADJUSTMENT MUST SEE THE GATE TOO. The count is Σ walks − Σ closed walks per start. A gate only on the walks would
