@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3455: SHIPPED (~370x / ~680x, TS GQL) — item 3453's pass, rebuilt after item 3454 fixed the cross-graph memo that failed it: `expandWalkQuantifier` expands a fixed `{k}` (k = 2-4) under an explicit WALK into k written hops. `MATCH WALK (a:Q)-[:E]->{2}(b) RETURN count(DISTINCT b)` 2,219-2,251 ms -> 6; `MATCH WALK (a:Q)-[:E]->{3}(b) RETURN sum(b.n)` 10.7 s -> 15.7, at 200,000 vertices / fanout 8. PASSES 45
+
+### WHAT IT IS
+
+Under WALK a fixed quantifier restricts nothing, so `-[:T]->{k}` is exactly k hops with anonymous middle nodes. The
+fixed-chain rungs then answer it. Item 3453's entry has the scope:
+
+- WALK only: the default TRAIL `{k}` is NOT the written chain under the open TRAIL decision;
+- no relationship variable, since a quantified one binds a list;
+- no path variable;
+- no hop endpoints, units, nested group or subpath WHERE.
+
+Each hop gets its own copy of the relationship pattern.
+
+### PROOF THAT ITEM 3454 WAS THE WHOLE CAUSE
+
+`trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts`, the enumeration oracles that failed with this
+pass at item 3453, now pass with it: 21 / 0 together with the pass test, the pass-list pin and item 3454's
+regression test.
+
+### TEETH (`expand-walk-quantifier.test.ts`, 8 tests; mutants also run against the brute-force oracle)
+
+| Mutant                           | Failures |
+| -------------------------------- | -------- |
+| TRAIL admitted                   | 6        |
+| one hop fewer                    | 9        |
+| a relationship variable admitted | 1        |
+| a range admitted                 | 2        |
+| the far node on the first hop    | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 / 3 after 2 warm-ups, two rounds, load average ~1.8-2.2; arms asserted by `grep -c`)
+
+`T2` is the default TRAIL `{2}`, which the pass must not touch.
+
+```text
+              W2       W3        T2     ctl (the written chain)
+    PRE      2219.3   10778.4   7.4    5.7
+    POST        5.9      15.7   7.3    5.9
+    PRE      2251.4   10667.6   8.5    6.3
+    POST        6.3      15.7   9.6    6.4
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10702 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3454: FIXED A SILENT CROSS-GRAPH WRONG ANSWER (TS GQL) — the three-hop count's `topologyMemo` (item 2135) was keyed on `topologyVersion` ALONE, while a compiled plan is cached per query TEXT and shared by every graph. Once a plan was warm on graph A, a different graph B at the SAME generation got A's count: `MATCH (a)-[:K]->(b)-[:K]->(c)-[:K]->(d) RETURN count(*)` answered 4 on a graph whose answer is 24. The memo is now a per-graph `WeakMap`. This is item 3453's root cause
 
 ### HOW IT WAS FOUND
@@ -134194,7 +134239,7 @@ ONLY because of this bug. It can be rebuilt and re-run against `trail-count-brut
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10694 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3453: NOT SHIPPED — WRONG ANSWER, ~~ROOT CAUSE OPEN~~ ROOT CAUSE FOUND by item 3454 (a cross-graph `topologyMemo`, not the pass) (TS GQL): a rewrite pass expanding `MATCH WALK (a)-[:T]->{k}(b)` (k = 2-4) into k written hops made `trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts` FAIL (WALK `{3}` counted 64 walks where enumeration counts 33) although the expanded AST is IDENTICAL to the hand-written chain, which answers 33 in the same process. Reverted. The prize is large: WALK `{2}` `count(DISTINCT b)` 2,115-2,236 ms -> 6.1 and WALK `{3}` `sum(b.n)` 10.4-10.6 s -> 15.7, at 200,000 vertices / fanout 8
+## Item 3453: ~~NOT SHIPPED~~ SHIPPED AS ITEM 3455 — WRONG ANSWER, ~~ROOT CAUSE OPEN~~ ROOT CAUSE FOUND by item 3454 (a cross-graph `topologyMemo`, not the pass) (TS GQL): a rewrite pass expanding `MATCH WALK (a)-[:T]->{k}(b)` (k = 2-4) into k written hops made `trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts` FAIL (WALK `{3}` counted 64 walks where enumeration counts 33) although the expanded AST is IDENTICAL to the hand-written chain, which answers 33 in the same process. Reverted. The prize is large: WALK `{2}` `count(DISTINCT b)` 2,115-2,236 ms -> 6.1 and WALK `{3}` `sum(b.n)` 10.4-10.6 s -> 15.7, at 200,000 vertices / fanout 8
 
 ### THE IDEA, AND WHY ONLY WALK
 

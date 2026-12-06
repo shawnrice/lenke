@@ -121,6 +121,7 @@ import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import { normalizeExistsEdgeCount } from './exists-edge-count.js';
+import { expandWalkQuantifier } from './expand-walk-quantifier.js';
 import {
   andExprOf,
   asLabelTest,
@@ -3737,6 +3738,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // later pass must see the clause already folded.
   foldLabelTestsIntoPatterns,
   dropVacuousQuantifier,
+  // Item 3453: under WALK, a fixed `{k}` (2-4) is `k` written hops, for the fixed-chain rungs.
+  expandWalkQuantifier,
   dropVacuousPage,
   // Item 3242: an ungrouped aggregating RETURN's own ORDER BY / LIMIT n >= 1 / SKIP 0, over its one row.
   dropOneRowPage,

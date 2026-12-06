@@ -62,6 +62,7 @@ const EXPECTED: readonly string[] = [
   // entirely, and the rungs it aims at select on `pred.fn === alwaysTrue` (item 1303).
   'foldLabelTestsIntoPatterns',
   'dropVacuousQuantifier',
+  'expandWalkQuantifier',
   'dropVacuousPage',
   'dropOneRowPage',
   // `dropUnreadEdgeVar` before `dropUnreadPathVar` before `dropUnreadGroupBinds` — the ORDER is
@@ -103,6 +104,6 @@ describe('item 2601: the clause-rewrite pipeline is wired', () => {
     // would mean the pipeline holds something this test cannot identify.
     expect(REWRITE_PASS_NAMES.filter((n) => n.length === 0)).toEqual([]);
     expect(new Set(REWRITE_PASS_NAMES).size).toBe(REWRITE_PASS_NAMES.length);
-    expect(REWRITE_PASS_NAMES.length).toBe(44);
+    expect(REWRITE_PASS_NAMES.length).toBe(45);
   });
 });
