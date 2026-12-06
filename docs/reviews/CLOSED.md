@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3453: NOT SHIPPED — WRONG ANSWER, ROOT CAUSE OPEN (TS GQL): a rewrite pass expanding `MATCH WALK (a)-[:T]->{k}(b)` (k = 2-4) into k written hops made `trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts` FAIL (WALK `{3}` counted 64 walks where enumeration counts 33) although the expanded AST is IDENTICAL to the hand-written chain, which answers 33 in the same process. Reverted. The prize is large: WALK `{2}` `count(DISTINCT b)` 2,115-2,236 ms -> 6.1 and WALK `{3}` `sum(b.n)` 10.4-10.6 s -> 15.7, at 200,000 vertices / fanout 8
+
+### THE IDEA, AND WHY ONLY WALK
+
+Under an explicit WALK, a fixed quantifier `{k}` is exactly `k` written hops: WALK restricts nothing. The default TRAIL
+`{2}` is NOT equivalent. It counted 2,399,998 against the written chain's 2,400,000, because a written fixed chain does
+not enforce TRAIL (the open owner decision). The pass was scoped to WALK only, with a plain relationship (no variable,
+since a quantified one binds a list), no path variable, and no hop endpoints, units, nested group or subpath WHERE.
+
+Census bU10's default-mode `{2}` `count(DISTINCT b)` (43.7 ms against the written chain's 6.9) is therefore NOT a
+spelling gap under the open TRAIL decision. Its WALK twin is the gap.
+
+### WHAT FAILED, AND WHAT WAS RULED OUT
+
+On one graph from the brute-force generator (6 vertices; edges 2→5, 5→5, 5→5, 4→1, 5→3, 3→5, 4→4), WALK `{3}`
+`count(*)` answered 64 inside the test's process. Enumeration says 33. Ruled out, each measured:
+
+- **The pattern.** The expanded AST serialises IDENTICALLY to the parser's AST for the written WALK chain.
+- **Rung state, partly.** Asked alone, before or after the test's own TRAIL / filtered sequence, or four times in a
+  row: 33 every time.
+- **The graph instance.** Rebuilt FRESH inside the failing test's process, the graph still answered 64.
+- **Shared relationship objects.** Cloning the relationship per hop changed nothing.
+- **A cross-graph plan memo, at least in the obvious form.** A written three-hop count on two graphs with equal
+  `topologyVersion` answered both correctly.
+
+Inside the same failing test, the hand-written WALK chain and its read-path-variable twin both answer 33. So the
+difference follows the QUERY TEXT (`{3}` versus three written hops), not the AST after the passes. Candidates:
+
+- per-text state below `compileLinear`, such as a parse or plan cache entry built before the pass existed in that
+  process;
+- something reading the raw `LinearQuery`;
+- a rung asked only through the quantified text.
+
+That is the next thing to read. The mutation sweep's answer oracle (READ path variable) did NOT catch it, because the
+oracle is the same query; only the brute-force enumeration did. That is item 2005's lesson: the fuzzers and
+enumerators are what find wrong answers.
+
+### RECORDED FOR THE NEXT ATTEMPT
+
+- `expand-walk-quantifier.ts` and its 8-test file were written, mutation-checked (5 mutants, all caught once a
+  `{2,3}` decline pin replaced `{1,2}`) and then DELETED with the revert. Rebuild from this description.
+- Run `trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts` FIRST: they are the oracle that caught it.
+
+### ALSO PRICED THIS TICK, no change
+
+- bU12 (`r.w IN [1, 3]`, 57-66 ms) has no spelling gap: `IN`, `OR`, a single equality and an inline `{w: 1}` all read
+  63-66. That is the edge-property read over ~400k edges, which items 3197 / 3417 priced.
+- bU3 (WITH-count top-10, 53 ms) has no equivalent single-RETURN spelling, because grouping by `b.n` merges equal
+  values. The grouped fold's page is SLOWER than its unpaged output (53.5 against 44 for all 164k groups). A streaming
+  top-k over the walk counts is the lever there; it is unbuilt.
+
+GATES. Nothing shipped. The tree is restored to HEAD; `bun run check` / `lint` pass; the two brute-force files and
+`rewrite-passes.test.ts` pass (11 / 0).
+
 ## Item 3452: SHIPPED (~5x / ~3x, TS GQL) — the node scan's deferred sort (`deferredSortKeys`) admits a SUBQUERY sort key; its existing free-name test already declines item 213's shadowing case. Census bU15 `MATCH (a:Q) RETURN a.n, COUNT { (a)-[:E]->() } AS d ORDER BY d DESC, n LIMIT 5` 69-74 ms -> 13-16; `ORDER BY COUNT { (a)-[:F]->() } DESC, n LIMIT 5` 37 -> 12, at 200,000 vertices / fanout 8
 
 ### A BLOCKER THAT NO LONGER HELD
