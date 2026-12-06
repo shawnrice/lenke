@@ -18,7 +18,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
-import { hopsOf, walkWeights } from './element-group-count.js';
+import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { vertexDegreeOf } from './runtime.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
@@ -89,6 +89,8 @@ type DenseWeights = (
   graph: Graph,
   label: string | undefined,
   hops: NonNullable<ReturnType<typeof hopsOf>>,
+  gates?: undefined,
+  startTest?: (v: Vertex) => boolean,
 ) => { vtx: readonly Vertex[]; ways: Float64Array } | undefined;
 
 export const chooseArmCount = (
@@ -112,7 +114,17 @@ export const chooseArmCount = (
   }
 
   const hopEnd = steps.length - 2;
-  const hops = head.next === hopEnd ? [] : hopsOf(plan, head.next, hopEnd);
+  // Item 3384: vertex GATES on the starts (item 3377's `startGatesOf`, declining an index-seekable one).
+  // `hasLabel(Q).has(k, lt(50)).out(E).choose(has(k), out(E), in(E)).count()` read 457 ms at 200,000 vertices /
+  // fanout 8, against the ungated 37.
+  const start = startGatesOf(plan, head.next, graph);
+
+  if (start === undefined) {
+    return undefined;
+  }
+
+  const { from, startTest } = start;
+  const hops = from === hopEnd ? [] : hopsOf(plan, from, hopEnd);
   const yes = armCountOf(choose.thenPlan, graph);
   const no = armCountOf(choose.elsePlan, graph);
   const gates = testAsGates(choose.test.steps).map(vertexGateOf);
@@ -131,7 +143,8 @@ export const chooseArmCount = (
   const starts =
     head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
   let total = 0;
-  const dense = hops.length === 0 ? undefined : denseWeights(graph, head.label, hops);
+  const dense =
+    hops.length === 0 ? undefined : denseWeights(graph, head.label, hops, undefined, startTest);
 
   // The dense CSR weights when the tables are there (as `degreeWhereCount`), the per-vertex `Map` walk otherwise.
   if (dense !== undefined) {
@@ -155,10 +168,12 @@ export const chooseArmCount = (
     hops.length === 0
       ? (function* () {
           for (const v of starts) {
-            yield [v, 1] as const;
+            if (startTest === undefined || startTest(v)) {
+              yield [v, 1] as const;
+            }
           }
         })()
-      : walkWeights(graph, head.label, hops);
+      : walkWeights(graph, head.label, hops, startTest);
 
   for (const [v, ways] of weights) {
     total += ways * (tests.every((t) => t(v)) ? yes(v) : no(v));

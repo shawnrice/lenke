@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3384: SHIPPED (~8.5x, TS Gremlin) — item 3258's `chooseArmCount` takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard) on its zero-hop path (each passing start once) and its walked paths (`denseWeights` / `walkWeights` with the start test): `hasLabel(Q).has(k, lt(50)).out(E).choose(hasNot(k), constant(1), values(k)).count()` 124-126 ms -> 14.4-15.3, at 200,000 vertices / fanout 8. ITEM 3382'S SCREEN ROW FOR THIS RUNG WAS THE WRONG SHAPE, so its 457 ms is still OPEN, elsewhere
+
+### THE SCREEN ROW IS NOT THIS RUNG'S
+
+Item 3382's screen priced `out().choose(has(k), out(), in()).count()` and named `chooseArmCount`. The first A/B here
+read that row unchanged: 456-469 ms in BOTH arms. The reason is item 3371's `normalizeChooseGateAsUnion`. It is
+OUTERMOST in `normalizePlanForRun` and rewrites a `choose(<key gate>, A, B)` with a hop arm before a reducer into
+`union(<gate>.A, <complement>.B)`, so that row never reaches this rung.
+
+This rung now answers the choose shapes item 3371 leaves alone (constant / `values` arms). It was re-measured on one,
+with the normalized plan checked first (`V,hasLabel,has,out,choose,count` answered by the rung).
+
+The 457 ms row is the UNION route refusing a start gate: `….has(k, lt(50)).out(E).union(has(k).out(E),
+hasNot(k).in(E)).count()`. OPEN, next.
+
+### TEETH (`choose-arm-count-start-gates.test.ts`, new, 43 tests)
+
+- Two heads × five gate forms × four tails, against the `identity()`-before-the-gates oracle (asserted to decline). The
+  tails:
+  - zero-hop `choose(has(k), out, in)`;
+  - one-hop, the same;
+  - two hops with `constant` / `values(k)` arms;
+  - `in().choose(has(k, lt(4)), out())`, with no else.
+- Non-vacuity on every tail.
+- The `walkWeights` fallback.
+- The indexed gate declines on every tail and answers the same.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| dense without the start test | 29       |
+| zero-hop without it          | 10       |
+| walk without it              | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                                                          | PRE          | POST         |
+| -------------------------------------------------------------- | ------------ | ------------ |
+| gC gated `out.choose(hasNot(k), constant(1), values(k)).count` | 124.1, 125.7 | 14.4, 15.3   |
+| uC ungated, the same                                           | 12.2, 12.3   | 12.9, 12.8   |
+| gW gated `out.choose(has(k), out, in).count` (the union route) | 468.7, 456.8 | 456.0, 463.0 |
+| uW ungated, the same                                           | 23.5, 23.7   | 23.5, 24.2   |
+| gZ gated zero-hop `choose(has(k), out, in).count`              | 10.2, 10.1   | 10.5, 10.2   |
+| uZ ungated, the same                                           | 27.1, 23.9   | 24.9, 23.9   |
+
+gW is unchanged, as explained above. gZ is already fast through the union route.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 10023 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3383: SHIPPED (2.2-26x, TS Gremlin) — `forwardCounts` (under `edgeFilteredChainCount` and `optionalChainReduce`, items 2963 / 2969 / 3133 / 3344) takes vertex GATES on the starts through item 3377's `startGatesOf`, now typed to read only `steps`, with the index-seek guard. The gates are applied to the initial counts. Results at 200,000 vertices / fanout 8, all `hasLabel(Q).has(k, lt(50))`-gated: `….out(E).optional(out(E)).count()` 394-395 ms -> 15.1-15.3; `….optional(out(E)).values(n).sum()` 50-52 -> 14.7-15.0; the two-filtered-segment count `….outE(E).has(w, 3).inV().outE(E).has(w, 1).inV().count()` 211-212 -> 97. The worst row of item 3382's screen
 
 ### TEETH (`chain-start-gates.test.ts`, new, 62 tests)
