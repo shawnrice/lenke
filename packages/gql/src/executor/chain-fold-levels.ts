@@ -1381,8 +1381,11 @@ export const detectChainFoldLevels = (
  * item's bail (a non-number) hands the WHOLE query back, as the single-item rung does. The general path built a row
  * per path (two hops, 800,000 rows, 521 ms) where each of the three items alone folds in ~3 ms.
  *
- * TWO OR MORE HOPS: a one-hop multi-aggregate stays with `hopAggregate`, which this slot being set would hand away
- * (`rewrites.ts`), along with its index seeks.
+ * ~~TWO OR MORE HOPS: a one-hop multi-aggregate stays with `hopAggregate`, which this slot being set would hand away
+ * (`rewrites.ts`), along with its index seeks.~~ Item 3438: ONE hop too, a lone undirected one included (item 3436's
+ * rule for the single fold). The index-seek concern is answered at run time since items 3415/3416: `seekDeclining`
+ * wraps this slot and declines when a gated start could seek. And the one-hop shape was not `hopAggregate`'s at all:
+ * `multiHopAggregate` answered it, 126-140 ms directed and 252 undirected, against ~15 for each item folded alone.
  */
 export const detectChainMultiFarFold = (
   clauses: readonly Clause[],
@@ -1395,7 +1398,7 @@ export const detectChainMultiFarFold = (
   }
 
   const { first: m, ret, cret } = twoClause;
-  const shape = chainShapeOf(withoutWhere(m), 2);
+  const shape = chainShapeOf(withoutWhere(m), 1, true);
   const { projection } = ret;
 
   if (

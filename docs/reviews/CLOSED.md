@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3438: SHIPPED (~12x / ~7x, TS GQL) — item 3012's multi-aggregate far fold (`detectChainMultiFarFold`) admits ONE hop, a lone undirected one included: `MATCH (a:Q)-[:E]-(b) RETURN min(b.k), count(b.k)` 261 ms -> 21; `MATCH (a:Q)-[:E]->(b) RETURN sum(b.n), max(b.k), avg(b.n)` 179-183 -> 25-27, at 200,000 vertices / fanout 8. Item 3436's STILL OPEN row
+
+### THE BLOCKER, CHECKED
+
+Item 3012 kept one hop out because "a one-hop multi-aggregate stays with `hopAggregate`, which this slot being set
+would hand away, along with its index seeks". Two things no longer hold.
+
+1. **The index seeks.** `seekDeclining` (items 3415/3416) has wrapped this slot since, and declines at run time when
+   a gated start is indexable. A new test, an indexed `{k: 2}` start, answers as the general path.
+2. **The route.** The shape was not `hopAggregate`'s: `multiHopAggregate` answered it, at 126-140 ms directed and 252
+   undirected, against ~15 for each item folded alone. `multiHopAggregate` stays set, as the fallback when the fold
+   declines.
+
+### TEETH
+
+`multi-far-fold.test.ts` (now 162 cases, plus 10 in the sibling file) gains two one-hop chains in its grid:
+
+- directed;
+- undirected, over the fixture's self-loop.
+
+They run across both fixtures (one with a STRING `n`, so `sum` / `avg` RAISE and the fold must hand that back), four
+WHEREs and four returns. Each is compared by OUTCOME with the vacuous two-end oracle. The route test now has the
+one-hop pins, and the indexed-start case was added.
+
+`routes-fired.test.ts`:
+
+- Its "MULTI hop aggregate" row moved to a start-reading argument, which the fold refuses, so `multiHopAggregate`
+  stays covered.
+- A new row pins the far-only one-hop pair to `chainFoldLevels` + `multiHopAggregate`.
+
+| Mutant                               | Failures                                               |
+| ------------------------------------ | ------------------------------------------------------ |
+| depth back to 2                      | 1, the route pin (the answers are the same either way) |
+| the lone undirected hop not admitted | 1, the route pin                                       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.5; arms asserted by `grep -c`)
+
+```text
+              U2 (undirected min+count)   D3 (directed sum+max+avg)   ctl1 (one-hop single fold)   ctl2 (two-hop multi fold)
+    PRE      261.3                       178.5                        15.5                         20.1
+    POST      21.0                        24.7                        16.6                         21.7
+    PRE      260.6                       182.5                        14.6                         19.9
+    POST      21.0                        27.4                        14.4                         20.9
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10551 / 0 (after the `routes-fired` re-pin; its one
+failure on the first run was that pin); gremlin 10220 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native
+`bun test` 3051 / 0. No Rust change.
+
 ## Item 3437: SHIPPED (~7.5x / ~3.4x, TS GQL) — item 1690's filtered two-hop CSR arm takes a TYPED undirected leg, reading item 3125's SYMMETRIC CSR for it. Census S15 `MATCH (a:Q WHERE a.k < 10)-[:E]-(b)-[:E]-(c) RETURN count(*)` 92-93 ms -> 12-12.5; one undirected leg `-[:E]->(b)-[:F]-(c)` 41 -> 11-12.5, at 200,000 vertices / fanout 8. The gated count had read 8x its ungated twin (11 ms)
 
 ### THE BLOCKER THAT NO LONGER HELD
@@ -134258,7 +134307,7 @@ Added:
 `ctlD`'s +11% was re-measured alone: 11 reps, three alternated rounds, POST first. POST medians 15.2 / 14.5 / 16.0
 against PRE 15.7 / 15.3 / 15.6, so it is noise. The change is compile-time only, and that shape's plan is unchanged.
 
-STILL OPEN beside it: the same undirected hop with `avg` / `min` / `count(prop)` reads 389 ms (oracle 784). It takes
+~~STILL OPEN~~ TAKEN by item 3438 (261 -> 21): the same undirected hop with `avg` / `min` / `count(prop)` read 389 ms (oracle 784). It takes
 another route; unpriced.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10480 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0

@@ -703,9 +703,18 @@ describe('every fast-path detector fires for its own shape', () => {
       ['multiNodeAggregate'],
     ],
     [
+      // Item 3438: a FAR-only pair now folds (`chainFoldLevels`, row below), so this row reads one argument off the START,
+      // which the fold refuses, and keeps `multiHopAggregate` covered.
       'MULTI hop aggregate (two items)',
-      'MATCH (a:L)-[:R]->(b:L) RETURN max(b.k) AS a, min(b.k) AS b',
+      'MATCH (a:L)-[:R]->(b:L) RETURN max(a.k) AS a, min(b.k) AS b',
       ['multiHopAggregate'],
+    ],
+    [
+      // TWO routes: the fold answers first; `multiHopAggregate` stays the fallback when `seekDeclining` declines the
+      // fold for an indexable gated start.
+      'MULTI far-node aggregate, one hop (item 3438)',
+      'MATCH (a:L)-[:R]->(b:L) RETURN max(b.k) AS a, min(b.k) AS b',
+      ['chainFoldLevels', 'multiHopAggregate'],
     ],
     // TWO routes since item 1049, and that is this test earning itself. Giving `foldFor` a DISTINCT
     // arm made `foldedAggs` non-empty for `count(DISTINCT …)`, which opened `detectNodeAggregate`

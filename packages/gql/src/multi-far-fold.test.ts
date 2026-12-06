@@ -75,6 +75,9 @@ describe('several far-node aggregates in one RETURN (item 3012)', () => {
     'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P)',
     'MATCH (a:Q)<-[:E]-(b)-[:F]->(z)',
     'MATCH (a)-[:E]->(b)-[:E]->(c)-[:E]->(z:Q)',
+    // Item 3438: ONE hop, directed and undirected (the fixture's self-loop v4 -> v4 counts once undirected).
+    'MATCH (a:P)-[:E]->(z:P)',
+    'MATCH (a:Q)-[:E]-(z)',
   ];
   const wheres = ['', 'WHERE z.k = 1', 'WHERE a <> z', 'WHERE a.k = 2 AND z.k <> 3'];
   const rets = [
@@ -120,19 +123,36 @@ describe('several far-node aggregates in one RETURN (item 3012)', () => {
     ).toStartWith('raised');
   });
 
-  test('the route: two-hop multi-aggregates take chainFoldLevels; one hop, a non-far argument, a wrapper decline', () => {
-    expect(
-      routes('MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi')
-        .chainFoldLevels,
-    ).not.toBeNull();
+  test('the route: multi-aggregates take chainFoldLevels (one hop too, item 3438); a non-far argument, a wrapper decline', () => {
+    for (const text of [
+      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi',
+      'MATCH (a:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi',
+      'MATCH (a:P)-[:E]-(z) RETURN min(z.n) AS lo, count(z.n) AS c',
+    ]) {
+      expect(`${text} ${routes(text).chainFoldLevels !== null}`).toBe(`${text} true`);
+    }
 
     for (const text of [
-      'MATCH (a:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi',
       'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(a.n) AS lo, max(z.n) AS hi',
       'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(z.n) + 1 AS lo, max(z.n) AS hi',
       'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c, max(z.n) AS hi',
     ]) {
       expect(`${text} ${routes(text).chainFoldLevels === null}`).toBe(`${text} true`);
     }
+  });
+
+  test('item 3438: an INDEXED gated one-hop start still answers as the general path (the slot declines to the seek)', () => {
+    const g = build(false);
+
+    g.createIndex({ on: 'vertex', kind: 'hash', keys: ['k'] });
+
+    const text =
+      'MATCH (a:P {k: 2})-[:E]->(z) RETURN min(z.n) AS lo, max(z.n) AS hi, count(z.n) AS c';
+    const oracle = text.replace(
+      ' RETURN',
+      ' WHERE (a.n IS NULL OR a.n IS NOT NULL OR z.n IS NULL) RETURN',
+    );
+
+    expect(outcome(g, text)).toEqual(outcome(g, oracle));
   });
 });
