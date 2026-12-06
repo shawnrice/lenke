@@ -2153,18 +2153,22 @@ const streamTopByBys = <T>(
 
   type Entry = { item: T; keys: unknown[]; at: number };
 
+  const signs = dirs.map((d) => (d === 'desc' ? -1 : 1));
   // Ties break on ARRIVAL, so this comparator is a total order and the final sort is deterministic.
-  const cmp = (a: Entry, b: Entry): number => {
-    for (let i = 0; i < bys.length; i += 1) {
-      const c = compareTotal(a.keys[i], b.keys[i]) * (dirs[i] === 'desc' ? -1 : 1);
+  // Item 3345: it takes the candidate's keys and arrival apart, so a candidate that loses to the root allocates no
+  // Entry.
+  const cmpKeys = (a: Entry, keys: readonly unknown[], at: number): number => {
+    for (let i = 0; i < signs.length; i += 1) {
+      const c = compareTotal(a.keys[i], keys[i]) * signs[i];
 
       if (c !== 0) {
         return c;
       }
     }
 
-    return a.at - b.at;
+    return a.at - at;
   };
+  const cmp = (a: Entry, b: Entry): number => cmpKeys(a, b.keys, b.at);
   // A max-heap under `cmp`: the root is the WORST entry kept, so it is the one a better candidate
   // displaces.
   const heap: Entry[] = [];
@@ -2215,32 +2219,44 @@ const streamTopByBys = <T>(
   let sawElement = false;
   let at = 0;
 
+  const n = bys.length;
+  // Item 3345: one scratch key array, copied only when the candidate enters the heap.
+  const keys: unknown[] = new Array(n);
+
   for (const item of stream) {
     // Evaluated FIRST and unconditionally: a throwing `by` must win over the element fault.
-    const keys = bys.map((by) => evalBy(by, project(item), graph, ctx));
+    const value = project(item);
+    let element = false;
+    let missing = false;
+
+    for (let i = 0; i < n; i += 1) {
+      const key = evalBy(bys[i], value, graph, ctx);
+
+      keys[i] = key;
+      element ||= isElement(key);
+      missing ||= key === NO_VALUE;
+    }
 
     at += 1;
 
-    if (keys.some(isElement)) {
+    if (element) {
       sawElement = true;
       continue;
     }
 
     // TinkerPop: a `by()` yielding no value filters the item out of the ordering entirely.
-    if (keys.some((key) => key === NO_VALUE)) {
+    if (missing) {
       continue;
     }
 
-    const entry: Entry = { item, keys, at };
-
     if (heap.length < cap) {
-      heap.push(entry);
+      heap.push({ item, keys: keys.slice(), at });
       up(heap.length - 1);
       continue;
     }
 
-    if (cap > 0 && cmp(heap[0], entry) > 0) {
-      heap[0] = entry;
+    if (cap > 0 && cmpKeys(heap[0], keys, at) > 0) {
+      heap[0] = { item, keys: keys.slice(), at };
       down();
     }
   }

@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3345: SHIPPED (MEMORY: half the allocation; speed ~7-9%, inside the noise floor) — `streamTopByBys`, the capped order behind every key-`by` / multi-`by` page over a traverser stream (`aggregation.ts`), allocates NOTHING for a candidate that loses to the heap root: `outE(E).order().by(w, desc).limit(5)` 25.6 -> 12.8 MB per run (8 -> 4 scavenges; memprobe row M16, new). Census row AQ12 174-179 -> 158-167 ms
+
+### THE CHANGE
+
+Every streamed item used to allocate a `keys` array (`bys.map`) and an `Entry` object, and ran two `some` scans,
+before the root comparison rejected it. On a page of 5 over 533,000 edges, almost every item is rejected. Now:
+
+- the keys go into ONE scratch array, filled in a single loop that also records whether a key is an element or
+  missing;
+- the root comparison (`cmpKeys`) takes the candidate's keys and arrival position as arguments, not as an `Entry`;
+- only an ADMITTED candidate gets an `Entry`, with a copy of the scratch keys.
+
+The semantics are unchanged:
+
+- every `by` is evaluated first and unconditionally, so a throwing `by` still wins over the element fault;
+- a missing key filters the item out;
+- ties still break on arrival.
+
+### WHY NOT A FUSED EDGE TOP-K (the lever priced first)
+
+A fused rung reproduces the page only if it reproduces ARRIVAL order. `w` takes 5 values, so the page cuts a tie group
+of ~107,000 edges. Item 3073's rule declines exactly that case.
+
+The hand floor (label bucket × typed out-bucket, strict `>` admission) did pick the SAME five edges as the generic route,
+at 47.6 ms. But matching depends on the source and adjacency iteration order staying identical across two code paths,
+which is a standing drift hazard, so it was not built. The profile of what remains:
+
+| Frame            | Self time |
+| ---------------- | --------- |
+| `isVertexShaped` | 24%       |
+| `get properties` | 21%       |
+| `evalBy`         | 17%       |
+| `iterLabeled`    | 12%       |
+
+`evalBy`'s `key` arm asks `isVertex` and then `isEdge`: two `in`-operator shape checks per edge. That is the next lever
+on this row, and a cross-cutting one, because the shape guards are `@lenke/core`'s single definition.
+
+### TEETH (the existing suite: 58 gremlin test files exercise `order(`)
+
+| Mutant                                          | Gremlin failures |
+| ----------------------------------------------- | ---------------- |
+| the scratch keys not copied on push             | 486              |
+| the scratch keys not copied on root replacement | 308              |
+| the tie reversed                                | 167              |
+| a missing key not dropped                       | 224              |
+
+### MEASURED
+
+```text
+    memprobe (node, N = 20,000, 16 MB nursery; two rounds)     PRE                 POST
+    M16 outE().order().by(w, desc).limit(5)    MB/run (scav)   25.6 (8) 25.6 (8)   12.8 (4) 12.8 (4)
+                                               ms/run          20.1     19.4       14.6     14.2
+    M8 out().values(n) (ctl)                   MB/run          3.2 / 6.4           6.4 / 6.4   (one-nursery slack)
+
+    census (bun, 200,000 vertices; warm / cold; two rounds)    PRE                 POST
+    AQ12 outE().order().by(w, desc).limit(5).inV().values(n)   174.2 178.7         158.4 166.7
+    AQ1 values(n).order().limit(10) (ctl, another route)       9.0 8.4             8.6 8.7
+    X11 optional(out()).values(n).sum() (ctl)                  12.9 13.4           12.3 14.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9366 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3344: SHIPPED (~9-10x warm, ~1.5x cold, TS Gremlin) + Gremlin census batch AQ — item 2969 / 3133's forward walk counts admit a GATED `optional` body, `optional(<hop>.<vertex gates>)` (`optionalBody`, `farGates`, `edge-filtered-chain-count.ts`): `hasLabel(Q).optional(out(E).hasLabel(Q)).values(n).sum()` 263.9-274.8 ms -> 26.2-30.5 warm (cold 354-357 -> 232-238), at 200,000 vertices / fanout 8. Census row AQ15
 
 ### THE CHANGE

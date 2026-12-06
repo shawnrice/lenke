@@ -8,7 +8,11 @@ import { createInterface } from 'node:readline';
 import { Graph } from '@lenke/core';
 import { query } from '@lenke/gql';
 import {
+  Order,
   V,
+  limit,
+  order,
+  outE,
   as_,
   count,
   elementMap,
@@ -105,6 +109,11 @@ const SHAPES = [
   [
     'M5 gremlin as(a).out().as(b).select(a,b).by(n)',
     gr(() => t(V(), as_('a'), out('E'), as_('b'), select('a', 'b').by('n'))),
+  ],
+  // Item 3345: a capped order over EDGES (streamTopByBys); a candidate losing to the heap root allocates nothing.
+  [
+    'M16 gremlin outE().order().by(w, desc).limit(5)',
+    gr(() => t(V(), hasLabel('Q'), outE('E'), order().by('w', Order.desc), limit(5))),
   ],
   ['M6 gremlin out().values(n).fold()', gr(() => t(V(), out('E'), values('n'), fold()))],
   ['M7 gremlin group().by(k).by(count())', gr(() => t(V(), group().by('k').by(t(count()))))],
