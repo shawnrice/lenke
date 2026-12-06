@@ -2692,6 +2692,36 @@ const degreeBy = (by: By): boolean => {
   );
 };
 
+/**
+ * Item 3342: on a VERTEX frontier, a `by(<vertex hops>.values(k).max())` (or `min()`) too. It is ONE value per vertex
+ * (an empty reach yields null and keeps the key; probed) and cannot raise: the extremum compares with `compareTotal`
+ * and a property read never faults. `sum` / `mean` are NOT admitted (a string raises there).
+ * `hasLabel(Q).project(d, m).by(out().count()).by(out().values(n).max()).count()` read 52 ms.
+ */
+const extremumBy = (by: By): boolean => {
+  if (by.kind !== 'traversal' || by.direction !== undefined) {
+    return false;
+  }
+
+  const { steps } = by.plan;
+  const [reduce, read] = [steps.at(-1), steps.at(-2)];
+
+  return (
+    steps.length >= 3 &&
+    (reduce?.kind === 'max' || reduce?.kind === 'min') &&
+    bareStep(reduce) &&
+    read?.kind === 'values' &&
+    read.keys.length === 1 &&
+    bareStep(read, ['keys']) &&
+    steps
+      .slice(0, -2)
+      .every(
+        (s) =>
+          (s.kind === 'out' || s.kind === 'in' || s.kind === 'both') && bareStep(s, ['labels']),
+      )
+  );
+};
+
 const oneMapPerElement = (
   step: Step,
   frontier: 'vertex' | 'edge' | 'value' | undefined,
@@ -2700,7 +2730,9 @@ const oneMapPerElement = (
     ? bareStep(step, ['keys', 'includeTokens'])
     : step.kind === 'project' &&
       bareStep(step, ['keys', 'bys']) &&
-      (step.bys ?? []).every((by) => plainBy(by) || (frontier === 'vertex' && degreeBy(by)));
+      (step.bys ?? []).every(
+        (by) => plainBy(by) || (frontier === 'vertex' && (degreeBy(by) || extremumBy(by))),
+      );
 
 export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
   const { steps } = plan;

@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3342: SHIPPED (>500x, TS Gremlin) — items 3220 / 3222 / 3254's map-before-count pass admits a `project` `by(<vertex hops>.values(k).max())` (or `min()`) on a VERTEX frontier (`extremumBy`, `index.ts`): `hasLabel(Q).project(d, m).by(out(E).count()).by(out(E).values(n).max()).count()` 51.2 ms -> 0.1 (cold 271 -> 2.4), at 200,000 vertices / fanout 8. Census row AP2
+
+### WHY THE COUNT IS UNCHANGED
+
+`project` emits one map per traverser. On a vertex, a hop-chain extremum `by` is ONE value: probed, an empty reach
+yields null and KEEPS the traverser (`[{d: 0, m: null}]`). It cannot raise either: the extremum compares with
+`compareTotal`, and a property read never faults. So before a global `count()` it drops as item 3254's degree `by` did.
+
+`sum` and `mean` are NOT admitted, because a string raises there. Also declined:
+
+- an extremum over two keys;
+- an EDGE frontier, as item 3254 refuses it, conservatively;
+- a `values(k).max()` with no hop.
+
+### TEETH (`element-map-before-count.test.ts`, now 20 tests)
+
+- `max` over one hop and `min` over two hops, each next to a degree `by`, fold and answer as the `identity()` oracle.
+- Five declines:
+  - a `sum`;
+  - a `mean`;
+  - two keys;
+  - an edge frontier;
+  - no hop.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| `sum` admitted              | 1        |
+| the extremum never admitted | 1        |
+| two keys admitted           | 1        |
+| no hop required             | 1        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; PRE = HEAD's index.ts)
+
+```text
+                                                      PRE warm / cold   POST warm / cold
+    AP2 project(d,m).by(out().count()).by(…max()).count()   51.2/271.2      0.1/2.4
+    AN16 group().by(n).by(out().count()) page (ctl)          6.4/14.8       8.5/14.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9331 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run logged GQL differential seed 1725752506, in the same `OPTIONAL MATCH … WHERE (<raising> AND …)`
+evaluation-order class as seeds 2185737647 and 1996887410 (items 3334 / 3340). This Gremlin item cannot reach it, and
+it passed on retry. The class has now surfaced in THREE of the last four fuzz runs. It is an owner decision, and a
+registry entry for it would silence it once that is made.
+
 ## Item 3341: SHIPPED (~1.8x warm, ~1.8x cold, TS Gremlin) — `walkCountReduce`'s edge tail (item 2954's `edgeFold`, item 3300's `edgeSumFold`) admits ZERO vertex hops from a LABELLED start, the label's own vertices each weighted 1 (`hopsAdmitted`): `hasLabel(Q).outE(E).values(w).sum()` 95.6-105.8 ms -> 55.7-56.4 warm (129-133 -> 74 cold), at 200,000 vertices / fanout 8. Census row AP10
 
 ### THE CHANGE

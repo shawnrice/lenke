@@ -18,12 +18,16 @@ import {
   hasLabel,
   identity,
   inV,
+  max,
+  mean,
+  min,
   normalizePlanForRun,
   out,
   outE,
   path,
   project,
   propertyMap,
+  sum,
   toArray,
   traversal,
   valueMap,
@@ -162,6 +166,46 @@ describe('a map step before a global count is removed over elements (item 3220)'
 
     expect(normalizeElementMapBeforeCount(plan)).not.toBe(plan);
     expect(toArray(plan, g)).toEqual(toArray(oracle, g));
+  });
+
+  test('item 3342: a hop-chain max / min `by` on a VERTEX frontier folds, and answers as the oracle', () => {
+    for (const [name, by] of [
+      ['max', () => traversal(out('E'), values('n'), max())],
+      ['min', () => traversal(out('E'), out('E'), values('k'), min())],
+    ] as const) {
+      const plan = traversal(
+        V(),
+        hasLabel('Q'),
+        project('d', 'm')
+          .by(traversal(out('E'), count()))
+          .by(by()),
+        count(),
+      );
+      const oracle = traversal(
+        V(),
+        hasLabel('Q'),
+        project('d', 'm')
+          .by(traversal(out('E'), count()))
+          .by(by()),
+        identity(),
+        count(),
+      );
+
+      expect(`${name} ${normalizeElementMapBeforeCount(plan) === plan}`).toBe(`${name} false`);
+      expect(toArray(plan, g)).toEqual(toArray(oracle, g));
+    }
+  });
+
+  test('item 3342: NOT folded: a sum / mean by (a string raises), an extremum over two keys, on an EDGE frontier', () => {
+    for (const [i, plan] of [
+      traversal(V(), project('s').by(traversal(out('E'), values('n'), sum())), count()),
+      traversal(V(), project('s').by(traversal(out('E'), values('n'), mean())), count()),
+      traversal(V(), project('m').by(traversal(out('E'), values('n', 'k'), max())), count()),
+      traversal(V(), outE('E'), project('m').by(traversal(out('E'), values('n'), max())), count()),
+      traversal(V(), project('m').by(traversal(values('n'), max())), count()),
+    ].entries()) {
+      expect(`${i} ${normalizeElementMapBeforeCount(plan) === plan}`).toBe(`${i} true`);
+    }
   });
 
   test('NOT folded: a vertex hop on an E() frontier (it faults, and folding would hide that)', () => {
