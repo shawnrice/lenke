@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3379: SHIPPED (~8-11x, TS Gremlin) — item 3073's weighted top-K page (`weightedElementTopK`) takes ONE bare `id()` / `label()` after it, a one-to-one map over the page vertices: census AV2 `hasLabel(Q).out(E).order().by(k).limit(5).id()` 190-198 ms -> 17.0-17.4, and `….order().by(n, desc).limit(5).label()` 195-199 -> 24.4-24.8, at 200,000 vertices / fanout 8. The bare page (the control) reads 15-16 in both arms
+
+### WHY IT IS EXACT
+
+`id()` and `label()` each map a vertex to exactly ONE value (`v.id`, `labelOf(v) ?? null`, as `dispatch.ts`). So the
+projected page has the page's order and size, including item 3074's arrival-ordered cut tie and item 3086's `range`
+skip, which both still resolve on vertices before the map. `pageOf` strips the tail before its "nothing after the page"
+check. `weightedElementTopK` is now that map over `pageVertices`, the old body unchanged.
+
+### TEETH (`top-k-projection-tail.test.ts`, new, 34 tests)
+
+- Unique keys and a tie-heavy key (`i % 4`, where the cap cuts ties) × four hop chains × four pages (`limit(3)`, a desc
+  `limit(7)`, `range(2, 6)`, `limit(200)`).
+- Each checks `id()` (keys by position via the returned id, ids as a set) and `label()` (as a multiset) against the
+  `identity()`-before-the-tail oracle (asserted to decline).
+- Where the rung answers the bare page, the `id()` tail equals that page mapped, position for position.
+- A route pin: both tails are taken; `id().id()` and a trailing `identity()` decline.
+- Multi-label vertices answer their first label.
+
+| Mutant                                     | Failures |
+| ------------------------------------------ | -------- |
+| the tail ignored (vertices returned)       | 33       |
+| `label()` mapped to ids                    | 33       |
+| any trailing step admitted as a projection | 1        |
+
+### MEASURED (one process per arm, median of 5 after two warm-ups, two rounds)
+
+```text
+                                              PRE           POST
+    out.order.by(k).limit(5).id               198.2 189.9   17.4 17.0
+    out.order.by(n,desc).limit(5).label       198.9 194.9   24.4 24.8
+    ctl out.order.by(k).limit(5)               16.1  14.9   15.7 16.2
+```
+
+STILL OPEN in batch AV:
+
+| Row                                                             | Time  |
+| --------------------------------------------------------------- | ----- |
+| AV5 `E().has(w, lt(2)).outV().dedup().count()`                  | 108.7 |
+| AV4 `hasLabel(Q).has(k, lt(50)).outE().has(w, 3).inV().count()` | 78.3  |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9761 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3378: SHIPPED (~14x, TS Gremlin) + census batch AV — item 3122's `coalesceHopReduce` takes vertex GATES after an arm's hop (`coalesce(out().has(k, 3), in())`) and a bare `count()` tail: `hasLabel(Q).coalesce(out(E).has(k, 3), in(E)).count()` 334-337 ms -> 23.7-24.1, and its `values(n).max()` twin 386-394 -> 26-36, at 200,000 vertices / fanout 8
 
 ### THE CHANGE

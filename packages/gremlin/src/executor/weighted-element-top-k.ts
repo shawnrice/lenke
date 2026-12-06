@@ -21,8 +21,9 @@ import type { Plan } from '../ast.js';
 import { compareTotal } from '../predicates.js';
 import { denseWeights } from './degree-where-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
+import { labelOf } from './runtime.js';
 import { planOf } from './union-count-split.js';
-import { headOf } from './walk-count-reduce.js';
+import { bare, headOf } from './walk-count-reduce.js';
 
 type Page = {
   // Item 3079: one or MORE key `by`s, compared lexicographically, each with its own direction (`streamTopByBys`' rule).
@@ -32,6 +33,8 @@ type Page = {
   /** Item 3086: the `a` of a `range(a, b)`; 0 for a `limit`. */
   readonly skip: number;
   readonly at: number;
+  // Item 3379: a bare `id()` / `label()` after the page, a one-to-one map over each page vertex.
+  readonly tail: 'id' | 'label' | undefined;
 };
 
 const pageOf = (plan: Plan): Page | undefined => {
@@ -53,9 +56,15 @@ const pageOf = (plan: Plan): Page | undefined => {
   }
 
   const { bys } = order;
-  const [take] = after;
+  // Item 3379: one bare `id()` / `label()` last. Each maps a page vertex to one value (`v.id`, `labelOf(v) ?? null`, as
+  // `dispatch.ts`), so the page's order and size are the projection's. `out().order().by(k).limit(5).id()` read 195 ms
+  // against the bare page's 22.
+  const end = after.at(-1);
+  const tail = (end?.kind === 'id' || end?.kind === 'label') && bare(end) ? end.kind : undefined;
+  const paged = tail === undefined ? after : after.slice(0, -1);
+  const [take] = paged;
 
-  if (!bys.every((by) => by.kind === 'key') || after.length > 1) {
+  if (!bys.every((by) => by.kind === 'key') || paged.length > 1) {
     return undefined;
   }
 
@@ -83,6 +92,7 @@ const pageOf = (plan: Plan): Page | undefined => {
     cap,
     skip,
     at,
+    tail,
   };
 };
 
@@ -150,6 +160,22 @@ export const weightedElementTopK = (
   tracksPath: boolean,
   run: (plan: Plan, graph: Graph) => Iterable<unknown>,
 ): unknown[] | undefined => {
+  const page = pageVertices(plan, graph, tracksPath, run);
+  const tail = page === undefined ? undefined : pageOf(plan)?.tail;
+
+  if (page === undefined || tail === undefined) {
+    return page;
+  }
+
+  return tail === 'id' ? page.map((v) => v.id) : page.map((v) => labelOf(v) ?? null);
+};
+
+const pageVertices = (
+  plan: Plan,
+  graph: Graph,
+  tracksPath: boolean,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+): Vertex[] | undefined => {
   const head = tracksPath ? undefined : headOf(plan.steps);
   const page = head === undefined ? undefined : pageOf(plan);
   const hops =
