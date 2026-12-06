@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3346: SHIPPED (~3.5x warm, ~1.3x cold, TS Gremlin) — item 2964 / 3340's reachable-set rung takes a `values(k)` before the `dedup().count()`: the DISTINCT VALUES of `k` over the reached SET, keyed by `dedupe`'s own `valueDedupeFilter` (`valuesKeyOf`, `distinctValues`, `reachable-dedup-count.ts`): `hasLabel(Q).out(E).hasLabel(Q).out(E).values(k).dedup().count()` 88.6-89.4 ms -> 24.5-25.8 warm (cold 320-324 -> 245), at 200,000 vertices / fanout 8. Census row AQ3
+
+### WHY IT IS THE SAME ANSWER
+
+A `dedup()` keeps the first of each value class, so walk multiplicity never changes the set of classes. A vertex reached
+by a thousand walks contributes the same value a thousand times, and the class once. The distinct classes over the
+walks' values are therefore the distinct classes over the reached SET's values.
+
+The per-vertex read is `projectValues`' single-key arm: `k in properties`, so a stored null is emitted and an absent
+key emits nothing. The classes are the SAME `valueDedupeFilter` the generic `dedupe` builds: structural lists, the
+temporal key spaces, and the NaN / `-0` rules. So no second definition of "the same value" exists.
+
+Two keys, or a `values` with no hop, decline.
+
+### TEETH (`reachable-dedup-count.test.ts`, 50 -> 100 tests)
+
+- Every existing chain × start label × the two-label-edge graph, now also with `values(k)` before the `dedup()`,
+  against an `identity()`-before-`dedup()` oracle.
+- The fixture's new `k` cycles through repeats and edge cases:
+  - a stored null and an absent key;
+  - `0` / `-0` and `NaN`;
+  - equal strings;
+  - two STRUCTURALLY equal lists.
+- A non-vacuity pin: the distinct count is below both the reached-set size and the walk count.
+- Declines: two keys, and no hop.
+
+| Mutant                                            | Failures |
+| ------------------------------------------------- | -------- |
+| the stored null skipped                           | 24       |
+| no dedup                                          | 29       |
+| the frontier ignored                              | 36       |
+| an identity `Set` in place of `valueDedupeFilter` | 17       |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                             PRE warm / cold         POST warm / cold
+    AQ3 out().hasLabel(Q).out().values(k).dedup().count()    88.6/323.5 89.4/319.8   24.5/245.2 25.8/244.9
+    AP9 out().has(n, lt(1000)).in().dedup().count() (ctl)    14.2/427.2 18.8/428.1   18.4/445.3 16.3/426.2
+    AQ13 union(out(), in()).dedup().count() (ctl)            10.4/420.5  9.8/424.0   11.2/438.4 10.3/433.1
+```
+
+The controls take the same rung with an unchanged tail, and they stay within their noise.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9416 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3345: SHIPPED (MEMORY: half the allocation; speed ~7-9%, inside the noise floor) — `streamTopByBys`, the capped order behind every key-`by` / multi-`by` page over a traverser stream (`aggregation.ts`), allocates NOTHING for a candidate that loses to the heap root: `outE(E).order().by(w, desc).limit(5)` 25.6 -> 12.8 MB per run (8 -> 4 scavenges; memprobe row M16, new). Census row AQ12 174-179 -> 158-167 ms
 
 ### THE CHANGE

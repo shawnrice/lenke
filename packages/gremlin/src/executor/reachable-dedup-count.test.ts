@@ -25,14 +25,39 @@ import {
   toArray,
   traversal,
   union,
+  values,
 } from '../index.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
+
+const ABSENT = Symbol('absent');
+const K_VALUES: readonly unknown[] = [
+  1,
+  2,
+  1,
+  null,
+  ABSENT,
+  0,
+  -0,
+  Number.NaN,
+  'a',
+  'a',
+  [1, 2],
+  [1, 2],
+  3,
+];
 
 const build = (twoLabelEdge: boolean): Graph => {
   const g = new Graph();
 
   for (let i = 0; i < 30; i += 1) {
-    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+    // Item 3346: `k` repeats, and carries a stored null, an absent key, 0 / -0, NaN, strings and equal lists.
+    const k = K_VALUES[i % K_VALUES.length];
+
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+      properties: k === ABSENT ? { n: i } : { n: i, k },
+    });
   }
 
   let e = 0;
@@ -101,6 +126,57 @@ describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
       }
     }
   }
+
+  // Item 3346: `values(k).dedup().count()` — the distinct values over the reached set.
+  for (const twoLabel of [false, true]) {
+    const g = build(twoLabel);
+
+    for (const [name, chain] of chains) {
+      for (const label of [undefined, 'Q']) {
+        test(`${twoLabel ? '(two-label edge) ' : ''}${label === undefined ? '' : `hasLabel(${label}) `}${name}.values(k).dedup().count()`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const fused = traversal(...head, ...chain(), values('k'), dedupe(), count());
+          const generic = traversal(
+            ...head,
+            ...chain(),
+            values('k'),
+            identity(),
+            dedupe(),
+            count(),
+          );
+          const got = reachableDedupCount(fused, g);
+
+          expect(got).not.toBeUndefined();
+          expect(got).toEqual(toArray(generic, g));
+        });
+      }
+    }
+  }
+
+  test('item 3346 not vacuous: the distinct-value count is below both the reached-set size and the walk count', () => {
+    const g = build(false);
+    const [values_] = toArray(
+      traversal(V(), both('E'), values('k'), dedupe(), count()),
+      g,
+    ) as number[];
+    const [reached] = toArray(traversal(V(), both('E'), dedupe(), count()), g) as number[];
+    const [walks] = toArray(traversal(V(), both('E'), values('k'), count()), g) as number[];
+
+    expect(values_).toBeGreaterThan(3);
+    expect(values_).toBeLessThan(reached);
+    expect(values_).toBeLessThan(walks);
+  });
+
+  test('item 3346 declines: two keys, a values with no hop', () => {
+    const g = build(false);
+
+    for (const [i, plan] of [
+      traversal(V(), out('E'), values('k', 'n'), dedupe(), count()),
+      traversal(V(), values('k'), dedupe(), count()),
+    ].entries()) {
+      expect(`${i} ${reachableDedupCount(plan, g) === undefined}`).toBe(`${i} true`);
+    }
+  });
 
   test('not vacuous: the reachable set is a proper, non-empty subset, and dedup changes the count', () => {
     const g = build(false);

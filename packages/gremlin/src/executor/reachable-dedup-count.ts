@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { valueDedupeFilter } from './runtime.js';
 import { vertexGateOf } from './walk-count-reduce.js';
 
 type HopStep = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
@@ -68,6 +69,10 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   const { steps } = plan;
   const [source, maybeLabel] = steps;
   const [dedupe, count] = steps.slice(-2);
+  // Item 3346: a `values(k)` before the `dedup()` counts the DISTINCT VALUES over the reached set (multiplicity never
+  // matters to a dedup), each keyed by `dedupe`'s own `valueDedupeFilter`.
+  const key = valuesKeyOf(steps.at(-3));
+  const tail = key === undefined ? -2 : -3;
 
   if (
     source?.kind !== 'V' ||
@@ -92,7 +97,7 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   // that level's frontier: a traverser on a failing vertex is dropped, so the vertex leaves the reached SET.
   const gates: Gate[][] = [];
 
-  for (const step of steps.slice(labeled ? 2 : 1, -2)) {
+  for (const step of steps.slice(labeled ? 2 : 1, tail)) {
     const alternatives = alternativesOf(step);
 
     if (alternatives !== undefined) {
@@ -136,13 +141,45 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
     frontier = next;
   }
 
+  return [key === undefined ? setSize(frontier) : distinctValues(frontier, vtx, key)];
+};
+
+/** Item 3346: the key of a bare single-key `values(k)`, else `undefined`. */
+const valuesKeyOf = (step: Step | undefined): string | undefined =>
+  step?.kind === 'values' && step.keys.length === 1 && bare(step, ['keys'])
+    ? step.keys[0]
+    : undefined;
+
+const setSize = (frontier: Uint8Array): number => {
   let reached = 0;
 
-  for (let v = 0; v < n; v += 1) {
-    reached += frontier[v];
+  for (const bit of frontier) {
+    reached += bit;
   }
 
-  return [reached];
+  return reached;
+};
+
+/**
+ * Item 3346: the distinct values of `key` over the reached set. `values(k)` emits `properties[k]` whenever
+ * `k in properties` (`projectValues`' single-key arm, a stored null included); `dedupe` keeps the first of each value
+ * class, by its own `valueDedupeFilter`.
+ */
+const distinctValues = (frontier: Uint8Array, vtx: readonly Vertex[], key: string): number => {
+  const fresh = valueDedupeFilter();
+  let distinct = 0;
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    if (frontier[v] === 1) {
+      const props = vtx[v].properties;
+
+      if (key in props && fresh(props[key])) {
+        distinct += 1;
+      }
+    }
+  }
+
+  return distinct;
 };
 
 type Gate = (v: Vertex) => boolean;
