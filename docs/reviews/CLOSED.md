@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3412: REFUTED, NOT SHIPPED (TS GQL) — folding census Q12's UNGROUPED edge-filtered aggregate in its walk (`MATCH (a:P)-[e:F]->(b:Q) WHERE e.w > 2 RETURN sum(b.n)`, 119 ms, `hopAggregate` over `relBoundFilteredHopWalk`'s per-edge rows) gains NOTHING: 120 ms through the new rung against 119, and 114 against 115 with no far label
+
+### WHAT WAS BUILT
+
+`detectEdgeFilteredHopAggregate` was the ungrouped twin of item 3286's rung:
+
+- `groupedAccs` behind a synthetic key item;
+- item 3409's direct argument read;
+- one slot created before the walk;
+- placed ahead of `detectHopAggregate`.
+
+It was detected and took the slot (verified). It answered correctly, including the empty input's one row of empty
+aggregates.
+
+### WHY IT GAINS NOTHING
+
+Building a row per kept edge was never the cost. A profile of the new rung shows the time is:
+
+- `matchesLabel` + `get soleLabel`: the far LABEL test per edge. `Q` vertices carry two labels, so `soleLabel` misses
+  and falls to `labelSet.has`.
+- The edge's property read (`get properties`) for the filter.
+
+The filtered `count(*)` twin (39 ms) takes `countShortcut`, a different walk. That gap is the lever, not the fold.
+
+NEXT, IF REOPENED:
+
+- a far-label MASK per vertex (as `labelMask` does for the level walks), in place of `matchesLabel` per edge;
+- or whatever `countShortcut` does for the same filter. Price that first.
+
+Reverted in full. No test or code change; this entry is the record.
+
 ## Item 3411: SHIPPED (1.12x / 1.27x, TS GQL) — item 2973's edge-chain fold tests a NON-last segment's filter through its LIFTED predicate too (`stepEdgeSegment`; item 3404 lifted only the last segment's). Census Q7 `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w = 1 AND s.w = 2 RETURN count(*)` 145 ms -> 130; first-segment-only `… WHERE r.w = 1` 80-81 -> 63-64, at 200,000 vertices / fanout 8
 
 `liftedSegmentFilter` already built `lifted` for every segment. Only `countEdgeSegment` and `visitKeptEdges`, the LAST
