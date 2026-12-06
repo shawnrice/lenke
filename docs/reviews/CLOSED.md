@@ -134151,6 +134151,81 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3435: SHIPPED (~11x / ~200x, TS GQL) — `MATCH p = (a)-[:T]->{m,n}(b) RETURN sum(path_length(p))` is `varLengthCount`'s walk count with each depth weighted by its length (`byLength` on `DegreeCountSpec`), in the level-recurrence arm and both per-source arms. Census S8 (gated start, `{1,3}`) 735-757 ms -> 64; ungated `{1,2}` 1369-1399 -> 6.5-6.9, at 200,000 vertices / fanout 8
+
+### WHY IT IS EXACT
+
+Every counting arm already adds one depth at a time:
+
+- the level recurrence sums `u` over the sources at each `len`;
+- the per-source walk arm adds a frontier multiplicity at each `len`;
+- the per-source trail DFS adds 1 at each `len`.
+
+So `Σ path_length` is the same sum with each term multiplied by `len`. The trail correction is per depth too: it is
+subtracted from that depth's level BEFORE the weight is applied.
+
+`sum` over no rows is 0 in this engine, and so is the weighted count of no walks.
+
+### WHAT DECLINES (`lengthWeightDeclines`, plus the projection reader `pathLengthSumColumn`)
+
+The weight lives in the three arms above and nowhere else, so every other arm declines:
+
+- `min = 0` (the zero-length term is unweighted);
+- ACYCLIC (its own DFS);
+- any depth outside `takesTheLevelRecurrence` (the shallow closed form);
+- the far-seeded reversal, skipped at run time for a weighted sum.
+
+The projection must be a lone `sum(path_length(p))` over the pattern's own path variable: no DISTINCT, no other item,
+no paging.
+
+A `p` read elsewhere in the MATCH needs no check of its own. `chainGatesOf` / `gateWith` already refuse such a
+predicate, and a `mentionsName` guard placed here SURVIVED its mutant (clause WHERE and node WHERE alike). So it came
+out under item 1016's rule, and both declines are pinned.
+
+### TEETH (`var-length-path-length-sum.test.ts`, new, 14 tests)
+
+The oracle is the same query with a vacuous `path_length(p) >= 1` conjunct, which reads `p`, so the rung declines.
+Coverage:
+
+- ten shapes:
+  - trail to depth 4 and walk to depth 5;
+  - in and out directions;
+  - `E|F`;
+  - start and far labels;
+  - inline, clause and node-WHERE gates;
+  - a two-source gated WALK (the per-source walk arm);
+- an indexed far gate asked three times, so the reversal would fire;
+- the `p`-in-node-WHERE decline;
+- the weighted sum exceeding the count;
+- seven declines.
+
+The fixture has self-loops, a parallel pair and a back edge, so the trail correction is non-zero.
+
+| Mutant                          | Failures                                        |
+| ------------------------------- | ----------------------------------------------- |
+| the recurrence unweighted       | 8                                               |
+| the per-source walk unweighted  | 1 (0 before the two-source WALK case was added) |
+| the per-source trail unweighted | 1                                               |
+| the trail correction unweighted | 4                                               |
+| the reversal not skipped        | 1 (0 before the indexed case was added)         |
+| the `min < 1` guard dropped     | 1                                               |
+| the `p`-read guard dropped      | 0, so it was removed (see above)                |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.9-2.7; arms asserted by `grep -c`)
+
+`cG` / `cU` are the edited count arms' controls.
+
+```text
+              S8      UNG     cG (gated count)   cU (ungated count)
+    PRE      735.3   1368.9   66.2               10.5
+    POST      64.2      6.9   64.2               10.6
+    PRE      756.7   1399.1   64.9               10.6
+    POST      64.5      6.5   67.8               11.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10476 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3434: SHIPPED (~80x, TS GQL) — item 2982's distinct (start, far) pair count admits ONE hop: `detectChainDistinctPairCount` asks `chainShapeOf(m, 1)` (depth is each caller's policy, per that function's header; no other detector changes). `MATCH (a:Q)-[:E]->(b) WITH DISTINCT a, b RETURN count(*)` 547-562 ms -> 7; its list spelling `count(DISTINCT [a, b])` (item 3433's pass) 541-556 -> 6.5, at 200,000 vertices / fanout 8. Takes item 3433's STILL OPEN line
 
 ### WHY IT IS EXACT
@@ -134221,7 +134296,7 @@ is a separate gap: no rung takes a one-hop `WITH DISTINCT a, b`.
     POST      16.4   16.7
 ```
 
-Also priced, not built: S8 `sum(path_length(p))` over `{1,3}` from a gated start reads 751 ms, against 60 for the same
+~~Also priced, not built~~ TAKEN by item 3435 (751 -> 64): S8 `sum(path_length(p))` over `{1,3}` from a gated start reads 751 ms, against 60 for the same
 walk's `count(*)`. A per-depth weighted count would answer it; it is unbuilt.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10456 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0

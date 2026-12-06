@@ -21,7 +21,7 @@
 
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
-import type { Clause, LabelExpr, PathPattern } from '../ast.js';
+import type { Clause, LabelExpr, PathPattern, Projection } from '../ast.js';
 import { acyclicCountRow } from './acyclic-count.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import type { CClause, CNode, Params, Row } from './core.js';
@@ -30,6 +30,7 @@ import type { InlinePred } from './inline-gate.js';
 import { inlineHolds } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
 import { seekedSeeds } from './matching.js';
+import { columnName } from './rows.js';
 import { alwaysTrue, chainGatesOf, countStarColumn, gateWith } from './shortcuts.js';
 
 /**
@@ -142,6 +143,8 @@ export type DegreeCountSpec = {
   passes: (v: Vertex) => boolean;
   /** True when `passes` cannot reject, so the degree is a set SIZE rather than a walk. */
   passesIsVacuous: boolean;
+  // Item 3435: weight each walk by its LENGTH (`sum(path_length(p))`), in the level-recurrence arms only.
+  byLength?: boolean;
 };
 /** Bundled, not eight positional parameters: the arity limit, and the same reason
  *  `buildOneHopCount` bundles its `ends`. */
@@ -531,6 +534,7 @@ const perSourceWalkCount = (
 ): number | undefined => {
   const { order, idx, off, nbr } = tables;
   const { min, max, passes } = spec;
+  const weighed = spec.byLength === true;
   let work = 0;
   let total = 0;
 
@@ -565,7 +569,7 @@ const perSourceWalkCount = (
       if (len >= min) {
         for (const [v, c] of frontier) {
           if (passes(order[v])) {
-            total += c;
+            total += weighed ? c * len : c;
           }
         }
       }
@@ -606,6 +610,7 @@ const perSourceTrailCount = (
 ): number | undefined => {
   const { order, idx, off, nbr } = tables;
   const { min, max, passes } = spec;
+  const weighed = spec.byLength === true;
   const used = new Set<number>();
   let work = 0;
   let total = 0;
@@ -617,7 +622,7 @@ const perSourceTrailCount = (
     }
 
     if (len >= 1 && len >= min && passes(order[v])) {
-      total += 1;
+      total += weighed ? len : 1;
     }
 
     if (len === max) {
@@ -778,6 +783,8 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
   // Relaxing the dispatch bound WITHOUT this line answers the WALK count — 450,000 against the
   // trail's 449,998 — which is item 692's mistake exactly, caught here by printing the answers
   // beside the times (item 600's rule) rather than by any timing.
+  // Item 3435: 1 weighs each level by its length (`sum(path_length(p))`), 0 counts it once.
+  const lengthWeight = Number(spec.byLength === true);
   const trail2 = isTrail && max === 2;
   const trail3 = isTrail && max === 3;
   // DEPTH 4 (item 692) reuses every depth-3 table and adds three things of its own. It is gated on
@@ -833,6 +840,8 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
     }
 
     if (len >= min) {
+      let level = 0;
+
       // AN INDEX LOOP, against `prefer-for-of`, and the exemption is measured rather than
       // asserted. `for (const i of srcIdx)` goes through the iterator protocol once per source
       // per LEVEL, and cost 0.97x at `{1,3}` and 0.92x at `{1,6}` over three alternated rounds,
@@ -840,12 +849,14 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
       // noise of the indexed form" in this comment BEFORE measuring it, which was wrong.
       // oxlint-disable-next-line typescript/prefer-for-of -- 8% at depth 6; see the numbers above
       for (let i = 0; i < srcIdx.length; i += 1) {
-        total += u[srcIdx[i]];
+        level += u[srcIdx[i]];
       }
 
       if (trailCorr) {
-        total -= trailCorrectionAt(len, srcIdx, u, { off, nbr }, trailMasks!, tables4);
+        level -= trailCorrectionAt(len, srcIdx, u, { off, nbr }, trailMasks!, tables4);
       }
+
+      total += level * (lengthWeight * len + 1 - lengthWeight);
     }
   }
 
@@ -1300,15 +1311,14 @@ export const detectVarLengthCount = (
     return null;
   }
 
-  const column = countStarColumn(ret.projection);
+  const [pattern] = m.patterns;
+  const { column, byLength, shape } = countColumnOf(ret.projection, pattern);
 
   if (column === null || (ret.projection.orderBy ?? []).length > 0) {
     return null;
   }
 
-  const [pattern] = m.patterns;
-
-  if (!degreeCountShape(pattern)) {
+  if (!degreeCountShape(shape)) {
     return null;
   }
 
@@ -1336,6 +1346,10 @@ export const detectVarLengthCount = (
   // only risk is COST, which its work budget catches by declining to the general clause loop —
   // the loop that runs this shape today, so a decline is a no-op rather than a regression.
   if (max === null || max < 1 || (max > 4 && boundedByTrailCorrection(pattern.mode))) {
+    return null;
+  }
+
+  if (lengthWeightDeclines(byLength, min, max, pattern.mode)) {
     return null;
   }
 
@@ -1495,6 +1509,7 @@ export const detectVarLengthCount = (
             startName: startLabel?.name,
             passes: eff === undefined ? alwaysTrue : (v: Vertex): boolean => v.labelSet.has(eff),
             passesIsVacuous: eff === undefined,
+            byLength,
           }),
         },
       ];
@@ -1511,19 +1526,22 @@ export const detectVarLengthCount = (
     const binding = new Map<string, unknown>();
 
     // SEED THE FAR END WHEN AN INDEX SERVES IT AND THE START IS FREE (item 2823) — see `farSeededCount`.
-    const reversed = farSeededCount(graph, params, {
-      types,
-      min,
-      max,
-      isTrail,
-      inward,
-      eff,
-      startLabel,
-      startPred,
-      endPred,
-      farNode,
-      binding,
-    });
+    // The far-seeded reversal counts walks without their length: a weighted sum takes the forward walk.
+    const reversed = byLength
+      ? undefined
+      : farSeededCount(graph, params, {
+          types,
+          min,
+          max,
+          isTrail,
+          inward,
+          eff,
+          startLabel,
+          startPred,
+          endPred,
+          farNode,
+          binding,
+        });
 
     if (reversed !== undefined) {
       return [{ [column]: reversed }];
@@ -1582,8 +1600,80 @@ export const detectVarLengthCount = (
                     : undefined,
           // A carried predicate is never vacuous — it is the whole reason this arm exists.
           passesIsVacuous: false,
+          byLength,
         }),
       },
     ];
   };
 };
+
+/**
+ * Item 3435: `RETURN sum(path_length(p)) [AS c]` alone, where `p` is the pattern's own path variable: the
+ * length-weighted walk count. A `p` read anywhere else in the MATCH (a clause or node `WHERE`) needs no check here:
+ * `chainGatesOf` / `gateWith` already refuse such a predicate, and a `mentionsName` guard placed here SURVIVED its
+ * mutant for that reason, so it came out (item 1016's rule); `var-length-path-length-sum.test.ts` pins both declines. Census S8 read 751 ms on the general path against 60 for the
+ * same walk's `count(*)`. `sum` over no rows is 0 here, as the weighted count of no walks is.
+ */
+const pathLengthSumColumn = (proj: Projection, pattern: PathPattern): string | null => {
+  const p = pattern.pathVar;
+  const [item] = proj.items;
+  const e = item?.expr;
+  const arg = e?.kind === 'func' ? e.args[0] : undefined;
+
+  if (
+    p === undefined ||
+    proj.star ||
+    proj.distinct ||
+    proj.groupBy !== undefined ||
+    proj.having !== undefined ||
+    proj.skip !== undefined ||
+    proj.limit !== undefined ||
+    proj.items.length !== 1 ||
+    e?.kind !== 'func' ||
+    e.name !== 'sum' ||
+    e.distinct ||
+    e.args.length !== 1 ||
+    arg?.kind !== 'func' ||
+    arg.name !== 'path_length' ||
+    arg.args.length !== 1 ||
+    arg.args[0].kind !== 'var' ||
+    arg.args[0].name !== p
+  ) {
+    return null;
+  }
+
+  return item.alias ?? columnName(e);
+};
+
+/** `count(*)`'s column, else item 3435's `sum(path_length(p))` column, with the pattern `degreeCountShape` should judge. */
+const countColumnOf = (
+  proj: Projection,
+  pattern: PathPattern,
+): { column: string | null; byLength: boolean; shape: PathPattern } => {
+  const star = countStarColumn(proj);
+
+  if (star !== null) {
+    return { column: star, byLength: false, shape: pattern };
+  }
+
+  const length = pathLengthSumColumn(proj, pattern);
+
+  return length === null
+    ? { column: null, byLength: false, shape: pattern }
+    : { column: length, byLength: true, shape: { ...pattern, pathVar: undefined } };
+};
+
+/**
+ * Item 3435: the length weight lives in the level-recurrence arms alone, so every other arm declines: the acyclic DFS,
+ * the shallow closed form, and a zero-length row (`min === 0`'s own term is unweighted).
+ */
+const lengthWeightDeclines = (
+  byLength: boolean,
+  min: number,
+  max: number,
+  mode: PathPattern['mode'],
+): boolean =>
+  byLength &&
+  (min < 1 ||
+    mode === 'acyclic' ||
+    !takesTheLevelRecurrence({ max, isTrail: mode !== 'walk' } as DegreeCountSpec));
