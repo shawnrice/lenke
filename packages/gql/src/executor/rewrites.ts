@@ -4081,7 +4081,11 @@ export const distinctThenSorted = (
 
   return inner === null
     ? null
-    : (graph, params) => sortRowsByColumns(inner(graph, params), plan, params);
+    : (graph, params) => {
+        const rows = inner(graph, params);
+
+        return rows === null ? null : sortRowsByColumns(rows, plan, params);
+      };
 };
 
 /**

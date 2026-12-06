@@ -5894,7 +5894,8 @@ export type CLinear = {
    * row twin of `chainFoldLevels`. It must be consulted ABOVE `hop2Projection`, which claimed the
    * shape and was 27x slower on the same values.
    */
-  chainDistinctLevels: AlwaysRowsFn | null;
+  // Item 3413: may DECLINE at run time (`null`): a start gate an index can seek goes to the general path.
+  chainDistinctLevels: ((graph: Graph, params: Params) => Row[] | null) | null;
   /*
    * A `RowsFn` SINCE ITEM 2409, which admitted `sum`/`avg` to this rung as a multiplicity-weighted
    * fold. Those bail at EXECUTION time on a value they may not multiply — a stored temporal makes

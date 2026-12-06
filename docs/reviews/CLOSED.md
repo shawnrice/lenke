@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3413: SHIPPED (~5x one hop / ~26x two hops, TS GQL) — item 2119 / 2423's `RETURN DISTINCT <far key>` level pass (`detectChainDistinctLevels`) takes a WHERE reading only the START (item 3407's `startOnlyGate` -> `levelWalk`'s `startKeep`), and DECLINES at run time when an index can seek that gate (`hopSeek`, the slot now `Row[] | null` through `declinableRung`). Census Q11 `MATCH (a:Q WHERE a.k < 20)-[:E]->(b) RETURN DISTINCT b.k` 84-88 ms -> 17-18; the two-hop `… WHERE a.k < 20 RETURN DISTINCT b.k` 464-473 -> 18-19, at 200,000 vertices / fanout 8
+
+### THE GAP
+
+The gated query reached NO rung: `chainShapeOf` refuses a clause WHERE. Its ungated twin read 15 ms through this pass,
+so this was the equivalent-spelling class.
+
+### THE INDEX DECLINE, AND WHY IT IS NEEDED
+
+The level walk is O(|V| + |E|) whatever the gate admits. With a hash index on `n` and
+`WHERE a.n = 300`, the general path SEEKS the start:
+
+- 0.0 ms through the general path;
+- ~12 ms with the first cut of this change, which had no decline.
+
+So the closure asks `hopSeek` (the test `hopProjection` uses) whenever a gate is present, and returns `null` when an
+index narrows the start. The `chainDistinctLevels` slot was `AlwaysRowsFn`. It is now `Row[] | null`:
+
+- `clauses.ts` asks it through `declinableRung`;
+- `distinctThenSorted` passes a run-time `null` through.
+
+An index on an unrelated key does not trigger the decline. Q11 read 20.9 ms with an index on `n`.
+
+### TEETH (`chain-distinct-start-gate.test.ts`, new, 7 tests)
+
+- Four gated pages against the read-path-variable oracle (multisets), each also through the detector directly. They
+  cover:
+  - one hop;
+  - an IS NULL gate;
+  - a two-hop chain with an AND gate;
+  - inbound with a far label.
+- The indexed decline: the rung returns `null` on the indexed graph and not on the plain one, and the query still
+  answers as the oracle does.
+- Declines: a far-node WHERE; a CAST gate that can raise.
+- Non-vacuity.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| the gate not applied           | 3        |
+| the seek decline removed       | 1        |
+| the seek decline forced always | 5        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; each arm asserted by `grep -c`)
+
+```text
+              Q11     H2 (two hops)  ctl (ungated, same pass)
+    PRE      88.2    463.9          15.6
+    POST     17.9     18.7          15.1
+    PRE      83.8    473.3          14.3
+    POST     17.1     17.5          14.7
+```
+
+Also priced this tick and NOT taken: Q15 (`sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END)`, 131 ms). It is 1.25x its
+`WHERE` twin (105), and the edge property read alone (`sum(e.w)`) is 77. That is near the floor.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10377 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3412: REFUTED, NOT SHIPPED (TS GQL) — folding census Q12's UNGROUPED edge-filtered aggregate in its walk (`MATCH (a:P)-[e:F]->(b:Q) WHERE e.w > 2 RETURN sum(b.n)`, 119 ms, `hopAggregate` over `relBoundFilteredHopWalk`'s per-edge rows) gains NOTHING: 120 ms through the new rung against 119, and 114 against 115 with no far label
 
 ### WHAT WAS BUILT

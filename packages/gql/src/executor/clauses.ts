@@ -1802,8 +1802,11 @@ const fastPath = (linear: CLinear, graph: Graph, params: Params): Row[] | undefi
    * `detectChainDistinctLevels` refuses a second column, an aggregate, `ORDER BY`, `SKIP`, `LIMIT`, and
    * any item reading a variable other than the far one.
    */
-  if (linear.chainDistinctLevels) {
-    return linear.chainDistinctLevels(graph, params);
+  // Item 3413: the pass declines (`null`) when an index can seek its start gate.
+  const distinctLevels = declinableRung(linear.chainDistinctLevels, graph, params);
+
+  if (distinctLevels !== undefined) {
+    return distinctLevels;
   }
 
   const h2 = declinableRung(linear.hop2Projection, graph, params);

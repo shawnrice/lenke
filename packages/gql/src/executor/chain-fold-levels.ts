@@ -35,7 +35,7 @@ import {
   valueKey,
 } from './rows.js';
 import { asTruth, hasAggregate } from './scalars.js';
-import { groupedClauses, groupedProjection, groupedSortApplier } from './shortcuts.js';
+import { groupedClauses, groupedProjection, groupedSortApplier, hopSeek } from './shortcuts.js';
 import { starGroups } from './star-groups.js';
 import { rankAllStrings, rankedCell, seedAggs, type StringSeeds } from './string-extrema.js';
 import { labelMask } from './two-hop-key-pairs.js';
@@ -855,7 +855,7 @@ const distinctLevel = (
 export const detectChainDistinctLevels = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
-): AlwaysRowsFn | null => {
+): ((graph: Graph, params: Params) => Row[] | null) | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
   if (twoClause === null) {
@@ -880,9 +880,19 @@ export const detectChainDistinctLevels = (
    * NO PRECEDENCE GATE IS NEEDED, unlike item 2421's: `clauses.ts` tests `chainDistinctLevels` at
    * line 1790 and `distinctProjection` at 1899, so this pass already wins when it is willing.
    */
-  const shape = chainShapeOf(m, 1);
+  // Item 3413: a WHERE reading only the START gates the level walk's starts (`startOnlyGate`, item 3407's rule).
+  const shape = m.kind === 'match' ? chainShapeOf(withoutWhere(m), 1) : null;
 
   if (shape === null) {
+    return null;
+  }
+
+  const startGate = startOnlyGate(
+    m.kind === 'match' ? m.where : undefined,
+    shape.pattern.start.variable,
+  );
+
+  if (startGate === null) {
     return null;
   }
 
@@ -939,8 +949,26 @@ export const detectChainDistinctLevels = (
 
   const cols = proj.items.map((it) => ({ name: it.name, fn: it.fn }));
 
+  const cstart =
+    twoClause.cfirst.kind === 'match' ? twoClause.cfirst.patterns[0]?.start : undefined;
+  const startLabelExpr = pattern.start.label;
+
   return (graph: Graph, params: Params) => {
-    const { u, order } = levelWalk(graph, levels, startLabel);
+    // Item 3413: a start gate an INDEX can seek is the general path's (a selective indexed gate read 0.0 ms there
+    // against this pass's flat level walk, ~12 ms): decline at run time, as `hopProjection` seeds (`hopSeek`).
+    if (
+      startGate !== undefined &&
+      hopSeek(graph, cstart, startLabelExpr, { binding: new Map(), params, graph }) !== undefined
+    ) {
+      return null;
+    }
+
+    const { u, order } = levelWalk(
+      graph,
+      levels,
+      startLabel,
+      startKeepOf(startGate, pattern.start.variable, params, graph),
+    );
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
 
