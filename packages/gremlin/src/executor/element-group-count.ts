@@ -198,7 +198,7 @@ export const orderedWalkWeights = (
  * skipped start leaves the rest in first-seen order, which a `groupCount`'s key order reads.
  * `hasLabel(Q).has(k, lt(50)).out().groupCount().by(k)` read 49 ms against the ungated 26.
  */
-const startGatesOf = (
+export const startGatesOf = (
   plan: Plan,
   head: number,
   graph: Graph,

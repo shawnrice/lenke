@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3381: SHIPPED (2.2-8.7x, TS Gremlin) — item 3265 / 3333's `edgeFilterWalkCount` takes vertex GATES on the starts (item 3377's `startGatesOf`, now exported, with its index-seek guard), on the zero-hop `startEdgeCount` and the walked path (`denseWeights` gains an optional start test; `walkWeights` already had one): census AV4 `hasLabel(Q).has(k, lt(50)).outE(E).has(w, 3).inV().count()` 73-74 ms -> 33.2-33.3, and the one-hop `….out(E).outE(E).has(w, 3).count()` 698-714 -> 81-83, at 200,000 vertices / fanout 8. Closes census batch AV
+
+### TEETH (`edge-filter-start-gates.test.ts`, new, 64 tests)
+
+- Two heads × five gate forms × six tails, against the `identity()`-before-the-gates oracle (asserted to decline).
+- The gate forms:
+  - `has(lt)` and `hasNot`;
+  - `hasLabel(R)`;
+  - `hasKey.has(lt)`;
+  - `not(has(lt))`.
+- The tails:
+  - zero-hop `outE.has.inV.count`;
+  - zero-hop `outE.has.inV.dedup.count`;
+  - zero-hop `bothE.has.otherV.count`;
+  - `out.outE.has.count`;
+  - `in.inE.hasNot.count`;
+  - `out.out.bothE.has(lt).count`.
+- The fixture has a missing `w` and self-loops.
+- Non-vacuity checks on both paths.
+- The `walkWeights` fallback (a two-type edge plus an untyped hop).
+- The INDEXED gate declines and answers the same.
+- The dispatcher routes the gated shape here.
+
+| Mutant                                            | Failures |
+| ------------------------------------------------- | -------- |
+| `denseWeights` ignores the start test             | 29       |
+| the `walkWeights` fallback without it             | 1        |
+| `startEdgeCount` ignores it                       | 28       |
+| an unlabelled gated zero-hop declines (as before) | 8        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+A shared-process probe first showed both ungated controls up 20-30%. Measured one shape per process, as items 762 / 3360
+say, that is gone.
+
+| Shape                              | PRE          | POST       |
+| ---------------------------------- | ------------ | ---------- |
+| g0 gated `outE.has(w,3).inV.count` | 73.7, 73.0   | 33.3, 33.2 |
+| u0 ungated, the same               | 61.6, 58.1   | 58.1, 60.0 |
+| g1 gated `out.outE.has(w,3).count` | 713.7, 698.0 | 80.9, 82.8 |
+| u1 ungated, the same               | 78.8, 75.5   | 82.3, 81.8 |
+
+u1's +5% is inside the noise floor. If it is real, it is the `startTest === undefined` check per start in `denseWeights`'
+seed loop.
+
+CENSUS BATCH AV IS CLOSED. Taken:
+
+- AV7 (item 3378);
+- AV2 (item 3379);
+- AV5 (item 3380, at the edge-read floor);
+- AV4 (this item).
+
+The other twelve read at their floors (item 3378's table).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9845 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3380: SHIPPED (1.5-1.7x, TS Gremlin) — item 3184's `normalizeEdgeSourceDedup` takes an `E()` HEAD: `E()[.hasLabel(T…)][.has(…)…].outV|inV|bothV().dedup().count()` is `V().where(outE|inE|bothE(T…).has(…)…).count()`. Census AV5 `E().has(w, lt(2)).outV().dedup().count()` 114-116 ms -> 74-78; the `inV` twin 144-152 -> 88-91; `bothV` 166 -> 146 (1.14x), at 200,000 vertices / 1.6M edges
 
 ### WHY IT IS EXACT

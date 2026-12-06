@@ -16,6 +16,8 @@ export const denseWeights = (
   hops: Hops,
   // Item 3292: a vertex gate per hop, applied to the level that hop reaches (a failing vertex's weight is zeroed).
   gates?: readonly (((v: Vertex) => boolean) | undefined)[],
+  // Item 3381: a test on the STARTS (start gates); a failing start carries no walks.
+  startTest?: (v: Vertex) => boolean,
 ): { vtx: readonly Vertex[]; ways: Float64Array } | undefined => {
   if (hops.some((h) => h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)) {
     return undefined;
@@ -33,7 +35,7 @@ export const denseWeights = (
   for (const v of label === undefined ? vtx : (graph.verticesByLabel.get(label) ?? [])) {
     const slot = slotOf.get(v);
 
-    if (slot !== undefined) {
+    if (slot !== undefined && (startTest === undefined || startTest(v))) {
       ways[slot] += 1;
     }
   }

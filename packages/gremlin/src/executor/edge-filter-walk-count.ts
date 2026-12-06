@@ -13,7 +13,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
-import { hopsOf, walkWeights } from './element-group-count.js';
+import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { adjacentEdges } from './movement.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -21,6 +21,8 @@ type DenseWeights = (
   graph: Graph,
   label: string | undefined,
   hops: NonNullable<ReturnType<typeof hopsOf>>,
+  gates?: undefined,
+  startTest?: (v: Vertex) => boolean,
 ) => { vtx: readonly Vertex[]; ways: Float64Array } | undefined;
 
 const EDGE_HOPS = new Set(['outE', 'inE', 'bothE']);
@@ -98,6 +100,7 @@ const startEdgeCount = (
   edge: { readonly kind: 'outE' | 'inE' | 'bothE'; readonly labels: readonly string[] },
   tests: readonly ((e: Edge) => boolean)[],
   distinctBy: string | undefined,
+  startTest: ((v: Vertex) => boolean) | undefined,
 ): unknown[] => {
   const starts: Iterable<Vertex> =
     label === undefined ? graph.verticesById.values() : (graph.verticesByLabel.get(label) ?? []);
@@ -112,6 +115,10 @@ const startEdgeCount = (
   const direct = only !== undefined;
 
   for (const v of starts) {
+    if (startTest !== undefined && !startTest(v)) {
+      continue;
+    }
+
     const bucket =
       only === undefined ? undefined : (edge.kind === 'outE' ? v.adjFrom : v.adjTo)?.get(only);
 
@@ -175,16 +182,26 @@ export const edgeFilterWalkCount = (
   }
 
   const { tests, move, dedup } = parsed;
+  // Item 3381: vertex GATES on the starts (between the head and the first hop), unless an index can seek one (items
+  // 3374-3377). `hasLabel(Q).has(k, lt(50)).out(E).outE(E).has(w, 3).count()` ran per traverser: 728 ms at 200,000
+  // vertices / fanout 8, against the ungated 77.
+  const start = startGatesOf(plan, head.next, graph);
 
-  // ZERO hops: an UNLABELLED plain `V().outE().has(…).count()` keeps its own rung (47 ms), which the per-start walk
-  // would pre-empt (229). Item 3333: a LABELLED start, or a `dedup()`, takes `startEdgeCount`.
-  if (at === head.next) {
-    return head.label === undefined && !dedup
-      ? undefined
-      : startEdgeCount(graph, head.label, edge, tests, dedup ? move : undefined);
+  if (start === undefined) {
+    return undefined;
   }
 
-  const hops = hopsOf(plan, head.next, at);
+  const { from, startTest } = start;
+
+  // ZERO hops: an UNLABELLED plain `V().outE().has(…).count()` keeps its own rung (47 ms), which the per-start walk
+  // would pre-empt (229). Item 3333: a LABELLED start, or a `dedup()`, takes `startEdgeCount`; item 3381: start gates too.
+  if (at === from) {
+    return head.label === undefined && !dedup && startTest === undefined
+      ? undefined
+      : startEdgeCount(graph, head.label, edge, tests, dedup ? move : undefined, startTest);
+  }
+
+  const hops = hopsOf(plan, from, at);
 
   if (hops === undefined || hops.length === 0 || dedup) {
     return undefined;
@@ -221,11 +238,11 @@ export const edgeFilterWalkCount = (
   }
 
   const per = (v: Vertex): number => tally.get(v) ?? 0;
-  const dense = denseWeights(graph, head.label, hops);
+  const dense = denseWeights(graph, head.label, hops, undefined, startTest);
   let total = 0;
 
   if (dense === undefined) {
-    for (const [v, w] of walkWeights(graph, head.label, hops)) {
+    for (const [v, w] of walkWeights(graph, head.label, hops, startTest)) {
       total += w * per(v);
     }
   } else {
