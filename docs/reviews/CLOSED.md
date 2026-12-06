@@ -134151,6 +134151,112 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3390: SHIPPED (5-60x, TS GQL) + census batch P — a SPELLING GAP: the START node's element `WHERE` (`MATCH (a:Q WHERE a.k < 50)-…`) read up to 60x slower than the same filter as a clause `WHERE`. New pass `liftStartWhere` (wired LAST, after `liftFarFilters`) lifts it into the clause `WHERE` when the predicate CANNOT RAISE and reads ONLY the start's own variable. Results at 200,000 vertices / fanout 8:
+
+| Row                                   | Before      | After     |
+| ------------------------------------- | ----------- | --------- |
+| P15 `….(b)-[:E]->(c) RETURN max(c.n)` | 976-1007 ms | 15.8-16.7 |
+| P10 `sum(b.n)`                        | 145-150     | 14.4-14.5 |
+| P4 `count(DISTINCT b)`                | 192         | 28-31     |
+| P3 grouped count (census)             | 127         | 25        |
+| P5 top-5 (census)                     | 125         | 62        |
+| P11 CASE sum (census)                 | 134         | 22        |
+
+### HOW IT WAS FOUND
+
+Census batch P priced GQL twins of the Gremlin start-gate shapes (items 3374-3389). Two rows stood out:
+
+| Row                     | Time |
+| ----------------------- | ---- |
+| P1 start-filtered count | 9    |
+| P15 start-filtered max  | 1089 |
+
+Pricing the CLAUSE spelling of each row then gave the same answer at the ungated cost, so the cost is the spelling, not
+the filter. The chain rungs read `plainNode(pattern.start)`, which an element `WHERE` fails. A clause `WHERE` on the
+start is item 2936's per-start keep, and `chainGatesOf` splits it out. `liftStartProps` lifts inline PROPERTIES only;
+`liftFarFilters` (item 3366) is the far-node twin.
+
+### TWO GUARDS, BOTH FOUND BY THE SUITE (14 failures on the unguarded first version)
+
+- CANNOT RAISE (`predicateCannotRaise`). Its leaves are `cannotRaise`'s (literal, property, variable) or a SYNTHETIC
+  auto-parameter. Its operators are the six comparisons (the settled cross-type rule: no raise), `and` / `or` / `xor` /
+  `not` and `IS [NOT] NULL`.
+  - An element `WHERE` runs on EVERY candidate start, a clause `WHERE` only on starts with a path.
+    `seed-prefilter.test.ts` pins `CAST(p.st AS INTEGER)` on an edgeless vertex: it raises inline and not as a clause.
+  - The unguarded lift turned that raise into rows, the regression `liftStartProps`' own notes say a performance
+    rewrite must never cause.
+  - It also caught item 3164's `COUNT { … }` start predicates (13 rows).
+- ONLY THE START'S OWN VARIABLE (`freePredicateVars`). An inline predicate reading a LATER node sees it UNBOUND
+  (UNKNOWN, so no rows); the clause sees it bound. `long-chain-count.test.ts` pins `(a WHERE a.i >= f.i)…(f)` at 0, and
+  the lift answered non-zero. `inlinePredOf` refuses the same thing.
+
+Kept from the siblings:
+
+- non-optional only, since item 2638 is the owner's open question;
+- one pattern;
+- no path variable;
+- no quantified segment: a clause `WHERE` disqualifies the var-length BFS rung (item 778, `liftStartProps`).
+
+### TEETH (`lift-start-where.test.ts`, new, 12 tests)
+
+- Eight shapes, each answering the same in three spellings:
+  - an inline `WHERE` against the clause `WHERE`;
+  - an unlabelled IS NULL start;
+  - an inline `WHERE` plus a clause `WHERE`, against their conjunction.
+- Non-vacuity.
+- Unit pins: the lift, the conjunction with an existing `WHERE`, and ten refusals:
+  - OPTIONAL;
+  - a quantifier;
+  - a path variable;
+  - a bare chain;
+  - two patterns;
+  - CAST;
+  - arithmetic;
+  - `COUNT {}`;
+  - a forward reference;
+  - a user `$p`.
+- The refusals keep their answers: CAST still raises, and the forward reference still reads 0 against the clause's
+  non-zero.
+- The pass is wired after `liftFarFilters`.
+- `rewrite-passes.test.ts` is updated: 42 passes.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the raise guard removed         | 3        |
+| the free-variable guard removed | 3        |
+| user params admitted            | 1        |
+| comparisons treated as raising  | 2        |
+| unwired                         | 4        |
+| an existing `WHERE` dropped     | 9        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds; before the guards)
+
+| Shape                       | PRE           | POST       |
+| --------------------------- | ------------- | ---------- |
+| iM inline `max`             | 975.8, 1007.4 | 15.8, 16.7 |
+| cM clause `max` (control)   | 16.7, 15.1    | 15.7, 15.8 |
+| iS inline `sum`             | 144.8, 150.4  | 14.4, 14.5 |
+| cS clause `sum` (control)   | 14.1, 16.1    | 14.5, 15.2 |
+| iD inline `count(DISTINCT)` | 192.2, 192.3  | 30.7, 28.3 |
+
+Re-run after the guards (census, median of 3): P15 21.0, P10 21.5, P4 33.8, P3 24.8. The auto-parameterized `a.k < 50`
+still lifts.
+
+### CENSUS BATCH P (`gql-census-3234.ts`, 16 rows) — OPEN after this item
+
+| Row                          | Time                                                 |
+| ---------------------------- | ---------------------------------------------------- |
+| P8 start + hop + edge filter | 492                                                  |
+| P2 start + mid node filter   | 475 (the CLAUSE spelling is as slow: a separate gap) |
+| P9 hop then `EXISTS`         | 386                                                  |
+| P12 start-filtered OPTIONAL  | 112                                                  |
+| P13 `b <> a`                 | 105                                                  |
+| P6 / P7 edge-filtered        | 93-100                                               |
+| P5 top-5                     | 62                                                   |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10246 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3389: SHIPPED (~3.2x, TS Gremlin) + one half REFUTED — item 3122 / 3378's zero-hop `coalesceHopReduce` takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard; the start-slot scan moved into `scatterStarts` for the complexity cap): `hasLabel(Q).has(k, lt(50)).coalesce(out(E), in(E)).values(n).max()` 52.1-52.3 ms -> 16.2-16.3, at 200,000 vertices / fanout 8. The same change to item 3068's `optionalFilteredCount` measured NO GAIN and was REVERTED
 
 ### THE REFUTED HALF

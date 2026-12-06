@@ -69,6 +69,7 @@ import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
 import { collectUnwindCount } from './collect-unwind-count.js';
 import { constantSumAsCount } from './constant-sum-count.js';
 import type { CClause, CLinear, CMergeUpdate, CNode, CSeedHint, HintMap } from './core.js';
+import { cannotRaise } from './core.js';
 import {
   boundExprs,
   coalesceRangeHints,
@@ -2093,6 +2094,84 @@ export const liftFarFilters = (clauses: readonly Clause[]): readonly Clause[] =>
   return changed ? out : clauses;
 };
 
+/**
+ * Item 3390: the START-node twin of `liftFarFilters`, for the element `WHERE` (`liftStartProps` lifts only inline
+ * properties). `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) RETURN max(c.n)` read 996 ms against the clause
+ * spelling's 16, and `… -[:E]->(b) RETURN sum(b.n)` 144 against 15 (200,000 vertices / fanout 8): the chain rungs read
+ * `plainNode(pattern.start)`, which an element `WHERE` fails, while a CLAUSE `WHERE` on the start is item 2936's
+ * per-start keep.
+ *
+ * Under `liftFarFilters`' rule: a NON-OPTIONAL clause of ONE pattern with no path variable. In a non-optional
+ * single-pattern match the element `WHERE` and the clause `WHERE` filter the same row, so the conjunction keeps every
+ * answer (a raise asymmetry between the two placements is the accepted filter-order ruling). An existing clause
+ * `WHERE` (one of the lifts above) is kept and conjoined AFTER the start predicate. A QUANTIFIED segment anywhere
+ * declines, as in `liftStartProps`: a clause `WHERE` disqualifies the var-length BFS rung (item 778). An OPTIONAL
+ * clause is left alone (its `WHERE` placement is item 2638's open question).
+ */
+/**
+ * Item 3390: can evaluating this PREDICATE raise? A leaf is `cannotRaise`'s (a literal, a property read, a variable) or a
+ * SYNTHETIC auto-parameter (always bound); the six comparisons never raise (the settled cross-type rule), and neither do
+ * `and` / `or` / `xor` / `not` / `IS [NOT] NULL` over such operands. Anything else counts as raising.
+ *
+ * WHY IT MATTERS HERE: an element `WHERE` runs on EVERY candidate start, a clause `WHERE` only on starts that complete a
+ * path, so a raising predicate raises in one placement and not the other — `seed-prefilter.test.ts` pins exactly that
+ * (`CAST(p.st AS INTEGER)` on an edgeless vertex raises inline, not as a clause). Moving a predicate that cannot raise
+ * changes nothing observable.
+ */
+export const predicateCannotRaise = (e: Expr): boolean => {
+  switch (e.kind) {
+    case 'and':
+    case 'or':
+    case 'xor':
+      return e.items.every(predicateCannotRaise);
+    case 'not':
+    case 'isNull':
+      return predicateCannotRaise(e.expr);
+    case 'compare':
+      return predicateCannotRaise(e.left) && predicateCannotRaise(e.right);
+    case 'param':
+      return isSyntheticParam(e.name);
+    default:
+      return cannotRaise(e);
+  }
+};
+
+export const liftStartWhere = (clauses: readonly Clause[]): readonly Clause[] => {
+  let changed = false;
+  const out = clauses.map((c): Clause => {
+    if (c.kind !== 'match' || c.optional || c.patterns.length !== 1) {
+      return c;
+    }
+
+    const [pattern] = c.patterns;
+    const { start } = pattern;
+
+    if (
+      start.where === undefined ||
+      !predicateCannotRaise(start.where) ||
+      start.variable === undefined ||
+      // ONLY the start's OWN variable: an inline predicate reading a LATER node of the pattern sees it UNBOUND
+      // (UNKNOWN, so no rows), while the clause `WHERE` sees it bound — `long-chain-count.test.ts` pins
+      // `(a WHERE a.i >= f.i)…(f)` at 0. `inlinePredOf` refuses the same thing for the same reason.
+      ![...freePredicateVars(start.where)].every((name) => name === start.variable) ||
+      pattern.pathVar !== undefined ||
+      pattern.segments.some((seg) => seg.rel.quantifier !== undefined)
+    ) {
+      return c;
+    }
+
+    changed = true;
+
+    return {
+      ...c,
+      patterns: [{ ...pattern, start: { ...start, where: undefined } }],
+      where: c.where === undefined ? start.where : { kind: 'and', items: [start.where, c.where] },
+    };
+  });
+
+  return changed ? out : clauses;
+};
+
 const fuseAnchorThenHop = (clauses: readonly Clause[]): readonly Clause[] => {
   const out: Clause[] = [];
 
@@ -3607,6 +3686,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   liftStartProps,
   // Item 3366: the far-node twin, AFTER `liftStartProps` (which refuses a clause that already has a `WHERE`).
   liftFarFilters,
+  // Item 3390: the START node's element `WHERE`, LAST, conjoined ahead of any `WHERE` the two lifts above produced.
+  liftStartWhere,
 ];
 
 /**

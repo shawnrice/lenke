@@ -37,6 +37,68 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3390: census batch P (GQL twins of items 3374-3389's start-gated Gremlin shapes).
+  [
+    'P1 start-filtered 2-hop count',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'P2 start + mid filtered 2-hop count',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b WHERE b.k IS NOT NULL)-[:E]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'P3 start-filtered hop group count',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN b.k AS k, count(*) AS c',
+  ],
+  [
+    'P4 start-filtered count DISTINCT far',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN count(DISTINCT b) AS c',
+  ],
+  [
+    'P5 start-filtered top-5 by far key',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN b.n AS x ORDER BY b.k LIMIT 5',
+  ],
+  [
+    'P6 edge-filtered count DISTINCT source',
+    'MATCH (a)-[e:E WHERE e.w < 2]->(b) RETURN count(DISTINCT a) AS c',
+  ],
+  [
+    'P7 start + edge filtered count',
+    'MATCH (a:Q WHERE a.k < 50)-[e:E WHERE e.w = 3]->(b) RETURN count(*) AS c',
+  ],
+  [
+    'P8 start-filtered hop then edge filter',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[e:E WHERE e.w = 3]->(c) RETURN count(*) AS c',
+  ],
+  [
+    'P9 start-filtered hop EXISTS count',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c) WHERE c.k = 3 } RETURN count(*) AS c',
+  ],
+  ['P10 start-filtered hop sum', 'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN sum(b.n) AS s'],
+  [
+    'P11 start-filtered CASE sum',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN sum(CASE WHEN b.k IS NOT NULL THEN 1 ELSE 2 END) AS s',
+  ],
+  [
+    'P12 start-filtered OPTIONAL filtered count',
+    'MATCH (a:Q WHERE a.k < 50) OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(*) AS c',
+  ],
+  [
+    'P13 start-filtered hop not-self count',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b) WHERE b <> a RETURN count(*) AS c',
+  ],
+  [
+    'P14 start-filtered var-length {1,2} count',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->{1,2}(b) RETURN count(*) AS c',
+  ],
+  [
+    'P15 start-filtered 2-hop max',
+    'MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) RETURN max(c.n) AS m',
+  ],
+  [
+    'P16 negated start filter hop count',
+    'MATCH (a:Q WHERE NOT a.k < 50)-[:E]->(b) RETURN count(*) AS c',
+  ],
   // Item 3365: census batch N.
   [
     'N1 var-length {1,3} count DISTINCT far',
