@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3451: SHIPPED (~4x / ~4.5x / ~50x, TS GQL) — `stddev_pop` / `stddev_samp` over the far node fold in item 3012's multi-aggregate fold (alone too), from weighted `sum(x)`, `sum(x*x)` and `count(x)`. Census bU4 `MATCH (a:Q)-[:E]->(b) RETURN avg(b.n), stddev_samp(b.n)` 126-129 ms -> 30-32; `stddev_samp` alone 115-117 -> 25; two hops `stddev_pop` 1,360-1,364 -> 27, at 200,000 vertices / fanout 8
+
+### THE SAME FORMULA, WEIGHTED
+
+The general path (`core.ts`) is one pass: `s = Σx`, `sq = Σx²`, `(sq - s²/n) / (n or n-1)`, clamped at 0, with `samp`
+null below two values and `pop` null at zero. A non-number raises (`numArg`).
+
+Over walks the fold computes `s = Σ w·x`, `sq = Σ w·x²` and `n = Σ w`, over non-null values (`deviation`, with
+`squared` feeding the second sum). This is the same formula re-associated, inside item 2401's precision contract,
+which names `stddev_pop` and `stddev_samp`. Measured two-hop `pop`: 57734.97267989771 against the general path's
+57734.972676788966, relative 5e-11.
+
+A non-number passes through `squared` untouched, so the weighted `sum` fold's BAIL hands the whole query back and the
+general path raises.
+
+### A ROUTE PIN THAT MOVED (`hop-aggregate-admission-2628.test.ts`)
+
+Item 2628 pinned `stddev_pop` / `stddev_samp` to `hopAggregate` on the plain one-hop shape. That file measured that a
+route change moves no answer, so the pin describes implementation. On the plain shape both now take
+`chainFoldLevels`. Their admission-set membership is still live under a WHERE (the fold declines it), and the
+membership pins moved there. The first full gql run's two failures were exactly these pins.
+
+### TEETH (`far-fold-stddev.test.ts`, new, 16 tests)
+
+Seven shapes × two fixtures, one with a STRING `n` that must raise. The values are halves, nulls and absent keys.
+Floats are compared under the 1e-9 contract.
+
+- One `One` vertex is reached by several walks: n ≥ 2 copies of one value, so both deviations are 0.
+- An unreachable label gives zero values: both null.
+- A `Solo` vertex is reached by exactly one walk: `samp` null and `pop` 0.
+
+Plus route pins (alone, beside others; DISTINCT declines).
+
+| Mutant                        | Failures                     |
+| ----------------------------- | ---------------------------- |
+| `samp` divides by `n`         | 3                            |
+| the `samp` null guard dropped | 3 (0 before the `Solo` case) |
+| `x` not squared               | 5                            |
+| a bail ignored                | 3                            |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.7-2.5; arms asserted by `grep -c`)
+
+```text
+              U4      SD1 (samp alone)   SD2 (two-hop pop)   ctl (item 3012's sum+max)
+    PRE      128.8   116.8              1364.0              21.4
+    POST      30.2    25.4                26.7              21.0
+    PRE      125.5   115.4              1359.7              22.2
+    POST      31.5    25.4                27.1              20.3
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10687 / 0 (after the item 2628 re-pin); gremlin
+10220 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3450: SHIPPED (~9x, TS GQL) — item 3018's last-hop pair count answers ONE comparison of two plain properties (`x.p <op> z.q`) from item 3138's per-vertex NUMBER columns over the CSR, instead of the compiled predicate per weighted edge. Census bU14 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE b.k = c.k RETURN count(*)` 166-177 ms -> 18.5; `b.k < c.k` 164-166 -> 18.4, at 200,000 vertices / fanout 8. `detectLastHopPairCount` moved to its own module
 
 ### THE CHANGE

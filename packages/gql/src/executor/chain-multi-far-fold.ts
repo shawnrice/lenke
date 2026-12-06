@@ -4,7 +4,7 @@
  */
 import type { Graph } from '@lenke/core';
 
-import type { Clause } from '../ast.js';
+import type { Clause, Expr } from '../ast.js';
 import {
   chainGatesOf,
   endpointAdjust,
@@ -26,6 +26,92 @@ type FoldEnv = { binding: Map<string, unknown>; params: Params; graph: Graph };
 
 /** Item 3449: a constant non-null argument, so `count` over it counts every walk. */
 const ONE = compileExpr({ kind: 'lit', value: 1 });
+
+/** Item 3451: is this a population / sample standard deviation call? */
+const isStddev = (e: Expr | undefined): boolean =>
+  e?.kind === 'func' && (e.name === 'stddev_pop' || e.name === 'stddev_samp');
+
+/** `x * x` for a number; anything else passes through, so the weighted `sum`'s bail hands the query back. */
+const squared =
+  (argFn: CompiledExpr): CompiledExpr =>
+  (env) => {
+    const x = argFn(env);
+
+    return typeof x === 'number' ? x * x : x;
+  };
+
+/**
+ * Item 3451: the general path's one-pass deviation (`core.ts`: `(sq - s*s/n) / (n or n-1)`, clamped at 0, null below
+ * one / two values) over WEIGHTED sums: `s = Σ w·x`, `sq = Σ w·x²`, `n = Σ w` over non-null values. The same formula
+ * re-associated, inside item 2401's precision contract for `stddev_pop` / `stddev_samp`. A bail in any part bails.
+ */
+const deviation = (kind: 'pop' | 'samp', s: unknown, sq: unknown, n: unknown): unknown => {
+  if (s === WEIGHTED_BAIL || sq === WEIGHTED_BAIL || n === WEIGHTED_BAIL) {
+    return WEIGHTED_BAIL;
+  }
+
+  const count = Number(n);
+
+  if (kind === 'samp' ? count < 2 : count === 0) {
+    return null;
+  }
+
+  const sum = Number(s);
+  const variance = (Number(sq) - (sum * sum) / count) / (kind === 'samp' ? count - 1 : count);
+
+  return Math.sqrt(Math.max(0, variance));
+};
+
+type ItemFold = {
+  name: FoldPass['name'];
+  distinct: boolean;
+  argFn: CompiledExpr;
+  out: string;
+  stddev?: 'pop' | 'samp';
+};
+
+/** One RETURN item as its fold, or `null` to decline the whole query. */
+const itemFold = (agg: Expr, farVar: string, out: string): ItemFold | null => {
+  if (agg.kind !== 'func') {
+    return null;
+  }
+
+  // Item 3449: `count(*)` beside the far aggregates is `count(1)`, the walk count (census bU11, 135 ms).
+  if (agg.name === 'count' && agg.star && !agg.distinct) {
+    return { name: 'count', distinct: false, argFn: ONE, out };
+  }
+
+  const reads = freePredicateVars(agg);
+
+  if (agg.star || agg.args.length !== 1 || reads.size !== 1 || !reads.has(farVar)) {
+    return null;
+  }
+
+  // Item 3451: `stddev_pop` / `stddev_samp`, from weighted `sum(x)`, `sum(x*x)` and `count(x)`.
+  if (isStddev(agg)) {
+    return agg.distinct
+      ? null
+      : {
+          name: 'sum',
+          distinct: false,
+          argFn: compileExpr(agg.args[0]),
+          out,
+          stddev: agg.name === 'stddev_samp' ? 'samp' : 'pop',
+        };
+  }
+
+  const { name } = agg;
+  const distinct = Boolean(agg.distinct);
+
+  if (
+    (name !== 'min' && name !== 'max' && name !== 'count' && name !== 'sum' && name !== 'avg') ||
+    (distinct && name !== 'count' && name !== 'sum' && name !== 'avg')
+  ) {
+    return null;
+  }
+
+  return { name, distinct, argFn: compileExpr(agg.args[0]), out };
+};
 
 /**
  * Item 3012: SEVERAL far-node aggregates in one `RETURN` (`RETURN min(z.n), max(z.n), avg(z.n)`), each exactly
@@ -56,7 +142,7 @@ export const detectChainMultiFarFold = (
 
   if (
     shape === null ||
-    projection.items.length < 2 ||
+    (projection.items.length < 2 && !isStddev(projection.items[0]?.expr)) ||
     projection.distinct ||
     projection.star ||
     projection.groupBy !== undefined ||
@@ -75,53 +161,16 @@ export const detectChainMultiFarFold = (
     return null;
   }
 
-  const folds: { name: FoldPass['name']; distinct: boolean; argFn: CompiledExpr; out: string }[] =
-    [];
+  const folds: ItemFold[] = [];
 
   for (const [i, item] of projection.items.entries()) {
-    const agg = item.expr;
+    const fold = itemFold(item.expr, farVar, cret.projection.items[i].name);
 
-    // Item 3449: `count(*)` beside the far aggregates is `count(1)`, the walk count (census bU11, 135 ms).
-    if (agg.kind === 'func' && agg.name === 'count' && agg.star && !agg.distinct) {
-      folds.push({
-        name: 'count',
-        distinct: false,
-        argFn: ONE,
-        out: cret.projection.items[i].name,
-      });
-      continue;
-    }
-
-    if (
-      agg.kind !== 'func' ||
-      agg.star ||
-      agg.args.length !== 1 ||
-      (agg.name !== 'min' &&
-        agg.name !== 'max' &&
-        agg.name !== 'count' &&
-        agg.name !== 'sum' &&
-        agg.name !== 'avg')
-    ) {
+    if (fold === null) {
       return null;
     }
 
-    const distinct = Boolean(agg.distinct);
-    const reads = freePredicateVars(agg);
-
-    if (
-      (distinct && agg.name !== 'count' && agg.name !== 'sum' && agg.name !== 'avg') ||
-      reads.size !== 1 ||
-      !reads.has(farVar)
-    ) {
-      return null;
-    }
-
-    folds.push({
-      name: agg.name,
-      distinct,
-      argFn: compileExpr(agg.args[0]),
-      out: cret.projection.items[i].name,
-    });
+    folds.push(fold);
   }
 
   const plan = chainGatesOf(m, pattern, farVar, levels.length);
@@ -151,8 +200,18 @@ export const detectChainMultiFarFold = (
     const row: Row = {};
 
     // Columns in PROJECTION order: column order is observable.
-    for (const { name, distinct, argFn, out } of folds) {
-      const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar, gate });
+    for (const { name, distinct, argFn, out, stddev } of folds) {
+      const fold = (n: FoldPass['name'], fn: CompiledExpr): unknown =>
+        foldLevel({ u, order, name: n, distinct, argFn: fn, env, binding, farVar, gate });
+      const value =
+        stddev === undefined
+          ? fold(name, argFn)
+          : deviation(
+              stddev,
+              fold('sum', argFn),
+              fold('sum', squared(argFn)),
+              fold('count', argFn),
+            );
 
       if (value === WEIGHTED_BAIL) {
         return null;

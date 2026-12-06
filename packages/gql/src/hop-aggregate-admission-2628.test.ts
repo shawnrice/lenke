@@ -94,12 +94,13 @@ const PLAIN = (name: string): string => `MATCH (a:L)-[:R]->(b:L) RETURN ${name}(
 
 describe('item 2628: which rung answers a one-hop aggregate', () => {
   test('on the PLAIN shape the split is by aggregate NAME', () => {
-    // The five foldable names are taken by the rung ABOVE; the four order-sensitive ones are not.
-    for (const name of ['sum', 'avg', 'min', 'max', 'count']) {
+    // The foldable names are taken by the rung ABOVE (item 3451 made `stddev_pop` / `stddev_samp` foldable too, through
+    // item 3012's multi-aggregate fold); the list-building ones are not.
+    for (const name of ['sum', 'avg', 'min', 'max', 'count', 'stddev_pop', 'stddev_samp']) {
       expect(routes(PLAIN(name))).toEqual(['chainFoldLevels']);
     }
 
-    for (const name of ['collect', 'collect_list', 'stddev_pop', 'stddev_samp']) {
+    for (const name of ['collect', 'collect_list']) {
       expect(routes(PLAIN(name))).toEqual(['hopAggregate']);
     }
   });
@@ -142,11 +143,13 @@ describe('item 2628: every member of the admission set, pinned', () => {
     );
   });
 
-  test('the four ORDER-SENSITIVE members are live on the plain shape', () => {
+  test('the four ORDER-SENSITIVE members are live: the lists on the plain shape, the deviations under a WHERE', () => {
     expect(routes(PLAIN('collect'))).toEqual(['hopAggregate']);
     expect(routes(PLAIN('collect_list'))).toEqual(['hopAggregate']);
-    expect(routes(PLAIN('stddev_pop'))).toEqual(['hopAggregate']);
-    expect(routes(PLAIN('stddev_samp'))).toEqual(['hopAggregate']);
+    // Item 3451: on the plain shape the deviations now fold (`chainFoldLevels`); a WHERE declines that fold, which is
+    // where their admission-set membership is live.
+    expect(routes(WITH_WHERE('stddev_pop'))).toEqual(['hopAggregate']);
+    expect(routes(WITH_WHERE('stddev_samp'))).toEqual(['hopAggregate']);
   });
 
   test('a name in NEITHER set reaches the rung by its own branch, not this one', () => {
