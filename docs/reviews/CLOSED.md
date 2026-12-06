@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3338: SHIPPED (~1.9x, TS GQL; MEMORY + SPEED) — `objectKeyInterner` keys an object that has an `id` (an element) by the FIRST object seen with that id, instead of building a `valueKey` string and a `Symbol` per distinct element (`rows.ts`): grouping by the far VERTEX, `MATCH (a:Q)-[:E]->(b) RETURN b, count(*) AS d` (163,924 groups), 82.3-82.8 ms -> 42.6-43.6; census row L11, `WITH b, count(*) AS d WHERE d > 1 RETURN b.n ORDER BY n DESC LIMIT 5`, 127-128 -> 78-89, at 200,000 vertices / fanout 8. Census row L13 (new)
+
+### WHERE THE TIME WAS
+
+L11's count spelling read 10.7 ms. Every other tail read 105-126 ms: a projection, a page, `max(b.n)`. So the cost was
+the `WITH b, count(*)` grouping, which `withPrefixOf` answers as `MATCH … RETURN b, count(*)`. Grouping by the far
+VERTEX read 78 ms, against 28 for `RETURN b.n, count(*)`.
+
+CPU profile (node, 20 runs):
+
+| Frame                         | Share |
+| ----------------------------- | ----- |
+| `objectKeyInterner`'s closure | 57.1% |
+| `starGroups`                  | 20.5% |
+| GC                            | 13.5% |
+
+For each of the 164k distinct vertices the interner built `valueKey(v)` (`` `@${String(id)}` ``), looked it up and
+minted a `Symbol`.
+
+A first attempt keyed elements by id string in `groupIndex`. That is the wrong function: this route does not use it,
+and the time did not move (81.9). It was reverted.
+
+### THE CHANGE
+
+`valueKey` keys any object with an `id` as `'@' + String(id)`. So the FIRST object the interner sees with a given id is
+that id's key.
+
+That key is an OBJECT, so it can never meet a primitive in the caller's map, which keeps item 2923's split (the list
+`[1, 2]` must not merge with the string `'[n1,n2,]'`). Numeric and string ids that `valueKey` merges (`{id: 1}`,
+`{id: '1'}`) still merge, through `String(id)`. Objects without an `id` (lists, maps, temporals) keep the
+`valueKey` / `Symbol` path.
+
+### TEETH (`object-key-interner.test.ts`, new, 4 tests)
+
+- Two objects with one id share a key, and `valueKey` agrees.
+- An id never meets its primitive text (`'v1'`, `'@v1'`); numeric and string ids merge.
+- Lists key by value, and never as their `valueKey` string.
+- Grouping by the far vertex equals grouping by `element_id(b)`, end to end.
+
+The mutants ran against the FULL gql suite:
+
+| Mutant                                         | Failures |
+| ---------------------------------------------- | -------- |
+| element identity instead of id equality        | 2        |
+| the id STRING returned, so it meets primitives | 4        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's rows.ts)
+
+```text
+                                              PRE warm / cold         POST warm / cold
+    L13 RETURN b, count(*) (164k groups)       82.3/289.4 82.8/324.6    42.6/261.1 43.6/265.8
+    L11 WITH b, count(*) … page                128.0/363.1 127.3/334.7  88.7/323.9 77.9/337.4
+    L2 CASE projection grouped (ctl)            18.6/243.4 19.4/248.8    18.7/246.2 19.5/248.3
+```
+
+What remains of L11 is its 127k `WITH` rows passing through the general `WHERE` and `RETURN` clauses.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9288 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3337: SHIPPED (~3.4x warm, cold level, TS GQL) + GQL census batch L — the edge-exists runners (`detectEdgeExistsCount`, `detectEdgeExistsDistinct`) take a subquery / clause `WHERE` that reads only the FAR node, testing each far vertex ONCE through a lazy memo over the warm CSR (`farMaskHit`, numeric `z.k <op> n` by `numericEdgeTest`): `MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE b.n > 190000 } RETURN count(*)` 97.3-98.1 ms -> 28.2-28.9 warm (cold 126 -> 118), at 200,000 vertices / fanout 8. Census row L6
 
 ### THE GAP

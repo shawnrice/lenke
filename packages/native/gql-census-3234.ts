@@ -37,6 +37,7 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  ['L13 grouped by the far VERTEX', 'MATCH (a:Q)-[:E]->(b) RETURN b, count(*) AS d'],
   [
     'L1 FOR over collect round trip count',
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR b IN bs RETURN count(*) AS c',

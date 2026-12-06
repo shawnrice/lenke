@@ -395,9 +395,27 @@ export const mapToRow = (b: Binding): Row => {
  */
 export const objectKeyInterner = (): ((v: unknown) => unknown) => {
   const objectKeys = new Map<string, symbol>();
+  // Item 3338: an object with an `id` (an element) keys as `@${String(id)}` in `valueKey`, so the FIRST object seen
+  // with an id is that id's key: an object, so it can never meet a primitive in the caller's map (item 2923's split),
+  // and no `valueKey` string nor `Symbol` is built per distinct element. Grouping by the far VERTEX
+  // (`RETURN b, count(*)`, 164k groups) spent 57% of its 93 ms building those.
+  const byId = new Map<string, object>();
 
   return (v) => {
     if (v === null || typeof v !== 'object') {
+      return v;
+    }
+
+    if ('id' in v) {
+      const id = String(v.id);
+      const first = byId.get(id);
+
+      if (first !== undefined) {
+        return first;
+      }
+
+      byId.set(id, v);
+
       return v;
     }
 
