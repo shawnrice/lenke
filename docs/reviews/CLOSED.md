@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3397: SHIPPED (~3.2x, TS GQL) — `detectOptionalHopCount` (items 559 / 2146) takes the FAR node's inline map / inline `WHERE` as a per-neighbour gate (`inlinePredOf` + `sideOfVertexGated`; the counter-only closed form stays off with a gate): census P12 `MATCH (a:Q WHERE a.k < 50) OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(*)` 103-108 ms -> 33.6-33.8, and its ungated twin 225-232 -> 65-73, at 200,000 vertices / fanout 8
+
+### WHY THE GATE IS THE RUNG'S OWN ARITHMETIC
+
+An OPTIONAL hop keeps an anchor with NO qualifying neighbour as one null-filled row. With an inline far filter,
+"qualifying" means "passes the filter". So the count is Σ over anchors of max(1, passing neighbours), which is this
+rung's `max(1, degree)` with a gated degree.
+
+The far node's inline filter is the OPTIONAL pattern's own condition, evaluated per neighbour exactly as the general
+path does. That is NOT item 2638's open question, which is about a clause `WHERE` on the OPTIONAL MATCH.
+
+`inlinePredOf` refuses a correlated predicate (`b.n > a.n`), and a test pins that refusal.
+
+STILL ABOVE THE `count(b)` FLOOR (15 ms): the gated degree calls `inlineHolds` once per neighbour. A compiled
+per-vertex test would close most of the remaining ~2x. That is a separate lever.
+
+### TEETH (`optional-far-inline.test.ts`, new, 8 tests)
+
+- Five shapes, each counted against the same query's ROWS (no count rung takes them) and asserted to route here. The
+  shapes:
+  - an inline `WHERE`;
+  - an inline map with an anchor filter;
+  - an inbound hop with IS NULL;
+  - a far label plus a `WHERE`;
+  - `{k: null}` (IS NULL) under a clause anchor filter.
+- The fixture has a stored-null `k`, edgeless anchors, self-loops and parallel edges.
+- The two spellings agree.
+- A filter that passes nothing counts every anchor once (non-vacuity).
+- The correlated decline.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the gate ignored                         | 6        |
+| the closed form allowed with a gate      | 1        |
+| the `max(1, d)` floor dropped            | 11       |
+| an inline far filter declines, as before | 5        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds)
+
+```text
+              P12     U (ungated)  ctl (no far filter)
+    PRE     108.3     231.9        6.1
+    POST     33.6      64.9        6.2
+    PRE     103.0     224.5        7.1
+    POST     33.8      72.6        7.4
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10311 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3396: SHIPPED (~12x, TS GQL) — item 3045's far-keyed grouped level fold (`farGroupedFold`) retries with each MIDDLE node's element `WHERE` lifted (item 3395's local retry, generalized to `liftedRetry(detect, …)`; still for an aggregating RETURN only): `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN c.k, count(*)` 192-202 ms -> 15.0-15.6, `… c.k, sum(c.n)` 197 -> 16.9-17.0, a three-hop grouped count 357 -> 21, at 200,000 vertices / fanout 8. The open row item 3395 recorded
 
 ### THE SLOT THAT ANSWERS IS THE ONE TO RETRY

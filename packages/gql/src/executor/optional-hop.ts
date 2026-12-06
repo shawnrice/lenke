@@ -27,7 +27,8 @@ import type { CClause, CNode, Params, Row } from './core.js';
 import { compileExpr } from './core.js';
 import { csrIfWarm, csrStartDegree } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
-import { plainNode, plainRel, sideOfVertex } from './hop-sides.js';
+import { plainNode, plainRel, sideOfVertex, sideOfVertexGated } from './hop-sides.js';
+import { inlineHolds, inlinePredOf } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
 import { seekedSeeds } from './matching.js';
 import { valueKey } from './rows.js';
@@ -103,6 +104,10 @@ export const detectOptionalHopCount = (
 
   const [seg] = hop.segments;
   const { rel, node } = seg;
+  // Item 3397: `MATCH (a:Q WHERE a.k < 50) OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(*)` read 111 ms
+  // (200,000 vertices / fanout 8) against `count(b)`'s 15: an anchor with no PASSING neighbour still keeps its one
+  // null-filled row, so the count is Σ max(1, passing neighbours) — this rung's arithmetic with a gated degree.
+  const farPred = plainNode(node) ? undefined : inlinePredOf(node);
 
   if (
     !plainRel(rel) ||
@@ -115,7 +120,9 @@ export const detectOptionalHopCount = (
      * `node.properties.length > 0` could never decide anything this call had not already
      * decided. Dead, not merely redundant — removing it cannot change a route.
      */
-    !plainNode(node)
+    // Item 3397: the far node's inline map / inline `WHERE` is the optional pattern's own condition, a per-neighbour
+    // gate (`inlinePredOf`, which refuses a correlated predicate); only a node `inlinePredOf` cannot compile declines.
+    farPred === null
   ) {
     return null;
   }
@@ -174,7 +181,7 @@ export const detectOptionalHopCount = (
      * That turns an O(1) read into O(entries-with-any-edge) — still far below the whole-vertex walk it
      * replaces, and the row's measurement after the fix is recorded at item 2162.
      */
-    if (closedFormFits(graph, anchorGate, far, types, name)) {
+    if (farPred === undefined && closedFormFits(graph, anchorGate, far, types, name)) {
       const [type] = types as string[];
       const withEdge = verticesHavingType(
         out ? graph.edgesFromByLabel : graph.edgesToByLabel,
@@ -191,6 +198,7 @@ export const detectOptionalHopCount = (
     // ONE binding map for the whole scan, rewritten per anchor — the general path's cost is a
     // fresh `Map` per row, which is what this rung exists to avoid.
     const binding = new Map<string, unknown>();
+    const farBinding = new Map<string, unknown>();
     let total = 0;
 
     for (const vertex of vertices) {
@@ -200,7 +208,12 @@ export const detectOptionalHopCount = (
 
       // The FLOOR is the whole difference from the plain hop count: an anchor with no
       // matching neighbour still contributes its one null-filled row.
-      const d = sideOfVertex(vertex, out, types, far);
+      const d =
+        farPred === undefined
+          ? sideOfVertex(vertex, out, types, far)
+          : sideOfVertexGated(vertex, out, types, far, (n) =>
+              inlineHolds(farPred, n, farBinding, params, graph),
+            );
 
       total += d === 0 ? 1 : d;
     }
