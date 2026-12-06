@@ -87,6 +87,7 @@ import { hopValuesDedupe } from './hop-values-dedupe.js';
 import type { HopValues } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
+import { localFirstReduce } from './local-first-reduce.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
 import { normalizeLocalSumSum } from './local-sum-sum.js';
@@ -4182,7 +4183,10 @@ const fusedHopChainGroupCount = (
   // Item 3130: an edge step with no vertex hop (`V().bothE(E).values(w).mean()`), from one pass over the edge bucket.
   // Item 3133: `optional(<hop>)` segments under a `values(k)` reducer, from item 2969's forward counts.
   const reduced =
-    walkCountReduce(plan, graph) ?? edgeStepReduce(plan, graph) ?? optionalChainReduce(plan, graph);
+    walkCountReduce(plan, graph) ??
+    edgeStepReduce(plan, graph) ??
+    optionalChainReduce(plan, graph) ??
+    localFirstReduce(plan, graph);
 
   if (reduced !== undefined) {
     return reduced;

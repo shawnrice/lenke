@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3362: SHIPPED (~4x warm, ~2x cold, TS Gremlin) — `V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<sum|mean|min|max>()` reads each start's FIRST typed-bucket neighbour and folds it through `walkCountReduce`'s exact `fold` (`localFirstReduce`, new `local-first-reduce.ts`, after `optionalChainReduce`): `hasLabel(Q).local(out(E).limit(1)).values(n).sum()` 56.2-58.6 ms -> 14.3-14.4 warm (cold 69-71 -> 29-37), at 200,000 vertices / fanout 8. Census row AT13
+
+### WHY THE FIRST BUCKET EDGE IS THE ANSWER
+
+`local` runs its body per traverser. The body's `out(T)` walks the start's typed adjacency bucket in that bucket's own
+iteration order, so `limit(1)` keeps the bucket's FIRST edge's far end. A hand floor reading exactly that gave the
+identical sum (6666633332) at 12.9 ms, before anything was built.
+
+This is a within-engine determinism fact, not a cross-engine contract. Under the 2026-11-22 contract, which first
+neighbour a walk meets is implementation-dependent, and this rung keeps the SAME one as the generic walk in this
+engine.
+
+A start with no such edge contributes nothing, as `local` emits nothing for it. Declined:
+
+- an unlabelled or two-label hop (the first edge then depends on the order ACROSS buckets);
+- `both` (out then in, with a self-loop skip);
+- a limit other than 1;
+- hops before the `local`;
+- anything `fold` declines (a non-safe-integer sum or mean, an object or `-0` extremum).
+
+### TEETH (`local-first-reduce.test.ts`, new, 34 tests)
+
+- Four reducers × `out(E)` / `in(E)` × with and without `hasLabel(Q)`, on two fixtures, against an oracle with
+  `identity()` inside the body (three steps, refused).
+- The first fixture has edges inserted out of target order, an F edge ahead of the E bucket, dead ends, self-loops and
+  null / absent values; the rung must answer there.
+- The second fixture reaches a float and a string: answers or errors agree.
+- A non-vacuity pin: the first-neighbour sum differs from the all-neighbours sum.
+- Five decline pins.
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| every neighbour (no break) | 9        |
+| the LAST neighbour         | 12       |
+| the near end read          | 24       |
+| `limit(2)` admitted        | 1        |
+| the starts unlabelled      | 7        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's index.ts)
+
+```text
+                                                       PRE warm / cold        POST warm / cold
+    AT13 local(out().limit(1)).values(n).sum()         58.6/70.5  56.2/69.1   14.4/28.6  14.3/36.8
+    AT1 local(out().values(n).sum()).sum() (ctl)       12.9/236.9 12.7/225.4  12.5/227.4 12.9/234.8
+    X11 optional(out()).values(n).sum() (ctl)          13.2/197.1 12.5/202.2  12.6/208.7 14.7/201.1
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10203 / 0; gremlin 9500 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3361: SHIPPED (~90x, TS GQL) — `EXISTS { (a)-[:T]->{2}(z …) }`, a lone DIRECTED quantified hop with exactly two repetitions, is item 2985's two-level chain walk; under the default TRAIL each start subtracts its walks that take ONE self-loop twice (`twoHopQuantified`, `selfLoops`, `trailTwo` in `exists-chain-count.ts`): 1446-1513 ms -> 16.6-17.1, `NOT EXISTS` 1459-1506 -> 16.1-16.5, at 200,000 vertices / fanout 8
 
 ### NOT A PURE SPELLING, AND WHY IT IS STILL EXACT
