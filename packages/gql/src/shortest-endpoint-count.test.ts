@@ -18,7 +18,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
+import { parse } from './parser.js';
 
 /** `ANY SHORTEST` over `{1,max}`, and the same question forced through the general matcher. */
 const both = (g: Graph, q: string): { rung: unknown; general: unknown } => ({
@@ -828,5 +830,35 @@ describe('a clause WHERE on the start SEEKS an index (item 2819)', () => {
     }
 
     expect(nonZero).toBeGreaterThan(60);
+  });
+});
+
+describe('an INLINE start WHERE takes the rung (item 3457)', () => {
+  const slot = (text: string): unknown => {
+    const [part] = (parse(text) as never as { parts: readonly never[] }).parts;
+
+    return (compileLinear(part) as unknown as { shortestEndpointCount: unknown })
+      .shortestEndpointCount;
+  };
+
+  test.each([
+    ['MATCH ANY SHORTEST (a:P WHERE a.k < 2)-[:T]->{1,3}(b:P) RETURN count(*) AS c'],
+    ['MATCH ANY SHORTEST (a:P WHERE a.k = 3)<-[:T]-{1,4}(b) RETURN count(*) AS c'],
+    ['MATCH ANY SHORTEST (a:P WHERE a.k <> 1)-[:T]->{1,3}(b:Q) RETURN count(*) AS c'],
+  ])('%s', (q) => {
+    const g = chain();
+    const rung = query(g, q)[0]?.c;
+
+    expect(slot(q)).not.toBeNull();
+    expect(rung).toBe(query(g, `${q} ORDER BY c`)[0]?.c);
+    expect(rung).toBe(
+      query(g, q.replace(/\(a:P WHERE ([^)]*)\)(.*?) RETURN/, '(a:P)$2 WHERE $1 RETURN'))[0]?.c,
+    );
+  });
+
+  test('an inline start WHERE reading ANOTHER name still declines', () => {
+    expect(
+      slot('MATCH ANY SHORTEST (a:P WHERE a.k < b.k)-[:T]->{1,3}(b:P) RETURN count(*) AS c'),
+    ).toBeNull();
   });
 });

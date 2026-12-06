@@ -111,8 +111,10 @@ const shapeOf = (pattern: PathPattern, clauseWhere: Expr | undefined): Shape | u
     where !== undefined ||
     variable !== undefined ||
     node.properties !== undefined ||
-    node.where !== undefined ||
-    pattern.start.where !== undefined
+    // Item 3457: a start's INLINE `WHERE` is admitted: `gateWith` below folds `n.where` into the start predicate (and
+    // refuses one reading another name), as it does the clause spelling, which read 17 ms where the inline one fell to
+    // the general path at 629 (`ANY SHORTEST (a:Q WHERE a.k = 1)-[:E]->{1,4}(b)`, census bV2).
+    node.where !== undefined
   ) {
     return undefined;
   }

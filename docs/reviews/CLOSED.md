@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3457: SHIPPED (~55x, TS GQL) — item 2151's `ANY SHORTEST` endpoint count (`detectShortestEndpointCount`) admits a start's INLINE `WHERE`: census bV2 `MATCH ANY SHORTEST (a:Q WHERE a.k = 1)-[:E]->{1,4}(b) RETURN count(*)` 554-557 ms -> 10-11, level with the clause spelling `… WHERE a.k = 1` (10-12), at 200,000 vertices / fanout 8. An equivalent-spelling gap
+
+### THE GAP
+
+`shapeOf` refused `pattern.start.where !== undefined` outright, but the clause spelling of the same predicate was
+admitted through `chainGatesOf` + `gateWith`. And `gateWith` already folds the node's OWN `n.where` into the start
+predicate: it returns `inlineOf(n)` when there is no clause conjunct, and otherwise concatenates `n.where` with the
+conjuncts.
+
+So the refusal was stale. Removing it routes the inline spelling through the same predicate. An inline `WHERE` reading
+another name still makes `gateWith` return `null`, and the detector declines.
+
+### TEETH (`shortest-endpoint-count.test.ts`, now 54 tests)
+
+Three inline-WHERE shapes (out and in, with and without a far label) are each compared against two references: the
+file's own general-path oracle (`ORDER BY c`, which the rung refuses) and the clause spelling. A route pin is added,
+plus an inline WHERE reading the far node, which must decline.
+
+| Mutant               | Failures |
+| -------------------- | -------- |
+| the refusal restored | 3        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.8-2.0; arms asserted by `grep -c`)
+
+```text
+              V2      ctlC (clause spelling)   ctlU (ungated {1,2})
+    PRE      557.4   10.3                     16.0
+    POST      10.6   10.8                     12.4
+    PRE      553.9    9.8                     12.8
+    POST       9.9   11.7                     12.3
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10710 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3456: SHIPPED (~27x / ~110x, TS GQL) — the chain count's endpoint comparison (item 2972, `WHERE a <> c` / `a = c`) takes conjuncts reading only ONE MIDDLE node, as that level's gate on BOTH the walk (`levelWalk`'s per-level keeps, item 2999) and the subtracted closed walks (`closedWalkCounts`' masks). Census bV8 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a <> c AND b.k = 3 RETURN count(*)` 1,134-1,139 ms -> 40-44; three hops with two middle gates 7.8-8.1 s -> 70-74, at 200,000 vertices / fanout 8. Census batch V opened (`ONLY=bV`)
 
 ### THE CHANGE
