@@ -37,6 +37,50 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3358: census batch M.
+  [
+    'M1 OPTIONAL MATCH F count per Q',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.n AS x, count(b) AS c',
+  ],
+  ['M2 STARTS WITH count', "MATCH (n:Q) WHERE n.s STARTS WITH 'a' RETURN count(*) AS c"],
+  ['M3 CONTAINS rows', "MATCH (n:Q) WHERE n.s CONTAINS 'b' RETURN n.n AS x"],
+  [
+    'M4 UNION of two shapes',
+    'MATCH (a:Q) RETURN a.k AS x UNION MATCH (b:Q)-[:E]->(c) RETURN c.k AS x',
+  ],
+  [
+    'M5 WITH count(b) AS d WHERE d > 3',
+    'MATCH (a:Q)-[:E]->(b) WITH a, count(b) AS d WHERE d > 3 RETURN count(*) AS c',
+  ],
+  [
+    'M6 avg per key ORDER BY LIMIT',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 5',
+  ],
+  [
+    'M7 edge filter count DISTINCT far',
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b) AS c',
+  ],
+  ['M8 EXISTS F to Q', 'MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:F]->(:Q) } RETURN count(*) AS c'],
+  [
+    'M9 co-target a <> c count',
+    'MATCH (a:Q)-[:E]->(b)<-[:E]-(c) WHERE a <> c RETURN count(*) AS c',
+  ],
+  ['M10 collect slice per key', 'MATCH (a:Q) RETURN a.k AS k, collect(a.n)[0..3] AS c'],
+  ['M11 modulo filter sum', 'MATCH (a:Q)-[:E]->(b) WHERE b.n % 2 = 0 RETURN sum(b.n) AS s'],
+  [
+    'M12 WITH ORDER LIMIT then hop',
+    'MATCH (a:Q) WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(b) RETURN count(*) AS c',
+  ],
+  [
+    'M13 DISTINCT far key ORDER LIMIT',
+    'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k ORDER BY k LIMIT 10',
+  ],
+  ['M14 size(collect(DISTINCT))', 'MATCH (a:Q)-[:E]->(b) RETURN size(collect(DISTINCT b.k)) AS c'],
+  [
+    'M15 quantified {1,2} DISTINCT count',
+    'MATCH (a:Q WHERE a.n < 3000)-[:E]->{1,2}(b) RETURN count(DISTINCT b) AS c',
+  ],
+  ['M16 max per far label key', 'MATCH (a:Q)-[:E]->(b:Q) RETURN b.k AS k, max(a.n) AS m'],
   ['L13 grouped by the far VERTEX', 'MATCH (a:Q)-[:E]->(b) RETURN b, count(*) AS d'],
   [
     'L1 FOR over collect round trip count',

@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3358: CLOSED, NOT BUILT (TS GQL) — GQL census batch M (16 new read shapes in `gql-census-3234.ts`) has no spelling gap above ~1.5x and no row off its floor: the three leaders are each priced against a floor or an earlier item
+
+### THE BATCH (warm ms, bun, 200,000 vertices / fanout 8)
+
+```text
+    M7 edge filter count(DISTINCT b) 98 · M16 far-keyed max(a.n) with a far label 62 · M6 avg per key ORDER LIMIT 50
+    · M12 WITH a ORDER BY a.n DESC LIMIT 100 then a hop 40 · M9 co-target a <> c count 25 · M11 modulo filter sum 23
+    · M14 size(collect(DISTINCT)) 22 · M15 quantified {1,2} DISTINCT 21 · M4 UNION 19 · M13 18 · M8 EXISTS 16 · M1 14
+    · M3 9 · M5 9 · M2 8
+    · M10 `collect(a.n)[0..3]`: a parse error, since a list SLICE subscript is not accepted (noted, not a target)
+```
+
+### THE LEADERS, PRICED
+
+**M7.** The edge filter itself:
+
+| Spelling                                                | Time (bun)   |
+| ------------------------------------------------------- | ------------ |
+| `WHERE e.w = 3 RETURN count(*)`                         | 68.0 ms      |
+| inline `{w: 3}`                                         | 87.5 ms      |
+| unfiltered `count(DISTINCT b)`                          | 30.8 ms      |
+| with the filter, as `count(DISTINCT b)` or `DISTINCT b` | 98.6-99.0 ms |
+
+Profiled on node, the filtered count (43 ms) is 1.42x a hand-written typed-bucket loop (30 ms), and the hand loop is
+itself dominated by the edge `properties` getter over ~400k randomly-placed edges: item 3216's edge-property read
+floor. DISTINCT adds the set of reached far vertices.
+
+**M16.** `MATCH (a:Q)-[:E]->(b:Q) RETURN b.k, max(a.n)` is the far-keyed twin of item 3339's grouped-fold family:
+
+| Spelling                                        | Time (bun) |
+| ----------------------------------------------- | ---------- |
+| `b.k, max(a.n)`                                 | 48.5 ms    |
+| `sum`                                           | 42.0 ms    |
+| reversed                                        | 45.2 ms    |
+| the `a.k` / `max(b.n)` mirror                   | 47.2 ms    |
+| `count(*)`, from degree sums with no value read | 16.8 ms    |
+
+Item 3336 measured that family's hand-written per-start bucket loop at 44.7 ms.
+
+**M12.** A top-100 by `n` before a hop:
+
+| Spelling                 | Time (bun)   |
+| ------------------------ | ------------ |
+| `RETURN a.n … LIMIT 100` | 16.4 ms      |
+| `RETURN a … LIMIT 100`   | 21.9 ms      |
+| the `WITH` forms         | 27.8-32.0 ms |
+
+That is under 2x apart at small absolute cost, every form reading 66,667 values once.
+
+No code change; the census file gains batch M.
+
 ## Item 3357: REFUTED (TS core) — the core shape guards (`isVertexShaped` / `isEdgeShaped`) are NOT a lever: in isolation they cost ~3.4 ns per element on bun and ~9 ns on node, and an `instanceof`-first fast path measures the same. The 24% (item 3345, AQ12) and 11% (item 3356, AS4) profiler shares were attribution, not cost
 
 ### THE MEASUREMENT
