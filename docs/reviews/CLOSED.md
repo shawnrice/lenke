@@ -134151,6 +134151,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3415: FIXED A SYSTEMATIC CLIFF (~100x on indexed gated starts, TS GQL) — the `chainFoldLevels` slot's level-walk rungs ignored an INDEX on a gated start and walked every level; the slot now DECLINES at run time when the start is gated and `hopSeek` narrows it (`seekDeclining`, `rewrites.ts`), so the general path's seek answers. With a hash index on `n` and `WHERE a.n = 303` (200,000 vertices / fanout 8): edge-chain `count(*)` 10.3-10.8 ms -> 0.10, two-hop far `sum` 10.1-11.3 -> 0.11-0.14
+
+### HOW IT WAS FOUND
+
+Auditing the session's start-gated rungs after item 3414. Each shape ran on an indexed graph, beside its
+read-path-variable oracle (which the folds decline, so it takes the general path's seek):
+
+```text
+                                     fold     oracle (seek)
+    edge chain count (3391/3404)    10.50    0.16
+    edge chain sum (3405)           11.53    0.20
+    2-hop sum far (2936's keep)     11.99    0.14
+    2-hop grouped far               11.23    0.15     chainGroupedFoldLevels / chainStartGroupedFold
+    endpoint a<>c (3398)            34.14    0.10     chainStarCount
+    count DISTINCT far              12.63    0.12
+    1-hop sum far                   12.88    0.05
+    2-hop page (3410)               12.85    0.12     hop2OrderedProjection
+    2-hop count(*)                   0.01    0.14     (a different rung: already fine)
+```
+
+The cliff is NOT new to this session. Item 2936's `startKeep` (2-hop far sum) and the one-hop fold have it too. Every
+level walk is O(|V| + |E|) whatever the gate admits.
+
+### THE CHANGE
+
+`seekDeclining(fn, fast, compiled)` wraps the `chainFoldLevels` slot. The start counts as gated when it has any of:
+
+- a node WHERE;
+- inline properties;
+- a clause WHERE reading the start variable.
+
+When gated, the closure first asks `hopSeek` with the compiled start node (`hopProjection`'s test, the same
+index-candidate rule) and returns `null` when an index narrows the start. The slot already falls through on `null`.
+On an unindexed graph `hopSeek` finds no candidate and nothing changes.
+
+Items 3413 / 3414 test the same condition inside two rungs. This guards every rung in this slot at once.
+
+STILL OPEN, the same cliff in three OTHER slots, each with its own decline convention:
+
+- `chainGroupedFoldLevels` / `chainStartGroupedFold`: the grouped far fold, 11.2 vs 0.15;
+- `chainStarCount`: item 3398's endpoint compare, 34.1 vs 0.10;
+- `hop2OrderedProjection`: item 3410's page, 12.9 vs 0.12.
+
+### TEETH (`slot-seek-decline.test.ts`, new, 5 tests)
+
+- Four gated shapes, one per kind: edge chain, far sum, count DISTINCT, one-hop sum. Each checks that the slot returns
+  `null` on the indexed graph and rows on the plain one, and that the query answers as the oracle and as the plain
+  graph.
+- Not declined: an ungated start, and a gate on an unindexed key.
+
+| Mutant                                | Failures |
+| ------------------------------------- | -------- |
+| the wrapper bypassed                  | 4        |
+| the decline inverted                  | 5        |
+| the gate test ignoring a clause WHERE | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; arms asserted by `grep -c seekDeclining`)
+
+```text
+              CHAIN+idx  SUM+idx  ctl (unindexed k gate)  SUM (no index)
+    PRE      10.82      10.10    17.19                   10.93
+    POST      0.10       0.11    19.08                   11.14
+    PRE      10.26      11.27    17.52                   10.63
+    POST      0.11       0.14    17.72                   10.19
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10383 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run logged ONE divergence: seed 1767400373, an `OPTIONAL MATCH` whose inline WHERE ANDs a raising `substring`.
+TS raises and native answers, the evaluation-order class awaiting the owner. It is PRE-EXISTING: replayed with
+`--seed 1767400373`, it fails identically on the PRE and POST arms. The shape is not in the `chainFoldLevels` slot.
+Added to the owner's AND-order seed list.
+
 ## Item 3414: FIXED A REGRESSION ITEM 3407 SHIPPED (~115x on the indexed shape, TS GQL) — item 3407's middle-node fold took a start gate that an INDEX can seek and walked the whole level instead: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n = 303 RETURN count(DISTINCT b)` with a hash index on `n` read 13.8-14.6 ms through the fold against 0.23 through the general path's seek. The fold now declines at run time when `hopSeek` narrows the start (item 3413's rule): 0.12 ms
 
 ### HOW IT WAS FOUND

@@ -181,6 +181,7 @@ import { predicateCannotRaise } from './predicate-raise.js';
 import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
+import { hopSeek } from './shortcuts.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
@@ -4160,6 +4161,46 @@ const inlineRelGroupedAggregate = (
   detectEdgeFilteredGroupedAggregate(fast, compiled) ??
   liftedRetry(detectEdgeFilteredGroupedAggregate, fast, compiled, liftRelWheres);
 
+/**
+ * Item 3415: a level-walk slot's rung DECLINES at run time when the pattern's START is gated (a clause or node WHERE
+ * reading it) and an INDEX can seek that gate (`hopSeek`, `hopProjection`'s test): the level walks are O(|V| + |E|)
+ * whatever the gate admits, and the general path seeks. Measured with a hash index on `n` and `WHERE a.n = 303`, the
+ * `chainFoldLevels` rungs read 10.5-12.9 ms (edge chain count / sum, far sum, count DISTINCT, one-hop far sum) against
+ * 0.05-0.20 through the seek. Items 3413 / 3414 added the same test inside two rungs; this guards the whole slot. On an
+ * unindexed graph `hopSeek` finds no candidate and the rung runs as before.
+ */
+const seekDeclining = (
+  fn: RowsFn | null,
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const [m] = fast;
+  const [cm] = compiled;
+
+  if (fn === null || m?.kind !== 'match' || m.patterns.length !== 1 || cm?.kind !== 'match') {
+    return fn;
+  }
+
+  const [{ start }] = m.patterns;
+  const name = start.variable;
+  const gated =
+    start.where !== undefined ||
+    (start.properties?.length ?? 0) > 0 ||
+    (name !== undefined && m.where !== undefined && freePredicateVars(m.where).has(name));
+
+  if (!gated) {
+    return fn;
+  }
+
+  const [cpattern] = cm.patterns;
+  const cstart = cpattern?.start;
+
+  return (graph, params) =>
+    hopSeek(graph, cstart, start.label, { binding: new Map(), params, graph }) === undefined
+      ? fn(graph, params)
+      : null;
+};
+
 const inlineRelGroupCount = (
   fast: readonly Clause[],
   compiled: readonly CClause[],
@@ -4341,8 +4382,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    */
   // Item 2973: the edge-variable chain shares this slot (both fall through on `null`); it needs two segments or more,
   // so the one-hop edge aggregates this slot's being set would hand away from `hopAggregate` are not admitted.
-  const chainFoldLevels =
-    chainFoldLevelsOf(fast, clauses) ?? liftedRetry(chainFoldLevelsOf, fast, clauses);
+  const chainFoldLevels = seekDeclining(
+    chainFoldLevelsOf(fast, clauses) ?? liftedRetry(chainFoldLevelsOf, fast, clauses),
+    fast,
+    clauses,
+  );
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   /*
    * Item 3045: the far-keyed grouped level fold now takes a ONE-hop shape even where `groupedHopAggregate` would answer
