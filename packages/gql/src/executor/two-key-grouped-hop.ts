@@ -16,11 +16,14 @@ import type { Clause, Expr } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { twoClauseReturn } from './clause-shape.js';
-import { aggregateOverValues } from './core.js';
+import { aggregateOverValues, compilePredicate } from './core.js';
 import type { CClause, Params, Row } from './core.js';
 import { accInit, stepAccs, type Acc } from './edge-filtered-grouped-count.js';
+import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
-import { groupedAccs, refsOnlyVar } from './shortcuts.js';
+import { inlineHolds, predFor, type InlinePred } from './inline-gate.js';
+import { predicateCannotRaise } from './predicate-raise.js';
+import { groupedAccs, hopSeek, refsOnlyVar } from './shortcuts.js';
 import { propOf } from './values.js';
 
 const DECLINE = Symbol('decline');
@@ -48,6 +51,17 @@ const plainProjection = (rp: Extract<Clause, { kind: 'return' }>['projection']):
 
 type Slot = { readonly x: unknown; readonly y: unknown; n: number; readonly state: unknown[] };
 
+/** Item 3427: a WHERE as a LIFTED start gate — `undefined` for none, `null` when it reads more than the start or can raise. */
+const startGateOf = (where: Expr | undefined, a: string): InlinePred | undefined | null => {
+  if (where === undefined) {
+    return undefined;
+  }
+
+  return [...freePredicateVars(where)].every((n) => n === a) && predicateCannotRaise(where)
+    ? predFor(compilePredicate(undefined, where, a), a, true)
+    : null;
+};
+
 export const detectTwoKeyGroupedHop = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -60,7 +74,6 @@ export const detectTwoKeyGroupedHop = (
     shape === null ||
     m?.kind !== 'match' ||
     m.optional ||
-    m.where !== undefined ||
     m.patterns.length !== 1 ||
     ret?.kind !== 'return'
   ) {
@@ -128,6 +141,15 @@ export const detectTwoKeyGroupedHop = (
     return null;
   }
 
+  // Item 3427: a WHERE reading only the START that cannot raise, LIFTED and tested once per start; a start an INDEX can
+  // seek declines at run time to the general path (item 3415's rule).
+  const gate = startGateOf(m.where, a);
+
+  if (gate === null) {
+    return null;
+  }
+
+  const cstart = shape.cfirst.kind === 'match' ? shape.cfirst.patterns[0]?.start : undefined;
   const { accs, keyExpr } = picked;
   const keyAt = rest.findIndex((i) => i.expr === keyExpr);
   const names = proj.items.map((i) => i.name);
@@ -143,7 +165,15 @@ export const detectTwoKeyGroupedHop = (
     const starts: Iterable<Vertex> =
       name === undefined ? graph.verticesById.values() : (graph.verticesByLabel.get(name) ?? []);
 
+    if (gate !== undefined && hopSeek(graph, cstart, start.label, env) !== undefined) {
+      return undefined;
+    }
+
     for (const v of starts) {
+      if (gate !== undefined && !inlineHolds(gate, v, binding, params, graph)) {
+        continue;
+      }
+
       const x = plainKey(propOf(v, keyExpr.key));
 
       if (x === DECLINE) {

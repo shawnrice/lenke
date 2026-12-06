@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3427: SHIPPED (~3.5x, TS GQL) — item 3304's two-key grouped hop (`detectTwoKeyGroupedHop`) takes a WHERE reading only the START that cannot raise, LIFTED and tested once per start, and declines at run time to an index seek (`hopSeek`, item 3415's rule). Census R16 `MATCH (a:Q)-[:E]->(b) WHERE a.k < 10 RETURN a.k AS x, b.k AS y, count(*)` 50 ms -> 14-15, and its inline spelling 52-53 -> 14-15, at 200,000 vertices / fanout 8
+
+### THE GAP
+
+The gated two-key grouping reached NO rung: item 3304 required `m.where === undefined`. The ungated twin takes item
+3304 / 3007's rungs, and the general path read ~50 ms for ~40k rows.
+
+### THE CHANGE
+
+`startGateOf` admits a WHERE whose every free variable is the start's and which cannot raise (`predicateCannotRaise`).
+It compiles to `compilePredicate` + `predFor`, tested per start before the key read and the hop. An inline start
+WHERE arrives as a clause WHERE through item 3390's lift. The closure returns `undefined`, the rung's existing
+run-time decline, when a gate is present and `hopSeek` narrows the start.
+
+STILL OPEN: the UNGATED two-key grouping (the control below) reads 141-169 ms. It was already admitted, and its own
+cost is a separate lever, unpriced.
+
+### TEETH (`two-key-start-gate.test.ts`, new, 6 tests; plus item 3304's 7)
+
+- Three gated shapes, each through the detector and the query, against the read-path-variable oracle (multisets):
+  - a labelled start;
+  - an IS NULL gate on a far-labelled hop;
+  - an inbound hop with an AND gate and a `max` aggregate.
+- The index decline: `undefined` on the indexed graph and rows on the plain one; the query answers the same.
+- Declines: a far-reading WHERE; a CAST gate that can raise.
+- Non-vacuity.
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| the gate not applied       | 5        |
+| the seek decline removed   | 1        |
+| the raise guard dropped    | 1        |
+| the variable guard dropped | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2-3; arms asserted by `grep -c`)
+
+```text
+              R16     INL (inline spelling)  ctl (ungated, already admitted)
+    PRE      50.1    52.1                   168.6
+    POST     14.2    13.8                   141.3
+    PRE      50.3    53.1                   153.7
+    POST     14.7    15.2                   145.5
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10440 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3426: SHIPPED (~2.5x / ~37x, TS GQL) — item 3406's streaming top-k page extends to a CHAIN of 2-3 hops from a gated start (`detectChainStreamPage`, a sibling of the one-hop rung). At 200,000 vertices / fanout 8:
 
 | Query                                                                                                                              | PRE         | POST  |
