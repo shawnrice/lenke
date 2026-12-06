@@ -14,6 +14,7 @@ import {
   both,
   count,
   dedupe,
+  eq,
   gt,
   has,
   hasLabel,
@@ -191,6 +192,40 @@ describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
     expect(distinct).not.toBe(walks);
   });
 
+  // Item 3375: a gate BEFORE the first segment is a START gate now (item 3340 declined it), unless an index seeks it.
+  for (const [name, head] of [
+    ['has(n, lt(10))', () => [V(), has('n', lt(10))]],
+    ['hasLabel(Q).has(n, gt(5))', () => [V(), hasLabel('Q'), has('n', gt(5))]],
+    ['hasNot(z).hasLabel(Q)', () => [V(), hasNot('z'), hasLabel('Q')]],
+  ] as const) {
+    test(`item 3375: start gate ${name}.out.in.dedup().count() and values(k)`, () => {
+      const g = build(false);
+      const fused = traversal(...head(), out('E'), inV('E'), dedupe(), count());
+      const generic = traversal(...head(), out('E'), inV('E'), identity(), dedupe(), count());
+
+      expect(reachableDedupCount(fused, g)).not.toBeUndefined();
+      expect(reachableDedupCount(fused, g)).toEqual(toArray(generic, g));
+
+      const keyed = traversal(...head(), out('E'), values('k'), dedupe(), count());
+
+      expect(reachableDedupCount(keyed, g)).toEqual(
+        toArray(traversal(...head(), out('E'), values('k'), identity(), dedupe(), count()), g),
+      );
+    });
+  }
+
+  test('item 3375: an INDEXED start gate declines (the generic path seeks it); the gate is not vacuous', () => {
+    const g = build(false);
+    const plan = traversal(V(), has('n', eq(4)), out('E'), dedupe(), count());
+
+    expect(reachableDedupCount(plan, g)).toBeDefined();
+    expect(reachableDedupCount(plan, g)).not.toEqual(
+      reachableDedupCount(traversal(V(), out('E'), dedupe(), count()), g),
+    );
+    g.createIndex({ on: 'vertex', kind: 'hash', keys: ['n'] });
+    expect(reachableDedupCount(plan, g)).toBeUndefined();
+  });
+
   test('declines: a keyed dedup, a two-step union branch, a local count, V(id), no hop', () => {
     const g = build(false);
 
@@ -200,9 +235,6 @@ describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
       traversal(V(), out('E'), dedupe(), count(Scope.local)),
       traversal(V('v1'), out('E'), dedupe(), count()),
       traversal(V(), dedupe(), count()),
-      // Item 3340: a gate BEFORE the first segment (beyond the head label) declines.
-      traversal(V(), has('n', lt(10)), out('E'), dedupe(), count()),
-      traversal(V(), hasLabel('Q'), has('n', lt(10)), out('E'), dedupe(), count()),
     ].entries()) {
       expect(`${i} ${reachableDedupCount(plan, g) === undefined}`).toBe(`${i} true`);
     }

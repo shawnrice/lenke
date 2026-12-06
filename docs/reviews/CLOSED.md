@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3375: SHIPPED (~35x, TS Gremlin) — item 2964 / 3340's reachable set takes vertex gates on the STARTS (before the first segment), applied to the initial frontier, with item 3340's refusal replaced by its own reason: the gate declines only when an index can seek it (`seekWorthTaking`, as item 3374): `hasLabel(Q).has(k, lt(50)).out(E).in(E).dedup().count()` 509.5-509.9 ms -> 14.3-15.0, and the item 3346 values form `…out(E).values(k).dedup().count()` 49-61 -> 14.7-16.3, at 200,000 vertices / fanout 8
+
+### WHY THE REFUSAL COULD GO
+
+Item 3340 declined a gate before the first segment with one reason: "a seekable source must stay seekable". That
+reason holds only when an index CAN seek the gate. Otherwise the generic path scans the starts too, and the fold's mask
+over the start frontier is the same filter. So the rung now takes a start gate unless `seekWorthTaking` says the index
+would win, which is item 3374's guard in `walkCountReduce`.
+
+### TEETH (`reachable-dedup-count.test.ts`, 100 -> 104 tests)
+
+- Three start-gate heads × the vertex `dedup().count()` and the `values(k).dedup().count()` tails, against the
+  `identity()`-before-`dedup()` oracle. The heads:
+  - `has(n, lt(10))`;
+  - `hasLabel(Q).has(n, gt(5))`;
+  - `hasNot(z).hasLabel(Q)`.
+- The indexed pin: answered and non-vacuous without an index; declined once `n` is hash-indexed.
+- Item 3340's two "a gate before the first segment declines" decline rows are REMOVED. That refusal is lifted by design,
+  and its reason is now the indexed pin.
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| the start gates ignored | 4        |
+| the seek guard removed  | 1        |
+
+### MEASURED (one process per arm, median of 5, two rounds; PRE = HEAD's reachable-dedup-count.ts)
+
+```text
+                                              PRE           POST
+    gated out.in.dedup.count                  509.9 509.5   15.0 14.3
+    gated out.values(k).dedup.count            60.9  49.1   16.3 14.7
+    ctl ungated out.in.dedup.count             12.0  11.5   13.7 13.4
+```
+
+STILL OPEN from the same price (item 3375's probe):
+
+| Shape                                                             | Time                                                    |
+| ----------------------------------------------------------------- | ------------------------------------------------------- |
+| `hasLabel(Q).has(k, lt(50)).where(out().out().has(k, 3)).count()` | 542 ms (item 3359's multi-hop mask behind a start gate) |
+| a start-gated `out().groupCount().by(k)`                          | 49 ms against 26 ungated                                |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9644 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3374: SHIPPED (3-16x, TS Gremlin) — `walkCountReduce` takes vertex GATES on the START, between the head and the first hop, applied to the initial walk weights (`startGates`, `walk-count-reduce.ts`), and keeps item 3340's rule by declining when an INDEX can seek a start gate (`seekWorthTaking`): `hasLabel(Q).has(k, lt(50)).out(E).values(n).sum()` 50.2-51.8 ms -> 16.7-17.1, `hasLabel(Q).hasNot(k).out(E).out(E).values(n).max()` 256-269 -> 20-21, `V().not(has(k, lt(50))).out(E).values(n).sum()` 270-291 -> 17.6-17.8, at 200,000 vertices / fanout 8. The lever items 3371 / 3373 priced
 
 ### THE CHANGE

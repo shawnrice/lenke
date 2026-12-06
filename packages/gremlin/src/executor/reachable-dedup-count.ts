@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { seekWorthTaking } from './index-seed.js';
 import { valueDedupeFilter } from './runtime.js';
 import { vertexGateOf } from './walk-count-reduce.js';
 
@@ -96,6 +97,9 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   // Item 3340: vertex GATES (`has`, `hasKey`, `hasNot`, `hasLabel`, item 3225's `vertexGateOf`) after a segment mask
   // that level's frontier: a traverser on a failing vertex is dropped, so the vertex leaves the reached SET.
   const gates: Gate[][] = [];
+  // Item 3375: vertex gates on the STARTS (before the first segment), applied to the initial frontier, unless an index
+  // can seek one (item 3340's rule, which is why this declined: a seekable source stays seekable).
+  const startGates: Gate[] = [];
 
   for (const step of steps.slice(labeled ? 2 : 1, tail)) {
     const alternatives = alternativesOf(step);
@@ -108,9 +112,17 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
 
     const gate = vertexGateOf(step);
 
-    // A gate before the first segment (a filter on the starts other than the head label), or any other step, declines.
-    if (gate === undefined || segments.length === 0) {
+    if (gate === undefined) {
       return undefined;
+    }
+
+    if (segments.length === 0) {
+      if (seekWorthTaking(step, graph.vertexPropertyIndex, graph.verticesById.size)) {
+        return undefined;
+      }
+
+      startGates.push(gate);
+      continue;
     }
 
     gates[gates.length - 1].push(gate);
@@ -125,7 +137,11 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   let frontier = new Uint8Array(n);
 
   for (let v = 0; v < n; v += 1) {
-    frontier[v] = label === undefined || vtx[v].labelSet.has(label) ? 1 : 0;
+    frontier[v] =
+      (label === undefined || vtx[v].labelSet.has(label)) &&
+      startGates.every((gate) => gate(vtx[v]))
+        ? 1
+        : 0;
   }
 
   for (const [i, alternatives] of segments.entries()) {
