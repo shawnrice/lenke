@@ -95,16 +95,27 @@ describe('a hop chain before a far-node EXISTS, under count(*) (item 3393)', () 
     );
   });
 
-  test('declines: an inner name that is an OUTER variable, an EXISTS from the start, two EXISTS, a grouped RETURN', () => {
+  test('declines: an inner name that is an OUTER variable, two EXISTS, a grouped RETURN', () => {
     for (const text of [
       // `a` inside is the OUTER `a`: an equality the walk counts cannot see.
       'MATCH (a:Q)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(a) } RETURN count(*) AS c',
-      'MATCH (a:Q)-[:E]->(b) WHERE EXISTS { MATCH (a)-[:E]->(c) } RETURN count(*) AS c',
       'MATCH (a:Q)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c) } AND EXISTS { MATCH (b)-[:F]->(d) } RETURN count(*) AS c',
       'MATCH (a:Q)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c) } RETURN a.k AS k, count(*) AS c',
     ]) {
       expect(`${text} ${route(text) === null}`).toBe(`${text} true`);
     }
+
+    // Item 3445: an EXISTS from the START is now taken, as the reversed chain's far-gated count (no longer a decline).
+    const fromStart =
+      'MATCH (a:Q)-[:E]->(b) WHERE EXISTS { MATCH (a)-[:E]->(c) } RETURN count(*) AS c';
+
+    expect(route(fromStart)).not.toBeNull();
+    expect(query(g, fromStart)).toEqual(
+      query(
+        g,
+        `MATCH (a:Q)-[:E]->(b) WHERE (false OR EXISTS { MATCH (a)-[:E]->(c) }) RETURN count(*) AS c`,
+      ),
+    );
 
     // The correlated one still answers, through the general path.
     expect(

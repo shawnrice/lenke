@@ -16,7 +16,7 @@
  * filter (items 2936 / 3145).
  */
 import type { Clause, Expr } from '../ast.js';
-import { levelWalk } from './chain-fold-levels.js';
+import { levelWalk, reversedChainMatch } from './chain-fold-levels.js';
 import { chainShapeOf } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
 import { compileExpr } from './core.js';
@@ -57,7 +57,27 @@ const countStarOnly = (ret: Clause): boolean => {
   );
 };
 
+/**
+ * Item 3445: the written chain, else the same chain READ BACKWARD (`reversedChainMatch`, which keeps the `WHERE`), so an
+ * `EXISTS` on the START becomes one on the far node. The same walks either way, so the same count:
+ * `MATCH (b)-[:F]->(c) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)` read 356-368 ms evaluating the subquery per row.
+ */
 export const detectChainExistsFarCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const written = existsFarCountOf(clauses, compiled);
+
+  if (written !== null) {
+    return written;
+  }
+
+  const reversed = clauses.length === 2 ? reversedChainMatch(clauses[0]) : null;
+
+  return reversed === null ? null : existsFarCountOf([reversed, clauses[1]], compiled);
+};
+
+const existsFarCountOf = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
 ): RowsFn | null => {

@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3445: SHIPPED (~40x, TS GQL) — item 3393's `EXISTS` chain count also reads the chain BACKWARD (`reversedChainMatch`, which keeps the `WHERE`), so an `EXISTS` on the START of a hop chain is the reversed chain's far-gated count. Census bT17's `EXISTS` spelling `MATCH (b)-[:F]->(c) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)` 344 ms -> 8.2-8.6, at 200,000 vertices / fanout 8 (item 3444's STILL OPEN line)
+
+### WHY IT IS THE SAME COUNT
+
+A chain and its reversal have the same walks, and an `EXISTS` on a node is a property of that node alone. So a start
+gate on the written chain is a far gate on the reversed one, which item 3393's rung answers as
+`Σ over b of u(b) · [b passes]`.
+
+The retry runs only when the written chain declines. Every check item 3393 makes applies to the reversed chain
+unchanged:
+
+- start-only conjuncts, now on the old far node;
+- one `EXISTS`;
+- no inner name equal to an outer one.
+
+So a CORRELATED `EXISTS` (`EXISTS { (b)-[:E]->(a) }`) still declines: reversed, its inner pattern names the outer
+`b`.
+
+Item 3444's end-orientation lets the `EXISTS` pattern itself be written in either direction.
+
+### A PIN THAT MOVED (`chain-exists-far.test.ts`)
+
+Item 3393's decline list held "an EXISTS from the start" (`MATCH (a:Q)-[:E]->(b) WHERE EXISTS { MATCH (a)-[:E]->(c) }`),
+which this item takes by design. It moved out of the list and into an answer check against the `false OR EXISTS`
+oracle plus a route pin. The correlated case stays in the decline list.
+
+### TEETH (`exists-start-gate.test.ts`, new, 6 tests; 16 with item 3393's file)
+
+Five start-gated shapes against the `false OR EXISTS` oracle, each also pinned to the rung:
+
+- an end-oriented `EXISTS`;
+- `NOT EXISTS` with two labels;
+- an inbound hop with an inline far property;
+- two hops;
+- a far conjunct beside the `EXISTS`.
+
+Plus a middle-node `EXISTS` that must decline.
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| no reversed retry                  | 5        |
+| the retry run on the written match | 5        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2.5-3.9; arms asserted by `grep -c`)
+
+```text
+              T17X    ctl (item 3393's far-gated P9 shape, written route)
+    PRE      343.9   24.4
+    POST       8.6   27.2
+    PRE      344.4   25.6
+    POST       8.2   27.1
+```
+
+`ctl`'s +6-11% was re-measured alone: 11 reps, three alternated rounds, POST first. POST 26.7 / 26.1 / 25.9 against
+PRE 26.6 / 24.4 / 24.1: overlapping, under this row's noise floor. Its run-time closure is unchanged; only the
+compile-time detector gained a fallback.
+
+STILL OPEN: a two-hop start `NOT EXISTS` with a far-property conjunct
+(`MATCH (a)-[:E]->(x)-[:E]->(c) WHERE NOT EXISTS { (a)-[:F]->() } AND c.k = 3 RETURN count(*)`) reads ~1.7 s either
+way. Neither orientation leaves the far side ungated, so neither the written nor the reversed reading takes it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10607 / 0 (after the `chain-exists-far` re-pin; its one
+failure on the first run was that pin); gremlin 10220 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native
+`bun test` 3051 / 0. No Rust change.
+
 ## Item 3444: SHIPPED (~40x / ~16x, TS GQL) — an `EXISTS` pattern that ENDS on the outer variable is read reversed from it (`orientedOn` in `existsChainOf`): `(:Q)-[:E]->(b)` is `(b)<-[:E]-(:Q)`. `MATCH (b) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)` 313-321 ms -> 8, level with its start-oriented twin; `MATCH (b:Q) WHERE NOT EXISTS { (:Q)-[:E]->()-[:E]->(b) } RETURN count(*)` 224-230 -> 14, at 200,000 vertices / fanout 8
 
 ### THE GAP
@@ -134167,7 +134232,7 @@ with any of these keeps its written form:
 - a unit or nested group;
 - a path variable.
 
-STILL OPEN: bT17's EXISTS spelling itself, a HOP with an `EXISTS` gate on its start
+~~STILL OPEN~~ TAKEN by item 3445 (344 -> 8): bT17's EXISTS spelling itself, a HOP with an `EXISTS` gate on its start
 (`MATCH (b)-[:F]->(c) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)`), reads 356-368 ms either way. No hop rung
 takes an `EXISTS` start gate; item 3441's `WITH DISTINCT` spelling reads 5.
 
