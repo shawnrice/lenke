@@ -134151,6 +134151,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3373: PRICED, NOT BUILT (TS Gremlin) — item 3371's `choose` -> `union` rewrite does NOT gain from item 3372's `not` gate: complementing a general gate test as `not(<test>)` inside the union still reads 196 ms against the `choose`'s 216, while 3371's `hasKey` / `hasNot` spelling reads 97. The restriction to key gates stays
+
+### THE RE-PRICE (bun, census fixture, median of 5)
+
+| Spelling                                                                  | Time     |
+| ------------------------------------------------------------------------- | -------- |
+| `choose(has(k, lt(50)), out(E), in(E)).values(n).sum()`                   | 216.2 ms |
+| `union(has(k, lt(50)).out(E), not(has(k, lt(50))).in(E)).values(n).sum()` | 196.4 ms |
+| `choose(hasLabel(P), out(E), in(E))…` (a label test)                      | 223.7 ms |
+| `choose(has(k), …)` (item 3371's shape, rewritten to `hasNot`)            | 97.5 ms  |
+| arm A alone, `has(k, lt(50)).out(E).values(n).sum()`                      | 48.9 ms  |
+
+Item 3372 made `not(<gates>)` a gate and evaluates it directly in `dispatch`, and on its own row it reads 11 ms. Inside a
+UNION branch, though, the `not` form stays ~2x the `hasNot` form. So the remaining cost is the union's handling of a
+`not` step in a branch, not the gate test itself. Generalizing 3371's complement to `not(<test>)` would buy under 10%
+(196 against 216). Not built.
+
+The next lever on this family is the start-gated arm itself: 49 ms against ~12 for the ungated `out().values(n).sum()`,
+because the walk-count folds decline a gate before the first hop.
+
+No code change.
+
 ## Item 3372: SHIPPED (9-50x, TS Gremlin) — `not(<vertex gate chain>)` is a GATE: `vertexGateOf` returns the negated chain, so every gate consumer (the walk-count folds, the reachable sets, the multi-hop existence) takes it, and `dispatch.ts` evaluates `not(<gates>)` on a vertex without running a sub-plan per traverser. The gate helpers move to a LEAF module, `vertex-gate.ts` (re-exported from `walk-count-reduce.ts`): `out().not(has(k, lt(50))).in().dedup().count()` 853-863 ms -> 16-22, `out().not(hasLabel(Q)).values(n).sum()` 280-282 -> 30, `where(out().out().not(has(k))).count()` 249 -> 26-29, `V().not(has(k, lt(50))).count()` 20-21 -> 11, at 200,000 vertices / fanout 8. The lever item 3371 priced
 
 ### WHY IT IS THE SAME FILTER
