@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3351: CLOSED, NOT BUILT (TS GQL) — census row AR4's residual after item 3350 (`MATCH (a:Q)-[r:E]->(b) SET r.w2 = r.w * 2`, 365 ms over 400,000 edges against an 87 ms read twin) is the general matcher's per-row binding allocation, which [[binding-allocation-is-closed]] / item 2307 already map; one narrower idea is priced, not built
+
+### THE PROFILE (node, inspector sampler, 4 runs after item 3350)
+
+| Frame            | Share |
+| ---------------- | ----- |
+| GC               | 27.3% |
+| `walkSegments`   | 14.0% |
+| `withBinding`    | 10.5% |
+| `setProperty`    | 8.2%  |
+| `runSet`         | 5.4%  |
+| `get properties` | 4.9%  |
+| `isElement`      | 4.7%  |
+| `freezeBag`      | 2.2%  |
+
+The transaction machinery that item 3350 removed (`commitTransaction`, `runDeferredChecks`, `deferEdgeConstraint`) is
+gone from the list. `runSet` materializes the MATCH's bindings BEFORE writing (`toArray`, 36.5% inclusive), and it must:
+a SET must not see its own writes in the rows it is still matching.
+
+### WHY IT IS NOT OPEN
+
+Item 2307 mapped the three `withBinding` sites. The per-segment one in `walkSegments` is BLOCKED on item 2024's class
+(a yielded binding can be retained by a lazy consumer, so a reused map is unsound). The general matcher's
+`walkSegments` / `matchPattern` frames are the shape items 2017-2022 already worked.
+
+THE ONE NARROWER IDEA, PRICED. On the last segment, the edge binding (`withEdge`) is a Map that is never yielded: it is
+handed to `matchNodeLabelled`, which copies it again to add the node. Building both keys in ONE copy would save one Map
+per row, with no retention question. But it is sound only when the node has no predicate, because a node `WHERE` may
+read the edge variable. Its ceiling is a share of `withBinding`'s 10.5% plus the matching GC, roughly 10-15% on this
+row: under the noise floor for a matcher change, and the per-row binding is the matcher's hottest path. Not built.
+
+No code change.
+
 ## Item 3350: SHIPPED (1.6x warm, 2.2x cold, TS core) — the EDGE twin of item 2181: inside a transaction, `deferEdgeConstraint` records a touched edge only when a commit-time edge check could read it (`hasDeferrableEdgeChecks`, `Graph.ts`): `MATCH (a:Q)-[r:E]->(b) SET r.w2 = r.w * 2` over 400,000 edges 565-609 ms -> 365-366 warm (809-862 -> 375-377 cold), at 200,000 nodes / fanout 8. Census row AR4
 
 ### ITEM 2181 GUARDED ONE OF TWO TWINS
