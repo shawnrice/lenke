@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3361: SHIPPED (~90x, TS GQL) — `EXISTS { (a)-[:T]->{2}(z …) }`, a lone DIRECTED quantified hop with exactly two repetitions, is item 2985's two-level chain walk; under the default TRAIL each start subtracts its walks that take ONE self-loop twice (`twoHopQuantified`, `selfLoops`, `trailTwo` in `exists-chain-count.ts`): 1446-1513 ms -> 16.6-17.1, `NOT EXISTS` 1459-1506 -> 16.1-16.5, at 200,000 vertices / fanout 8
+
+### NOT A PURE SPELLING, AND WHY IT IS STILL EXACT
+
+The parser stamps `mode: 'trail'` by default, and TRAIL is enforced per repetition of a quantifier. A probe on one vertex
+`x` with one type-E self-loop showed it:
+
+| Spelling                            | Count                                             |
+| ----------------------------------- | ------------------------------------------------- |
+| `(a)-[:E]->{2}(z)`                  | 0                                                 |
+| `WALK (a)-[:E]->{2}(z)`             | 1                                                 |
+| the chain `(a)-[:E]->()-[:E]->(z)`  | 1                                                 |
+| explicit `TRAIL` on the fixed chain | 1 (the open owner decision on fixed-length TRAIL) |
+
+So `{2}` is the chain LESS the walks that repeat an edge. At length 2 an edge repeats only if it is a self-loop at the
+START taken twice, ending at the start. Hence TRAIL existence is `walks(a) − selfloops_T(a) · [a passes the far test] > 0`,
+where `walks(a)` is the chain walk's backward count, and the far test is the seed (item 3145 / 3360) or the far label.
+`WALK` keeps every walk.
+
+Declined:
+
+- `{m,n}` other than `{2}`, whose correction is not this simple;
+- an undirected hop;
+- ACYCLIC / SIMPLE (they restrict VERTICES);
+- a relationship variable;
+- a parenthesized unit (`hopFrom` / `hopTo` / `unitRest` / `innerQ` / `nested`).
+
+### TEETH (`exists-far-gate.test.ts`, 17 -> 27 cases, plus two tests)
+
+- Six admitted forms against item 3145's `= TRUE` oracle, on a fixture whose `j === 2 && i % 4 === 0` edges are type-E
+  self-loops:
+  - `{2}`, plain and negated;
+  - `WALK {2}`;
+  - `<-[:E]-{2}(z {m: 0})`;
+  - `{2}` with a far WHERE, negated;
+  - explicit `TRAIL` with a far label.
+- Four refused forms: `{1,2}`, `{3}`, undirected, `ACYCLIC`.
+- The minimal self-loop graph: `{2}` 0, `WALK` 1, chain 1; then 1 once a second edge gives a real trail.
+- A route pin: `{2}` sets `trailTwo`, `WALK {2}` is admitted without it, and `{1,2}` / undirected decline.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| the correction skipped                 | 1        |
+| the correction applied under WALK      | 2        |
+| the far test ignored in the correction | 1        |
+| `{1,2}` admitted                       | 2        |
+| every edge counted as a loop           | 5        |
+
+### MEASURED (census fixture, median of 3, two rounds; PRE = HEAD's exists-chain-count.ts)
+
+```text
+                              PRE             POST
+    {2} trail, inline far     1513.0 1446.1   17.1  16.6
+    NOT EXISTS {2}            1505.9 1459.2   16.5  16.1
+    ctl chain, inline far       15.9   15.0   15.8  15.6
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10203 / 0; gremlin 9466 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3360: SHIPPED (~58x two hops, ~7.5x one hop, TS GQL; an equivalent-spelling gap) — `EXISTS { (a)-…->(z {k: v}) }`: the FAR node's inline map / inline `WHERE` seeds item 2985 / 3145's backward chain walk as the far `WHERE` already did (`farInline` in `existsChainOf`, `inlinePredOf` + `inlineHolds`, `exists-chain-count.ts`): two hops 1030-1085 ms -> 17.7-18.1, one hop 126-128 -> 16.6-17.3, `NOT EXISTS` 1025-1037 -> 17.9-19.3, at 200,000 vertices / fanout 8. Found as the GQL twin of item 3359's Gremlin AT15
 
 ### THE GAP

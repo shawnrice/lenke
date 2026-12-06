@@ -9,9 +9,9 @@
  * walk count cannot see) or one equal to `a` (a closed walk) changes the question: both decline. The chain's own
  * shape rules are `chainShapeOf`'s: plain hops of one named type, plain nodes with single-name labels.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Expr, NodePattern } from '../ast.js';
+import type { Clause, Expr, NodePattern, PathPattern } from '../ast.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
 import { compileExpr } from './core.js';
@@ -38,6 +38,8 @@ export const existsChainOf = (
       negated: boolean;
       farGate?: Expr;
       farInline?: InlinePred;
+      /** Item 3361: a `{2}` quantifier under TRAIL — subtract each start's repeated-self-loop walks. */
+      trailTwo?: boolean;
     }
   | undefined => {
   const negated = where?.kind === 'not';
@@ -47,7 +49,14 @@ export const existsChainOf = (
     return undefined;
   }
 
-  const [pattern] = inner.patterns;
+  const [written] = inner.patterns;
+  const quantified = twoHopQuantified(written);
+
+  if (quantified === null) {
+    return undefined;
+  }
+
+  const pattern = quantified?.pattern ?? written;
 
   if (pattern.start.variable !== startVar) {
     return undefined;
@@ -103,7 +112,83 @@ export const existsChainOf = (
 
   return chain === null
     ? undefined
-    : { chain, negated, farGate, ...(farInline === undefined ? {} : { farInline }) };
+    : {
+        chain,
+        negated,
+        farGate,
+        ...(farInline === undefined ? {} : { farInline }),
+        ...(quantified?.trail === true ? { trailTwo: true } : {}),
+      };
+};
+
+/** Item 3361: how many type-`level.type` self-loops `v` carries in the level's direction (each one a repeated walk). */
+const selfLoops = (
+  v: Vertex,
+  level: { readonly type: string; readonly forward: boolean },
+): number => {
+  let n = 0;
+
+  for (const e of (level.forward ? v.adjFrom : v.adjTo)?.get(level.type) ?? []) {
+    if (e.fromId === e.toId) {
+      n += 1;
+    }
+  }
+
+  return n;
+};
+
+/**
+ * Item 3361: `(a)-[:T]->{2}(z)` (or `<-`), a lone DIRECTED quantified hop with exactly two repetitions and no
+ * variable or filter of its own, as the two-level chain `(a)-[:T]->()-[:T]->(z)`. `undefined` for an unquantified
+ * pattern (the caller keeps it), `null` for a quantified one this cannot answer, so the caller declines.
+ *
+ * THE MODE MATTERS HERE, unlike for a plain chain (`chainShapeOf`'s note): the parser's default `mode: 'trail'` is
+ * enforced per repetition of a quantifier, so a walk that takes the SAME edge twice is not a match. At length 2 that
+ * happens only for a self-loop `e` at the start, taken twice and ending at the start; the caller subtracts those walks
+ * (`trail: true`). `WALK` keeps every walk. ACYCLIC / SIMPLE restrict VERTICES and decline, as does any other bound.
+ */
+const twoHopQuantified = (
+  pattern: PathPattern,
+): { pattern: PathPattern; trail: boolean } | null | undefined => {
+  const [seg] = pattern.segments;
+  const q = seg?.rel.quantifier;
+
+  if (q === undefined) {
+    return undefined;
+  }
+
+  const mode = pattern.mode ?? 'trail';
+
+  if (
+    pattern.segments.length !== 1 ||
+    q.min !== 2 ||
+    q.max !== 2 ||
+    // A parenthesized unit (`((x)-[:T]->(y)){2}`) carries these; only a lone quantified HOP is taken.
+    seg.hopFrom !== undefined ||
+    seg.hopTo !== undefined ||
+    (seg.unitRest?.length ?? 0) > 0 ||
+    seg.innerQ !== undefined ||
+    seg.nested !== undefined ||
+    seg.rel.variable !== undefined ||
+    seg.rel.direction === 'both' ||
+    seg.rel.direction === undefined ||
+    (mode !== 'trail' && mode !== 'walk')
+  ) {
+    return null;
+  }
+
+  const rel = { ...seg.rel, quantifier: undefined };
+
+  return {
+    pattern: {
+      ...pattern,
+      segments: [
+        { rel, node: {} },
+        { ...seg, rel },
+      ],
+    },
+    trail: mode === 'trail',
+  };
 };
 
 export const existsChainNodeCount = <T>(
@@ -130,7 +215,7 @@ export const existsChainNodeCount = <T>(
     return undefined;
   }
 
-  const { chain, negated, farGate, farInline } = found;
+  const { chain, negated, farGate, farInline, trailTwo } = found;
   const outer = label?.name;
   // Item 3145: a far-only inner `WHERE` SEEDS the backward walk: 1 at a far vertex whose predicate is TRUE (the
   // general path's filter rule: UNKNOWN and FALSE both drop), 0 elsewhere, so `f(a) > 0` is "a qualifying walk
@@ -142,6 +227,23 @@ export const existsChainNodeCount = <T>(
 
   return (graph, params) => {
     let seed: Float64Array | undefined;
+    // Item 3361: the walks from slot `v`, less (under a `{2}` TRAIL) the walks taking one self-loop twice, which end at
+    // `v` itself and count only when `v` passes the far test.
+    const trails = (v: number): number => {
+      const walks = f[v];
+
+      if (trailTwo !== true || walks === 0) {
+        return walks;
+      }
+
+      const self = order[v];
+      const passesFar =
+        seed === undefined
+          ? lastLabel === undefined || self.labelSet.has(lastLabel)
+          : seed[v] === 1;
+
+      return passesFar ? walks - selfLoops(self, chain.levels[0]) : walks;
+    };
 
     if ((gateFn !== undefined && farVar !== undefined) || farInline !== undefined) {
       const [first] = chain.levels;
@@ -177,7 +279,7 @@ export const existsChainNodeCount = <T>(
     let n = 0;
 
     for (let v = 0; v < order.length; v += 1) {
-      if ((outer === undefined || order[v].labelSet.has(outer)) && f[v] > 0 !== negated) {
+      if ((outer === undefined || order[v].labelSet.has(outer)) && trails(v) > 0 !== negated) {
         n += 1;
       }
     }

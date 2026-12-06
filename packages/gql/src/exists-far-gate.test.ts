@@ -64,6 +64,19 @@ const CASES: [string, string, boolean][] = [
   ['MATCH (a:Q)', '(a)-[:E]->(b)-[:E]->(z:P {m: 2}) WHERE z.n > 4', false],
   ['MATCH (a:P)', '(a)<-[:E]-(b)-[:E]->(z WHERE z.n > 20)', true],
   ['MATCH (a)', '(a)-[:E]->()-[:F]->({m: 6, n: 13})', false],
+  // Item 3361: a lone `{2}` quantified hop is the two-level chain; under the default TRAIL the walks that take one
+  // self-loop twice are subtracted (this fixture's `j === 2 && i % 4 === 0` edges are type-E self-loops).
+  ['MATCH (a:P)', '(a)-[:E]->{2}(z)', false],
+  ['MATCH (a:P)', '(a)-[:E]->{2}(z)', true],
+  ['MATCH (a)', 'WALK (a)-[:E]->{2}(z)', false],
+  ['MATCH (a)', '(a)<-[:E]-{2}(z {m: 0})', false],
+  ['MATCH (a:Q)', '(a)-[:E]->{2}(z) WHERE z.n % 4 = 0', true],
+  ['MATCH (a)', 'TRAIL (a)-[:E]->{2}(z:Q)', false],
+  // Refused (item 3361): other bounds, an undirected hop, ACYCLIC.
+  ['MATCH (a:P)', '(a)-[:E]->{1,2}(z)', false],
+  ['MATCH (a:P)', '(a)-[:E]->{3}(z)', false],
+  ['MATCH (a:P)', '(a)-[:E]-{2}(z)', false],
+  ['MATCH (a:P)', 'ACYCLIC (a)-[:E]->{2}(z)', false],
   // Refused (item 3360): an inline map on a MIDDLE node.
   ['MATCH (a:P)', '(a)-[:E]->(b {m: 1})-[:E]->(z)', false],
   // Refused: a middle node in the WHERE, and a correlated WHERE reading the outer `a`.
@@ -100,6 +113,39 @@ describe('EXISTS with a far-only inner WHERE (item 3145)', () => {
 
     expect(far?.farInline).toBeDefined();
     expect(middle).toBeUndefined();
+  });
+
+  test('item 3361: the TRAIL correction on a minimal self-loop graph, against the chain and WALK', () => {
+    const h = new Graph();
+    const x = h.addVertex({ id: 'x', labels: ['X'], properties: {} });
+    const y = h.addVertex({ id: 'y', labels: ['P'], properties: {} });
+
+    h.addEdge({ id: 'loop', from: x, to: x, labels: ['E'], properties: {} });
+    const count = (body: string): unknown =>
+      query(h, `MATCH (a:X) WHERE EXISTS { ${body} } RETURN count(*) AS c`);
+
+    // x's only length-2 walk takes its one self-loop twice: a WALK, not a TRAIL.
+    expect(count('(a)-[:E]->{2}(z)')).toEqual([{ c: 0 }]);
+    expect(count('WALK (a)-[:E]->{2}(z)')).toEqual([{ c: 1 }]);
+    expect(count('(a)-[:E]->()-[:E]->(z)')).toEqual([{ c: 1 }]);
+
+    // A second edge out of x gives a TRAIL (loop, then x -> y).
+    h.addEdge({ id: 'xy', from: x, to: y, labels: ['E'], properties: {} });
+    expect(count('(a)-[:E]->{2}(z)')).toEqual([{ c: 1 }]);
+  });
+
+  test('item 3361 route pin: a lone {2} hop takes the chain rung (TRAIL marked); {1,2} and an undirected hop do not', () => {
+    const whereOf = (text: string) =>
+      (parseQuery(text) as unknown as { parts: { clauses: { where?: never }[] }[] }).parts[0]
+        .clauses[0].where;
+    const of = (body: string) =>
+      existsChainOf(whereOf(`MATCH (a:P) WHERE EXISTS { ${body} } RETURN count(*) AS c`), 'a');
+
+    expect(of('(a)-[:E]->{2}(z)')?.trailTwo).toBe(true);
+    expect(of('WALK (a)-[:E]->{2}(z)')?.trailTwo).toBeUndefined();
+    expect(of('WALK (a)-[:E]->{2}(z)')).toBeDefined();
+    expect(of('(a)-[:E]->{1,2}(z)')).toBeUndefined();
+    expect(of('(a)-[:E]-{2}(z)')).toBeUndefined();
   });
 
   test('the EXISTS group key (item 3002) with an inner WHERE still agrees (it declines)', () => {
