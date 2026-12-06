@@ -105,6 +105,18 @@ describe('the middle-node fold takes a start-only WHERE (item 3407)', () => {
     }
   });
 
+  test('declines at run time when an INDEX can seek the start gate (item 3414), and still answers', () => {
+    const indexed = build();
+
+    indexed.createIndex({ on: 'vertex', kind: 'hash', keys: ['n'] });
+
+    const text = 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n = 12 RETURN count(DISTINCT b) AS c';
+
+    expect(detect(text)!(indexed, {})).toBeNull();
+    expect(detect(text)!(g, {})).not.toBeNull();
+    expect(query(indexed, text)).toEqual(query(indexed, oracleOf(text)));
+  });
+
   test('not vacuous: the start gate changes the count', () => {
     expect(query(g, CASES[0])).not.toEqual(
       query(g, 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT b) AS c'),

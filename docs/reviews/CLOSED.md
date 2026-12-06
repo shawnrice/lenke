@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3414: FIXED A REGRESSION ITEM 3407 SHIPPED (~115x on the indexed shape, TS GQL) — item 3407's middle-node fold took a start gate that an INDEX can seek and walked the whole level instead: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n = 303 RETURN count(DISTINCT b)` with a hash index on `n` read 13.8-14.6 ms through the fold against 0.23 through the general path's seek. The fold now declines at run time when `hopSeek` narrows the start (item 3413's rule): 0.12 ms
+
+### HOW IT WAS FOUND
+
+Item 3413 added the same start gate to the DISTINCT pass and measured the indexed case before shipping. That turned up
+this regression, and its CLOSED entry flagged 3407 as carrying the same risk. Item 3407 had measured only unindexed
+graphs.
+
+Item 3407's own heading is unchanged: its ~43x on the unindexed Q14 still holds (14.6 -> 15-16 here, the check's cost
+is noise). What 3407 left open was this regression, not a price.
+
+### THE CHANGE
+
+When a gate is present, `detectChainMiddleFold`'s closure asks `hopSeek` with the compiled start node (the test
+`hopProjection` uses). It returns `null`, the slot's existing run-time decline (the fold already returns `null` on a
+weighted bail), when an index narrows the start. Without a gate, or with an index the gate cannot use, nothing changes.
+
+### TEETH (`chain-middle-start-gate.test.ts`, +1 test, now 8)
+
+The new test checks that the fold returns `null` on the indexed graph and not on the plain one, and that the query
+still answers as the oracle.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| the decline removed       | 1        |
+| the decline forced always | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; index on `n` present; arms asserted by `grep -c`)
+
+```text
+              IDX (indexed eq gate)  Q14 (gate on unindexed k)
+    PRE      14.60                  14.61
+    POST      0.12                  15.02
+    PRE      13.77                  14.82
+    POST      0.12                  16.24
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10378 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3413: SHIPPED (~5x one hop / ~26x two hops, TS GQL) — item 2119 / 2423's `RETURN DISTINCT <far key>` level pass (`detectChainDistinctLevels`) takes a WHERE reading only the START (item 3407's `startOnlyGate` -> `levelWalk`'s `startKeep`), and DECLINES at run time when an index can seek that gate (`hopSeek`, the slot now `Row[] | null` through `declinableRung`). Census Q11 `MATCH (a:Q WHERE a.k < 20)-[:E]->(b) RETURN DISTINCT b.k` 84-88 ms -> 17-18; the two-hop `… WHERE a.k < 20 RETURN DISTINCT b.k` 464-473 -> 18-19, at 200,000 vertices / fanout 8
 
 ### THE GAP

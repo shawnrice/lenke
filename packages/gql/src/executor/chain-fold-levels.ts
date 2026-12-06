@@ -4377,7 +4377,20 @@ export const detectChainMiddleFold = (
   const mode = distinct && agg.args[0].kind === 'var' ? 'identity' : distinct;
   const outName = cret.projection.items[0].name;
 
+  const cstart =
+    twoClause.cfirst.kind === 'match' ? twoClause.cfirst.patterns[0]?.start : undefined;
+  const startLabelExpr = shape.pattern.start.label;
+
   return (graph: Graph, params: Params) => {
+    // Item 3414: item 3407's start gate, when an INDEX can seek it, is the general path's (a selective indexed gate read
+    // 0.23 ms there against this fold's flat level walk, 14.2), as item 3413 declines for the DISTINCT pass.
+    if (
+      startGate !== undefined &&
+      hopSeek(graph, cstart, startLabelExpr, { binding: new Map(), params, graph }) !== undefined
+    ) {
+      return null;
+    }
+
     const { u: prefix, order } = levelWalk(
       graph,
       levels.slice(0, at),
