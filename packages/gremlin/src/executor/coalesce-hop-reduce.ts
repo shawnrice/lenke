@@ -7,27 +7,38 @@
  * `Σ|x|·C ≤ 2^53` for sum / mean; primitives without `-0` for min / max). The generic pipeline ran `coalesce` per
  * traverser: `coalesce(out(), in()).values(n).max()` read 241 ms at 200,000 vertices / fanout 8.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import type { SlotMemo } from './count-shortcut.js';
+import { vertexGateOf } from './vertex-gate.js';
 import type { Reducer } from './walk-count-reduce.js';
 import { bare, fold, headOf } from './walk-count-reduce.js';
 
-type Hop = { readonly kind: 'out' | 'in' | 'both'; readonly label: string };
+// Item 3378: `gates` are vertex gates on the FAR end (`out().has(k, 3)`): an arm has output when one of its emitted far
+// vertices passes them, and only passing far vertices are emitted.
+type Hop = {
+  readonly kind: 'out' | 'in' | 'both';
+  readonly label: string;
+  readonly gates: readonly ((v: Vertex) => boolean)[];
+};
 
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
 
-/** A branch that is exactly one vertex hop with one label, or `undefined`. */
+/** A branch that is exactly one vertex hop with one label, then any vertex gates (item 3378), or `undefined`. */
 const hopOf = (branch: Plan): Hop | undefined => {
   const [step, ...rest] = branch.steps;
+  const gates = rest.map(vertexGateOf);
 
-  if (rest.length > 0 || (step?.kind !== 'out' && step?.kind !== 'in' && step?.kind !== 'both')) {
+  if (
+    !gates.every((g) => g !== undefined) ||
+    (step?.kind !== 'out' && step?.kind !== 'in' && step?.kind !== 'both')
+  ) {
     return undefined;
   }
 
-  return step.labels.length === 1 ? { kind: step.kind, label: step.labels[0] } : undefined;
+  return step.labels.length === 1 ? { kind: step.kind, label: step.labels[0], gates } : undefined;
 };
 
 /** A branch's adjacency: the out table, the in table, or both (`both`), each over the hop's one label. */
@@ -38,8 +49,16 @@ const tablesOf = (graph: Graph, hop: Hop): HopTables => ({
   inn: hop.kind === 'out' ? undefined : chainCsrFor(graph, false, [hop.label]).memo,
 });
 
-/** Adds one to each far slot `slot` emits through `t`; `false` (nothing added) when it has none. */
-const scatter = (t: HopTables, slot: number, w: Float64Array): boolean => {
+/**
+ * Adds one to each far slot `slot` emits through `t` that passes `pass` (every one, when `pass` is `undefined`);
+ * `false` (nothing added) when none does.
+ */
+const scatter = (
+  t: HopTables,
+  slot: number,
+  w: Float64Array,
+  pass: Uint8Array | undefined,
+): boolean => {
   const nOut = t.out?.len[slot] ?? 0;
   const nIn = t.inn?.len[slot] ?? 0;
 
@@ -47,42 +66,55 @@ const scatter = (t: HopTables, slot: number, w: Float64Array): boolean => {
     return false;
   }
 
+  let added = false;
+
   for (const [m, n] of [
     [t.out, nOut],
     [t.inn, nIn],
   ] as const) {
     if (m !== undefined) {
       for (let k = m.off[slot], end = m.off[slot] + n; k < end; k += 1) {
-        w[m.flat[k]] += 1;
+        const far = m.flat[k];
+
+        if (pass === undefined || pass[far] === 1) {
+          w[far] += 1;
+          added = true;
+        }
       }
     }
   }
 
-  return true;
+  return added;
 };
 
 export const coalesceHopReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
-  const [branchStep, read, last]: readonly (Step | undefined)[] =
+  const [branchStep, read, reducer]: readonly (Step | undefined)[] =
     head === undefined ? [] : steps.slice(head.next);
+  // Item 3378: a bare `count()` tail too, the total of the emitted multiplicities.
+  // `coalesce(out().has(k, 3), in()).count()` read 338 ms at 200,000 vertices / fanout 8.
+  const counted = steps.length === (head?.next ?? 0) + 2 && read?.kind === 'count' && bare(read);
+  const last = counted ? read : reducer;
 
   if (
     head === undefined ||
-    steps.length !== head.next + 3 ||
     branchStep?.kind !== 'coalesce' ||
-    read?.kind !== 'values' ||
-    read.keys.length !== 1 ||
     last === undefined ||
-    !REDUCERS.has(last.kind) ||
-    !bare(last)
+    !bare(last) ||
+    (!counted &&
+      (steps.length !== head.next + 3 ||
+        read?.kind !== 'values' ||
+        read.keys.length !== 1 ||
+        !REDUCERS.has(last.kind)))
   ) {
     return undefined;
   }
 
   const hops = branchStep.plans.map(hopOf);
 
-  if (hops.some((h) => h === undefined)) {
+  // Item 3378: `coalesce()` with no arms emits nothing; the generic path answers it (the count tail reached it first).
+  if (hops.length === 0 || hops.some((h) => h === undefined)) {
     return undefined;
   }
 
@@ -112,18 +144,42 @@ export const coalesceHopReduce = (plan: Plan, graph: Graph): unknown[] | undefin
   const tables = (hops as Hop[]).map((h) => tablesOf(graph, h));
   const { vtx } = chainCsrFor(graph, true, [(hops[0] as Hop).label]);
   const w = new Float64Array(vtx.length);
+  // Item 3378: each gated arm's far-vertex test as one mask over the shared slots.
+  const masks = (hops as Hop[]).map(({ gates }) => {
+    if (gates.length === 0) {
+      return undefined;
+    }
+
+    const pass = new Uint8Array(vtx.length);
+
+    for (let slot = 0; slot < vtx.length; slot += 1) {
+      pass[slot] = gates.every((g) => g(vtx[slot])) ? 1 : 0;
+    }
+
+    return pass;
+  });
 
   for (let slot = 0; slot < vtx.length; slot += 1) {
     if (head.label !== undefined && !vtx[slot].labelSet.has(head.label)) {
       continue;
     }
 
-    for (const t of tables) {
-      if (scatter(t, slot, w)) {
+    for (let a = 0; a < tables.length; a += 1) {
+      if (scatter(tables[a], slot, w, masks[a])) {
         break;
       }
     }
   }
 
-  return fold(vtx, w, read.keys[0], last.kind as Reducer);
+  if (counted) {
+    let total = 0;
+
+    for (let slot = 0; slot < vtx.length; slot += 1) {
+      total += w[slot];
+    }
+
+    return [total];
+  }
+
+  return fold(vtx, w, (read as Step & { keys: string[] }).keys[0], last.kind as Reducer);
 };

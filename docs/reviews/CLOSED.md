@@ -134151,6 +134151,86 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3378: SHIPPED (~14x, TS Gremlin) + census batch AV — item 3122's `coalesceHopReduce` takes vertex GATES after an arm's hop (`coalesce(out().has(k, 3), in())`) and a bare `count()` tail: `hasLabel(Q).coalesce(out(E).has(k, 3), in(E)).count()` 334-337 ms -> 23.7-24.1, and its `values(n).max()` twin 386-394 -> 26-36, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+A gated arm has output exactly when one of its emitted far vertices passes the gates, and it emits only those. So each
+gated arm gets one pass mask over the shared chain-CSR slots (built once, O(V)). `scatter` adds only passing far slots
+and reports whether it added any, and the first arm that adds wins, as `coalesce` does. The count tail is the total of
+the emitted multiplicities.
+
+A `coalesce()` with NO arms now declines explicitly. The count tail reached `hops[0]` and threw a raw `TypeError`;
+the pre-existing `coalesce-bucket-hop.test.ts` "NO arms at all" pin caught it in the gate run.
+
+### TEETH (`coalesce-gated-arms.test.ts`, new, 26 tests)
+
+- Two heads × four arm sets × three tails (`count`, `values(n).sum`, `values(n).max`), against the `identity()`-before-
+  the-coalesce oracle (asserted to decline). The arm sets:
+  - gated first;
+  - gated second;
+  - `hasNot` plus a two-gate `both`;
+  - `not(<gate>)` with three arms.
+- The fixture has self-loops (which `both` emits twice) and vertices with no `k`.
+- A fall-through test: a start whose out-neighbours all FAIL takes the next arm. It is not vacuous, because the gate
+  changes the count.
+- Declines:
+  - a non-gate step after the hop;
+  - a two-hop arm;
+  - `values(n).count()`;
+  - the empty coalesce.
+
+| Mutant                                     | Failures |
+| ------------------------------------------ | -------- |
+| the mask ignored                           | 21       |
+| an arm wins on any emission                | 15       |
+| the count counts slots, not multiplicities | 9        |
+| the gate parse emptied                     | 23       |
+| the empty-arms guard removed               | 1        |
+
+### MEASURED (one process per arm, median of 5 after two warm-ups, two rounds)
+
+```text
+                                              PRE           POST
+    coalesce(out.has(k,3), in).count          333.6 337.3   23.7 24.1
+    coalesce(out.has(k,3), in).values(n).max  385.8 393.7   25.8 36.1
+    ctl coalesce(out, in).values(n).max        16.1  16.1   19.1 16.6
+```
+
+The control's 19.1 is one reading; the second round is 16.6, inside noise. Its loop gains one `pass === undefined`
+test per emitted edge.
+
+### CENSUS BATCH AV (`gremlin-census-3214.ts`, 16 rows: ordering, unions, edge filters, projections, paths, side effects)
+
+Rows read at or near their floors:
+
+| Row  | Time |
+| ---- | ---- |
+| AV1  | 7.4  |
+| AV3  | 12.7 |
+| AV6  | 24.7 |
+| AV8  | 35.3 |
+| AV9  | 6.7  |
+| AV10 | 4.4  |
+| AV11 | 37.0 |
+| AV12 | 24.8 |
+| AV13 | 2.5  |
+| AV14 | 14.2 |
+| AV15 | 14.3 |
+| AV16 | 5.6  |
+
+OPEN after this item:
+
+| Row                                                             | Time  |
+| --------------------------------------------------------------- | ----- |
+| AV2 `hasLabel(Q).out().order().by(k).limit(5).id()`             | 203.9 |
+| AV5 `E().has(w, lt(2)).outV().dedup().count()`                  | 108.7 |
+| AV4 `hasLabel(Q).has(k, lt(50)).outE().has(w, 3).inV().count()` | 78.3  |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9727 / 0 after the empty-arms fix
+(9726 / 1 before it, the pin above); `bun run fuzz` 57 / 0 (no divergence logged); `bun run fuzz gremlin` re-run after
+the fix 45 / 0; native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3377: SHIPPED (2-11x, TS Gremlin) — `elementGroupCount` takes vertex GATES on the starts (`startGatesOf`, between the head and the first hop), skipped in place in `denseOrderedArrays` and `walkWeights` so the remaining starts keep their first-seen order (the groupCount's key order reads it), with the index-seek guard of items 3374-3376: `hasLabel(Q).has(k, lt(50)).out(E).groupCount().by(k)` 49-51 ms -> 23-26, `….out(E).out(E).groupCount()` 582-621 -> 51-57, `….out(E).label().groupCount()` 96-98 -> 28-30, at 200,000 vertices / fanout 8. The last open row of item 3375's price
 
 ### WHY ORDER IS KEPT

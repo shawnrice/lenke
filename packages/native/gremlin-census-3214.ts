@@ -109,6 +109,77 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3378: census batch AV (ordering, unions, edge filters, projections, paths, side effects).
+  [
+    'AV1 hasLabel(Q).order().by(n, desc).limit(10).values(n)',
+    () => t(V(), hasLabel('Q'), order().by('n', Order.desc), limit(10), values('n')),
+  ],
+  [
+    'AV2 hasLabel(Q).out().order().by(k).limit(5).id()',
+    () => t(V(), hasLabel('Q'), out('E'), order().by('k'), limit(5), id()),
+  ],
+  [
+    'AV3 hasLabel(Q).union(out(), in()).dedup().count()',
+    () => t(V(), hasLabel('Q'), union(t(out('E')), t(in_('E'))), dedupe(), count()),
+  ],
+  [
+    'AV4 hasLabel(Q).has(k, lt(50)).outE().has(w, 3).inV().count()',
+    () => t(V(), hasLabel('Q'), has('k', lt(50)), outE('E'), has('w', 3), inV(), count()),
+  ],
+  [
+    'AV5 E().has(w, lt(2)).outV().dedup().count()',
+    () => t(E(), has('w', lt(2)), outV(), dedupe(), count()),
+  ],
+  [
+    'AV6 hasLabel(Q).out().has(k, within(1, 2, 3)).values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), has('k', within(1, 2, 3)), values('n'), sum()),
+  ],
+  [
+    'AV7 hasLabel(Q).coalesce(out().has(k, 3), in()).count()',
+    () => t(V(), hasLabel('Q'), coalesce(t(out('E'), has('k', 3)), t(in_('E'))), count()),
+  ],
+  [
+    'AV8 hasLabel(Q).project(a, b).by(out().count()).by(in().count()).select(a).sum()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('a', 'b')
+          .by(t(out('E'), count()))
+          .by(t(in_('E'), count())),
+        select('a'),
+        sum(),
+      ),
+  ],
+  ['AV9 hasLabel(Q).out().path().count()', () => t(V(), hasLabel('Q'), out('E'), path(), count())],
+  [
+    'AV10 hasLabel(Q).as(a).out().as(b).select(a, b).count()',
+    () => t(V(), hasLabel('Q'), as_('a'), out('E'), as_('b'), select('a', 'b'), count()),
+  ],
+  [
+    'AV11 hasLabel(Q).local(out().values(n).sum()).max()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), sum())), max()),
+  ],
+  [
+    'AV12 hasLabel(Q).out().values(k).groupCount().unfold().count()',
+    () => t(V(), hasLabel('Q'), out('E'), values('k'), groupCount(), unfold(), count()),
+  ],
+  [
+    'AV13 hasLabel(Q).out().tail(10).values(n)',
+    () => t(V(), hasLabel('Q'), out('E'), tail(10), values('n')),
+  ],
+  [
+    'AV14 hasLabel(Q).has(k, neq(3)).out().out().dedup().count()',
+    () => t(V(), hasLabel('Q'), has('k', neq(3)), out('E'), out('E'), dedupe(), count()),
+  ],
+  [
+    'AV15 V().has(n, lt(1000)).both().both().count()',
+    () => t(V(), has('n', lt(1000)), both('E'), both('E'), count()),
+  ],
+  [
+    'AV16 hasLabel(Q).out().valueMap(k, n).count()',
+    () => t(V(), hasLabel('Q'), out('E'), valueMap('k', 'n'), count()),
+  ],
   // Item 3370: census batch AU (loops and branches).
   [
     'AU1 hasLabel(Q).repeat(out().has(k, lt(50))).times(2).count()',
