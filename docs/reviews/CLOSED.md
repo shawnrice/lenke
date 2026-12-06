@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3428: SHIPPED, MODEST (~1.1-1.25x, TS GQL) — item 3304's two-key grouped hop resolves the start's per-`y` map once per start (not once per edge) and skips the binding write and the accumulator step when every aggregate is a `count(*)` tally. `MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.k AS y, count(*)` 148-161 ms -> 123-143; item 3427's gated form 17-22 -> 14; `max(b.n)` ~3% (151-159 against 161-167), at 200,000 vertices / fanout 8
+
+### WHERE THE TIME IS, AND WHY THE GAIN IS MODEST
+
+A profile of the ungated count puts most of it in `propOf` (the FAR key, read per edge) and the `properties` getter.
+Next come the walk's `byX.get(x)` / `byY.get(y)` lookups and the per-edge binding write and `stepAccs`.
+
+This item removes the per-edge `byX` lookup (`x` is the start's) and, for a count-only projection, the binding write
+and the step. It cannot remove the far-key read: it is one property read per edge either way. A per-vertex table of
+far keys would read the same number of properties (every far vertex once against every edge once, at fanout 2 into
+`Q`'s out-edges).
+
+### TEETH (the rung's 13 existing tests: `two-key-grouped-hop.test.ts` + `two-key-start-gate.test.ts`)
+
+| Mutant                                                                        | Failures |
+| ----------------------------------------------------------------------------- | -------- |
+| the per-start map stale across starts (declared once, outside the start loop) | 8        |
+| count-only forced on for a `max`                                              | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, THREE alternated rounds, load average ~1.5-2.3; arms asserted by `grep -c`)
+
+```text
+              CNT     MAX     GATED
+    PRE      160.7   167.2   16.6
+    POST     132.2   159.4   14.2
+    PRE      148.9   160.8   18.1
+    POST     143.1   158.7   13.6
+    PRE      147.8   164.8   21.6
+    POST     123.4   151.1   13.9
+```
+
+The count's arms do not overlap (PRE min 147.8, POST max 143.1). Under the ~10% line, so three rounds rather than two.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10440 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3427: SHIPPED (~3.5x, TS GQL) — item 3304's two-key grouped hop (`detectTwoKeyGroupedHop`) takes a WHERE reading only the START that cannot raise, LIFTED and tested once per start, and declines at run time to an index seek (`hopSeek`, item 3415's rule). Census R16 `MATCH (a:Q)-[:E]->(b) WHERE a.k < 10 RETURN a.k AS x, b.k AS y, count(*)` 50 ms -> 14-15, and its inline spelling 52-53 -> 14-15, at 200,000 vertices / fanout 8
 
 ### THE GAP
@@ -134165,7 +134201,7 @@ It compiles to `compilePredicate` + `predFor`, tested per start before the key r
 WHERE arrives as a clause WHERE through item 3390's lift. The closure returns `undefined`, the rung's existing
 run-time decline, when a gate is present and `hopSeek` narrows the start.
 
-STILL OPEN: the UNGATED two-key grouping (the control below) reads 141-169 ms. It was already admitted, and its own
+~~STILL OPEN~~ (item 3428 took ~1.15x; the far-key read per edge is the remaining floor): the UNGATED two-key grouping (the control below) reads 141-169 ms. It was already admitted, and its own
 cost is a separate lever, unpriced.
 
 ### TEETH (`two-key-start-gate.test.ts`, new, 6 tests; plus item 3304's 7)

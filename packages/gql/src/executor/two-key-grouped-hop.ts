@@ -156,6 +156,7 @@ export const detectTwoKeyGroupedHop = (
   const out = rel.direction === 'out';
   const name = start.label?.name;
   const farLabel = far.label;
+  const countOnly = accs.every((acc) => acc.kind === 'rows');
 
   return (graph: Graph, params: Params): Row[] | undefined => {
     const byX = new Map<unknown, Map<unknown, Slot>>();
@@ -182,6 +183,10 @@ export const detectTwoKeyGroupedHop = (
 
       binding.set(a, v);
 
+      // Item 3428: `x` is this START's, so its per-`y` map is resolved once per start (lazily, at the first passing
+      // edge, so a start with none still makes no entry), not once per edge.
+      let byY: Map<unknown, Slot> | undefined;
+
       for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
         const w = out ? e.to : e.from;
 
@@ -195,11 +200,13 @@ export const detectTwoKeyGroupedHop = (
           return undefined;
         }
 
-        let byY = byX.get(x);
-
         if (byY === undefined) {
-          byY = new Map();
-          byX.set(x, byY);
+          byY = byX.get(x);
+
+          if (byY === undefined) {
+            byY = new Map();
+            byX.set(x, byY);
+          }
         }
 
         let slot = byY.get(y);
@@ -211,8 +218,12 @@ export const detectTwoKeyGroupedHop = (
         }
 
         slot.n += 1;
-        binding.set(b, w);
-        stepAccs(accs, slot.state, env);
+
+        // Item 3428: only `count(*)` tallies (`rows`) need no binding and no step.
+        if (!countOnly) {
+          binding.set(b, w);
+          stepAccs(accs, slot.state, env);
+        }
       }
     }
 
