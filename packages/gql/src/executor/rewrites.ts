@@ -4140,6 +4140,53 @@ const starAsFarCount = (clauses: readonly Clause[]): RowsFn | null => {
 };
 
 /**
+ * Item 3430: `MATCH (a…) OPTIONAL MATCH (a)-[…]->…-(c) RETURN … ORDER BY … LIMIT k` as item 3426's chain page in its
+ * OPTIONAL mode: the single-node match and the optional chain merged into one pattern (the start keeps its label and
+ * WHERE), and a start with no chain contributing one null-padded row. Census R9 read 162 ms on the general path. An
+ * OPTIONAL MATCH WITH a WHERE declines: its placement is item 2638's open question (owner-pending).
+ */
+const optionalChainPage = (
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+): ReturnType<typeof detectChainStreamPage> => {
+  const [m, om, ret] = fast;
+
+  if (
+    fast.length !== 3 ||
+    m?.kind !== 'match' ||
+    m.optional ||
+    m.patterns.length !== 1 ||
+    m.patterns[0].segments.length !== 0 ||
+    m.patterns[0].pathVar !== undefined ||
+    om?.kind !== 'match' ||
+    !om.optional ||
+    om.where !== undefined ||
+    om.patterns.length !== 1 ||
+    ret?.kind !== 'return'
+  ) {
+    return null;
+  }
+
+  const [chain] = om.patterns;
+  const { start } = chain;
+  const outer = m.patterns[0].start;
+
+  if (
+    outer.variable === undefined ||
+    start.variable !== outer.variable ||
+    start.label !== undefined ||
+    (start.properties?.length ?? 0) > 0 ||
+    start.where !== undefined
+  ) {
+    return null;
+  }
+
+  const merged: Clause = { ...m, patterns: [{ ...chain, start: outer }] };
+
+  return detectChainStreamPage([merged, ret], [compileClause(merged), compiled[2]], true);
+};
+
+/**
  * Two `chainStarCount` entries kept in one helper so `compileLinear`'s chain stays under its complexity cap:
  *
  * - Item 3137: the one exception to `compileLinear`'s empty list for a repeated node variable — a chain closed on its
@@ -4166,6 +4213,8 @@ const extraStarCount = (
     detectHopStreamPage(fast, clauses) ??
     // Item 3426: the same page over a 2-3 hop chain from a gated start.
     detectChainStreamPage(fast, clauses) ??
+    // Item 3430: and over an OPTIONAL chain from a gated single-node match.
+    optionalChainPage(fast, clauses) ??
     // Item 3315: a grouped page keyed on the start, with only aggregates that cannot raise.
     detectHopGroupPage(fast, clauses) ??
     // Item 3321: a fixed chain's READ path variable, built straight from the walk.

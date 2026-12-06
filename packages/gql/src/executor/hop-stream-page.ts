@@ -345,6 +345,9 @@ const chainOk = (pattern: PathPattern): boolean => {
 export const detectChainStreamPage = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  // Item 3430: the chain is an OPTIONAL MATCH from the start (merged by `optionalChainPage` in `rewrites.ts`): a start
+  // with no chain contributes ONE row with every chain name null.
+  optional = false,
 ): ((graph: Graph, params: Params) => Row[]) | null => {
   const shape = twoClauseReturn(clauses, compiled);
   const m = shape?.first;
@@ -406,6 +409,7 @@ export const detectChainStreamPage = (
     sorts: proj.orderBy,
     cap: ((proj.skip as number | undefined) ?? 0) + (proj.limit as number),
     skip: (proj.skip as number | undefined) ?? 0,
+    optional,
   });
 };
 
@@ -430,9 +434,10 @@ const chainPage =
     readonly sorts: readonly { descending: boolean; nullsFirst?: boolean }[];
     readonly cap: number;
     readonly skip: number;
+    readonly optional: boolean;
   }) =>
   (graph: Graph, params: Params): Row[] => {
-    const { a, hops, startLabel, startGate, perRow, keyFns, farKeys, sorts, cap } = q;
+    const { a, hops, startLabel, startGate, perRow, keyFns, farKeys, sorts, cap, optional } = q;
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const width = keyFns.length;
@@ -451,15 +456,22 @@ const chainPage =
 
       return 0;
     };
-    const emit = (far: Vertex): void => {
+    let emitted = false;
+    const emit = (far: Vertex | null): void => {
       if (perRow !== undefined && asTruth(perRow(env)) !== true) {
         return;
       }
 
+      emitted = true;
+
       for (let i = 0; i < width; i += 1) {
         const key = farKeys[i];
 
-        buf[i] = key === undefined ? keyFns[i](env) : propOf(far, key);
+        if (key === undefined) {
+          buf[i] = keyFns[i](env);
+        } else {
+          buf[i] = far === null ? null : propOf(far, key);
+        }
       }
 
       if (window.length === cap && cmp(buf, window[cap - 1].keys) >= 0) {
@@ -523,7 +535,19 @@ const chainPage =
       }
 
       binding.set(a, v);
+      emitted = false;
       walk(v, 0);
+
+      // Item 3430: OPTIONAL — a start whose chain produced no row contributes one row with the chain names null.
+      if (optional && !emitted) {
+        for (const h of hops) {
+          if (h.variable !== undefined) {
+            binding.set(h.variable, null);
+          }
+        }
+
+        emit(null);
+      }
     }
 
     const rows: Row[] = [];

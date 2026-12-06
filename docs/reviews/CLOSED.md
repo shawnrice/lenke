@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3430: SHIPPED (~2.2x / ~2.7x, TS GQL) — `MATCH (a…) OPTIONAL MATCH (a)-[…]->…->(c) RETURN … ORDER BY … LIMIT k` through item 3426's chain page in an OPTIONAL mode (`optionalChainPage` merges the single-node match and the optional chain; a start with no chain contributes ONE null-padded row). Census R9 `MATCH (a:Q WHERE a.k < 10) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.n AS x, c.n AS y ORDER BY y DESC LIMIT 5` 139-140 ms -> 62-66; a mostly null-padded ascending page 27-31 -> 9-12, at 200,000 vertices / fanout 8
+
+### THE SEMANTICS
+
+`OPTIONAL MATCH` keeps every outer row. A start whose chain yields no row yields one row with the chain's names
+null. The page then ranks those null rows like any other: their keys are null and placed by the page's own NULLS rule
+(`compareSort`), and they tie with each other, which the ordering contract leaves free.
+
+The rung tracks per start whether any row was emitted (after the per-row filter). If none was, it binds every chain
+name to null and emits once.
+
+An OPTIONAL MATCH WITH a WHERE declines. Its placement (null-pad on a failing WHERE, or drop) is item 2638's
+OWNER-PENDING question, so the rung takes only the WHERE-less form, whose semantics are not in doubt.
+
+`optionalChainPage` (in `rewrites.ts`, for `compileClause`) admits `[non-optional single-node match, OPTIONAL single
+pattern starting at the bare outer variable, return]`. The outer start keeps its label and WHERE (the gate).
+Everything else is item 3426's admission.
+
+### TEETH (`optional-chain-page.test.ts`, new, 5 tests)
+
+The oracle is the same query with a TAUTOLOGICAL optional WHERE (`b IS NOT NULL OR b IS NULL`). The rung declines it,
+and it is true under either placement item 2638 asks about. Pages are compared under the ordering contract
+(`validPage`). The fixture has sparse `F` edges, so many starts are null-padded.
+
+- Three pages:
+  - an `E` chain, DESC;
+  - a mostly-null `F` chain, ASC (nulls last);
+  - `NULLS FIRST` on the middle node.
+- The optional-WHERE decline.
+- Non-vacuity: the page holds null-padded rows.
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| the null row never emitted           | 3        |
+| the emitted flag not reset per start | 1        |
+| the chain names not nulled           | 2        |
+| the optional flag dropped            | 3        |
+| an optional WHERE admitted           | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2.3-4.7; arms asserted by `grep -c`)
+
+```text
+              R9      ASC (mostly null-padded)  ctl (non-optional twin, item 3426's path)
+    PRE      139.0   31.3                      59.7
+    POST      61.7   12.4                      60.8
+    PRE      139.8   26.8                      61.2
+    POST      66.0    9.4                      61.8
+```
+
+This takes census batch R's last open row (item 3429's table).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10445 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3429: PRICED, NOT BUILT (TS GQL) — census R6 (`RETURN labels(b) AS l, count(*)`) and R13 (gated `count(DISTINCT b.k)`) are near their floors. GQL census batch R's state, with R9's OPTIONAL form the one real lever left
 
 ### R6, `MATCH (a:Q)-[:E]->(b) RETURN labels(b) AS l, count(*)`
@@ -134179,7 +134233,7 @@ re-priced.
 | R6 / R13                                       | near floor (this item)                                                                                                                               |
 | R1 / R2 / R5 / R7 / R8 / R10 / R12 / R14 / R15 | 9-26 ms, nothing to take                                                                                                                             |
 
-STILL OPEN: R9 itself, the OPTIONAL two-hop page (162 ms). It needs item 3426's chain page plus null-padded rows for
+~~STILL OPEN~~ (TAKEN by item 3430, 139 -> 64): R9 itself, the OPTIONAL two-hop page (162 ms). It needs item 3426's chain page plus null-padded rows for
 starts with no chain, and those take a null key under the page's NULLS placement.
 
 ## Item 3428: SHIPPED, MODEST (~1.1-1.25x, TS GQL) — item 3304's two-key grouped hop resolves the start's per-`y` map once per start (not once per edge) and skips the binding write and the accumulator step when every aggregate is a `count(*)` tally. `MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.k AS y, count(*)` 148-161 ms -> 123-143; item 3427's gated form 17-22 -> 14; `max(b.n)` ~3% (151-159 against 161-167), at 200,000 vertices / fanout 8
