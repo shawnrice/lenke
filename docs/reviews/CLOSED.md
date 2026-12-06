@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3429: PRICED, NOT BUILT (TS GQL) — census R6 (`RETURN labels(b) AS l, count(*)`) and R13 (gated `count(DISTINCT b.k)`) are near their floors. GQL census batch R's state, with R9's OPTIONAL form the one real lever left
+
+### R6, `MATCH (a:Q)-[:E]->(b) RETURN labels(b) AS l, count(*)`
+
+31-41 ms, against 16 for the `b:Q AS l` grouping. It already takes the far-keyed grouped level fold (`starGroups`,
+item 3195), which reads each far vertex ONCE, weighted by its walk count.
+
+A profile puts the rest in building a fresh `labels(b)` LIST per far vertex (`callGraphFn`) and interning it as a
+group key (`objectKeyInterner` / `valueKey`). A per-label-set memo would need label sets to be shared objects across
+vertices, which is not established. At most ~15 ms is on the table, so it is not built. Recorded so it is not
+re-priced.
+
+### R13, `MATCH (a:Q WHERE a.k < 30)-[:E]->(b) RETURN count(DISTINCT b.k)`
+
+23 ms, against 16 ungated and 20 for the gated DISTINCT rows (item 3413). It takes `chainFoldLevels`. Nothing to take.
+
+### BATCH R (opened at item 3422)
+
+| Row                                            | Status                                                                                                                                               |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R11 two-relationship sum                       | the first-relationship sum it exposed: 1,290 -> 200 (item 3422); linearity for R11 itself refuted (item 3423, 402 against `multiHopAggregate`'s 347) |
+| R4 `sum(COUNT { })`                            | 128 -> 19 (item 3425)                                                                                                                                |
+| R3 / far-filtered grouped counts               | 115 -> 77, `=` 84 -> 41 (item 3424)                                                                                                                  |
+| R9's non-optional twin                         | 156 -> 63; three hops 2.2 s -> 61 (item 3426)                                                                                                        |
+| R16 gated two-key                              | 50 -> 14 (item 3427); the ungated twin 152 -> 133 (item 3428)                                                                                        |
+| R6 / R13                                       | near floor (this item)                                                                                                                               |
+| R1 / R2 / R5 / R7 / R8 / R10 / R12 / R14 / R15 | 9-26 ms, nothing to take                                                                                                                             |
+
+STILL OPEN: R9 itself, the OPTIONAL two-hop page (162 ms). It needs item 3426's chain page plus null-padded rows for
+starts with no chain, and those take a null key under the page's NULLS placement.
+
 ## Item 3428: SHIPPED, MODEST (~1.1-1.25x, TS GQL) — item 3304's two-key grouped hop resolves the start's per-`y` map once per start (not once per edge) and skips the binding write and the accumulator step when every aggregate is a `count(*)` tally. `MATCH (a:Q)-[:E]->(b) RETURN a.k AS x, b.k AS y, count(*)` 148-161 ms -> 123-143; item 3427's gated form 17-22 -> 14; `max(b.n)` ~3% (151-159 against 161-167), at 200,000 vertices / fanout 8
 
 ### WHERE THE TIME IS, AND WHY THE GAIN IS MODEST
