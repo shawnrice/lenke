@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3408: SHIPPED (1.8x / 2.9x, TS GQL) — a grouped one-hop aggregate whose relationship carries an INLINE `WHERE` reaches the same rungs as its clause twin: `liftRelWheres` (rung-local, through `liftedRetry`, now generic over the lift) retries `detectEdgeFilteredGroupedAggregate` and `detectEdgeFilteredGroupedCount`. `MATCH (a:Q)-[e:E WHERE e.w <> 0]->(b) RETURN a.k, max(b.n)` 318-322 ms -> 173-177 (clause twin 176-181), and its `count(*)` twin 228 -> 76-78, at 200,000 vertices / fanout 8
+
+### HOW IT WAS FOUND
+
+Pricing census Q13 (`… WHERE e.w <> 0 RETURN a.k, max(b.n)`, clause spelling, 172 ms) against its spellings. The INLINE
+twin reached NO rung, in neither the grouped-aggregate slot nor the grouped-count slot. That made it 1.85x slower than
+the clause spelling for the max, and 2.9x for the count: this repo's named bug class.
+
+### WHY RUNG-LOCAL
+
+Item 3392 built a global `liftRelWhere` and REFUTED it, because the general matcher prunes an inline filter during
+expansion. So the lift runs only:
+
+- when the written form found no rung in these two slots;
+- for an aggregating return (`liftedClauses`, item 3395's guard);
+- for a WHERE that reads only its own relationship and cannot raise.
+
+`liftedRetry` is factored into `liftedClauses` + the retry, with the lift as a parameter (default: item 3395's
+middle-node lift).
+
+### TEETH (`inline-rel-grouped.test.ts`, new, 7 tests)
+
+- Four inline/clause pairs, each asserting the inline form fills EXACTLY its twin's slots, and equals both the twin
+  and the read-path-variable oracle (as multisets). The pairs:
+  - max;
+  - count;
+  - an inbound sum behind IS NULL;
+  - a mixed start + edge WHERE, where neither spelling has a rung and the two agree.
+- Declines (a cross-variable rel WHERE; a CAST that can raise), each answering or raising as the oracle does.
+- A row query is not lifted.
+- Non-vacuity.
+
+| Mutant                                      | Failures                                                                                            |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| the aggregate retry removed                 | 3                                                                                                   |
+| the count retry removed                     | 1                                                                                                   |
+| the lift drops the filter without moving it | 3                                                                                                   |
+| the raise guard dropped                     | 1                                                                                                   |
+| the own-variable guard dropped              | 0: the downstream rung's own WHERE-reads-only-the-relationship rule declines first; kept as defence |
+| the aggregating guard dropped               | 0: a COMPILE-cost guard (item 3395 measured it); neither slot's rungs answer a row query            |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; each arm asserted by `grep -c`)
+
+```text
+              IM (inline max)  IC (inline count)  ctl (clause max, unchanged)
+    PRE      321.8            228.0              176.5
+    POST     173.3             76.2              175.9
+    PRE      317.7            228.5              176.6
+    POST     177.2             78.0              180.8
+```
+
+STILL OPEN (Q13 itself): the clause `max(b.n)` behind an edge filter reads ~175 against 52 unfiltered and 78 for the
+filtered `count(*)`. `detectEdgeFilteredGroupedAggregate` steps generic accumulators per edge. `max(e.w)` grouped
+reads 262.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10368 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3407: SHIPPED (~43x / ~27x, TS GQL) — item 2997's MIDDLE-node fold (`detectChainMiddleFold`) takes a WHERE reading only the START, as a per-start keep on its prefix walk (`startOnlyGate` -> `levelWalk`'s `startKeep`). Census Q14 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT b)` 657-665 ms -> 15, and `… WHERE a.k < 50 RETURN sum(b.n)` 576-593 -> 21, at 200,000 vertices / fanout 8 (census batch Q, new)
 
 ### HOW IT WAS FOUND

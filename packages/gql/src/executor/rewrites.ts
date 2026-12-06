@@ -102,6 +102,7 @@ import { detectEdgeExistsCount } from './edge-exists-distinct.js';
 import { detectEdgeExistsDistinct } from './edge-exists-distinct.js';
 import {
   detectEdgeFilteredGroupedAggregate,
+  detectEdgeFilteredGroupedCount,
   groupedHopOrEdgeFiltered,
 } from './edge-filtered-grouped-count.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
@@ -3892,6 +3893,49 @@ const liftMiddleWheres = (m: Clause): Clause => {
   };
 };
 
+/**
+ * Item 3408: each RELATIONSHIP's inline `WHERE` moved into the clause `WHERE`, under `liftMiddleWheres`'s guards (it
+ * reads only its own variable and cannot raise). RUNG-LOCAL ONLY, through `liftedRetry`: item 3392 built this as a
+ * global clause-level lift and REFUTED it, because the general matcher prunes an inline filter during expansion.
+ */
+const liftRelWheres = (m: Clause): Clause => {
+  if (m.kind !== 'match' || m.patterns.length !== 1) {
+    return m;
+  }
+
+  const [pattern] = m.patterns;
+  const lifted: Expr[] = [];
+  const segments = pattern.segments.map((seg) => {
+    const { rel } = seg;
+
+    if (
+      rel.where === undefined ||
+      rel.variable === undefined ||
+      rel.quantifier !== undefined ||
+      !predicateCannotRaise(rel.where) ||
+      ![...freePredicateVars(rel.where)].every((name) => name === rel.variable)
+    ) {
+      return seg;
+    }
+
+    lifted.push(rel.where);
+
+    return { ...seg, rel: { ...rel, where: undefined } };
+  });
+
+  if (lifted.length === 0) {
+    return m;
+  }
+
+  const items = m.where === undefined ? lifted : [m.where, ...lifted];
+
+  return {
+    ...m,
+    patterns: [{ ...pattern, segments }],
+    where: items.length === 1 ? items[0] : { kind: 'and', items },
+  };
+};
+
 const starAsFarCount = (clauses: readonly Clause[]): RowsFn | null => {
   const [written, ret] = clauses;
   const m = written === undefined ? written : liftMiddleWheres(written);
@@ -4063,11 +4107,11 @@ const chainFoldLevelsOf = (fast: readonly Clause[], clauses: readonly CClause[])
  * slot's rungs are level folds, so the lifted form never reaches the general matcher (whose slow spelling it is: item
  * 3394). `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN sum(c.n)` read 198 ms against the clause spelling's 17.
  */
-const liftedRetry = (
-  detect: (fast: readonly Clause[], compiled: readonly CClause[]) => RowsFn | null,
+const liftedClauses = (
   fast: readonly Clause[],
   compiled: readonly CClause[],
-): RowsFn | null => {
+  lift: (m: Clause) => Clause,
+): Clause[] | null => {
   const [m, ret] = fast;
   const [, cret] = compiled;
 
@@ -4083,15 +4127,44 @@ const liftedRetry = (
     return null;
   }
 
-  const lifted = liftMiddleWheres(m);
+  const lifted = lift(m);
 
-  if (lifted === m) {
-    return null;
-  }
+  return lifted === m ? null : [lifted, ret];
+};
 
-  const both = [lifted, ret];
+const liftedRetry = <F>(
+  detect: (fast: readonly Clause[], compiled: readonly CClause[]) => F | null,
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+  // Item 3408: which inline WHEREs move (default: the middle nodes', item 3395).
+  lift: (m: Clause) => Clause = liftMiddleWheres,
+): F | null => {
+  const both = liftedClauses(fast, compiled, lift);
 
-  return detect(both, both.map(compileClause));
+  return both === null ? null : detect(both, both.map(compileClause));
+};
+
+/**
+ * Item 3408: the grouped one-hop rungs again over the clause list with each INLINE relationship WHERE in the clause
+ * WHERE (`liftRelWheres`), only when the written form found none: `MATCH (a:Q)-[e:E WHERE e.w <> 0]->(b) RETURN a.k,
+ * max(b.n)` reached NO rung (319 ms, the clause twin 172), and its `count(*)` twin neither.
+ */
+const inlineRelGroupedAggregate = (
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+): ReturnType<typeof detectEdgeFilteredGroupedAggregate> =>
+  detectEdgeFilteredGroupedAggregate(fast, compiled) ??
+  liftedRetry(detectEdgeFilteredGroupedAggregate, fast, compiled, liftRelWheres);
+
+const inlineRelGroupCount = (
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+  open: boolean,
+): ReturnType<typeof groupedHopOrEdgeFiltered> => {
+  const written = groupedHopOrEdgeFiltered(fast, open);
+  const both = written === null && open ? liftedClauses(fast, compiled, liftRelWheres) : null;
+
+  return both === null ? written : detectEdgeFilteredGroupedCount(both);
 };
 
 /** Item 3045's far-keyed grouped level fold, one hop and up. */
@@ -4289,9 +4362,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       : null;
   // Item 3286: a relationship-only clause `WHERE` the aggregate rung refuses takes the edge-filtered walk.
   const groupedHopAggregate =
-    farGroupedFold === null
-      ? (hopAggregateRaw ?? detectEdgeFilteredGroupedAggregate(fast, clauses))
-      : null;
+    farGroupedFold === null ? (hopAggregateRaw ?? inlineRelGroupedAggregate(fast, clauses)) : null;
   // A cross-end `WHERE` already declines `distinctCount` at compile time — `distinctShape` requires
   // `whereReadsOnly(where, keyedVar)` — so the shapes where `hopAggregate`'s EXECUTION-TIME decline
   // could hand the query to an index seek on the end it does not drive are exactly the shapes where
@@ -4317,7 +4388,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     groupCountShortcut: detectGroupedNodeCount(fast),
     // Item 3046: a far-keyed one-hop count the level fold admits takes the fold (it reads each far vertex's walk
     // count once); the per-start degree walk keeps every shape the fold declines (a start key, a node key, ...).
-    groupHopShortcut: groupedHopOrEdgeFiltered(fast, farGroupedFold === null),
+    groupHopShortcut: inlineRelGroupCount(fast, clauses, farGroupedFold === null),
     reachShortcut: detectReachableShortcut(fast, clauses),
     // Item 3105: a one-hop ORDERED page off the level walk first; a decline falls through to the edge-row rung.
     hopProjection: orRows(detectHop1LevelPage(fast, clauses), detectHopProjection(fast, clauses)),
