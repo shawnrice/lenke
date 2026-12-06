@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3382: SHIPPED (4.6-11x, TS Gremlin) + a START-GATE SCREEN of the walk rungs — three rungs in `degree-where-count.ts` take vertex gates on the starts through one helper, `gatedHops` (item 3377's `startGatesOf` with its index-seek guard, plus the start test to `denseWeights` / `walkWeights`). Results at 200,000 vertices / fanout 8: the walked `where` count `hasLabel(Q).has(k, lt(50)).out(E).where(out(E).has(k, 3)).count()` 301-309 ms -> 27-29; `degreeWhereReduce`'s `….out(E).where(out(E)).values(n).sum()` 153-156 -> 34; `hopFilterWalk`'s `….out(E).not(out(E)).count()` 144-151 -> 24-26
+
+### THE SCREEN (one process, median of 3, ungated vs `has(k, lt(50))`-gated after `hasLabel(Q)`)
+
+Items 3374-3381 took start gates rung by rung. This screen asked which rungs still refuse one:
+
+```text
+    shape                                              ungated   gated
+    out.properties.count                                   9.0   106.5   11.8x  propertyCountWalk
+    out.local(out.limit(2)).count                         18.9   361.2   19.1x  localLimitCountWalk
+    as(a).out.where(neq(a)).count                         15.0    76.3    5.1x  tagNeqCount
+    out.choose(has(k),out,in).count                       37.4   457.3   12.2x  chooseArmCount
+    out.not(out).count                                    21.7   152.0    7.0x  hopFilterWalk          <- this item
+    out.where(out.has(k,3)).count                         24.7   303.0   12.3x  the walked where count <- this item
+    out.where(out).values(n).sum                          30.3   156.0    5.2x  degreeWhereReduce      <- this item
+    out.choose(has(k),constant(1),constant(2)).sum        12.3   128.7   10.4x  chooseConstantSum
+    coalesce(out,in).values(n).max                        16.1    48.5    3.0x  coalesceHopReduce
+    optional(out).count                                   10.7    31.3    2.9x  optionalFilteredCount?
+    out.optional(out).count                               12.2   393.8   32.2x
+    out.out.groupCount.by(k)                              32.1    44.1    1.4x  (item 3377, in noise)
+    out.local(out.values(n).sum).sum                      16.6    17.6    1.1x  (taken)
+    local(both.count).sum                                 18.2    18.9    1.0x  (taken)
+```
+
+THE OPEN ROWS ARE THE NEXT ITEMS. Each is the same pattern; `gatedHops` is the helper to reuse.
+
+Making `headOf` parse gates for every rung at once was considered and REJECTED. A rung that reads `head.next` but forgets
+the start test would silently DROP the filter: a wrong answer, not a slow one. So each rung opts in, with its own tests.
+
+### TEETH (`hop-filter-start-gates.test.ts`, new, 73 tests)
+
+- Two heads × five gate forms × seven tails covering all three rungs, against the `identity()`-before-the-gates oracle
+  (asserted to decline). The tails:
+  - two `where` counts;
+  - two `where … values` reducers;
+  - `not`, `and` and `or`.
+- Non-vacuity on the count and sum tails. A `max` can legitimately agree, since the maximal reached vertex is also
+  reached from a gated start.
+- The `walkWeights` fallback for each rung.
+- The indexed gate declines on every tail.
+
+One tail was rewritten: `where(out().has(k))` became `has(k, 2)`. `has(k)` builds `hasKey`, which the walked `where`
+never read, ungated included (checked).
+
+| Mutant                                    | Failures     |
+| ----------------------------------------- | ------------ |
+| the helper drops the start test           | 59           |
+| `denseWeights` drops it at site 1 / 2 / 3 | 13 / 29 / 20 |
+| `walkWeights` drops it at each site       | 1 each       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                       | PRE          | POST       |
+| --------------------------- | ------------ | ---------- |
+| gW gated where count        | 309.2, 300.6 | 28.7, 27.3 |
+| uW ungated where count      | 25.2, 26.0   | 24.4, 23.1 |
+| gR gated where-values sum   | 156.0, 152.5 | 33.6, 33.7 |
+| uR ungated where-values sum | 27.3, 26.9   | 31.0, 25.5 |
+| gN gated not count          | 143.7, 150.7 | 24.1, 26.0 |
+| uN ungated not count        | 18.9, 18.9   | 19.5, 18.8 |
+
+uR's 31.0 is one reading; the second round is 25.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9918 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3381: SHIPPED (2.2-8.7x, TS Gremlin) — item 3265 / 3333's `edgeFilterWalkCount` takes vertex GATES on the starts (item 3377's `startGatesOf`, now exported, with its index-seek guard), on the zero-hop `startEdgeCount` and the walked path (`denseWeights` gains an optional start test; `walkWeights` already had one): census AV4 `hasLabel(Q).has(k, lt(50)).outE(E).has(w, 3).inV().count()` 73-74 ms -> 33.2-33.3, and the one-hop `….out(E).outE(E).has(w, 3).count()` 698-714 -> 81-83, at 200,000 vertices / fanout 8. Closes census batch AV
 
 ### TEETH (`edge-filter-start-gates.test.ts`, new, 64 tests)

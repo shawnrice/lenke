@@ -19,7 +19,7 @@ import { coalesceHopReduce } from './coalesce-hop-reduce.js';
 import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import { denseWeights } from './dense-weights.js';
 import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
-import { hopsOf, walkWeights } from './element-group-count.js';
+import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { seekWorthTaking } from './index-seed.js';
 import { localLimitCountWalk } from './local-limit-count-walk.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
@@ -582,6 +582,25 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
  */
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
 
+/**
+ * Item 3382: the hop chain between the head and `to`, after any vertex GATES on the starts (item 3377's `startGatesOf`,
+ * which declines an index-seekable gate, so the generic path seeks it), and the gates as one start test. `hops` is
+ * `undefined` when the rung must decline. Before this, a gate after the head ended the hop parse: at 200,000 vertices /
+ * fanout 8, `hasLabel(Q).has(k, lt(50)).out().where(out().has(k, 3)).count()` read 303 ms against the ungated 25.
+ */
+const gatedHops = (
+  plan: Plan,
+  next: number,
+  to: number,
+  graph: Graph,
+): { hops: ReturnType<typeof hopsOf>; startTest: ((v: Vertex) => boolean) | undefined } => {
+  const start = startGatesOf(plan, next, graph);
+
+  return start === undefined
+    ? { hops: undefined, startTest: undefined }
+    : { hops: hopsOf(plan, start.from, to), startTest: start.startTest };
+};
+
 const degreeWhereReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
@@ -601,17 +620,19 @@ const degreeWhereReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
     return undefined;
   }
 
-  const hops = hopsOf(plan, head.next, steps.length - 3);
+  // Item 3382: vertex GATES on the starts too (`gatedHops`).
+  const { hops, startTest } = gatedHops(plan, head.next, steps.length - 3, graph);
   const test = hops === undefined ? undefined : vertexTestOf(filter.plan, graph);
 
   if (hops === undefined || test === undefined) {
     return undefined;
   }
 
-  const dense = denseWeights(graph, head.label, hops);
+  const dense = denseWeights(graph, head.label, hops, undefined, startTest);
   const vtx: Vertex[] = [];
   const kept: number[] = [];
-  const pairs = dense === undefined ? walkWeights(graph, head.label, hops) : denseEntries(dense);
+  const pairs =
+    dense === undefined ? walkWeights(graph, head.label, hops, startTest) : denseEntries(dense);
 
   for (const [v, w] of pairs) {
     if (test(v) === true) {
@@ -662,7 +683,8 @@ const hopFilterWalk = (plan: Plan, graph: Graph): unknown[] | undefined => {
     return undefined;
   }
 
-  const hops = hopsOf(plan, head.next, at);
+  // Item 3382: vertex GATES on the starts too (`gatedHops`).
+  const { hops, startTest } = gatedHops(plan, head.next, at, graph);
   const parsed = hops === undefined ? undefined : filterTests(filter, graph);
 
   if (hops === undefined || parsed === undefined) {
@@ -674,8 +696,9 @@ const hopFilterWalk = (plan: Plan, graph: Graph): unknown[] | undefined => {
     tests.length === 1
       ? (v: Vertex): boolean => tests[0](v) === want
       : (v: Vertex): boolean => tests.every((t) => t(v) === want);
-  const dense = denseWeights(graph, head.label, hops);
-  const pairs = dense === undefined ? walkWeights(graph, head.label, hops) : denseEntries(dense);
+  const dense = denseWeights(graph, head.label, hops, undefined, startTest);
+  const pairs =
+    dense === undefined ? walkWeights(graph, head.label, hops, startTest) : denseEntries(dense);
 
   if (!reduce) {
     let total = 0;
@@ -750,7 +773,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     return undefined;
   }
 
-  const hops = hopsOf(plan, head.next, steps.length - 2);
+  // Item 3382: vertex GATES on the starts too (`gatedHops`).
+  const { hops, startTest } = gatedHops(plan, head.next, steps.length - 2, graph);
   const test = hops === undefined ? undefined : vertexTestOf(filter.plan, graph);
 
   if (hops === undefined || test === undefined) {
@@ -758,7 +782,7 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
   }
 
   let total = 0;
-  const dense = denseWeights(graph, head.label, hops);
+  const dense = denseWeights(graph, head.label, hops, undefined, startTest);
 
   if (dense !== undefined) {
     const { vtx, ways } = dense;
@@ -778,7 +802,7 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     return [total];
   }
 
-  for (const [v, w] of walkWeights(graph, head.label, hops)) {
+  for (const [v, w] of walkWeights(graph, head.label, hops, startTest)) {
     if (test(v) === true) {
       total += w;
     }
