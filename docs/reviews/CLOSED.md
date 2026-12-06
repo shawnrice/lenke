@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3377: SHIPPED (2-11x, TS Gremlin) — `elementGroupCount` takes vertex GATES on the starts (`startGatesOf`, between the head and the first hop), skipped in place in `denseOrderedArrays` and `walkWeights` so the remaining starts keep their first-seen order (the groupCount's key order reads it), with the index-seek guard of items 3374-3376: `hasLabel(Q).has(k, lt(50)).out(E).groupCount().by(k)` 49-51 ms -> 23-26, `….out(E).out(E).groupCount()` 582-621 -> 51-57, `….out(E).label().groupCount()` 96-98 -> 28-30, at 200,000 vertices / fanout 8. The last open row of item 3375's price
+
+### WHY ORDER IS KEPT
+
+`walkWeights` / `denseOrderedArrays` build each level in FIRST-SEEN order from the start list, and the tally emits keys
+in the first-seen order of reached vertices. The generic path never makes a traverser for a start that fails a gate. So
+dropping that start from the start loop, in place, gives the same first-seen sequence at every level.
+
+### TEETH (`group-count-start-gates.test.ts`, new, 43 tests; answers compared as ORDERED entry lists)
+
+- Two heads (`V()`, `V().hasLabel(P)`) × five gate forms × four tails, against the `identity()`-before-the-gates oracle
+  (asserted to decline). The gate forms:
+  - `has(lt)` and `hasNot`;
+  - `hasLabel(R)`;
+  - `hasKey.has(lt)`;
+  - `not(has(lt))`.
+- The four tails:
+  - unkeyed `out()`;
+  - `out().out().by(k)`;
+  - `in().label()`;
+  - `both().by(T.label)`.
+- A route pin with non-vacuity.
+- The `walkWeights` FALLBACK: one two-type edge plus an untyped hop refuse the dense tables. This test was added after
+  that mutant survived the first suite.
+- The indexed gate declines and answers the same.
+
+| Mutant                       | Failures                            |
+| ---------------------------- | ----------------------------------- |
+| dense ignores the start test | 34                                  |
+| `walkWeights` ignores it     | 0 before the fallback test, 1 after |
+| the seek guard removed       | 1                                   |
+
+### MEASURED (one process per arm, median of 5, two rounds)
+
+```text
+                                           PRE           POST
+    gated out.groupCount().by(k)           51.1  48.9    23.2 26.1
+    gated out.out.groupCount()            620.5 581.5    51.2 56.8
+    gated out.label.groupCount()           95.7  98.0    28.1 29.6
+```
+
+The UNGATED control `hasLabel(Q).out(E).groupCount().by(k)` was re-measured on its own: three order-alternated rounds,
+median of 11 after 3 warm-up.
+
+| Arm  | Readings                                  |
+| ---- | ----------------------------------------- |
+| PRE  | 22.7, 22.7, 21.8                          |
+| POST | 22.9, 24.7, 24.1 (p25 22.0 / 24.0 / 21.4) |
+
+That is at most ~5%, inside the ~10% noise floor. If it is real, it is the per-start `startTest === undefined` check, and
+it is not chased here.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9701 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3376: SHIPPED (~27x, TS Gremlin) — `zeroHopWhereCount`'s filter chain (`filterTests`) takes a bare vertex GATE beside its `where` / `filter` / `not` / `and` / `or` filters, unless an index can seek it: `hasLabel(Q).has(k, lt(50)).where(out(E).out(E).has(k, 3)).count()` 542 ms -> 19.9, and the one-hop twin to 22.6, at 200,000 vertices / fanout 8. The open row item 3375 recorded
 
 ### THE CHANGE

@@ -19,9 +19,11 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { seekWorthTaking } from './index-seed.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { tallyWeightedGroupCount, tallyWeightedGroupCountIndexed } from './projection.js';
 import { labelOf, NO_VALUE } from './runtime.js';
+import { vertexGateOf } from './vertex-gate.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 type VertexHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] };
@@ -59,11 +61,15 @@ export const walkWeights = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],
+  // Item 3377: a test on the STARTS (start gates); a failing start carries no walks.
+  startTest?: (v: Vertex) => boolean,
 ): Map<Vertex, number> => {
   let level = new Map<Vertex, number>();
 
   for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
-    level.set(v, 1);
+    if (startTest === undefined || startTest(v)) {
+      level.set(v, 1);
+    }
   }
 
   for (const { kind, labels } of hops) {
@@ -101,6 +107,8 @@ const denseOrderedArrays = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],
+  // Item 3377: a test on the starts, skipped in place, so the remaining starts keep their first-seen order.
+  startTest?: (v: Vertex) => boolean,
 ): DenseWeights | undefined => {
   if (hops.some((h) => h.labels.length !== 1 && graph.multiTypeEdgeCount !== 0)) {
     return undefined;
@@ -120,7 +128,7 @@ const denseOrderedArrays = (
   for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
     const slot = slotOf.get(v);
 
-    if (slot !== undefined && ways[slot] === 0) {
+    if (slot !== undefined && ways[slot] === 0 && (startTest === undefined || startTest(v))) {
       ways[slot] = 1;
       seen.push(slot);
     }
@@ -159,8 +167,9 @@ const denseOrderedWeights = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],
+  startTest?: (v: Vertex) => boolean,
 ): Iterable<[Vertex, number]> | undefined => {
-  const dense = denseOrderedArrays(graph, label, hops);
+  const dense = denseOrderedArrays(graph, label, hops, startTest);
 
   if (dense === undefined) {
     return undefined;
@@ -182,6 +191,39 @@ export const orderedWalkWeights = (
   hops: readonly VertexHop[],
 ): Iterable<readonly [Vertex, number]> =>
   denseOrderedWeights(graph, label, hops) ?? walkWeights(graph, label, hops);
+
+/**
+ * Item 3377: the vertex GATES on the starts (between the head and the first hop) as one test, and the index of the first
+ * step after them; `undefined` when an index can seek a gate (items 3374 / 3375), so the generic path seeks it. A
+ * skipped start leaves the rest in first-seen order, which a `groupCount`'s key order reads.
+ * `hasLabel(Q).has(k, lt(50)).out().groupCount().by(k)` read 49 ms against the ungated 26.
+ */
+const startGatesOf = (
+  plan: Plan,
+  head: number,
+  graph: Graph,
+): { from: number; startTest: ((v: Vertex) => boolean) | undefined } | undefined => {
+  const gates: ((v: Vertex) => boolean)[] = [];
+  let from = head;
+
+  for (
+    let gate = vertexGateOf(plan.steps[from]);
+    gate !== undefined;
+    gate = vertexGateOf(plan.steps[from])
+  ) {
+    if (seekWorthTaking(plan.steps[from], graph.vertexPropertyIndex, graph.verticesById.size)) {
+      return undefined;
+    }
+
+    gates.push(gate);
+    from += 1;
+  }
+
+  return {
+    from,
+    startTest: gates.length === 0 ? undefined : (v: Vertex) => gates.every((g) => g(v)),
+  };
+};
 
 export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const head = headOf(plan.steps);
@@ -212,7 +254,14 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
     return undefined;
   }
 
-  const hops = hopsOf(plan, head.next, plan.steps.length - (labelStep ? 2 : 1));
+  const start = startGatesOf(plan, head.next, graph);
+
+  if (start === undefined) {
+    return undefined;
+  }
+
+  const { from, startTest } = start;
+  const hops = hopsOf(plan, from, plan.steps.length - (labelStep ? 2 : 1));
 
   if (hops === undefined) {
     return undefined;
@@ -221,7 +270,7 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
   // Item 3123: the KEYED tally straight off the dense arrays: no generator and no pair array per reached vertex
   // (two nested generators were ~25 ms of `out().out().groupCount().by(k)`'s 110).
   const keyed = key !== undefined || byLabel || labelStep;
-  const dense = keyed ? denseOrderedArrays(graph, head.label, hops) : undefined;
+  const dense = keyed ? denseOrderedArrays(graph, head.label, hops, startTest) : undefined;
 
   if (dense !== undefined && keyed) {
     const { vtx, seen, ways } = dense;
@@ -248,7 +297,8 @@ export const elementGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
   }
 
   const weights =
-    denseOrderedWeights(graph, head.label, hops) ?? walkWeights(graph, head.label, hops);
+    denseOrderedWeights(graph, head.label, hops, startTest) ??
+    walkWeights(graph, head.label, hops, startTest);
 
   return [tallyWeightedGroupCount(key === undefined ? weights : keyedWeights(weights, key))];
 };
