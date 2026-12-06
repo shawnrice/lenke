@@ -5,15 +5,16 @@
  * keeps or drops every walk reaching a vertex together, so filtering the WEIGHT is filtering those walks. The count is
  * the sum of the last level's weights, checked safe.
  *
- * Only where a gate sits between hops: gates after the LAST hop alone are the existing end-filtered routes', and a
- * gate before the first hop declines (the starts are the head's). Only where the dense tables are sound (`denseWeights`
+ * Only where a gate sits between hops: gates after the LAST hop alone are the existing end-filtered routes'. A gate
+ * before the first hop is a START gate (item 3385), applied to the initial weights unless an index can seek it. Only
+ * where the dense tables are sound (`denseWeights`
  * declines otherwise). `out().hasKey(n).out().hasKey(n).count()` — item 3291's rewritten `select(a,b).by(n).count()` —
  * read ~540 ms (200,000 vertices / fanout 8).
  */
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
-import type { hopsOf } from './element-group-count.js';
+import { startGatesOf, type hopsOf } from './element-group-count.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
 type Hops = NonNullable<ReturnType<typeof hopsOf>>;
@@ -23,6 +24,7 @@ type DenseWeights = (
   label: string | undefined,
   hops: Hops,
   gates?: readonly (Gate | undefined)[],
+  startTest?: Gate,
 ) => { vtx: readonly Vertex[]; ways: Float64Array } | undefined;
 
 const andGates = (gs: readonly Gate[]): Gate | undefined => {
@@ -46,12 +48,21 @@ export const gatedWalkCount = (
     return undefined;
   }
 
+  // Item 3385: vertex GATES on the starts (item 3377's `startGatesOf`, declining an index-seekable one), as the
+  // initial weights' test. `hasLabel(Q).has(k, lt(50)).out(E).has(k).out(E).count()` read 312 ms at 200,000 vertices
+  // / fanout 8, against the ungated 12 (and item 3371's `union` spelling of a `choose` reaches here per branch).
+  const start = startGatesOf(plan, head.next, graph);
+
+  if (start === undefined) {
+    return undefined;
+  }
+
   const hops: { kind: 'out' | 'in' | 'both'; labels: readonly string[] }[] = [];
   const gates: Gate[][] = [];
   // Item 3335: the hop a `hasLabel` gate last followed (an end-only label gate keeps item 3134's label mask).
   let lastLabelGateHop = -1;
 
-  for (let i = head.next; i < steps.length - 1; i += 1) {
+  for (let i = start.from; i < steps.length - 1; i += 1) {
     const step = steps[i];
 
     if (
@@ -90,7 +101,7 @@ export const gatedWalkCount = (
     return undefined;
   }
 
-  const dense = denseWeights(graph, head.label, hops, gates.map(andGates));
+  const dense = denseWeights(graph, head.label, hops, gates.map(andGates), start.startTest);
 
   if (dense === undefined) {
     return undefined;

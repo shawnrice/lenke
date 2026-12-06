@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3385: SHIPPED (~13-20x, TS Gremlin) — item 3292's `gatedWalkCount` (a vertex gate BETWEEN hops) takes vertex GATES on the starts too (item 3377's `startGatesOf`, with the index-seek guard), as `denseWeights`' start test. This was the real refusal behind item 3382's 457 ms `choose` row: `hasLabel(Q).has(k, lt(50)).out(E).choose(has(k), out(E), in(E)).count()` 456-463 ms -> 33.6-35.1, and its branch `….out(E).has(k).out(E).count()` 312-323 -> 16.0-16.6, at 200,000 vertices / fanout 8
+
+### FINDING THE RUNG
+
+Item 3384 found the `choose` row never reaches `chooseArmCount`: item 3371 rewrites it into
+`union(has(k).out(E), hasNot(k).in(E))`, and the union-count route counts each branch as its own chain.
+
+Pricing those branches found the refusal one level down. A chain with BOTH a start gate and a gate between hops:
+
+| Chain                          | Gated | Ungated |
+| ------------------------------ | ----- | ------- |
+| `….out().has(k).out().count()` | 312   | 12      |
+| `….out().out().count()`        | 7.7   | 7.1     |
+
+`hopChainCount` takes start filters but no mid gate. `gatedWalkCount` takes mid gates but declined a start gate: its
+header said so ("a gate before the first hop declines"), and that line is now corrected.
+
+### TEETH (`gated-walk-start-gates.test.ts`, new, 33 tests)
+
+- Two heads × five gate forms × three mid-gated chains, against the `identity()`-before-the-gates oracle (asserted to
+  decline). The chains end with a `hasLabel` gate after the last hop.
+- Non-vacuity.
+- END TO END: the start-gated `choose(has(k), out, in)` for every gate form, against its oracle.
+- The indexed gate declines and answers the same.
+
+| Mutant                 | Failures |
+| ---------------------- | -------- |
+| the start test dropped | 30       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                                        | PRE          | POST       |
+| -------------------------------------------- | ------------ | ---------- |
+| gC gated `out.choose(has(k), out, in).count` | 462.7, 456.5 | 35.1, 33.6 |
+| uC ungated, the same                         | 23.6, 23.8   | 23.0, 23.8 |
+| gH gated `out.has(k).out.count`              | 323.3, 312.1 | 16.6, 16.0 |
+| uH ungated, the same                         | 12.3, 12.1   | 12.3, 12.1 |
+
+STILL OPEN from item 3382's screen:
+
+| Rung                    | Gated | Ungated |
+| ----------------------- | ----- | ------- |
+| `localLimitCountWalk`   | 361   | 19      |
+| `chooseConstantSum`     | 129   | 12      |
+| `propertyCountWalk`     | 107   | 9       |
+| `tagNeqCount`           | 76    | 15      |
+| `coalesceHopReduce`     | 49    | 16      |
+| `optionalFilteredCount` | 31    | 11      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 10056 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3384: SHIPPED (~8.5x, TS Gremlin) — item 3258's `chooseArmCount` takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard) on its zero-hop path (each passing start once) and its walked paths (`denseWeights` / `walkWeights` with the start test): `hasLabel(Q).has(k, lt(50)).out(E).choose(hasNot(k), constant(1), values(k)).count()` 124-126 ms -> 14.4-15.3, at 200,000 vertices / fanout 8. ITEM 3382'S SCREEN ROW FOR THIS RUNG WAS THE WRONG SHAPE, so its 457 ms is still OPEN, elsewhere
 
 ### THE SCREEN ROW IS NOT THIS RUNG'S
