@@ -494,6 +494,16 @@ type DegreeHop = { readonly kind: 'out' | 'in' | 'both'; readonly labels: readon
 
 const degreeHops = new WeakMap<Plan, DegreeHop | null>();
 
+/** Item 3355: the vertex hop whose count each hop or edge step equals. */
+const DEGREE_KIND: Readonly<Record<string, DegreeHop['kind'] | undefined>> = {
+  out: 'out',
+  outE: 'out',
+  in: 'in',
+  inE: 'in',
+  both: 'both',
+  bothE: 'both',
+};
+
 /**
  * The hop of a sub-plan that is EXACTLY `out|in|both(labels).count()`, or `undefined` (item 2988). Memoized per plan:
  * `evalBy` asks once per element, and the answer is a property of the plan.
@@ -504,12 +514,16 @@ const degreeHopOf = (plan: Plan): DegreeHop | undefined => {
   if (hop === undefined) {
     const [first, second] = plan.steps;
 
+    // Item 3355: `outE|inE|bothE(labels).count()` too — each kept edge is one traverser either way, and `bothE()`
+    // meets a self-loop from both sides exactly as `both()` does (item 3059's equivalence, `edgeHopAsVertexHop`).
+    const kind = first === undefined ? undefined : DEGREE_KIND[first.kind];
+
     hop =
       plan.steps.length === 2 &&
-      (first.kind === 'out' || first.kind === 'in' || first.kind === 'both') &&
+      kind !== undefined &&
       second.kind === 'count' &&
       (second.scope ?? 'global') === 'global'
-        ? { kind: first.kind, labels: first.labels }
+        ? { kind, labels: (first as { labels: readonly string[] }).labels }
         : null;
     degreeHops.set(plan, hop);
   }

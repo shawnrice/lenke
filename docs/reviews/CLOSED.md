@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3355: SHIPPED (~3x warm, ~2x cold, TS Gremlin) + Gremlin write census AS — a DEGREE sub-plan over an EDGE step (`outE|inE|bothE(T).count()`) is item 2988's bucket-size degree (`DEGREE_KIND` in `degreeHopOf`), and `property(k, <degree>)` reads it (`vertexDegreeOf` in `propertyStep`) instead of running the sub-plan per element: `hasLabel(Q).property(z, outE(E).count())` 74.5-76.6 ms -> 19.6-28.1 warm (cold 90.8 -> 42.8-44.8), at 200,000 vertices / fanout 8. Census row AS3
+
+### THE CHANGE
+
+| Piece                                                      | Before                                   | After                       |
+| ---------------------------------------------------------- | ---------------------------------------- | --------------------------- |
+| `degreeHopOf` (feeds `evalBy`'s `by`, `local` and `where`) | accepted only `out\|in\|both(T).count()` | also the edge-step forms    |
+| `propertyStep`                                             | ran a traversal value per element        | asks `vertexDegreeOf` first |
+
+The edge-step forms count the same thing: each kept edge is one traverser either way, and `bothE()` meets a self-loop
+from both sides exactly as `both()` does. That is item 3059's equivalence, which already rewrites a trailing edge step
+before a global `count()`.
+
+`vertexDegreeOf` still declines in three cases, and the sub-plan runs then:
+
+- a non-vertex (an edge frontier);
+- an unsound bucket sum (an unlabelled or multi-label hop on a graph with a two-type edge, item 2987's rule);
+- any other plan.
+
+### TEETH (`degree-edge-step.test.ts`, new, 34 tests)
+
+- Eight hops × the plain and two-type-edge graphs, through all three consumers, each against an oracle with `identity()`
+  between the hop and the count (off the degree shape). The consumers:
+  - `property(d, …)`, reading back every vertex's value;
+  - `project(d).by(…)`;
+  - `where(… .is(gt(1)))`.
+- Hops covered: `outE(E)`, `inE(E)`, `bothE(E)`, `bothE()`, `outE(E,F)`, `out(E)`, `in()`, `both(F)`.
+- A route pin: `vertexDegreeOf` accepts each form, and refuses the oracle form.
+- Non-vacuity checks:
+  - the degrees vary;
+  - v0's self-loop counts twice under `bothE`;
+  - an EDGE frontier still runs the sub-plan.
+
+| Mutant                             | Failures                                            |
+| ---------------------------------- | --------------------------------------------------- |
+| `outE` read as `in`                | 6                                                   |
+| `bothE` read as `out`              | 7                                                   |
+| the edge steps not admitted        | 1 (the route pin)                                   |
+| the multi-type guard dropped       | 3                                                   |
+| `propertyStep` ignoring the degree | 0: ROUTE-ONLY (the sub-plan answers the same value) |
+
+The last survivor is route-only: the census A/B below is that path's instrument. A helper-level pin cannot see a bypass
+inside the step body.
+
+### MEASURED (write census rows alone; warm median of 3 / cold; two rounds; PRE = HEAD's runtime.ts + mutation.ts)
+
+```text
+                                                  PRE warm / cold         POST warm / cold
+    AS3 property(z, outE().count())               74.5/90.8  76.6/90.8    28.1/44.8  19.6/42.8
+    AS1 property(z, 1) (ctl)                      12.5/22.9  13.0/28.7    13.1/25.9  10.7/24.7
+    AS10 property(z, constant(3)) traversal (ctl) 15.7/29.9  14.8/30.4    15.2/37.0  15.1/31.1
+```
+
+### CENSUS AS (`packages/native/gremlin-write-census-3355.ts`, new; a row may carry an untimed reset)
+
+```text
+    AS4 outE(E).property(w2, 2) over 533k edges 220 · AS3 91 -> 22 (here) · AS6 addE(G).from(a).to(a) x20k 54
+    · AS5 properties(z).drop() 34 · AS7 E().hasLabel(G).drop() x20k 25 · AS10 22 · AS8 addV x20k 21
+    · AS9 V().hasLabel(T).drop() x20k 15 · AS2 property(z, values(n)) 14 · AS1 13
+```
+
+Gremlin writes run well under their GQL twins: AS4 at 220 against GQL AR4's 365. Gremlin has no MATCH materialization,
+and a bare step has no auto-commit transaction.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10183 / 0; gremlin 9452 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3354: CLOSED, NOT BUILT (TS GQL / core) — census row AR10 (`MATCH (a:Q) WHERE a.n < 60000 INSERT (a)-[:G {x: 1}]->(a)`, 20,000 edges) is the API's own insert cost plus ~1.5 µs per edge of statement overhead; GQL write census AR is CLOSED with it
 
 ### PRICED AGAINST THE API (node; the G edges deleted before each of 7 reps; median / min; two rounds)

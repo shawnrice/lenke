@@ -20,6 +20,7 @@ import {
   propertyOwner,
   type RunContext,
   type Traverser,
+  vertexDegreeOf,
 } from './runtime.js';
 import { applySource } from './sources.js';
 
@@ -168,6 +169,10 @@ export const propertyStep = function* (
   ctx: RunContext,
 ): Iterable<Traverser<unknown>> {
   const asPlan = isPlan(value) ? value : undefined;
+  // Item 3355: a DEGREE value (`property(k, outE(T).count())`) reads the vertex's adjacency buckets instead of running
+  // the sub-plan per element (item 2988's `hopDegree`); `undefined` for any other plan, a non-vertex, or an unsound
+  // bucket sum, and the sub-plan runs then.
+  const degree = asPlan === undefined ? undefined : vertexDegreeOf(asPlan, graph);
 
   for (const t of stream) {
     const el = t.value;
@@ -179,7 +184,11 @@ export const propertyStep = function* (
 
     let v = value;
 
-    if (asPlan) {
+    const d = degree?.(el);
+
+    if (d !== undefined) {
+      v = d;
+    } else if (asPlan) {
       // A traversal value re-evaluates per element, rooted at the CURRENT
       // traverser (preserving tags, so it can `select(...)` an outer label —
       // matching native `sub_vals(&t)`). Its first output is the value; no
