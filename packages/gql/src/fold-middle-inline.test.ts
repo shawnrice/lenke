@@ -73,7 +73,12 @@ describe('an inline MIDDLE-node WHERE in the chain fold slot (item 3395)', () =>
     const text = shape.replace('{p}', '');
 
     test(text, () => {
-      expect(query(g, text)).toEqual(query(g, shape.replace('{p}', 'p = ')));
+      expect(query(g, text)).toEqual(
+        query(
+          g,
+          shape.replace('{p}', 'p = ').replace(' RETURN', ' WHERE path_length(p) > 0 RETURN'),
+        ),
+      );
       expect(linear(text).chainFoldLevels).not.toBeNull();
       expect(linear(text).chainFoldLevels?.(g, {})).toEqual(query(g, text));
     });

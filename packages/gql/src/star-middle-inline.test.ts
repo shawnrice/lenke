@@ -3,7 +3,8 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3394: `starAsFarCount` (item 3098) takes a MIDDLE node's own element `WHERE` as the clause `WHERE` it already
  * folds, when the predicate cannot raise and reads only that node. The lift is LOCAL to the rung (a global pass
- * regressed the general matcher 35-300x). ORACLE: the same query with a PATH VARIABLE bound, which every chain fold
+ * regressed the general matcher 35-300x). ORACLE: the same query with a PATH VARIABLE bound and READ (`path_length(p) > 0`; an unread `p` is dropped by `dropUnreadPathVar` and the fold
+ * would answer the oracle too, item 3398) bound, which every chain fold
  * refuses, so the general path answers.
  */
 import { Graph } from '@lenke/core';
@@ -73,7 +74,12 @@ describe('an inline MIDDLE-node WHERE under count(*) (item 3394)', () => {
     const text = shape.replace('{p}', '');
 
     test(text, () => {
-      expect(query(g, text)).toEqual(query(g, shape.replace('{p}', 'p = ')));
+      expect(query(g, text)).toEqual(
+        query(
+          g,
+          shape.replace('{p}', 'p = ').replace(' RETURN', ' WHERE path_length(p) > 0 RETURN'),
+        ),
+      );
       expect(linear(text).chainStarCount?.(g, {})).toEqual(query(g, text));
     });
   }

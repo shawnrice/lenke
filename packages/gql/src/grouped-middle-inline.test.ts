@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 
 /**
  * Item 3396: the far-keyed grouped level fold (item 3045's `farGroupedFold`) retries with each MIDDLE node's element
- * `WHERE` lifted into the clause `WHERE` (item 3395's local retry). ORACLE: the same query with a PATH VARIABLE, which
+ * `WHERE` lifted into the clause `WHERE` (item 3395's local retry). ORACLE: the same query with a PATH VARIABLE bound and READ (`path_length(p) > 0`; an unread `p` is dropped by `dropUnreadPathVar` and the fold
+ * would answer the oracle too, item 3398), which
  * every chain fold refuses. Rows compare as a multiset: group order is unspecified.
  */
 import { Graph } from '@lenke/core';
@@ -74,7 +75,14 @@ describe('an inline MIDDLE-node WHERE in the far-keyed grouped fold (item 3396)'
     const text = shape.replace('{p}', '');
 
     test(text, () => {
-      expect(canon(query(g, text))).toEqual(canon(query(g, shape.replace('{p}', 'p = '))));
+      expect(canon(query(g, text))).toEqual(
+        canon(
+          query(
+            g,
+            shape.replace('{p}', 'p = ').replace(' RETURN', ' WHERE path_length(p) > 0 RETURN'),
+          ),
+        ),
+      );
       expect(linear(text).chainGroupedFoldLevels).not.toBeNull();
       expect(canon(linear(text).chainGroupedFoldLevels?.(g, {}) ?? [])).toEqual(
         canon(query(g, text)),

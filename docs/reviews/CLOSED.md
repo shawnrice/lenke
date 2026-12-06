@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3398: SHIPPED (5-25x, TS GQL) + a TEST-ORACLE HOLE FIXED in items 3394-3396 — `detectChainStarCount`'s endpoint comparison (item 2972, `WHERE a <> c` / `a = c`) takes conjuncts reading only the START (`endpointWithStart`, new module `endpoint-compare.ts`), gating BOTH the walk counts (`levelWalk`'s start keep) and the closed-walk adjustment (`endpointAdjust`'s `{ op, keep }`). Results at 200,000 vertices / fanout 8: `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[:E]->(c) WHERE a <> c RETURN count(*)` 170-173 ms -> 30-33; three hops 1464-1540 -> 62
+
+THE ADJUSTMENT MUST SEE THE GATE TOO. The count is Σ walks − Σ closed walks per start. A gate only on the walks would
+subtract the closed walks of starts it dropped. Two mutants pin each half separately.
+
+`chain-fold-levels.ts` hit its line cap again, so the endpoint parse moved to `endpoint-compare.ts`. `endpointAdjust`
+took `keep` inside its `op` argument (`'eq' | 'neq' | { op, keep }`) to stay under the parameter limit.
+
+### THE ORACLE HOLE (items 3394, 3395, 3396 AND THIS ONE)
+
+`MATCH p = …` with `p` UNREAD is NOT a general-path oracle. `dropUnreadPathVar` removes the unread `p`, and the fold
+answers the "oracle" too. Found here: a mutant ignoring the start keep moved the oracle WITH the query (37 -> 96), so
+the answer check compared the rung with itself.
+
+The oracle now READS `p` (`… AND / WHERE path_length(p) > 0`), which no fold takes. It was re-verified to hold 37
+under the mutant. `length()` is not GQL; `PATH_LENGTH` is ISO's.
+
+The same oracle was in items 3394-3396's tests, which were changed in this commit. Their mutants had been caught by
+ROUTE pins, never by the answer check. With the real oracle, the "lifted conjunct dropped" mutant now fails 13 of
+their tests.
+
+### TEETH (`chain-endpoint-start.test.ts`, new, 8 tests)
+
+- Four shapes against the real oracle. The shapes:
+  - `<>` with a start `<`;
+  - `=` with a start `>`;
+  - three hops `c <> a` with IS NOT NULL;
+  - three hops `=` with two start conjuncts.
+- The fixture has self-loops, a 2-cycle and a 3-cycle.
+- The `chainStarCount` slot answers the `<>` shapes. The `=` shapes are reopened as open chains upstream (item 3137's
+  route) and stay correct.
+- A DETECTOR-level route pin. The slot is filled by later rungs too, so a refusing mutant survived the slot pin.
+- The inline spelling (item 3390's lift).
+- Non-vacuity on the closed-walk count.
+- Two declines (a second endpoint comparison; a middle conjunct), each still answering.
+
+| Mutant                          | Failures                                 |
+| ------------------------------- | ---------------------------------------- |
+| the walk ignores the keep       | 3                                        |
+| the adjustment ignores the keep | 3                                        |
+| start conjuncts refused         | 0 on the slot pin, 1 on the detector pin |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; PRE = HEAD without `endpoint-compare.ts`)
+
+```text
+              GN (2 hops)  G3 (3 hops)  ctl (ungated a <> c)
+    PRE       170.2        1464.4       24.3
+    POST       33.4          61.6       26.8
+    PRE       173.2        1540.4       25.6
+    POST       30.2          61.6       24.8
+```
+
+STILL OPEN: census P13 (`(a)-[:E]->(b) WHERE b <> a`, one hop, 90-110 ms). The ungated one-hop is 70 against the
+plain count's 7, so the one-hop endpoint comparison has no rung at all.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10319 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3397: SHIPPED (~3.2x, TS GQL) — `detectOptionalHopCount` (items 559 / 2146) takes the FAR node's inline map / inline `WHERE` as a per-neighbour gate (`inlinePredOf` + `sideOfVertexGated`; the counter-only closed form stays off with a gate): census P12 `MATCH (a:Q WHERE a.k < 50) OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(*)` 103-108 ms -> 33.6-33.8, and its ungated twin 225-232 -> 65-73, at 200,000 vertices / fanout 8
 
 ### WHY THE GATE IS THE RUNG'S OWN ARITHMETIC

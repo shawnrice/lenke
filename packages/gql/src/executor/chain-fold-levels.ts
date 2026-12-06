@@ -15,6 +15,7 @@ import {
   walkToLastSegment,
 } from './edge-segment-walk.js';
 import { endKeyIds } from './end-key-ids.js';
+import { endpointCompareOf, endpointWithStart } from './endpoint-compare.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
@@ -303,38 +304,6 @@ export const openClosedChainClauses = (clauses: readonly Clause[]): Clause[] | n
   return changed && !repeatsNodeVariable(opened) ? opened : null;
 };
 
-const endpointCompareOf = (
-  m: Clause,
-  startVar: string | undefined,
-  farVar: string | undefined,
-): 'eq' | 'neq' | undefined | null => {
-  const where = m.kind === 'match' ? m.where : undefined;
-
-  if (where === undefined) {
-    return undefined;
-  }
-
-  if (
-    startVar === undefined ||
-    farVar === undefined ||
-    startVar === farVar ||
-    where.kind !== 'compare' ||
-    (where.op !== '<>' && where.op !== '=') ||
-    where.left.kind !== 'var' ||
-    where.right.kind !== 'var'
-  ) {
-    return null;
-  }
-
-  const names = new Set([where.left.name, where.right.name]);
-
-  if (names.size !== 2 || !names.has(startVar) || !names.has(farVar)) {
-    return null;
-  }
-
-  return where.op === '<>' ? 'neq' : 'eq';
-};
-
 /**
  * `WHERE start <> far` / `start = far` over a chain's walk counts `u` (item 2972): a walk's far vertex EQUALS its
  * start exactly when the walk is CLOSED, so per start `s` the closed walks at `s` are subtracted (`neq`) or are the
@@ -348,14 +317,21 @@ const endpointAdjust = (
   startLabel: string | undefined,
   u: Float64Array,
   order: readonly Vertex[],
-  op: 'eq' | 'neq',
+  // Item 3398: or `{ op, keep }` — only the starts a start gate KEEPS contribute closed walks (`u` already excludes the
+  // rest).
+  adjust: 'eq' | 'neq' | Readonly<{ op: 'eq' | 'neq'; keep: (v: Vertex) => boolean }>,
 ): Float64Array => {
+  const op = typeof adjust === 'string' ? adjust : adjust.op;
+  const keep = typeof adjust === 'string' ? undefined : adjust.keep;
   // Item 3033: closed walks met from the last hop's side (`closed-walks.ts`), not enumerated in full.
   const closed = closedWalkCounts(graph, levels, startLabel);
   const out = op === 'neq' ? u : new Float64Array(u.length);
 
   for (let s = 0; s < order.length; s += 1) {
-    if (startLabel !== undefined && !order[s].labelSet.has(startLabel)) {
+    if (
+      (startLabel !== undefined && !order[s].labelSet.has(startLabel)) ||
+      (keep !== undefined && !keep(order[s]))
+    ) {
       continue;
     }
 
@@ -445,15 +421,19 @@ export const detectChainStarCount = (
 
   const { first: m, ret, cret } = twoClause;
   // Item 2972: a `WHERE start <> far` / `start = far` is read off the walk counts; any other `WHERE` declines below.
+  // Item 3398: ANDed with conjuncts reading only the start, which gate the starts.
   const bare = chainShapeOf(withoutWhere(m));
-  const endpoint =
+  const split =
     bare === null
       ? null
-      : endpointCompareOf(
+      : endpointWithStart(
           m,
           bare.pattern.start.variable,
           bare.pattern.segments.at(-1)?.node.variable,
         );
+  const endpoint = split === null ? null : split.endpoint;
+  const startGate = split?.startGate;
+  const startVar = bare?.pattern.start.variable;
 
   /*
    * **TWO SEGMENTS MINIMUM, AND ONE SEGMENT WAS TRIED AND REFUTED (item 2088).** `hopall`
@@ -534,7 +514,7 @@ export const detectChainStarCount = (
 
   const outName = proj.items[0].name;
 
-  return (graph: Graph) => {
+  return (graph: Graph, params: Params) => {
     /*
      * **AN EXECUTION-TIME DECLINE, AND IT IS WHAT MAKES THIS SAFE TO PUT ABOVE `countShortcut`.**
      * Vacuity is a property of the GRAPH, not of the query, so it cannot be decided when this rung is
@@ -561,10 +541,18 @@ export const detectChainStarCount = (
       return undefined;
     }
 
-    const walked = levelWalk(graph, levels, startLabel);
+    const keep = startKeepOf(startGate, startVar, params, graph);
+    const walked = levelWalk(graph, levels, startLabel, keep);
     const u =
       endpoint === 'eq' || endpoint === 'neq'
-        ? endpointAdjust(graph, levels, startLabel, walked.u, walked.order, endpoint)
+        ? endpointAdjust(
+            graph,
+            levels,
+            startLabel,
+            walked.u,
+            walked.order,
+            keep === undefined ? endpoint : { op: endpoint, keep },
+          )
         : walked.u;
     let total = 0;
 
