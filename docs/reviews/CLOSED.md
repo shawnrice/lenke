@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3387: SHIPPED (~8-9x, TS Gremlin) — item 3225's `chooseArmSum` takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard) on its dense, zero-hop and ordered-walk paths; `orderedWalkWeights` gains an optional start test that it passes to both builders. Results at 200,000 vertices / fanout 8: `hasLabel(Q).has(k, lt(50)).out(E).choose(has(k), constant(1), constant(2)).sum()` 124-128 ms -> 13-16; `….choose(has(k), values(n), constant(0)).sum()` 131 -> 14-16
+
+Item 3382's screen named `chooseConstantSum` for this row. That rung is ZERO-HOP only, and its gated zero-hop form
+already reads 6 ms through another route. The probe here asked each rung directly: `chooseArmSum` answers the ungated
+hop forms and declined the gated ones.
+
+### TEETH (`choose-arm-sum-start-gates.test.ts`, new, 45 tests)
+
+- Two heads × five gate forms × four tails, against the `identity()`-before-the-gates oracle (asserted to decline). The
+  tails:
+  - zero-hop constant arms;
+  - one-hop constant arms;
+  - one-hop `values(n)` / `constant(0)`;
+  - two-hop `constant(5)` / `values(k)`.
+- Non-vacuity on every tail.
+- The ordered-walk fallback (a two-type edge plus an untyped hop).
+- Every start gated out sums to `[null]`, as the generic sum of nothing.
+- The indexed gate declines and answers the same.
+- `orderedWalkWeights`' dense-ordered arm is pinned DIRECTLY against `walkWeights`, as explained below.
+
+| Mutant                                       | Failures                       |
+| -------------------------------------------- | ------------------------------ |
+| dense drops the start test                   | 30                             |
+| zero-hop drops it                            | 11                             |
+| the ordered-walk call site drops it          | 1                              |
+| `orderedWalkWeights`' walk fallback drops it | 1                              |
+| its dense-ordered arm drops it               | 0, then 1 after the direct pin |
+
+The dense-ordered survivor was UNREACHABLE from this caller. `chooseArmSum` reaches `orderedWalkWeights` only after
+`denseWeights` declines, under the same multi-type condition that makes `denseOrderedArrays` decline. The helper is
+exported, so the direct pin keeps a future caller honest.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                                                       | PRE          | POST       |
+| ----------------------------------------------------------- | ------------ | ---------- |
+| gK gated `out.choose(has(k), constant(1), constant(2)).sum` | 128.3, 123.9 | 13.0, 16.0 |
+| uK ungated, the same                                        | 13.6, 12.7   | 13.3, 13.3 |
+| gV gated `out.choose(has(k), values(n), constant(0)).sum`   | 130.8, 130.8 | 16.0, 13.9 |
+| uV ungated, the same                                        | 14.1, 13.6   | 13.3, 13.1 |
+
+STILL OPEN from item 3382's screen:
+
+| Rung                    | Gated | Ungated |
+| ----------------------- | ----- | ------- |
+| `tagNeqCount`           | 76    | 15      |
+| `coalesceHopReduce`     | 49    | 16      |
+| `optionalFilteredCount` | 31    | 11      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 10145 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3386: SHIPPED (~10-17x, TS Gremlin) — two per-vertex walk rungs take vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard), through `denseWeights` / `walkWeights`' start test: `localLimitCountWalk` (item 3290) `hasLabel(Q).has(k, lt(50)).out(E).local(out(E).limit(2)).count()` 358-361 ms -> 21-22, and `propertyCountWalk` (item 3284) `….out(E).properties().count()` 100-103 -> 9.7-10.6, at 200,000 vertices / fanout 8
 
 The two rungs had IDENTICAL head / hop parsing (`at === head.next ? undefined : hopsOf(plan, head.next, at)`), and both

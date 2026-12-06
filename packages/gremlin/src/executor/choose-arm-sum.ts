@@ -22,7 +22,7 @@ import type { Plan, Step } from '../ast.js';
  */
 import { testAsGates } from './choose-arm-count.js';
 import { denseWeights } from './dense-weights.js';
-import { hopsOf, orderedWalkWeights } from './element-group-count.js';
+import { hopsOf, orderedWalkWeights, startGatesOf } from './element-group-count.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
 type Arm = { readonly constant: number } | { readonly key: string };
@@ -98,7 +98,17 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
   }
 
   const hopEnd = steps.length - 2;
-  const hops = head.next === hopEnd ? [] : hopsOf(plan, head.next, hopEnd);
+  // Item 3387: vertex GATES on the starts (item 3377's `startGatesOf`, declining an index-seekable one).
+  // `hasLabel(Q).has(k, lt(50)).out(E).choose(has(k), constant(1), constant(2)).sum()` read 138 ms at 200,000
+  // vertices / fanout 8, against the ungated 12.
+  const start = startGatesOf(plan, head.next, graph);
+
+  if (start === undefined) {
+    return undefined;
+  }
+
+  const { from, startTest } = start;
+  const hops = from === hopEnd ? [] : hopsOf(plan, from, hopEnd);
   const yes = armOf(choose.thenPlan);
   const no = armOf(choose.elsePlan);
   const gates = gatesOf(choose.test);
@@ -130,7 +140,8 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
   // Item 3347: the UNORDERED dense walk weights (`denseWeights`), read straight off the arrays: no first-seen list, no
   // generator and no `[vertex, ways]` pair per reached vertex. The sum is exact over safe integers, so any order gives
   // the same total; a decline anywhere declines the whole sum.
-  const dense = hops.length === 0 ? undefined : denseWeights(graph, head.label, hops);
+  const dense =
+    hops.length === 0 ? undefined : denseWeights(graph, head.label, hops, undefined, startTest);
 
   if (dense !== undefined) {
     const { vtx, ways } = dense;
@@ -147,10 +158,12 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
       hops.length === 0
         ? (function* () {
             for (const v of starts) {
-              yield [v, 1] as const;
+              if (startTest === undefined || startTest(v)) {
+                yield [v, 1] as const;
+              }
             }
           })()
-        : orderedWalkWeights(graph, head.label, hops);
+        : orderedWalkWeights(graph, head.label, hops, startTest);
 
     for (const [v, ways] of weights) {
       if (!add(v, ways)) {

@@ -189,8 +189,10 @@ export const orderedWalkWeights = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],
+  // Item 3387: a test on the starts (start gates), skipped in place.
+  startTest?: (v: Vertex) => boolean,
 ): Iterable<readonly [Vertex, number]> =>
-  denseOrderedWeights(graph, label, hops) ?? walkWeights(graph, label, hops);
+  denseOrderedWeights(graph, label, hops, startTest) ?? walkWeights(graph, label, hops, startTest);
 
 /**
  * Item 3377: the vertex GATES on the starts (between the head and the first hop) as one test, and the index of the first
