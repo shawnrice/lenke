@@ -4051,6 +4051,42 @@ const chainFoldLevelsOf = (fast: readonly Clause[], clauses: readonly CClause[])
   // Item 3012: several far-node aggregates in one RETURN, over one walk; item 3190: a short trail's `sum(b.k)`.
   laterChainFolds(fast, clauses);
 
+/**
+ * Item 3395: the `chainFoldLevels` slot again, over the clause list with each MIDDLE node's element `WHERE` moved into
+ * the clause `WHERE` (item 3394's `liftMiddleWheres`, its guards) — ONLY when the slot declined the written form. The
+ * slot's rungs are level folds, so the lifted form never reaches the general matcher (whose slow spelling it is: item
+ * 3394). `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN sum(c.n)` read 198 ms against the clause spelling's 17.
+ */
+const liftedChainFoldLevels = (
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const [m, ret] = fast;
+  const [, cret] = compiled;
+
+  // Only for an AGGREGATING return (the slot's folds answer nothing else), so a row query never pays the extra lift and
+  // compile: a row projection read 15.5-15.8 -> 17.2-18.9 ms without this guard.
+  if (
+    fast.length !== 2 ||
+    m === undefined ||
+    ret === undefined ||
+    cret?.kind !== 'return' ||
+    !cret.projection.aggregating
+  ) {
+    return null;
+  }
+
+  const lifted = liftMiddleWheres(m);
+
+  if (lifted === m) {
+    return null;
+  }
+
+  const both = [lifted, ret];
+
+  return chainFoldLevelsOf(both, both.map(compileClause));
+};
+
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
 const declineAsUndefined = (
   rung: RowsFn | null,
@@ -4155,7 +4191,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    */
   // Item 2973: the edge-variable chain shares this slot (both fall through on `null`); it needs two segments or more,
   // so the one-hop edge aggregates this slot's being set would hand away from `hopAggregate` are not admitted.
-  const chainFoldLevels = chainFoldLevelsOf(fast, clauses);
+  const chainFoldLevels = chainFoldLevelsOf(fast, clauses) ?? liftedChainFoldLevels(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   /*
    * Item 3045: the far-keyed grouped level fold now takes a ONE-hop shape even where `groupedHopAggregate` would answer

@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3395: SHIPPED (~12x, TS GQL) — the `chainFoldLevels` slot retries, when it declined the written form and the RETURN aggregates, a clause list with each MIDDLE node's element `WHERE` moved into the clause `WHERE` (`liftedChainFoldLevels`, item 3394's local `liftMiddleWheres` and its guards; both clauses recompiled from the lifted AST). Results at 200,000 vertices / fanout 8: `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN sum(c.n)` 196-201 ms -> 13.8-17.4; `count(DISTINCT c)` 209-222 -> 17.4-17.6; `max(c.n)` ~200 -> 16.3
+
+### SCOPE: THE ONE SLOT, AND ONLY FOR AN AGGREGATE
+
+The slot's rungs are level folds, so the lifted form never reaches the general matcher (item 3394's reason). The FIRST
+version retried for any RETURN, and the rows control (a row projection behind a selective start, which no fold takes)
+read 15.5-15.8 -> 17.2-18.9: the extra lift-and-compile. Gating the retry on `cret.projection.aggregating` put it back
+flat. Three rounds, median of 11 after 3 warm-ups:
+
+| Arm  | Median           | p25              |
+| ---- | ---------------- | ---------------- |
+| PRE  | 17.0, 14.8, 15.4 | 14.5, 12.4, 13.9 |
+| POST | 16.1, 15.2, 15.0 | 15.3, 13.6, 15.0 |
+
+STILL OPEN: the GROUPED far fold behind an inline middle filter (`RETURN c.k, count(*)`: 184 against the clause
+spelling's 15). Its slot (`chainGroupedFoldLevels`) composes many rungs around `chainGroupedLevels` / `farGroupedFold`
+and would need the same opt-in retry.
+
+### TEETH (`fold-middle-inline.test.ts`, new, 7 tests)
+
+- Five aggregates against the path-variable oracle (`MATCH p = …`), each asserting the `chainFoldLevels` slot answers
+  and equals the query. The aggregates:
+  - `sum`;
+  - `min` over IS NOT NULL;
+  - `max` over `<>`;
+  - `count(DISTINCT c)`;
+  - a three-hop `count(c.n)` with an inline start and two inline middles.
+- Declines a raising CAST (which still raises) and a cross-variable predicate.
+- Non-vacuity.
+
+| Mutant                                          | Failures             |
+| ----------------------------------------------- | -------------------- |
+| the fallback removed                            | 5                    |
+| the aggregating guard inverted                  | 5                    |
+| the raise guard removed                         | 2                    |
+| the lifted list compiled from the written match | 0 (equivalent today) |
+
+The compile mutant is EQUIVALENT TODAY: these detectors read only the compiled RETURN (`cret`), never the compiled
+MATCH. The consistent recompile stays, because a detector that reads the compiled match would otherwise see the filter
+twice or not at all.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; before the aggregating guard)
+
+```text
+              S (sum)  D (distinct)  R (rows)  X (fall-through)  ctl (clause sum)
+    PRE      197.2    208.5         15.8      43.2              15.4
+    POST      16.5     17.6         18.9      42.3              16.1
+    PRE      200.8    221.7         15.5      42.4              18.2
+    POST      17.4     17.4         17.2      42.1              15.8
+```
+
+R's POST, the cost the guard then removed, is re-measured above.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10297 / 0; gremlin 10220 / 0 (no gremlin change);
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3394: SHIPPED (~11-38x, TS GQL) + a GLOBAL middle-node lift REFUTED twice — `starAsFarCount` (item 3098, a `count(*)` whose `WHERE` reads a MIDDLE node, folded as `count(<far>)`) moves a middle node's own element `WHERE` into the clause `WHERE` LOCALLY (`liftMiddleWheres`), under item 3390's guards: the predicate cannot raise and reads only that node. Census P2 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b WHERE b.k IS NOT NULL)-[:E]->(c) RETURN count(*)` 680-686 ms -> 17.9-18.7, and the middle-only inline form 192-198 -> 17-18, at 200,000 vertices / fanout 8
 
 ### WHY LOCAL: TWO GLOBAL LIFTS PRICED AND REFUSED
