@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3447: SHIPPED (~140x, TS GQL) — in the `chainStarCount` slot, item 3393's `EXISTS` chain count is consulted BEFORE the pair-predicate rung, which took an `EXISTS` on one end beside a conjunct on the other as a per-(start, far) predicate and ran the subquery per PAIR. `MATCH (a)-[:E]->(x)-[:E]->(c) WHERE NOT EXISTS { (a)-[:F]->() } AND c.k = 3 RETURN count(*)` 1,658-1,665 ms -> 11-12, at 200,000 vertices / fanout 8 (item 3445's STILL OPEN line)
+
+### HOW IT WAS FOUND
+
+Item 3445 recorded this shape as declined by both orientations. That was WRONG. A probe showed the detector ACCEPTS it
+(reversed, item 3445's retry), and the rung alone answers in 10-13 ms warm, yet the slot took 1.25-1.7 s.
+
+Calling every earlier detector in the slot's `??` chain found `detectChainPairPredicateCount` accepting it first. This
+is the repo's rung-precedence pattern ("a broader rung above starves a willing one").
+
+The move is ORDER ONLY. Item 3393's rung admits only `EXISTS`-conjunct shapes, so no other query changes route, and
+its own run-time decline (an unsafe-integer total) leaves the slot as before.
+
+### TEETH, AND THE LIMIT OF THEM
+
+`exists-start-gate.test.ts` gains this shape (its oracle now closes the `false OR` before `AND` as well as `RETURN`) against the `false OR EXISTS` oracle. The reorder itself is
+ANSWER-EQUIVALENT: both rungs are correct, and the pair rung is only slow. So a mutant restoring the old order cannot
+fail an answer test. The evidence is the A/B below and the probe above, as for items 3098 and 3393's own placements.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.3-1.9; arms asserted by `grep -c`)
+
+```text
+              NE        pair (a.k < c.k; stays on the pair rung)   P9 (item 3393's far-gated shape)
+    PRE      1658.0    86.4                                       25.3
+    POST       11.3    88.3                                       26.0
+    PRE      1665.0    90.4                                       24.9
+    POST       12.1    89.7                                       26.3
+```
+
+ALSO PRICED THIS TICK, no change:
+
+- bT10 (`EXISTS` with a far property) reads 38.6 ms on `chainFoldLevels`.
+- bT12 (a middle filter, far sum) reads 29.0, against its clause spelling's 26.2.
+
+Both are near their levels.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10607 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3446: REFUTED, NOT SHIPPED (TS GQL) — a one-pass bitset tally for the start-keyed fold's `count(DISTINCT <far element>)` (census bT9, `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN a.k, count(DISTINCT c)`): BIMODAL, 81-83 ms -> 68-93, while the repeated-value control it cannot take paid +3% for the new uniqueness scan. Reverted
 
 ### THE LEVER
@@ -134248,7 +134287,7 @@ Plus a middle-node `EXISTS` that must decline.
 PRE 26.6 / 24.4 / 24.1: overlapping, under this row's noise floor. Its run-time closure is unchanged; only the
 compile-time detector gained a fallback.
 
-STILL OPEN: a two-hop start `NOT EXISTS` with a far-property conjunct
+~~STILL OPEN~~ TAKEN by item 3447 (1,660 -> 12; it WAS accepted, a broader rung above answered it): a two-hop start `NOT EXISTS` with a far-property conjunct
 (`MATCH (a)-[:E]->(x)-[:E]->(c) WHERE NOT EXISTS { (a)-[:F]->() } AND c.k = 3 RETURN count(*)`) reads ~1.7 s either
 way. Neither orientation leaves the far side ungated, so neither the written nor the reversed reading takes it.
 

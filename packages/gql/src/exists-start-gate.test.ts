@@ -55,7 +55,7 @@ const build = (): Graph => {
 const g = build();
 const one = (text: string): unknown => Object.values(query(g, text)[0])[0];
 const oracleOf = (text: string): string =>
-  text.replace('EXISTS {', '(false OR EXISTS {').replace('} RETURN', '}) RETURN');
+  text.replace('EXISTS {', '(false OR EXISTS {').replace(/\} (RETURN|AND)/, '}) $1');
 const detect = (text: string) => {
   const [{ clauses }] = (parse(text) as { parts: readonly { clauses: readonly Clause[] }[] }).parts;
 
@@ -68,6 +68,8 @@ const CASES = [
   'MATCH (b)<-[:E]-(c) WHERE EXISTS { (b)-[:F]->(x {k: 1}) } RETURN count(*) AS n',
   'MATCH (b)-[:E]->(m)-[:F]->(c) WHERE EXISTS { (b)<-[:F]-(:Q) } RETURN count(*) AS n',
   'MATCH (b)-[:E]->(c) WHERE c.k = 2 AND EXISTS { (b)-[:F]->() } RETURN count(*) AS n',
+  // Item 3447: two hops, a start NOT EXISTS beside a far conjunct (the pair-predicate rung took it before the reorder).
+  'MATCH (b)-[:E]->(x)-[:E]->(c) WHERE NOT EXISTS { (b)-[:F]->() } AND c.k = 3 RETURN count(*) AS n',
 ];
 
 describe('an EXISTS on the START of a hop chain, read backward (item 3445)', () => {

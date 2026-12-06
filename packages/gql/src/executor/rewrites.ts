@@ -4682,15 +4682,18 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       detectChainStarCount(fast, clauses) ??
         // Items 3137 / 3138: a closed chain opened to `WHERE a = z`, and a one-hop start-vs-far property comparison.
         extraStarCount(fast, source, clauses) ??
+        // Item 3393: a hop chain then `[NOT] EXISTS { <chain from the far node> }` under `count(*)`, walk-weighted. HERE
+        // for item 3098's reason: in `chainFoldLevels` it was never reached, `countShortcut`'s per-row `oneHopExists` ran.
+        // Item 3447: AHEAD of the pair-predicate rung, which took an `EXISTS` on one end beside a conjunct on the other as a
+        // per-(start, far) predicate and ran the subquery per PAIR: `MATCH (a)-[:E]->(x)-[:E]->(c) WHERE NOT EXISTS { (a)-
+        // [:F]->() } AND c.k = 3 RETURN count(*)` 1.25-1.7 s, where this rung reads ~10 ms.
+        declineAsUndefined(detectChainExistsFarCount(fast, clauses)) ??
         keyEqualityOrPairCount(
           detectChainKeyEqualityCount(fast, clauses),
           detectChainPairPredicateCount(fast, clauses),
         ) ??
         // Item 3018: a WHERE reading only the last hop's two endpoints, per weighted last-hop edge.
         detectLastHopPairCount(fast, clauses) ??
-        // Item 3393: a hop chain then `[NOT] EXISTS { <chain from the far node> }` under `count(*)`, walk-weighted. HERE
-        // for item 3098's reason: in `chainFoldLevels` it was never reached, `countShortcut`'s per-row `oneHopExists` ran.
-        declineAsUndefined(detectChainExistsFarCount(fast, clauses)) ??
         // Item 3098: a lone `count(*)` the rungs above decline (a middle-node `WHERE`) as the fold's `count(<far>)`.
         // HERE, not in `chainFoldLevels`: `countShortcut` is consulted before that slot and answered it slowly.
         declineAsUndefined(starAsFarCount(fast)),
