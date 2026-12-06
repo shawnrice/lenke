@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3356: CLOSED, NOT BUILT (TS Gremlin / core) — census row AS4 (`hasLabel(Q).outE(E).property(w2, 2)` over 533,336 edges, 220 ms on bun) runs at 1.46x a bare `setProperty` loop; the floor is the copy-on-write property bag, and the overhead is the cross-cutting shape guards item 3345 recorded
+
+### PRICED AGAINST THE API (node, median of 5, two rounds)
+
+| Route                                                   | Round 1  | Round 2  |
+| ------------------------------------------------------- | -------- | -------- |
+| Gremlin `property`                                      | 375.7 ms | 373.5 ms |
+| `for e of v.adjFrom.get('E')`: `e.setProperty('w2', 2)` | 257.0 ms | 255.9 ms |
+
+The API floor is ~0.48 µs per edge. The traversal adds ~0.22 µs per edge.
+
+### THE PROFILE (Gremlin route, 8 runs)
+
+| Frame               | Self  |
+| ------------------- | ----- |
+| `setProperty`       | 19.8% |
+| GC                  | 11.6% |
+| `isEdgeShaped`      | 11.1% |
+| `get properties`    | 10.5% |
+| `iterLabeled`       | 7.8%  |
+| `propertyStep`      | 6.9%  |
+| `freezeBag`         | 5.5%  |
+| `traverseToEdge`    | 4.4%  |
+| `outEdgesOf`        | 3.2%  |
+| `#commitNormalized` | 2.9%  |
+
+- THE FLOOR. `setProperty` copies, normalizes and freezes the edge's property bag per write (`freezeBag`,
+  `#commitNormalized`), the copy-on-write design [[ts-set-is-o-width]] records. That is a storage decision, not a
+  rung.
+- THE OVERHEAD. `propertyStep` asks `isVertex(el)` and then `isEdge(el)`: four `in`-operator probes per edge, through
+  `@lenke/core`'s single shape-guard definition. It is item 3345's next lever (AQ12's 24% `isVertexShaped`): a
+  cross-cutting change to the core guards, priced there and left for its own item. The traversal machinery
+  (`iterLabeled`, `traverseToEdge`, `outEdgesOf`) is the generic edge walk.
+
+No code change.
+
 ## Item 3355: SHIPPED (~3x warm, ~2x cold, TS Gremlin) + Gremlin write census AS — a DEGREE sub-plan over an EDGE step (`outE|inE|bothE(T).count()`) is item 2988's bucket-size degree (`DEGREE_KIND` in `degreeHopOf`), and `property(k, <degree>)` reads it (`vertexDegreeOf` in `propertyStep`) instead of running the sub-plan per element: `hasLabel(Q).property(z, outE(E).count())` 74.5-76.6 ms -> 19.6-28.1 warm (cold 90.8 -> 42.8-44.8), at 200,000 vertices / fanout 8. Census row AS3
 
 ### THE CHANGE
