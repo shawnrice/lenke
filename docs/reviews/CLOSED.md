@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3354: CLOSED, NOT BUILT (TS GQL / core) — census row AR10 (`MATCH (a:Q) WHERE a.n < 60000 INSERT (a)-[:G {x: 1}]->(a)`, 20,000 edges) is the API's own insert cost plus ~1.5 µs per edge of statement overhead; GQL write census AR is CLOSED with it
+
+### PRICED AGAINST THE API (node; the G edges deleted before each of 7 reps; median / min; two rounds)
+
+| Route                                   | Round 1 (median / min) | Round 2 (median / min) |
+| --------------------------------------- | ---------------------- | ---------------------- |
+| GQL `INSERT`                            | 91.3 / 87.8 ms         | 87.6 / 81.6 ms         |
+| `g.addEdge` × 20,000 in ONE transaction | 58.7 / 53.7 ms         | 54.5 / 48.2 ms         |
+
+The API floor is ~2.5 µs per edge. Profile of the GQL insert (6 runs):
+
+| Frame               | Self  |
+| ------------------- | ----- |
+| `indexEdgeLabel`    | 22.9% |
+| `commitSoleLabel`   | 13.2% |
+| GC                  | 12.9% |
+| `getVertexById`     | 6.3%  |
+| `#commitNormalized` | 4.6%  |
+| `insertEdge`        | 4.1%  |
+| `matchPattern`      | 3.5%  |
+
+- `indexEdgeLabel` is the same index maintenance whose delete side item 2234 priced as "the work itself". Its source
+  records the insert side's `has`-then-`get` collapse as measured flat.
+- `commitSoleLabel` is one `has` plus one `set` on the ~1.8M-entry `elementLabels` map, a string-keyed insert into a
+  very large Map.
+- What is GQL-specific (the match over 66,667 Q starts with the start filter, the binding, `runInsert`, and the
+  `getVertexById` re-resolve) totals ~1.5 µs per edge. No single frame in it is above 6%.
+
+### CENSUS AR, CLOSED
+
+| Row      | Result                                                                                                |
+| -------- | ----------------------------------------------------------------------------------------------------- |
+| AR12     | 1023 -> 40 (item 3349: the prefilter give-up re-arms, a READ bug)                                     |
+| AR4      | 590 -> 365 (item 3350: the edge deferred-check guard); the residual is binding allocation (item 3351) |
+| AR5      | 76 -> 40 (item 3353: the no-op label write)                                                           |
+| AR11     | matcher plus `deIndexEdgeLabel` (item 3352)                                                           |
+| AR10     | here                                                                                                  |
+| the rest | 16-48 ms, each within ~1.5x of its read twin plus the per-element write                               |
+
+No code change.
+
 ## Item 3353: SHIPPED (~1.9x min on a no-op label add, TS core) — `addLabelToVertex` / `removeLabelFromVertex` skip the label-set copy and re-commit when nothing changes, and a transactional label add takes item 2181's `hasDeferrableVertexChecks` guard: a repeated `MATCH (n:Q) SET n:R` over 66,667 vertices 75.8 / 73.4 ms -> 39.5 / 40.0 (min of 12, one shape per process), at 200,000 nodes. Census rows AR5 / AR6. AND AN OPEN CONVENTION QUESTION IS RECORDED, NOT ACTED ON
 
 ### THE CHANGE
