@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3360: SHIPPED (~58x two hops, ~7.5x one hop, TS GQL; an equivalent-spelling gap) — `EXISTS { (a)-…->(z {k: v}) }`: the FAR node's inline map / inline `WHERE` seeds item 2985 / 3145's backward chain walk as the far `WHERE` already did (`farInline` in `existsChainOf`, `inlinePredOf` + `inlineHolds`, `exists-chain-count.ts`): two hops 1030-1085 ms -> 17.7-18.1, one hop 126-128 -> 16.6-17.3, `NOT EXISTS` 1025-1037 -> 17.9-19.3, at 200,000 vertices / fanout 8. Found as the GQL twin of item 3359's Gremlin AT15
+
+### THE GAP
+
+`MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->()-[:E]->(b) WHERE b.k = 3 } RETURN count(*)` read 16 ms, on item 3145's
+seeded walk. The SAME question written with the far filter INLINE took the per-candidate subquery:
+
+| Spelling                                                | Time     |
+| ------------------------------------------------------- | -------- |
+| `(b {k: 3})`                                            | 1,067 ms |
+| the bare pattern predicate `EXISTS { (a)-…->({k: 3}) }` | 820 ms   |
+| `NOT EXISTS`                                            | 1,025 ms |
+
+The reason: `chainShapeOf` wants plain nodes.
+
+### THE CHANGE
+
+When the far node carries an inline map or inline `WHERE`, it is compiled with `inlinePredOf` and stripped from the
+shape `chainShapeOf` checks. Each far-label vertex then seeds 1 only when `inlineHolds` passes AND any far `WHERE` is
+TRUE. `inlinePredOf` is the matcher every inline node uses, so:
+
+- `{k: null}` keeps its IS NULL meaning ([[inline-props-null-is-is-null]]: probed, 66,667 rows, as `WHERE b.k IS NULL`);
+- an auto-parameterized literal resolves at run time.
+
+A middle node with an inline map still declines, and an inline map that reads another variable makes `inlinePredOf`
+return null, which declines. `existsChainOf` is exported for its route pin.
+
+### TEETH (`exists-far-gate.test.ts`, 9 -> 17 cases plus a route pin)
+
+- Six new forms against item 3145's `(EXISTS {…}) = TRUE` oracle, which refuses the rung:
+  - a two-hop map, plain and negated;
+  - a one-hop `{m: null}`;
+  - label plus map plus `WHERE`;
+  - an element `WHERE`, negated;
+  - a two-key map on an anonymous far node.
+- A refused middle-node map.
+- The route pin: an inline far map takes the rung (`farInline` set); a middle-node map does not.
+
+| Mutant (with `exists-chain-count.test.ts`)            | Failures                                                         |
+| ----------------------------------------------------- | ---------------------------------------------------------------- |
+| the inline test skipped                               | 6                                                                |
+| the far map never admitted                            | 1, the route pin (ROUTE-ONLY: the general path answers the same) |
+| the seed loop not entered for an inline-only far node | 5                                                                |
+
+### MEASURED (census fixture, median of 3, two rounds; PRE = HEAD's exists-chain-count.ts)
+
+```text
+                                       PRE              POST
+    2 hops inline {k: 3}               1029.6 1085.2     17.7  18.1
+    1 hop inline {k: 3}                 127.6  125.6     17.3  16.6
+    NOT EXISTS 2 hops inline           1037.3 1025.3     19.3  17.9
+    ctl 2 hops WHERE b.k = 3             16.7   16.9     21.0  21.2   <- in-process, after the rows above
+    ctl, ISOLATED (one per process, 15 reps, drop 3; three rounds)  median 20.3 19.6 21.4 -> 15.2 15.0 15.7
+```
+
+The in-process control read 25% SLOWER, and isolated it reads ~25% FASTER. So the first reading was the earlier rows
+perturbing it, which is item 737's rule: a per-row question needs a per-row instrument.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10191 / 0; gremlin 9466 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3359: SHIPPED (~60x warm, ~5.7x cold, TS Gremlin) + Gremlin census batch AT — a `where` / `filter` / `not` sub-plan of TWO hops or more with vertex gates is a per-vertex existence test from a BACKWARD mask pass over the CSR (`multiHopExistenceSlots`, new `multi-hop-existence.ts`; read by `vertexTestOf` and `slotTestOf`): `hasLabel(Q).where(out(E).out(E).has(k, 3)).count()` 1404-1424 ms -> 23.5-23.8 warm (cold 1362-1417 -> 243-247), at 200,000 vertices / fanout 8. Census row AT15
 
 ### THE CHANGE

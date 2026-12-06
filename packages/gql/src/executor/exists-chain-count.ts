@@ -20,7 +20,7 @@ import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
-import type { InlinePred } from './inline-gate.js';
+import { inlineHolds, inlinePredOf, type InlinePred } from './inline-gate.js';
 import { asTruth } from './scalars.js';
 
 type CountOf<T> = (graph: Graph, params: Params) => T;
@@ -29,11 +29,16 @@ type CountOf<T> = (graph: Graph, params: Params) => T;
  * The chain an `EXISTS` (peeled of one `NOT`) asks about from `startVar`, or `undefined`. Item 3145: an inner `WHERE`
  * reading ONLY the chain's last node is returned as `farGate`; any other inner `WHERE` declines.
  */
-const existsChainOf = (
+export const existsChainOf = (
   where: Expr | undefined,
   startVar: string,
 ):
-  | { chain: NonNullable<ReturnType<typeof chainShapeOf>>; negated: boolean; farGate?: Expr }
+  | {
+      chain: NonNullable<ReturnType<typeof chainShapeOf>>;
+      negated: boolean;
+      farGate?: Expr;
+      farInline?: InlinePred;
+    }
   | undefined => {
   const negated = where?.kind === 'not';
   const inner = negated ? where.expr : where;
@@ -66,12 +71,39 @@ const existsChainOf = (
     return undefined;
   }
 
-  const match: Clause = { kind: 'match', optional: false, patterns: [pattern] };
+  // Item 3360: the FAR node's inline map / inline `WHERE` (`(b {k: 3})`) is a seed test too, compiled by
+  // `inlinePredOf` — the same matcher every inline node uses, so `{k: null}` keeps its IS NULL meaning and an
+  // auto-parameterized literal resolves at run time. It is stripped from the shape `chainShapeOf` checks (which wants
+  // plain nodes). The inline form read 1,067 ms against 16 for the far `WHERE` spelling, two hops at 200,000 vertices.
+  const lastSeg = pattern.segments.at(-1);
+  const lastNode = lastSeg?.node;
+  const inlineFar =
+    lastNode !== undefined &&
+    ((lastNode.properties?.length ?? 0) > 0 || lastNode.where !== undefined);
+  const farInline = inlineFar ? inlinePredOf(lastNode) : undefined;
+
+  if (farInline === null) {
+    return undefined;
+  }
+
+  const shaped =
+    lastSeg === undefined || lastNode === undefined || !inlineFar
+      ? pattern
+      : {
+          ...pattern,
+          segments: [
+            ...pattern.segments.slice(0, -1),
+            { ...lastSeg, node: { ...lastNode, properties: undefined, where: undefined } },
+          ],
+        };
+  const match: Clause = { kind: 'match', optional: false, patterns: [shaped] };
   // ONE hop and up since item 2986. `existsHopNodeCount` runs FIRST and keeps every one-hop shape its closed form
   // answers (an unlabelled far end); what reaches here at one hop is the LABELLED far end it declines (15.9 ms).
   const chain = chainShapeOf(match, 1);
 
-  return chain === null ? undefined : { chain, negated, farGate };
+  return chain === null
+    ? undefined
+    : { chain, negated, farGate, ...(farInline === undefined ? {} : { farInline }) };
 };
 
 export const existsChainNodeCount = <T>(
@@ -98,7 +130,7 @@ export const existsChainNodeCount = <T>(
     return undefined;
   }
 
-  const { chain, negated, farGate } = found;
+  const { chain, negated, farGate, farInline } = found;
   const outer = label?.name;
   // Item 3145: a far-only inner `WHERE` SEEDS the backward walk: 1 at a far vertex whose predicate is TRUE (the
   // general path's filter rule: UNKNOWN and FALSE both drop), 0 elsewhere, so `f(a) > 0` is "a qualifying walk
@@ -111,7 +143,7 @@ export const existsChainNodeCount = <T>(
   return (graph, params) => {
     let seed: Float64Array | undefined;
 
-    if (gateFn !== undefined && farVar !== undefined) {
+    if ((gateFn !== undefined && farVar !== undefined) || farInline !== undefined) {
       const [first] = chain.levels;
       const { order: all } = csrFor(graph, !first.forward, [first.type]);
       const binding = new Map<string, unknown>();
@@ -121,6 +153,15 @@ export const existsChainNodeCount = <T>(
 
       for (let v = 0; v < all.length; v += 1) {
         if (lastLabel !== undefined && !all[v].labelSet.has(lastLabel)) {
+          continue;
+        }
+
+        if (farInline !== undefined && !inlineHolds(farInline, all[v], binding, params, graph)) {
+          continue;
+        }
+
+        if (gateFn === undefined || farVar === undefined) {
+          seed[v] = 1;
           continue;
         }
 

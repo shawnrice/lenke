@@ -8,7 +8,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { query } from './index.js';
+import { existsChainOf } from './executor/exists-chain-count.js';
+import { parseQuery, query } from './index.js';
 
 const N = 32;
 
@@ -56,6 +57,15 @@ const CASES: [string, string, boolean][] = [
   ['MATCH (a)', '(a)-[:E]->(z) WHERE z.m > 2', true],
   ['MATCH (a:P)', '(a)-[:E]->(b)-[:F]->(z) WHERE z.n < 10 OR z.m = 6', false],
   ['MATCH (a:Q)', '(a)<-[:E]-(b)-[:E]->(z:P) WHERE z.n % 5 = 0', true],
+  // Item 3360: the FAR node's inline map / inline WHERE seeds the walk too (`{m: null}` keeps its IS NULL meaning).
+  ['MATCH (a:P)', '(a)-[:E]->(b)-[:F]->(z {m: 3})', false],
+  ['MATCH (a:P)', '(a)-[:E]->(b)-[:F]->(z {m: 3})', true],
+  ['MATCH (a)', '(a)-[:E]->({m: null})', false],
+  ['MATCH (a:Q)', '(a)-[:E]->(b)-[:E]->(z:P {m: 2}) WHERE z.n > 4', false],
+  ['MATCH (a:P)', '(a)<-[:E]-(b)-[:E]->(z WHERE z.n > 20)', true],
+  ['MATCH (a)', '(a)-[:E]->()-[:F]->({m: 6, n: 13})', false],
+  // Refused (item 3360): an inline map on a MIDDLE node.
+  ['MATCH (a:P)', '(a)-[:E]->(b {m: 1})-[:E]->(z)', false],
   // Refused: a middle node in the WHERE, and a correlated WHERE reading the outer `a`.
   ['MATCH (a:P)', '(a)-[:E]->(b)-[:E]->(z) WHERE b.n > 10', false],
   ['MATCH (a:P)', '(a)-[:E]->(z) WHERE z.n > a.n', false],
@@ -74,6 +84,23 @@ describe('EXISTS with a far-only inner WHERE (item 3145)', () => {
       expect(query(g, text)).toEqual(query(g, oracle));
     });
   }
+
+  test('item 3360 route pin: an inline FAR map takes the chain rung; a middle-node map does not', () => {
+    const whereOf = (text: string) =>
+      (parseQuery(text) as unknown as { parts: { clauses: { where?: never }[] }[] }).parts[0]
+        .clauses[0].where;
+    const far = existsChainOf(
+      whereOf('MATCH (a:P) WHERE EXISTS { (a)-[:E]->(b)-[:F]->(z {m: 3}) } RETURN count(*) AS c'),
+      'a',
+    );
+    const middle = existsChainOf(
+      whereOf('MATCH (a:P) WHERE EXISTS { (a)-[:E]->(b {m: 1})-[:E]->(z) } RETURN count(*) AS c'),
+      'a',
+    );
+
+    expect(far?.farInline).toBeDefined();
+    expect(middle).toBeUndefined();
+  });
 
   test('the EXISTS group key (item 3002) with an inner WHERE still agrees (it declines)', () => {
     const text = 'MATCH (a:P) RETURN EXISTS { (a)-[:E]->(z) WHERE z.n > 20 } AS e, count(*) AS c';
