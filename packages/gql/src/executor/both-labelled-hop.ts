@@ -1,5 +1,9 @@
 import type { Graph } from '@lenke/core';
 
+import type { LabelExpr } from '../ast.js';
+import { matchesLabel } from '../graph-queries.js';
+import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
+
 /**
  * `MATCH (a:L)-[:T]->(b:L) RETURN count(*)` when BOTH endpoints carry the SAME label — counted from the
  * label's COMPLEMENT instead of by testing every edge (item 2194).
@@ -87,4 +91,47 @@ export const bothLabelledHopCount = (graph: Graph, label: string, type: string):
   }
 
   return total - outsideTouching;
+};
+
+/**
+ * Item 3443: a one-hop count with BOTH ends labelled by ANY label expression (`(a:Q)-[:E]->(b:P&Q)`), which the
+ * one-end arms and item 2194's same-label arm decline. Each end's label is tested ONCE per vertex into a mask, and the
+ * count sums the far mask over the CSR rows of the vertices the start mask keeps: |V| label tests and the kept rows'
+ * edges, where the fallback tested both labels on EVERY edge of the type (`countEdges`, 1.2M at 200,000 vertices /
+ * fanout 8: 80-86 ms against the single-label spelling's 23-28). The CSR rows hold exactly the typed adjacency the
+ * fallback walks, one entry per edge. Under the second-ask policy: a cold table on a first ask declines (`null`).
+ */
+export const maskedHopCount = (
+  graph: Graph,
+  out: boolean,
+  types: string[] | undefined,
+  a: LabelExpr,
+  b: LabelExpr,
+): number | null => {
+  const key = `maskedhop:${out ? '>' : '<'}${types === undefined ? '*' : types.join('\u0000')}`;
+
+  if (!csrIsBuilt(graph, !out, types) && !csrAskedBefore(graph, key)) {
+    return null;
+  }
+
+  const { order, off, nbr } = csrFor(graph, !out, types);
+  const far = new Uint8Array(order.length);
+
+  for (let v = 0; v < order.length; v += 1) {
+    far[v] = matchesLabel(order[v], b) ? 1 : 0;
+  }
+
+  let total = 0;
+
+  for (let v = 0; v < order.length; v += 1) {
+    if (!matchesLabel(order[v], a)) {
+      continue;
+    }
+
+    for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+      total += far[nbr[k]];
+    }
+  }
+
+  return total;
 };

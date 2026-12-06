@@ -22,7 +22,7 @@ import {
   requestedTypeCount,
 } from './adjacency.js';
 import { relHasPredicate } from './bindings.js';
-import { bothLabelledHopCount } from './both-labelled-hop.js';
+import { bothLabelledHopCount, maskedHopCount } from './both-labelled-hop.js';
 // The shortcuts read shared primitives + compiled types out of the executor
 // trunk, and the trunk imports the two detectors back — a safe function-level
 // cycle (resolved lazily at call time), matching the other executor submodules.
@@ -2150,7 +2150,10 @@ const labelOnlyHopCount = (
     return bothLabelledHopCount(graph, ends.a.name, types[0]);
   }
 
-  return null;
+  // Item 3443: both ends labelled by any expression: per-vertex label masks over the CSR (`both-labelled-hop.ts`).
+  return ends.a !== undefined && ends.b !== undefined
+    ? maskedHopCount(graph, out, types, ends.a, ends.b)
+    : null;
 };
 
 /** The bare predicate, allocated ONCE rather than per query. */

@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3443: SHIPPED (~3.6x, TS GQL) — a one-hop `count(*)` with BOTH ends labelled by any label EXPRESSION (`(a:Q)-[:E]->(b:P&Q)`, `b:P|Q`, `WHERE b:P AND b:Q`, `!Q`) counts from per-vertex label masks over the CSR (`maskedHopCount`, `both-labelled-hop.ts`, the fourth arm of `labelOnlyHopCount`). Census bT5 73-78 ms -> 19.5-21.6; `(b:P|Q)` 60-66 -> 18, at 200,000 vertices / fanout 8; the single-label spelling reads 12-14
+
+### THE GAP
+
+`labelOnlyHopCount`'s arms take:
+
+1. one labelled end (start);
+2. one labelled end (far);
+3. the SAME simple label at both ends (item 2194).
+
+With two different labels, or any compound expression, it returned `null`. The count then fell to `countEdges`: both
+`matchesLabel` tests on EVERY edge of the type, 1.2M here.
+
+The single-label far spelling escapes that through `chainStarCount`, whose level reads a label NAME. That is why
+`b:P&Q` read 80 ms where `b:Q`, with the same answer on this fixture, read 28.
+
+### THE ARM
+
+Each end's expression is tested ONCE per vertex into a mask. The count sums the far mask over the CSR rows of the
+vertices the start mask keeps. The CSR's rows are the typed adjacency the fallback walks, one entry per edge, and its
+multi-type rows deduplicate a multi-label edge as `edgesOfTypes` does.
+
+It runs under the second-ask CSR policy: a cold table on a first ask declines to the old scan, so a one-off query
+never pays the O(V+E) build. `shortcuts.ts` is at its line cap, so the arithmetic sits beside item 2194's arm.
+
+### TEETH (`masked-hop-count.test.ts`, new, 7 tests)
+
+Six shapes (`&`, a clause `AND` of labels, `|`, `!`, an inbound hop, and a two-type `E|F` over an `E+F` edge) plus an
+unknown label. Each runs TWICE on a fresh graph, so both the declining first ask and the CSR second ask are checked
+against the READ-path-variable oracle.
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| the far label ignored   | 6        |
+| the start label ignored | 5        |
+| the direction flipped   | 4        |
+| the labels swapped      | 5        |
+
+### bT16, PRICED AND LEFT (this tick)
+
+Census bT16 `MATCH (a:Q)-[:E]->(b) RETURN a.k, min(b.n), max(b.n)` reads ~65 ms alone (96 in-sweep). It is item
+3019's start-keyed fold. A CPU profile shows the query split across:
+
+- `levelWalk`;
+- the seed loop;
+- `walksFromStartMany`;
+- one `extremaFromStart` pass PER extremum.
+
+Each is a full CSR pass with a per-vertex label test. Fusing `min` and `max` into one pass, and a label mask hoisted
+across the passes, would be a ~20-30% lever. It is unbuilt.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2-3; arms asserted by `grep -c maskedHopCount`)
+
+```text
+              T5 (b:P&Q)   OR (b:P|Q)   ctlQ (b:Q)   ctl1 (unlabelled far)
+    PRE      73.4         65.8         14.0         8.9
+    POST     19.5         18.0         13.0         8.9
+    PRE      77.6         60.2         12.7         7.4
+    POST     21.6         18.3         12.2         9.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10594 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3442: SHIPPED (~1.8x / ~1.6x / ~1.25x, TS GQL) — item 3422's `suffixWalks` steps a segment with NO relationship filter over the type's CSR (`csrSuffixStep`), reading `s[nbr[i]]` where the bucket walk paid an `idx.get(far)` Map lookup per edge. First-relationship `avg(r.w)` over two hops 169-173 ms -> 94-98; with a far label 268-279 -> 172; the middle relationship of three 165-169 -> 132-138, at 200,000 vertices / fanout 8. Census batch T's bT8 row is at its floor (below)
 
 ### WHY IT IS THE SAME SUM
