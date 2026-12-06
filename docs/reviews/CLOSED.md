@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3411: SHIPPED (1.12x / 1.27x, TS GQL) — item 2973's edge-chain fold tests a NON-last segment's filter through its LIFTED predicate too (`stepEdgeSegment`; item 3404 lifted only the last segment's). Census Q7 `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w = 1 AND s.w = 2 RETURN count(*)` 145 ms -> 130; first-segment-only `… WHERE r.w = 1` 80-81 -> 63-64, at 200,000 vertices / fanout 8
+
+`liftedSegmentFilter` already built `lifted` for every segment. Only `countEdgeSegment` and `visitKeptEdges`, the LAST
+segment, read it. `stepEdgeSegment`, which every earlier segment runs through, still bound the relationship and ran
+the compiled closure per edge.
+
+Q7's remaining ~130 ms is the first segment's `idx.get(far)` per kept edge, which builds the next level, plus two
+filtered segments.
+
+### TEETH (the 157 edge-chain tests the change runs under; no new file)
+
+| Mutant (in `stepEdgeSegment`) | Failures |
+| ----------------------------- | -------- |
+| the lifted filter ignored     | 11       |
+| the lifted filter inverted    | 13       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; each arm asserted by `grep -c`)
+
+```text
+              Q7      F1 (first segment filtered)  ctl (last segment only, unchanged path)
+    PRE      145.3   81.2                         87.5
+    POST     129.6   64.4                         91.0
+    PRE      144.7   80.4                         90.9
+    POST     130.3   62.8                         91.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10370 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3410: SHIPPED (~44x / ~6.5x, TS GQL) — item 3093's RUN-TIME TIE CHECK on the level-walk ordered page is REMOVED: a page whose sort keys tie across different vertices no longer declines to the general sweep. Two-hop `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN c.n AS x ORDER BY c.k DESC LIMIT 5` 1,478-1,502 ms -> 33-35; census Q8 (the same behind `a.k < 10`) 197-204 -> 30-31, at 200,000 vertices / fanout 8. Tests now compare pages under the ordering CONTRACT (`fixtures/validPage.ts`), not positionally
 
 ### WHY THE CHECK EXISTED, AND WHY IT NO LONGER HOLDS

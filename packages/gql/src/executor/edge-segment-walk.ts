@@ -86,7 +86,8 @@ export const stepEdgeSegment = (
   env: FoldEnv,
   visit?: (edge: { from: Vertex; to: Vertex }, w: number) => void,
 ): Float64Array => {
-  const { type, forward, label, relVar, filter } = segment;
+  const { type, forward, label, relVar, filter, lifted } = segment;
+  const { binding, params, graph } = env;
   const next = new Float64Array(order.length);
 
   for (let v = 0; v < order.length; v += 1) {
@@ -104,8 +105,13 @@ export const stepEdgeSegment = (
         continue;
       }
 
-      if (filter !== undefined && relVar !== undefined) {
-        env.binding.set(relVar, edge);
+      // Item 3411: a NON-last segment's filter through its LIFTED predicate too (item 3404's, read off the edge).
+      if (lifted !== undefined) {
+        if (!inlineHolds(lifted, edge, binding, params, graph)) {
+          continue;
+        }
+      } else if (filter !== undefined && relVar !== undefined) {
+        binding.set(relVar, edge);
 
         if (asTruth(filter(env)) !== true) {
           continue;
