@@ -110,6 +110,63 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 const t = traversal;
 const rows: [string, () => unknown][] = [
   [
+    'AO1 hasLabel(Q).group().by(k).by(out().count())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(out('E'), count())),
+      ),
+  ],
+  [
+    'AO2 hasLabel(Q).where(out().hasLabel(Q)).count()',
+    () => t(V(), hasLabel('Q'), where(t(out('E'), hasLabel('Q'))), count()),
+  ],
+  ['AO3 hasLabel(Q).not(out()).count()', () => t(V(), hasLabel('Q'), not(t(out('E'))), count())],
+  [
+    'AO4 hasLabel(Q).out().dedup().values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), dedupe(), values('n'), sum()),
+  ],
+  [
+    'AO5 hasLabel(Q).union(out(), in()).count()',
+    () => t(V(), hasLabel('Q'), union(t(out('E')), t(in_('E'))), count()),
+  ],
+  [
+    'AO6 hasLabel(Q).local(out().values(n).max()).sum()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), max())), sum()),
+  ],
+  [
+    'AO7 hasLabel(Q).out().groupCount().by(k)',
+    () => t(V(), hasLabel('Q'), out('E'), groupCount().by('k')),
+  ],
+  [
+    'AO8 hasLabel(Q).order().by(k).by(n, desc).limit(5).values(n)',
+    () => t(V(), hasLabel('Q'), order().by('k').by('n', Order.desc), limit(5), values('n')),
+  ],
+  [
+    'AO9 hasLabel(Q).repeat(out()).times(2).dedup().count()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'))).times(2), dedupe(), count()),
+  ],
+  [
+    'AO10 hasLabel(Q).out().has(k, within(1,2,3)).count()',
+    () => t(V(), hasLabel('Q'), out('E'), has('k', within(1, 2, 3)), count()),
+  ],
+  [
+    'AO11 hasLabel(Q).outE().has(w, gt(2)).inV().dedup().count()',
+    () => t(V(), hasLabel('Q'), outE('E'), has('w', gt(2)), inV(), dedupe(), count()),
+  ],
+  [
+    'AO12 hasLabel(Q).filter(out().count().is(gt(8))).count()',
+    () => t(V(), hasLabel('Q'), filter(t(out('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'AO13 hasLabel(Q).out().in().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), in_('E'), dedupe(), count()),
+  ],
+  ['AO14 hasLabel(Q).values(n).mean()', () => t(V(), hasLabel('Q'), values('n'), mean())],
+  [
     'AN17 hasLabel(Q).as(a).out().select(a).by(n).order().by(desc).limit(5)',
     () =>
       t(

@@ -12,6 +12,7 @@ import { Graph } from '@lenke/core';
 import {
   V,
   count,
+  dedupe,
   groupCount,
   hasLabel,
   in_ as inV,
@@ -65,6 +66,10 @@ describe('repeat(<hop>).times(k) under a reducer is its written-out hops (item 2
     ['values(n).max()', () => [values('n'), max()]],
     ['groupCount().by(k)', () => [groupCount().by('k')]],
     ['groupCount()', () => [groupCount()]],
+    // Item 3332: a bare `dedup()` before the reducer, and `dedup().count()` as a tail of its own.
+    ['dedup().count()', () => [dedupe(), count()]],
+    ['dedup().values(n).sum()', () => [dedupe(), values('n'), sum()]],
+    ['dedup().groupCount().by(k)', () => [dedupe(), groupCount().by('k')]],
   ] as const;
 
   for (const [name, tail] of tails) {
@@ -115,6 +120,16 @@ describe('repeat(<hop>).times(k) under a reducer is its written-out hops (item 2
     expect(toArray(viaRepeat, big)).toEqual([answer]);
   });
 
+  test('dedup().count() past the budget ANSWERS, as the written-out hops do (item 3332)', () => {
+    const big = build(17_000, 4);
+    const viaRepeat = traversal(V(), repeat(traversal(out('E'))).times(3), dedupe(), count());
+    const written = traversal(V(), out('E'), out('E'), out('E'), dedupe(), count());
+    const [answer] = toArray(written, big) as number[];
+
+    expect(answer).toBeGreaterThan(0);
+    expect(toArray(viaRepeat, big)).toEqual([answer]);
+  });
+
   test('declines: a row tail, emit, until, a two-step body, local scope, a traversal by, a repeat in the tail', () => {
     for (const [i, plan] of [
       // A ROW tail keeps the budget: a hub's rows would be an out-of-memory crash instead of a raise.
@@ -140,6 +155,11 @@ describe('repeat(<hop>).times(k) under a reducer is its written-out hops (item 2
       // A step other than `values(k)` between the repeat and the reducer.
       traversal(V(), repeat(traversal(out('E'))).times(2), out('E'), values('n'), sum()),
       traversal(V(), repeat(traversal(out('E'))).times(2), hasLabel('Q'), groupCount()),
+      // Item 3332: a dedup with a `by` or labels, a dedup row tail, a local count, two dedups.
+      traversal(V(), repeat(traversal(out('E'))).times(2), dedupe().by('k'), count()),
+      traversal(V(), repeat(traversal(out('E'))).times(2), dedupe()),
+      traversal(V(), repeat(traversal(out('E'))).times(2), dedupe(), count(Scope.local)),
+      traversal(V(), repeat(traversal(out('E'))).times(2), dedupe(), dedupe(), count()),
     ].entries()) {
       expect(`${i} ${normalizeRepeatUnderReducer(plan) === plan}`).toBe(`${i} true`);
     }

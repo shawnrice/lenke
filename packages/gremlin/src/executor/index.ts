@@ -3108,24 +3108,51 @@ const isGlobalReducer = (step: Step): boolean => {
  * ONLY UNDER A REDUCER, with at most a `values(k)` between. A ROW tail stays on the budget: on the hub, native
  * refuses 225M rows at its row cap, and the expansion would trade that clean raise for an out-of-memory crash.
  */
+/** A bare `dedup()`: no labels, no `by` (item 3332). */
+const bareDedupe = (s: Step | undefined): boolean =>
+  s?.kind === 'dedupe' && (s.labels?.length ?? 0) === 0 && (s.bys?.length ?? 0) === 0;
+
+/**
+ * Item 3332: what may sit between the last `repeat` and the reducer. Item 2946 admitted at most one `values(k)`; a bare
+ * `dedup()` may precede it too, and `dedup().count()` is a reducer tail of its own (a `count()` WITHOUT the dedup keeps
+ * item 574's closed form). `repeat(out()).times(2).dedup().count()` RAISED the traversal budget (4.27M traversers
+ * materialized from 66,667 starts at fanout 8) where `out().out().dedup().count()` answered 181,404. `expandRepeats`
+ * passes every other step through, so this is the only place the rule is enforced.
+ */
+const reducerTailAdmits = (between: readonly Step[], last: Step): boolean => {
+  const [first, second] = between;
+
+  if (last.kind === 'count') {
+    return last.scope !== 'local' && between.length === 1 && bareDedupe(first);
+  }
+
+  if (!isGlobalReducer(last)) {
+    return false;
+  }
+
+  if (between.length === 0) {
+    return true;
+  }
+
+  if (between.length === 1) {
+    return first.kind === 'values' || bareDedupe(first);
+  }
+
+  return between.length === 2 && bareDedupe(first) && second.kind === 'values';
+};
+
 export const normalizeRepeatUnderReducer = (plan: Plan): Plan => {
   const { steps } = plan;
   const last = steps.at(-1);
 
-  if (last === undefined || !isGlobalReducer(last) || !steps.some((s) => s.kind === 'repeat')) {
+  if (last === undefined || !steps.some((s) => s.kind === 'repeat')) {
     return plan;
   }
 
-  // Between the LAST repeat and the reducer: nothing, or one `values(k)`. `expandRepeats` passes every other
-  // step through, so this is the only place the rule is enforced (a mutant dropping it survived the first tests).
   const lastRepeat = steps.findLastIndex((s) => s.kind === 'repeat');
   const between = steps.slice(lastRepeat + 1, -1);
 
-  if (
-    lastRepeat < 1 ||
-    between.length > 1 ||
-    (between.length === 1 && between[0].kind !== 'values')
-  ) {
+  if (lastRepeat < 1 || !reducerTailAdmits(between, last)) {
     return plan;
   }
 

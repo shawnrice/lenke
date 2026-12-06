@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3332: FIXED (an ERROR against an ANSWER, a spelling gap; TS Gremlin) + Gremlin census batch AO — `repeat(<one hop>).times(k).dedup().count()` RAISED "repeat() exceeded the traversal budget" where the written-out hops (`out().out().dedup().count()`) answered; item 2946's expansion now admits a bare `dedup()` before the reducer and `dedup().count()` as a tail (`reducerTailAdmits`, `index.ts`): `hasLabel(Q).repeat(out()).times(2).dedup().count()` RAISED -> 9.3-10.0 ms warm (222 cold), at 200,000 vertices / fanout 8. Census row AO9
+
+### THE GAP
+
+`REPEAT_BUDGET` (1M traversers, counted across ALL sources) tripped on 66,667 starts × 64 two-hop walks = 4.27M. The
+same question spelled `out().out().dedup().count()` takes item 2965's set expansion and answers 181,404.
+
+Item 2946 had already expanded `repeat(<one hop>).times(k)` into its written-out hops under `sum` / `mean` / `min` /
+`max` / key-`groupCount`, for the same divergence. A `dedup()` before the reducer was not admitted, and neither was
+`dedup().count()`. Both are bounded tails: a count, or one reducer value.
+
+Item 2946's ROW-tail objection does not apply. Its concern was a hub's rows turning a clean raise into an out-of-memory
+crash, and a count has no rows. A bare `dedup()` with no tail stays declined.
+
+### THE RULE (`reducerTailAdmits`)
+
+Between the last `repeat` and the last step, the admitted sequences are:
+
+| Between                           | Tail                 |
+| --------------------------------- | -------------------- |
+| nothing                           | an item 2946 reducer |
+| `values(k)`                       | an item 2946 reducer |
+| a bare `dedup()`                  | an item 2946 reducer |
+| a bare `dedup()` then `values(k)` | an item 2946 reducer |
+| exactly a bare `dedup()`          | a GLOBAL `count()`   |
+
+A `count()` without the dedup keeps item 574's closed form, unchanged. "Bare" means no labels and no `by`.
+
+### TEETH (`repeat-under-reducer.test.ts`, now 59 tests)
+
+- Three new tails × `times` 1-3 × `out` / `in` must lose the `repeat` and equal the written-out hops:
+  - `dedup().count()`;
+  - `dedup().values(n).sum()`;
+  - `dedup().groupCount().by(k)`.
+- A past-the-budget `dedup().count()` (17,000 × 4³) answers.
+- Four new declines:
+  - a `dedup().by(k)`;
+  - a dedup row tail;
+  - a local count;
+  - two dedups.
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| `count()` without the dedup admitted | 2        |
+| a dedup with a `by` admitted         | 1        |
+| the dedup refused                    | 6        |
+| a local count admitted               | 1        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's index.ts)
+
+```text
+                                                       PRE              POST warm / cold
+    AO9 repeat(out()).times(2).dedup().count()        RAISES (both)      10.0/221.7  9.3/222.5
+    AO13 out().in().dedup().count() (ctl)             10.8/453.7 9.5/431.8  10.3/416.9 9.3/417.4
+    AN2 repeat(out()).times(2).values(n).sum() (ctl)  8.1/208.0 8.3/205.3   8.8/208.0  9.2/216.0
+```
+
+### BATCH AO (warm ms at the probe)
+
+```text
+    AO11 outE().has(w, gt(2)).inV().dedup().count() 187 · AO2 where(out().hasLabel(Q)).count() 85
+    · AO10 out().has(k, within(1,2,3)).count() 74 · AO6 local(out().values(n).max()).sum() 39 · AO7 out().groupCount().by(k) 25
+    · AO5 union(out(), in()).count() 19 · AO4 12.6 · AO13 9.8 · AO8 9.3 · AO3 9.0 · AO1 8.4 · AO12 7.2 · AO14 4.7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10160 / 0; gremlin 9192 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3331: CLOSED, NOT BUILT (TS GQL) — census row K4, `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 5` (38-47 ms at 200,000 vertices / fanout 8), has NO spelling gap and already beats a hand-written loop. GQL census batch K is CLOSED with it
 
 ### NO SPELLING GAP
