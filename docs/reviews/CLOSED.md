@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3352: CLOSED, NOT BUILT (TS GQL / core) — census row AR11 (`MATCH ()-[r:G]->() DELETE r`, 20,000 edges, 175 ms; 122 with an `(a:Q)` start) splits into the matcher and `deIndexEdgeLabel`, both already priced
+
+### THE PROFILE (node; 20,000 fresh G self-edges re-inserted before each of 6 timed deletes; 136 ms per delete)
+
+| Frame                                                        | Self  | Inclusive | What it is                                             |
+| ------------------------------------------------------------ | ----- | --------- | ------------------------------------------------------ |
+| `deIndexEdgeLabel`                                           | 30.2% |           | the per-label Set plus the from / to per-label buckets |
+| `removeEdge`                                                 | 6.9%  | 45.9%     |                                                        |
+| `directedBucket`                                             | 9.5%  |           |                                                        |
+| `walkSegments`                                               | 7.4%  |           |                                                        |
+| `withBinding`                                                | 4.8%  |           |                                                        |
+| the match (`hoistedMatch` / `matchPattern` / `walkSegments`) |       | ~37%      |                                                        |
+| GC                                                           | 10.4% |           |                                                        |
+
+### WHY IT IS NOT OPEN
+
+- `deIndexEdgeLabel`'s own source records item 2234: hoisting its repeated map lookups measured FLAT to slightly worse
+  (as the insert side's `has`-then-`get` collapse did), so "the 1,017 ns is the work itself" (three Set deletes and
+  the empty-bucket cleanup). Re-derived here from the profile, as that note warns it would be.
+- The match is item 3351's / item 2307's general-matcher binding allocation.
+
+The API floor on the same fixture, `g.removeEdge` in one transaction, is ~2.9 µs per edge (220,000 accumulated edges in
+643 ms). The GQL delete is ~6 µs per edge. The difference is the matcher, which `DELETE` needs to find its rows.
+
+No code change.
+
 ## Item 3351: CLOSED, NOT BUILT (TS GQL) — census row AR4's residual after item 3350 (`MATCH (a:Q)-[r:E]->(b) SET r.w2 = r.w * 2`, 365 ms over 400,000 edges against an 87 ms read twin) is the general matcher's per-row binding allocation, which [[binding-allocation-is-closed]] / item 2307 already map; one narrower idea is priced, not built
 
 ### THE PROFILE (node, inspector sampler, 4 runs after item 3350)
