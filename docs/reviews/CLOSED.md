@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3452: SHIPPED (~5x / ~3x, TS GQL) — the node scan's deferred sort (`deferredSortKeys`) admits a SUBQUERY sort key; its existing free-name test already declines item 213's shadowing case. Census bU15 `MATCH (a:Q) RETURN a.n, COUNT { (a)-[:E]->() } AS d ORDER BY d DESC, n LIMIT 5` 69-74 ms -> 13-16; `ORDER BY COUNT { (a)-[:F]->() } DESC, n LIMIT 5` 37 -> 12, at 200,000 vertices / fanout 8
+
+### A BLOCKER THAT NO LONGER HELD
+
+`deferredSortKeys` refused every subquery key because "`freePredicateVars` returns the empty set for one — it does not
+descend". So a subquery name that the sort scope resolves to an output COLUMN went unseen: item 213's cross-engine
+divergence.
+
+`freePredicateVars` now reports a subquery's OUTER reads. Probed with the refusal removed:
+
+- `RETURN a.n AS x ORDER BY COUNT { (a)-[:E]->(x) }` still declines, at the existing free-name `shadowed` test;
+- there the general path correlates `x` to the column, and every count is 0.
+
+So the blanket refusal came out, and nothing replaced it.
+
+A `mentionsName` guard was added first, to admit a subquery only when it mentions no column name. It SURVIVED its
+mutant: the `shadowed` test declined every shadowing shape tried, including `a.n AS a` and `a.n AS x` with `x`
+correlated. So it was removed (item 1016's rule). The stale header lines are struck.
+
+The rows were never the cost: the unpaged projection with the same subquery read 12.7 ms. Only the page went to the
+general path.
+
+### TEETH (`node-subquery-sort-key.test.ts`, new, 5 tests)
+
+The oracle is a `WITH a, 1 AS one` before the RETURN. Its non-variable item keeps the WITH, so the query has three
+clauses and no node rung takes it. Each page is compared with `validPage` (item 3410's ordering contract).
+
+Coverage:
+
+- a `COUNT { }` alias key, ascending and descending;
+- a direct `ORDER BY COUNT { }` key;
+- an `EXISTS { }` boolean key;
+- the correlated shadow case, which must decline and still answer.
+
+| Mutant                        | Failures            |
+| ----------------------------- | ------------------- |
+| the blanket refusal restored  | 4                   |
+| the `shadowed` check disabled | 1 (the shadow case) |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.3-2.3; arms asserted by `grep -c`)
+
+```text
+              U15     KEY (ORDER BY COUNT{} directly)   ctl (property-keyed top-k, same rung)
+    PRE      73.7    37.4                              3.9
+    POST     12.6    12.7                              3.7
+    PRE      68.6    37.3                              2.5
+    POST     16.2    11.8                              2.6
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10692 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3451: SHIPPED (~4x / ~4.5x / ~50x, TS GQL) — `stddev_pop` / `stddev_samp` over the far node fold in item 3012's multi-aggregate fold (alone too), from weighted `sum(x)`, `sum(x*x)` and `count(x)`. Census bU4 `MATCH (a:Q)-[:E]->(b) RETURN avg(b.n), stddev_samp(b.n)` 126-129 ms -> 30-32; `stddev_samp` alone 115-117 -> 25; two hops `stddev_pop` 1,360-1,364 -> 27, at 200,000 vertices / fanout 8
 
 ### THE SAME FORMULA, WEIGHTED

@@ -485,9 +485,10 @@ export type DeferredKey = { col: string; fn: CompiledExpr };
  *   - A key that is not ROW-LOCAL to the scan's own variable (`itemLocal`, plus the free-variable
  *     test the items already pass). An aggregate is excluded by `itemLocal`: it is defined over a
  *     group, not a row.
- *   - A SUBQUERY key. `freePredicateVars` returns the empty set for one — it does not descend —
- *     so the free-variable test cannot see its names, and substituting a subquery sort key was a
- *     live cross-engine divergence at item 213.
+ *   - ~~A SUBQUERY key.~~ Item 3452 admits one: `freePredicateVars` now reports a subquery's OUTER reads, so the
+ *     free-name test below declines a subquery reading a name that is also an output column, which is item 213's
+ *     divergence. Probed: `RETURN a.n AS x ORDER BY COUNT { (a)-[:E]->(x) }` still declines (the general path
+ *     correlates `x` to the column and counts 0). A `COUNT { (a)-[:E]->() }` top-k read 67 ms on the general path.
  *   - A key whose free name is also an OUTPUT name. In the sort scope the output columns are
  *     overlaid on the binding, so that name resolves to the COLUMN and means something else;
  *     `aliasDefinition` declines for exactly this and native does the same.
@@ -524,7 +525,10 @@ export const deferredSortKeys = (
         : undefined;
     const expr = named === undefined ? key : named.expr;
 
-    if (!itemLocal(expr) || hasSubquery(expr)) {
+    // Item 3452: a SUBQUERY key is admitted. The `shadowed` test below sees its outer reads (`freePredicateVars` reports a
+    // subquery's outer names), so a subquery reading a name the sort scope resolves to a COLUMN (item 213's divergence)
+    // still declines there; a `mentionsName` guard added here first SURVIVED its mutant for that reason and came out.
+    if (!itemLocal(expr)) {
       return null;
     }
 
