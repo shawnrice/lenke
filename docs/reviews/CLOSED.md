@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3416: SHIPPED (~70-250x on indexed gated starts, TS GQL) — item 3415's index-seek decline (`seekDeclining`) now guards the three other level-walk slots it listed OPEN: `chainGroupedFoldLevels`, `chainStartGroupedFold`, `chainStarCount` and `hop2OrderedProjection`. With a hash index on `n` and `WHERE a.n = 303` (200,000 vertices / fanout 8): grouped far count 10.6-10.7 ms -> 0.14-0.15, the endpoint `a <> c` count 30.4-31.5 -> 0.12-0.13, the two-hop page 11.6-11.9 -> 0.12-0.14; unindexed gates unchanged
+
+### THE CHANGE
+
+`seekDeclining` is generic over its decline value, because `chainStarCount` falls through on `undefined` and the other
+slots on `null`. It wraps each slot whole, so every rung in it is guarded.
+
+### A WRONG ANSWER CAUGHT BEFORE SHIPPING
+
+The first cut gave `declined` a DEFAULT (`= null`), and passed `undefined` for `chainStarCount`. An explicit
+`undefined` argument takes a parameter's default. So the slot declined with `null`, which `chainStarCountOrCountShortcut`
+treats as an ANSWER, and the endpoint query returned `null`.
+
+The audit probe crashed on spreading it. I first blamed `countShortcut` and patched it, then reverted that patch once
+the real cause was clear.
+
+The parameter is now REQUIRED, every call passes its value explicitly, and a test pins `chainStarCount`'s `undefined`.
+
+### TEETH (`slot-seek-decline.test.ts`, +3 tests, now 8)
+
+- Grouped far count and the endpoint count each check:
+  - the named slot returns rows on the plain graph and its exact decline value on the indexed one (`null` /
+    `undefined`);
+  - the query returns an ARRAY;
+  - the query equals the read-path-variable oracle (multisets).
+- The two-hop page declines on the indexed graph and is a VALID page under the ordering contract (item 3410's
+  `validPage`).
+
+| Mutant                                                  | Failures |
+| ------------------------------------------------------- | -------- |
+| `chainStarCount` declining with `null` (the caught bug) | 1        |
+| `chainGroupedFoldLevels` unwrapped                      | 1        |
+| `hop2OrderedProjection` unwrapped                       | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; arms asserted by `grep -c`)
+
+```text
+              GRP+idx  END+idx  PAGE+idx  ctl (unindexed k gate, a <> c)
+    PRE      10.73    30.38    11.61     31.47
+    POST      0.15     0.13     0.12     31.97
+    PRE      10.63    31.51    11.94     29.71
+    POST      0.14     0.12     0.14     31.70
+```
+
+The audit's other rows, with the index:
+
+- start-grouped two-hop sum: 52.7 -> 0.10;
+- two-hop `count(*)`: 0.01, a rung that already seeks, unaffected.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10386 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3415: FIXED A SYSTEMATIC CLIFF (~100x on indexed gated starts, TS GQL) — the `chainFoldLevels` slot's level-walk rungs ignored an INDEX on a gated start and walked every level; the slot now DECLINES at run time when the start is gated and `hopSeek` narrows it (`seekDeclining`, `rewrites.ts`), so the general path's seek answers. With a hash index on `n` and `WHERE a.n = 303` (200,000 vertices / fanout 8): edge-chain `count(*)` 10.3-10.8 ms -> 0.10, two-hop far `sum` 10.1-11.3 -> 0.11-0.14
 
 ### HOW IT WAS FOUND
@@ -134188,7 +134240,7 @@ On an unindexed graph `hopSeek` finds no candidate and nothing changes.
 
 Items 3413 / 3414 test the same condition inside two rungs. This guards every rung in this slot at once.
 
-STILL OPEN, the same cliff in three OTHER slots, each with its own decline convention:
+~~STILL OPEN~~ (TAKEN by item 3416), the same cliff in three OTHER slots, each with its own decline convention:
 
 - `chainGroupedFoldLevels` / `chainStartGroupedFold`: the grouped far fold, 11.2 vs 0.15;
 - `chainStarCount`: item 3398's endpoint compare, 34.1 vs 0.10;

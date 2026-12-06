@@ -8,14 +8,16 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { compileLinear } from './executor/rewrites.js';
+import { validPage } from './fixtures/validPage.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
 
-const slot = (text: string) => {
+const linear = (text: string) => {
   const [part] = (parse(text) as never as { parts: readonly never[] }).parts;
 
-  return compileLinear(part).chainFoldLevels;
+  return compileLinear(part);
 };
+const slot = (text: string) => linear(text).chainFoldLevels;
 
 const build = (indexed: boolean): Graph => {
   const g = new Graph();
@@ -82,5 +84,51 @@ describe('the chainFoldLevels slot declines to an index seek on a gated start (i
     expect(
       slot('MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.k < 3 RETURN sum(c.n) AS s')!(indexed, {}),
     ).not.toBeNull();
+  });
+});
+
+describe('the other level-walk slots decline to an index seek too (item 3416)', () => {
+  const sorted = (rows: readonly Record<string, unknown>[]): string[] =>
+    rows.map((r) => JSON.stringify(r)).sort();
+  const CASES: readonly [
+    string,
+    'chainGroupedFoldLevels' | 'chainStarCount' | 'hop2OrderedProjection',
+    unknown,
+  ][] = [
+    [
+      'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n = 12 RETURN c.k AS k, count(*) AS c',
+      'chainGroupedFoldLevels',
+      null,
+    ],
+    // `chainStarCount` declines with UNDEFINED; a defaulted parameter once turned that into `null`, which the
+    // caller returned as the query's answer.
+    [
+      'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n = 12 AND a <> c RETURN count(*) AS c',
+      'chainStarCount',
+      undefined,
+    ],
+  ];
+
+  for (const [text, name, declined] of CASES) {
+    test(`${name}: ${text}`, () => {
+      const fn = linear(text)[name] as ((graph: Graph, params: object) => unknown) | null;
+
+      expect(fn).not.toBeNull();
+      expect(fn!(plain, {})).toBeArray();
+      expect(fn!(indexed, {})).toBe(declined);
+      expect(query(indexed, text)).toBeArray();
+      expect(sorted(query(indexed, text))).toEqual(sorted(query(indexed, oracleOf(text))));
+    });
+  }
+
+  test('hop2OrderedProjection: the page declines on the indexed graph and is still a valid page', () => {
+    const text =
+      'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n = 12 RETURN c.n AS x ORDER BY c.k DESC LIMIT 3';
+    const fn = linear(text).hop2OrderedProjection;
+
+    expect(fn).not.toBeNull();
+    expect(fn!(plain, {})).toBeArray();
+    expect(fn!(indexed, {})).toBeNull();
+    expect(validPage((q) => query(indexed, q), text, oracleOf(text))).toBe('ok');
   });
 });

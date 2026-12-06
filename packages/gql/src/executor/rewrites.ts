@@ -22,6 +22,8 @@
  * layer sits strictly between `core.ts` below and `compile.ts` above.
  */
 
+import type { Graph } from '@lenke/core';
+
 import type {
   Clause,
   Expr,
@@ -69,7 +71,16 @@ import {
 import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
 import { collectUnwindCount } from './collect-unwind-count.js';
 import { constantSumAsCount } from './constant-sum-count.js';
-import type { CClause, CLinear, CMergeUpdate, CNode, CSeedHint, HintMap } from './core.js';
+import type {
+  CClause,
+  CLinear,
+  CMergeUpdate,
+  CNode,
+  CSeedHint,
+  HintMap,
+  Params,
+  Row,
+} from './core.js';
 import {
   boundExprs,
   coalesceRangeHints,
@@ -4169,11 +4180,15 @@ const inlineRelGroupedAggregate = (
  * 0.05-0.20 through the seek. Items 3413 / 3414 added the same test inside two rungs; this guards the whole slot. On an
  * unindexed graph `hopSeek` finds no candidate and the rung runs as before.
  */
-const seekDeclining = (
-  fn: RowsFn | null,
+const seekDeclining = <D extends null | undefined = null>(
+  fn: ((graph: Graph, params: Params) => Row[] | D) | null,
   fast: readonly Clause[],
   compiled: readonly CClause[],
-): RowsFn | null => {
+  // Item 3416: the slot's own decline value (`chainStarCount` falls through on `undefined`, the rest on `null`).
+  // REQUIRED, not defaulted: an explicit `undefined` argument takes a parameter's DEFAULT, so `= null` turned
+  // `chainStarCount`'s decline into `null` and the query returned it as its answer.
+  declined: D,
+): ((graph: Graph, params: Params) => Row[] | D) | null => {
   const [m] = fast;
   const [cm] = compiled;
 
@@ -4198,7 +4213,7 @@ const seekDeclining = (
   return (graph, params) =>
     hopSeek(graph, cstart, start.label, { binding: new Map(), params, graph }) === undefined
       ? fn(graph, params)
-      : null;
+      : declined;
 };
 
 const inlineRelGroupCount = (
@@ -4386,6 +4401,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     chainFoldLevelsOf(fast, clauses) ?? liftedRetry(chainFoldLevelsOf, fast, clauses),
     fast,
     clauses,
+    null,
   );
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   /*
@@ -4458,22 +4474,27 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 3013: an equality of a start key and a far key over two hops, per middle vertex; a run-time decline (a key
     // that is not a plain scalar) falls back to the per-pair rung, not past it.
     // Item 3137: a chain closed on its start (`(a)-…->(a)`) is offered here ALONE, opened to `… WHERE a = <far>`.
-    chainStarCount:
+    // Item 3416: every level-walk slot declines to an index seek on a gated start (`seekDeclining`, item 3415).
+    chainStarCount: seekDeclining(
       detectChainStarCount(fast, clauses) ??
-      // Items 3137 / 3138: a closed chain opened to `WHERE a = z`, and a one-hop start-vs-far property comparison.
-      extraStarCount(fast, source, clauses) ??
-      keyEqualityOrPairCount(
-        detectChainKeyEqualityCount(fast, clauses),
-        detectChainPairPredicateCount(fast, clauses),
-      ) ??
-      // Item 3018: a WHERE reading only the last hop's two endpoints, per weighted last-hop edge.
-      detectLastHopPairCount(fast, clauses) ??
-      // Item 3393: a hop chain then `[NOT] EXISTS { <chain from the far node> }` under `count(*)`, walk-weighted. HERE
-      // for item 3098's reason: in `chainFoldLevels` it was never reached, `countShortcut`'s per-row `oneHopExists` ran.
-      declineAsUndefined(detectChainExistsFarCount(fast, clauses)) ??
-      // Item 3098: a lone `count(*)` the rungs above decline (a middle-node `WHERE`) as the fold's `count(<far>)`.
-      // HERE, not in `chainFoldLevels`: `countShortcut` is consulted before that slot and answered it slowly.
-      declineAsUndefined(starAsFarCount(fast)),
+        // Items 3137 / 3138: a closed chain opened to `WHERE a = z`, and a one-hop start-vs-far property comparison.
+        extraStarCount(fast, source, clauses) ??
+        keyEqualityOrPairCount(
+          detectChainKeyEqualityCount(fast, clauses),
+          detectChainPairPredicateCount(fast, clauses),
+        ) ??
+        // Item 3018: a WHERE reading only the last hop's two endpoints, per weighted last-hop edge.
+        detectLastHopPairCount(fast, clauses) ??
+        // Item 3393: a hop chain then `[NOT] EXISTS { <chain from the far node> }` under `count(*)`, walk-weighted. HERE
+        // for item 3098's reason: in `chainFoldLevels` it was never reached, `countShortcut`'s per-row `oneHopExists` ran.
+        declineAsUndefined(detectChainExistsFarCount(fast, clauses)) ??
+        // Item 3098: a lone `count(*)` the rungs above decline (a middle-node `WHERE`) as the fold's `count(<far>)`.
+        // HERE, not in `chainFoldLevels`: `countShortcut` is consulted before that slot and answered it slowly.
+        declineAsUndefined(starAsFarCount(fast)),
+      fast,
+      clauses,
+      undefined,
+    ),
     // Item 2998: one aggregate over an expression of BOTH ends, per distinct (start, far) pair, AHEAD of the path-walk
     // twin that answered it; a run-time bail (a non-number) falls back to that twin, not past it. In this slot, not
     // `chainFoldLevels`, so item 2410's pins on the FAR fold ("a mixed expression stays off the level fold") keep
@@ -4500,74 +4521,88 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Only when `chainGroupedLevels` declines, so the shapes it takes keep exactly their route (item 2925).
     // ONE HOP only where `groupedHopAggregate` declines (item 2938): its admission tests pin its exact routes, and a
     // shape it answers keeps it. What it declines (a computed key, DISTINCT, a start WHERE, ORDER BY) took no rung.
-    chainGroupedFoldLevels:
+    chainGroupedFoldLevels: seekDeclining(
       chainGroupedLevels === null
         ? (farGroupedFold ??
-          groupedSortedOrPaged(detectChainGroupedEdgeFold, fast, clauses) ??
-          // Item 2981: the START-keyed edge-chain `count(*)`.
-          groupedSortedOrPaged(detectChainStartGroupedEdgeCount, fast, clauses) ??
-          // Item 2984: a quantified hop of depth <= 2 grouped by the far node.
-          groupedSortedOrPaged(detectVarLengthGroupedCount, fast, clauses) ??
-          // Item 2992: a one-hop count grouped by the RELATIONSHIP.
-          groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses) ??
-          // Item 3014: a one-hop edge-property aggregate grouped by an END.
-          groupedSortedOrPaged(detectEndKeyedEdgeAggregate, fast, clauses) ??
-          // Item 3002: `[NOT] EXISTS { <chain> }` as the group key, from backward walk counts.
-          groupedSortedOrPaged(detectExistsKeyGroupCount, fast, clauses) ??
-          // Item 3007: a count grouped by a start key AND a far key, from per-pair walk counts.
-          groupedSortedOrPaged(detectChainTwoKeyGroupCount, fast, clauses) ??
-          // Item 3017: distinct middle vertices per far-key group, over two hops.
-          groupedSortedOrPaged(detectMiddleDistinctGroupedCount, fast, clauses) ??
-          // Item 3051: an aggregate over the MIDDLE node grouped by a far key, two hops, weighted per middle.
-          groupedSortedOrPaged(detectMiddleAggregateGrouped, fast, clauses))
+            groupedSortedOrPaged(detectChainGroupedEdgeFold, fast, clauses) ??
+            // Item 2981: the START-keyed edge-chain `count(*)`.
+            groupedSortedOrPaged(detectChainStartGroupedEdgeCount, fast, clauses) ??
+            // Item 2984: a quantified hop of depth <= 2 grouped by the far node.
+            groupedSortedOrPaged(detectVarLengthGroupedCount, fast, clauses) ??
+            // Item 2992: a one-hop count grouped by the RELATIONSHIP.
+            groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses) ??
+            // Item 3014: a one-hop edge-property aggregate grouped by an END.
+            groupedSortedOrPaged(detectEndKeyedEdgeAggregate, fast, clauses) ??
+            // Item 3002: `[NOT] EXISTS { <chain> }` as the group key, from backward walk counts.
+            groupedSortedOrPaged(detectExistsKeyGroupCount, fast, clauses) ??
+            // Item 3007: a count grouped by a start key AND a far key, from per-pair walk counts.
+            groupedSortedOrPaged(detectChainTwoKeyGroupCount, fast, clauses) ??
+            // Item 3017: distinct middle vertices per far-key group, over two hops.
+            groupedSortedOrPaged(detectMiddleDistinctGroupedCount, fast, clauses) ??
+            // Item 3051: an aggregate over the MIDDLE node grouped by a far key, two hops, weighted per middle.
+            groupedSortedOrPaged(detectMiddleAggregateGrouped, fast, clauses))
         : null,
+      fast,
+      clauses,
+      null,
+    ),
     // Item 2928: only when `chainGroupedLevels` declines, for the same reason (a start-keyed `count(*)` is its).
     // Item 2979: the OPTIONAL start-keyed chain count shares this slot (a three-clause shape the others refuse).
     // Item 3116: `WITH <end>, count(*) AS c [WHERE <c>] RETURN <fold of c>` from per-vertex walk counts, first.
-    chainStartGroupedFold: orRows(
-      detectWithCount(fast, clauses),
-      chainGroupedLevels === null
-        ? (groupedSortedOrPaged(
-            // Item 3019: ONE hop where both one-hop grouped rungs decline (an aggregate over the OTHER end).
-            // Item 3162: a one-hop count(DISTINCT <the other end>) by an end key answers first, from the adjacency boxes.
-            (c, cc) =>
-              detectHopDistinctEndCount(c, cc) ??
-              detectChainStartGroupedFold(
-                c,
-                cc,
-                hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
-              ),
-            fast,
-            clauses,
-          ) ??
-            // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
-            groupedSortedOrPaged(
+    chainStartGroupedFold: seekDeclining(
+      orRows(
+        detectWithCount(fast, clauses),
+        chainGroupedLevels === null
+          ? (groupedSortedOrPaged(
+              // Item 3019: ONE hop where both one-hop grouped rungs decline (an aggregate over the OTHER end).
+              // Item 3162: a one-hop count(DISTINCT <the other end>) by an end key answers first, from the adjacency boxes.
               (c, cc) =>
-                detectReversedStartGroupedFold(
+                detectHopDistinctEndCount(c, cc) ??
+                detectChainStartGroupedFold(
                   c,
                   cc,
-                  // Item 3053: item 3019's one-hop gate, so a one-hop shape either grouped rung answers keeps it.
                   hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
                 ),
               fast,
               clauses,
             ) ??
-            // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of
-            // the reversed chain.
-            groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??
-            // Item 2979's OPTIONAL chain count, then item 3268's one-hop OPTIONAL grouped fold of the far node.
-            // Item 3277: and a start-keyed grouped count over a chain CLOSED on its start (the un-emptied `source`).
-            optionalGroupedFolds(fast, clauses, source) ??
-            // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
-            detectChainDistinctPairCount(fast, clauses) ??
-            // Item 3003: distinct (start key, far key) VALUE pairs.
-            detectChainDistinctKeyPairCount(fast, clauses) ??
-            // Item 3049: the same pairs over two hops as ROWS (`RETURN DISTINCT <start key>, <far key>`).
-            keyPairProjection)
-        : null,
+              // Item 2983: a far-keyed group over START values, as the start-keyed fold of the reversed chain.
+              groupedSortedOrPaged(
+                (c, cc) =>
+                  detectReversedStartGroupedFold(
+                    c,
+                    cc,
+                    // Item 3053: item 3019's one-hop gate, so a one-hop shape either grouped rung answers keeps it.
+                    hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
+                  ),
+                fast,
+                clauses,
+              ) ??
+              // Item 3001: a START-keyed group the start-keyed fold declines (a middle WHERE), as the far-keyed fold of
+              // the reversed chain.
+              groupedSortedOrPaged(detectReversedFarGroupedFold, fast, clauses) ??
+              // Item 2979's OPTIONAL chain count, then item 3268's one-hop OPTIONAL grouped fold of the far node.
+              // Item 3277: and a start-keyed grouped count over a chain CLOSED on its start (the un-emptied `source`).
+              optionalGroupedFolds(fast, clauses, source) ??
+              // Item 2982: the distinct (start, far) pair count, another three-clause shape the others refuse.
+              detectChainDistinctPairCount(fast, clauses) ??
+              // Item 3003: distinct (start key, far key) VALUE pairs.
+              detectChainDistinctKeyPairCount(fast, clauses) ??
+              // Item 3049: the same pairs over two hops as ROWS (`RETURN DISTINCT <start key>, <far key>`).
+              keyPairProjection)
+          : null,
+      ),
+      fast,
+      clauses,
+      null,
     ),
     chainGroupedCount: detectChainGroupedCount(fast, clauses),
-    hop2OrderedProjection: detectHop2OrderedProjection(fast, clauses),
+    hop2OrderedProjection: seekDeclining(
+      detectHop2OrderedProjection(fast, clauses),
+      fast,
+      clauses,
+      null,
+    ),
     chainOrderedProjection: detectChainOrderedProjection(fast, clauses),
     hop2PagedProjection: detectHop2PagedProjection(fast, clauses),
     chainPagedProjection: detectChainPagedProjection(fast, clauses),
