@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3424: SHIPPED (1.3-2x, TS GQL) — the START-keyed grouped hop count behind a far-only WHERE (item 3287's arm of `detectGroupedHopCount`) counts through a lazily filled far-test MASK over the CSR (`csrFarTestCounts`; a cold CSR built on the second ask, item 3127's policy) instead of a `Map` memo, with the test LIFTED when it cannot raise. Warm, at 200,000 vertices / fanout 8: far equality 82-86 ms -> 40-43; census R3 (`CONTAINS`) 113-116 -> 74-81; `STARTS WITH` 101-104 -> 76-81
+
+### HOW IT WAS FOUND
+
+Census R3 `MATCH (a:Q)-[:E]->(b) WHERE b.s CONTAINS 'z1' RETURN a.k, count(*)` read 122 ms, against 27 for the
+ungrouped count behind the same filter. Every far-only filter showed the same 4-5x gap.
+
+A profile showed item 3287's `memoFarPasses` (a `Map<Vertex, boolean>`: a read per edge, a write per far vertex),
+whose test is the compiled pair closure (two binding writes and an env per far vertex).
+
+### THE CHANGE
+
+`csrFarTestCounts` is `csrFarCounts`' twin with a TEST mask (0 unknown, 1 pass, 2 fail). It is filled the first time
+a start reaches a far vertex, so exactly the vertices the memo would test are tested (fault parity is unchanged). Its
+admission is `csrFarCounts`':
+
+- one type;
+- a built CSR or a broad start label;
+- or, NEW, the second ask in a topology generation. `Q` covers a third of the vertices, under
+  `EDGE_DRIVEN_MIN_COVERAGE`, so the mask never applied without it.
+
+`whereSplit` also carries a LIFTED far-only predicate when the WHERE cannot raise. The lifted form checks equality
+conjuncts first, so a raising one keeps the compiled test. That is item 3420's guard, preserving the rung's own
+behaviour: the general path orders conjuncts cheapest-first.
+
+The string predicates gain least (1.3-1.45x): their cost is the string operation itself, which the lift cannot remove.
+The cold first ask reads ~105 (the memo, plus nothing to amortize). The mask applies from the second ask.
+
+### TEETH (`far-test-csr-mask.test.ts`, new, 7 tests; plus the rung's four suites, 220 tests in all)
+
+- Five far-only filters, each asked TWICE (memo, then mask) against the read-path-variable oracle (multisets). They
+  cover: equality, CONTAINS, STARTS WITH, inbound with a far label and IS NULL, and a two-conjunct AND.
+- A raising two-conjunct WHERE raises on both asks.
+- Non-vacuity.
+
+| Mutant                       | Failures                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------- |
+| the mask's far label ignored | 5                                                                                |
+| the mask's test ignored      | 103                                                                              |
+| failures counted as passes   | 102                                                                              |
+| the lifted test inverted     | 74                                                                               |
+| the raise guard dropped      | 1, once the raising case put its equality second (a lone CAST raises either way) |
+
+### MEASURED
+
+The first A/B ran under heavy machine load (load average 19-23). It read PRE `EQ` 146-187 against the probe's 83, and
+R3 moved the wrong way in one round. It was DISCARDED, not averaged.
+
+The re-measure ran each shape ALONE: three alternated rounds, median of 9 after 3 warm-ups, load falling to ~4.
+
+```text
+              EQ      R3 (CONTAINS)  SW (STARTS WITH)
+    POST     41.7    80.8           76.4
+    PRE      85.9   114.2          100.9
+    POST     42.7    77.7           80.5
+    PRE      82.5   115.8          103.5
+    POST     39.7    74.0           80.1
+    PRE      82.2   113.0          103.3
+```
+
+The unfiltered grouped count (control) read 23-25 in both arms of the first run. It takes `plainStartDegree`, not
+this arm.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10421 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3423: REFUTED, NOT SHIPPED (TS GQL) — census R11 `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) RETURN sum(r.w + s.w)` by LINEARITY (Σ_r x_r · paths(r) + Σ_s x_s · paths(s), each from item 3422's `innerEdgeWeights`) read 402 ms against the existing route's 347, and 547 behind a last-segment filter (200,000 vertices / fanout 8)
 
 ### WHAT WAS BUILT

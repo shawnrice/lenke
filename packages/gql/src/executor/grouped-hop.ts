@@ -42,9 +42,10 @@ import { csrAskedBefore, csrFor, csrIsBuilt, csrStartDegree } from './csr-cache.
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
-import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
+import { composeInlineGate, inlineHolds, inlineOf, predFor } from './inline-gate.js';
 import { keyComparison, tallyKeyEquality } from './key-equality-tally.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
+import { predicateCannotRaise } from './predicate-raise.js';
 import { columnName, objectKeyInterner } from './rows.js';
 import { asTruth } from './scalars.js';
 import type { ReachFn } from './shortcuts.js';
@@ -357,7 +358,14 @@ const whereSplit = (
   farVar: string | undefined,
 ): {
   keyed?: InlinePred;
-  pair?: { test: CompiledExpr; startVar: string; farVar: string; farOnly: boolean };
+  pair?: {
+    test: CompiledExpr;
+    startVar: string;
+    farVar: string;
+    farOnly: boolean;
+    // Item 3424: a far-only test that cannot raise, LIFTED (read off the far vertex, item 3404's form).
+    lifted?: InlinePred;
+  };
 } | null => {
   if (where === undefined) {
     return {};
@@ -379,8 +387,18 @@ const whereSplit = (
   }
 
   // Item 3287: `farOnly` marks a test that reads the far end alone, whose verdict is a property of the far VERTEX.
+  const farOnly = reads.every((n) => n === farVar);
+
   return {
-    pair: { test: compileExpr(where), startVar, farVar, farOnly: reads.every((n) => n === farVar) },
+    pair: {
+      test: compileExpr(where),
+      startVar,
+      farVar,
+      farOnly,
+      ...(farOnly && predicateCannotRaise(where)
+        ? { lifted: predFor(compilePredicate(undefined, where, farVar), farVar, true) }
+        : {}),
+    },
   };
 };
 
@@ -449,6 +467,74 @@ const csrFarCounts = (
 };
 
 /**
+ * Item 3424: item 3287's far-only test as a MASK over the CSR's vertex order, filled LAZILY (a far vertex is tested the
+ * first time a start reaches it, so exactly the vertices `memoFarPasses` would test are tested): `memoFarPasses` paid a
+ * `Map` read per edge and a `Map` write per far vertex. `MATCH (a:Q)-[:E]->(b) WHERE b.k = 3 RETURN a.k, count(*)` read
+ * 81 ms against the ungrouped count's 21 (200,000 vertices / fanout 8). Same admission as `csrFarCounts` (one type, a
+ * built CSR or a broad start label), but with or without a far label; `undefined` keeps the memo.
+ */
+const csrFarTestCounts = (
+  graph: Graph,
+  inward: boolean,
+  types: readonly string[] | undefined,
+  startLabel: LabelExpr | undefined,
+  farLabel: LabelExpr | undefined,
+  test: (f: Vertex) => boolean,
+): DirectCount | undefined => {
+  if (types?.length !== 1) {
+    return undefined;
+  }
+
+  const [type] = types;
+
+  // A cold CSR is built for a broad start label, or on the SECOND ask in a topology generation (item 3127's policy):
+  // `Q` covers a third of the vertices, under `EDGE_DRIVEN_MIN_COVERAGE`, and the memo then read 81 ms on every ask.
+  if (!csrIsBuilt(graph, inward, [type])) {
+    const coverage = startLabel === undefined ? 1 : labelCoverage(graph, startLabel);
+
+    if (
+      (coverage === undefined || coverage < EDGE_DRIVEN_MIN_COVERAGE) &&
+      !csrAskedBefore(graph, `farTest:${inward ? '<' : '>'}:${type}`)
+    ) {
+      return undefined;
+    }
+  }
+
+  const { order, idx, off, nbr } = csrFor(graph, inward, [type]);
+  // 0 unknown, 1 passes, 2 fails.
+  const mask = new Uint8Array(order.length);
+
+  return (v) => {
+    const i = idx.get(v);
+
+    if (i === undefined) {
+      return 0;
+    }
+
+    let n = 0;
+    const end = off[i + 1];
+
+    for (let k = off[i]; k < end; k += 1) {
+      const j = nbr[k];
+      let m = mask[j];
+
+      if (m === 0) {
+        const f = order[j];
+
+        m = (farLabel === undefined || matchesLabel(f, farLabel)) && test(f) ? 1 : 2;
+        mask[j] = m;
+      }
+
+      if (m === 1) {
+        n += 1;
+      }
+    }
+
+    return n;
+  };
+};
+
+/**
  * Item 3102: the per-start far count item 3101's arm asks for, built on first use so a run that never reaches that arm
  * (a far key, a pair test, an undirected hop) never pays for the CSR or the mask.
  */
@@ -483,16 +569,38 @@ type DirectCount = (
  * count with no pair test, item 3287's memoized far test for a far-only one, nothing for a test reading both ends.
  */
 const startCounter = (
-  pair: { readonly farOnly: boolean } | undefined,
+  pair: { readonly farOnly: boolean; readonly lifted?: InlinePred } | undefined,
   pairHolds: ((s: Vertex, f: Vertex) => boolean) | undefined,
   farPb: LabelExpr | undefined,
   farCount: DirectCount,
+  csr: {
+    readonly graph: Graph;
+    readonly inward: boolean;
+    readonly types: readonly string[] | undefined;
+    readonly startLabel: LabelExpr | undefined;
+    readonly env: { binding: Map<string, unknown>; params: Params };
+  },
 ): DirectCount | undefined => {
   if (pairHolds === undefined) {
     return farCount;
   }
 
-  return pair?.farOnly === true ? memoFarPasses(farPb, (f) => pairHolds(f, f)) : undefined;
+  if (pair?.farOnly !== true) {
+    return undefined;
+  }
+
+  const { lifted } = pair;
+  const { binding, params } = csr.env;
+  const test =
+    lifted === undefined
+      ? (f: Vertex): boolean => pairHolds(f, f)
+      : (f: Vertex): boolean => inlineHolds(lifted, f, binding, params, csr.graph);
+
+  // Item 3424: the CSR mask first, item 3287's Map memo where the CSR is not admitted.
+  return (
+    csrFarTestCounts(csr.graph, csr.inward, csr.types, csr.startLabel, farPb, test) ??
+    memoFarPasses(farPb, test)
+  );
 };
 
 /**
@@ -836,7 +944,15 @@ export const detectGroupedHopCount = (clauses: readonly Clause[]): ReachFn | nul
 
             return asTruth(pair.test(env)) === true;
           };
-    const startCount = onStart ? startCounter(pair, pairHolds, farPb, farCount) : undefined;
+    const startCount = onStart
+      ? startCounter(pair, pairHolds, farPb, farCount, {
+          graph,
+          inward: !out,
+          types,
+          startLabel,
+          env: { binding, params },
+        })
+      : undefined;
     const addCounted = (v: Vertex, n: number): void => {
       if (n > 0 && (gate === undefined || gate(v, binding, params, graph))) {
         add(keyOf(v), n, v);
