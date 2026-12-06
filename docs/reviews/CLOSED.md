@@ -134151,6 +134151,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3333: SHIPPED (~2.4x, TS Gremlin) — an edge-filtered count with NO vertex hop before the edge step, from a LABELLED start or under `dedup()`, runs over the starts' own adjacency (`startEdgeCount` in `edge-filter-walk-count.ts`): `hasLabel(Q).outE(E).has(w, gt(2)).inV().dedup().count()` 186.6-186.9 ms -> 74.5-79.4 warm, and the plain `hasLabel(Q).outE(E).has(w, gt(2)).inV().count()` 141.8-142.9 -> 59.2-60.2, at 200,000 vertices / fanout 8. Census rows AO11 (batch AO) and AO15 (new)
+
+### THE GAP
+
+Item 3265's walk-weighted edge-filter count declined ZERO vertex hops. That was deliberate: the unlabelled
+`V().outE().has(…).count()` has its own edge-scan rung, 44 ms over all 1.6M edges, which a per-start walk would
+pre-empt (229).
+
+A LABELLED start fell through to the traverser pipeline, which took 142 ms over a THIRD of the edges. With `dedup()`
+it took 187 ms.
+
+### THE CHANGE
+
+With no vertex hop, `startEdgeCount` walks each start's edges and counts the ones passing every `has` test. Under
+`dedup()` it counts the DISTINCT vertices the move step reaches:
+
+- `inV` is `e.to`;
+- `outV` is `e.from`;
+- `otherV` is the end that is not the start.
+
+An unlabelled plain count still declines, to that edge-scan rung.
+
+The tail parse (edge tests, then an optional move, then an optional bare `dedup()`, which needs the move) is now
+`edgeTailOf`. That keeps `edgeFilterWalkCount` under the complexity cap. `dedup()` with vertex hops is still declined.
+
+### THE ITERATOR WAS THE COST
+
+The first version walked `adjacentEdges` (the edge step's own iterator) and moved only 187 -> 147. Measured over the Q
+starts' 533k edges:
+
+| Iteration                                           | Time    |
+| --------------------------------------------------- | ------- |
+| `adjacentEdges` + test                              | 86.4 ms |
+| `adjacentEdges` alone                               | 34.0 ms |
+| the vertex's typed bucket (`adjFrom.get(E)`) + test | 32.3 ms |
+
+ONE named label on `outE` / `inE` now reads that bucket directly, where each edge sits exactly once. `bothE` (a
+self-loop counts twice) and several or no labels (an edge carrying two named labels counts once) keep the step's own
+iterator. A missing adjacency box means NO edges that way: the vertex getter caches only a box that exists.
+
+### TEETH (`start-edge-count.test.ts`, new, 65 tests)
+
+The grid is seven edge steps × three edge tests × plain/`dedup()` × labelled/unlabelled, the unlabelled plain count
+excluded. Each runs over 30 random graphs and compares the ROUTE's own value and the full run against an
+`identity()`-after-the-edge-step oracle, which declines.
+
+- The edge steps:
+  - `outE.inV`, `inE.outV`, `bothE.otherV` and `outE.outV`;
+  - the two-label `outE(E, F)`;
+  - the unlabelled `outE()`;
+  - `inE(F).otherV`.
+- The edge tests: `has(w, gt(2))`, `has(w)` and `hasNot(w)`.
+- The fixture has self-loops, parallel edges, two-label edges and missing properties.
+- A non-vacuity pin, and three declines.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| tests skipped             | 63       |
+| `outV` endpoint wrong     | 12       |
+| `otherV` endpoint wrong   | 12       |
+| `bothE` taking the bucket | 9        |
+| `inE` reading the out box | 15       |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                      PRE warm / cold        POST warm / cold
+    AO11 hasLabel(Q).outE.has(w>2).inV.dedup.count    186.9/178.5 186.6/174.3   79.4/98.4  74.5/97.8
+    AO15 hasLabel(Q).outE.has(w>2).inV.count          141.8/146.0 142.9/143.9   60.2/70.4  59.2/68.9
+    AO16 outE.has(w>2).inV.count (unlabelled, ctl)     44.5/103.2  44.5/105.4   44.0/104.9 45.1/107.6
+    AO10 out().has(k, within(…)).count (ctl)            74.3/101.8  73.6/96.0    78.0/115.6 87.0/96.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10160 / 0; gremlin 9257 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3332: FIXED (an ERROR against an ANSWER, a spelling gap; TS Gremlin) + Gremlin census batch AO — `repeat(<one hop>).times(k).dedup().count()` RAISED "repeat() exceeded the traversal budget" where the written-out hops (`out().out().dedup().count()`) answered; item 2946's expansion now admits a bare `dedup()` before the reducer and `dedup().count()` as a tail (`reducerTailAdmits`, `index.ts`): `hasLabel(Q).repeat(out()).times(2).dedup().count()` RAISED -> 9.3-10.0 ms warm (222 cold), at 200,000 vertices / fanout 8. Census row AO9
 
 ### THE GAP

@@ -14,6 +14,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
+import { adjacentEdges } from './movement.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 type DenseWeights = (
@@ -53,6 +54,96 @@ export const edgeTestOf = (step: Step): ((e: Edge) => boolean) | undefined => {
   return undefined;
 };
 
+/**
+ * The steps between the edge hop and the count: `has`-style edge tests, then an optional bare move step (`inV` /
+ * `outV` / `otherV`), then (item 3333) an optional bare `dedup()`, which needs the move. `undefined` for anything else.
+ */
+const edgeTailOf = (
+  steps: readonly Step[],
+): { tests: ((e: Edge) => boolean)[]; move: string | undefined; dedup: boolean } | undefined => {
+  let tail = steps;
+  const lastOfTail = tail.at(-1);
+  const dedup = lastOfTail?.kind === 'dedupe' && bare(lastOfTail);
+
+  if (dedup) {
+    tail = tail.slice(0, -1);
+  }
+
+  const last = tail.at(-1);
+  const move = last !== undefined && ENDPOINTS.has(last.kind) && bare(last) ? last.kind : undefined;
+
+  if (move !== undefined) {
+    tail = tail.slice(0, -1);
+  }
+
+  const tests = tail.map(edgeTestOf);
+
+  if (tail.length === 0 || (dedup && move === undefined)) {
+    return undefined;
+  }
+
+  return tests.every((x) => x !== undefined) ? { tests, move, dedup } : undefined;
+};
+
+/**
+ * Item 3333: `V()[.hasLabel(L)].outE|inE|bothE(T).has(…)….[inV|outV|otherV][.dedup()].count()` with NO vertex hop
+ * before the edge step, over the start vertices' own adjacency (`adjacentEdges`, the edge step's iterator: an edge with
+ * two named labels is one result, a `bothE` self-loop two). Without `distinctBy` it counts the passing edges; with it,
+ * the DISTINCT vertices the move step reaches. `hasLabel(Q).outE(E).has(w, gt(2)).inV().dedup().count()` ran per
+ * traverser: 187 ms at 200,000 vertices / fanout 8 (the plain labelled count 137, against 44 unlabelled).
+ */
+const startEdgeCount = (
+  graph: Graph,
+  label: string | undefined,
+  edge: { readonly kind: 'outE' | 'inE' | 'bothE'; readonly labels: readonly string[] },
+  tests: readonly ((e: Edge) => boolean)[],
+  distinctBy: string | undefined,
+): unknown[] => {
+  const starts: Iterable<Vertex> =
+    label === undefined ? graph.verticesById.values() : (graph.verticesByLabel.get(label) ?? []);
+  const seen = distinctBy === undefined ? undefined : new Set<Vertex>();
+  let total = 0;
+
+  // ONE named label on a directed edge step reads the vertex's own typed bucket, where each edge sits once: 32 ms over the
+  // Q starts' 533k edges against `adjacentEdges`' 86 (its generator alone 34). `bothE` (a self-loop is two) and several
+  // or no labels (an edge with two named labels is one) keep the step's own iterator. A missing box means NO edges that
+  // way (the vertex getter caches only a box that exists), so an empty bucket is the right answer.
+  const only = edge.kind !== 'bothE' && edge.labels.length === 1 ? edge.labels[0] : undefined;
+  const direct = only !== undefined;
+
+  for (const v of starts) {
+    const bucket =
+      only === undefined ? undefined : (edge.kind === 'outE' ? v.adjFrom : v.adjTo)?.get(only);
+
+    for (const e of bucket ?? (direct ? [] : adjacentEdges(edge.kind, graph, v, edge.labels))) {
+      if (!tests.every((t) => t(e))) {
+        continue;
+      }
+
+      if (seen === undefined || distinctBy === undefined) {
+        total += 1;
+      } else {
+        seen.add(endpointOf(distinctBy, e, v));
+      }
+    }
+  }
+
+  return [seen === undefined ? total : seen.size];
+};
+
+/** The vertex a move step takes an edge to, from the vertex `v` it was reached from. */
+const endpointOf = (move: string, e: Edge, v: Vertex): Vertex => {
+  if (move === 'inV') {
+    return e.to;
+  }
+
+  if (move === 'outV') {
+    return e.from;
+  }
+
+  return e.from === v ? e.to : e.from;
+};
+
 export const edgeFilterWalkCount = (
   plan: Plan,
   graph: Graph,
@@ -77,23 +168,25 @@ export const edgeFilterWalkCount = (
     return undefined;
   }
 
-  let tail = steps.slice(at + 1, -1);
-  const last = tail.at(-1);
+  const parsed = edgeTailOf(steps.slice(at + 1, -1));
 
-  if (last !== undefined && ENDPOINTS.has(last.kind) && bare(last)) {
-    tail = tail.slice(0, -1);
-  }
-
-  const tests = tail.map(edgeTestOf);
-
-  if (tail.length === 0 || !tests.every((x) => x !== undefined)) {
+  if (parsed === undefined) {
     return undefined;
   }
 
-  // ZERO hops declines: `V().outE().has(…).count()` has its own rung (47 ms), which this one would pre-empt (229).
-  const hops = at === head.next ? undefined : hopsOf(plan, head.next, at);
+  const { tests, move, dedup } = parsed;
 
-  if (hops === undefined || hops.length === 0) {
+  // ZERO hops: an UNLABELLED plain `V().outE().has(…).count()` keeps its own rung (47 ms), which the per-start walk
+  // would pre-empt (229). Item 3333: a LABELLED start, or a `dedup()`, takes `startEdgeCount`.
+  if (at === head.next) {
+    return head.label === undefined && !dedup
+      ? undefined
+      : startEdgeCount(graph, head.label, edge, tests, dedup ? move : undefined);
+  }
+
+  const hops = hopsOf(plan, head.next, at);
+
+  if (hops === undefined || hops.length === 0 || dedup) {
     return undefined;
   }
 
