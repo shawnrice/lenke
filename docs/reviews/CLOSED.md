@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3449: SHIPPED (~6x / ~80x, TS GQL) — item 3012's multi-aggregate far fold admits `count(*)` beside the far aggregates, as `count(1)` (the walk count). Census bU11 `MATCH (a:Q)-[:E]->(b) RETURN count(*), sum(b.n), avg(b.k)` 131-132 ms -> 22; two hops `RETURN max(b.k), count(*)` 1,376-1,387 -> 17, at 200,000 vertices / fanout 8. `detectChainMultiFarFold` moved to its own module
+
+### THE CHANGE
+
+The fold refused any `star` item, so one `count(*)` among far aggregates sent the whole RETURN to
+`multiHopAggregate` (one hop) or to the general path (two hops). A non-DISTINCT `count(*)` is now a fold of
+`count(<the literal 1>)`: never null, so it counts every walk, which is `count(*)`.
+
+`chain-fold-levels.ts` sat at its 3,000-line lint cap. So `detectChainMultiFarFold` (about 140 lines) moved to
+`chain-multi-far-fold.ts`, and `trail-sum.ts` now imports it from there. Six helpers it uses are exported, unchanged:
+`chainGatesOf`, `endpointAdjust`, `foldLevel`, `startKeepOf`, `WEIGHTED_BAIL` and `FoldPass`.
+
+### TEETH (`multi-far-fold.test.ts`, 203 tests)
+
+- The return grid gains `count(*), sum(z.n), max(z.k)`: 2 fixtures (one raising) × 5 chains × 4 WHEREs.
+- The route pins: a `count(*)` multi-aggregate is now TAKEN. That was a decline pin before, which this item turns
+  over by design.
+- `count(*)` beside `collect` replaces it as the decline pin.
+
+| Mutant                                    | Failures                                                 |
+| ----------------------------------------- | -------------------------------------------------------- |
+| the `count(*)` arm removed                | 1, the route pin (the general path's answer is the same) |
+| the argument made null (counting nothing) | 27                                                       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.2-1.9; arms swap all three files, asserted by `grep -c`)
+
+```text
+              U11     H2 (two-hop max + count(*))   ctlM (item 3012's sum+max)   ctl1 (single fold)
+    PRE      132.1   1375.6                        20.9                         15.4
+    POST      21.7     16.8                        21.4                         17.2
+    PRE      131.4   1386.8                        19.9                         15.7
+    POST      22.3     17.1                        19.4                         15.1
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10655 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3448: SHIPPED (~30x / ~60x, TS GQL) — new rewrite pass `unreadWithAggregateAsCount`: a WITH's `collect` / `collect_list` / `count` whose alias nothing later reads becomes `count(*)` under the same alias. Census bU18 `MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs RETURN count(*)` 244-248 ms -> 7-8; `WITH a.k AS k, collect(DISTINCT b.n) AS xs RETURN count(*)` 304 -> 3-5, at 200,000 vertices / fanout 8. Census batch U opened (`ONLY=bU`)
 
 ### WHY IT IS THE SAME ANSWER

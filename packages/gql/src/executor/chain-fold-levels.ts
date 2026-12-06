@@ -316,7 +316,7 @@ export const openClosedChainClauses = (clauses: readonly Clause[]): Clause[] | n
  * both are always bound here, so UNKNOWN cannot arise. A closed walk is enumerated over the same per-level tables
  * and label masks `levelWalk` uses, so it counts exactly the walks `u` counted.
  */
-const endpointAdjust = (
+export const endpointAdjust = (
   graph: Graph,
   levels: readonly Level[],
   startLabel: string | undefined,
@@ -1118,7 +1118,7 @@ const middleKeepsOf = (
  * closed-walk adjustment, no gates), or else the middle-node conjuncts as per-level keeps and the rest as the start /
  * far gate split. `null` when the `WHERE` is none of these.
  */
-const chainGatesOf = (
+export const chainGatesOf = (
   m: Clause,
   pattern: PathPattern,
   farVar: string,
@@ -1164,7 +1164,7 @@ const startAndFarGates = (
 };
 
 /** The start gate as `levelWalk`'s per-start keep, binding the start variable in one reused binding. */
-const startKeepOf = (
+export const startKeepOf = (
   gate: CompiledExpr | undefined,
   startVar: string | undefined,
   params: Params,
@@ -1375,140 +1375,13 @@ export const detectChainFoldLevels = (
 };
 
 /**
- * Item 3012: SEVERAL far-node aggregates in one `RETURN` (`RETURN min(z.n), max(z.n), avg(z.n)`), each exactly
- * `detectChainFoldLevels`' single item: every item IS a `min` / `max` / `count` / `sum` / `avg` over an argument that
- * reads ONLY the far node. The walk counts are computed ONCE and `foldLevel` runs per item over them; a weighted
- * item's bail (a non-number) hands the WHOLE query back, as the single-item rung does. The general path built a row
- * per path (two hops, 800,000 rows, 521 ms) where each of the three items alone folds in ~3 ms.
- *
- * ~~TWO OR MORE HOPS: a one-hop multi-aggregate stays with `hopAggregate`, which this slot being set would hand away
- * (`rewrites.ts`), along with its index seeks.~~ Item 3438: ONE hop too, a lone undirected one included (item 3436's
- * rule for the single fold). The index-seek concern is answered at run time since items 3415/3416: `seekDeclining`
- * wraps this slot and declines when a gated start could seek. And the one-hop shape was not `hopAggregate`'s at all:
- * `multiHopAggregate` answered it, 126-140 ms directed and 252 undirected, against ~15 for each item folded alone.
- */
-export const detectChainMultiFarFold = (
-  clauses: readonly Clause[],
-  compiled: readonly CClause[],
-): RowsFn | null => {
-  const twoClause = twoClauseReturn(clauses, compiled);
-
-  if (twoClause === null) {
-    return null;
-  }
-
-  const { first: m, ret, cret } = twoClause;
-  const shape = chainShapeOf(withoutWhere(m), 1, true);
-  const { projection } = ret;
-
-  if (
-    shape === null ||
-    projection.items.length < 2 ||
-    projection.distinct ||
-    projection.star ||
-    projection.groupBy !== undefined ||
-    projection.having !== undefined ||
-    (projection.orderBy?.length ?? 0) > 0 ||
-    projection.skip !== undefined ||
-    projection.limit !== undefined
-  ) {
-    return null;
-  }
-
-  const { levels, startLabel, pattern } = shape;
-  const farVar = pattern.segments[pattern.segments.length - 1].node.variable;
-
-  if (farVar === undefined) {
-    return null;
-  }
-
-  const folds: { name: FoldPass['name']; distinct: boolean; argFn: CompiledExpr; out: string }[] =
-    [];
-
-  for (const [i, item] of projection.items.entries()) {
-    const agg = item.expr;
-
-    if (
-      agg.kind !== 'func' ||
-      agg.star ||
-      agg.args.length !== 1 ||
-      (agg.name !== 'min' &&
-        agg.name !== 'max' &&
-        agg.name !== 'count' &&
-        agg.name !== 'sum' &&
-        agg.name !== 'avg')
-    ) {
-      return null;
-    }
-
-    const distinct = Boolean(agg.distinct);
-    const reads = freePredicateVars(agg);
-
-    if (
-      (distinct && agg.name !== 'count' && agg.name !== 'sum' && agg.name !== 'avg') ||
-      reads.size !== 1 ||
-      !reads.has(farVar)
-    ) {
-      return null;
-    }
-
-    folds.push({
-      name: agg.name,
-      distinct,
-      argFn: compileExpr(agg.args[0]),
-      out: cret.projection.items[i].name,
-    });
-  }
-
-  const plan = chainGatesOf(m, pattern, farVar, levels.length);
-
-  if (plan === null) {
-    return null;
-  }
-
-  const { endpoint, middleKeeps, gates } = plan;
-  const { startGate, farGate: gate } = gates;
-
-  return (graph: Graph, params: Params) => {
-    const walked = levelWalk(
-      graph,
-      levels,
-      startLabel,
-      startKeepOf(startGate, pattern.start.variable, params, graph),
-      middleKeeps?.(params, graph),
-    );
-    const { order } = walked;
-    const u =
-      endpoint === 'eq' || endpoint === 'neq'
-        ? endpointAdjust(graph, levels, startLabel, walked.u, order, endpoint)
-        : walked.u;
-    const binding = new Map<string, unknown>();
-    const env: FoldEnv = { binding, params, graph };
-    const row: Row = {};
-
-    // Columns in PROJECTION order: column order is observable.
-    for (const { name, distinct, argFn, out } of folds) {
-      const value = foldLevel({ u, order, name, distinct, argFn, env, binding, farVar, gate });
-
-      if (value === WEIGHTED_BAIL) {
-        return null;
-      }
-
-      row[out] = value;
-    }
-
-    return [row];
-  };
-};
-
-/**
  * The weighted fold met something it may not multiply — see the header's last paragraph.
  *
  * A UNIQUE OBJECT, NOT A VALUE. `null`, `NaN` and `undefined` are all legitimate answers from
  * `foldLevel` (an empty extremum answers `null`), so the sentinel must be distinguishable from every
  * one of them by identity.
  */
-const WEIGHTED_BAIL: unique symbol = Symbol('chain-fold-levels weighted bail');
+export const WEIGHTED_BAIL: unique symbol = Symbol('chain-fold-levels weighted bail');
 
 /**
  * The single pass over the final level — the only part that differs between the four folds.
@@ -1518,7 +1391,7 @@ const WEIGHTED_BAIL: unique symbol = Symbol('chain-fold-levels weighted bail');
  * `ts-closure-size-is-load-bearing` as the second reason: this stays at module scope rather than
  * becoming a closure inside the returned function.
  */
-type FoldPass = {
+export type FoldPass = {
   readonly u: Float64Array;
   readonly order: readonly Vertex[];
   readonly name: 'min' | 'max' | 'count' | 'sum' | 'avg';
@@ -1532,7 +1405,7 @@ type FoldPass = {
   readonly gate?: (env: FoldEnv) => unknown;
 };
 
-const foldLevel = (pass: FoldPass): unknown => {
+export const foldLevel = (pass: FoldPass): unknown => {
   const { u, order, name, distinct, argFn, env, binding, farVar, gate } = pass;
   // Item 3048: DISTINCT keys by `objectKeyInterner` (`valueKey`'s equivalence: SameValueZero merges `0` / `-0` and
   // `NaN`), not a `valueKey` STRING per reached vertex: ~171,000 strings per `count(DISTINCT z.k)` at 200,000 nodes.

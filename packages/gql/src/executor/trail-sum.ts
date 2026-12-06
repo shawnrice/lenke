@@ -26,7 +26,7 @@ import type { Clause } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
 import { matchNode } from './bindings.js';
-import { detectChainMultiFarFold } from './chain-fold-levels.js';
+import { detectChainMultiFarFold } from './chain-multi-far-fold.js';
 import { onePatternMatchReturn } from './clause-shape.js';
 import type { CClause } from './core.js';
 import { csrFor } from './csr-cache.js';

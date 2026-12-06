@@ -85,6 +85,8 @@ describe('several far-node aggregates in one RETURN (item 3012)', () => {
     'count(z.n) AS c, sum(z.n) AS s',
     'sum(DISTINCT z.k) AS s, count(DISTINCT z.n) AS d, max(z.k * 2) AS x',
     'avg(z.n) AS m, min(z.k) AS lo',
+    // Item 3449: `count(*)` beside far aggregates, as the walk count.
+    'count(*) AS c, sum(z.n) AS s, max(z.k) AS x',
   ];
 
   for (const withString of [false, true]) {
@@ -128,6 +130,8 @@ describe('several far-node aggregates in one RETURN (item 3012)', () => {
       'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi',
       'MATCH (a:P)-[:E]->(z:P) RETURN min(z.n) AS lo, max(z.n) AS hi',
       'MATCH (a:P)-[:E]-(z) RETURN min(z.n) AS lo, count(z.n) AS c',
+      // Item 3449: `count(*)` is admitted beside them.
+      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c, max(z.n) AS hi',
     ]) {
       expect(`${text} ${routes(text).chainFoldLevels !== null}`).toBe(`${text} true`);
     }
@@ -135,7 +139,7 @@ describe('several far-node aggregates in one RETURN (item 3012)', () => {
     for (const text of [
       'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(a.n) AS lo, max(z.n) AS hi',
       'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN min(z.n) + 1 AS lo, max(z.n) AS hi',
-      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c, max(z.n) AS hi',
+      'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) RETURN count(*) AS c, collect(z.n) AS xs',
     ]) {
       expect(`${text} ${routes(text).chainFoldLevels === null}`).toBe(`${text} true`);
     }
