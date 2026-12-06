@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3376: SHIPPED (~27x, TS Gremlin) — `zeroHopWhereCount`'s filter chain (`filterTests`) takes a bare vertex GATE beside its `where` / `filter` / `not` / `and` / `or` filters, unless an index can seek it: `hasLabel(Q).has(k, lt(50)).where(out(E).out(E).has(k, 3)).count()` 542 ms -> 19.9, and the one-hop twin to 22.6, at 200,000 vertices / fanout 8. The open row item 3375 recorded
+
+### THE CHANGE
+
+The chain path ANDs one test per step. A `where` / `not` / `and` / `or` step had a test (items 3064 / 3177 / 3202), but a
+plain `has` before or after one did not, so `has(k, lt(50)).where(…)` fell to the per-traverser path. A step that
+`vertexGateOf` reads now IS its own test, and since item 3372 that includes `not(<gates>)`. The same index-seek guard as
+items 3374 / 3375 applies.
+
+### TEETH (`where-start-gate.test.ts`, new, 14 tests)
+
+- Two heads (`V()`, `V().hasLabel(P)`) × six chains, each asserting the rung answers and an oracle with `identity()` in
+  the chain declines. The chains:
+  - `has(lt).where(<2-hop has>)`;
+  - `hasNot.where(out())`;
+  - `where(in()).hasLabel(R)`, with the gate AFTER the filter;
+  - `has(lt).not(out().has)`;
+  - `not(has(k)).and(out(), in())`;
+  - `has(lt).or(out().has, hasLabel)`.
+- A non-vacuity check: the gate changes the count.
+- The indexed gate declines and still answers the same.
+
+| Mutant                 | Failures |
+| ---------------------- | -------- |
+| the gate test negated  | 13       |
+| the seek guard removed | 1        |
+
+### MEASURED
+
+```text
+    probe (bun, census fixture, median of 5)          PRE      POST
+    has(k,lt(50)).where(out.out.has(k,3)).count      542.2     19.9
+    has(k,lt(50)).where(out.has(k,3)).count             —      22.6
+    ctl where(out.out.has(k,3)).count (AT15)          19.6     19.6
+
+    census controls (two rounds, PRE / POST)
+    AT15 where(out().out().has(k, 3)).count()    24.9 23.6 / 24.3 24.1
+    AQ6 where(out().has(k, 3)).count()           26.7 28.3 / 25.7 27.4
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9658 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3375: SHIPPED (~35x, TS Gremlin) — item 2964 / 3340's reachable set takes vertex gates on the STARTS (before the first segment), applied to the initial frontier, with item 3340's refusal replaced by its own reason: the gate declines only when an index can seek it (`seekWorthTaking`, as item 3374): `hasLabel(Q).has(k, lt(50)).out(E).in(E).dedup().count()` 509.5-509.9 ms -> 14.3-15.0, and the item 3346 values form `…out(E).values(k).dedup().count()` 49-61 -> 14.7-16.3, at 200,000 vertices / fanout 8
 
 ### WHY THE REFUSAL COULD GO

@@ -20,6 +20,7 @@ import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import { denseWeights } from './dense-weights.js';
 import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
+import { seekWorthTaking } from './index-seed.js';
 import { localLimitCountWalk } from './local-limit-count-walk.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { multiHopExistenceSlots } from './multi-hop-existence.js';
@@ -434,6 +435,17 @@ const filterTests = (
   step: Step | undefined,
   graph: Graph,
 ): { tests: ((v: Vertex) => boolean | undefined)[]; want: boolean } | undefined => {
+  // Item 3376: a bare vertex GATE among the filters (`has(k, lt(50)).where(…)`), the step's own test, unless an index can
+  // seek it (items 3374 / 3375: a seekable start stays with the generic path, which seeks it). It read 542 ms for
+  // `hasLabel(Q).has(k, lt(50)).where(out().out().has(k, 3)).count()` at 200,000 vertices / fanout 8.
+  const gate = vertexGateOf(step);
+
+  if (gate !== undefined && step !== undefined) {
+    return seekWorthTaking(step, graph.vertexPropertyIndex, graph.verticesById.size)
+      ? undefined
+      : { tests: [gate], want: true };
+  }
+
   if (
     (step?.kind === 'where' || step?.kind === 'filter' || step?.kind === 'not') &&
     'plan' in step
