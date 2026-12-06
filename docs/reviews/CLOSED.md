@@ -134151,6 +134151,79 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3370: SHIPPED (~25x, TS Gremlin) + Gremlin census batch AU — item 574's `expandRepeats` admits a body of one `out` / `in` hop FOLLOWED BY VERTEX FILTERS (`has` / `hasKey` / `hasNot` / `hasLabel`), and item 2946's `normalizeRepeatUnderReducer` admits a bare `count()` tail, so a gated `repeat` reaches the gated walk counts: `hasLabel(Q).repeat(out(E).hasLabel(Q)).times(2).count()` 809-814 ms -> 31.2-32.6 (cold 972-993 -> 246-261), at 200,000 vertices / fanout 8. Census row AU12
+
+### WHY THE EXPANSION IS EXACT
+
+`repeat(body).times(k)` with no `emit` / `until` applies `body` k times with no uniqueness (items 574 / 2946). A body
+of a hop followed by per-traverser vertex filters is therefore `body` written k times:
+`out().hasLabel(Q).out().hasLabel(Q)`. The filters never raise.
+
+Still refused:
+
+- a two-hop body;
+- any other step after the hop;
+- `both`;
+- `emit` / `until`;
+- `times` above 16.
+
+A ROW tail stays on the repeat budget, under item 2946's rule (a clean raise, not an out-of-memory crash on a hub).
+
+THE BARE count() TAIL. Before this, `repeat(<plain hop>).times(k).count()` took item 574's closed form through
+`countShortcut`'s OWN pre-pass, so the normalization left it alone. A GATED body has no closed form there, so the
+expansion now happens in normalization, where the gated walk count rungs see the chain. The plain-hop count takes the
+same chain rung by either route (AU6 flat).
+
+A REDUCER-OR-COUNT TAIL THAT USED TO RAISE NOW ANSWERS: AU1, `repeat(out().has(k, lt(50))).times(2).count()`, hit
+`REPEAT_BUDGET`. That is item 2946's recorded, accepted convergence: the budget counts traversers globally, while native
+answers per source, and the written-out chain answers in both engines.
+
+### ONE PIN UPDATED
+
+`repeat-under-reducer.test.ts` pinned "count() keeps its own closed form and is unchanged by this pass". It now asserts
+the expansion and the identical answer. The other batch AU rows that raise the budget (AU2 / AU3 / AU5 / AU8 / AU9 /
+AU10) are row-ish or `emit` / `until` / `both` / `simplePath` shapes. They stay as the budget's to refuse.
+
+### TEETH (`repeat-under-reducer.test.ts`, 59 -> 76 tests)
+
+- Four gated bodies × four tails (`count`, `values(n).sum`, `dedup().count`, `values(n).max`), each against its
+  WRITTEN-OUT chain, asserting the expansion. The bodies:
+  - `out().hasLabel(Q)`;
+  - `out().has(k, lt(6))`;
+  - `in().hasNot(k)`;
+  - `out().hasKey(k).hasLabel(Q)`.
+- Declines: a two-hop body, and a `values` after the hop.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| no filters admitted                          | 16       |
+| the filters written once, not per repetition | 16       |
+| any step admitted after the hop              | 2        |
+| the bare `count()` not admitted              | 5        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                     PRE warm / cold        POST warm / cold
+    AU12 repeat(out().hasLabel(Q)).times(2).count()  813.6/992.7 809.4/972.2  31.2/261.0 32.6/245.5
+    AU6 repeat(out()).times(3).count() (ctl)          16.8/211.8  18.7/215.1  17.9/205.8 19.9/217.8
+    AU4 repeat(out()).times(2).dedup().…max() (ctl)   14.4/234.9  15.3/226.9  13.9/234.4 14.7/241.0
+```
+
+### BATCH AU (warm ms; 12 rows in `gremlin-census-3214.ts`)
+
+```text
+    AU12 814 -> 31 (here) · AU7 choose(has(k), out(), in()).values(n).sum() 215 · AU1 (budget) -> 19 (here) · AU6 18
+    · AU4 16 · AU11 15 · budget raises: AU2 until, AU3 emit, AU5 both, AU8 groupCount tail, AU9 simplePath, AU10 emit(pred)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9524 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run LOGGED two GQL differential seeds, 1347584010 and 3665328354. Both are the same
+`OPTIONAL MATCH (t)-[:E]->(n WHERE (<raising> AND …))` evaluation-order class as the owner-decision seeds. This Gremlin
+item cannot reach either, and both passed on retry. They are added to the owner list.
+
 ## Item 3369: PRICED, NOT BUILT (TS GQL) — a 14-pair equivalent-spelling hunt (GQL census batch O) finds ONE gap over 2x: a RENAMING pass-through WITH with a filter (`MATCH (a:Q) WITH a AS x WHERE x.k < 10 MATCH (x)-[:E]->(b) RETURN count(*)`, 51.9 ms against 10.3, 5.0x). It needs a scope-aware variable substitution this repo does not have, and is recorded rather than built
 
 ### THE HUNT (bun, census fixture, median of 3; first spelling / second; probe kept in the item's scratch as pairs-3369.ts)

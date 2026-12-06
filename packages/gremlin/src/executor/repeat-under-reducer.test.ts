@@ -14,7 +14,12 @@ import {
   count,
   dedupe,
   groupCount,
+  has,
+  hasKey,
   hasLabel,
+  hasNot,
+  in_,
+  lt,
   in_ as inV,
   max,
   mean,
@@ -165,10 +170,44 @@ describe('repeat(<hop>).times(k) under a reducer is its written-out hops (item 2
     }
   });
 
-  test('count() keeps its own closed form (item 574) and is unchanged by this pass', () => {
+  // Item 3370: a body of one hop then VERTEX FILTERS unrolls too, under count() and the reducers.
+  for (const [bodyName, body] of [
+    ['out().hasLabel(Q)', () => [out('E'), hasLabel('Q')]],
+    ['out().has(k, lt(6))', () => [out('E'), has('k', lt(6))]],
+    ['in().hasNot(k)', () => [in_('E'), hasNot('k')]],
+    ['out().hasKey(k).hasLabel(Q)', () => [out('E'), hasKey('k'), hasLabel('Q')]],
+  ] as const) {
+    for (const [tailName, tail] of [
+      ['count()', () => [count()]],
+      ['values(n).sum()', () => [values('n'), sum()]],
+      ['dedup().count()', () => [dedupe(), count()]],
+      ['values(n).max()', () => [values('n'), max()]],
+    ] as const) {
+      test(`item 3370: repeat(${bodyName}).times(2).${tailName} is its written-out chain`, () => {
+        const plan = traversal(V(), repeat(traversal(...body())).times(2), ...tail());
+        const chain = traversal(V(), ...body(), ...body(), ...tail());
+
+        expect(normalizeRepeatUnderReducer(plan).steps.some((s) => s.kind === 'repeat')).toBe(
+          false,
+        );
+        expect(json(small, plan)).toBe(json(small, chain));
+      });
+    }
+  }
+
+  test('item 3370 declines: a two-HOP body, a non-filter step after the hop', () => {
+    for (const [i, plan] of [
+      traversal(V(), repeat(traversal(out('E'), out('E'))).times(2), count()),
+      traversal(V(), repeat(traversal(out('E'), values('n'))).times(2), count()),
+    ].entries()) {
+      expect(`${i} ${normalizeRepeatUnderReducer(plan) === plan}`).toBe(`${i} true`);
+    }
+  });
+
+  test('a bare count() is expanded too since item 3370 (it answered by item 574 closed form before; the chain rung now)', () => {
     const plan = traversal(V(), repeat(traversal(out('E'))).times(2), count());
 
-    expect(normalizeRepeatUnderReducer(plan)).toBe(plan);
+    expect(normalizeRepeatUnderReducer(plan).steps.some((s) => s.kind === 'repeat')).toBe(false);
     expect(json(small, plan)).toBe(json(small, traversal(V(), out('E'), out('E'), count())));
   });
 });

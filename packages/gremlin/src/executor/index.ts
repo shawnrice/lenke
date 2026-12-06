@@ -3156,7 +3156,12 @@ const reducerTailAdmits = (between: readonly Step[], last: Step): boolean => {
   const [first, second] = between;
 
   if (last.kind === 'count') {
-    return last.scope !== 'local' && between.length === 1 && bareDedupe(first);
+    // Item 3370: a bare `count()` too, so a GATED body's expansion reaches the gated walk counts (a plain-hop body's
+    // count was already item 574's closed form, and its expansion takes the same chain rung).
+    return (
+      last.scope !== 'local' &&
+      (between.length === 0 || (between.length === 1 && bareDedupe(first)))
+    );
   }
 
   if (!isGlobalReducer(last)) {

@@ -49,6 +49,9 @@ import { asStringId } from './sources.js';
  *   2^53 and would stop being. The engine's numeric model is float64, so the cap keeps this rung
  *   inside exact-integer range instead of silently rounding where the general path does not.
  */
+/** Item 3370: the steps a `repeat` body may carry after its hop — vertex filters, which never raise. */
+const VERTEX_FILTERS: ReadonlySet<string> = new Set(['has', 'hasKey', 'hasNot', 'hasLabel']);
+
 export const expandRepeats = (mid: readonly Step[]): readonly Step[] | undefined => {
   let changed = false;
   const out: Step[] = [];
@@ -68,19 +71,26 @@ export const expandRepeats = (mid: readonly Step[]): readonly Step[] | undefined
       emit !== undefined ||
       emitBefore === true ||
       until !== undefined ||
-      body.steps.length !== 1
+      body.steps.length === 0
     ) {
       return undefined;
     }
 
-    const [inner] = body.steps;
+    const [inner, ...gates] = body.steps;
 
-    if (inner.kind !== 'out' && inner.kind !== 'in') {
+    // Item 3370: the hop may be followed by VERTEX FILTERS (`has` / `hasKey` / `hasNot` / `hasLabel`): each is a
+    // per-traverser test on the reached vertex, so `repeat(out().hasLabel(Q)).times(2)` IS
+    // `out().hasLabel(Q).out().hasLabel(Q)`, exactly. `repeat(out().hasLabel(Q)).times(2).count()` ran the generic
+    // `repeat` (800 ms at 200,000 vertices / fanout 8).
+    if (
+      (inner.kind !== 'out' && inner.kind !== 'in') ||
+      !gates.every((g) => VERTEX_FILTERS.has(g.kind))
+    ) {
       return undefined;
     }
 
     for (let i = 0; i < times; i += 1) {
-      out.push(inner);
+      out.push(...body.steps);
     }
 
     changed = true;

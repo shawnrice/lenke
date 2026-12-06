@@ -109,6 +109,74 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3370: census batch AU (loops and branches).
+  [
+    'AU1 hasLabel(Q).repeat(out().has(k, lt(50))).times(2).count()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'), has('k', lt(50)))).times(2), count()),
+  ],
+  [
+    'AU2 hasLabel(Q).repeat(out()).until(has(k, 3)).count() (capped walk)',
+    () =>
+      t(V(), hasLabel('Q'), has('n', lt(3000)), repeat(t(out('E'))).until(t(has('k', 3))), count()),
+  ],
+  [
+    'AU3 hasLabel(Q).repeat(out()).emit().times(2).values(n).sum()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        repeat(t(out('E')))
+          .emit()
+          .times(2),
+        values('n'),
+        sum(),
+      ),
+  ],
+  [
+    'AU4 hasLabel(Q).repeat(out()).times(2).dedup().values(n).max()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'))).times(2), dedupe(), values('n'), max()),
+  ],
+  [
+    'AU5 hasLabel(Q).repeat(both()).times(2).dedup().count()',
+    () => t(V(), hasLabel('Q'), repeat(t(both('E'))).times(2), dedupe(), count()),
+  ],
+  [
+    'AU6 hasLabel(Q).repeat(out()).times(3).count()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'))).times(3), count()),
+  ],
+  [
+    'AU7 hasLabel(Q).choose(has(k), out(), in()).values(n).sum()',
+    () => t(V(), hasLabel('Q'), choose(t(has('k')), t(out('E')), t(in_('E'))), values('n'), sum()),
+  ],
+  [
+    'AU8 hasLabel(Q).repeat(out()).times(2).groupCount().by(k).unfold().count()',
+    () =>
+      t(V(), hasLabel('Q'), repeat(t(out('E'))).times(2), groupCount().by('k'), unfold(), count()),
+  ],
+  [
+    'AU9 hasLabel(Q).repeat(out().simplePath()).times(2).count()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'), simplePath())).times(2), count()),
+  ],
+  [
+    'AU10 hasLabel(Q).repeat(out()).emit(has(k, 3)).times(2).count()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        repeat(t(out('E')))
+          .emit(t(has('k', 3)))
+          .times(2),
+        count(),
+      ),
+  ],
+  [
+    'AU11 hasLabel(Q).repeat(in()).times(2).values(n).mean()',
+    () => t(V(), hasLabel('Q'), repeat(t(in_('E'))).times(2), values('n'), mean()),
+  ],
+  [
+    'AU12 hasLabel(Q).repeat(out().hasLabel(Q)).times(2).count()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'), hasLabel('Q'))).times(2), count()),
+  ],
   // Item 3359: census batch AT.
   [
     'AT1 hasLabel(Q).local(out().values(n).sum()).sum()',
