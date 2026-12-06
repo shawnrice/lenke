@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3347: SHIPPED (~3.5x warm, TS Gremlin) — item 3225's `chooseArmSum` reads the UNORDERED dense walk weights (`denseWeights`, moved to the new `dense-weights.ts` and re-exported from `degree-where-count.ts`) instead of the first-seen `orderedWalkWeights` generator: `hasLabel(Q).out(E).choose(has(k), values(k), constant(0)).sum()` 45.8-46.9 ms -> 13.2-13.5 warm (cold 235-236 -> 214-219), at 200,000 vertices / fanout 8. Census row AQ16. ALSO: census row AQ11 `E().has(w, gt(2)).count()` (76 ms) is item 3216's edge-property read floor, not re-priced
+
+### THE CHANGE
+
+The rung sums each reached vertex's arm value times its walk count, and it is exact only over safe integers. A sum of
+safe-integer terms with a safe-integer running total is the same in ANY order, and a decline anywhere declines the
+whole sum. So item 3087's FIRST-SEEN order, which this rung inherited, bought nothing. That order cost:
+
+- a `seen` list per level;
+- a generator;
+- a `[vertex, ways]` pair per reached vertex.
+
+The rung now walks `denseWeights`' slots directly. Where `denseWeights` declines, the ordered generator remains the
+fallback: a `both()` / multi-label hop on a graph with a two-type edge, and the no-hop form.
+
+A first attempt kept the order and read `denseOrderedArrays` directly (item 3123's lever). It read 41-43 ms: the
+first-seen bookkeeping itself was the cost, not the generator.
+
+`denseWeights` moved to its own module because `choose-arm-sum.ts` importing `degree-where-count.ts` closed a cycle;
+`degree-where-count.ts` imports it and re-exports it for the other importers.
+
+### TEETH (`choose-arm-sum.test.ts`, 11 -> 13 tests; the `[null]` pin now finds its shape by name, not by index)
+
+- A `hasLabel(Q).both().choose(hasLabel(Q), values(n), constant(2)).sum()` shape on both fixtures (the second DECLINES on
+  a null, float or string term), against item 3225's oracle.
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| the weights ignored     | 5        |
+| a decline ignored       | 3        |
+| the start label dropped | 4        |
+| the arms swapped        | 7        |
+
+The mutants ran with `choose-values-is-count.test.ts` too.
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                           PRE warm / cold        POST warm / cold
+    AQ16 out().choose(has(k), values(k), constant(0)).sum() 46.9/234.9 45.8/235.9  13.2/213.8 13.5/219.1
+    AQ7 not(out().hasLabel(Q)).count() (ctl)                26.9/252.1 29.2/249.2  26.4/226.0 26.0/250.1
+    AP11 out().values(n).min() (ctl)                        13.2/230.9 12.3/253.6  11.8/227.2 15.0/240.3
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9418 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3346: SHIPPED (~3.5x warm, ~1.3x cold, TS Gremlin) — item 2964 / 3340's reachable-set rung takes a `values(k)` before the `dedup().count()`: the DISTINCT VALUES of `k` over the reached SET, keyed by `dedupe`'s own `valueDedupeFilter` (`valuesKeyOf`, `distinctValues`, `reachable-dedup-count.ts`): `hasLabel(Q).out(E).hasLabel(Q).out(E).values(k).dedup().count()` 88.6-89.4 ms -> 24.5-25.8 warm (cold 320-324 -> 245), at 200,000 vertices / fanout 8. Census row AQ3
 
 ### WHY IT IS THE SAME ANSWER

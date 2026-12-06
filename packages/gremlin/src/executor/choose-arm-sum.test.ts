@@ -10,6 +10,7 @@ import { Graph } from '@lenke/core';
 
 import {
   V,
+  both,
   choose,
   constant,
   has,
@@ -98,6 +99,18 @@ const SHAPES: [string, Mk][] = [
         sum(),
       ),
   ],
+  // Item 3347: a `both()` hop on the unordered dense weights (the out table then the in table).
+  [
+    'hasLabel(Q).both().choose(hasLabel(Q), values(n), constant(2)).sum()',
+    (o) =>
+      traversal(
+        V(),
+        hasLabel('Q'),
+        both('E'),
+        choose(t(o, hasLabel('Q')), traversal(values('n')), traversal(constant(2))),
+        sum(),
+      ),
+  ],
   [
     'out().choose(has(k, 9), values(n), values(nope)).sum() (no term at all: null)',
     (o) =>
@@ -146,7 +159,9 @@ describe('choose(<vertex filters>, A, B).sum() as a weighted sum (item 3225)', (
   test('the no-term case answers [null]', () => {
     const g = build(false);
 
-    expect(toArray(SHAPES[3][1](false), g)).toEqual([null]);
+    const noTerm = SHAPES.find(([name]) => name.includes('(no term at all: null)'));
+
+    expect(toArray(noTerm![1](false), g)).toEqual([null]);
   });
 
   test('the second fixture really DECLINES (a null, float or string term is reached)', () => {

@@ -21,6 +21,7 @@ import type { Plan, Step } from '../ast.js';
  * `else` arm (the traverser passes through) declines.
  */
 import { testAsGates } from './choose-arm-count.js';
+import { denseWeights } from './dense-weights.js';
 import { hopsOf, orderedWalkWeights } from './element-group-count.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
@@ -106,37 +107,57 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
     return undefined;
   }
 
-  const starts =
-    head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
-  const weights: Iterable<readonly [Vertex, number]> =
-    hops.length === 0
-      ? (function* () {
-          for (const v of starts) {
-            yield [v, 1] as const;
-          }
-        })()
-      : orderedWalkWeights(graph, head.label, hops);
-  let total = 0;
-  let terms = 0;
-
-  for (const [v, ways] of weights) {
+  const acc = { total: 0, terms: 0 };
+  // `false` once a term declines (a non-safe-integer value, product or running total).
+  const add = (v: Vertex, ways: number): boolean => {
     const term = termOf(gates.every((g) => g(v)) ? yes : no, v);
 
     if (term === null) {
-      return undefined;
+      return false;
     }
 
     if (term !== undefined && ways > 0) {
       const product = term * ways;
 
-      total += product;
-      terms += ways;
+      acc.total += product;
+      acc.terms += ways;
 
-      if (!Number.isSafeInteger(product) || !Number.isSafeInteger(total)) {
+      return Number.isSafeInteger(product) && Number.isSafeInteger(acc.total);
+    }
+
+    return true;
+  };
+  // Item 3347: the UNORDERED dense walk weights (`denseWeights`), read straight off the arrays: no first-seen list, no
+  // generator and no `[vertex, ways]` pair per reached vertex. The sum is exact over safe integers, so any order gives
+  // the same total; a decline anywhere declines the whole sum.
+  const dense = hops.length === 0 ? undefined : denseWeights(graph, head.label, hops);
+
+  if (dense !== undefined) {
+    const { vtx, ways } = dense;
+
+    for (let slot = 0; slot < vtx.length; slot += 1) {
+      if (ways[slot] !== 0 && !add(vtx[slot], ways[slot])) {
+        return undefined;
+      }
+    }
+  } else {
+    const starts =
+      head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
+    const weights: Iterable<readonly [Vertex, number]> =
+      hops.length === 0
+        ? (function* () {
+            for (const v of starts) {
+              yield [v, 1] as const;
+            }
+          })()
+        : orderedWalkWeights(graph, head.label, hops);
+
+    for (const [v, ways] of weights) {
+      if (!add(v, ways)) {
         return undefined;
       }
     }
   }
 
-  return terms === 0 ? [null] : [total];
+  return acc.terms === 0 ? [null] : [acc.total];
 };
