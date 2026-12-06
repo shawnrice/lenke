@@ -9,7 +9,7 @@
  * THE SAME WALKS: position `i` (1-based) carries `levels[i - 1].label`; a closed walk's FAR position is `s` itself, so
  * `s` must pass the far label too (else it has no closed walk), and its start label is the caller's test.
  */
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { Level } from './chain-shape.js';
 import { csrFor } from './csr-cache.js';
@@ -44,6 +44,25 @@ const forwardMarked = (
   return total;
 };
 
+/** Item 3456: a level's label mask with a middle keep applied (`undefined` when neither constrains). */
+const keptMask = (
+  order: readonly Vertex[],
+  mask: Uint8Array | undefined,
+  keep: ((v: Vertex) => boolean) | undefined,
+): Uint8Array | undefined => {
+  if (keep === undefined) {
+    return mask;
+  }
+
+  const out = new Uint8Array(order.length);
+
+  for (let v = 0; v < order.length; v += 1) {
+    out[v] = mask?.[v] !== 0 && keep(order[v]) ? 1 : 0;
+  }
+
+  return out;
+};
+
 /**
  * `closed[s]` for every start `s` passing `startLabel` (0 elsewhere). `levels` is the whole chain; its last level is
  * met backward, the rest walked forward.
@@ -52,13 +71,17 @@ export const closedWalkCounts = (
   graph: Graph,
   levels: readonly Level[],
   startLabel: string | undefined,
+  // Item 3456: per-level keeps on the MIDDLE vertices (index i gates the vertex level i lands on), folded into the masks.
+  keeps?: readonly (((v: Vertex) => boolean) | undefined)[],
 ): Float64Array => {
   const forward = levels.slice(0, -1).map((level) => csrFor(graph, !level.forward, [level.type]));
   const last = levels[levels.length - 1];
   const back = csrFor(graph, last.forward, [last.type]);
   const { order } = back;
   const n = order.length;
-  const masks = levels.slice(0, -1).map((level) => labelMask(order, level.label));
+  const masks = levels
+    .slice(0, -1)
+    .map((level, i) => keptMask(order, labelMask(order, level.label), keeps?.[i]));
   const sMask = labelMask(order, startLabel);
   const farMask = labelMask(order, last.label);
   const mark = new Float64Array(n);

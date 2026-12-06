@@ -74,6 +74,11 @@ const CASES = [
   'MATCH {p}(a)-[:E]->(b)-[:E]->(c) WHERE a = c AND a.n > 3 RETURN count(*) AS x',
   'MATCH {p}(a:Q)-[:E]->(b)-[:E]->(m)-[:E]->(c) WHERE c <> a AND a.k IS NOT NULL RETURN count(*) AS x',
   'MATCH {p}(a)-[:E]->(b)-[:E]->(m)-[:E]->(c) WHERE a.n < 20 AND a = c AND a.k <> 1 RETURN count(*) AS x',
+  // Item 3456: MIDDLE conjuncts, gating the walk AND the subtracted closed walks.
+  'MATCH {p}(a:P)-[:E]->(b)-[:E]->(c) WHERE a <> c AND b.k = 1 RETURN count(*) AS x',
+  'MATCH {p}(a)-[:E]->(b)-[:E]->(c) WHERE a = c AND b.n > 4 RETURN count(*) AS x',
+  'MATCH {p}(a)-[:E]->(b)-[:E]->(m)-[:E]->(c) WHERE a = c AND m.n > 5 AND b.k IS NOT NULL RETURN count(*) AS x',
+  'MATCH {p}(a)-[:E]->(b)-[:E]->(m)-[:E]->(c) WHERE a.n < 15 AND c <> a AND m.k <> 0 RETURN count(*) AS x',
 ];
 
 describe('a start conjunct beside the chain count endpoint comparison (item 3398)', () => {
@@ -101,6 +106,8 @@ describe('a start conjunct beside the chain count endpoint comparison (item 3398
       // Item 3399: one hop.
       'MATCH (a:P)-[:E]->(c) WHERE a.k < 2 AND a <> c RETURN count(*) AS x',
       'MATCH (a)-[:E]->(c) WHERE a <> c RETURN count(*) AS x',
+      // Item 3456: a middle conjunct beside it.
+      'MATCH (a)-[:E]->(b)-[:E]->(c) WHERE a <> c AND b.k = 1 RETURN count(*) AS x',
     ]) {
       const parsed = parse(text) as never as { parts: readonly { clauses: readonly never[] }[] };
       const [{ clauses }] = parsed.parts;

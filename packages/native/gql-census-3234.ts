@@ -37,6 +37,69 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3456: census batch V (quantifier ranges, ANY SHORTEST, gated OPTIONAL, UNWIND starts, aggregate expressions, cycles).
+  ['bV1 trail range DISTINCT far', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'bV2 ANY SHORTEST gated',
+    'MATCH ANY SHORTEST (a:Q WHERE a.k = 1)-[:E]->{1,4}(b) RETURN count(*) AS c',
+  ],
+  [
+    'bV3 gated OPTIONAL count',
+    'MATCH (a:Q) WHERE a.k IN [1, 2] OPTIONAL MATCH (a)-[:E]->(b) RETURN count(b) AS c',
+  ],
+  ['bV4 FOR start keys', 'FOR x IN [1, 2, 3] MATCH (a:Q {k: x})-[:E]->(b) RETURN count(*) AS c'],
+  [
+    'bV5 CASE key one hop',
+    'MATCH (a:Q)-[:E]->(b) RETURN CASE WHEN b.k > 50 THEN 1 ELSE 0 END AS g, count(*) AS c',
+  ],
+  [
+    'bV6 double-bounded far range',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k > 10 AND b.k < 20 RETURN count(*) AS c',
+  ],
+  ['bV7 DISTINCT far string', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT b.s) AS c'],
+  [
+    'bV8 middle filter a <> c',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a <> c AND b.k = 3 RETURN count(*) AS c',
+  ],
+  [
+    'bV9 edge key ordered group',
+    'MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*) AS c ORDER BY w',
+  ],
+  [
+    'bV10 avg size collect',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b.n) AS ns RETURN avg(size(ns)) AS m',
+  ],
+  [
+    'bV11 expression of aggregates',
+    'MATCH (a:Q)-[:E]->(b) RETURN avg(b.n) AS m, max(b.n) - min(b.n) AS r',
+  ],
+  [
+    'bV12 three-label 2-hop group',
+    'MATCH (a:Q)-[:E]->(b:Q)-[:E]->(c:Q) RETURN c.k AS k, count(*) AS c',
+  ],
+  ['bV13 undirected 2-hop DISTINCT', 'MATCH (a:Q)-[:F]-(b)-[:F]-(c) RETURN count(DISTINCT c) AS c'],
+  [
+    'bV14 NOT EXISTS labelled far',
+    'MATCH (a:Q) WHERE NOT EXISTS { (a)-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
+  [
+    'bV15 top-3 avg by far key',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 3',
+  ],
+  [
+    'bV16 max of WITH counts',
+    'MATCH (a:Q)-[:E]->(b) WITH b.k AS k, count(*) AS c RETURN max(c) AS m',
+  ],
+  ['bV17 WALK range DISTINCT', 'MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'bV18 STARTS WITH and start gate',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH 'a' AND a.k < 30 RETURN count(*) AS c",
+  ],
+  ['bV19 two-hop cycle', 'MATCH (a:Q)-[:E]->(b)-[:E]->(a) RETURN count(*) AS c'],
+  [
+    'bV20 top-5 DISTINCT far key by start',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(DISTINCT b.k) AS d ORDER BY d DESC, k LIMIT 5',
+  ],
   // Item 3448: census batch U (cross-end compares, co-occurrence, WITH top-k, stddev, CONTAINS, computed keys, {2}).
   ['bU1 cross-end compare', 'MATCH (a:Q)-[:E]->(b) WHERE b.k > a.k RETURN count(*) AS c'],
   ['bU2 co-occurrence a <> c', 'MATCH (a:Q)-[:E]->(b)<-[:E]-(c) WHERE a <> c RETURN count(*) AS c'],

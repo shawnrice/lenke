@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3456: SHIPPED (~27x / ~110x, TS GQL) — the chain count's endpoint comparison (item 2972, `WHERE a <> c` / `a = c`) takes conjuncts reading only ONE MIDDLE node, as that level's gate on BOTH the walk (`levelWalk`'s per-level keeps, item 2999) and the subtracted closed walks (`closedWalkCounts`' masks). Census bV8 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a <> c AND b.k = 3 RETURN count(*)` 1,134-1,139 ms -> 40-44; three hops with two middle gates 7.8-8.1 s -> 70-74, at 200,000 vertices / fanout 8. Census batch V opened (`ONLY=bV`)
+
+### THE CHANGE
+
+- `endpointWithStart` (item 3398's split, `endpoint-compare.ts`) now also collects conjuncts reading exactly one
+  middle variable, if they cannot raise (`truthCannotRaise`), as per-level `middleGates`.
+- `detectChainStarCount` turns them into per-level keeps for `levelWalk`, and hands the same keeps to `endpointAdjust`
+  through its `adjust` object.
+- `closedWalkCounts` folds them into its per-level masks (`keptMask`), so a closed walk is subtracted only if it
+  passes the middle gates too. A start gate keeps item 3398's handling.
+
+The cannot-raise condition is the accepted rule for a reordered filter (items 2936 / 3145): a gate is evaluated on
+every vertex the walk reaches, and for the masks on every vertex.
+
+### TEETH (`chain-endpoint-start.test.ts`, now 13 tests)
+
+Four middle-gated shapes are added, compared against the READ-path-variable oracle:
+
+- `<>` with one middle;
+- `=` with one middle;
+- `=` over three hops with two middles;
+- `<>` with a start gate and a middle gate.
+
+The fixture's self-loops and its 6→15→18→6 cycle give closed walks that pass through gated middles. A route pin is
+added.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the closed walks ignore the middle keeps | 3        |
+| the walk ignores the middle keeps        | 3        |
+| the middle conjunct not collected        | 3        |
+
+### CENSUS BATCH V (first read, in-sweep median of 3; `gql-census-3234.ts`, `ONLY=bV`)
+
+| Row      | Shape                                | ms                |
+| -------- | ------------------------------------ | ----------------- |
+| bV8      | middle filter + `a <> c`             | 1,183 (this item) |
+| bV2      | `ANY SHORTEST` gated `{1,4}`         | 581               |
+| bV20     | top-5 `count(DISTINCT b.k)` by start | 94                |
+| bV9      | edge-key ordered group               | 60                |
+| bV13     | undirected two-hop DISTINCT          | 44                |
+| bV15     | top-3 `avg` by far key               | 42                |
+| bV17     | WALK `{1,3}` DISTINCT                | 34                |
+| the rest | —                                    | 10-31             |
+
+bV4 used `UNWIND`, which is not GQL; it is now `FOR`.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 / 3 after 2 warm-ups, two rounds, load average ~1.4-2.2; three files swapped per arm, asserted by `grep -c`)
+
+`ctl` is item 3398's start-gated shape, on the touched path.
+
+```text
+              V8       H3 (3 hops, two middles)   ctl
+    PRE      1134.0   8118.3                     30.4
+    POST       39.5     73.8                     31.5
+    PRE      1139.4   7829.7                     33.2
+    POST       43.5     69.7                     32.1
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (fmt after formatting the census edit); gql `bun test` 10706 / 0;
+gremlin 10220 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3455: SHIPPED (~370x / ~680x, TS GQL) — item 3453's pass, rebuilt after item 3454 fixed the cross-graph memo that failed it: `expandWalkQuantifier` expands a fixed `{k}` (k = 2-4) under an explicit WALK into k written hops. `MATCH WALK (a:Q)-[:E]->{2}(b) RETURN count(DISTINCT b)` 2,219-2,251 ms -> 6; `MATCH WALK (a:Q)-[:E]->{3}(b) RETURN sum(b.n)` 10.7 s -> 15.7, at 200,000 vertices / fanout 8. PASSES 45
 
 ### WHAT IT IS

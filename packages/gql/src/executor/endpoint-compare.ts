@@ -5,7 +5,7 @@
 import type { Clause, Expr } from '../ast.js';
 import type { CompiledExpr } from './core.js';
 import { compileExpr } from './core.js';
-import { freePredicateVars } from './expr-analysis.js';
+import { freePredicateVars, truthCannotRaise } from './expr-analysis.js';
 
 /**
  * Item 3398: the chain count's `WHERE` as ONE endpoint comparison (item 2972) ANDed with conjuncts reading only the
@@ -18,7 +18,14 @@ export const endpointWithStart = (
   m: Clause,
   startVar: string | undefined,
   farVar: string | undefined,
-): { endpoint: 'eq' | 'neq' | undefined; startGate: CompiledExpr | undefined } | null => {
+  // Item 3456: the chain's MIDDLE node variables by level; a conjunct reading only one of them (and unable to raise)
+  // becomes that level's gate.
+  middleVars: readonly (string | undefined)[] = [],
+): {
+  endpoint: 'eq' | 'neq' | undefined;
+  startGate: CompiledExpr | undefined;
+  middleGates?: readonly (CompiledExpr | undefined)[];
+} | null => {
   const where = m.kind === 'match' ? m.where : undefined;
 
   if (where?.kind !== 'and' || startVar === undefined) {
@@ -29,12 +36,20 @@ export const endpointWithStart = (
 
   let endpoint: 'eq' | 'neq' | undefined;
   const startOnly: Expr[] = [];
+  const middleOnly: Expr[][] = middleVars.map(() => []);
 
   for (const conjunct of where.items) {
     const reads = freePredicateVars(conjunct);
 
     if (reads.size === 1 && reads.has(startVar)) {
       startOnly.push(conjunct);
+      continue;
+    }
+
+    const at = reads.size === 1 ? middleVars.findIndex((v) => v !== undefined && reads.has(v)) : -1;
+
+    if (at >= 0 && truthCannotRaise(conjunct)) {
+      middleOnly[at].push(conjunct);
       continue;
     }
 
@@ -60,8 +75,14 @@ export const endpointWithStart = (
 
   return {
     endpoint,
-    startGate: compileExpr(
-      startOnly.length === 1 ? startOnly[0] : { kind: 'and', items: startOnly },
+    startGate:
+      startOnly.length === 0
+        ? undefined
+        : compileExpr(startOnly.length === 1 ? startOnly[0] : { kind: 'and', items: startOnly }),
+    middleGates: middleOnly.map((items) =>
+      items.length === 0
+        ? undefined
+        : compileExpr(items.length === 1 ? items[0] : { kind: 'and', items }),
     ),
   };
 };

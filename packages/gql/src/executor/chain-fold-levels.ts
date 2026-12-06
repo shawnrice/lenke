@@ -324,12 +324,21 @@ export const endpointAdjust = (
   order: readonly Vertex[],
   // Item 3398: or `{ op, keep }` — only the starts a start gate KEEPS contribute closed walks (`u` already excludes the
   // rest).
-  adjust: 'eq' | 'neq' | Readonly<{ op: 'eq' | 'neq'; keep: (v: Vertex) => boolean }>,
+  // Item 3456: `middleKeeps` are the middle gates the walk applied, so the subtracted closed walks pass them too.
+  adjust:
+    | 'eq'
+    | 'neq'
+    | Readonly<{
+        op: 'eq' | 'neq';
+        keep?: (v: Vertex) => boolean;
+        middleKeeps?: readonly (((v: Vertex) => boolean) | undefined)[];
+      }>,
 ): Float64Array => {
   const op = typeof adjust === 'string' ? adjust : adjust.op;
   const keep = typeof adjust === 'string' ? undefined : adjust.keep;
+  const middleKeeps = typeof adjust === 'string' ? undefined : adjust.middleKeeps;
   // Item 3033: closed walks met from the last hop's side (`closed-walks.ts`), not enumerated in full.
-  const closed = closedWalkCounts(graph, levels, startLabel);
+  const closed = closedWalkCounts(graph, levels, startLabel, middleKeeps);
   const out = op === 'neq' ? u : new Float64Array(u.length);
 
   for (let s = 0; s < order.length; s += 1) {
@@ -436,7 +445,9 @@ export const detectChainStarCount = (
           m,
           bare.pattern.start.variable,
           bare.pattern.segments.at(-1)?.node.variable,
+          bare.pattern.segments.slice(0, -1).map((seg) => seg.node.variable),
         );
+  const middleVars = bare?.pattern.segments.slice(0, -1).map((seg) => seg.node.variable) ?? [];
   const endpoint = split === null ? null : split.endpoint;
   const startGate = split?.startGate;
   const startVar = bare?.pattern.start.variable;
@@ -548,7 +559,10 @@ export const detectChainStarCount = (
     }
 
     const keep = startKeepOf(startGate, startVar, params, graph);
-    const walked = levelWalk(graph, levels, startLabel, keep);
+    const middleKeeps = split?.middleGates?.map((gate, i) =>
+      startKeepOf(gate, middleVars[i], params, graph),
+    );
+    const walked = levelWalk(graph, levels, startLabel, keep, middleKeeps);
     const u =
       endpoint === 'eq' || endpoint === 'neq'
         ? endpointAdjust(
@@ -557,7 +571,9 @@ export const detectChainStarCount = (
             startLabel,
             walked.u,
             walked.order,
-            keep === undefined ? endpoint : { op: endpoint, keep },
+            keep === undefined && middleKeeps === undefined
+              ? endpoint
+              : { op: endpoint, keep, middleKeeps },
           )
         : walked.u;
     let total = 0;
