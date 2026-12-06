@@ -52,7 +52,6 @@ import {
   detectReversedStartGroupedFold,
   detectReversedFarGroupedFold,
   detectChainPairPredicateCount,
-  detectLastHopPairCount,
   detectChainMiddleFold,
   detectChainPairAggregate,
   detectChainDistinctKeyPairCount,
@@ -166,6 +165,7 @@ import {
   detectHop2Projection,
 } from './hop2-projection.js';
 import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equality-count.js';
+import { detectLastHopPairCount } from './last-hop-pair-count.js';
 import { mergeAdjacentMatches } from './merge-adjacent-matches.js';
 import { detectMiddleAggregateGrouped } from './middle-aggregate-grouped.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';

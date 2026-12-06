@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3450: SHIPPED (~9x, TS GQL) — item 3018's last-hop pair count answers ONE comparison of two plain properties (`x.p <op> z.q`) from item 3138's per-vertex NUMBER columns over the CSR, instead of the compiled predicate per weighted edge. Census bU14 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE b.k = c.k RETURN count(*)` 166-177 ms -> 18.5; `b.k < c.k` 164-166 -> 18.4, at 200,000 vertices / fanout 8. `detectLastHopPairCount` moved to its own module
+
+### THE CHANGE
+
+`columnCompareCount` (`last-hop-pair-count.ts`) reuses `hop-compare-count.ts`'s `column` / `compareOf` / `holds`,
+now exported. Its semantics:
+
+- A null or absent value is UNKNOWN, so it never counts.
+- A non-NaN number compares as the general path's `=` / `<>` / orderings (item 3194's probe: `0 = -0` holds).
+- Any other value, or a NaN, anywhere in either column makes the arm DECLINE (`null`). The compiled per-edge loop then
+  answers and raises exactly as before.
+- The far label stays a per-vertex column filter.
+
+`chain-fold-levels.ts` was at its line cap. So `detectLastHopPairCount` (about 80 lines) moved to
+`last-hop-pair-count.ts`, and `rewrites.ts` imports it from there. Item 3449 made the same move.
+
+### TEETH (`last-hop-pair-count.test.ts`, now 58 tests)
+
+The grid gains `x.k = z.k` and `x.n <= z.n`: 4 chains × 2 fixtures, one with a STRING `n` that must decline and raise.
+Each case is compared by OUTCOME with the three-variable oracle, over keys that are null, absent and integer.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| a null `x` not skipped         | 14       |
+| a null `z` not skipped         | 9        |
+| the far label ignored          | 6        |
+| the decline ignored (answer 0) | 8        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.1-1.7; all four files swapped per arm, each saved BEFORE the loop, arms asserted by `grep -c`)
+
+`STR` is a string compare that declines to the per-edge loop. It shows the failed column attempt costs nothing
+measurable.
+
+```text
+              EQ      LT      STR
+    PRE      166.0   166.4   291.9
+    POST      18.5    18.4   288.5
+    PRE      176.8   164.1   285.4
+    POST      18.5    18.4   283.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10671 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3449: SHIPPED (~6x / ~80x, TS GQL) — item 3012's multi-aggregate far fold admits `count(*)` beside the far aggregates, as `count(1)` (the walk count). Census bU11 `MATCH (a:Q)-[:E]->(b) RETURN count(*), sum(b.n), avg(b.k)` 131-132 ms -> 22; two hops `RETURN max(b.k), count(*)` 1,376-1,387 -> 17, at 200,000 vertices / fanout 8. `detectChainMultiFarFold` moved to its own module
 
 ### THE CHANGE

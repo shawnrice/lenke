@@ -84,6 +84,9 @@ describe('a chain count whose WHERE reads only the last hop (item 3018)', () => 
     (x: string, z: string) => `${x}.k = ${z}.k OR ${z}.k IS NULL`,
     (x: string, z: string) => `${x}.n + 1 = ${z}.n`,
     (x: string, z: string) => `${x} <> ${z}`,
+    // Item 3450: equality and a non-strict order, through the number-column arm.
+    (x: string, z: string) => `${x}.k = ${z}.k`,
+    (x: string, z: string) => `${x}.n <= ${z}.n`,
   ];
 
   for (const stringN of [false, true]) {

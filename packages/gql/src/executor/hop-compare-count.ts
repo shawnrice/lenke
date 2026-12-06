@@ -40,7 +40,7 @@ const FLIP: Readonly<Record<Op, Op>> = {
 const isOp = (op: CompareOp): op is Op => Object.hasOwn(FLIP, op);
 
 /** A column of `key` over `order`: `ok[v]` when the value is a non-NaN number; `null` to DECLINE. */
-const column = (
+export const column = (
   order: readonly Vertex[],
   key: string,
   label: string | undefined,
@@ -72,7 +72,7 @@ const column = (
   return { val, ok };
 };
 
-const holds = (op: Op, x: number, y: number): boolean => {
+export const holds = (op: Op, x: number, y: number): boolean => {
   switch (op) {
     case '<': {
       return x < y;
@@ -98,7 +98,7 @@ const holds = (op: Op, x: number, y: number): boolean => {
 type Cmp = { op: Op; startKey: string; farKey: string };
 
 /** `<startVar>.k1 op <farVar>.k2`, normalised to start-on-the-left, or `null`. */
-const compareOf = (
+export const compareOf = (
   where: Expr | undefined,
   startVar: string,
   farVar: string,
