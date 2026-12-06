@@ -109,6 +109,70 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3344: census batch AQ.
+  [
+    'AQ1 hasLabel(Q).out().values(n).order().limit(10)',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), order(), limit(10)),
+  ],
+  [
+    'AQ2 hasLabel(Q).local(out().limit(2)).count()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), limit(2))), count()),
+  ],
+  [
+    'AQ3 hasLabel(Q).out().hasLabel(Q).out().values(k).dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), hasLabel('Q'), out('E'), values('k'), dedupe(), count()),
+  ],
+  [
+    'AQ4 hasLabel(Q).inE().outV().values(n).sum()',
+    () => t(V(), hasLabel('Q'), inE('E'), outV(), values('n'), sum()),
+  ],
+  [
+    'AQ5 hasLabel(Q).values(n).is(gt(1000)).count()',
+    () => t(V(), hasLabel('Q'), values('n'), is(gt(1000)), count()),
+  ],
+  [
+    'AQ6 hasLabel(Q).where(out().has(k, 3)).count()',
+    () => t(V(), hasLabel('Q'), where(t(out('E'), has('k', 3))), count()),
+  ],
+  [
+    'AQ7 hasLabel(Q).not(out().hasLabel(Q)).count()',
+    () => t(V(), hasLabel('Q'), not(t(out('E'), hasLabel('Q'))), count()),
+  ],
+  [
+    'AQ8 hasLabel(Q).out().out().values(n).mean()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), values('n'), mean()),
+  ],
+  [
+    'AQ9 hasLabel(Q).out().range(100, 200).values(n).fold()',
+    () => t(V(), hasLabel('Q'), out('E'), range(100, 200), values('n'), fold()),
+  ],
+  [
+    'AQ10 hasLabel(Q).coalesce(values(k), constant(-1)).sum()',
+    () => t(V(), hasLabel('Q'), coalesce(t(values('k')), t(constant(-1))), sum()),
+  ],
+  ['AQ11 E().has(w, gt(2)).count()', () => t(E(), has('w', gt(2)), count())],
+  [
+    'AQ12 hasLabel(Q).outE().order().by(w, desc).limit(5).inV().values(n)',
+    () =>
+      t(V(), hasLabel('Q'), outE('E'), order().by('w', Order.desc), limit(5), inV(), values('n')),
+  ],
+  [
+    'AQ13 hasLabel(Q).union(out(), in()).dedup().count()',
+    () => t(V(), hasLabel('Q'), union(t(out('E')), t(in_('E'))), dedupe(), count()),
+  ],
+  [
+    'AQ14 hasLabel(Q).out().groupCount().by(k).unfold().count()',
+    () => t(V(), hasLabel('Q'), out('E'), groupCount().by('k'), unfold(), count()),
+  ],
+  [
+    'AQ15 hasLabel(Q).optional(out().hasLabel(Q)).values(n).sum()',
+    () => t(V(), hasLabel('Q'), optional(t(out('E'), hasLabel('Q'))), values('n'), sum()),
+  ],
+  [
+    'AQ16 hasLabel(Q).out().choose(has(k), values(k), constant(0)).sum()',
+    () =>
+      t(V(), hasLabel('Q'), out('E'), choose(t(has('k')), t(values('k')), t(constant(0))), sum()),
+  ],
   [
     'AP1 hasLabel(Q).out().out().where(neq(a))-style: as(a).out().out().where(P.neq(a)).count()',
     () => t(V(), hasLabel('Q'), as_('a'), out('E'), out('E'), where(neq('a')), count()),

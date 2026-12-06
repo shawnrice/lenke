@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3344: SHIPPED (~9-10x warm, ~1.5x cold, TS Gremlin) + Gremlin census batch AQ — item 2969 / 3133's forward walk counts admit a GATED `optional` body, `optional(<hop>.<vertex gates>)` (`optionalBody`, `farGates`, `edge-filtered-chain-count.ts`): `hasLabel(Q).optional(out(E).hasLabel(Q)).values(n).sum()` 263.9-274.8 ms -> 26.2-30.5 warm (cold 354-357 -> 232-238), at 200,000 vertices / fanout 8. Census row AQ15
+
+### THE CHANGE
+
+`segmentsOf` took only a ONE-step `optional(<hop>)` body. A body of a hop followed by item 3155's vertex gates
+(`vertexGateOf`: `has`, `hasKey`, `hasNot` or `hasLabel`, each the test the step applies, never raising) is now one
+`optional` segment carrying `farGates`.
+
+The unfiltered table step (`stepUnfiltered`) adds a walk only to a far vertex that passes every gate, and counts only
+those edges as `kept`. So a vertex whose every neighbour fails passes through as itself, exactly as `optional` keeps a
+traverser whose body yields nothing.
+
+The verdicts are an EAGER per-vertex mask, built once per segment. A lazily memoized closure read 61 ms against 26,
+and was rejected. A non-gate step after the hop, or a gate before it, still declines.
+
+### TEETH (`optional-chain-reduce.test.ts`, 31 -> 66 tests)
+
+- Four gated bodies × two prefixes (`V()` and `hasLabel(Q).out()`) × four reducers, against an oracle with an
+  `identity()` after the hop, which refuses the body. The four bodies:
+  - `out().hasLabel(Q)`;
+  - `in().has(n, gt(0))`;
+  - `both().hasLabel(Q).has(n)`, two stacked gates;
+  - `out().hasNot(n)`.
+- The same bodies under `count()`.
+- A non-vacuity pin: every gated sum differs from its ungated twin.
+- Declines: a non-gate step inside the body, and a gate before the hop.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| the gates dropped           | 23       |
+| the gates OR-ed             | 8        |
+| `kept` counts failing edges | 20       |
+| a non-gate step admitted    | 63       |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                        PRE warm / cold           POST warm / cold
+    AQ15 hasLabel(Q).optional(out().hasLabel(Q)).…sum() 274.8/356.8 263.9/353.6   26.2/232.2 30.5/237.9
+    X11 out().optional(out()).values(n).sum() (ctl)      13.7/190.2  12.3/197.4   13.4/216.5 14.8/195.1
+    AQ7 hasLabel(Q).not(out().hasLabel(Q)).count() (ctl) 29.4/233.2  27.1/234.3   26.3/231.3 27.0/242.2
+```
+
+### BATCH AQ (warm ms at the probe, 16 new rows in `gremlin-census-3214.ts`)
+
+```text
+    AQ15 optional(out().hasLabel(Q)).values(n).sum() 270 -> 26 (here)
+    · AQ12 outE().order().by(w, desc).limit(5).inV().values(n) 175
+    · AQ3 out().hasLabel(Q).out().values(k).dedup().count() 86 · AQ11 E().has(w, gt(2)).count() 76
+    · AQ16 out().choose(has(k), values(k), constant(0)).sum() 47 · AQ7 not(out().hasLabel(Q)).count() 29
+    · AQ6 where(out().has(k, 3)).count() 27 · AQ14 groupCount().by(k).unfold().count() 25 · AQ8 15 · AQ4 13
+    · AQ10 13 · AQ13 10 · AQ1 8 · AQ2 7 · AQ5 3 · AQ9 0.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9366 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3343: CLOSED, NOT BUILT (TS Gremlin) — census row AP4, `hasLabel(Q).out(E).groupCount().by(T.label)` (28-29 ms at 200,000 vertices / fanout 8), has NO spelling gap: it is the FASTEST of its siblings, each a walk-count fold over the reached vertices. Gremlin census batch AP is CLOSED with it
 
 ### THE SIBLINGS

@@ -13,9 +13,12 @@ import { Graph } from '@lenke/core';
 import {
   V,
   both,
+  count,
   effectivePlan,
+  gt,
   has,
   hasLabel,
+  hasNot,
   identity,
   in_,
   inV,
@@ -86,6 +89,21 @@ type Mk = (oracle: boolean) => ReturnType<typeof traversal>;
 const opt = (hop: typeof out, oracle: boolean): ReturnType<typeof optional> =>
   optional(oracle ? traversal(hop('E'), identity()) : traversal(hop('E')));
 
+/** Item 3344: `optional(<hop>.<vertex gates>)`; the oracle's `identity()` after the hop refuses the body. */
+const gated = (
+  hop: typeof out,
+  gates: () => ReturnType<typeof hasLabel>[],
+  oracle: boolean,
+): ReturnType<typeof optional> =>
+  optional(oracle ? traversal(hop('E'), identity(), ...gates()) : traversal(hop('E'), ...gates()));
+
+const GATES: [string, typeof out, () => ReturnType<typeof hasLabel>[]][] = [
+  ['out().hasLabel(Q)', out, () => [hasLabel('Q')]],
+  ['in().has(n, gt(0))', in_, () => [has('n', gt(0))]],
+  ['both().hasLabel(Q).has(n)', both, () => [hasLabel('Q'), has('n')]],
+  ['out().hasNot(n)', out, () => [hasNot('n')]],
+];
+
 const shapes = (): [string, Mk][] => {
   const out_: [string, Mk][] = [];
   const reducers = { sum, mean, min, max };
@@ -115,6 +133,19 @@ const shapes = (): [string, Mk][] => {
         (o) => traversal(V(), opt(out, o), opt(out, o), values('n'), red()),
       ],
     );
+
+    for (const [gn, hop, gates] of GATES) {
+      out_.push(
+        [
+          `optional(${gn}).values(n).${rn}()`,
+          (o) => traversal(V(), gated(hop, gates, o), values('n'), red()),
+        ],
+        [
+          `hasLabel(Q).out().optional(${gn}).values(n).${rn}()`,
+          (o) => traversal(V(), hasLabel('Q'), out('E'), gated(hop, gates, o), values('n'), red()),
+        ],
+      );
+    }
   }
 
   return out_;
@@ -169,6 +200,34 @@ describe('optional-chain reducer (item 3133)', () => {
 
     expect(optionalChainReduce(effectivePlan(mk(false), h, false), h)).toBeUndefined();
     expect(toArray(mk(false), h)).toEqual(toArray(mk(true), h));
+  });
+
+  test('item 3344: a gated optional under count() agrees with the oracle', () => {
+    for (const [gn, hop, gates] of GATES) {
+      const mk: Mk = (o) => traversal(V(), out('E'), gated(hop, gates, o), count());
+
+      expect(`${gn} ${JSON.stringify(toArray(mk(false), g))}`).toBe(
+        `${gn} ${JSON.stringify(toArray(mk(true), g))}`,
+      );
+    }
+  });
+
+  test('item 3344: the gates are not vacuous: each gated sum differs from its ungated twin', () => {
+    for (const [gn, hop, gates] of GATES) {
+      const a = toArray(traversal(V(), gated(hop, gates, false), values('n'), sum()), g);
+      const b = toArray(traversal(V(), opt(hop, false), values('n'), sum()), g);
+
+      expect(`${gn} ${a[0] === b[0]}`).toBe(`${gn} false`);
+    }
+  });
+
+  test('item 3344 declined: a non-gate step inside the optional, a gate before the hop', () => {
+    for (const t of [
+      traversal(V(), optional(traversal(out('E'), values('n'))), values('n'), sum()),
+      traversal(V(), optional(traversal(hasLabel('Q'), out('E'))), values('n'), sum()),
+    ]) {
+      expect(optionalChainReduce(effectivePlan(t, g, false), g)).toBeUndefined();
+    }
   });
 
   test('declined: no optional segment, two keys, a count tail', () => {

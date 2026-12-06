@@ -4,7 +4,7 @@ import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { compileEdgeTests } from './edge-filtered-hop-values.js';
 import type { Reducer } from './walk-count-reduce.js';
-import { fold } from './walk-count-reduce.js';
+import { fold, vertexGateOf } from './walk-count-reduce.js';
 
 type Direction = 'out' | 'in' | 'both';
 
@@ -15,6 +15,11 @@ type Segment = {
   readonly test: ((edge: Edge) => boolean) | undefined;
   /** Item 2969: `optional(<hop>)` — a vertex the hop leaves empty-handed passes through as itself. */
   readonly optional?: boolean;
+  /**
+   * Item 3344: `optional(<hop>.<vertex gates>)` — the hop keeps only a far vertex every gate passes, so a vertex whose
+   * every neighbour fails passes through as itself.
+   */
+  readonly farGates?: readonly ((v: Vertex) => boolean)[];
 };
 
 /** Is every field but `kind` empty (builders spread optional config in holding `undefined`, item 2942)? */
@@ -38,6 +43,22 @@ const DIRECTION_OF: Readonly<Record<'outE' | 'inE' | 'bothE', Direction>> = {
 };
 
 /**
+ * An `optional` body: one hop, then (item 3344) vertex gates on the far vertex, else `undefined`. A gate is item 3155's
+ * `vertexGateOf` (`has` / `hasKey` / `hasNot` / `hasLabel`): the test the step applies to each traverser, which never
+ * raises. `optional(out().hasLabel(Q)).values(n).sum()` fell to the generic pipeline (270 ms at 200,000 vertices).
+ */
+const optionalBody = (
+  steps: readonly Step[],
+): { hop: Step; gates: ((v: Vertex) => boolean)[] } | undefined => {
+  const [hop, ...rest] = steps;
+  const gates = rest.map((g) => vertexGateOf(g));
+
+  return hop === undefined || gates.some((g) => g === undefined)
+    ? undefined
+    : { hop, gates: gates as ((v: Vertex) => boolean)[] };
+};
+
+/**
  * The chain's segments, or `undefined`. A vertex hop is one step; an edge segment is `<edge hop>.has(...)*.<move>`.
  * At least one segment must carry a `has` (a filter-free chain is the count rungs' shape) and there must be two
  * segments or more (one is item 1956's `edgeFilteredHopValues`).
@@ -53,7 +74,8 @@ const segmentsOf = (
   while (i < end) {
     const s = steps[i];
 
-    const inner = s.kind === 'optional' && s.plan.steps.length === 1 ? s.plan.steps[0] : undefined;
+    const body = s.kind === 'optional' ? optionalBody(s.plan.steps) : undefined;
+    const inner = body?.hop;
 
     if ((s.kind === 'out' || s.kind === 'in' || s.kind === 'both') && bare(s, ['labels'])) {
       segments.push({ direction: s.kind, labels: s.labels, test: undefined });
@@ -67,6 +89,7 @@ const segmentsOf = (
         labels: inner.labels,
         test: undefined,
         optional: true,
+        ...(body === undefined || body.gates.length === 0 ? {} : { farGates: body.gates }),
       });
       i += 1;
     } else if (
@@ -216,7 +239,7 @@ const forwardCounts = (
   for (const segment of segments) {
     c =
       segment.test === undefined
-        ? stepUnfiltered(graph, vtx.length, c, segment)
+        ? stepUnfiltered(graph, vtx, c, segment)
         : stepSegment(vtx, slotOf, c, segment);
   }
 
@@ -230,11 +253,21 @@ const forwardCounts = (
  */
 const stepUnfiltered = (
   graph: Graph,
-  n: number,
+  vtx: readonly Vertex[],
   c: Float64Array,
-  { direction, labels, optional }: Segment,
+  { direction, labels, optional, farGates }: Segment,
 ): Float64Array => {
+  const n = vtx.length;
   const next = new Float64Array(n);
+  // Item 3344: the far-vertex verdict of every gate, once per vertex (a mask read in the edge loop).
+  const mask = farGates === undefined ? undefined : new Uint8Array(n);
+
+  if (mask !== undefined && farGates !== undefined) {
+    for (let u = 0; u < n; u += 1) {
+      mask[u] = farGates.every((gate) => gate(vtx[u])) ? 1 : 0;
+    }
+  }
+
   const tables =
     direction === 'both'
       ? [chainCsrFor(graph, true, labels).memo, chainCsrFor(graph, false, labels).memo]
@@ -250,10 +283,11 @@ const stepUnfiltered = (
     let kept = 0;
 
     for (const { flat, off, len } of tables) {
-      kept += len[v];
-
       for (let j = off[v], end = off[v] + len[v]; j < end; j += 1) {
-        next[flat[j]] += w;
+        if (mask === undefined || mask[flat[j]] === 1) {
+          next[flat[j]] += w;
+          kept += 1;
+        }
       }
     }
 
