@@ -134151,6 +134151,23 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3336: CLOSED, NOT BUILT (TS Gremlin) — census row AO6, `hasLabel(Q).local(out(E).values(n).max()).sum()` (37-39 ms at 200,000 vertices / fanout 8), already BEATS a hand-written loop over the same edges (37.0 against 44.7 ms: per start, the typed bucket's far `n` maximum, summed). It is item 3217's property-read floor, in its `max`-then-`sum` order. Gremlin census batch AO is CLOSED with it
+
+### BATCH AO, CLOSED
+
+| Row                         | Result                                                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------- |
+| AO9                         | RAISED the traversal budget -> 9 ms (item 3332: `repeat` with a `dedup()` tail expanded) |
+| AO11                        | 187 -> 77                                                                                |
+| AO15 (new)                  | 142 -> 60 (item 3333, the zero-hop edge-filtered count)                                  |
+| AO2                         | 82 -> 29 (item 3334: the existence rungs take `hasLabel`)                                |
+| AO10                        | 74 -> 16                                                                                 |
+| a two-hop end-gated sibling | 1376 -> 15 (item 3335: an end-only property gate from a labelled start)                  |
+| AO6                         | at the floor (here)                                                                      |
+| the remaining rows          | AO7 25, AO5 19, AO4 12.6, AO13 9.8, AO8 9.3, AO3 9.0, AO1 8.4, AO12 7.2, AO14 4.7 ms     |
+
+No code change.
+
 ## Item 3335: SHIPPED (~4.6x warm, up to ~90x, TS Gremlin; cold SLOWER on one-hop rows) — item 3292's gated dense walk count takes an END-ONLY property gate from a LABELLED start (`gatedWalkCount`): `hasLabel(Q).out(E).has(k, within(1, 2, 3)).count()` 72.3-76.4 ms -> 15.4-16.9 warm (cold 94-99 -> 196-210), and `hasLabel(Q).out(E).out(E).has(n, gt(100000)).count()` 1376 -> 14.6 (cold 1427 -> 13), at 200,000 vertices / fanout 8. Census row AO10
 
 ### WHERE THE LINE IS, MEASURED
