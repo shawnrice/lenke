@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3380: SHIPPED (1.5-1.7x, TS Gremlin) — item 3184's `normalizeEdgeSourceDedup` takes an `E()` HEAD: `E()[.hasLabel(T…)][.has(…)…].outV|inV|bothV().dedup().count()` is `V().where(outE|inE|bothE(T…).has(…)…).count()`. Census AV5 `E().has(w, lt(2)).outV().dedup().count()` 114-116 ms -> 74-78; the `inV` twin 144-152 -> 88-91; `bothV` 166 -> 146 (1.14x), at 200,000 vertices / 1.6M edges
+
+### WHY IT IS EXACT
+
+- Every edge's `outV()` is a vertex holding that edge among its OUT edges, and `inV()` one holding it among its IN edges.
+  So the distinct endpoints of the passing edges are exactly the vertices with at least one passing edge in that
+  direction.
+- `bothV()` gives both endpoints, so the result is the vertices with a passing edge either way, which is `bothE`'s
+  existence. A self-loop is one vertex in both views.
+- An edge-side `hasLabel(T…)` becomes the hop's labels: an edge passes it when it carries one of them, which is exactly
+  the set the hop lists.
+- The `where` is item 3184's existence test, which stops at each vertex's first passing edge. That replaces 640,000
+  traversers and a dedup `Set`.
+
+The rewrite declines:
+
+- `E(ids)`;
+- two `hasLabel` steps;
+- `hasKey`: `has(w)` builds it, and item 3184's existence does not read it;
+- any non-`has` filter;
+- a keyed `dedup`;
+- anything but a bare global `count`.
+
+### WHY ONLY 1.5x
+
+PRICED BEFORE BUILDING. Item 3216 put the edge-property READ at a floor: `E().has(w, lt(2)).count()` reads 66-79 ms
+here, and the existence spelling still reads every edge of a vertex that fails. This fixture's `w = e % 5` is constant
+per source vertex, so 60% of vertices read all 8 edges. The win is the dedup `Set` and the per-edge traversers, not the
+read. `bothV` reads both adjacency boxes of every failing vertex, which is why it gains least.
+
+### TEETH (`edge-start-endpoint-dedup.test.ts`, new, 20 tests)
+
+- Six edge filters × three endpoints, against the `identity()`-after-the-endpoint oracle. The filters:
+  - none;
+  - `has(w, 0)` and `has(w, gt(0))`;
+  - `hasLabel(F)`;
+  - `hasLabel(E, F).has(w, 1)`;
+  - `has(lt).hasLabel(E)`.
+- The fixture has a missing and a null `w`, two-label and F-only edges, self loops, and edgeless vertices.
+- Each test asserts the plan is rewritten to `V().where().count()` and that the oracle is not.
+- Non-vacuity: five filter / endpoint variants give five distinct counts.
+- One test covers the six declines.
+
+| Mutant                     | Failures |
+| -------------------------- | -------- |
+| `outV` mapped to `inE`     | 5        |
+| `bothV` mapped to `outE`   | 7        |
+| the label dropped          | 7        |
+| the `has` filters dropped  | 13       |
+| the `E(ids)` guard removed | 1        |
+
+### MEASURED (one process per arm, median of 5 after two warm-ups, two rounds)
+
+```text
+                                          PRE           POST
+    E.has(w,lt2).outV.dedup.count         115.6 113.9   77.9 73.7
+    E.has(w,lt2).inV.dedup.count          143.5 151.6   87.7 91.4
+    E.has(w,lt2).bothV.dedup.count        166.7 166.1  145.5 145.6
+    ctl E.has(w,lt2).count                 68.2  72.6   79.3 68.7
+```
+
+The control cannot reach the change (no endpoint step). Its 79.3 is one reading; the second round is 68.7.
+
+STILL OPEN in batch AV: AV4 `hasLabel(Q).has(k, lt(50)).outE().has(w, 3).inV().count()` at 78.3.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9781 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3379: SHIPPED (~8-11x, TS Gremlin) — item 3073's weighted top-K page (`weightedElementTopK`) takes ONE bare `id()` / `label()` after it, a one-to-one map over the page vertices: census AV2 `hasLabel(Q).out(E).order().by(k).limit(5).id()` 190-198 ms -> 17.0-17.4, and `….order().by(n, desc).limit(5).label()` 195-199 -> 24.4-24.8, at 200,000 vertices / fanout 8. The bare page (the control) reads 15-16 in both arms
 
 ### WHY IT IS EXACT
