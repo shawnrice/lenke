@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3433: SHIPPED (~24x, TS GQL) — item 3026's `normalizeDistinctListCount` keeps a bare VARIABLE's own name in the `WITH DISTINCT` it writes (`count(DISTINCT [a, c])` -> `WITH DISTINCT a, c`, as the hand spelling reads), so the list spelling reaches the same pair rung. Census S9 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT [a, c])` 398-419 ms -> 16-17, level with `WITH DISTINCT a, c RETURN count(*)` (16-17), at 200,000 vertices / fanout 8
+
+### THE GAP
+
+Item 3026 rewrote the list spelling to `WITH DISTINCT e0 AS \u0000dk0, … RETURN count(*)`, which is the same rows. But
+the pair rungs read the projected NAMES, and the synthetic aliases left the two-hop list spelling on the general path,
+433 ms against the hand spelling's 26. Item 3026's own header says "after this pass both spellings are the SAME plan".
+For variables, that had stopped being true.
+
+A bare variable now keeps its own name. A REPEATED variable (`[a, a]`, two columns of one name) or any other
+expression keeps the synthetic alias.
+
+STILL OPEN, found beside it: the ONE-hop `count(DISTINCT [a, b])` reads 594 ms, and so does its hand spelling. That
+is a separate gap: no rung takes a one-hop `WITH DISTINCT a, b`.
+
+### TEETH (`distinct-list-pair-names.test.ts`, new, 4 tests; plus item 3026's suites, 194 tests in all)
+
+- The list and hand spellings, one and two hops: the same answer and the same rung slots.
+- The names pinned directly: `[a, c]` -> `a, c`; `[a, a]` -> synthetic; `[a, c.k]` -> `a` + synthetic.
+- `[a, a]` and `[a, c.k]` answer as their general-path equivalents.
+
+| Mutant                   | Failures                                                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| names never kept         | 1, the name pin (the slot comparison cannot see it: both spellings compile the same slots, and the difference is run-time) |
+| the repeat guard dropped | 1                                                                                                                          |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.2-2.2; arms asserted by `grep -c`)
+
+```text
+              S9      ctl (WITH DISTINCT a, c)
+    PRE      419.0   15.6
+    POST      17.4   15.7
+    PRE      397.9   16.0
+    POST      16.4   16.7
+```
+
+Also priced, not built: S8 `sum(path_length(p))` over `{1,3}` from a gated start reads 751 ms, against 60 for the same
+walk's `count(*)`. A per-depth weighted count would answer it; it is unbuilt.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10456 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3432: SHIPPED (~100x / ~22x, TS GQL) — item 3275's REVERSED-TAIL splice now takes a right pattern whose fresh start carries a label, properties or a WHERE: `spliceOnce` turned such a pair away at its bare-back-reference test before `reversedTail` was asked. Census S12 `MATCH (a:Q)-[:E]->(c), (b:Q)-[:F]->(c) WHERE a.k = 1 RETURN count(*)` 783-788 ms -> 7-8 (the chain spelling `(a:Q)-[:E]->(c)<-[:F]-(b:Q)` reads 8-10); ungated 254-265 -> 12, at 200,000 vertices / fanout 8
 
 ### THE GAP

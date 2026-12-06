@@ -893,7 +893,15 @@ export const normalizeDistinctListCount = (clauses: readonly Clause[]): readonly
     projection: {
       star: false,
       distinct: true,
-      items: list.items.map((expr, i) => ({ expr, alias: `\u0000dk${i}` })),
+      // Item 3433: a bare VARIABLE keeps its own name, as the hand spelling `WITH DISTINCT a, c` writes it — the pair
+      // rungs read the names, and the synthetic alias left `count(DISTINCT [a, c])` on the general path (433 ms
+      // against 26). A repeated variable, or any other expression, keeps the synthetic alias.
+      items: list.items.map((expr, i) =>
+        expr.kind === 'var' &&
+        list.items.filter((other) => other.kind === 'var' && other.name === expr.name).length === 1
+          ? { expr, alias: expr.name }
+          : { expr, alias: `\u0000dk${i}` },
+      ),
     },
   };
   const count: Clause = {
