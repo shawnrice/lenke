@@ -38,6 +38,42 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   [
+    'L1 FOR over collect round trip count',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR b IN bs RETURN count(*) AS c',
+  ],
+  [
+    'L2 CASE projection grouped',
+    'MATCH (a:Q)-[:E]->(b) RETURN CASE WHEN b.n > 100000 THEN 1 ELSE 0 END AS hi, count(*) AS c',
+  ],
+  ['L3 collect head grouped', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, collect(b.n)[0] AS first'],
+  [
+    'L4 string fn WHERE count',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH 'a' RETURN count(*) AS c",
+  ],
+  ['L5 two-pattern join count', 'MATCH (a:Q)-[:E]->(b), (b)-[:F]->(c) RETURN count(*) AS c'],
+  [
+    'L6 EXISTS with far property count',
+    'MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE b.n > 190000 } RETURN count(*) AS c',
+  ],
+  [
+    'L7 ORDER BY two aggregates page',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(*) AS c, max(b.n) AS m ORDER BY c DESC, m DESC LIMIT 5',
+  ],
+  [
+    'L8 SKIP-only grouped page',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(*) AS c ORDER BY k SKIP 90',
+  ],
+  [
+    'L9 OPTIONAL chain with WHERE count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) WHERE b.n > 100000 RETURN count(b) AS c',
+  ],
+  ['L10 coalesce sum two hops', 'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN sum(coalesce(c.k, 0)) AS s'],
+  [
+    'L11 WITH aggregate then filter page',
+    'MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 1 RETURN b.n AS n ORDER BY n DESC LIMIT 5',
+  ],
+  ['L12 size of pattern list count', 'MATCH (a:Q) RETURN sum(COUNT { MATCH (a)-[:E]->() }) AS s'],
+  [
     'K1 grouped count DISTINCT far',
     'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, count(DISTINCT b) AS c',
   ],

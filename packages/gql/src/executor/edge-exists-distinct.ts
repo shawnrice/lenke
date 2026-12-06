@@ -19,6 +19,7 @@ import { matchNode } from './bindings.js';
 import { onePatternMatchReturn } from './clause-shape.js';
 import type { CClause, EvalEnv, Params } from './core.js';
 import { compileExpr } from './core.js';
+import { csrIfWarm } from './csr-cache.js';
 import { freePredicateVars, truthCannotRaise } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { seedVertices } from './matching.js';
@@ -33,7 +34,8 @@ type Shape = NonNullable<ReturnType<typeof onePatternMatchReturn>>;
 const filterOf = (
   clauseWhere: Expr | undefined,
   inline: Expr | undefined,
-  r: string,
+  r: string | undefined,
+  far: string | undefined,
 ): Expr | undefined => {
   const pred = clauseWhere ?? inline;
 
@@ -42,8 +44,67 @@ const filterOf = (
   }
 
   const reads = freePredicateVars(pred);
+  const [only] = reads;
+  // Item 3337: a clause `WHERE` may read only the FAR node instead (`EXISTS { (a)-[:E]->(b) WHERE b.n > 190000 }`), bound
+  // to each edge's far end; an inline relationship `WHERE` reads the relationship only.
+  const onEdge = r !== undefined && only === r;
+  const onFar = far !== undefined && only === far && clauseWhere !== undefined;
 
-  return reads.size === 1 && reads.has(r) && truthCannotRaise(pred) ? pred : undefined;
+  return reads.size === 1 && (onEdge || onFar) && truthCannotRaise(pred) ? pred : undefined;
+};
+
+/**
+ * Item 3337: with a FAR-node filter, each far vertex is tested ONCE (a lazy memo over the warm CSR's vertex order: 0
+ * unknown, 1 passes, 2 fails) and a start is a hit when any neighbour slot passes. The per-edge test read the far node's
+ * property in random order for every edge of a selective filter (`EXISTS { (a)-[:E]->(b) WHERE b.n > 190000 }`, 83 ms
+ * at 200,000 vertices / fanout 8). Existence is duplicate- and order-blind, so the CSR's per-type listing changes
+ * nothing. `null` while the CSR is cold (`csrIfWarm`): the per-edge loop answers.
+ */
+const farMaskHit = (
+  graph: Graph,
+  inward: boolean,
+  types: string[] | undefined,
+  farPasses: (u: Vertex) => boolean,
+): ((v: Vertex) => boolean) | null => {
+  const tables = csrIfWarm(graph, inward, types);
+
+  if (tables === null) {
+    return null;
+  }
+
+  const { off, nbr, idx, order } = tables;
+  const memo = new Uint8Array(order.length);
+
+  return (v) => {
+    const at = idx.get(v);
+
+    if (at === undefined) {
+      return false;
+    }
+
+    for (let j = off[at]; j < off[at + 1]; j += 1) {
+      const u = nbr[j];
+
+      if (memo[u] === 0) {
+        memo[u] = farPasses(order[u]) ? 1 : 2;
+      }
+
+      if (memo[u] === 1) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+};
+
+/** Item 3337: the variable the filter binds per edge — the far node when it reads that, else the relationship. */
+const boundVar = (pred: Expr, segment: Segmented): { name: string; far: boolean } => {
+  const far = segment.z.variable;
+
+  return far !== undefined && freePredicateVars(pred).has(far)
+    ? { name: far, far: true }
+    : { name: segment.r ?? '', far: false };
 };
 
 /** `count(DISTINCT <start var>)` as the only item of a bare single-row RETURN. */
@@ -79,7 +140,7 @@ const numericEdgeTest = (
   pred: Expr,
   r: string,
   params: Params,
-): ((e: Edge) => boolean) | undefined => {
+): ((e: Edge | Vertex) => boolean) | undefined => {
   if (pred.kind !== 'compare' || pred.op === '=' || pred.op === '<>') {
     return undefined;
   }
@@ -122,7 +183,6 @@ const segmentOf = (pattern: Pattern) => {
     seg === undefined ||
     rel === undefined ||
     z === undefined ||
-    rel.variable === undefined ||
     a === undefined ||
     types === null ||
     more.length > 0 ||
@@ -188,24 +248,56 @@ const passingStarts = (
   spec: Spec,
 ): { starts: number; hits: number } => {
   const { pattern, cstart, segment, pred } = spec;
-  const { rel, r, z, types } = segment;
+  const { rel, z, types } = segment;
   const test = compileExpr(pred);
   const out = rel.direction === 'out';
   const farLabel = z.label;
   const binding = new Map<string, unknown>();
   const env: EvalEnv = { binding, params, graph };
-  const fast = numericEdgeTest(pred, r, params);
+  const bound = boundVar(pred, segment);
+  const fast = bound.far ? undefined : numericEdgeTest(pred, bound.name, params);
+  // Item 3337: the far vertex's own `numericEdgeTest` when the filter is `z.k <op> <number>` (it reads `propOf`, any
+  // element), else the compiled expression with `z` bound.
+  const farFast = bound.far ? numericEdgeTest(pred, bound.name, params) : undefined;
+  const hit = bound.far
+    ? farMaskHit(graph, !out, types, (u) => {
+        if (farLabel !== undefined && !matchesLabel(u, farLabel)) {
+          return false;
+        }
+
+        if (farFast !== undefined) {
+          return farFast(u);
+        }
+
+        binding.set(bound.name, u);
+
+        return test(env) === true;
+      })
+    : null;
   let starts = 0;
   let hits = 0;
 
   for (const v of startsOf(graph, pattern, cstart, params)) {
     starts += 1;
 
+    if (hit !== null) {
+      if (hit(v)) {
+        hits += 1;
+      }
+
+      continue;
+    }
+
     for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
       let kept: boolean;
 
       if (fast === undefined) {
-        binding.set(r, e);
+        if (bound.far) {
+          binding.set(bound.name, out ? e.to : e.from);
+        } else {
+          binding.set(bound.name, e);
+        }
+
         kept = test(env) === true;
       } else {
         kept = fast(e);
@@ -234,13 +326,13 @@ export const detectEdgeExistsDistinct = (
   }
 
   const { m, ret, cm, cret } = shape;
-  const pred = filterOf(m.where, segment.rel.where, segment.r);
+  const pred = filterOf(m.where, segment.rel.where, segment.r, segment.z.variable);
 
   if (pred === undefined || !countsDistinctStart(ret.projection, segment.a)) {
     return null;
   }
 
-  const { rel, r, z, types } = segment;
+  const { rel, z, types } = segment;
   const test = compileExpr(pred);
   const cstart = cm.patterns[0].start;
   const out = rel.direction === 'out';
@@ -252,15 +344,47 @@ export const detectEdgeExistsDistinct = (
   return (graph: Graph, params) => {
     const binding = new Map<string, unknown>();
     const env: EvalEnv = { binding, params, graph };
-    const fast = numericEdgeTest(pred, r, params);
+    const bound = boundVar(pred, segment);
+    const fast = bound.far ? undefined : numericEdgeTest(pred, bound.name, params);
+    // Item 3337: the far vertex's own `numericEdgeTest` when the filter is `z.k <op> <number>` (it reads `propOf`, any
+    // element), else the compiled expression with `z` bound.
+    const farFast = bound.far ? numericEdgeTest(pred, bound.name, params) : undefined;
+    const hit = bound.far
+      ? farMaskHit(graph, !out, types, (u) => {
+          if (farLabel !== undefined && !matchesLabel(u, farLabel)) {
+            return false;
+          }
+
+          if (farFast !== undefined) {
+            return farFast(u);
+          }
+
+          binding.set(bound.name, u);
+
+          return test(env) === true;
+        })
+      : null;
     let total = 0;
 
     for (const v of startsOf(graph, pattern, cstart, params)) {
+      if (hit !== null) {
+        if (hit(v)) {
+          total += 1;
+        }
+
+        continue;
+      }
+
       for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
         let kept: boolean;
 
         if (fast === undefined) {
-          binding.set(r, e);
+          if (bound.far) {
+            binding.set(bound.name, out ? e.to : e.from);
+          } else {
+            binding.set(bound.name, e);
+          }
+
           kept = test(env) === true;
         } else {
           kept = fast(e);
@@ -341,7 +465,10 @@ export const detectEdgeExistsCount = (
     inner.start.label === undefined &&
     (inner.start.properties?.length ?? 0) === 0 &&
     inner.start.where === undefined;
-  const pred = segment === undefined ? undefined : filterOf(ex.where, segment.rel.where, segment.r);
+  const pred =
+    segment === undefined
+      ? undefined
+      : filterOf(ex.where, segment.rel.where, segment.r, segment.z.variable);
 
   if (
     segment === undefined ||

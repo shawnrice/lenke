@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3337: SHIPPED (~3.4x warm, cold level, TS GQL) + GQL census batch L — the edge-exists runners (`detectEdgeExistsCount`, `detectEdgeExistsDistinct`) take a subquery / clause `WHERE` that reads only the FAR node, testing each far vertex ONCE through a lazy memo over the warm CSR (`farMaskHit`, numeric `z.k <op> n` by `numericEdgeTest`): `MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE b.n > 190000 } RETURN count(*)` 97.3-98.1 ms -> 28.2-28.9 warm (cold 126 -> 118), at 200,000 vertices / fanout 8. Census row L6
+
+### THE GAP
+
+Item 3205's runners admitted a `WHERE` reading only the RELATIONSHIP. A far-node filter fell to the subquery per start:
+83-98 ms against the label-only `EXISTS`'s 13.7. The `count(DISTINCT a)` spelling of the same question read 90.
+
+### THE CHANGE, IN THREE STEPS (each measured)
+
+| Step                                                                                                                                                                                          | L6                                                                                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| before                                                                                                                                                                                        | 82-98 ms                                                                                                    |
+| 1. `filterOf` admits a clause `WHERE` reading only the far node, bound per edge (`boundVar`); the relationship variable becomes optional                                                      | 82 ms: the per-edge test reads the far node's property in RANDOM order for every edge of a selective filter |
+| 2. `farMaskHit` tests each far vertex at most once: a lazy `Uint8Array` memo over the warm CSR's vertex order (0 unknown, 1 passes, 2 fails); a start is a hit when any neighbour slot passes | 40 ms                                                                                                       |
+| 3. the far test is `numericEdgeTest` when the filter is `z.k <op> number` (it reads `propOf`, so any element), else the compiled expression                                                   | 28-29 ms                                                                                                    |
+
+Existence is duplicate- and order-blind, so the CSR's per-type listing changes nothing. `csrIfWarm` keeps the first ask
+on the edge walk, which is why cold does not regress. The two runners stay separate loops, per item 3205's measured
+megamorphic-site cost.
+
+### TEETH (`exists-far-filter.test.ts`, new, 16 tests)
+
+- Five filters × three shapes over 30 random graphs. Each query runs TWICE (cold walk, then the CSR memo) and is
+  compared against a `WITH a, 1 AS one` oracle. The fixture has mixed-kind, null and missing far values.
+  - The filters: `>`, `<=`, `=`, a string comparison and `IS NULL`. The last three exercise the compiled fallback.
+  - The shapes: `EXISTS`; `NOT EXISTS` over an `in` hop with a far label; `count(DISTINCT a)`.
+- A non-vacuity pin.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the memo never fails                     | 15       |
+| the far label skipped in the memo        | 5        |
+| the edge bound instead of the far vertex | 15       |
+| the memo's direction flipped             | 15       |
+
+### BATCH L (warm ms at the probe)
+
+```text
+    L3 collect(b.n)[0] grouped 289 (the answer depends on collect ORDER, unspecified by contract, item 2404: not a target)
+    · L11 WITH b, count(*) AS d WHERE d > 1 RETURN b.n page 120-138 (its count spelling 10.7: OPEN)
+    · L6 98 -> 29 (here) · L7 ORDER BY two aggregates page 53 · L4 STARTS WITH count 20 · L2 CASE grouped 19
+    · L9 OPTIONAL with WHERE count 18 · L10 coalesce sum 16 · L1 FOR over collect 11 · L5 two-pattern join 11
+    · L8 SKIP-only page 7 · L12 COUNT-subquery sum 5
+```
+
+Two rows first used CYPHER syntax: `UNWIND` (GQL spells it `FOR … IN`) and a list comprehension. Both were fixed:
+L3's list comprehension was replaced by another shape.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10176 / 0; gremlin 9288 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3336: CLOSED, NOT BUILT (TS Gremlin) — census row AO6, `hasLabel(Q).local(out(E).values(n).max()).sum()` (37-39 ms at 200,000 vertices / fanout 8), already BEATS a hand-written loop over the same edges (37.0 against 44.7 ms: per start, the typed bucket's far `n` maximum, summed). It is item 3217's property-read floor, in its `max`-then-`sum` order. Gremlin census batch AO is CLOSED with it
 
 ### BATCH AO, CLOSED
