@@ -69,7 +69,6 @@ import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
 import { collectUnwindCount } from './collect-unwind-count.js';
 import { constantSumAsCount } from './constant-sum-count.js';
 import type { CClause, CLinear, CMergeUpdate, CNode, CSeedHint, HintMap } from './core.js';
-import { cannotRaise } from './core.js';
 import {
   boundExprs,
   coalesceRangeHints,
@@ -174,6 +173,7 @@ import {
   sortRowsByColumns,
   withoutSortOrWindow,
 } from './ordered-rows.js';
+import { predicateCannotRaise } from './predicate-raise.js';
 import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
@@ -2108,34 +2108,6 @@ export const liftFarFilters = (clauses: readonly Clause[]): readonly Clause[] =>
  * declines, as in `liftStartProps`: a clause `WHERE` disqualifies the var-length BFS rung (item 778). An OPTIONAL
  * clause is left alone (its `WHERE` placement is item 2638's open question).
  */
-/**
- * Item 3390: can evaluating this PREDICATE raise? A leaf is `cannotRaise`'s (a literal, a property read, a variable) or a
- * SYNTHETIC auto-parameter (always bound); the six comparisons never raise (the settled cross-type rule), and neither do
- * `and` / `or` / `xor` / `not` / `IS [NOT] NULL` over such operands. Anything else counts as raising.
- *
- * WHY IT MATTERS HERE: an element `WHERE` runs on EVERY candidate start, a clause `WHERE` only on starts that complete a
- * path, so a raising predicate raises in one placement and not the other — `seed-prefilter.test.ts` pins exactly that
- * (`CAST(p.st AS INTEGER)` on an edgeless vertex raises inline, not as a clause). Moving a predicate that cannot raise
- * changes nothing observable.
- */
-export const predicateCannotRaise = (e: Expr): boolean => {
-  switch (e.kind) {
-    case 'and':
-    case 'or':
-    case 'xor':
-      return e.items.every(predicateCannotRaise);
-    case 'not':
-    case 'isNull':
-      return predicateCannotRaise(e.expr);
-    case 'compare':
-      return predicateCannotRaise(e.left) && predicateCannotRaise(e.right);
-    case 'param':
-      return isSyntheticParam(e.name);
-    default:
-      return cannotRaise(e);
-  }
-};
-
 export const liftStartWhere = (clauses: readonly Clause[]): readonly Clause[] => {
   let changed = false;
   const out = clauses.map((c): Clause => {

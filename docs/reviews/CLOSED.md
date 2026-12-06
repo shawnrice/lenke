@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3392: SHIPPED (3-9x, TS GQL) + a clause-level lift REFUTED — item 2973's edge-variable chain fold admits a relationship's own element `WHERE` (`inlineRelOk`: it CANNOT RAISE and reads ONLY that relationship's variable) as that segment's filter. Results at 200,000 vertices / fanout 8, all inline-filtered two-hop counts:
+
+| Query                                                                    | PRE       | POST    |
+| ------------------------------------------------------------------------ | --------- | ------- |
+| P8 as written, `(a:Q WHERE a.k < 50)-[:E]->(b)-[e:E WHERE e.w = 3]->(c)` | 798 ms    | 175-178 |
+| last edge filtered                                                       | 1691-1696 | 174-185 |
+| first edge filtered                                                      | 471-485   | 92      |
+| both edges filtered                                                      | 877-936   | 277-280 |
+
+`predicateCannotRaise` moved to the leaf module `predicate-raise.ts`, so the fold can read it without a cycle through
+`rewrites.ts`.
+
+### THE REFUTED FIRST VERSION: `liftRelWhere`
+
+Built first as a clause-level rewrite beside items 3366 / 3390: lift every relationship's element `WHERE` into the
+clause `WHERE`, only on patterns of two segments or more. The one-hop price was already two-sided:
+
+| One-hop shape                 | Inline | Clause |
+| ----------------------------- | ------ | ------ |
+| grouped count                 | 239    | 104    |
+| rows behind a selective start | 17.7   | 58.9   |
+| far `sum`                     | 96     | 111    |
+
+The per-process A/B then refuted the two-segment version too. Rows behind a selective start, `(a:Q WHERE a.n < 3000)-[:E]->(b)-[e:E WHERE e.w = 3]->(c)
+RETURN c.n`, went 43 -> 1707-1760, and a far `sum(c.n)` 1956 -> 2388.
+
+THE MECHANISM: the general matcher applies an inline relationship predicate DURING EXPANSION, but a clause conjunct only
+on completed paths. So the lift helps exactly where a fold rung then takes the query, and hurts everywhere else. The
+filter belongs IN THE RUNG, which leaves the general path untouched. Both regression rows read flat here (R 43.9 / 44.2
+against 41.8 / 45.0; S 1914-1926 against 1939-2032).
+
+STILL OPEN: S, `MATCH (a:Q)-[:E]->(b)-[e:E WHERE e.w = 3]->(c) RETURN sum(c.n)`, ~1.9 s in both arms. The edge fold
+aggregates over the LAST relationship's properties, not the far node's.
+
+### TEETH (`chain-edge-inline-filter.test.ts`, new, 8 tests)
+
+- Five chains against item 2973's oracle (a vacuous middle-node conjunct), each asserting the `chainFoldLevels` slot is
+  taken and the oracle's is not. The chains:
+  - last edge;
+  - first edge;
+  - both edges, one an IS NOT NULL;
+  - inline plus a clause start conjunct (item 3391);
+  - inline plus a clause conjunct on the same relationship.
+- The inline and clause spellings agree.
+- Declines, each still answering:
+  - CAST (raises on the non-numeric `s`);
+  - a cross-variable `r.w > b.k`;
+  - a user `$p`.
+- Non-vacuity.
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| the inline filter not applied        | 6        |
+| the raise guard removed              | 1        |
+| the own-variable guard removed       | 1        |
+| an inline `WHERE` refused, as before | 5        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds)
+
+```text
+              P8     L       F      B      R     S       ctl (clause)
+    PRE     798.5  1690.9  471.4  936.1  41.8  2031.7  180.2
+    POST    177.6   184.5   92.4  280.0  43.9  1926.3  187.1
+    PRE     798.2  1695.8  485.2  876.5  45.0  1938.9  174.0
+    POST    175.3   173.6   92.3  276.8  44.2  1913.5  178.7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10273 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3391: SHIPPED (10-12x, TS GQL) — item 2973's edge-variable chain fold (`edgeChainOf`) takes clause-`WHERE` conjuncts reading ONLY the start variable, as a per-start keep in the forward walk (`walkToLastSegment`); the backward START-grouped walk (`detectChainStartGroupedEdgeCount`, via `walksLeavingEdgeChain`) DECLINES them. Results at 200,000 vertices / fanout 8: `MATCH (a:Q)-[:E]->(b)-[e:E]->(c) WHERE a.k < 50 AND e.w = 3 RETURN count(*)` 2092-2154 ms -> 175-178; `….[r:E]…[e:E]… WHERE a.k < 50 AND r.w < 3 RETURN sum(e.w)` 2607 -> 245-246
 
 ### FOUND FROM CENSUS ROW P8

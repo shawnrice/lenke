@@ -1,6 +1,6 @@
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Expr, PathPattern, Projection } from '../ast.js';
+import type { Clause, Expr, PathPattern, Projection, RelPattern } from '../ast.js';
 import { chainShapeOf, batchedPasses, oneLevelWalkWorth, walksFromStart } from './chain-shape.js';
 import type { ChainShape, Level } from './chain-shape.js';
 import { twoClauseReturn } from './clause-shape.js';
@@ -18,10 +18,11 @@ import { endKeyIds } from './end-key-ids.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
-import { plainNode, plainRel } from './hop-sides.js';
+import { plainNode } from './hop-sides.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { elementColumn, sortRowsByColumns } from './ordered-rows.js';
+import { predicateCannotRaise } from './predicate-raise.js';
 import {
   columnName,
   objectKeyInterner,
@@ -3126,6 +3127,34 @@ const conjunctsOf = (where: Expr | undefined): readonly Expr[] => {
  * LAST relationship's properties — or `null`. Item 2012's `chainShapeOf` refuses any relationship variable, so these
  * fell to the path matcher: `sum(r.w)` over two hops 511 ms, two edge filters under `count(*)` 563.
  */
+/**
+ * Item 3392: `plainRel`, but admitting the relationship's own element `WHERE` when it CANNOT RAISE and reads ONLY that
+ * relationship's variable — the segment filter a clause conjunct on it already is. `MATCH (a:Q)-[:E]->(b)-[e:E WHERE
+ * e.w = 3]->(c) RETURN count(*)` read 1688 ms against the clause spelling's 182 (200,000 vertices / fanout 8).
+ * A CLAUSE-LEVEL lift (`liftRelWhere`) was built first and REFUTED: it moved the filter out of the general matcher's
+ * expansion, and a 2-hop row projection behind a selective start went 43 -> 1707 ms, a far `sum` 1956 -> 2388.
+ */
+const inlineRelOk = (rel: RelPattern): boolean =>
+  (rel.properties?.length ?? 0) === 0 &&
+  rel.quantifier === undefined &&
+  (rel.where === undefined ||
+    (rel.variable !== undefined &&
+      predicateCannotRaise(rel.where) &&
+      [...freePredicateVars(rel.where)].every((name) => name === rel.variable)));
+
+/** Item 3392: each relationship's own element `WHERE` (admitted by `inlineRelOk`), as that segment's first filter. */
+const inlineRelFilters = (pattern: PathPattern): Map<string, Expr[]> => {
+  const filters = new Map<string, Expr[]>();
+
+  for (const { rel } of pattern.segments) {
+    if (rel.where !== undefined && rel.variable !== undefined) {
+      filters.set(rel.variable, [rel.where]);
+    }
+  }
+
+  return filters;
+};
+
 const edgeChainOf = (
   m: Clause,
 ): {
@@ -3166,7 +3195,7 @@ const edgeChainOf = (
     const { label } = node;
 
     if (
-      !plainRel(rel) ||
+      !inlineRelOk(rel) ||
       !plainNode(node) ||
       (rel.direction !== 'out' && rel.direction !== 'in') ||
       type?.kind !== 'label' ||
@@ -3194,7 +3223,7 @@ const edgeChainOf = (
   // start variable, which filters the starts. `MATCH (a:Q)-[:E]->(b)-[e:E]->(c) WHERE a.k < 50 AND e.w = 3
   // RETURN count(*)` fell to the path matcher: 2042 ms against 188 without the start conjunct (200,000 vertices /
   // fanout 8).
-  const filters = new Map<string, Expr[]>();
+  const filters = inlineRelFilters(pattern);
   const startVar = pattern.start.variable;
   const startConjuncts: Expr[] = [];
 
