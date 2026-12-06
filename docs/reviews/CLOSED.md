@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3389: SHIPPED (~3.2x, TS Gremlin) + one half REFUTED — item 3122 / 3378's zero-hop `coalesceHopReduce` takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard; the start-slot scan moved into `scatterStarts` for the complexity cap): `hasLabel(Q).has(k, lt(50)).coalesce(out(E), in(E)).values(n).max()` 52.1-52.3 ms -> 16.2-16.3, at 200,000 vertices / fanout 8. The same change to item 3068's `optionalFilteredCount` measured NO GAIN and was REVERTED
+
+### THE REFUTED HALF
+
+`optionalFilteredCount` took the same start gates, passed its tests, and caught its mutant (19 failures). The
+one-shape-per-process A/B then read the gated `….optional(out(E).has(k, 3)).count()` at 19.4-19.6 PRE and 20.0-21.6
+POST, beside the ungated 16-17. The gated shape was ALREADY fast through another route.
+
+Item 3382's screen row for it (31 against 11) was `optional(out()).count()` with no filter inside. That shape is item
+2027's fused route, not this rung. So no code change is kept for this rung, and its tests went with it.
+
+### TEETH (`zero-hop-start-gates.test.ts`, new, 32 tests)
+
+- Two heads × five gate forms × three coalesce tails, against the `identity()`-before-the-gates oracle (asserted to
+  decline). The tails:
+  - `coalesce(out, in).values(n).max`;
+  - `coalesce(out.has(k, 3), in).values(n).sum`;
+  - `coalesce(out.has(k, 3), in).count`.
+- Each asks twice, for item 3141's second-ask policy.
+- Non-vacuity on the sum and count.
+- The indexed gate declines and answers the same.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| `coalesce` drops the start test | 27       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds)
+
+| Shape                                                   | PRE        | POST       |
+| ------------------------------------------------------- | ---------- | ---------- |
+| gC gated `coalesce(out, in).values(n).max`              | 52.1, 52.3 | 16.2, 16.3 |
+| uC ungated, the same                                    | 16.4, 16.4 | 16.1, 15.8 |
+| gO gated `optional(out.has(k, 3)).count` (refuted half) | 19.6, 19.4 | 21.6, 20.0 |
+| uO ungated, the same                                    | 16.0, 17.0 | 17.0, 16.2 |
+
+ITEM 3382'S SCREEN IS DONE. Rows were taken by items 3383-3389, with two misattributions corrected along the way
+(items 3384 / 3385 and 3387). The `optional` row is refuted above.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0. Full run with both halves: gql 10234 / 0; gremlin 10240 / 0; `bun run
+fuzz` 57 / 0; native 3051 / 0. After the revert: gremlin `bun test` 10220 / 0 (the 20 removed `optional` tests);
+`bun run fuzz gremlin` 45 / 0. No Rust change.
+
 ## Item 3388: SHIPPED (14-50x, TS Gremlin) — item 3261's `tagNeqCount` (`<hops>.as(a).<hop>.where(neq(a)).count()`, the hop minus self-loops) takes vertex GATES on the starts (item 3377's `startGatesOf`, with the index-seek guard) on its zero-hop and walked paths. Results at 200,000 vertices / fanout 8: zero-hop `hasLabel(Q).has(k, lt(50)).as(a).out(E).where(neq(a)).count()` 68-69 ms -> 4.8; the one-hop `….out(E).as(a).out(E).where(neq(a)).count()` 582-596 -> 11.6-12.0
 
 THE ONE-HOP ROW WAS THE BIGGER GAP, and item 3382's screen did not price it: 590 ms against the ungated 8. The rung's

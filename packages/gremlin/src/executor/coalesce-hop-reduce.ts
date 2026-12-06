@@ -12,6 +12,7 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import type { SlotMemo } from './count-shortcut.js';
+import { startGatesOf } from './element-group-count.js';
 import { vertexGateOf } from './vertex-gate.js';
 import type { Reducer } from './walk-count-reduce.js';
 import { bare, fold, headOf } from './walk-count-reduce.js';
@@ -87,23 +88,57 @@ const scatter = (
   return added;
 };
 
+/**
+ * For each start (the head label, then item 3389's start gates), the FIRST arm that emits anything adds its emitted far
+ * slots to `w`, as `coalesce` does.
+ */
+const scatterStarts = (
+  vtx: readonly Vertex[],
+  label: string | undefined,
+  startTest: ((v: Vertex) => boolean) | undefined,
+  tables: readonly HopTables[],
+  masks: readonly (Uint8Array | undefined)[],
+  w: Float64Array,
+): void => {
+  for (let slot = 0; slot < vtx.length; slot += 1) {
+    if (
+      (label !== undefined && !vtx[slot].labelSet.has(label)) ||
+      (startTest !== undefined && !startTest(vtx[slot]))
+    ) {
+      continue;
+    }
+
+    for (let a = 0; a < tables.length; a += 1) {
+      if (scatter(tables[a], slot, w, masks[a])) {
+        break;
+      }
+    }
+  }
+};
+
 export const coalesceHopReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
+  // Item 3389: vertex GATES on the starts (item 3377's `startGatesOf`, declining an index-seekable one).
+  // `hasLabel(Q).has(k, lt(50)).coalesce(out(E), in(E)).values(n).max()` read 49 ms at 200,000 vertices / fanout 8,
+  // against the ungated 16.
+  const start = head === undefined ? undefined : startGatesOf(plan, head.next, graph);
+  const from = start?.from ?? 0;
   const [branchStep, read, reducer]: readonly (Step | undefined)[] =
-    head === undefined ? [] : steps.slice(head.next);
+    start === undefined ? [] : steps.slice(from);
   // Item 3378: a bare `count()` tail too, the total of the emitted multiplicities.
   // `coalesce(out().has(k, 3), in()).count()` read 338 ms at 200,000 vertices / fanout 8.
-  const counted = steps.length === (head?.next ?? 0) + 2 && read?.kind === 'count' && bare(read);
+  const counted = steps.length === from + 2 && read?.kind === 'count' && bare(read);
   const last = counted ? read : reducer;
 
   if (
     head === undefined ||
+    start === undefined ||
     branchStep?.kind !== 'coalesce' ||
     last === undefined ||
     !bare(last) ||
     (!counted &&
-      (steps.length !== head.next + 3 ||
+      (steps.length !== from + 3 ||
         read?.kind !== 'values' ||
         read.keys.length !== 1 ||
         !REDUCERS.has(last.kind)))
@@ -159,17 +194,7 @@ export const coalesceHopReduce = (plan: Plan, graph: Graph): unknown[] | undefin
     return pass;
   });
 
-  for (let slot = 0; slot < vtx.length; slot += 1) {
-    if (head.label !== undefined && !vtx[slot].labelSet.has(head.label)) {
-      continue;
-    }
-
-    for (let a = 0; a < tables.length; a += 1) {
-      if (scatter(tables[a], slot, w, masks[a])) {
-        break;
-      }
-    }
-  }
+  scatterStarts(vtx, head.label, start.startTest, tables, masks, w);
 
   if (counted) {
     let total = 0;
