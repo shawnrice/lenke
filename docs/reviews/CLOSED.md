@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3442: SHIPPED (~1.8x / ~1.6x / ~1.25x, TS GQL) — item 3422's `suffixWalks` steps a segment with NO relationship filter over the type's CSR (`csrSuffixStep`), reading `s[nbr[i]]` where the bucket walk paid an `idx.get(far)` Map lookup per edge. First-relationship `avg(r.w)` over two hops 169-173 ms -> 94-98; with a far label 268-279 -> 172; the middle relationship of three 165-169 -> 132-138, at 200,000 vertices / fanout 8. Census batch T's bT8 row is at its floor (below)
+
+### WHY IT IS THE SAME SUM
+
+`csrFor(graph, !forward, [type])` builds its rows from the same typed adjacency buckets, in the shared
+`vertexIndexFor` order that `walkToLastSegment` returns. So `nbr[i]` is exactly the slot `idx.get(far)` looked up.
+
+The far label is still tested per neighbour. A segment with a relationship filter (lifted or compiled) needs the edge
+itself, which a CSR row does not carry, so it keeps the bucket walk.
+
+### bT8, PRICED AND LEFT
+
+Census bT8 `MATCH (a:Q)-[:E]->(b)-[r:E]->(c) RETURN avg(r.w)` (107-117 ms) aggregates the LAST relationship. That is
+item 3404 / 3405's `visitKeptEdges`, about 1.2M weighted edge-property reads, the ~90 ns per edge that items 3197 and
+3437 recorded as this read's cost. `sum` / `count` / `max` read the same. Pricing its first-relationship twin found
+this item.
+
+### TEETH (`chain-inner-edge-fold.test.ts`, two cases added; 136 tests with `chain-edge-fold.test.ts`)
+
+Every existing case had at most ONE segment after the aggregated one, where the suffix is all ones. So "suffix weight
+ignored" SURVIVED, and only `min` saw a three-hop suffix, and `min` reads only non-zero.
+
+Added:
+
+- a first-relationship `sum` over three hops, with a middle far label;
+- a first-relationship `count` with an INBOUND middle segment and a far label.
+
+| Mutant                    | Failures               |
+| ------------------------- | ---------------------- |
+| the suffix weight ignored | 2 (0 before the cases) |
+| the far label ignored     | 2                      |
+| the direction flipped     | 3                      |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.7-1.9; arms asserted by `grep -c`)
+
+```text
+              FIRST   LBL (far label)   MID (middle of three)   ctl (last-edge avg; no suffix)
+    PRE      172.5   279.4             168.9                   113.4
+    POST      98.4   171.6             137.7                   114.2
+    PRE      169.3   268.4             164.8                   109.8
+    POST      94.3   171.8             131.8                   108.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10587 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3441: SHIPPED (~140x, TS GQL) — `MATCH <plain chain to b> WITH DISTINCT b MATCH (b)-[:T]->(c) RETURN count(*)` is the sum, over the DISTINCT reached set of `b`, of each vertex's `T` degree (`detectDistinctThenHopCount`, new `distinct-then-hop-count.ts`): census bT17 741-746 ms -> 5.3-5.4, at 200,000 vertices / fanout 8. Census batch T opened (`ONLY=bT`)
 
 ### WHY IT IS EXACT

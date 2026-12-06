@@ -59,6 +59,10 @@ const CASES = [
   // The MIDDLE relationship of three, with a filter on the last.
   'MATCH (a:Q)-[r:E]->(b)-[m:E]->(c)-[s:E]->(d) WHERE s.w <> 2 RETURN sum(m.w) AS t',
   'MATCH (a:Q)-[r:E]->(b)-[m:E]->(c)-[s:E]->(d) RETURN min(r.w) AS t',
+  // Item 3442: TWO unfiltered segments after the aggregated one, so the suffix carries weights other than 1 (`min`
+  // above sees only non-zero); one inbound, one with a far label.
+  'MATCH (a:Q)-[r:E]->(b)-[m:E]->(c:P)-[s:F]->(d) RETURN sum(r.w) AS t',
+  'MATCH (a)-[r:E]->(b)<-[m:E]-(c)-[s:E]->(d:Q) RETURN count(r.w) AS t',
 ];
 
 describe('the chain aggregate over a non-last relationship (item 3422)', () => {

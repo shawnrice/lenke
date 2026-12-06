@@ -270,6 +270,39 @@ export const visitKeptEdges = (
 };
 
 /**
+ * Item 3442: one `suffixWalks` step for a segment with NO relationship filter, over the type's CSR: its `nbr` holds each
+ * neighbour's slot in the same vertex `order` (`csrFor`'s shared index), so the step reads `s[nbr[i]]` where the
+ * bucket walk paid an `idx.get(far)` Map lookup per edge. The far label is still tested per neighbour. An edge carries
+ * no identity here, which is why a filtered segment keeps the bucket walk.
+ */
+const csrSuffixStep = (
+  graph: Graph,
+  order: readonly Vertex[],
+  segment: EdgeSegment,
+  s: Float64Array,
+): Float64Array => {
+  const { off, nbr } = csrFor(graph, !segment.forward, [segment.type]);
+  const { label } = segment;
+  const next = new Float64Array(order.length);
+
+  for (let v = 0; v < order.length; v += 1) {
+    let total = 0;
+
+    for (let i = off[v], end = off[v + 1]; i < end; i += 1) {
+      const far = nbr[i];
+
+      if (label === undefined || order[far].labelSet.has(label)) {
+        total += s[far];
+      }
+    }
+
+    next[v] = total;
+  }
+
+  return next;
+};
+
+/**
  * Item 3422: per vertex, the walks LEAVING it over `segments` (each kept by the segment's far label and filter, as
  * `stepEdgeSegment` keeps them), computed backward from 1 at the end. With `segments` empty every vertex has one walk.
  * Item 2973's chain aggregate over a NON-last relationship weights each kept edge by its source's prefix count times
@@ -282,10 +315,16 @@ export const suffixWalks = (
   env: FoldEnv,
 ): Float64Array => {
   const { binding, params, graph } = env;
-  let s = new Float64Array(order.length).fill(1);
+  let s: Float64Array = new Float64Array(order.length).fill(1);
 
   for (let j = segments.length - 1; j >= 0; j -= 1) {
     const { type, forward, label, relVar, filter, lifted } = segments[j];
+
+    if (filter === undefined && lifted === undefined) {
+      s = csrSuffixStep(graph, order, segments[j], s);
+      continue;
+    }
+
     const next = new Float64Array(order.length);
 
     for (let v = 0; v < order.length; v += 1) {
