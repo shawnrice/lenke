@@ -29,6 +29,18 @@ const g = build();
 const countOf = (q: string): number => Number(query(g, q)[0].c);
 const viaSubquery = (pattern: string, where = '', anchor = 'a:P'): number =>
   Number(query(g, `MATCH (${anchor}) RETURN sum(COUNT { (a)${pattern}${where} }) AS c`)[0].c);
+/**
+ * Item 3437: an oracle that does NOT share this arm. The `COUNT { … }` subquery above lowers its pattern to the same
+ * count shortcut, so a mutant in the arm moved both sides together and survived. A READ path variable is refused by
+ * every count shortcut, so the general walk answers.
+ */
+const viaPath = (h: Graph, pattern: string, where = ''): number =>
+  Number(
+    query(
+      h,
+      `MATCH p = (a:P)${pattern}${where === '' ? ' WHERE' : `${where} AND`} path_length(p) > 0 RETURN count(*) AS c`,
+    )[0].c,
+  );
 
 describe('the fixture, before any number measured against it is believed', () => {
   test('in-degree varies and branching exists', () => {
@@ -64,6 +76,12 @@ describe('the two-hop arm agrees with an independent route', () => {
     ['inward legs', '<-[:E]-(b)<-[:E]-(c)', ' WHERE a.k > 9'],
     ['mixed directions', '-[:E]->(b)<-[:E]-(c)', ' WHERE a.k > 9'],
     ['mixed directions, end filter', '-[:E]->(b)<-[:E]-(c)', ' WHERE c.k > 9'],
+    // Item 3437: a TYPED undirected leg reads the symmetric CSR (it declined here before).
+    ['undirected first leg', '-[:E]-(b)-[:E]->(c)', ' WHERE a.k > 9'],
+    ['undirected second leg', '-[:E]->(b)-[:E]-(c)', ' WHERE a.k > 9'],
+    ['both legs undirected', '-[:E]-(b)-[:E]-(c)', ' WHERE a.k > 9'],
+    ['both legs undirected, two types', '-[:E|F]-(b)-[:E|F]-(c)', ' WHERE a.k > 9'],
+    ['undirected, middle label', '-[:E]-(b:Q)-[:F]-(c)', ' WHERE a.k > 9'],
   ];
 
   for (const [name, pattern, where] of CASES) {
@@ -71,6 +89,7 @@ describe('the two-hop arm agrees with an independent route', () => {
       const direct = countOf(`MATCH (a:P)${pattern}${where} RETURN count(*) AS c`);
 
       expect(direct).toBe(viaSubquery(pattern, where));
+      expect(direct).toBe(viaPath(g, pattern, where));
       expect(direct).toBeGreaterThan(0);
     });
   }
@@ -87,15 +106,14 @@ describe('the two-hop arm agrees with an independent route', () => {
 describe('the shapes that must DECLINE, each still answering correctly', () => {
   /**
    * A label at the END position filters which edges the final DEGREE may count, where the CSR counts
-   * them all — the same boundary item 1689 drew. An undirected leg must yield a self-loop ONCE,
-   * which items 1092/1093 settled, and a single CSR run cannot express it.
+   * them all — the same boundary item 1689 drew. An UNTYPED undirected leg has no symmetric CSR (item 3437 takes the
+   * typed ones).
    */
   const CASES: [string, string, string][] = [
     ['END label', '-[:E]->(b)-[:E]->(c:Q)', ' WHERE a.k > 9'],
     ['END label with an end filter', '-[:E]->(b)-[:E]->(c:Q)', ' WHERE c.k > 9'],
-    ['undirected first leg', '-[:E]-(b)-[:E]->(c)', ' WHERE a.k > 9'],
-    ['undirected second leg', '-[:E]->(b)-[:E]-(c)', ' WHERE a.k > 9'],
-    ['both legs undirected', '-[:E]-(b)-[:E]-(c)', ' WHERE a.k > 9'],
+    ['untyped undirected first leg', '-[]-(b)-[:E]->(c)', ' WHERE a.k > 9'],
+    ['untyped undirected second leg', '-[:E]->(b)-[]-(c)', ' WHERE a.k > 9'],
   ];
 
   for (const [name, pattern, where] of CASES) {
@@ -103,11 +121,40 @@ describe('the shapes that must DECLINE, each still answering correctly', () => {
       const direct = countOf(`MATCH (a:P)${pattern}${where} RETURN count(*) AS c`);
 
       expect(direct).toBe(viaSubquery(pattern, where));
+      expect(direct).toBe(viaPath(g, pattern, where));
       expect(direct).toBeGreaterThan(0);
     });
   }
 
-  /** A SELF-LOOP is the case the undirected exclusion exists for, so it gets its own fixture. */
+  /**
+   * A SELF-LOOP is the case the undirected exclusion existed for, so it gets its own fixture. Item 3437: the arm now
+   * takes it, and a two-label self-loop under a two-type leg must still count once.
+   */
+  test('undirected two-hops over single- and two-label self-loops agree', () => {
+    const h = new Graph();
+    const vs = [0, 1, 2, 3].map((i) =>
+      h.addVertex({ id: `u${i}`, labels: ['P'], properties: { k: 10 + i } }),
+    );
+    const edge = (id: string, from: number, to: number, labels: string[]): void => {
+      h.addEdge({ id, from: vs[from], to: vs[to], labels, properties: {} });
+    };
+
+    edge('l0', 0, 0, ['E']);
+    edge('l1', 1, 1, ['E', 'F']);
+    edge('a', 0, 1, ['E']);
+    edge('b', 1, 2, ['F']);
+    edge('c', 2, 0, ['E', 'F']);
+    edge('d', 3, 1, ['E']);
+
+    for (const pattern of ['-[:E]-(b)-[:E]-(c)', '-[:E|F]-(b)-[:E|F]-(c)', '-[:E]->(b)-[:F]-(c)']) {
+      const q = `MATCH (a:P)${pattern} WHERE a.k > 9 RETURN count(*) AS c`;
+      const want = viaPath(h, pattern, ' WHERE a.k > 9');
+
+      expect(want).toBeGreaterThan(0);
+      expect(`${pattern} ${Number(query(h, q)[0].c)}`).toBe(`${pattern} ${want}`);
+    }
+  });
+
   test('an undirected two-hop over a self-loop agrees', () => {
     const h = new Graph();
     const a = h.addVertex({ id: 'a', labels: ['P'], properties: { k: 11 } });
@@ -183,8 +230,7 @@ describe('a write between two counts is seen', () => {
 
 describe('twoHopFilteredCsrApplies — the route choice as a pure function', () => {
   const ok = {
-    firstBoth: false,
-    secondBoth: false,
+    untypedUndirected: false,
     cEff: undefined,
     seeded: false,
     predReadsOnlyStart: true,
@@ -201,8 +247,8 @@ describe('twoHopFilteredCsrApplies — the route choice as a pure function', () 
    * so only these assertions cover it.
    */
   test('each exclusion declines on its own', () => {
-    expect(twoHopFilteredCsrApplies({ ...ok, firstBoth: true })).toBe(false);
-    expect(twoHopFilteredCsrApplies({ ...ok, secondBoth: true })).toBe(false);
+    // Item 3437: only an UNTYPED undirected leg, which has no symmetric CSR.
+    expect(twoHopFilteredCsrApplies({ ...ok, untypedUndirected: true })).toBe(false);
     // An END label filters a DEGREE, not a visited vertex.
     expect(twoHopFilteredCsrApplies({ ...ok, cEff: anyLabel })).toBe(false);
     // An index seed makes the query sub-linear already; an O(V) mask throws that away.

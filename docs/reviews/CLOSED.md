@@ -134151,6 +134151,77 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3437: SHIPPED (~7.5x / ~3.4x, TS GQL) — item 1690's filtered two-hop CSR arm takes a TYPED undirected leg, reading item 3125's SYMMETRIC CSR for it. Census S15 `MATCH (a:Q WHERE a.k < 10)-[:E]-(b)-[:E]-(c) RETURN count(*)` 92-93 ms -> 12-12.5; one undirected leg `-[:E]->(b)-[:F]-(c)` 41 -> 11-12.5, at 200,000 vertices / fanout 8. The gated count had read 8x its ungated twin (11 ms)
+
+### THE BLOCKER THAT NO LONGER HELD
+
+`twoHopFilteredCsrApplies` refused `firstBoth` / `secondBoth` because "an undirected leg … must yield a self-loop
+ONCE … a union of two runs would double the loop". Item 3125 later built exactly the table that removes that problem:
+the symmetric CSR, per vertex its out bucket and then its in bucket MINUS self-loops.
+
+- Its row is `firstLegUndirected`'s visit order.
+- Its run length is `undirectedSide`'s degree.
+
+So the once-only rule is built into the table.
+
+The table exists only for a TYPED leg (a chain level always names its types), so an UNTYPED undirected leg still
+declines (`untypedUndirected`).
+
+### AN ORACLE THAT SHARED THE CODE UNDER TEST (fixed)
+
+`two-hop-filtered-csr.test.ts` compared every case with `sum(COUNT { (a)… })`. The subquery lowers its pattern to the
+SAME count shortcut, so all three mutants below first SURVIVED (28 / 0 each): both sides moved together.
+
+Every agreement and decline case now ALSO compares with a READ path variable (`MATCH p = … AND path_length(p) > 0`),
+which every count shortcut refuses. The pre-existing directed cases gained that check too.
+
+### TEETH (`two-hop-filtered-csr.test.ts`, 28 tests)
+
+- Five undirected shapes moved from "declines" to the agreement list: either leg, both legs, two types (`E|F`), and
+  a middle label.
+- Two untyped undirected legs now pin the decline.
+- A new self-loop fixture has an `E` loop and an `E+F` loop under `E|F`, plus a two-label non-loop edge.
+- The pure-function route test asserts the untyped case.
+
+| Mutant                                  | Failures (path oracle) | Failures (subquery oracle alone) |
+| --------------------------------------- | ---------------------- | -------------------------------- |
+| a leg ignores `both`                    | 6                      | 0                                |
+| the untyped guard dropped               | 2                      | 0                                |
+| the second leg reads the first's `both` | 3                      | 0                                |
+
+### THE TRADE THIS INHERITS
+
+Item 1696 found this arm a 1.53x regression under write-EVERY-read: the per-query mask is cheap, but a CSR rebuild
+after each write is not. An undirected leg now pays that rebuild for the symmetric table, about twice the edges. That
+is the same documented trade, and so is its fix (a reads-since-write counter), still unbuilt.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2-3.4; arms asserted by `grep -c`)
+
+```text
+              S15     MIX (one undirected leg)   ctlD (directed, same arm)   ctlU (ungated undirected, chainStarCount)
+    PRE      92.8    41.0                        14.4                        9.9
+    POST     11.8    11.3                        11.9                       10.8
+    PRE      92.4    40.6                        12.4                       10.1
+    POST     12.5    12.5                         9.3                       10.3
+```
+
+ALSO PRICED THIS TICK, no change: census S16 `RETURN b.k, min(e.w)` (123 ms) is item 3014's end-keyed edge rung.
+
+- Items 3039 and 3161 already took that rung's stream and key levers.
+- Item 3197 refuted the direct-argument and start-bucket levers.
+- S16 runs over 1.2M `E` edges, against item 3197's 400k `F` edges, at the same ~100 ns per edge.
+
+Still open from the same pricing:
+
+| Row | Shape                                                 | ms  |
+| --- | ----------------------------------------------------- | --- |
+| S14 | `WITH b, count(*) AS d WHERE d > 2 RETURN sum(b.n)`   | 87  |
+| S5  | `{1,2}` with a far-key filter (29 without the filter) | 78  |
+| —   | undirected one-hop `min(b.k), count(b.k)`             | 289 |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10485 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3436: SHIPPED (~16x, TS GQL) — the UNGROUPED chain fold (`detectChainFoldLevels`) takes ONE undirected hop (`chainShapeOf(…, 1, true)`, item 3272's flag). Census S1 `MATCH (a:Q)-[:E]-(b) RETURN sum(b.n)` 234-235 ms on `hopAggregate` -> 15, at 200,000 vertices / fanout 8
 
 ### WHY IT IS SAFE

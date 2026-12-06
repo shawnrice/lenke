@@ -2704,8 +2704,7 @@ const walkTwoHopFiltered = (graph: Graph, params: Params, plan: TwoHopPlan): num
    */
   if (
     twoHopFilteredCsrApplies({
-      firstBoth,
-      secondBoth,
+      untypedUndirected: (firstBoth && t1 === undefined) || (secondBoth && t2 === undefined),
       cEff,
       seeded: seeded !== undefined,
       predReadsOnlyStart:
@@ -2719,6 +2718,8 @@ const walkTwoHopFiltered = (graph: Graph, params: Params, plan: TwoHopPlan): num
       t1,
       fromCOut,
       t2,
+      firstBoth,
+      secondBoth,
       inStart,
       accept:
         pred === undefined

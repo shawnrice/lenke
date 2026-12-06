@@ -56,8 +56,10 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { LabelExpr } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
+import { TYPE_SEPARATOR, UNDIRECTED_MARK } from './chain-shape.js';
 import type { Params } from './core.js';
 import { csrFor } from './csr-cache.js';
+import type { CsrTables } from './csr-cache.js';
 import { inlineHolds } from './inline-gate.js';
 import type { InlinePred } from './inline-gate.js';
 
@@ -91,13 +93,26 @@ import type { InlinePred } from './inline-gate.js';
  * or the edge has no per-vertex form at all.
  */
 export const twoHopFilteredCsrApplies = (s: {
-  firstBoth: boolean;
-  secondBoth: boolean;
+  untypedUndirected: boolean;
   cEff: LabelExpr | undefined;
   seeded: boolean;
   predReadsOnlyStart: boolean;
-}): boolean =>
-  !s.firstBoth && !s.secondBoth && s.cEff === undefined && !s.seeded && s.predReadsOnlyStart;
+}): boolean => !s.untypedUndirected && s.cEff === undefined && !s.seeded && s.predReadsOnlyStart;
+
+/**
+ * Item 3437: one leg's table. An UNDIRECTED leg reads item 3125's SYMMETRIC CSR (out bucket, then in bucket minus
+ * self-loops), whose run length is `undirectedSide`'s degree and whose row is `firstLegUndirected`'s visit order, so
+ * the self-loop-once rule the refusal above protected is built into the table. It exists for a TYPED leg only.
+ */
+const legCsr = (
+  graph: Graph,
+  out: boolean,
+  both: boolean,
+  types: string[] | undefined,
+): CsrTables =>
+  both && types !== undefined
+    ? csrFor(graph, false, [`${UNDIRECTED_MARK}${types.join(TYPE_SEPARATOR)}`])
+    : csrFor(graph, !out, types);
 
 /**
  * `count = sum over b of (accepted a's reaching b) * outdeg(b)`, over cached CSRs.
@@ -123,6 +138,8 @@ export const twoHopFilteredCsrCount = (
     t1: string[] | undefined;
     fromCOut: boolean;
     t2: string[] | undefined;
+    firstBoth: boolean;
+    secondBoth: boolean;
     inStart: InlinePred | undefined;
     /** Applied as the walk applies it: bind the start variable, then evaluate. */
     accept: ((a: Vertex) => boolean) | undefined;
@@ -130,8 +147,8 @@ export const twoHopFilteredCsrCount = (
 ): number => {
   const { aLabel, midEff, firstOut, t1, fromCOut, t2, inStart, accept } = spec;
   // `csrFor`'s `inward` is the negation of `side`'s `out`: `out` reads `edgesFromByLabel`.
-  const leg1 = csrFor(graph, !firstOut, t1);
-  const leg2 = csrFor(graph, !fromCOut, t2);
+  const leg1 = legCsr(graph, firstOut, spec.firstBoth, t1);
+  const leg2 = legCsr(graph, fromCOut, spec.secondBoth, t2);
   const { order } = leg1;
   const n = order.length;
   const binding = new Map<string, unknown>();
