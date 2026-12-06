@@ -214,3 +214,49 @@ export const countEdgeSegment = (
 
   return total;
 };
+
+/**
+ * Item 3405: the LAST segment's kept edges handed to `visit` with their source's walk count — `stepEdgeSegment`'s visitor
+ * pass without its next-level vector (a `Map` lookup per kept edge nobody read), and through the lifted filter as
+ * `countEdgeSegment` (item 3404). For the aggregate folds over the last relationship: `MATCH (a:Q)-[:E]->(b)-[e:E]->(c)
+ * WHERE e.w < 3 RETURN sum(e.w)` read ~310 ms (200,000 vertices / fanout 8). Kept rule: far label, then the filter.
+ */
+export const visitKeptEdges = (
+  order: readonly Vertex[],
+  u: Float64Array,
+  segment: EdgeSegment,
+  env: FoldEnv,
+  visit: (edge: { from: Vertex; to: Vertex }, w: number) => void,
+): void => {
+  const { type, forward, label, relVar, filter, lifted } = segment;
+  const { binding, params, graph } = env;
+
+  for (let v = 0; v < order.length; v += 1) {
+    const w = u[v];
+    const bucket = w === 0 ? undefined : (forward ? order[v].adjFrom : order[v].adjTo)?.get(type);
+
+    if (bucket === undefined) {
+      continue;
+    }
+
+    for (const edge of bucket) {
+      if (label !== undefined && !(forward ? edge.to : edge.from).labelSet.has(label)) {
+        continue;
+      }
+
+      if (lifted !== undefined) {
+        if (!inlineHolds(lifted, edge, binding, params, graph)) {
+          continue;
+        }
+      } else if (filter !== undefined && relVar !== undefined) {
+        binding.set(relVar, edge);
+
+        if (asTruth(filter(env)) !== true) {
+          continue;
+        }
+      }
+
+      visit(edge, w);
+    }
+  }
+};

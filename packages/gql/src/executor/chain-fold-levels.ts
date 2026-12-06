@@ -12,8 +12,8 @@ import {
   countEdgeSegment,
   liftedSegmentFilter,
   type EdgeSegment,
-  stepEdgeSegment,
   stepTableSegment,
+  visitKeptEdges,
   walkToLastSegment,
 } from './edge-segment-walk.js';
 import { endKeyIds } from './end-key-ids.js';
@@ -3329,7 +3329,7 @@ export const detectChainEdgeFold = (
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env, {
+    const { order, u } = walkToLastSegment(graph, startLabel, segments, env, {
       variable: shape.startVar,
       filter: shape.startFilter,
     });
@@ -3354,7 +3354,8 @@ export const detectChainEdgeFold = (
     const edges: unknown[] = [];
     const weights: number[] = [];
 
-    stepEdgeSegment(order, idx, u, lastSegment, env, (edge, w) => {
+    // Item 3405: the kept edges only (no next level), through the lifted filter.
+    visitKeptEdges(order, u, lastSegment, env, (edge, w) => {
       edges.push(edge);
       weights.push(w);
     });
@@ -3443,14 +3444,15 @@ export const detectChainGroupedEdgeFold = (
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env, {
+    const { order, u } = walkToLastSegment(graph, startLabel, segments, env, {
       variable: shape.startVar,
       filter: shape.startFilter,
     });
     const groupId = objectKeyInterner();
     const groups = new Map<unknown, { key: unknown; edges: unknown[]; weights: number[] }>();
 
-    stepEdgeSegment(order, idx, u, lastSegment, env, (edge, w) => {
+    // Item 3405: the kept edges only (no next level), through the lifted filter.
+    visitKeptEdges(order, u, lastSegment, env, (edge, w) => {
       binding.set(farVar, lastSegment.forward ? edge.to : edge.from);
 
       const key = keyFn(env);

@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3405: SHIPPED (1.15-1.7x, TS GQL) — item 2973 / 2976's edge-chain AGGREGATE folds (ungrouped `sum` / `max` / … over the last relationship, and the far-keyed grouped edge fold) visit the last segment's kept edges through `visitKeptEdges`: no next-level vector, and the LIFTED filter as item 3404's count uses. Results at 200,000 vertices / fanout 8 (`MATCH (a:Q)-[:E]->(b)-[e:E]->(c) WHERE … RETURN …`):
+
+| Query                   | PRE        | POST    |
+| ----------------------- | ---------- | ------- |
+| `sum(e.w)`              | 301-305 ms | 181-185 |
+| `max(e.w)`              | 334-340    | 202-203 |
+| grouped `c.k, sum(e.w)` | 447-466    | 383-405 |
+
+Both aggregate sites called `stepEdgeSegment` with a visitor. That built the next-level vector (a `Map` lookup per kept
+edge) which neither read, and the compiled-closure filter ran per edge. The grouped fold gains least: its per-edge key
+evaluation and group `Map` dominate.
+
+### TEETH (the 157 edge-chain tests the change runs under; no new file)
+
+The existing suites cover both sites with far labels, a null and a missing `w`, filtered segments and grouping.
+
+| Mutant (on `visitKeptEdges`) | Failures |
+| ---------------------------- | -------- |
+| the far-label check dropped  | 18       |
+| the lifted filter ignored    | 39       |
+| the visit weight forced to 1 | 43       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds)
+
+```text
+              S (sum)  M (max)  G (grouped sum)  ctl (count(*), item 3404's path)
+    PRE      304.6    334.2    465.7            100.2
+    POST     181.0    202.2    405.0            100.8
+    PRE      300.9    339.6    446.6            100.6
+    POST     184.8    203.1    382.5             94.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10342 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3404: SHIPPED (~1.75x, TS GQL) — item 2973's edge-chain fold answers a FILTERED last segment under `count(*)` as a weighted edge count (`countEdgeSegment`), not a next level, and tests that segment's filter through its LIFTED predicate (`liftedSegmentFilter`: `compilePredicate` + `predFor`, read off the edge). Census P8 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b)-[e:E WHERE e.w = 3]->(c) RETURN count(*)` 174-175 ms -> 98-101, and the ungated `… WHERE e.w = 3 RETURN count(*)` 171-180 -> 98-102, at 200,000 vertices / fanout 8
 
 ### WHERE THE TIME WAS
