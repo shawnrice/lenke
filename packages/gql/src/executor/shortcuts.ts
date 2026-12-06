@@ -1,40 +1,3 @@
-// THE GQL FAST PATHS — the TypeScript twin of the engine's `exec/fastpath.rs`. Every `detect*`
-// here inspects the raw AST at COMPILE time and returns either a closure that answers the shape
-// without enumerating matches, or `null` to decline. Each must be ANSWER-EQUIVALENT to the
-// general matcher: a fast path is a performance decision, never a semantic one.
-//
-// The families, as the file is laid out:
-//
-//   counts          detectCountShortcut, detectForCount, detectOptionalHopCount,
-//                   detectVarLengthCount — a `count(*)` from bucket sizes, a degree product, or
-//                   the LEVEL RECURRENCE (walkLevelCount) for a deep hop
-//   trail-3         reusedTrailsAt3 — the depth-3 TRAIL correction. The recurrence counts WALKS;
-//                   a trail forbids edge reuse, which is not a function of the current level, so
-//                   exactly depth 3 gets a closed-form correction and nothing deeper does
-//   reachability    detectReachableShortcut, runReach — unbounded var-length + DISTINCT as a BFS
-//                   over the reachable SET rather than an enumeration of trails
-//   projections     detectNodeProjection, detectForProjection — a scan with ONE reused binding
-//                   and a row object only for survivors; admits ORDER BY via ./ordered-rows.ts
-//   aggregates      detectNodeAggregate (one), detectMultiNodeAggregate (two or more),
-//                   detectGroupedNodeAggregate / detectGroupedHopAggregate (grouped)
-//   grouped counts  detectGroupedNodeCount, detectGroupedHopCount — the `count(*)` tally
-//   chain helpers   twoHopSide, threeHopSide, sweepChain, threeSegmentCount, productCountOf
-//
-// PRECEDENCE IS NOT HERE. These detectors are independent and all of them run; which one answers
-// a shape is decided by `runLinear`'s lazy `if (linear.…)` chain in ./clauses.ts. That chain's
-// comments say, per rung, whether its position is for correctness, for cost, or only for reading.
-//
-// NATIVE COUNTERPARTS. The live names are `try_fused_count` / `try_edge_filtered_count` (counts),
-// `try_3hop_product_count` / `try_nhop_sweep_count` (chains), `try_degree_algebra` with
-// `walk_levels_total` and `reused_trails_at_3` (the recurrence and its trail correction), and
-// `varlen_distinct_endpoint_count` (reachability). This header used to name `try_count_edges`, xref:gone
-// `try_count_two_hop` and `try_reachable_distinct`; all three are GONE from the crate, so the xref:gone
-// three starting points a reader was given for finding the native twin were dead.
-//
-// A new predicate form needs its spellings added to `bun run spelling` (SPELL_N=200000
-// SPELL_REPS=9 — single runs are bimodal). Two spellings that mean the same thing and cost
-// differently is the bug class this whole file is most exposed to, and it returns correct
-// answers, so no correctness test catches it.
 import { LocalDate, LocalDateTime, LocalTime, ZonedDateTime, ZonedTime } from '@lenke/core';
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
@@ -79,7 +42,7 @@ import { bareNodeCount } from './exists-hop-count.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { filteredChainCsrApplies, filteredChainCsrCount } from './filtered-chain-csr.js';
 import { plainNode, plainRel, side as hopSide, sideOfVertex } from './hop-sides.js';
-import { composeInlineGate, inlineHolds, inlineOf, inlinePredOf, predFor } from './inline-gate.js';
+import { composeInlineGate, inlineHolds, inlineOf, predFor } from './inline-gate.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { interiorConstrained, interiorPredOf } from './interior-route-choice.js';
 import type { InteriorGates } from './interior-route-choice.js';
@@ -91,6 +54,44 @@ import type { ColSort } from './ordered-rows.js';
 import { sortRowsWithHidden } from './ordered-rows.js';
 import { satisfies } from './predicates.js';
 import { foldFor } from './projection.js';
+// THE GQL FAST PATHS — the TypeScript twin of the engine's `exec/fastpath.rs`. Every `detect*`
+// here inspects the raw AST at COMPILE time and returns either a closure that answers the shape
+// without enumerating matches, or `null` to decline. Each must be ANSWER-EQUIVALENT to the
+// general matcher: a fast path is a performance decision, never a semantic one.
+//
+// The families, as the file is laid out:
+//
+//   counts          detectCountShortcut, detectForCount, detectOptionalHopCount,
+//                   detectVarLengthCount — a `count(*)` from bucket sizes, a degree product, or
+//                   the LEVEL RECURRENCE (walkLevelCount) for a deep hop
+//   trail-3         reusedTrailsAt3 — the depth-3 TRAIL correction. The recurrence counts WALKS;
+//                   a trail forbids edge reuse, which is not a function of the current level, so
+//                   exactly depth 3 gets a closed-form correction and nothing deeper does
+//   reachability    detectReachableShortcut, runReach — unbounded var-length + DISTINCT as a BFS
+//                   over the reachable SET rather than an enumeration of trails
+//   projections     detectNodeProjection, detectForProjection — a scan with ONE reused binding
+//                   and a row object only for survivors; admits ORDER BY via ./ordered-rows.ts
+//   aggregates      detectNodeAggregate (one), detectMultiNodeAggregate (two or more),
+//                   detectGroupedNodeAggregate / detectGroupedHopAggregate (grouped)
+//   grouped counts  detectGroupedNodeCount, detectGroupedHopCount — the `count(*)` tally
+//   chain helpers   twoHopSide, threeHopSide, sweepChain, threeSegmentCount, productCountOf
+//
+// PRECEDENCE IS NOT HERE. These detectors are independent and all of them run; which one answers
+// a shape is decided by `runLinear`'s lazy `if (linear.…)` chain in ./clauses.ts. That chain's
+// comments say, per rung, whether its position is for correctness, for cost, or only for reading.
+//
+// NATIVE COUNTERPARTS. The live names are `try_fused_count` / `try_edge_filtered_count` (counts),
+// `try_3hop_product_count` / `try_nhop_sweep_count` (chains), `try_degree_algebra` with
+// `walk_levels_total` and `reused_trails_at_3` (the recurrence and its trail correction), and
+// `varlen_distinct_endpoint_count` (reachability). This header used to name `try_count_edges`, xref:gone
+// `try_count_two_hop` and `try_reachable_distinct`; all three are GONE from the crate, so the xref:gone
+// three starting points a reader was given for finding the native twin were dead.
+//
+// A new predicate form needs its spellings added to `bun run spelling` (SPELL_N=200000
+// SPELL_REPS=9 — single runs are bimodal). Two spellings that mean the same thing and cost
+// differently is the bug class this whole file is most exposed to, and it returns correct
+// answers, so no correctness test catches it.
+import { liftedOwnPred, relHopPred } from './rel-hop-pred.js';
 import { columnName, resolveCount, valueKey } from './rows.js';
 import { AGGREGATES, asTruth } from './scalars.js';
 import { splitHopCount } from './split-hop-count.js';
@@ -633,124 +634,8 @@ const buildNodeCount = <T>(
  * never wrote. Both props-carrying callers (`inlinePredOf`, `gateWith`) prove it with the same
  * `freePredicateVars(c.value).size > 0` loop; every other caller passes no properties at all.
  */
-/**
- * The clause `WHERE` as a LIFTED element-local predicate for ONE endpoint, or `undefined` when it
- * is not one (items 995, 996).
- *
- * Element-local is the precondition `compilePredicate`'s `ownVar` parameter documents: the
- * predicate reads exactly one variable and it is this endpoint's. `freePredicateVars` is the proof,
- * the same one item 230's two-hop middle case uses.
- *
- * A free function for the LINT gate rather than for speed — inlined, its three conditions took
- * the one-hop builder to a complexity of 38 against a limit of 35, the same wall item 993 hit.
- * It is the right thing to move for the same reason: this decides a route ONCE PER QUERY, where
- * the walk it selects runs once per candidate.
- */
-export const liftedOwnPred = (
-  where: Expr,
-  free: ReadonlySet<string>,
-  ownName: string | undefined,
-): CPredicate | undefined =>
-  ownName !== undefined && free.size === 1 && free.has(ownName)
-    ? compilePredicate(undefined, where, ownName)
-    : undefined;
-
-/**
- * The REL mirror of {@link inlineOf}: the inline constraint a one-hop tally can apply per edge
- * through `satisfies`, or `null` to decline.
- *
- * **This is the route item 633 could not take, and the reason its objection does not apply.**
- * That item admitted an inline rel `WHERE` by compiling it into the single `HopPred`, and had
- * to leave inline PROPERTIES out: `{w: v}` is IS-NULL semantics rather than `=` — with a null
- * value it matches a stored null AND AN ABSENT KEY where `r.w = null` matches none — and a
- * `$param`'s value is unknown at compile time, so a synthesized `compare` would reintroduce
- * item 210's "route two" divergence as a MISCOUNT.
- *
- * Nothing is synthesized here. The properties are handed to `compilePredicate` and evaluated by
- * `satisfies`, which is the general path's own matcher — the same call `matchRel` makes — so
- * the semantics are not re-derived and cannot drift from it. The gap this closes is 8.76x
- * (item 637).
- *
- * A quantifier declines: a tally counts single edges, and `{1,2}` is a walk.
- */
-const relInlineOf = (r: RelPattern): InlinePred | null | undefined => {
-  if (plainRel(r)) {
-    return undefined;
-  }
-
-  if (r.quantifier !== undefined) {
-    return null;
-  }
-
-  return inlinePredOf(r);
-};
-
-/**
- * Whether `r` carries an inline `WHERE` and NOTHING else a tally cannot absorb — no inline
- * properties, no quantifier — and that `WHERE` reads only the rel's own variable.
- *
- * The two guards mirror {@link inlineOf}'s for a node: an inline `WHERE` is evaluated with the
- * element bound to its own variable, so it needs one, and it may read nothing else. A rel
- * `WHERE` that reads another variable (`-[r:E WHERE r.w > a.k]->`) is a correlation, not a
- * per-edge gate, and declines.
- */
-const relInlineWhereOnly = (r: RelPattern): boolean => {
-  if ((r.properties?.length ?? 0) > 0 || r.quantifier !== undefined || r.where === undefined) {
-    return false;
-  }
-
-  if (r.variable === undefined) {
-    return false;
-  }
-
-  for (const name of freePredicateVars(r.where)) {
-    if (name !== r.variable) {
-      return false;
-    }
-  }
-
-  return true;
-};
-
-/**
- * The `HopPred` a one-hop tally should run, folding in the rel's inline `WHERE` when there is
- * one — or `null` to decline the shortcut entirely (item 633).
- *
- * Extracted rather than inlined at the call site because inlining it put `patternCountOf` at a
- * complexity of 38 against the limit of 35, which is the same ceiling `inlineInteriorGate` was
- * extracted for.
- *
- * BOTH predicates present DECLINES. They would have to be conjoined, and a tally that applied
- * one and dropped the other is a wrong answer — measured 3 against the correct 2 when a first
- * draft let that through. Declining is also exactly the behaviour before this item: `plainRel`
- * was false, so `buildOneHopCount` returned null and the query took the general loop.
- */
-const relHopPred = (
-  rel: RelPattern,
-  pred: HopPred | undefined,
-): { pred: HopPred | undefined; carried: boolean; inRel?: InlinePred } | null => {
-  const relWhere = relInlineWhereOnly(rel) ? rel.where : undefined;
-
-  if (relWhere === undefined) {
-    // No inline `WHERE` to fold, so the rel's inline PROPERTIES (if any) become the per-edge
-    // `inRel` gate instead (item 637). `relInlineOf` yields `undefined` for a plain rel.
-    const inRel = relInlineOf(rel);
-
-    return inRel === null ? null : { pred, carried: false, inRel };
-  }
-
-  if (pred !== undefined) {
-    return null;
-  }
-
-  // CARRIED, and therefore NO `inRel` — the two channels are mutually exclusive, which is
-  // structural here rather than a condition at the call site. `relInlineWhereOnly` admits the
-  // `WHERE` form only when the rel has no properties, so a carried rel has nothing left to
-  // apply. Returning both would evaluate the SAME predicate twice per edge: answer-identical,
-  // so all 2505 tests passed when a first version did exactly that, and a stable 1.12x on the
-  // inline-`WHERE` spelling was the only symptom.
-  return { pred: { fn: compileExpr(relWhere), relVar: rel.variable }, carried: true };
-};
+// `liftedOwnPred` moved to `rel-hop-pred.ts` at item 3401 (the cycle a value import back here closed); re-exported.
+export { liftedOwnPred };
 
 /**
  * Split a clause `WHERE` into its conjuncts and bucket each by the ONE node variable it reads.
@@ -858,7 +743,7 @@ export const gateWith = (
 };
 
 /** A clause `WHERE` the 1-hop count can evaluate per edge, with the vars it reads. */
-type HopPred = {
+export type HopPred = {
   fn: CompiledExpr;
   startVar?: string;
   farVar?: string;
@@ -3886,14 +3771,17 @@ export const patternCountOf = <T>(
     // when there is no clause `WHERE` already occupying `pred`: two predicates would have to
     // be conjoined, and a tally that applied one and dropped the other is a wrong answer. The
     // clause form keeps the route it has; this gives the inline form the same one.
-    const carried = relHopPred(seg.rel, pred);
+    const carried = relHopPred(seg.rel, pred, start.variable);
+    // Item 3401: the clause's START-only conjuncts, split off beside an inline relationship `WHERE`, gate the near end
+    // per vertex together with its inline constraint (`gateWith`).
+    const inNear = carried?.nearExtra === undefined ? inStart : gateWith(start, carried.nearExtra);
 
-    if (carried === null) {
+    if (carried === null || inNear === null) {
       return null;
     }
 
     return buildOneHopCount(seg, start, rowOf, carried.pred, {
-      inNear: inStart,
+      inNear,
       inFar,
       cstart,
       cfar,

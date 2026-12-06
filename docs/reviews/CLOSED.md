@@ -134151,7 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3400: PRICED, NOT SHIPPED (TS GQL) — census P7 `MATCH (a:Q WHERE a.k < 50)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` (107 ms; the all-clause spelling 117) falls to the general matcher because the one-hop tally's `relHopPred` DECLINES when a clause `WHERE` and an inline relationship `WHERE` are both present (item 633: "two predicates would have to be conjoined"). Item 3390's start lift is what put the start filter in the clause. CONJOINING them was built and measured 107 -> 95: inside noise, so it was REVERTED. The lever is to SPLIT the conjuncts
+## Item 3401: SHIPPED (1.5-3.1x, TS GQL) — the one-hop tally takes a clause `WHERE` BESIDE an inline relationship `WHERE` (item 633 declined the pair) by SPLITTING it, item 3400's lever. Start-only conjuncts become the per-vertex near gate (`gateWith`, with the start's inline constraint); relationship-only conjuncts join the inline `WHERE` as one per-edge predicate (with item 1034's `relLifted`); any other conjunct still declines. Results at 200,000 vertices / fanout 8: census P7 `MATCH (a:Q WHERE a.k < 50)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` 104 ms -> 70-71; `MATCH (a:Q)-[e:E WHERE e.w = 3]->(b) WHERE e.w > 1 RETURN count(*)` 197-201 -> 61-65
+
+The relationship-predicate helpers (`relInlineOf`, `relInlineWhereOnly`, `relHopPred`, `liftedOwnPred`) moved to the new
+module `rel-hop-pred.ts`, because `shortcuts.ts` sits at its 3000-line cap. `liftedOwnPred` is re-exported from
+`shortcuts.ts` for `hop-projection.ts`. The split itself is `splitBeside`.
+
+Item 3400's conjunction measured only 107 -> 95, because the start test ran per EDGE. The split puts it back per
+VERTEX, where the general path ran it.
+
+### TEETH (`rel-hop-split.test.ts`, new, 6 tests)
+
+- Four shapes, each asserting the `countShortcut` slot is filled (it was null for the pair before) and answers equal
+  to the general-path oracle (a read path variable). The shapes:
+  - inline relationship + clause start conjunct;
+  - inline start + inline relationship (item 3390 lifts the start);
+  - inline IS NOT NULL + a clause relationship conjunct;
+  - inbound, mixed start and relationship conjuncts.
+- The fixture has a missing and a null `w`, plus self-loops.
+- A far conjunct and a two-variable conjunct decline and still answer.
+- Non-vacuity on both halves.
+
+| Mutant                             | Failures                                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| the split declines, as before      | 4                                                                                                                              |
+| the near gate dropped              | 4                                                                                                                              |
+| the relationship conjuncts dropped | 2                                                                                                                              |
+| a far conjunct taken as near       | 0 (equivalent: `gateWith` independently refuses a conjunct reading anything but the node's own variable, so it still declines) |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds; PRE = HEAD without `rel-hop-pred.ts`)
+
+```text
+              P7     IR (inline + rel clause)  U (ungated inline, untouched path)
+    PRE     104.1   196.8                     79.6
+    POST     70.9    65.0                     98.2
+    PRE     104.3   200.7                     90.4
+    POST     70.2    60.9                     91.7
+```
+
+U's 98.2 was re-measured on its own (median of 15 after 3 warm-ups, three alternated rounds):
+
+| Arm  | Readings         |
+| ---- | ---------------- |
+| POST | 66.1, 84.2, 80.8 |
+| PRE  | 85.3, 83.3, 89.4 |
+
+Flat: the 98.2 was noise, and the code path is unchanged.
+
+STILL OPEN, the ungated inline edge filter itself: U reads ~80 against the clause spelling's ~62 (item 3400's context
+rows).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10326 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3400: PRICED, NOT SHIPPED (TS GQL) — census P7 `MATCH (a:Q WHERE a.k < 50)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` (107 ms; the all-clause spelling 117) falls to the general matcher because the one-hop tally's `relHopPred` DECLINES when a clause `WHERE` and an inline relationship `WHERE` are both present (item 633: "two predicates would have to be conjoined"). Item 3390's start lift is what put the start filter in the clause. CONJOINING them was built and measured 107 -> 95: inside noise, so it was REVERTED. ~~The lever is to SPLIT the conjuncts~~ [TAKEN by item 3401: 104 -> 70]
 
 ### WHAT WAS TRIED
 
