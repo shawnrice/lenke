@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3417: REFUTED, NOT SHIPPED (TS GQL) — admitting ONE segment to item 2973's edge-chain fold (so a one-hop aggregate over the relationship folds without rows) is MIXED, not a win: `sum(e.w)` 78.6 -> 70.9 ms and `max(e.w)` 164 -> 137, but the edge-filtered `sum(e.w)` REGRESSED 91.5 -> 110.0 and the edge-filtered `count(*)` 68.3 -> 74.2 (200,000 vertices / fanout 8, one process per arm)
+
+### THE TARGET, AND ITS FLOOR
+
+Census batch Q's remaining rows all sit near the cost of reading one EDGE property per edge:
+
+- Q2 (`avg(e.w)` behind a far filter): 112 ms;
+- Q4 (grouped by far, edge filter): 105;
+- Q9 (edge-filtered page): 94;
+- Q1 (`min` far, edge filter): 88.
+
+The same one-hop `sum(e.w)` over Q's `E` edges:
+
+- 74 ms through `hopAggregate` over `relBoundFilteredHopWalk`'s rows;
+- 26 ms for a hand-rolled loop: `verticesByLabel`, `adjFrom.get('E')`, `e.properties.w`.
+
+A 2.9x gap.
+
+### WHY THE FOLD DOES NOT TAKE IT
+
+Item 2973's chain refuses one segment, leaving one-hop edge aggregates to `hopAggregate`. Admitting it routes the
+aggregate through `walkToLastSegment` (a CSR level over EVERY vertex) and then `visitKeptEdges`. That walk costs about
+what the rows did: unfiltered shapes gained 10-16%, and an edge filter lost 7-20%.
+
+Item 3412 refuted a fold-in-walk rung for the ungrouped edge-filtered aggregate on the same evidence. So the cost is
+not the rows. What the hand loop avoids is the general walk's per-edge machinery: projection, the compiled argument,
+`propOf`'s path to the edge's property box.
+
+NEXT, IF REOPENED: profile the hand loop against `relBoundFilteredHopWalk` term by term. The edge `get properties`
+frame alone was ~29 ms of the 74 per query. Do not build another fold.
+
+Reverted in full. No code or test change; this entry is the record.
+
 ## Item 3416: SHIPPED (~70-250x on indexed gated starts, TS GQL) — item 3415's index-seek decline (`seekDeclining`) now guards the three other level-walk slots it listed OPEN: `chainGroupedFoldLevels`, `chainStartGroupedFold`, `chainStarCount` and `hop2OrderedProjection`. With a hash index on `n` and `WHERE a.n = 303` (200,000 vertices / fanout 8): grouped far count 10.6-10.7 ms -> 0.14-0.15, the endpoint `a <> c` count 30.4-31.5 -> 0.12-0.13, the two-hop page 11.6-11.9 -> 0.12-0.14; unindexed gates unchanged
 
 ### THE CHANGE
