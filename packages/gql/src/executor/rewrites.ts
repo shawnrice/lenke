@@ -2161,6 +2161,124 @@ export const liftStartWhere = (clauses: readonly Clause[]): readonly Clause[] =>
   return changed ? out : clauses;
 };
 
+/**
+ * Item 3425: `MATCH (a[:L] …) [WHERE w] RETURN sum(COUNT { (a)-[…]->… [WHERE v] }) AS s` is `MATCH (a[:L] …)-[…]->…
+ * [WHERE w AND v] RETURN count(*) AS s`: the outer match binds each `a` ONCE (a node scan, one pattern, no segments),
+ * so the sum of its subquery counts is the number of joined rows. The empty case agrees too (this engine's empty
+ * `sum` is 0, like `count(*)`). Census R4 read 121 ms against the hop count's 21 (200,000 vertices / fanout 8).
+ *
+ * Declines unless: a non-optional single-node outer match with a variable; exactly one projected item, that `sum`, not
+ * DISTINCT, no window, sort or GROUP BY; ONE subquery pattern starting at the bare outer variable (no label, properties
+ * or element WHERE there), with no path variable; and the subquery `WHERE` reads only the subquery's own variables or
+ * the outer one. The merged pattern keeps the subquery's selector and mode.
+ */
+/** Item 3425's outer shape: a single-node match and a lone non-DISTINCT `sum(COUNT { … })` item, or `null`. */
+const sumCountShape = (
+  clauses: readonly Clause[],
+): {
+  m: Extract<Clause, { kind: 'match' }>;
+  ret: Extract<Clause, { kind: 'return' }>;
+  sub: Extract<Expr, { kind: 'countSubquery' }>;
+} | null => {
+  const [m, ret] = clauses;
+
+  if (
+    clauses.length !== 2 ||
+    m?.kind !== 'match' ||
+    m.optional ||
+    m.patterns.length !== 1 ||
+    m.patterns[0].segments.length !== 0 ||
+    m.patterns[0].pathVar !== undefined ||
+    m.patterns[0].start.variable === undefined ||
+    ret?.kind !== 'return'
+  ) {
+    return null;
+  }
+
+  const p = ret.projection;
+  const agg = p.items.length === 1 ? p.items[0].expr : undefined;
+  const sub =
+    agg?.kind === 'func' && agg.name === 'sum' && !agg.distinct && agg.args.length === 1
+      ? agg.args[0]
+      : undefined;
+
+  return sub?.kind !== 'countSubquery' ||
+    sub.patterns.length !== 1 ||
+    p.distinct ||
+    p.orderBy !== undefined ||
+    p.skip !== undefined ||
+    p.limit !== undefined ||
+    p.groupBy !== undefined
+    ? null
+    : { m, ret, sub };
+};
+
+/** The subquery pattern starts at the bare outer variable and its `WHERE` reads only its own names or the outer one. */
+const subqueryJoins = (
+  sub: Extract<Expr, { kind: 'countSubquery' }>,
+  outerVar: string,
+): boolean => {
+  const [pattern] = sub.patterns;
+  const { start } = pattern;
+  const own = new Set<string>([outerVar]);
+
+  for (const seg of pattern.segments) {
+    for (const name of [seg.rel.variable, seg.node.variable]) {
+      if (name !== undefined) {
+        own.add(name);
+      }
+    }
+  }
+
+  return (
+    pattern.pathVar === undefined &&
+    pattern.segments.length > 0 &&
+    start.variable === outerVar &&
+    start.label === undefined &&
+    (start.properties?.length ?? 0) === 0 &&
+    start.where === undefined &&
+    (sub.where === undefined || [...freePredicateVars(sub.where)].every((n) => own.has(n)))
+  );
+};
+
+const conjoined = (wheres: readonly (Expr | undefined)[]): Expr | undefined => {
+  const items = wheres.filter((w): w is Expr => w !== undefined);
+
+  if (items.length < 2) {
+    return items[0];
+  }
+
+  return { kind: 'and', items };
+};
+
+export const sumCountSubqueryAsHop = (clauses: readonly Clause[]): readonly Clause[] => {
+  const shape = sumCountShape(clauses);
+
+  if (shape === null || !subqueryJoins(shape.sub, shape.m.patterns[0].start.variable!)) {
+    return clauses;
+  }
+
+  const { m, ret, sub } = shape;
+  const [item] = ret.projection.items;
+
+  return [
+    {
+      ...m,
+      patterns: [{ ...sub.patterns[0], start: m.patterns[0].start }],
+      where: conjoined([m.where, sub.where]),
+    },
+    {
+      ...ret,
+      projection: {
+        ...ret.projection,
+        items: [
+          { ...item, expr: { kind: 'func', name: 'count', args: [], distinct: false, star: true } },
+        ],
+      },
+    },
+  ];
+};
+
 const fuseAnchorThenHop = (clauses: readonly Clause[]): readonly Clause[] => {
   const out: Clause[] = [];
 
@@ -3665,6 +3783,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // `normalizeSizeOfCollect` runs JUST BEFORE it, so `size(collect(b))` of a bound `b` becomes `count(b)` here
   // and then `count(*)` there (item 2923).
   // Item 3026: `count(DISTINCT [..])` becomes the `WITH DISTINCT` spelling the pair rungs answer.
+  // Item 3425: `MATCH (a) RETURN sum(COUNT { (a)-… })` is the hop's `count(*)`, BEFORE the count passes below.
+  sumCountSubqueryAsHop,
   normalizeDistinctListCount,
   normalizeSizeOfCollect,
   normalizeCountOfBoundVar,

@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3425: SHIPPED (~6.5x, TS GQL) — a rewrite pass `sumCountSubqueryAsHop` turns `MATCH (a…) [WHERE w] RETURN sum(COUNT { (a)-[…]->… [WHERE v] }) AS s` into `MATCH (a…)-[…]->… [WHERE w AND v] RETURN count(*) AS s`, so the hop count's rungs answer it. Census R4 `MATCH (a:Q) RETURN sum(COUNT { (a)-[:E]->(b) WHERE b.k > 50 })` 120-137 ms -> 16-21, level with its hop-count twin (18-19), at 200,000 vertices / fanout 8
+
+### WHY IT IS EXACT
+
+The outer match is a single NODE pattern, so it binds each `a` once, and the sum of its subquery counts is the number
+of joined rows. The empty case agrees too: this engine's empty `sum` is 0, like `count(*)` (checked:
+`MATCH (a:Q) RETURN sum(COUNT { … })` over no `Q` answers 0).
+
+The merged pattern keeps the subquery's selector and mode. The pass declines unless all of these hold:
+
+- the outer match is non-optional, one pattern, no segments, no path variable, with a variable;
+- there is exactly one projected item, a non-DISTINCT `sum` of the `COUNT` subquery, with no window, sort or
+  GROUP BY;
+- the subquery has ONE pattern starting at the BARE outer variable (no label, properties or element WHERE there) and
+  no path variable;
+- the subquery WHERE reads only the subquery's own names or the outer one.
+
+The pass runs BEFORE `normalizeDistinctListCount` and the count passes, which then see the `count(*)`.
+`REWRITE_PASS_NAMES` is now 43 (`rewrite-passes.test.ts` updated).
+
+### TEETH (`sum-count-subquery.test.ts`, new, 7 tests)
+
+- Five rewrites against the oracle `sum(COUNT { … }) + 0`, which the pass declines and the general path answers:
+  - a far filter;
+  - a WHERE reading the OUTER variable;
+  - an outer WHERE with a two-hop subquery;
+  - outer inline properties with an inbound filtered relationship;
+  - an empty outer label.
+- Six declines: DISTINCT, a labelled subquery start, two outer patterns, a grouping key, an outer hop, a subquery not
+  starting at the outer variable.
+- Non-vacuity.
+
+| Mutant                             | Failures                    |
+| ---------------------------------- | --------------------------- |
+| the subquery WHERE dropped         | 4                           |
+| the outer WHERE dropped            | 1                           |
+| the outer start lost               | 4                           |
+| a labelled subquery start admitted | 1                           |
+| the pass unwired                   | 2 (incl. the pass-list pin) |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~2-4; arms asserted by `grep -c`)
+
+```text
+              R4      G2 (gated outer, two-hop subquery)  ctl (the hop count, unchanged)
+    PRE      136.6   18.9                                18.4
+    POST      16.3   12.5                                18.6
+    PRE      119.7   17.9                                18.1
+    POST      21.2   11.8                                19.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10428 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3424: SHIPPED (1.3-2x, TS GQL) — the START-keyed grouped hop count behind a far-only WHERE (item 3287's arm of `detectGroupedHopCount`) counts through a lazily filled far-test MASK over the CSR (`csrFarTestCounts`; a cold CSR built on the second ask, item 3127's policy) instead of a `Map` memo, with the test LIFTED when it cannot raise. Warm, at 200,000 vertices / fanout 8: far equality 82-86 ms -> 40-43; census R3 (`CONTAINS`) 113-116 -> 74-81; `STARTS WITH` 101-104 -> 76-81
 
 ### HOW IT WAS FOUND
