@@ -13,6 +13,7 @@ import { Graph } from '@lenke/core';
 import type { Clause } from './ast.js';
 import { detectHop1LevelPage } from './executor/hop1-level-page.js';
 import { compileClause } from './executor/rewrites.js';
+import { validPage } from './fixtures/validPage.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
 
@@ -88,7 +89,7 @@ describe('a one-hop ordered page off the level walk (item 3105)', () => {
     'MATCH (a)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 200',
     'MATCH (a:Q)-[:F]->(z) RETURN z ORDER BY z.n LIMIT 4',
     // Item 3111: a key on the far element the output reads but does not project; a START key declines (not bound per
-    // row); `k` repeats across vertices, so a non-key column exercises item 3093's tie check.
+    // row); `k` repeats across vertices, so a non-key column exercises ties (answered since item 3410).
     'MATCH (a:P)-[:E]->(z:P) RETURN z.k AS k ORDER BY z.n LIMIT 7',
     'MATCH (a:P)-[:E]->(z) RETURN z.k AS k, z.n + 1 AS m ORDER BY z.n DESC SKIP 2 LIMIT 5',
     'MATCH (a:P)-[:E]->(b)-[:E]->(z:P) RETURN z.k AS k ORDER BY z.n DESC LIMIT 6',
@@ -99,7 +100,8 @@ describe('a one-hop ordered page off the level walk (item 3105)', () => {
       const fast = ids(query(g, text));
 
       expect(fast).not.toBe('[]');
-      expect(fast).toBe(ids(query(g, oracle(text))));
+      // Item 3410: a VALID page under the ordering contract (ties a multiset), not the sweep's row for row.
+      expect(validPage((q) => query(g, q), text, oracle(text))).toBe('ok');
     });
   }
 

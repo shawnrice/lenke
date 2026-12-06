@@ -17,6 +17,7 @@ import { Graph } from '@lenke/core';
 
 import { orderedLevelRowsRunsForTest } from './executor/chain-fold-levels.js';
 import { compileLinear } from './executor/rewrites.ts';
+import { validPage } from './fixtures/validPage.js';
 import { query } from './index.js';
 import { parse } from './parser.ts';
 
@@ -180,23 +181,14 @@ describe('a 2-hop far-only ordered page runs the level walk (items 2922, 2945)',
   });
 });
 
-describe('item 3093: a NON-key output column rides the page behind a run-time tie check', () => {
-  // Positional, with an element reduced to its id: the page must equal the sweep row for row.
-  const norm = (rows: unknown[]): string =>
-    JSON.stringify(
-      rows.map((r) =>
-        Object.entries(r as Record<string, unknown>).map(([k, v]) => [
-          k,
-          v !== null && typeof v === 'object' && 'id' in v ? v.id : v,
-        ]),
-      ),
-    );
+describe('item 3093: a NON-key output column rides the page (item 3410: ties answered under the ordering contract)', () => {
+  // Item 3410: each page is checked as a VALID answer under the ordering contract (`fixtures/validPage.ts`).
   const CASES = [
     // Unique `n` in the page: the rung answers.
     'z, z.n AS n ORDER BY n DESC LIMIT 5',
     'z.k AS k, z.n AS n ORDER BY n LIMIT 7',
     'z, z.n AS n ORDER BY n DESC SKIP 2 LIMIT 6',
-    // Ties on `k` (and on null `n` at the far end of an ASC page): the rung must decline at run time.
+    // Ties on `k` (and on null `n` at the far end of an ASC page): item 3093 declined; item 3410 answers a valid page.
     'z, z.k AS k ORDER BY k LIMIT 6',
     'z.n AS n, z.k AS k ORDER BY k DESC LIMIT 9',
     'z, z.n AS n ORDER BY n ASC LIMIT 100',
@@ -215,18 +207,20 @@ describe('item 3093: a NON-key output column rides the page behind a run-time ti
       test(`${mn}: RETURN ${ret}`, () => {
         // ORACLE ON THE MIDDLE NODE: `GENERAL` reads only the start, which the level walk ADMITS as a start gate, so it
         // rides this very rung and cannot discriminate (found at item 3094: every mutant survived it).
-        const fused = run(`${match}RETURN ${ret}`);
-        const general = run(`${match}WHERE ${MIDDLE} RETURN ${ret}`);
-
-        expect(norm(fused)).toBe(norm(general));
+        // Item 3410: a VALID page under the ordering contract (ties are a multiset; which tied rows a LIMIT keeps is
+        // the walk's). Without ties this is exactly the positional comparison it replaced.
+        expect(
+          validPage(run as never, `${match}RETURN ${ret}`, `${match}WHERE ${MIDDLE} RETURN ${ret}`),
+        ).toBe('ok');
       });
     }
   }
 
-  // Both arrangements: each tied vertex is first in VERTEX order in one and first in WALK order in the other, so a
-  // rung that answers instead of declining must disagree with the sweep in at least one, whatever its tie-break.
+  // Both arrangements: each tied vertex is first in VERTEX order in one and first in WALK order in the other. Item 3093
+  // declined here; item 3410 lets the rung answer (the ordering contract leaves the tied member free), so each
+  // arrangement must give a VALID page, whichever tied vertex it keeps.
   for (const flip of [false, true]) {
-    test(`a tie ONLY at the cut declines to the sweep (${flip ? 'z3' : 'z4'} created first)`, () => {
+    test(`a tie ONLY at the cut gives a valid page (${flip ? 'z3' : 'z4'} created first)`, () => {
       const t = new Graph();
       const tied = flip ? (['z3', 'z4'] as const) : (['z4', 'z3'] as const);
 
@@ -262,13 +256,13 @@ describe('item 3093: a NON-key output column rides the page behind a run-time ti
 
       // No inline `{n: 0}`: `chainShapeOf` refuses inline properties, which would keep the rung off entirely.
       const head = 'MATCH (a:P)-[:E]->(b:P)-[:E]->(z:P) WHERE a.n = 0 ';
-      const fused = query(t as never, `${head}RETURN z, z.n AS n ORDER BY n LIMIT 3`);
-      const general = query(
-        t as never,
-        `${head}AND ${MIDDLE} RETURN z, z.n AS n ORDER BY n LIMIT 3`,
-      );
-
-      expect(norm(fused)).toBe(norm(general));
+      expect(
+        validPage(
+          (q) => query(t as never, q) as never,
+          `${head}RETURN z, z.n AS n ORDER BY n LIMIT 3`,
+          `${head}AND ${MIDDLE} RETURN z, z.n AS n ORDER BY n LIMIT 3`,
+        ),
+      ).toBe('ok');
     });
   }
 
@@ -302,10 +296,13 @@ describe('item 3093: a NON-key output column rides the page behind a run-time ti
       'z ORDER BY z.k DESC, z.n LIMIT 8',
     ]) {
       test(`[unique n] ${mn}: RETURN ${ret}`, () => {
-        const fused = query(u as never, `${match}RETURN ${ret}`);
-        const general = query(u as never, `${match}WHERE ${MIDDLE} RETURN ${ret}`);
-
-        expect(norm(fused)).toBe(norm(general));
+        expect(
+          validPage(
+            (q) => query(u as never, q) as never,
+            `${match}RETURN ${ret}`,
+            `${match}WHERE ${MIDDLE} RETURN ${ret}`,
+          ),
+        ).toBe('ok');
       });
     }
   }

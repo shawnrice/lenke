@@ -10,6 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { compileClause } from './executor/rewrites.js';
+import { validPage } from './fixtures/validPage.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
 
@@ -56,7 +57,7 @@ const CASES: [string, string][] = [
   pair('MATCH (a:P)-[:E]->(z) RETURN a ORDER BY a.n LIMIT 7', 'a'),
   pair('MATCH (a:P)-[:E]->(z) RETURN a ORDER BY a.n DESC, z.n SKIP 2 LIMIT 9', 'a'),
   pair('MATCH (a:Q)-[:E]->(z) RETURN a ORDER BY a.n + a.k', 'a'),
-  pair('MATCH (a)-[:E]->(z) RETURN z ORDER BY z.n NULLS FIRST LIMIT 12', 'z'),
+  // `RETURN z ORDER BY z.n NULLS FIRST LIMIT 12` moved to its own contract test (item 3410).
   pair('MATCH (a:P)<-[:F]-(z) RETURN z, a.k AS k ORDER BY z.n DESC LIMIT 5', 'z'),
   pair('MATCH (a:P)-[:E]->()-[:E]->(z) RETURN a ORDER BY a.n, z.n LIMIT 8', 'a'),
   pair('MATCH (a:P)-[:E]->(z) RETURN a, count(*) AS c ORDER BY a.n LIMIT 6', 'a'),
@@ -86,6 +87,19 @@ describe('a sort key reading an identity output column (item 3159)', () => {
       expect(JSON.stringify(query(g, text))).toBe(JSON.stringify(query(g, oracle)));
     });
   }
+
+  // Item 3410: a far-keyed page whose key TIES (null `n` at its head) rides the level page, which may keep different
+  // tied members than the general sweep; the contract allows that, so it is checked as a VALID page against the sweep
+  // (a read relationship keeps the oracle off the page; the renamed oracle above cannot carry the hidden key column).
+  test('MATCH (a)-[:E]->(z) RETURN z ORDER BY z.n NULLS FIRST LIMIT 12', () => {
+    expect(
+      validPage(
+        (q) => query(g, q),
+        'MATCH (a)-[:E]->(z) RETURN z ORDER BY z.n NULLS FIRST LIMIT 12',
+        'MATCH (a)-[r:E]->(z) WHERE r IS NOT NULL RETURN z ORDER BY z.n NULLS FIRST LIMIT 12',
+      ),
+    ).toBe('ok');
+  });
 
   test('the flag: an identity column is not an output read; an alias or a duplicate still is', () => {
     expect(needsOutput('MATCH (a:P) RETURN a ORDER BY a.n')).toBe(false);

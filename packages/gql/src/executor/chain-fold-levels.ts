@@ -2976,16 +2976,13 @@ export const orderedLevelRows = (
     }
   }
 
-  // EVERY OUTPUT COLUMN MUST BE A SORT KEY. Then rows tied on the keys are IDENTICAL, so which tied
-  // vertices fill a page cut inside a tie is unobservable, and the page equals the path sweep's row for
-  // row. Without it a projected non-key column (`RETURN k, y ORDER BY k LIMIT 5`) would expose a different
-  // but equally valid choice of tie members; the walk-order contract allows that, but nothing is won by
-  // leaving it open, and `windowed-sort-answers.test.ts` pins the sweep's sequence on exactly that shape.
-  const keyed = new Set(plan.sorts.map((sort) => sort.col));
-  // Item 3093: a NON-key output column (`RETURN z, z.n AS y ORDER BY y`) is admitted too, behind a RUN-TIME
-  // check: if two DIFFERENT vertices tie on the keys anywhere in the page or at its cut, `null` (the general
-  // path answers). With no tie, the page is fully determined by the keys and equals the sweep's.
-  const tieChecked = !proj.items.every((item) => keyed.has(item.name));
+  // Item 3093 admitted a NON-key output column (`RETURN z, z.n AS y ORDER BY y`) behind a RUN-TIME tie check that
+  // declined to the general path whenever two DIFFERENT vertices tied on the keys in the page or at its cut, so the
+  // page equalled the sweep's row for row. ITEM 3410 REMOVED IT: the ordering contract (CLAUDE.md, 2026-11-22) makes an
+  // equal-key group a MULTISET and leaves which tied rows a LIMIT keeps to the walk (item 3310 relies on the same), and
+  // the check's own stated reason was that "nothing is won". Something is: a two-hop page on a heavily tied far key
+  // (`RETURN c.n ORDER BY c.k DESC LIMIT 5`, ~2,000 vertices per `k`) declined EVERY run and the sweep read 1,443 ms.
+  // Tests compare pages under the contract (`fixtures/validPage.ts`), not positionally.
 
   const gates = startAndFarGates(m, pattern.start.variable, farVar);
 
@@ -3003,7 +3000,7 @@ export const orderedLevelRows = (
     return null;
   }
 
-  const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: tieChecked ? cap + 1 : cap };
+  const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: cap };
 
   return (graph: Graph, params: Params) => {
     levelRowsRuns += 1;
@@ -3046,10 +3043,6 @@ export const orderedLevelRows = (
 
     const ranked = sortRowsByColumns(vertexRows, window, params);
 
-    if (tieChecked && anyKeyTie(ranked, cap, mult, plan.sorts, params)) {
-      return null;
-    }
-
     for (const row of ranked) {
       const times = mult.get(row) ?? 1;
 
@@ -3070,37 +3063,6 @@ export const orderedLevelRows = (
 
     return out;
   };
-};
-
-/**
- * Item 3093: do two ADJACENT ranked vertex rows tie on the sort keys, among those that fill `cap` rows (each counted
- * `mult` times) plus the first one past them? Equality is the ENGINE'S comparator, read off its stable sort: `a` and
- * `b` tie exactly when sorting `[a, b]` and `[b, a]` each leaves the order as given.
- */
-const anyKeyTie = (
-  ranked: readonly Row[],
-  cap: number,
-  mult: ReadonlyMap<Row, number>,
-  sorts: SortPlan['sorts'],
-  params: Params,
-): boolean => {
-  const all: SortPlan = { sorts, skip: 0, limit: undefined };
-  let filled = 0;
-
-  for (let i = 0; i + 1 < ranked.length && filled < cap; i += 1) {
-    filled += mult.get(ranked[i]) ?? 1;
-
-    const [a, b] = [ranked[i], ranked[i + 1]];
-
-    if (
-      sortRowsByColumns([b, a], all, params)[0] === b &&
-      sortRowsByColumns([a, b], all, params)[0] === a
-    ) {
-      return true;
-    }
-  }
-
-  return false;
 };
 
 /** The `WHERE`'s conjuncts. */

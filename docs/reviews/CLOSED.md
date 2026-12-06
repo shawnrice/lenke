@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3410: SHIPPED (~44x / ~6.5x, TS GQL) — item 3093's RUN-TIME TIE CHECK on the level-walk ordered page is REMOVED: a page whose sort keys tie across different vertices no longer declines to the general sweep. Two-hop `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN c.n AS x ORDER BY c.k DESC LIMIT 5` 1,478-1,502 ms -> 33-35; census Q8 (the same behind `a.k < 10`) 197-204 -> 30-31, at 200,000 vertices / fanout 8. Tests now compare pages under the ordering CONTRACT (`fixtures/validPage.ts`), not positionally
+
+### WHY THE CHECK EXISTED, AND WHY IT NO LONGER HOLDS
+
+Item 3093 admitted a NON-key output column on `orderedLevelRows`' page, behind a run-time check: if two DIFFERENT
+vertices tied on the keys in the page or at its cut, it returned `null`, so the page always equalled the general
+sweep row for row. Its own comment said why:
+
+> the walk-order contract allows that, but nothing is won by leaving it open
+
+Two things changed:
+
+- The contract was settled on 2026-11-22 (CLAUDE.md): an equal-key group under a sort is a MULTISET, and which tied
+  rows a `LIMIT` keeps is the walk's. Item 3310 ships a page on exactly that reading.
+- Something IS won. Census Q8 sorts on `c.k`, which has ~2,000 vertices per value. So every run declined, and the
+  sweep read 1,443 ms for a 5-row page.
+
+The blocker was "nothing is won", a claim about cost, not a correctness rule.
+
+### WHAT CHANGED
+
+- `anyKeyTie` and the `cap + 1` ranking are gone from `chain-fold-levels.ts`.
+- The page is the vertex rows ranked by the engine's own stable sort, each repeated up to its walk multiplicity, cut
+  at `cap`. That was already the code path whenever no tie occurred.
+- Within-engine determinism is unchanged: the level walk's order is fixed.
+
+### THE HARNESS (`src/fixtures/validPage.ts`, new)
+
+`validPage(run, text, oracleText)` runs the oracle WITHOUT its window and WITH each sort key as a hidden column. With
+`W` the oracle's window, the page must:
+
+- match `W`'s length and its key sequence, position by position;
+- at each key group's positions, be a sub-multiset of the oracle's whole group;
+- reproduce exactly any group the window holds entirely.
+
+Without ties this is the positional comparison it replaces. It returns `'ok'` or the first violation.
+
+Eleven assertions moved to it:
+
+- `chain-ordered-level-rows.test.ts`: the 3093 block, its tie-at-the-cut pair (renamed "gives a valid page"), and the
+  unique-`n` block.
+- `hop1-level-page.test.ts`: the 3105 page list.
+- `identity-column-sort.test.ts`: the one far-keyed NULLS FIRST page, now its own test with a read-relationship oracle.
+- `windowed-sort-answers.test.ts`: "produces a valid page", formerly "the same SEQUENCE".
+
+### TEETH (mutants on the RUNG, against the four converted files, 108 tests)
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| the multiplicity dropped       | 56       |
+| the sort direction flipped     | 68       |
+| the hidden page's SKIP ignored | 3        |
+| the page cut one row short     | 67       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds; each arm asserted by `grep -c anyKeyTie`)
+
+```text
+              Q8 (gated)  UNG (ungated)  ctl (key is the output column x, no hidden key)
+    PRE      203.9       1501.6         49.2
+    POST      31.5         33.2         48.2
+    PRE      196.9       1477.8         47.4
+    POST      30.1         34.6         45.3
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10370 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged: the cross-engine fuzzers already compare under the multiset contract); native `bun test` 3051 / 0.
+No Rust change.
+
 ## Item 3409: SHIPPED (~1.3x / ~1.13x, TS GQL) — item 3286's edge-filtered grouped aggregate (`detectEdgeFilteredGroupedAggregate`) reads a bare-property aggregate argument straight off its end (`directArgs` / `stepDirect`, no binding writes or closure per edge), walks the type's bucket directly instead of `expand`'s generator, and resolves a START-keyed group once per start. Census Q13 `MATCH (a:Q)-[e:E]->(b) WHERE e.w <> 0 RETURN a.k, max(b.n)` 178-179 ms -> 132-138; far-keyed `RETURN b.k, sum(a.n)` 176 -> 154-157, at 200,000 vertices / fanout 8
 
 ### WHERE THE TIME WAS
@@ -150472,7 +150540,7 @@ Mutants, 16G cap:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8640 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3093: SHIPPED (~65x, TS GQL) — items 2920 / 2922's level-walk ordered page admits a NON-key output column behind a run-time tie check: `MATCH (a)-->(b)-->(z) RETURN z, z.n AS y ORDER BY y LIMIT 10` 3,504-3,574 ms -> 54-55, at 200,000 nodes / fanout 8; the values-only page unchanged (50-61). Item 3089's census family
+## Item 3093: SHIPPED (~65x, TS GQL) — items 2920 / 2922's level-walk ordered page admits a NON-key output column ~~behind a run-time tie check~~ **(the tie check REMOVED by item 3410: ties are answered under the ordering contract)**: `MATCH (a)-->(b)-->(z) RETURN z, z.n AS y ORDER BY y LIMIT 10` 3,504-3,574 ms -> 54-55, at 200,000 nodes / fanout 8; the values-only page unchanged (50-61). Item 3089's census family
 
 ### THE GAP
 

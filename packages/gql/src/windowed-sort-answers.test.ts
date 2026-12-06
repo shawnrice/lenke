@@ -22,6 +22,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { compileLinear } from './executor/rewrites.ts';
+import { validPage } from './fixtures/validPage.js';
 import { query } from './index.ts';
 import { parse } from './parser.ts';
 
@@ -86,7 +87,10 @@ const TAILS = [
 ];
 
 describe('a windowed sort on the deeper ordered rungs', () => {
-  test('produces the same SEQUENCE as the route that declines it', () => {
+  // Item 3410: a VALID page against the route that declines it — the same key sequence, and within each tie group a
+  // sub-multiset of the oracle's group (exact when the window holds the whole group). The ordering contract leaves
+  // which tied rows a window keeps to the walk, so the sweep's own sequence is no longer pinned here.
+  test('produces a valid page against the route that declines it', () => {
     const g = build();
 
     for (const [, chain] of CHAINS) {
@@ -95,7 +99,7 @@ describe('a windowed sort on the deeper ordered rungs', () => {
       for (const tail of TAILS) {
         const text = `MATCH ${chain} RETURN ${far}.k AS x, ${far}.u AS y ${tail}`;
 
-        expect(seq(g, text)).toEqual(seq(g, viaGeneral(text)));
+        expect([text, validPage((q) => query(g, q), text, viaGeneral(text))]).toEqual([text, 'ok']);
       }
     }
   });
