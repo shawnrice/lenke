@@ -110,6 +110,10 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 const t = traversal;
 const rows: [string, () => unknown][] = [
   [
+    'AO17 hasLabel(Q).where(out().has(n, gt(100000))).count() (ctl)',
+    () => t(V(), hasLabel('Q'), where(t(out('E'), has('n', gt(100000)))), count()),
+  ],
+  [
     'AO15 hasLabel(Q).outE().has(w, gt(2)).inV().count()',
     () => t(V(), hasLabel('Q'), outE('E'), has('w', gt(2)), inV(), count()),
   ],

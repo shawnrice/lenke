@@ -300,6 +300,24 @@ export type HopHasExistence = {
   readonly hop: HopExistence;
   readonly keys: readonly string[];
   readonly tests: readonly ((value: unknown) => boolean)[];
+  /**
+   * Item 3334: `hasLabel(…)` filters on the far VERTEX (each: any of its labels), set by `hopThenHasExistence` only —
+   * an edge check (`edgeHasExistence`) never carries them. Every consumer reads them through {@link vertexPasses}.
+   */
+  readonly labelSets?: readonly (readonly string[])[];
+};
+
+/** Does the far vertex `v` pass every `has` value test and every `hasLabel` filter of `check` (item 3334)? */
+export const vertexPasses = (v: Vertex, check: HopHasExistence): boolean => {
+  const { keys, tests, labelSets } = check;
+
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!tests[i](v.properties[keys[i]])) {
+      return false;
+    }
+  }
+
+  return labelSets === undefined || labelSets.every((ls) => ls.some((l) => v.labelSet.has(l)));
 };
 
 export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => {
@@ -315,8 +333,15 @@ export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => 
 
   const keys: string[] = [];
   const tests: ((value: unknown) => boolean)[] = [];
+  const labelSets: string[][] = [];
 
   for (const step of rest) {
+    // Item 3334: `hasLabel(L…)` on the far vertex, the gate `hasLabel` applies per traverser (any of the labels).
+    if (step.kind === 'hasLabel' && step.labels.length > 0) {
+      labelSets.push([...step.labels]);
+      continue;
+    }
+
     if (step.kind !== 'has') {
       return undefined;
     }
@@ -327,7 +352,12 @@ export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => 
     tests.push(specializePredicate(pred) ?? ((x) => matches(pred, x)));
   }
 
-  return { hop: { kind: first.kind, labels: first.labels }, keys, tests };
+  return {
+    hop: { kind: first.kind, labels: first.labels },
+    keys,
+    tests,
+    ...(labelSets.length > 0 ? { labelSets } : {}),
+  };
 };
 
 /**
@@ -430,20 +460,6 @@ export const hasPassingEdge = (v: Vertex, check: HopHasExistence): boolean => {
   );
 };
 
-const passesAll = (
-  v: Vertex,
-  keys: readonly string[],
-  tests: HopHasExistence['tests'],
-): boolean => {
-  for (let i = 0; i < keys.length; i += 1) {
-    if (!tests[i](v.properties[keys[i]])) {
-      return false;
-    }
-  }
-
-  return true;
-};
-
 /** Any edge in these buckets (`[]`: every bucket) whose `end` passes the filters? */
 const anyPassingEnd = (
   byLabel: ReadonlyMap<string, ReadonlySet<Edge>> | undefined,
@@ -459,7 +475,7 @@ const anyPassingEnd = (
 
   for (const set of sets) {
     for (const e of set ?? []) {
-      if (passesAll(forward ? e.to : e.from, check.keys, check.tests)) {
+      if (vertexPasses(forward ? e.to : e.from, check)) {
         return true;
       }
     }

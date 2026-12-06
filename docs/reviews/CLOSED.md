@@ -134151,6 +134151,69 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3334: SHIPPED (~2.8x warm, TS Gremlin; cold SLOWER, recorded) — the existence check `hopThenHasExistence` takes `hasLabel(…)` on the far vertex beside `has(k, p)` (`labelSets`, read by every consumer through the new `vertexPasses`), so `where(<hop>.hasLabel(L))`, `not`, `filter` and `optional(…).count()` keep their rungs: `hasLabel(Q).where(out(E).hasLabel(Q)).count()` 80.6-83.8 ms -> 28.7-29.7 warm, at 200,000 vertices / fanout 8; COLD 135.5-154.6 -> 248.6-262.7. Census row AO2
+
+### THE GAP
+
+`hopThenHasExistence` admitted a hop followed ONLY by `has(k, p)`: the sibling `where(out().has(n, gt(…)))` read 18
+ms, while `where(out().hasLabel(Q))` fell to the per-traverser sub-pipeline (84 ms).
+
+### THE CHANGE
+
+A `hasLabel(L…)` after the hop becomes a label set: the far vertex must carry ANY of `L`, which is `hasLabel`'s own
+gate (item 3225's `vertexGateOf`). Several `hasLabel` steps must ALL hold.
+
+`vertexPasses(v, check)` applies the `has` value tests and the label sets. The three consumers that read `keys` /
+`tests` on the far vertex now go through it:
+
+- `anyPassingEnd` (`passesAll`, removed);
+- the CSR slot mask in `passingNeighbourSlots`;
+- `passingNeighbourCount`.
+
+Gremlin predicates filter rather than raise, so mixing the order of `has` and `hasLabel` is unobservable.
+`edgeHasExistence` (edge filters) never sets the field.
+
+### THE COLD COST
+
+The labelled form now takes the CSR slot test, which builds the chain tables on the first ask. That is the cold cost
+its `has` sibling AO17 already pays (232-249 cold). Item 3316 priced a second-ask CSR policy for Gremlin and refuted
+it.
+
+### TEETH (`existence-has-label.test.ts`, new, 25 tests)
+
+- Five inner traversals × four outer steps (`where`, `not`, `filter`, `optional.count`) over 30 random graphs. Each
+  query runs TWICE (the second reaches the CSR slot test) and is compared against an `identity()`-inside oracle. The
+  inner traversals:
+  - `out.hasLabel(Q)`;
+  - `in.hasLabel(Q, R)`;
+  - `hasLabel` then `has`;
+  - `has` then `hasLabel`;
+  - two `hasLabel`s.
+- A route pin per inner traversal: the check takes it, and declines it with an `identity()`.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| label sets ignored             | 20       |
+| any-of read as all-of          | 4        |
+| only the first `hasLabel` kept | 4        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                                          PRE warm / cold       POST warm / cold
+    AO2 hasLabel(Q).where(out().hasLabel(Q)).count()       83.8/154.6 80.6/135.5   29.7/248.6 28.7/262.7
+    AO17 where(out().has(n, gt(…))).count() (ctl)          18.2/235.0 20.4/248.9   18.3/231.9 18.0/240.8
+    AN9 where(out().count().is(0)).count() (ctl)            7.0/190.0  7.9/196.4    6.2/190.6  7.0/193.6
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10160 / 0; gremlin 9282 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run LOGGED a divergence, which is unrelated to this item: GQL differential seed 2185737647. TS answers rows
+where native raises `E_INVALID_VALUE` for `OPTIONAL MATCH (t)-[:E]->(n WHERE (<a raising comparison> AND n.m.k < 1))`.
+That is the open AND-evaluation-order class, flagged by the fuzzer itself ("an evaluation-order difference, but no
+registry entry covers this shape"), and it passed on retry. It is added to the owner-decision seeds.
+
 ## Item 3333: SHIPPED (~2.4x, TS Gremlin) — an edge-filtered count with NO vertex hop before the edge step, from a LABELLED start or under `dedup()`, runs over the starts' own adjacency (`startEdgeCount` in `edge-filter-walk-count.ts`): `hasLabel(Q).outE(E).has(w, gt(2)).inV().dedup().count()` 186.6-186.9 ms -> 74.5-79.4 warm, and the plain `hasLabel(Q).outE(E).has(w, gt(2)).inV().count()` 141.8-142.9 -> 59.2-60.2, at 200,000 vertices / fanout 8. Census rows AO11 (batch AO) and AO15 (new)
 
 ### THE GAP

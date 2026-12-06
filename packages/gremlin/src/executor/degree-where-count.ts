@@ -31,6 +31,7 @@ import {
   type HopExistence,
   type HopHasExistence,
   hopThenHasExistence,
+  vertexPasses,
   singleHopExistence,
 } from './sub-plan-existence.js';
 import { tagNeqCount } from './tag-neq-count.js';
@@ -168,14 +169,7 @@ const passingNeighbourSlots = (
   const pass = new Uint8Array(vtx.length);
   const passes = (s: number): boolean => {
     if (pass[s] === 0) {
-      const props = vtx[s].properties;
-      let ok = true;
-
-      for (let i = 0; i < check.keys.length && ok; i += 1) {
-        ok = check.tests[i](props[check.keys[i]]);
-      }
-
-      pass[s] = ok ? 1 : 2;
+      pass[s] = vertexPasses(vtx[s], check) ? 1 : 2;
     }
 
     return pass[s] === 1;
@@ -281,15 +275,7 @@ const optionalFilteredCount = (plan: Plan, graph: Graph): unknown[] | undefined 
 /** How many adjacent edges lead to a vertex passing `check`'s filters (multiplicity kept), per vertex. */
 const passingNeighbourCount = (check: HopHasExistence, graph: Graph): ((v: Vertex) => number) => {
   const { kind, labels } = check.hop;
-  const passes = (u: Vertex): boolean => {
-    for (let i = 0; i < check.keys.length; i += 1) {
-      if (!check.tests[i](u.properties[check.keys[i]])) {
-        return false;
-      }
-    }
-
-    return true;
-  };
+  const passes = (u: Vertex): boolean => vertexPasses(u, check);
 
   if (labels.length !== 1 && graph.multiTypeEdgeCount !== 0) {
     // The hop step's OWN iterator and endpoint: an edge carrying two of the named labels is one result, as there.
