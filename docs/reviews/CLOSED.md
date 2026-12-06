@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3341: SHIPPED (~1.8x warm, ~1.8x cold, TS Gremlin) — `walkCountReduce`'s edge tail (item 2954's `edgeFold`, item 3300's `edgeSumFold`) admits ZERO vertex hops from a LABELLED start, the label's own vertices each weighted 1 (`hopsAdmitted`): `hasLabel(Q).outE(E).values(w).sum()` 95.6-105.8 ms -> 55.7-56.4 warm (129-133 -> 74 cold), at 200,000 vertices / fanout 8. Census row AP10
+
+### THE CHANGE
+
+The rung refused `hops.length === 0`: an unlabelled `V().outE()…` is the one-hop edge walks' shape, and has its own
+edge-scan rung (57 ms over all 1.6M edges). A LABELLED start fell to the generic pipeline instead: 89-106 ms over a third
+of the edges.
+
+With no vertex hop, the reached set is the label's own vertices, each reached once, so `edgeFold` runs on them with
+weight 1. It keeps the same exactness gate (safe integers, `Σ|x| ≤ 2^53`; primitives without `-0` for min / max) and the
+same multi-type guard, and an unlabelled zero-hop start still declines.
+
+The admission test moved into `hopsAdmitted`, which keeps `shapeOf` under the complexity cap.
+
+The hand floor over the starts' typed buckets is 32 ms. The rest is `edgeSumFold`'s per-bucket read, which the
+one-or-more-hop edge tails already run.
+
+### TEETH (`walk-count-reduce.test.ts`, now 281 tests)
+
+- Five edge steps × every reducer from `hasLabel(Q)` with no vertex hop, comparing the ROUTE's value and the full run
+  against an `identity()`-before-the-edge-step oracle. The edge steps:
+  - `outE(E)`, `inE(E)` and `bothE(E)`;
+  - `bothE()`;
+  - `outE(E, F)`.
+- The two-label-edge graph: a multi-label edge step declines, and every answer equals the generic one.
+- The unlabelled bare `V().outE()` decline is kept.
+
+| Mutant                                | Failures |
+| ------------------------------------- | -------- |
+| the starts unlabelled                 | 14       |
+| an unlabelled zero-hop start admitted | 1        |
+| weights zero                          | 21       |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                 PRE warm / cold       POST warm / cold
+    AP10 hasLabel(Q).outE().values(w).sum()       105.8/132.5 95.6/129.1  55.7/73.7  56.4/74.1
+    AP11 out().values(n).min() (ctl)               11.9/221.1 12.6/225.8  12.0/225.8 12.9/229.1
+    AO15 outE().has(w, gt(2)).inV().count() (ctl)  59.2/69.4  59.6/69.2   60.5/70.0  58.6/118.2 (one cold outlier)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10180 / 0; gremlin 9329 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3340: SHIPPED (~13x warm, TS Gremlin; cold SLOWER, recorded) + Gremlin census batch AP — item 2964's reachable-set `…dedup().count()` (`reachableDedupCount`) takes vertex GATES after any segment, each masking that level's frontier (`maskByGates`): `hasLabel(Q).out(E).has(n, lt(1000)).in(E).dedup().count()` 199.3-199.7 ms -> 14.9-15.9 warm (cold 204-211 -> 422-432), at 200,000 vertices / fanout 8. Census row AP9
 
 ### THE CHANGE

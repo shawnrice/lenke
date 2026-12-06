@@ -163,6 +163,35 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
     }
   }
 
+  // Item 3341: ZERO vertex hops from a LABELLED start — the edge tail runs on the label's own vertices.
+  for (const [eName, eHop] of edgeHops) {
+    for (const [reducerName, reducer] of reducers) {
+      test(`hasLabel(Q).${eName}.values(w).${reducerName}() (no vertex hop)`, () => {
+        const fused = traversal(V(), hasLabel('Q'), eHop(), values('w'), reducer());
+        const generic = traversal(V(), hasLabel('Q'), identity(), eHop(), values('w'), reducer());
+        const got = walkCountReduce(fused, g);
+        const want = toArray(generic, g);
+
+        expect(got).not.toBeUndefined();
+        expect(exact(got, want)).toBe(true);
+        expect(exact(toArray(fused, g), want)).toBe(true);
+      });
+    }
+  }
+
+  test('a zero-hop labelled edge tail on the two-label graph: a multi-label edge hop declines; answers equal generic', () => {
+    for (const [eName, eHop] of edgeHops) {
+      const fused = traversal(V(), hasLabel('Q'), eHop(), values('w'), sum());
+      const generic = traversal(V(), hasLabel('Q'), identity(), eHop(), values('w'), sum());
+      const multiLabel = eName === 'bothE()' || eName.includes('E,F');
+
+      expect(`${eName} ${walkCountReduce(fused, multi) === undefined}`).toBe(
+        `${eName} ${multiLabel}`,
+      );
+      expect(exact(toArray(fused, multi), toArray(generic, multi))).toBe(true);
+    }
+  });
+
   test('edge tail on the two-label graph: a multi-label edge hop declines; every answer equals generic', () => {
     for (const [eName, eHop] of edgeHops) {
       const fused = traversal(V(), out('E'), eHop(), values('w'), sum());
@@ -231,7 +260,7 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
     }
   });
 
-  test("edge tail declines a bare V().outE() (the one-hop edge walks' shape)", () => {
+  test("edge tail declines a bare UNLABELLED V().outE() (the one-hop edge walks' shape; item 3341 takes a labelled one)", () => {
     expect(walkCountReduce(traversal(V(), outE('E'), values('w'), sum()), g)).toBeUndefined();
   });
 

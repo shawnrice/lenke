@@ -53,6 +53,15 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
+  // Item 3341: no vertex hop — the edge tail runs on the label's own vertices, each reached once.
+  if (hops.length === 0) {
+    const starts = label === undefined ? [] : [...(graph.verticesByLabel.get(label) ?? [])];
+
+    return edgeHop === undefined
+      ? undefined
+      : edgeFold(starts, new Float64Array(starts.length).fill(1), edgeHop, key, reducer, map);
+  }
+
   const first = chainCsrFor(graph, true, hops[0].labels);
   const { vtx } = first;
   const n = vtx.length;
@@ -570,7 +579,7 @@ const shapeOf = (
   const [reduce, ...rest] = math === undefined ? [maybeMath, ...afterMath] : afterMath;
 
   if (
-    hops.length === 0 ||
+    !hopsAdmitted(hops, edgeHop, label) ||
     rest.length > 0 ||
     values?.kind !== 'values' ||
     values.keys.length !== 1 ||
@@ -594,6 +603,16 @@ const shapeOf = (
     ...(math === undefined ? {} : { math }),
   };
 };
+
+/**
+ * One vertex hop or more; or, item 3341, ZERO for an edge tail from a LABELLED start (`hasLabel(Q).outE(E).values(w)
+ * .sum()` fell to the generic pipeline, 89 ms). An unlabelled `V().outE()…` keeps its own edge-scan rung.
+ */
+const hopsAdmitted = (
+  hops: readonly HopStep[],
+  edgeHop: EdgeHopStep | undefined,
+  label: string | undefined,
+): boolean => hops.length > 0 || (edgeHop !== undefined && label !== undefined);
 
 /** Item 3173: a bare `math(expr)` whose only variable is `_`, as its expression, else `undefined`. */
 const mathOf = (step: Step | undefined): string | undefined =>
