@@ -37,6 +37,66 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3441: census batch T (top-k groups, OPTIONAL groups, CASE keys, IN lists, quantified edge WHERE, subqueries, OR).
+  [
+    'bT1 top-5 groups by count',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.k AS k, count(*) AS c ORDER BY c DESC, k LIMIT 5',
+  ],
+  [
+    'bT2 OPTIONAL count grouped',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.k AS k, count(b) AS c',
+  ],
+  [
+    'bT3 CASE key 2-hop',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN CASE WHEN c.k < 50 THEN 1 ELSE 2 END AS g, count(*) AS n',
+  ],
+  [
+    'bT4 IN lists both ends',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3] AND a.k IN [4, 5] RETURN count(*) AS c',
+  ],
+  ['bT5 multi-label far', 'MATCH (a:Q)-[:E]->(b:P&Q) RETURN count(*) AS c'],
+  [
+    'bT6 edge WHERE in quantifier',
+    'MATCH (a:Q WHERE a.k = 1)-[r:E WHERE r.w > 2]->{1,2}(b) RETURN count(*) AS c',
+  ],
+  [
+    'bT7 3-hop far gate',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c)-[:E]->(d) WHERE d.k = 5 RETURN count(*) AS c',
+  ],
+  ['bT8 avg edge prop 2nd hop', 'MATCH (a:Q)-[:E]->(b)-[r:E]->(c) RETURN avg(r.w) AS m'],
+  [
+    'bT9 count DISTINCT far by start key',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, count(DISTINCT c) AS n',
+  ],
+  [
+    'bT10 EXISTS with far prop',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:E]->(b) WHERE b.k = 3 } RETURN count(*) AS c',
+  ],
+  [
+    'bT11 COUNT subquery filter',
+    'MATCH (a:Q) WHERE COUNT { (a)-[:E]->() } > 6 RETURN count(*) AS c',
+  ],
+  [
+    'bT12 middle filter far sum',
+    'MATCH (a:Q)-[:E]->(b WHERE b.k < 10)-[:E]->(c) RETURN sum(c.n) AS s',
+  ],
+  ['bT13 undirected grouped count', 'MATCH (a:Q)-[:E]-(b) RETURN b.k AS k, count(*) AS c'],
+  ['bT14 inbound 2-hop DISTINCT', 'MATCH (a:Q)<-[:E]-(b)<-[:E]-(c) RETURN count(DISTINCT c) AS c'],
+  ['bT15 STARTS WITH far', "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH 'ab' RETURN count(*) AS c"],
+  [
+    'bT16 min max grouped by start',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.n) AS lo, max(b.n) AS hi',
+  ],
+  [
+    'bT17 WITH DISTINCT then MATCH',
+    'MATCH (a:Q)-[:E]->(b) WITH DISTINCT b MATCH (b)-[:F]->(c) RETURN count(*) AS c',
+  ],
+  ['bT18 size collect grouped', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, size(collect(b)) AS n'],
+  [
+    'bT19 gated 2-hop top-10',
+    'MATCH (a:Q WHERE a.k = 2)-[:E]->(b)-[:E]->(c) RETURN c.n AS n ORDER BY n DESC LIMIT 10',
+  ],
+  ['bT20 OR across ends', 'MATCH (a:Q)-[:E]->(b) WHERE a.k = 1 OR b.k = 1 RETURN count(*) AS c'],
   // Item 3431: census batch S (undirected / inbound aggregates, type(r), top-k WITH, collect-FOR, quantified filters, path_length, DISTINCT pairs).
   ['S1 undirected hop sum far', 'MATCH (a:Q)-[:E]-(b) RETURN sum(b.n) AS s'],
   ['S2 group by type(r)', 'MATCH (a:Q)-[r]->(b) RETURN type(r) AS t, count(*) AS c'],

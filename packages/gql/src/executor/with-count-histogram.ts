@@ -21,6 +21,7 @@ import type { Clause, Expr } from '../ast.js';
 import { chainShapeOf, walksFromStart } from './chain-shape.js';
 import type { CClause, Params, Row } from './core.js';
 import { csrAskedBefore, csrIsBuilt } from './csr-cache.js';
+import { detectDistinctThenHopCount } from './distinct-then-hop-count.js';
 import type { RowsFn } from './hop-projection.js';
 import { detectWithCountFold } from './with-count-fold.js';
 
@@ -219,9 +220,12 @@ export const detectWithCountHistogram = (
   };
 };
 
-/** Item 3116's fold, else item 3182's histogram: the one slot `compileLinear` calls. */
+/** Item 3116's fold, else item 3182's histogram, else item 3441's distinct-then-hop count: one slot in `compileLinear`. */
 export const detectWithCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
 ): RowsFn | null =>
-  detectWithCountFold(clauses, compiled) ?? detectWithCountHistogram(clauses, compiled);
+  detectWithCountFold(clauses, compiled) ??
+  detectWithCountHistogram(clauses, compiled) ??
+  // Item 3441: `WITH DISTINCT <far> MATCH (<far>)-[:T]->(c) RETURN count(*)`, from the reached set's degrees.
+  detectDistinctThenHopCount(clauses, compiled);

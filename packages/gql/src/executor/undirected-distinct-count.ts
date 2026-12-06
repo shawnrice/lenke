@@ -24,7 +24,7 @@ import { csrFor } from './csr-cache.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode, plainRel } from './hop-sides.js';
 
-type Step = {
+export type Step = {
   readonly type: string;
   readonly direction: 'out' | 'in' | 'both';
   readonly label: string | undefined;
@@ -42,7 +42,8 @@ const singleLabel = (node: NodePattern): string | undefined | null => {
 
 const stepsOf = (
   m: Clause,
-  directed: boolean,
+  // Item 3441: `'any'` admits every plain chain, one hop and all-directed included (the reached set is exact for all).
+  directed: boolean | 'any',
 ): { steps: Step[]; startLabel: string | undefined; far: string } | null => {
   if (m.kind !== 'match' || m.optional || m.patterns.length !== 1 || m.where !== undefined) {
     return null;
@@ -95,18 +96,28 @@ const stepsOf = (
   // distinct-end rung); the original takes the chains with one.
   const undirected = steps.some((s) => s.direction === 'both');
 
-  if (far === undefined || (directed ? undirected || steps.length < 2 : !undirected)) {
+  if (far === undefined) {
+    return null;
+  }
+
+  if (directed !== 'any' && (directed ? undirected || steps.length < 2 : !undirected)) {
     return null;
   }
 
   return { steps, startLabel, far };
 };
 
-const reachedSetSize = (
+/** Item 3441: any plain chain's steps, start label and far variable (`stepsOf` without the direction gate). */
+export const chainStepsOf = (
+  m: Clause,
+): { steps: Step[]; startLabel: string | undefined; far: string } | null => stepsOf(m, 'any');
+
+/** The far level's reached SET as a 0/1 mask over the CSR vertex order (item 3441 reads it; `reachedSetSize` counts it). */
+export const reachedSet = (
   graph: Graph,
   steps: readonly Step[],
   startLabel: string | undefined,
-): number => {
+): Uint8Array => {
   const { order } = csrFor(graph, false, [steps[0].type]);
   const n = order.length;
   let frontier = new Uint8Array(n);
@@ -144,6 +155,16 @@ const reachedSetSize = (
     frontier = next;
   }
 
+  return frontier;
+};
+
+const reachedSetSize = (
+  graph: Graph,
+  steps: readonly Step[],
+  startLabel: string | undefined,
+): number => {
+  const frontier = reachedSet(graph, steps, startLabel);
+  const n = frontier.length;
   let size = 0;
 
   for (let v = 0; v < n; v += 1) {

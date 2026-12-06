@@ -134151,6 +134151,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3441: SHIPPED (~140x, TS GQL) — `MATCH <plain chain to b> WITH DISTINCT b MATCH (b)-[:T]->(c) RETURN count(*)` is the sum, over the DISTINCT reached set of `b`, of each vertex's `T` degree (`detectDistinctThenHopCount`, new `distinct-then-hop-count.ts`): census bT17 741-746 ms -> 5.3-5.4, at 200,000 vertices / fanout 8. Census batch T opened (`ONLY=bT`)
+
+### WHY IT IS EXACT
+
+`WITH DISTINCT b` leaves one row per reached vertex, and that set is item 3090's level-wise reached-set expansion.
+`reachedSet` is now exported as a mask, with `reachedSetSize` counting it.
+
+The second `MATCH` is a separate clause, so its hop has no edge-uniqueness tie to the first: each survivor
+contributes exactly its degree. An undirected hop reads item 3125's SYMMETRIC table, whose run length counts a
+self-loop once.
+
+Admitted:
+
+- the first `MATCH`: any plain chain `stepsOf` reads, via its new `'any'` mode (one hop and all-directed included);
+- the `WITH`: a `WITH DISTINCT` of only the bare far variable;
+- the second `MATCH`: one hop of one named type from a bare `b` to a plain, unlabelled, distinct `c`, with no
+  `WHERE`;
+- the `RETURN`: a lone `count(*)`.
+
+The general path built 2.7M first-match rows, deduplicated them and re-expanded every survivor. The `EXISTS` spelling
+(`MATCH (b)-[:F]->(c) WHERE EXISTS { (:Q)-[:E]->(b) }`) reads 356 ms; that spelling gap stays OPEN.
+
+### TEETH (`distinct-then-hop-count.test.ts`, new, 8 tests)
+
+The fixture has self-loops of both types, an `E+F` edge and a parallel pair. Coverage:
+
+- six shapes against a READ-path-variable oracle: one and two hops, inbound, undirected first and second hops, start
+  and far labels;
+- a non-vacuity check that DISTINCT removes repeated `b`;
+- eight declines checked at the detector and against the oracle: no DISTINCT, two keys, a non-far key, a far label,
+  `b` reused as the far node, a WHERE, `count(DISTINCT c)`, and an untyped hop.
+
+| Mutant                                               | Failures |
+| ---------------------------------------------------- | -------- |
+| the undirected hop through one directed table        | 3        |
+| the direction flipped                                | 3        |
+| DISTINCT not required                                | 2        |
+| a far label admitted                                 | 2        |
+| a same-variable far admitted                         | 2        |
+| the start label ignored (in the shared `reachedSet`) | 4        |
+
+### AN A/B HARNESS ERROR, CAUGHT BY THE ARM GUARD
+
+The first A/B swapped `with-count-histogram.ts` without a saved POST copy. The fallback `cp` then saved the PRE file
+as "post", and the `grep -c "Item 3441"` guard printed MISMATCH before any POST number was taken. The edit was
+re-applied from scratch, a real POST copy was saved, and the run repeated. CLAUDE.md's "assert each A/B arm IS the code
+it claims" did its job.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds, load average ~1.3-1.9; arms asserted by `grep -c`)
+
+```text
+              T17     ctlW (WITH DISTINCT b RETURN count(*))   ctlU (item 3090's undirected count(DISTINCT), shared reachedSet)
+    PRE      745.9   29.1                                     44.9
+    POST       5.3   28.9                                     42.4
+    PRE      740.5   30.6                                     44.2
+    POST       5.4   30.3                                     46.2
+```
+
+### CENSUS BATCH T (first read, in-sweep median of 3; `gql-census-3234.ts`, `ONLY=bT`)
+
+| Row                                   | Shape                                      | ms              |
+| ------------------------------------- | ------------------------------------------ | --------------- |
+| bT17                                  | `WITH DISTINCT b MATCH (b)-[:F]->(c)`      | 784 (this item) |
+| bT8                                   | `avg(r.w)` on the second hop               | 117             |
+| bT9                                   | `count(DISTINCT c)` by start key, two hops | 98              |
+| bT16                                  | `min` / `max` grouped by start             | 96              |
+| bT5                                   | multi-label far `(b:P&Q)`                  | 71              |
+| bT10                                  | `EXISTS` with a far property               | 41              |
+| bT12                                  | middle filter, far sum                     | 36              |
+| bT20                                  | OR across ends                             | 28              |
+| bT13 / bT6 / bT3 / bT7 / bT15 / bT4   | —                                          | 19-23           |
+| bT1 / bT19 / bT14 / bT2 / bT18 / bT11 | —                                          | 5-16            |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10585 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3440: SHIPPED (~4x, TS GQL) — item 3116's WITH-count fold (`detectWithCountFold`) folds an aggregate over a PROPERTY of the `WITH` key too (`WITH b, count(*) AS d WHERE d > 2 RETURN sum(b.n)`), one read per surviving key vertex. Census S14 82-86 ms -> 21-22; a start-keyed `avg(a.k)` 29-38 -> 12.5, at 200,000 vertices / fanout 8. Census batch S is CLOSED (state below)
 
 ### WHAT IT TAKES
