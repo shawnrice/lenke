@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3400: PRICED, NOT SHIPPED (TS GQL) — census P7 `MATCH (a:Q WHERE a.k < 50)-[e:E WHERE e.w = 3]->(b) RETURN count(*)` (107 ms; the all-clause spelling 117) falls to the general matcher because the one-hop tally's `relHopPred` DECLINES when a clause `WHERE` and an inline relationship `WHERE` are both present (item 633: "two predicates would have to be conjoined"). Item 3390's start lift is what put the start filter in the clause. CONJOINING them was built and measured 107 -> 95: inside noise, so it was REVERTED. The lever is to SPLIT the conjuncts
+
+### WHAT WAS TRIED
+
+`relHopPred` returned one `HopPred` whose `fn` is `AND(inline rel WHERE, clause WHERE)`, inline first (the general path
+applies it during the match). It was correct, and both spellings then took the per-edge tally:
+
+| Spelling   | Before | After |
+| ---------- | ------ | ----- |
+| as written | 107    | 95    |
+| all-clause | 117    | 94    |
+
+That is ~1.12x, inside the ~10% noise floor and not shipped. The reason it is small: the conjunction is ONE per-edge
+closure, so the START test now runs per EDGE (over all 533k `Q`-start edges), where the general path ran it per start.
+
+### THE LEVER (OPEN)
+
+Split the clause conjuncts by the variable they read:
+
+- start-only conjuncts become the per-vertex near gate (`inNear`, through `gateWith`, evaluated once per start);
+- relationship-only conjuncts join the inline relationship `WHERE` as the per-edge `relLifted` predicate (item 1034's
+  dedicated walk).
+
+That is the shape `buildOneHopCount` already runs for each half alone. `shortcuts.ts` is at its 3000-line cap (the
+attempt took it to 3009), so building it needs a module split first.
+
+CONTEXT ROWS (same fixture, median of 3):
+
+| Spelling                     | Time |
+| ---------------------------- | ---- |
+| ungated clause edge filter   | 61.6 |
+| ungated inline edge filter   | 93.8 |
+| gated without an edge filter | 9.1  |
+
+So the ungated inline edge filter is itself 1.5x its clause twin: the same split would serve it.
+
+No code change. Census P8 (150) and P6 (97) remain open beside this.
+
 ## Item 3399: SHIPPED (~3.4x, TS GQL) — `detectChainStarCount`'s endpoint comparison takes ONE segment (`bare` is `chainShapeOf(…, 1)`; the closed walks are then the start's self-loops): census P13 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b) WHERE b <> a RETURN count(*)` 89-91 ms -> 26-28, and the ungated `MATCH (a:Q)-[:E]->(b) WHERE b <> a RETURN count(*)` 76-86 -> 21-23, at 200,000 vertices / fanout 8. The open row item 3398 recorded
 
 Only the endpoint path changes: `bare` is read only beside an endpoint comparison. Without one, the shape stays
