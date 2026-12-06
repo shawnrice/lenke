@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3349: SHIPPED (20-31x, TS GQL; an equivalent-spelling gap) + GQL write census AR — the start seed filter's give-up RE-ARMS: past `PREFILTER_GIVE_UP` (512 seeds with no rejection) it probes one seed in 64, and a rejection resumes full evaluation (`prefilterSkips`, `PREFILTER_PROBE`, `matching.ts`): `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n < 3000 RETURN c.n` 787-794 ms -> 40, the 3-hop 4265-4297 -> 137, the census SET twin (AR12) 806-812 -> 40, at 200,000 nodes / fanout 8
+
+### FOUND BY THE WRITE CENSUS, AND IT IS A READ BUG
+
+AR12 `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n < 3000 SET c.z = 2` read 1,023 ms. Its read twin was just as slow:
+36,000 rows cost more than the UNFILTERED 2.4M (745 ms). Its count was 13 ms, and the element-WHERE spelling
+`(a:Q WHERE a.n < 3000)` 31 ms. Sweeping the bound found the gap:
+
+| Bound                                 | Time     |
+| ------------------------------------- | -------- |
+| `a.n < 100` / `300` / `1000` / `1500` | 15-25 ms |
+| `a.n < 3000`                          | 1,021 ms |
+
+So it is not the hop count, and not a row cap. The CAUSE is the seed filter's give-up. It stops evaluating the lifted
+start conjunct after 512 seeds that rejected nothing, and the clause `WHERE` then post-filters each full expansion. A
+label bucket iterates in INSERTION order, and the fixture, like any data inserted in id or timestamp order, passes a
+range filter for a long leading run. With `a.n < 3000`, the first 1,000 Q seeds pass, so the filter gave up for good
+and every later seed was expanded in full. With `a.n < 1500`, a rejection arrived inside the first 512.
+
+The give-up exists for a measured 6-8% (an always-true predicate on a degree-1 fixture). The probe keeps that saving to
+within 1/64 of the evaluations, and the clause `WHERE` still decides every row, so it is answer-neutral. It is the only
+heuristic of its kind in `packages/` or the Rust engine.
+
+### TEETH (`packages/gql/src/prefilter-probe.test.ts`, new, 3 tests)
+
+- The arithmetic: `prefilterSkips` never skips at or before seed 512, nor once anything was rejected. Past seed 512 it
+  evaluates exactly seeds 576, 640 and 704 of the next 192.
+- The answer: a key-ordered fixture whose first 1,200 Q seeds pass (a run past the give-up point), against the
+  element-WHERE spelling, with the row count pinned (4,800).
+
+| Mutant                              | Failures                                                        |
+| ----------------------------------- | --------------------------------------------------------------- |
+| giving up for good (the old gate)   | 1                                                               |
+| a rejection does not re-arm         | 1                                                               |
+| the give-up point off by one (`>=`) | 0: EQUIVALENT, since seed 512 is `0 % 64`, evaluated either way |
+
+### MEASURED (a fixture with a degree-1 `D` type for the original control; warm, median of 5; two rounds; PRE = HEAD's file)
+
+```text
+                                                  PRE              POST
+    2hop a.n < 3000 RETURN c.n                    794.1  786.8     39.8   40.2
+    3hop a.n < 3000 RETURN d.n                   4264.8 4297.2    136.8  137.2
+    SET 2hop a.n < 3000                           806.4  812.0     40.7   40.2
+    ctl all-pass a.j = 1, degree-1 D (the 6-8% case) 59.4 59.7    58.2   66.0
+    ctl all-pass a.n >= 0, 1 hop E                139.6  132.5    134.0  133.7
+```
+
+### CENSUS AR (`packages/native/gql-write-census-3349.ts`, new: GQL WRITE throughput, warm median of 3)
+
+```text
+    AR12 SET over a filtered 2-hop reach 1023 -> 40 (here) · AR4 SET r.w2 = r.w * 2 over Q-[E]-> (400k edges) 632
+    · AR5 SET n:R over Q 79 · AR10 INSERT 20k self-edges 75 · AR6 REMOVE n:R 48 · AR1 SET n.z = n.n + 1 47
+    · AR11 DELETE 20k edges 45 (first run 189) · AR13 SET CASE 36 · AR2 SET n.k = 5 35 · AR8 INSERT 20k nodes 28
+    · AR7 REMOVE n.z 22 · AR3 16 · AR9 DETACH DELETE 80k nodes 113 (first run)
+    · AR14 `SET n += {…}` is not accepted syntax here (a parse error; noted, not a target)
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10183 / 0; gremlin 9418 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change: the Rust engine has no seed give-up.
+
 ## Item 3348: CLOSED, NOT BUILT (TS Gremlin) — item 3347's lever (an order-free fold reading the unordered `denseWeights`) has NO other taker; census rows AQ7 and AQ6 are at their hand floors
 
 ### THE AUDIT: every `walkWeights` / `orderedWalkWeights` caller

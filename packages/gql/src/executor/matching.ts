@@ -1340,6 +1340,24 @@ export const pickSeedDriver = (pattern: CPath, selector: PathSelector): SeedDriv
 const PREFILTER_GIVE_UP = 512;
 
 /**
+ * Item 3349: after giving up, ONE seed in this many is still evaluated, and a rejection RE-ARMS the filter for every
+ * later seed. The first 512 seeds are not a sample: a label bucket iterates in insertion order, and data inserted in
+ * key order (ids, timestamps) passes a range filter for a long contiguous run, then fails it for the rest. Giving up
+ * for good on that run expanded every later seed and post-filtered it: `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE
+ * a.n < 3000 RETURN c.n` read 945 ms against 31 for the element-WHERE spelling, at 200,000 nodes, while `a.n < 1500`
+ * (a rejection inside the first 512) read 25. A probe costs 1/64 of the evaluations the give-up saved.
+ */
+const PREFILTER_PROBE = 64;
+
+/**
+ * Item 3349: does the seed filter SKIP its evaluation of the `seen`-th seed (1-based), having rejected `rejected` so far?
+ * Never before the give-up point or once anything was rejected; past it, every seed but one probe per
+ * `PREFILTER_PROBE`. EXPORTED for its own test: the gate is answer-neutral, so only its arithmetic can be pinned.
+ */
+export const prefilterSkips = (seen: number, rejected: number): boolean =>
+  rejected === 0 && seen > PREFILTER_GIVE_UP && (seen - PREFILTER_GIVE_UP) % PREFILTER_PROBE !== 0;
+
+/**
  * The pattern's fault-swallowing seed filter as a per-walk predicate, or `undefined` when there
  * is nothing to apply.
  *
@@ -1368,11 +1386,12 @@ const seedGate = (
   let rejected = 0;
 
   return (seeded: Binding): boolean => {
-    if (seen === PREFILTER_GIVE_UP && rejected === 0) {
-      return true; // given up — every later seed passes without an evaluation
-    }
-
     seen += 1;
+
+    // Given up: every later seed passes without an evaluation, except one probe per `PREFILTER_PROBE` (item 3349).
+    if (prefilterSkips(seen, rejected)) {
+      return true;
+    }
 
     try {
       if (asTruth(pred({ binding: seeded, params, graph })) === true) {
