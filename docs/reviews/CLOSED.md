@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3371: SHIPPED (~1.75x, TS Gremlin) — `choose(<key gate>, A[, B])` before a global reducer is normalized to `union(<gate>.A, <complement>.B)`, where the test is one `hasKey` / `hasNot` gate whose complement is the other and an arm starts with a hop (`normalizeChooseGateAsUnion`, new `choose-gate-union.ts`, OUTERMOST in `normalizePlanForRun`): `hasLabel(Q).choose(has(k), out(E), in(E)).values(n).sum()` 207-212 ms -> 119-121 (cold 225-227 -> 156-171), at 200,000 vertices / fanout 8. Census row AU7. AND A LEVER PRICED FOR LATER: `not(<gates>)`
+
+### WHY IT IS THE SAME MULTISET
+
+`choose` sends a traverser to `A` exactly when its test yields, and to `B` (or through) otherwise. `has(k)` builds
+`hasKey`, and `hasKey(keys)` ("has any of") and `hasNot(keys)` ("has none of") are exact complements. Each yields the
+traverser or nothing and never raises, so every traverser takes exactly one union branch.
+
+The rewrite applies only before a global reducer (`sum` / `mean` / `min` / `max` / `count`, at most a `values(k)` between),
+so the union's emission order cannot be observed, and only with no `as` step and no path reader.
+
+### THE TWO NARROWINGS, BOTH MEASURED
+
+1. **A general gate test complemented as `not(<test>)` bought NOTHING.** `not` runs its test as a sub-plan per
+   traverser:
+
+   | Spelling                            | Time     |
+   | ----------------------------------- | -------- |
+   | `union(has(k).out, not(has(k)).in)` | 206.7 ms |
+   | `union(has(k).out, hasNot(k).in)`   | 95.5 ms  |
+   | `choose`                            | 210 ms   |
+
+   So only a test whose complement is itself a gate is taken. A fast `not(<vertex gate chain>)`, evaluating the gates
+   directly instead of as a sub-plan, is the broader lever. It is PRICED here at ~110 ms of that row and not built.
+
+2. **The first version took AQ16 off a faster rung: 13 -> 319 ms.** AQ16 is `choose(has(k), values(k), constant(0))`,
+   which item 3225's `chooseArmSum` answers. The rewrite now requires an arm that starts with a hop, leaving constant /
+   `values` arms to that rung. The A/B below shows AQ16 flat. This is [[rung-precedence-decides-speed]] in a
+   normalization: a broader rewrite starves a willing rung.
+
+### TEETH (`choose-gate-union.test.ts`, new, 41 tests)
+
+- `has(k)` / `hasNot(k)` × four arm pairs × five tails, against an oracle whose test is `has(k).identity()` (refused), on
+  a fixture with absent `k`, null `n`, dead ends and self-loops. The arm pairs:
+  - out / in;
+  - both / out;
+  - out / pass-through;
+  - in.out / out.
+- The five tails:
+  - `sum`, `max`, `min`, `mean`;
+  - `count`.
+- Five declines:
+  - `has(k, lt(3))` (no gate complement);
+  - value arms;
+  - a `values` row tail;
+  - a BARE `identity()` row tail;
+  - an `as` step.
+
+| Mutant                            | Failures                                                                                                   |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| the complement is the test itself | 13                                                                                                         |
+| the else branch unfiltered        | 26                                                                                                         |
+| the hop-arm guard dropped         | 1                                                                                                          |
+| a row tail admitted               | 1, after the bare-`identity()` decline was added (the `values` tail alone let it survive, as at item 3363) |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's index.ts)
+
+```text
+                                                        PRE warm / cold        POST warm / cold
+    AU7 choose(has(k), out(), in()).values(n).sum()     212.4/226.5 207.3/224.7  119.0/170.6 121.0/155.5
+    AQ16 choose(has(k), values(k), constant(0)) (ctl)    13.3/206.3  13.5/194.0   14.7/209.1  12.3/193.7
+    AT10 choose(out().count().is(gt(5)), …) (ctl)         7.6/20.8    8.5/21.4     8.4/20.5    8.2/20.9
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9565 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3370: SHIPPED (~25x, TS Gremlin) + Gremlin census batch AU — item 574's `expandRepeats` admits a body of one `out` / `in` hop FOLLOWED BY VERTEX FILTERS (`has` / `hasKey` / `hasNot` / `hasLabel`), and item 2946's `normalizeRepeatUnderReducer` admits a bare `count()` tail, so a gated `repeat` reaches the gated walk counts: `hasLabel(Q).repeat(out(E).hasLabel(Q)).times(2).count()` 809-814 ms -> 31.2-32.6 (cold 972-993 -> 246-261), at 200,000 vertices / fanout 8. Census row AU12
 
 ### WHY THE EXPANSION IS EXACT

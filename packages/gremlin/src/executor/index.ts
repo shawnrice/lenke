@@ -59,6 +59,7 @@ import {
 } from './aggregation.js';
 import type { GroupReducerKind } from './aggregation.js';
 import { branchValueHop } from './branch-value-hop.js';
+import { normalizeChooseGateAsUnion } from './choose-gate-union.js';
 import { chooseHopValues } from './choose-hop-values.js';
 import { chooseTestValues } from './choose-test-values.js';
 import { chooseWalkCount } from './choose-walk-count.js';
@@ -3208,39 +3209,42 @@ export const normalizeRepeatUnderReducer = (plan: Plan): Plan => {
  * needs evidence that does not depend on the machine; reading the plan `run` routes on is that evidence.
  */
 export const normalizePlanForRun = (plan: Plan): Plan =>
-  normalizeDepth1SimplePath(
-    normalizeDirectedOtherV(
-      normalizeCoalesceIdentity(
-        normalizeKeyedOrderAndDedupe(
-          normalizeRepeatUnderReducer(
-            normalizePathBeforeCount(
-              normalizeElementMapBeforeCount(
-                normalizeSelectBeforeCount(
-                  normalizeOneToOneLocalBeforeCount(
-                    normalizeFoldUnfold(
-                      normalizeValuesKeyBy(
-                        normalizePropertiesValue(
-                          normalizeMapOneToLocal(
-                            normalizeAggregateCapCount(
-                              normalizeEdgeSourceDedup(
-                                normalizeFlatMapInline(
-                                  normalizePureSideEffect(
-                                    normalizeBarrierBeforeReducer(
-                                      normalizeFoldLocalReducer(
-                                        normalizeOrderBeforeReducer(
-                                          normalizeValuesIsToHas(
-                                            normalizeAggregateCapUnfold(
-                                              normalizeLocalLimitOneBeforeCount(
-                                                normalizeOptionalAtMostOneBeforeCount(
-                                                  normalizeLocalSumSum(
-                                                    // Item 3363: INSIDE `normalizeLocalSumSum`, so a selected traversal
-                                                    // column it turns into `local(…)` reaches that pass.
-                                                    normalizeProjectSelectValues(
-                                                      normalizeOrderByKeyThenValues(
-                                                        normalizeSelectByKeyCount(
-                                                          normalizePathByKeyCount(
-                                                            normalizeDedupeBeforeValueMap(
-                                                              normalizeSelectStartReversed(plan),
+  // Item 3371: OUTERMOST, so the union's two filtered branches are what every rung sees.
+  normalizeChooseGateAsUnion(
+    normalizeDepth1SimplePath(
+      normalizeDirectedOtherV(
+        normalizeCoalesceIdentity(
+          normalizeKeyedOrderAndDedupe(
+            normalizeRepeatUnderReducer(
+              normalizePathBeforeCount(
+                normalizeElementMapBeforeCount(
+                  normalizeSelectBeforeCount(
+                    normalizeOneToOneLocalBeforeCount(
+                      normalizeFoldUnfold(
+                        normalizeValuesKeyBy(
+                          normalizePropertiesValue(
+                            normalizeMapOneToLocal(
+                              normalizeAggregateCapCount(
+                                normalizeEdgeSourceDedup(
+                                  normalizeFlatMapInline(
+                                    normalizePureSideEffect(
+                                      normalizeBarrierBeforeReducer(
+                                        normalizeFoldLocalReducer(
+                                          normalizeOrderBeforeReducer(
+                                            normalizeValuesIsToHas(
+                                              normalizeAggregateCapUnfold(
+                                                normalizeLocalLimitOneBeforeCount(
+                                                  normalizeOptionalAtMostOneBeforeCount(
+                                                    normalizeLocalSumSum(
+                                                      // Item 3363: INSIDE `normalizeLocalSumSum`, so a selected traversal
+                                                      // column it turns into `local(…)` reaches that pass.
+                                                      normalizeProjectSelectValues(
+                                                        normalizeOrderByKeyThenValues(
+                                                          normalizeSelectByKeyCount(
+                                                            normalizePathByKeyCount(
+                                                              normalizeDedupeBeforeValueMap(
+                                                                normalizeSelectStartReversed(plan),
+                                                              ),
                                                             ),
                                                           ),
                                                         ),
