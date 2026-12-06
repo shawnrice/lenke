@@ -9,10 +9,12 @@ import { Graph } from '@lenke/core';
 
 import {
   E,
+  T,
   V,
   as_,
   count,
   identity,
+  mean,
   inject,
   max,
   out,
@@ -78,6 +80,106 @@ const SHAPES: [string, Mk][] = [
   ['E().project(a).by(w).select(a).max()', (o) => t(E(), ...ps('w', o), max())],
 ];
 
+/** Item 3363: the SELECTED column among several, as a key or as a reducing traversal (`local`). */
+const settle = (plan: ReturnType<typeof traversal>, g: Graph): string => {
+  try {
+    return JSON.stringify(toArray(plan, g));
+  } catch (error) {
+    return String(error);
+  }
+};
+
+const pick = (o: boolean, proj: unknown, key: string): never[] =>
+  (o ? [proj, identity(), select(key)] : [proj, select(key)]) as never[];
+
+const SHAPES_3363: [string, Mk][] = [
+  [
+    'project(a, b).by(n).by(id).select(a)',
+    (o) => t(V(), ...pick(o, project('a', 'b').by('n').by(T.id), 'a')),
+  ],
+  [
+    'project(a, b).by(label).by(n).select(b).count()',
+    (o) => t(V(), ...pick(o, project('a', 'b').by(T.label).by('n'), 'b'), count()),
+  ],
+  [
+    'project(a, b).by(n).by(out().count()).select(b).sum()',
+    (o) =>
+      t(
+        V(),
+        ...pick(
+          o,
+          project('a', 'b')
+            .by('n')
+            .by(t(out('E'), count())),
+          'b',
+        ),
+        sum(),
+      ),
+  ],
+  [
+    'project(a, b).by(n).by(out().values(w)... sum).select(b)',
+    (o) =>
+      t(
+        V(),
+        ...pick(
+          o,
+          project('a', 'b')
+            .by('n')
+            .by(t(outE('E'), values('w'), sum())),
+          'b',
+        ),
+      ),
+  ],
+  [
+    'project(b).by(out().out().values(n).max()).select(b).max()',
+    (o) =>
+      t(V(), ...pick(o, project('b').by(t(out('E'), out('E'), values('n'), max())), 'b'), max()),
+  ],
+  [
+    'project(a, b).by(id).by(outE().values(w).mean()).select(b)',
+    (o) =>
+      t(
+        V(),
+        ...pick(
+          o,
+          project('a', 'b')
+            .by(T.id)
+            .by(t(outE('E'), values('w'), mean())),
+          'b',
+        ),
+      ),
+  ],
+];
+
+describe('the selected column among several, and a reducing traversal column (item 3363)', () => {
+  const g = build();
+
+  for (const [name, mk] of SHAPES_3363) {
+    test(name, () => {
+      const plan = mk(false);
+      const oracle = mk(true);
+      const folded = normalizeProjectSelectValues(plan);
+
+      expect(folded.steps.some((s) => s.kind === 'project')).toBe(false);
+      expect(normalizeProjectSelectValues(oracle)).toBe(oracle);
+      expect(settle(folded, g)).toBe(settle(oracle, g));
+      expect(settle(plan, g)).toBe(settle(oracle, g));
+    });
+  }
+
+  test('declines: a non-reducing traversal column (first output only), a tag-reading body, a sorted by', () => {
+    for (const plan of [
+      t(V(), project('b').by(t(out('E'), values('n'))), select('b')),
+      // A BARE last step that is not a reducer: many outputs, of which a `by` keeps only the first.
+      t(V(), project('b').by(t(out('E'), identity())), select('b')),
+      t(V(), project('b').by(t(out('E'), select('x'), count())), select('b')),
+      t(V(), project('b').by(t(out('E'), path(), count())), select('b')),
+    ]) {
+      expect(normalizeProjectSelectValues(plan)).toBe(plan);
+    }
+  });
+});
+
 describe('project(a).by(k).select(a) as values(k) (item 3262)', () => {
   const g = build();
 
@@ -98,7 +200,14 @@ describe('project(a).by(k).select(a) as values(k) (item 3262)', () => {
     for (const plan of [
       t(V(), project('a').by('toString'), select('a')),
       t(V(), as_('a'), out('E'), project('a').by('n'), select('a')),
-      t(V(), project('a', 'b').by('n').by('n'), select('a')),
+      // Item 3363: two keys are admitted when the OTHER column cannot raise; a traversal there declines.
+      t(
+        V(),
+        project('a', 'b')
+          .by(t(out('E'), count()))
+          .by('n'),
+        select('b'),
+      ),
       t(V(), project('a').by('n'), select('b')),
       t(inject({ n: 1 }), project('a').by('n'), select('a')),
       t(V(), values('n'), project('a').by('n'), select('a')),

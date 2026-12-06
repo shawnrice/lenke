@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3363: SHIPPED (~3.5x, TS Gremlin) — item 3262's `project(…).select(k)` pass takes the SELECTED column among several (the others dropped when they cannot raise) and a REDUCING traversal column as `local(<traversal>)`, and now runs INSIDE `normalizeLocalSumSum` so its output reaches that pass: `hasLabel(Q).project(a, b).by(n).by(out(E).values(n).sum()).select(b).sum()` 45.1-47.5 ms -> 12.5-13.6, level with its `local(…).sum()` twin (12.3-12.5), at 200,000 vertices / fanout 8. Census row AT11
+
+### WHY IT IS THE SAME STREAM
+
+`select(b)` keeps only column `b`, so the other columns' values are discarded. They may be dropped when evaluating them
+cannot raise: a plain key, identity, or an `id` / `label` token. Any traversal there declines.
+
+A traversal `by` keeps the sub-run's FIRST output (`evalBy`), or OMITS the key when there is none, which `select` then
+drops. A global reducer (`sum` / `mean` / `min` / `max` / `count`) emits at most one value, so `local(<body>)` emits
+exactly the same.
+
+The body must be item 3151's `pure` set, because a `by` runs on a FRESH traverser with no tags and no path, while `local`
+runs on the current one. A sorted `by` (`direction`) and a path-reading body decline.
+
+THE PASS ORDER WAS LOAD-BEARING. The first build rewrote AT11 to exactly AT1's steps (`V, hasLabel, local, sum`) and read
+37 ms against AT1's 13. In `normalizePlanForRun`'s nesting the inner pass runs first, and `normalizeLocalSumSum` sat
+INSIDE this pass, so the `local(…).sum()` it produced was never seen by it. The pass now runs inside
+`normalizeLocalSumSum`. The two passes it moved past neither create nor consume a `project` / `select`, so its input is
+unchanged. This is [[rewrite-composition-is-not-free]] again: assert the COMPOSED shape, not just the pass's output.
+
+### TEETH (`project-select-values.test.ts`, 6 -> 12 tests)
+
+- Six shapes against an `identity()`-between-`project`-and-`select` oracle, on a fixture with nulls, lists and missing
+  keys (answers or errors agree):
+  - two columns with a token other;
+  - a label other with `count`;
+  - `out().count()`;
+  - `outE().values(w).sum()`;
+  - a two-hop `max`;
+  - `outE().values(w).mean()`.
+- Four declines:
+  - a `values(n)` body;
+  - a BARE non-reducer `identity()` body (many outputs, of which a `by` keeps one);
+  - a `select('x')` body;
+  - a `path()` body.
+- Item 3262's "two keys declines" pin now reads "a traversal OTHER column declines". Its old form is admitted by design.
+
+| Mutant                      | Failures                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------- |
+| the other columns unchecked | 1                                                                                            |
+| a non-reducer body admitted | 1, after the bare-`identity()` decline was added (the `values` decline alone let it survive) |
+| an impure body admitted     | 1                                                                                            |
+| the first key always chosen | 5                                                                                            |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's pass file + index.ts)
+
+```text
+                                                       PRE warm / cold        POST warm / cold
+    AT11 project(a,b).by(n).by(…sum()).select(b).sum()  47.5/230.5 45.1/234.7  12.5/235.4 13.6/223.4
+    AT1 local(out().values(n).sum()).sum() (ctl)        12.4/246.2 13.9/226.3  12.3/220.1 12.5/255.2
+    AP2 project(d,m)…count() (ctl, item 3342)            0.1/2.4    0.1/2.4     0.1/2.4    0.1/2.5
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10203 / 0; gremlin 9507 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3362: SHIPPED (~4x warm, ~2x cold, TS Gremlin) — `V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<sum|mean|min|max>()` reads each start's FIRST typed-bucket neighbour and folds it through `walkCountReduce`'s exact `fold` (`localFirstReduce`, new `local-first-reduce.ts`, after `optionalChainReduce`): `hasLabel(Q).local(out(E).limit(1)).values(n).sum()` 56.2-58.6 ms -> 14.3-14.4 warm (cold 69-71 -> 29-37), at 200,000 vertices / fanout 8. Census row AT13
 
 ### WHY THE FIRST BUCKET EDGE IS THE ANSWER

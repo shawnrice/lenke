@@ -13,7 +13,7 @@
  * a scalar raises at plan time, a `project` does not). `out().project(a).by(n).select(a).sum()` read 583 ms against
  * `out().values(n).sum()`'s ~10 (200,000 vertices / fanout 8).
  */
-import { withSteps, type Plan, type Step } from '../ast.js';
+import { withSteps, type By, type Plan, type Step } from '../ast.js';
 import { pure } from './union-count-split.js';
 import { bare } from './walk-count-reduce.js';
 
@@ -31,28 +31,72 @@ export const normalizeProjectSelectValues = (plan: Plan): Plan => {
     !bare(project, ['keys', 'bys']) ||
     !bare(select, ['labels', 'pop']) ||
     (select.pop !== undefined && select.pop !== 'last') ||
-    project.keys.length !== 1 ||
-    project.bys?.length !== 1 ||
+    project.bys?.length !== project.keys.length ||
+    new Set(project.keys).size !== project.keys.length ||
     select.labels.length !== 1 ||
-    select.labels[0] !== project.keys[0] ||
     steps.some((s) => s.kind === 'as')
   ) {
     return plan;
   }
 
-  const [by] = project.bys;
+  // Item 3363: the SELECTED column among several. The others are discarded by the `select`, so they may go when they
+  // cannot raise (a plain key, identity, an `id` / `label` token); any other `by` declines.
+  const chosen = project.keys.indexOf(select.labels[0]);
+  const by = project.bys[chosen];
   const prefix = steps.slice(0, at);
 
   if (
-    by.kind !== 'key' ||
-    by.key in Object.prototype ||
+    chosen < 0 ||
+    by === undefined ||
+    !project.bys.every((b, i) => i === chosen || cannotRaise(b)) ||
     !pure(prefix) ||
     prefix.some((s) => s.kind === 'values')
   ) {
     return plan;
   }
 
-  const values: Step = { kind: 'values', keys: [by.key] };
+  const replaced = columnAsStep(by);
 
-  return withSteps(plan, [...prefix, values, ...steps.slice(at + 2)]);
+  return replaced === undefined
+    ? plan
+    : withSteps(plan, [...prefix, replaced, ...steps.slice(at + 2)]);
+};
+
+/** A `by` that cannot raise on an element: its value is only discarded here. */
+const cannotRaise = (by: By): boolean =>
+  by.kind === 'identity' ||
+  by.kind === 'key' ||
+  (by.kind === 'token' && (by.token === 'id' || by.token === 'label'));
+
+const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max', 'count']);
+
+/**
+ * The selected column as a step, or `undefined`.
+ *
+ * - A plain key `by(k)` is `values(k)` (item 3262's rule; a key inherited from `Object.prototype` declines).
+ * - Item 3363: a TRAVERSAL `by(<pure steps>.<global reducer>())` is `local(<that traversal>)`. `evalBy` keeps the
+ *   sub-run's FIRST output, or omits the key when there is none (which the `select` then drops), and a global reducer
+ *   emits at most one value, which `local` emits as is. The body must be item 3151's `pure` set: a `by` runs on a FRESH
+ *   traverser (no tags, no path) while `local` runs on the current one, so a tag or path reader would differ.
+ *   `project(a, b).by(n).by(out().values(n).sum()).select(b).sum()` read 45 ms against `local(…).sum()`'s 13.
+ */
+const columnAsStep = (by: By): Step | undefined => {
+  if (by.kind === 'key') {
+    return by.key in Object.prototype ? undefined : { kind: 'values', keys: [by.key] };
+  }
+
+  if (by.kind !== 'traversal' || by.direction !== undefined || by.plan.readsPath) {
+    return undefined;
+  }
+
+  const { steps } = by.plan;
+  const reduce = steps.at(-1);
+
+  return reduce !== undefined &&
+    REDUCERS.has(reduce.kind) &&
+    bare(reduce) &&
+    steps.length >= 2 &&
+    pure(steps.slice(0, -1))
+    ? { kind: 'local', plan: by.plan }
+    : undefined;
 };

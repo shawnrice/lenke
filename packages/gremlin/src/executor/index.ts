@@ -3226,9 +3226,11 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                           normalizeValuesIsToHas(
                                             normalizeAggregateCapUnfold(
                                               normalizeLocalLimitOneBeforeCount(
-                                                normalizeProjectSelectValues(
-                                                  normalizeOptionalAtMostOneBeforeCount(
-                                                    normalizeLocalSumSum(
+                                                normalizeOptionalAtMostOneBeforeCount(
+                                                  normalizeLocalSumSum(
+                                                    // Item 3363: INSIDE `normalizeLocalSumSum`, so a selected traversal
+                                                    // column it turns into `local(…)` reaches that pass.
+                                                    normalizeProjectSelectValues(
                                                       normalizeOrderByKeyThenValues(
                                                         normalizeSelectByKeyCount(
                                                           normalizePathByKeyCount(
