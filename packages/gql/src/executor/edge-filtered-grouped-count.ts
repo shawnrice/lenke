@@ -17,8 +17,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr } from '../ast.js';
-import { candidateVertexSource, expand, matchesLabel } from '../graph-queries.js';
-import type { Adjacency } from '../graph-queries.js';
+import { candidateVertexSource, matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { aggregateOverValues } from './core.js';
 import type { CClause, Params, Row } from './core.js';
@@ -239,12 +238,12 @@ export const detectEdgeFilteredGroupedAggregate = (
     return null;
   }
 
-  const adjacency: Adjacency = {
-    direction: rel.direction,
-    ...(rel.label ? { label: rel.label } : {}),
-  };
+  const out = rel.direction === 'out';
   const farLabel = far.label;
   const { key } = keyExpr;
+  // Item 3409: an aggregate whose argument is a bare property of one END is read off that end (`propOf`, as the compiled
+  // `prop` reads it), so the walk skips the two binding writes and the closure per edge when EVERY aggregate is one.
+  const direct = directArgs(accs, start.variable, far.variable);
 
   return (graph, params) => {
     const slots: { readonly key: unknown; n: number; readonly state: unknown[] }[] = [];
@@ -253,8 +252,29 @@ export const detectEdgeFilteredGroupedAggregate = (
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
 
+    const slotOf = (keyed: Vertex): (typeof slots)[number] => {
+      const raw = propOf(keyed, key);
+      const id = groupId(raw);
+      let slot = bySeen.get(id);
+
+      if (slot === undefined) {
+        slot = { key: raw, n: 0, state: accs.map((a) => accInit(a)) };
+        bySeen.set(id, slot);
+        slots.push(slot);
+      }
+
+      return slot;
+    };
+
     for (const v of candidateVertexSource(graph, label)) {
-      for (const { edge, node } of expand(graph, v, adjacency)) {
+      // Item 3409: a START-keyed group is resolved once per start (lazily, at its first kept edge, so a start with none
+      // still makes no group and groups keep first-seen order), and the hop reads the type's bucket directly rather
+      // than through `expand`'s generator and its `{ edge, node }` per edge.
+      let startSlot: (typeof slots)[number] | undefined;
+
+      for (const edge of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
+        const node = out ? edge.to : edge.from;
+
         if (
           (farLabel !== undefined && !matchesLabel(node, farLabel)) ||
           !edgeOk(edge, binding, params, graph)
@@ -262,18 +282,22 @@ export const detectEdgeFilteredGroupedAggregate = (
           continue;
         }
 
-        const keyed = onStart ? v : node;
-        const raw = propOf(keyed, key);
-        const id = groupId(raw);
-        let slot = bySeen.get(id);
+        let slot: (typeof slots)[number];
 
-        if (slot === undefined) {
-          slot = { key: raw, n: 0, state: accs.map((a) => accInit(a)) };
-          bySeen.set(id, slot);
-          slots.push(slot);
+        if (onStart) {
+          startSlot ??= slotOf(v);
+          slot = startSlot;
+        } else {
+          slot = slotOf(node);
         }
 
         slot.n += 1;
+
+        if (direct !== null) {
+          stepDirect(accs, direct, slot.state, v, node);
+          continue;
+        }
+
         binding.set(start.variable!, v);
 
         if (far.variable !== undefined) {
@@ -289,6 +313,59 @@ export const detectEdgeFilteredGroupedAggregate = (
 };
 
 export type Acc = NonNullable<ReturnType<typeof groupedAccs>>['accs'][number];
+
+type DirectArg = { readonly far: boolean; readonly key: string } | undefined;
+
+/** Item 3409: per aggregate, the END and KEY of a bare-property argument; `null` unless every non-`rows` one is. */
+export const directArgs = (
+  accs: readonly Acc[],
+  startVar: string | undefined,
+  farVar: string | undefined,
+): readonly DirectArg[] | null => {
+  const out = accs.map((a): DirectArg | null => {
+    if (a.kind === 'rows') {
+      return undefined;
+    }
+
+    const e = a.argExpr;
+
+    return e.kind === 'prop' && (e.variable === startVar || e.variable === farVar)
+      ? { far: e.variable === farVar && farVar !== startVar, key: e.key }
+      : null;
+  });
+
+  return out.includes(null) ? null : (out as DirectArg[]);
+};
+
+/** `stepAccs` with each argument read straight off its end: the same null skip, push and fold step. */
+const stepDirect = (
+  accs: readonly Acc[],
+  direct: readonly DirectArg[],
+  state: unknown[],
+  start: Vertex,
+  far: Vertex,
+): void => {
+  for (let i = 0; i < accs.length; i += 1) {
+    const a = accs[i];
+    const d = direct[i];
+
+    if (a.kind === 'rows' || d === undefined) {
+      continue;
+    }
+
+    const value = propOf(d.far ? far : start, d.key);
+
+    if (isNullish(value)) {
+      continue;
+    }
+
+    if (a.kind === 'values') {
+      (state[i] as unknown[]).push(value);
+    } else {
+      state[i] = a.fold.step(state[i], value);
+    }
+  }
+};
 
 export const accInit = (a: Acc): unknown => {
   if (a.kind === 'fold') {

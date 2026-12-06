@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3409: SHIPPED (~1.3x / ~1.13x, TS GQL) — item 3286's edge-filtered grouped aggregate (`detectEdgeFilteredGroupedAggregate`) reads a bare-property aggregate argument straight off its end (`directArgs` / `stepDirect`, no binding writes or closure per edge), walks the type's bucket directly instead of `expand`'s generator, and resolves a START-keyed group once per start. Census Q13 `MATCH (a:Q)-[e:E]->(b) WHERE e.w <> 0 RETURN a.k, max(b.n)` 178-179 ms -> 132-138; far-keyed `RETURN b.k, sum(a.n)` 176 -> 154-157, at 200,000 vertices / fanout 8
+
+### WHERE THE TIME WAS
+
+A profile put `expand` (the generator, an `{ edge, node }` per edge) first. Then the per-edge aggregate step: two
+`binding.set`s, the compiled `b.n` closure, and `propOf`. A start-keyed query also repeated the group lookup (`propOf`,
+the interner, the `Map`) on every edge of the same start.
+
+Removing `expand` and hoisting the start slot alone measured 172 -> 158. The direct argument read took it to ~134. A
+shape whose argument is an expression (`max(b.n + 1)`) keeps the compiled step, and measured FLAT (341-348 both arms).
+So the bucket walk and the slot hoist are worth little on their own here; the direct read is the lever.
+
+The start slot is resolved LAZILY, at the start's first kept edge. A start with no kept edge still makes no group, and
+groups keep first-seen order.
+
+### TEETH
+
+The existing 155 tests in `edge-filtered-grouped-aggregate.test.ts` + `inline-rel-grouped.test.ts`:
+
+| Mutant                              | Failures                                                                                                                                                                                                              |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the direct read off the wrong end   | 79                                                                                                                                                                                                                    |
+| the direct null skip removed        | 54                                                                                                                                                                                                                    |
+| the start slot not scoped per start | 61                                                                                                                                                                                                                    |
+| the direction flipped               | 95                                                                                                                                                                                                                    |
+| the direct path disabled            | 0 (answer-equivalent), so it is pinned in `edge-filtered-direct-args.test.ts` (new, 2 tests): `directArgs` per end, and `null` for a non-property or a third variable's argument. "Direct never taken" fails 1 there. |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; each arm asserted by `grep -c`)
+
+```text
+              Q13     FAR (far-keyed sum start)  EXPR (max(b.n + 1), compiled step)  ctl (grouped count(*), another rung)
+    PRE      178.3   175.5                       340.6                              78.1
+    POST     131.9   157.0                       348.6                              76.9
+    PRE      179.0   175.9                       348.0                              75.4
+    POST     138.4   154.1                       342.5                              77.9
+```
+
+STILL OPEN: Q13 at ~135 against the filtered `count(*)`'s 78. The rest is the far vertex's property read per kept edge,
+and the generic edge filter (`optionalEdgeFilterOf`). EXPR (`max(b.n + 1)`) at ~345 is a separate route question.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10370 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3408: SHIPPED (1.8x / 2.9x, TS GQL) — a grouped one-hop aggregate whose relationship carries an INLINE `WHERE` reaches the same rungs as its clause twin: `liftRelWheres` (rung-local, through `liftedRetry`, now generic over the lift) retries `detectEdgeFilteredGroupedAggregate` and `detectEdgeFilteredGroupedCount`. `MATCH (a:Q)-[e:E WHERE e.w <> 0]->(b) RETURN a.k, max(b.n)` 318-322 ms -> 173-177 (clause twin 176-181), and its `count(*)` twin 228 -> 76-78, at 200,000 vertices / fanout 8
 
 ### HOW IT WAS FOUND
