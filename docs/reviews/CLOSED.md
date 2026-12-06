@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3369: PRICED, NOT BUILT (TS GQL) — a 14-pair equivalent-spelling hunt (GQL census batch O) finds ONE gap over 2x: a RENAMING pass-through WITH with a filter (`MATCH (a:Q) WITH a AS x WHERE x.k < 10 MATCH (x)-[:E]->(b) RETURN count(*)`, 51.9 ms against 10.3, 5.0x). It needs a scope-aware variable substitution this repo does not have, and is recorded rather than built
+
+### THE HUNT (bun, census fixture, median of 3; first spelling / second; probe kept in the item's scratch as pairs-3369.ts)
+
+| Pair                            | First | Second           |
+| ------------------------------- | ----- | ---------------- |
+| O1 middle inline vs `WHERE`     | 9.4   | 18.6             |
+| O2 renamed WITH filter          | 51.9  | 10.3 (FLAG 5.0x) |
+| O3 NEXT chain                   | 9.6   | 9.3              |
+| O4 `NOT b.k = 3` vs `<>`        | 16.2  | 15.0             |
+| O5 `IN [3]` vs `=`              | 12.0  | 12.0             |
+| O6 `3 = b.k` vs `b.k = 3`       | 11.6  | 11.9             |
+| O7 degenerate range vs `=`      | 16.5  | 11.7             |
+| O8 `WHERE b:Q` vs `(b:Q)`       | 16.7  | 16.3             |
+| O9 `COUNT {…} > 0` vs `EXISTS`  | 10.3  | 8.9              |
+| O10 reversed pattern            | 16.9  | 12.3             |
+| O11 comma pattern               | 12.9  | 12.0             |
+| O12 middle element `WHERE`      | 8.7   | 15.3             |
+| O13 far inline under `sum(a.n)` | 88.3  | 66.4             |
+| O14 conjunct order              | 15.1  | 12.7             |
+
+Every pair answers identically. The middle-node inline forms (O1, O12) are FASTER than their clause twins.
+
+### WHY O2 IS NOT BUILT
+
+Item 3367's fold needs a WITH that passes through, and `WITH a AS x` RENAMES. Removing it means substituting `x -> a` in
+every later clause, and the repo's only renamer (item 3276's `unifyEqualNodeVars`) renames PATTERN NODES and refuses
+when the dropped name appears anywhere else. A general substitution has two hazards that are easy to get silently
+wrong:
+
+1. A bare `RETURN x` takes its COLUMN NAME from the expression, so renaming it to `a` changes the output's column name
+   unless an alias is synthesized.
+2. A subquery (`EXISTS { … }`, `CALL { … }`) can rebind the name, so the walk must be scope-aware.
+
+That is a wrong-answer risk for one renaming spelling, while the plain `WITH a WHERE …` form is already fixed (item
+3367). Left recorded. O13's 1.3x and O7 / O10's ~1.4x are inside the band where a rewrite does not pay.
+
+No code change.
+
 ## Item 3368: CLOSED, NOT BUILT (TS GQL) — census row N11 (`RETURN count(DISTINCT [a.k, b.k])`, one hop, 49 ms) has no spelling gap and runs on item 3056's `oneHopKeyPairs`, which already memoizes each key per vertex; GQL census batch N is CLOSED
 
 ### THE SPELLINGS AGREE (bun, census fixture, median of 3)
