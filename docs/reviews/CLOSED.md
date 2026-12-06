@@ -134151,6 +134151,78 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3419: SHIPPED (1.2-1.45x, TS GQL) — item 3418's one-hop aggregate fold takes a WHERE of conjuncts each reading ONLY the relationship or ONLY the far node, none able to raise, tested through LIFTED predicates, and declining at run time to an index that can seek either side. At 200,000 vertices / fanout 8:
+
+| Query                                   | PRE     | POST  |
+| --------------------------------------- | ------- | ----- |
+| `WHERE e.w > 1 RETURN sum(e.w)`         | 90 ms   | 63    |
+| census Q12, far label + edge filter     | 103-105 | 90-93 |
+| census Q1, `min(b.n)` behind `e.w = 2`  | 89-90   | 73-75 |
+| census Q2, `avg(e.w)` behind `b.k < 20` | 104-112 | 81-85 |
+
+### THE CHANGE
+
+`whereFilters` splits the WHERE (`flattenAnd`). Every conjunct must:
+
+- read exactly one variable, the relationship's or the far node's;
+- pass `predicateCannotRaise`. The split changes evaluation order, which is the AND-order class item 2980 left to the
+  owner.
+
+Each side compiles to one `compilePredicate`, read off the element through `predFor` / `inlineHolds` (item 3404's
+form).
+
+`filteredFold` declines (`null`, the slot's run-time decline) when:
+
+- `edgeSeek` can seek the relationship filter (`relSeekedHopWalk`'s ground), or
+- `hopSeek` can seek the far filter (the hop walks' far-seek decline, item 177).
+
+A START-reading conjunct still declines. Those are the level folds' and `seekDeclining`'s (items 3415/3416).
+
+### A SIBLING, NOT A BRANCH (measured)
+
+The first cut added `keep !== undefined && !keep(edge, node)` to item 3418's inline walk. Measured in one process, the
+unfiltered `sum(e.w)` read 44 ms first and 61-66 after a filtered query had run: the walk now saw two shapes. So
+`loneWalk` is item 3418's body unchanged, and `loneWalkKept` is its filtered sibling. After the split, the unfiltered
+sum reads 41-42 after the filtered query.
+
+### TEETH (`edge-hop-aggregate.test.ts`, +5 tests, now 16)
+
+- Four filtered shapes against the read-path-variable oracle:
+  - an edge filter;
+  - a far filter;
+  - a far label with IS NULL AND a far property (`count(*)` + `max`, inline path);
+  - inbound with `<>` and two aggregates (generic path).
+- The index declines: an edge hash index with a SELECTIVE value (`edgeSeek` seeds only past `TALLY_SEEK_MARGIN`, so
+  `w = 2`, a fifth of the edges, rightly did not), and a far vertex index. Each declines on the indexed graph only and
+  answers the same.
+- The decline list now holds a start-reading, a cross-variable and a raising (CAST) WHERE.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the inline filtered walk ignoring `keep` | 4        |
+| the generic walk ignoring `keep`         | 1        |
+| the relationship predicate ignored       | 4        |
+| the far predicate ignored                | 2        |
+| either seek decline removed              | 1 each   |
+| the raise guard dropped                  | 1        |
+| a start conjunct admitted as a far one   | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; arms asserted by `grep -c`)
+
+```text
+              EF      Q12     Q2      Q1      U (unfiltered, item 3418's path)
+    PRE      90.5   104.9   112.6    88.7    41.7
+    POST     62.7    89.6   122.5    73.0    44.5
+    PRE      89.7   103.4   120.2    89.7    43.3
+    POST     62.6    93.0    86.0    75.0    43.1
+```
+
+Q2 swung 122 / 86 between rounds, so it was re-measured ALONE: three alternated rounds, two processes each, median of
+9 after 3 warm-ups. Results: post 103.1 80.6 / 82.3 84.5 / 83.1 82.0; pre 107.6 103.6 / 104.3 111.0 / 112.0 107.6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10402 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3418: SHIPPED (~1.75x / ~1.85x, TS GQL) — an ungrouped WHERE-less one-hop aggregate over bare relationship / end properties folds in its walk (`detectEdgeHopAggregate`, `edge-hop-aggregate.ts`, ahead of `detectHopAggregate` in its slot), with an inline path for one aggregate. `MATCH (a:Q)-[e:E]->(b) RETURN sum(e.w)` 73.5-73.9 ms -> 41.4-43.5; `MATCH (a:P)-[e:E]->(b) RETURN max(e.w)` 164-171 -> 87-93, at 200,000 vertices / fanout 8
 
 ### HOW, AND WHY THIS ONE WORKED WHERE ITEMS 3412 / 3417 DID NOT

@@ -17,22 +17,29 @@
  */
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
-import type { Clause } from '../ast.js';
+import type { Clause, Expr } from '../ast.js';
 import { candidateVertexSource, matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
-import type { CClause, Params, Row } from './core.js';
+import { compilePredicate } from './core.js';
+import type { CClause, CPredicate, Params, Row } from './core.js';
 import { accInit, finishRow, type Acc } from './edge-filtered-grouped-count.js';
+import { flattenAnd, freePredicateVars } from './expr-analysis.js';
 import { plainOneHop } from './grouped-hop.js';
 import { plainNode } from './hop-sides.js';
-import { groupedAccs } from './shortcuts.js';
+import { inlineHolds, predFor } from './inline-gate.js';
+import { predicateCannotRaise } from './predicate-raise.js';
+import { edgeSeek, groupedAccs, hopSeek } from './shortcuts.js';
 import { isNullish } from './values.js';
+
+/** Item 3419: the per-edge filter, the relationship and far predicates combined. */
+type Keep = (edge: Edge, node: Vertex) => boolean;
 
 type Arg = { readonly on: 'start' | 'far' | 'rel'; readonly key: string } | undefined;
 
 export const detectEdgeHopAggregate = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
-): ((graph: Graph, params: Params) => Row[]) | null => {
+): ((graph: Graph, params: Params) => Row[] | null) | null => {
   const [m, ret] = clauses;
   const [, cret] = compiled;
 
@@ -41,7 +48,6 @@ export const detectEdgeHopAggregate = (
     m.kind !== 'match' ||
     m.optional ||
     m.patterns.length !== 1 ||
-    m.where !== undefined ||
     ret.kind !== 'return' ||
     cret?.kind !== 'return'
   ) {
@@ -68,15 +74,7 @@ export const detectEdgeHopAggregate = (
   const { start, rel, far } = hop;
   const types = relTypeNames(rel.label);
 
-  if (
-    types === null ||
-    rel.direction === 'both' ||
-    rel.variable === undefined ||
-    !plainNode(start) ||
-    !plainNode(far) ||
-    start.variable === undefined ||
-    (start.label !== undefined && start.label.kind !== 'label')
-  ) {
+  if (types === null || !hopOk(hop) || rel.variable === undefined || start.variable === undefined) {
     return null;
   }
 
@@ -93,7 +91,138 @@ export const detectEdgeHopAggregate = (
   }
 
   const { accs } = picked;
-  const args = accs.map((acc): Arg | null => {
+  const args = argsOf(accs, rel.variable, start.variable, far.variable);
+
+  if (args.includes(null)) {
+    return null;
+  }
+
+  // Item 3419: a WHERE of conjuncts each reading ONLY the relationship or ONLY the far node, none able to raise (the
+  // split changes evaluation order, the AND-order class item 2980 left to the owner), tested through LIFTED predicates.
+  const filters = whereFilters(m.where, rel.variable, far.variable);
+
+  if (filters === null) {
+    return null;
+  }
+
+  const fold = walkFold(accs, args as Arg[], {
+    startLabel: start.label,
+    farLabel: far.label,
+    types,
+    out: rel.direction === 'out',
+    keyName,
+  });
+
+  if (filters.rel === undefined && filters.far === undefined) {
+    return (graph) => fold(graph, undefined);
+  }
+
+  const [cm] = compiled;
+
+  return filteredFold(fold, filters, {
+    relVar: rel.variable,
+    farVar: far.variable,
+    farLabel: far.label,
+    cfar: cm?.kind === 'match' ? cm.patterns[0]?.segments[0]?.node : undefined,
+    types,
+  });
+};
+
+/** Item 3419: the fold behind the split filters, declining to an index that can seek either one. */
+const filteredFold = (
+  fold: (graph: Graph, keep: Keep | undefined) => Row[],
+  filters: { rel?: CPredicate; far?: CPredicate },
+  q: {
+    readonly relVar: string;
+    readonly farVar: string | undefined;
+    readonly farLabel: Parameters<typeof hopSeek>[2];
+    readonly cfar: Parameters<typeof hopSeek>[1];
+    readonly types: string[] | undefined;
+  },
+): ((graph: Graph, params: Params) => Row[] | null) => {
+  const { rel: relCp, far: farCp } = filters;
+  const relPred = relCp === undefined ? undefined : predFor(relCp, q.relVar, true);
+  const farPred = farCp === undefined ? undefined : predFor(farCp, q.farVar, true);
+
+  return (graph, params) => {
+    const binding = new Map<string, unknown>();
+    const env = { binding, params, graph };
+
+    // An INDEX that can seek either filter is the general path's (the hop walks' far-seek decline, item 177, and the
+    // edge seek, `relSeekedHopWalk`): decline at run time.
+    if (
+      (relCp !== undefined && edgeSeek(graph, undefined, relCp, q.types, env) !== undefined) ||
+      (farCp !== undefined && hopSeek(graph, q.cfar, q.farLabel, env) !== undefined)
+    ) {
+      return null;
+    }
+
+    return fold(
+      graph,
+      (edge, node) =>
+        (relPred === undefined || inlineHolds(relPred, edge, binding, params, graph)) &&
+        (farPred === undefined || inlineHolds(farPred, node, binding, params, graph)),
+    );
+  };
+};
+
+const andOf = (items: readonly Expr[]): Expr =>
+  items.length === 1 ? items[0] : { kind: 'and', items: [...items] };
+
+/** The WHERE split into one compiled predicate per variable it may read, or `null` when any conjunct does not fit. */
+const whereFilters = (
+  where: Expr | undefined,
+  relVar: string,
+  farVar: string | undefined,
+): { rel?: CPredicate; far?: CPredicate } | null => {
+  if (where === undefined) {
+    return {};
+  }
+
+  const conjuncts: Expr[] = [];
+
+  flattenAnd(where, conjuncts);
+
+  const onRel: Expr[] = [];
+  const onFar: Expr[] = [];
+
+  for (const c of conjuncts) {
+    const vars = [...freePredicateVars(c)];
+
+    if (vars.length !== 1 || !predicateCannotRaise(c)) {
+      return null;
+    }
+
+    if (vars[0] === relVar) {
+      onRel.push(c);
+    } else if (vars[0] === farVar) {
+      onFar.push(c);
+    } else {
+      return null;
+    }
+  }
+
+  return {
+    ...(onRel.length === 0 ? {} : { rel: compilePredicate(undefined, andOf(onRel), relVar) }),
+    ...(onFar.length === 0 ? {} : { far: compilePredicate(undefined, andOf(onFar), farVar) }),
+  };
+};
+
+/** A directed hop between plain nodes, the start label simple or absent. */
+const hopOk = ({ start, rel, far }: NonNullable<ReturnType<typeof plainOneHop>>): boolean =>
+  rel.direction !== 'both' &&
+  plainNode(start) &&
+  plainNode(far) &&
+  (start.label === undefined || start.label.kind === 'label');
+
+/** Per accumulator: the element and key its bare-property argument reads; `null` for anything else. */
+const argsOf = (
+  accs: readonly Acc[],
+  relVar: string,
+  startVar: string,
+  farVar: string | undefined,
+): (Arg | null)[] =>
+  accs.map((acc): Arg | null => {
     if (acc.kind === 'rows') {
       return undefined;
     }
@@ -110,29 +239,16 @@ export const detectEdgeHopAggregate = (
       return null;
     }
 
-    if (e.variable === rel.variable) {
+    if (e.variable === relVar) {
       return { on: 'rel', key: e.key };
     }
 
-    if (e.variable === start.variable) {
+    if (e.variable === startVar) {
       return { on: 'start', key: e.key };
     }
 
-    return e.variable === far.variable ? { on: 'far', key: e.key } : null;
+    return e.variable === farVar ? { on: 'far', key: e.key } : null;
   });
-
-  if (args.includes(null)) {
-    return null;
-  }
-
-  return walkFold(accs, args as Arg[], {
-    startLabel: start.label,
-    farLabel: far.label,
-    types,
-    out: rel.direction === 'out',
-    keyName,
-  });
-};
 
 const walkFold =
   (
@@ -146,7 +262,7 @@ const walkFold =
       readonly keyName: string;
     },
   ) =>
-  (graph: Graph): Row[] => {
+  (graph: Graph, keep: Keep | undefined): Row[] => {
     const { startLabel, farLabel, types, out, keyName } = q;
     const slot = { key: null, n: 0, state: accs.map((acc) => accInit(acc)) };
     // The ladder (item 3418): `candidateVertexSource` + `edgesOfTypes` cost +16 ms over direct `Map` reads, and the
@@ -159,18 +275,26 @@ const walkFold =
         : -1;
 
     if (lone > 0) {
-      slot.n = loneWalk(accs[lone], args[lone]!, slot.state, lone, {
+      const walk = {
         starts: startsOf(graph, startLabel),
         type: types![0],
         out,
         farLabel,
-      });
+      };
+
+      slot.n =
+        keep === undefined
+          ? loneWalk(accs[lone], args[lone]!, slot.state, lone, walk)
+          : loneWalkKept(accs[lone], args[lone]!, slot.state, lone, { ...walk, keep });
     } else {
       for (const v of candidateVertexSource(graph, startLabel)) {
         for (const edge of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
           const node = out ? edge.to : edge.from;
 
-          if (farLabel !== undefined && !matchesLabel(node, farLabel)) {
+          if (
+            (farLabel !== undefined && !matchesLabel(node, farLabel)) ||
+            (keep !== undefined && !keep(edge, node))
+          ) {
             continue;
           }
 
@@ -230,6 +354,62 @@ const loneWalk = (
       const node = out ? edge.to : edge.from;
 
       if (farLabel !== undefined && !matchesLabel(node, farLabel)) {
+        continue;
+      }
+
+      n += 1;
+
+      const value = elementOf(on, v, edge, node).properties[key] ?? null;
+
+      if (isNullish(value)) {
+        continue;
+      }
+
+      if (values !== undefined) {
+        values.push(value);
+      } else if (acc.kind === 'fold') {
+        state[at] = acc.fold.step(state[at], value);
+      }
+    }
+  }
+
+  return n;
+};
+
+/**
+ * Item 3419: `loneWalk` with the split WHERE's per-edge filter. A SIBLING, not a branch in `loneWalk`: one body serving
+ * both measured the unfiltered sum at 44 ms alone and 61-66 after a filtered query had run (the walk saw two shapes).
+ */
+/** One aggregate over one type from one label bucket, inline: returns the edge count (the `rows` tally). */
+const loneWalkKept = (
+  acc: Acc,
+  arg: NonNullable<Arg>,
+  state: unknown[],
+  at: number,
+  q: {
+    readonly starts: Iterable<Vertex>;
+    readonly type: string;
+    readonly out: boolean;
+    readonly farLabel: Parameters<typeof matchesLabel>[1];
+    readonly keep: Keep;
+  },
+): number => {
+  const { starts, type, out, farLabel, keep } = q;
+  const { on, key } = arg;
+  const values = acc.kind === 'values' ? (state[at] as unknown[]) : undefined;
+  let n = 0;
+
+  for (const v of starts) {
+    const bucket = (out ? v.adjFrom : v.adjTo)?.get(type);
+
+    if (bucket === undefined) {
+      continue;
+    }
+
+    for (const edge of bucket) {
+      const node = out ? edge.to : edge.from;
+
+      if ((farLabel !== undefined && !matchesLabel(node, farLabel)) || !keep(edge, node)) {
         continue;
       }
 
