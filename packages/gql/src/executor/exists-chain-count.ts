@@ -215,8 +215,35 @@ export const existsChainNodeCount = <T>(
     return undefined;
   }
 
-  const { chain, negated, farGate, farInline, trailTwo } = found;
+  const passes = existsPasses(found);
   const outer = label?.name;
+
+  return (graph, params) => {
+    const { order, pass } = passes(graph, params);
+    let n = 0;
+
+    for (let v = 0; v < order.length; v += 1) {
+      if ((outer === undefined || order[v].labelSet.has(outer)) && pass(v)) {
+        n += 1;
+      }
+    }
+
+    return rowOf(n);
+  };
+};
+
+/**
+ * Item 3393: per slot of the shared `csrFor` numbering, does the vertex PASS `[NOT] EXISTS { <chain from it> }`? —
+ * `existsChainNodeCount`'s body (items 2985 / 3145 / 3360 / 3361), split out so a chain BEFORE the `EXISTS` can weight
+ * it by walks (`chain-exists-far.ts`).
+ */
+export const existsPasses = (
+  found: NonNullable<ReturnType<typeof existsChainOf>>,
+): ((
+  graph: Graph,
+  params: Params,
+) => { order: readonly Vertex[]; pass: (v: number) => boolean }) => {
+  const { chain, negated, farGate, farInline, trailTwo } = found;
   // Item 3145: a far-only inner `WHERE` SEEDS the backward walk: 1 at a far vertex whose predicate is TRUE (the
   // general path's filter rule: UNKNOWN and FALSE both drop), 0 elsewhere, so `f(a) > 0` is "a qualifying walk
   // exists". `EXISTS { (a)-[:E]->(z) WHERE z.n > 199000 }` read 408 ms on the per-candidate subquery. The predicate is
@@ -276,15 +303,8 @@ export const existsChainNodeCount = <T>(
     }
 
     const { f, order } = walksFromStart(graph, chain.levels, chain.startLabel, seed);
-    let n = 0;
 
-    for (let v = 0; v < order.length; v += 1) {
-      if ((outer === undefined || order[v].labelSet.has(outer)) && trails(v) > 0 !== negated) {
-        n += 1;
-      }
-    }
-
-    return rowOf(n);
+    return { order, pass: (v: number): boolean => trails(v) > 0 !== negated };
   };
 };
 

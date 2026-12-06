@@ -37,6 +37,7 @@ import type {
 import { isSyntheticParam } from '../auto-param.js';
 import { splitAggregateExpressions } from './aggregate-expression-split.js';
 import { boundVarCountAsStar } from './bound-var-count.js';
+import { detectChainExistsFarCount } from './chain-exists-far.js';
 import {
   openClosedChainClauses,
   detectChainDistinctLevels,
@@ -4185,6 +4186,9 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
       ) ??
       // Item 3018: a WHERE reading only the last hop's two endpoints, per weighted last-hop edge.
       detectLastHopPairCount(fast, clauses) ??
+      // Item 3393: a hop chain then `[NOT] EXISTS { <chain from the far node> }` under `count(*)`, walk-weighted. HERE
+      // for item 3098's reason: in `chainFoldLevels` it was never reached, `countShortcut`'s per-row `oneHopExists` ran.
+      declineAsUndefined(detectChainExistsFarCount(fast, clauses)) ??
       // Item 3098: a lone `count(*)` the rungs above decline (a middle-node `WHERE`) as the fold's `count(<far>)`.
       // HERE, not in `chainFoldLevels`: `countShortcut` is consulted before that slot and answered it slowly.
       declineAsUndefined(starAsFarCount(fast)),

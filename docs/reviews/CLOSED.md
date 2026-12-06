@@ -134151,6 +134151,79 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3393: SHIPPED (17-130x, TS GQL) — a hop chain BEFORE a far-node `[NOT] EXISTS` under `count(*)` (new rung `detectChainExistsFarCount`, `chain-exists-far.ts`): Σ over the far vertices of the outer chain's forward walk counts (`levelWalk`, start-only conjuncts as its keep) times each vertex's EXISTS test. That test is item 2985's backward walk, split out of `existsChainNodeCount` as `existsPasses`. Results at 200,000 vertices / fanout 8:
+
+| Query                                                                                                                | PRE        | POST      |
+| -------------------------------------------------------------------------------------------------------------------- | ---------- | --------- |
+| census P9, `MATCH (a:Q WHERE a.k < 50)-[:E]->(b) WHERE EXISTS { MATCH (b)-[:E]->(c) WHERE c.k = 3 } RETURN count(*)` | 350-352 ms | 20.3-20.5 |
+| its ungated twin                                                                                                     | 353-370    | 16.8-18.6 |
+| a two-hop outer chain under `NOT EXISTS`                                                                             | 2433-2441  | 17.7-18.6 |
+
+### FOUND FROM CENSUS ROW P9; WIRED IN THE SLOT THAT IS REACHED
+
+Every spelling of P9 read 309-392 ms (clause / inline / map / pattern-only `EXISTS`), while the ZERO-hop form takes item
+2985's rung at 40. So the gap was a missing shape, not a spelling.
+
+Registered first in `chainFoldLevels`, the rung was NEVER reached: the slot was filled, the direct call answered in
+25 ms, and the query still read 390. A CPU profile showed `countShortcut` -> `splitHopCount` -> `oneHopExists` running
+the EXISTS per row, and `runLinear` consults it before `chainFoldLevels`. Item 3098 hit the same thing and moved its
+rung into `chainStarCount` (`declineAsUndefined`), and this rung sits there too. A WIRING test pins the slot. Without
+it, the unwiring mutant survives, because a route is answer-equivalent.
+
+AN INNER NAME THAT IS AN OUTER VARIABLE is an equality the walk counts cannot see: `EXISTS { (b)-[:E]->(a) }` where `a`
+is the outer start. In the zero-hop rung the only outer name is the start, which `existsChainOf` already refuses. Here
+the outer chain has more names, so the rung checks them and declines.
+
+### TEETH (`chain-exists-far.test.ts`, new, 10 tests)
+
+- Six shapes, each asserting the rung answers and the oracle (a vacuous far-node conjunct) is declined, with equal
+  answers. The shapes:
+  - EXISTS;
+  - NOT EXISTS;
+  - an unfiltered pattern-only EXISTS with a far label;
+  - a two-hop outer chain with a two-hop inner;
+  - a start conjunct plus an inline-map inner;
+  - an inner IS NULL plus a start conjunct after it.
+- The fixture has self-loops, parallel edges and a missing `k`.
+- The inline-start spelling (item 3390's lift) answers the same.
+- Declines:
+  - an inner name equal to an outer variable (still answers, through the general path);
+  - an EXISTS from the start;
+  - two EXISTS;
+  - a grouped RETURN.
+- The wiring test.
+- Non-vacuity: EXISTS plus NOT EXISTS equals the unfiltered count.
+
+| Mutant                       | Failures                          |
+| ---------------------------- | --------------------------------- |
+| the pass ignored             | 8                                 |
+| the start keep dropped       | 3                                 |
+| the outer-name guard removed | 1                                 |
+| unwired                      | 0 before the wiring test, 1 after |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+              P9      U      N2      ctl (zero-hop)
+    PRE     349.7  353.2  2440.9   28.3
+    POST     20.5   18.6    17.7   39.4
+    PRE     352.3  370.4  2433.0   34.2
+    POST     20.3   16.8    18.6   39.8
+```
+
+The control's 39 was checked, because `existsChainNodeCount` was refactored under it. Re-measured on a larger sample,
+median of 11 after 3 warm-ups, three rounds:
+
+| Arm  | Median           | p25              |
+| ---- | ---------------- | ---------------- |
+| PRE  | 31.4, 28.3, 28.2 | 28.7, 27.8, 26.9 |
+| POST | 28.7, 31.5, 31.3 | 26.9, 29.0, 30.2 |
+
+The ranges overlap, so the first reading was noise in a 5-rep median.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10283 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3392: SHIPPED (3-9x, TS GQL) + a clause-level lift REFUTED — item 2973's edge-variable chain fold admits a relationship's own element `WHERE` (`inlineRelOk`: it CANNOT RAISE and reads ONLY that relationship's variable) as that segment's filter. Results at 200,000 vertices / fanout 8, all inline-filtered two-hop counts:
 
 | Query                                                                    | PRE       | POST    |
