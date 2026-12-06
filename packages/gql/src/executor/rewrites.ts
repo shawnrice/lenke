@@ -4052,12 +4052,13 @@ const chainFoldLevelsOf = (fast: readonly Clause[], clauses: readonly CClause[])
   laterChainFolds(fast, clauses);
 
 /**
- * Item 3395: the `chainFoldLevels` slot again, over the clause list with each MIDDLE node's element `WHERE` moved into
+ * Item 3395: a fold slot's detector again (`detect`; first `chainFoldLevels`, item 3396 the far-keyed grouped fold), over the clause list with each MIDDLE node's element `WHERE` moved into
  * the clause `WHERE` (item 3394's `liftMiddleWheres`, its guards) — ONLY when the slot declined the written form. The
  * slot's rungs are level folds, so the lifted form never reaches the general matcher (whose slow spelling it is: item
  * 3394). `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN sum(c.n)` read 198 ms against the clause spelling's 17.
  */
-const liftedChainFoldLevels = (
+const liftedRetry = (
+  detect: (fast: readonly Clause[], compiled: readonly CClause[]) => RowsFn | null,
   fast: readonly Clause[],
   compiled: readonly CClause[],
 ): RowsFn | null => {
@@ -4084,8 +4085,12 @@ const liftedChainFoldLevels = (
 
   const both = [lifted, ret];
 
-  return chainFoldLevelsOf(both, both.map(compileClause));
+  return detect(both, both.map(compileClause));
 };
+
+/** Item 3045's far-keyed grouped level fold, one hop and up. */
+const farGroupedFoldOf = (fast: readonly Clause[], compiled: readonly CClause[]): RowsFn | null =>
+  detectChainGroupedFoldLevels(fast, compiled, 1);
 
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
 const declineAsUndefined = (
@@ -4191,7 +4196,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    */
   // Item 2973: the edge-variable chain shares this slot (both fall through on `null`); it needs two segments or more,
   // so the one-hop edge aggregates this slot's being set would hand away from `hopAggregate` are not admitted.
-  const chainFoldLevels = chainFoldLevelsOf(fast, clauses) ?? liftedChainFoldLevels(fast, clauses);
+  const chainFoldLevels =
+    chainFoldLevelsOf(fast, clauses) ?? liftedRetry(chainFoldLevelsOf, fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   /*
    * Item 3045: the far-keyed grouped level fold now takes a ONE-hop shape even where `groupedHopAggregate` would answer
@@ -4200,7 +4206,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    */
   const farGroupedFold =
     chainGroupedLevels === null
-      ? groupedSortedOrPaged((c, cc) => detectChainGroupedFoldLevels(c, cc, 1), fast, clauses)
+      ? (groupedSortedOrPaged(farGroupedFoldOf, fast, clauses) ??
+        // Item 3396: retried with inline MIDDLE `WHERE`s lifted (item 3395's local retry). `MATCH (a:Q)-[:E]->(b WHERE
+        // b.k = 3)-[:E]->(c) RETURN c.k, count(*)` read 184-246 ms against the clause spelling's 15-19: the inline form
+        // fell to `hop2GroupedCount`, consulted after this slot.
+        liftedRetry((c, cc) => groupedSortedOrPaged(farGroupedFoldOf, c, cc), fast, clauses))
       : null;
   const hopAggregateRaw = detectGroupedHopAggregate(fast, clauses);
   const keyPairProjection =

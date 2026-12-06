@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3396: SHIPPED (~12x, TS GQL) — item 3045's far-keyed grouped level fold (`farGroupedFold`) retries with each MIDDLE node's element `WHERE` lifted (item 3395's local retry, generalized to `liftedRetry(detect, …)`; still for an aggregating RETURN only): `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN c.k, count(*)` 192-202 ms -> 15.0-15.6, `… c.k, sum(c.n)` 197 -> 16.9-17.0, a three-hop grouped count 357 -> 21, at 200,000 vertices / fanout 8. The open row item 3395 recorded
+
+### THE SLOT THAT ANSWERS IS THE ONE TO RETRY
+
+The first attempt wrapped `hop2GroupedCount` and measured NO change (246 ms). A slot listing showed why:
+
+- The CLAUSE spelling fills `hop2GroupedCount` AND `chainGroupedFoldLevels`. `runLinear` consults
+  `chainGroupedFoldLevels` FIRST, and that is the 15-19 ms answer.
+- The INLINE spelling filled only `hop2GroupedCount`, which accepts it as written but answers slowly. So retrying
+  there changed nothing.
+
+The retry moved to `farGroupedFold`, which feeds `chainGroupedFoldLevels`. The `hop2GroupedCount` edit was reverted.
+Items 3393 (the `chainStarCount` slot) and 3098 hit the same lesson: what answers is decided by `runLinear`'s order.
+
+### TEETH (`grouped-middle-inline.test.ts`, new, 6 tests; rows as a MULTISET, group order unspecified)
+
+- Four grouped shapes against the path-variable oracle, each asserting the `chainGroupedFoldLevels` slot answers and
+  equals the query. The shapes:
+  - `count` by a far key;
+  - `sum` with IS NOT NULL;
+  - a computed key with `max`;
+  - three hops with an inline start and two inline middles.
+- A raising CAST declines and still raises.
+- Non-vacuity.
+
+| Mutant                               | Failures              |
+| ------------------------------------ | --------------------- |
+| the grouped retry removed            | 4                     |
+| the retry handed the WRITTEN clauses | 9 (across both files) |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; PRE = HEAD's `rewrites.ts`)
+
+```text
+              G (count)  GS (sum)  R (rows)  ctl (clause count)
+    PRE       192.3      197.3     15.6      16.9
+    POST       15.0       17.0     15.9      15.8
+    PRE       202.2      197.2     15.9      14.5
+    POST       15.6       16.9     17.0      16.9
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10303 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3395: SHIPPED (~12x, TS GQL) — the `chainFoldLevels` slot retries, when it declined the written form and the RETURN aggregates, a clause list with each MIDDLE node's element `WHERE` moved into the clause `WHERE` (`liftedChainFoldLevels`, item 3394's local `liftMiddleWheres` and its guards; both clauses recompiled from the lifted AST). Results at 200,000 vertices / fanout 8: `MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN sum(c.n)` 196-201 ms -> 13.8-17.4; `count(DISTINCT c)` 209-222 -> 17.4-17.6; `max(c.n)` ~200 -> 16.3
 
 ### SCOPE: THE ONE SLOT, AND ONLY FOR AN AGGREGATE
