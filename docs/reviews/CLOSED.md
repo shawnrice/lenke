@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3420: SHIPPED (1.05-1.55x, TS GQL) — `optionalEdgeFilterOf` tests a relationship-only WHERE that cannot raise through its LIFTED predicate (`compilePredicate` + `predFor` + `inlineHolds`, item 3404's form), not the compiled expression with the relationship bound and an env object per edge. It serves items 3285 / 3286 (the edge-filtered grouped count and aggregate) and item 510's OPTIONAL hop count. At 200,000 vertices / fanout 8:
+
+| Query                                                                          | PRE        | POST    |
+| ------------------------------------------------------------------------------ | ---------- | ------- |
+| `MATCH (a:Q) OPTIONAL MATCH (a)-[e:E]->(b) WHERE e.w = 1 RETURN a.k, count(b)` | 105-107 ms | 67-71   |
+| census Q3 (start-keyed count)                                                  | 77-81      | 72-74   |
+| census Q4 (far-keyed count)                                                    | 109-116    | 102-105 |
+| census Q13 (grouped max)                                                       | 146-147    | 137-141 |
+
+### THE GUARD, AND WHY IT IS ONLY A GUARD
+
+A WHERE that CAN raise keeps the compiled test. The lifted form checks equality conjuncts first, so
+`CAST(e.s AS INTEGER) > 0 AND e.w = 99` would skip the CAST's raise that the written AND hits.
+
+The general path itself orders conjuncts cheapest-first and does NOT raise on that query. That asymmetry is the
+accepted filter-order ruling, not this item's. So the guard preserves these rungs' own pre-3420 behaviour; it does not
+create general-path parity.
+
+### TEETH (`edge-filter-lifted.test.ts`, new, 4 tests; plus the callers' suites, 321 tests in all)
+
+- Three rung shapes against the read-path-variable oracle (multisets): far-keyed count, a start-keyed count with an
+  OR / IS NULL filter, a grouped max.
+- The raising WHERE still raises through the rung.
+
+| Mutant                   | Failures |
+| ------------------------ | -------- |
+| the lifted test ignored  | 297      |
+| the lifted test inverted | 297      |
+| the raise guard dropped  | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 2 warm-ups, two rounds; arms asserted by `grep -c`)
+
+```text
+              Q4      Q3     Q13     OPT     ctl (unfiltered grouped count)
+    PRE      116.1   80.7   146.1   106.7   10.1
+    POST     105.4   71.6   136.7    71.3    8.8
+    PRE      108.8   76.8   146.8   105.3    9.9
+    POST     102.0   73.6   141.0    67.1    9.2
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10406 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3419: SHIPPED (1.2-1.45x, TS GQL) — item 3418's one-hop aggregate fold takes a WHERE of conjuncts each reading ONLY the relationship or ONLY the far node, none able to raise, tested through LIFTED predicates, and declining at run time to an index that can seek either side. At 200,000 vertices / fanout 8:
 
 | Query                                   | PRE     | POST  |

@@ -24,13 +24,14 @@ import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
 import { chainShapeOf, levelWalk } from './chain-fold-levels.js';
 import type { CClause, CNode, Params, Row } from './core.js';
-import { compileExpr } from './core.js';
+import { compileExpr, compilePredicate } from './core.js';
 import { csrIfWarm, csrStartDegree } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode, plainRel, sideOfVertex, sideOfVertexGated } from './hop-sides.js';
-import { inlineHolds, inlinePredOf } from './inline-gate.js';
+import { inlineHolds, inlinePredOf, predFor } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
 import { seekedSeeds } from './matching.js';
+import { predicateCannotRaise } from './predicate-raise.js';
 import { valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { anchorFilterGate, countStarColumn, pageOneRow } from './shortcuts.js';
@@ -333,6 +334,15 @@ export const optionalEdgeFilterOf = (
 
   if (reads.size !== 1 || !reads.has(relVar)) {
     return null;
+  }
+
+  // Item 3420: a WHERE that cannot raise is tested through its LIFTED predicate (item 3404's form, read off the edge),
+  // not the compiled expression with the relationship bound and an env object per edge. A raising one keeps the
+  // compiled test: the lifted form checks its equality conjuncts first, which could skip a raise the AND would hit.
+  if (predicateCannotRaise(where)) {
+    const lifted = predFor(compilePredicate(undefined, where, relVar), relVar, true);
+
+    return (edge, binding, params, graph) => inlineHolds(lifted, edge, binding, params, graph);
   }
 
   const test = compileExpr(where);
