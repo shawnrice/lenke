@@ -180,7 +180,10 @@ import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
 import { detectTwoKeyGroupedHop } from './two-key-grouped-hop.js';
-import { detectUndirectedDistinctCount } from './undirected-distinct-count.js';
+import {
+  detectDirectedChainDistinctCount,
+  detectUndirectedDistinctCount,
+} from './undirected-distinct-count.js';
 import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
@@ -3794,6 +3797,21 @@ export const distinctThenSorted = (
     : (graph, params) => sortRowsByColumns(inner(graph, params), plan, params);
 };
 
+/**
+ * The `chainFoldLevels` slot's rungs, first acceptor wins: item 3329's directed set count, the level fold, item 2973's
+ * edge-variable chain, item 2997's middle fold, and items 3012/3190's later folds. Module scope so `compileLinear`
+ * stays under the complexity cap.
+ */
+const chainFoldLevelsOf = (fast: readonly Clause[], clauses: readonly CClause[]) =>
+  // Item 3329: a directed chain's `count(DISTINCT z)` is the reached set's size, ahead of the weighted level fold.
+  detectDirectedChainDistinctCount(fast, clauses) ??
+  detectChainFoldLevels(fast, clauses) ??
+  detectChainEdgeFold(fast, clauses) ??
+  // Item 2997: one aggregate over a MIDDLE node, weighted by the walks through it.
+  detectChainMiddleFold(fast, clauses) ??
+  // Item 3012: several far-node aggregates in one RETURN, over one walk; item 3190: a short trail's `sum(b.k)`.
+  laterChainFolds(fast, clauses);
+
 /** A `RowsFn` (`null` = decline) in the `chainStarCount` slot's protocol (`undefined` = decline). */
 const declineAsUndefined = (
   rung: RowsFn | null,
@@ -3898,13 +3916,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
    */
   // Item 2973: the edge-variable chain shares this slot (both fall through on `null`); it needs two segments or more,
   // so the one-hop edge aggregates this slot's being set would hand away from `hopAggregate` are not admitted.
-  const chainFoldLevels =
-    detectChainFoldLevels(fast, clauses) ??
-    detectChainEdgeFold(fast, clauses) ??
-    // Item 2997: one aggregate over a MIDDLE node, weighted by the walks through it.
-    detectChainMiddleFold(fast, clauses) ??
-    // Item 3012: several far-node aggregates in one RETURN, over one walk; item 3190: a short trail's `sum(b.k)`.
-    laterChainFolds(fast, clauses);
+  const chainFoldLevels = chainFoldLevelsOf(fast, clauses);
   const chainGroupedLevels = detectChainGroupedLevels(fast);
   /*
    * Item 3045: the far-keyed grouped level fold now takes a ONE-hop shape even where `groupedHopAggregate` would answer

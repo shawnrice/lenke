@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3329: SHIPPED (~11x warm, TS GQL) — a DIRECTED chain's `count(DISTINCT z)` (two segments or more) takes item 3090's reached-set expansion over the CSR, at the FRONT of the `chainFoldLevels` slot (`detectDirectedChainDistinctCount`, `undirected-distinct-count.ts`): `MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c)` 64.1-66.4 ms -> 5.9-6.1 warm (293-299 -> 229-241 cold), at 200,000 vertices / fanout 8. Census row K12
+
+### WHY THE SET
+
+Item 3090 counted the reached SET for chains with an UNDIRECTED segment, sitting in the `chainFoldedAggregate` slot.
+A directed chain never reached it: `chainFoldLevels` is consulted first, and its weighted level fold carried a walk
+WEIGHT per vertex to the far level and counted the non-zero entries.
+
+A far vertex has a non-zero weight exactly when it is reached. So one `Uint8Array` mark per vertex per level gives the
+same count, without the arithmetic or the walk-weight arrays.
+
+### THE CHANGE
+
+`stepsOf` takes a `directed` flag:
+
+- the original rung still takes chains WITH an undirected segment;
+- the directed variant takes chains with none, of two segments or more (a one-hop `count(DISTINCT b)` keeps its own
+  distinct-end rung).
+
+The variant sits ahead of the level fold. `chainFoldLevels`' acceptor chain moved into a module-level
+`chainFoldLevelsOf`, which keeps `compileLinear` under the complexity cap.
+
+### TEETH (`directed-chain-distinct-count.test.ts`, new, 6 tests)
+
+- Four chains over 30 random graphs, against a `WITH z, 1 AS one` oracle, each with a ROUTE pin:
+  - `out.out`;
+  - `out.in` with a middle label;
+  - `in.out` with a far label;
+  - three hops.
+- A non-vacuity pin: the set is smaller than the walk count.
+- Five declines:
+  - one hop;
+  - an undirected segment, which stays with item 3090's rung;
+  - a WHERE;
+  - a path variable;
+  - `count(z)`.
+
+| Mutant                    | Failures |
+| ------------------------- | -------- |
+| one hop admitted          | 1        |
+| undirected admitted       | 1        |
+| an `in` hop read as `out` | 2        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's two files)
+
+```text
+                                         PRE warm / cold          POST warm / cold
+    K12 two-hop count(DISTINCT c)         66.4/298.6 64.1/293.5     5.9/240.5  6.1/229.1
+    H7 DISTINCT far n count (ctl)         23.6/263.4 24.4/245.5    24.1/246.5 23.6/246.0
+    K1 grouped count DISTINCT far (ctl)   24.2/227.1 22.9/242.6    26.9/247.6 24.0/233.4
+```
+
+The batch K regression pass was flat on every other row.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10160 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3328: SHIPPED (~2.3x, TS GQL) — the REQUIRED start-keyed grouped hop count (`detectGroupedHopCount`) reads each start's degree from the warm CSR, plain or through item 3327's far-label mask (`plainStartDegree` → `csrStartDegree`): `MATCH (a:Q)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c` 21.4 ms -> 8.5-10.1 warm (32.3-32.7 -> 14.3-14.7 cold), at 200,000 vertices / fanout 8. Item 3327 had left the required form SLOWER than its optional sibling
 
 ### THE CHANGE

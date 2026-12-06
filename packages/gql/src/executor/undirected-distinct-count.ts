@@ -42,6 +42,7 @@ const singleLabel = (node: NodePattern): string | undefined | null => {
 
 const stepsOf = (
   m: Clause,
+  directed: boolean,
 ): { steps: Step[]; startLabel: string | undefined; far: string } | null => {
   if (m.kind !== 'match' || m.optional || m.patterns.length !== 1 || m.where !== undefined) {
     return null;
@@ -90,7 +91,11 @@ const stepsOf = (
 
   const far = pattern.segments[pattern.segments.length - 1].node.variable;
 
-  if (far === undefined || !steps.some((s) => s.direction === 'both')) {
+  // Item 3329: the DIRECTED variant takes chains with no undirected segment, two segments or more (one hop keeps its own
+  // distinct-end rung); the original takes the chains with one.
+  const undirected = steps.some((s) => s.direction === 'both');
+
+  if (far === undefined || (directed ? undirected || steps.length < 2 : !undirected)) {
     return null;
   }
 
@@ -151,6 +156,7 @@ const reachedSetSize = (
 export const detectUndirectedDistinctCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  directed = false,
 ): RowsFn | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
@@ -159,7 +165,7 @@ export const detectUndirectedDistinctCount = (
   }
 
   const { first: m, ret, cret } = twoClause;
-  const shape = stepsOf(m);
+  const shape = stepsOf(m, directed);
   const [item] = ret.projection.items;
   const agg = item?.expr;
 
@@ -189,3 +195,14 @@ export const detectUndirectedDistinctCount = (
 
   return (graph) => [{ [outName]: reachedSetSize(graph, steps, startLabel) }];
 };
+
+/**
+ * Item 3329: a DIRECTED chain's `count(DISTINCT z)` (two segments or more) by the same reached-set expansion, placed at
+ * the FRONT of the `chainFoldLevels` slot: that fold answered it by carrying per-vertex walk WEIGHTS to the far level and
+ * counting the non-zero entries (`MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c)` 65-69 ms). A set only needs a
+ * mark per vertex; the count is the same, because a far vertex has a non-zero walk weight exactly when it is reached.
+ */
+export const detectDirectedChainDistinctCount = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => detectUndirectedDistinctCount(clauses, compiled, true);
