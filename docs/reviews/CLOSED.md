@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3365: SHIPPED (~27x, TS GQL; an equivalent-spelling gap in the PASS ORDER) + GQL census batch N — item 2923's `size(collect(x))` -> `count(x)` pass also runs EARLY, just before `boundVarCountAsStar` (`normalizeSizeOfCollectEarly` in `PASSES`): `MATCH (a:Q)-[:E]->(b) WITH a, size(collect(b)) AS d RETURN max(d)` 277.6-285.8 ms -> 10.5-10.6, level with `WITH a, count(b)`'s 11, at 200,000 vertices / fanout 8. Census row N12
+
+### THE GAP WAS THE ORDER, NOT THE PASS
+
+Item 2923's pass already rewrites a WITH item, but it sat LATE, after `boundVarCountAsStar` (item 3246), which turns
+`count(<bound node>)` into `count(*)`. So the two spellings arrived at the rungs differently:
+
+| Written                         | Reaches the rungs as | Time   |
+| ------------------------------- | -------------------- | ------ |
+| `WITH a, count(b) AS d`         | `count(*)`           | 11 ms  |
+| `WITH a, size(collect(b)) AS d` | `count(b)`           | 272 ms |
+
+The rungs gate on the `count(*)` shape, so the second fell to the general path. The pass now ALSO runs before
+`boundVarCountAsStar`. The late run stays, for `size(collect(…))` shapes that the folding passes (`inlineTrailingLet`,
+`inlineAggregateCall`) can create.
+
+The early entry has a distinct name, so item 2601's pinned pass list (`rewrite-passes.test.ts`, now 39 names) tells the
+two apart, and unwiring it fails that test. The `RETURN` spellings were never affected: `RETURN a.k, size(collect(b.n))`
+36.8 against `count(b.n)`'s 32.0, and the DISTINCT twins 15.4 / 14.7.
+
+### TEETH (`size-of-collect.test.ts`: two shapes × seven aggregates added)
+
+The two new shapes:
+
+- N12's own `WITH a, {F} AS d RETURN max(d)`;
+- an OPTIONAL twin, `… OPTIONAL MATCH (a)-[:E]->(z:P {n: 7}) WITH a, {F} AS d RETURN sum(d), count(*)`, where a
+  null-padded `z` means `count(z)` must NOT become `count(*)` (`boundVarCountAsStar`'s own guard, now reached from a
+  new direction).
+
+Each runs against the existing `{F} + 0` oracle, on a fixture with nulls, absent and `undefined` keys, duplicates, lists
+and strings.
+
+| Mutant                          | Failures            |
+| ------------------------------- | ------------------- |
+| the early pass unwired          | 2 (the pinned list) |
+| DISTINCT dropped by the rewrite | 11                  |
+
+### MEASURED (GQL census rows alone, warm median of 3, two rounds; PRE = HEAD's rewrites.ts)
+
+```text
+                                              PRE           POST
+    N12 WITH a, size(collect(b)) AS d … max   277.6 285.8   10.5 10.6
+    N16 WITH filter then hop sum (ctl)          65.2  61.0   65.0 62.4
+    M5 WITH count(b) AS d WHERE d > 3 (ctl)     11.2  13.3   11.7 12.5
+```
+
+### BATCH N (warm ms; 16 rows in `gql-census-3234.ts`)
+
+```text
+    N12 272 -> 11 (here) · N15 OPTIONAL (a)-[:E]->(b WHERE b.k = 3) count(b) 98 · N16 WITH a WHERE a.k < 10 MATCH hop
+    sum 75 · N11 count(DISTINCT [a.k, b.k]) 60 · N14 28 · N13 22 · N7 23 · N6 21 · N1 18 · N5 18 · N2 16 · N8 16
+    · N10 10 · N3 9
+    · N4 (`CALL { WITH a … }`, a scoping form this parser rejects) and N9 (`UNWIND` then RETURN) were mis-written rows
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10217 / 0; gremlin 9507 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3364: CLOSED, NOT BUILT (TS Gremlin) — census rows AT4 and AT12 are within ~1.2x of their floors; Gremlin census batch AT is CLOSED
 
 ### AT4: A UNION OF VALUE BRANCHES UNDER sum()

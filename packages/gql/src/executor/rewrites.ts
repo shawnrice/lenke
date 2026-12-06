@@ -1019,6 +1019,10 @@ const foldWithCollectSize = (clauses: readonly Clause[]): readonly Clause[] => {
 export const normalizeSizeOfCollect = (clauses: readonly Clause[]): readonly Clause[] =>
   foldWithCollectSize(normalizeSizeOfCollectItems(clauses));
 
+/** Item 3365: the same pass, run early in `PASSES` (a distinct name, so the pinned pass list can tell the two apart). */
+const normalizeSizeOfCollectEarly = (clauses: readonly Clause[]): readonly Clause[] =>
+  normalizeSizeOfCollect(clauses);
+
 const normalizeSizeOfCollectItems = (clauses: readonly Clause[]): readonly Clause[] => {
   let changed = false;
   const out = clauses.map((clause) => {
@@ -3377,6 +3381,10 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // `2 * count(*)`, which item 3240's split then turns into a bare count the count rungs answer.
   foldFixedPathLength,
   constantSumAsCount,
+  // Item 3365: an EARLY `size(collect(x))` -> `count(x)`, so `boundVarCountAsStar` right below sees `count(b)` and makes
+  // it `count(*)`. Late alone (below), `WITH a, size(collect(b)) AS d` reached the rungs as `count(b)`, which only
+  // `count(*)` takes: 272 ms against `WITH a, count(b)`'s 11. The late run stays for shapes the folding passes create.
+  normalizeSizeOfCollectEarly,
   // Item 3246: `count(<bound node / edge>)` is `count(*)`; the now-unread edge is then dropped by `dropUnreadEdgeVar`.
   boundVarCountAsStar,
   splitAggregateExpressions,

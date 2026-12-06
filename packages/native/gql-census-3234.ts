@@ -37,6 +37,50 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3365: census batch N.
+  [
+    'N1 var-length {1,3} count DISTINCT far',
+    'MATCH (a:Q WHERE a.n < 600)-[:E]->{1,3}(b) RETURN count(DISTINCT b) AS c',
+  ],
+  ['N2 var-length {1,2} rows', 'MATCH (a:Q WHERE a.n < 3000)-[:E]->{1,2}(b) RETURN b.n AS x'],
+  [
+    'N3 OPTIONAL 2-hop chain count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b)-[:F]->(c) RETURN count(c) AS c',
+  ],
+  [
+    'N4 CALL subquery degree',
+    'MATCH (a:Q) CALL { WITH a MATCH (a)-[:E]->(b) RETURN count(b) AS d } RETURN sum(d) AS s',
+  ],
+  [
+    'N5 NOT EXISTS with filter count',
+    'MATCH (a:Q) WHERE NOT EXISTS { MATCH (a)-[:E]->(b) WHERE b.n > 100000 } RETURN count(*) AS c',
+  ],
+  ['N6 IN list on far', 'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3, 5, 8] RETURN count(*) AS c'],
+  [
+    'N7 CASE group count',
+    "MATCH (a:Q)-[:E]->(b) RETURN CASE WHEN b.n > 100000 THEN 'hi' ELSE 'lo' END AS g, count(*) AS c",
+  ],
+  ['N8 coalesce sum', 'MATCH (a:Q)-[:E]->(b) RETURN sum(coalesce(b.k, 0)) AS s'],
+  ['N9 UNWIND list count', 'MATCH (a:Q) UNWIND [a.n, a.n + 1] AS x RETURN count(x) AS c'],
+  [
+    'N10 multi-key ORDER LIMIT',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, b.n AS n ORDER BY k DESC, n ASC LIMIT 20',
+  ],
+  ['N11 DISTINCT pair count', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT [a.k, b.k]) AS c'],
+  [
+    'N12 per-start size(collect)',
+    'MATCH (a:Q)-[:E]->(b) WITH a, size(collect(b)) AS d RETURN max(d) AS m',
+  ],
+  ['N13 min and max pair', 'MATCH (a:Q)-[:E]->(b) RETURN min(b.n) AS lo, max(b.n) AS hi'],
+  ['N14 two-hop a <> c count', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a <> c RETURN count(*) AS c'],
+  [
+    'N15 OPTIONAL far-filter count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b WHERE b.k = 3) RETURN count(b) AS c',
+  ],
+  [
+    'N16 WITH filter then hop sum',
+    'MATCH (a:Q) WITH a WHERE a.k < 10 MATCH (a)-[:E]->(b) RETURN sum(b.n) AS s',
+  ],
   // Item 3358: census batch M.
   [
     'M1 OPTIONAL MATCH F count per Q',

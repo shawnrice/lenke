@@ -82,6 +82,10 @@ const SHAPES = [
   'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P {n: 7}) RETURN a.n AS g, {F} AS c',
   'MATCH (a:P)-[:E]->(z:P) WITH a, {F} AS c RETURN sum(c) AS s',
   'MATCH (z:P) WHERE z.n > 1000 RETURN {F} AS c',
+  // Item 3365: the WITH-grouped form the EARLY pass now hands to `boundVarCountAsStar`, and its OPTIONAL twin, where
+  // `count(z)` of a null-padded `z` must NOT become `count(*)`.
+  'MATCH (a:P)-[:E]->(z:P) WITH a, {F} AS d RETURN max(d) AS m',
+  'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P {n: 7}) WITH a, {F} AS d RETURN sum(d) AS s, count(*) AS r',
 ];
 
 describe('size(collect(x)) is count(x) (item 2923)', () => {
