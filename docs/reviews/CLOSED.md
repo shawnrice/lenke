@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3364: CLOSED, NOT BUILT (TS Gremlin) — census rows AT4 and AT12 are within ~1.2x of their floors; Gremlin census batch AT is CLOSED
+
+### AT4: A UNION OF VALUE BRANCHES UNDER sum()
+
+`hasLabel(Q).union(out(E).values(n), in(E).values(n)).sum()` reads 29.5 ms (bun, median of 5). An exact integer sum of a
+union is the sum of its branches' sums, and the branches read:
+
+| Spelling                               | Time                                    |
+| -------------------------------------- | --------------------------------------- |
+| `out(E).values(n).sum()`               | 12.4 ms                                 |
+| `in(E).values(n).sum()`                | 12.0 ms                                 |
+| `union(out(E), in(E)).values(n).sum()` | 23.8 ms (the same answer, 106666476552) |
+
+A branch-sum split could therefore save ~5 ms of 29.5, which is under the ~10% / small-absolute line for a new rewrite.
+Not built.
+
+### AT12
+
+`out().groupCount().by(k).select(values).unfold().max()` (26 ms) is item 3253's groupCount tail split, whose
+`groupCount().by(k)` dominates at ~25.
+
+### BATCH AT, CLOSED
+
+| Row       | Result                                                     |
+| --------- | ---------------------------------------------------------- |
+| AT15      | 1402 -> 24 (item 3359: the multi-hop where existence mask) |
+| AT13      | 57 -> 14 (item 3362: the local first-neighbour reducer)    |
+| AT11      | 46 -> 13 (item 3363: the project select column)            |
+| AT4, AT12 | here                                                       |
+| AT7       | rejected syntax (`where(within(x))` over an aggregate)     |
+| the rest  | 0.3-19 ms                                                  |
+
+The GQL twins of AT15 were fixed at items 3360 / 3361.
+
+No code change.
+
 ## Item 3363: SHIPPED (~3.5x, TS Gremlin) — item 3262's `project(…).select(k)` pass takes the SELECTED column among several (the others dropped when they cannot raise) and a REDUCING traversal column as `local(<traversal>)`, and now runs INSIDE `normalizeLocalSumSum` so its output reaches that pass: `hasLabel(Q).project(a, b).by(n).by(out(E).values(n).sum()).select(b).sum()` 45.1-47.5 ms -> 12.5-13.6, level with its `local(…).sum()` twin (12.3-12.5), at 200,000 vertices / fanout 8. Census row AT11
 
 ### WHY IT IS THE SAME STREAM
