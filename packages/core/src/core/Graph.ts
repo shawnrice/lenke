@@ -3406,13 +3406,43 @@ export class Graph {
    * revisits it at commit (a replay records nothing). Edge analogue of
    * {@link deferConstraint}.
    */
+  /**
+   * Can ANY commit-time EDGE check fire? (item 3350, the edge twin of item 2181's `hasDeferrableVertexChecks`)
+   *
+   * `runDeferredChecks` revisits every id in `txTouchedEdges` and asks four questions, each reading only the
+   * collections below: `edgeMissingRequired` → required + typeNotNull; `edgeTypeViolation` → typeConstraints +
+   * recordConstraints; `edgeUniqueConflict` → uniqueConstraints; `validatorViolationOf` → the validator registry.
+   * When all six are empty there is nothing to find. **Adding an edge constraint kind without adding it here would
+   * skip its deferred check.** Computed LIVE, as the vertex twin is: a constraint created inside an open transaction
+   * must not see a stale flag.
+   */
+  private get hasDeferrableEdgeChecks(): boolean {
+    return (
+      this.edgeRequiredConstraints.size > 0 ||
+      this.edgeTypeNotNull.size > 0 ||
+      this.edgeTypeConstraints.size > 0 ||
+      this.edgeRecordConstraints.size > 0 ||
+      this.edgeUniqueConstraints.size > 0 ||
+      this.validatorRegistry.size > 0
+    );
+  }
+
   private deferEdgeConstraint = (edge: Edge): boolean => {
     if (this.applyingUndo) {
       return true;
     }
 
     if (this.txDepth > 0) {
-      this.txTouchedEdges.add(edge.id);
+      /*
+       * THE RECORD IS SKIPPED WHEN NO COMMIT-TIME EDGE CHECK COULD READ IT (item 3350). Item 2181 guarded the vertex
+       * twin and left this one: `MATCH (a:Q)-[r:E]->(b) SET r.w2 = r.w * 2` over 400,000 edges on a graph with ZERO
+       * constraints spent 21% in `commitTransaction` (`runDeferredChecks` re-reading every edge) and 6% here, plus
+       * the GC of a 400,000-id Set. The return value is unchanged: the inline gate is always skipped in a
+       * transaction; only the bookkeeping is conditional.
+       */
+      if (this.hasDeferrableEdgeChecks) {
+        this.txTouchedEdges.add(edge.id);
+      }
 
       return true;
     }

@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3350: SHIPPED (1.6x warm, 2.2x cold, TS core) — the EDGE twin of item 2181: inside a transaction, `deferEdgeConstraint` records a touched edge only when a commit-time edge check could read it (`hasDeferrableEdgeChecks`, `Graph.ts`): `MATCH (a:Q)-[r:E]->(b) SET r.w2 = r.w * 2` over 400,000 edges 565-609 ms -> 365-366 warm (809-862 -> 375-377 cold), at 200,000 nodes / fanout 8. Census row AR4
+
+### ITEM 2181 GUARDED ONE OF TWO TWINS
+
+Item 2181 stopped `deferConstraint` (vertices) recording ids when no vertex constraint exists. Its edge twin
+`deferEdgeConstraint` still did `txTouchedEdges.add(edge.id)` for every edge a GQL write touched. So on a graph with
+ZERO constraints, a 400,000-edge SET built a 400,000-id Set, and `runDeferredChecks` re-read every edge at commit:
+
+| Frame                           | Share |
+| ------------------------------- | ----- |
+| `commitTransaction` (inclusive) | 21%   |
+| `deferEdgeConstraint`           | 6%    |
+| GC (part of the 21% total)      | —     |
+
+The edge half of `runDeferredChecks` asks four questions, each reading only these collections:
+
+| Check                  | Collections it reads                            |
+| ---------------------- | ----------------------------------------------- |
+| `edgeMissingRequired`  | `edgeRequiredConstraints` + `edgeTypeNotNull`   |
+| `edgeTypeViolation`    | `edgeTypeConstraints` + `edgeRecordConstraints` |
+| `edgeUniqueConflict`   | `edgeUniqueConstraints` (via `edgeUniqueKeys`)  |
+| `validatorViolationOf` | `validatorRegistry`                             |
+
+The guard tests those six live, so a constraint created inside an open transaction sees no stale flag. The return
+value is unchanged: in a transaction the inline gate is always skipped, and only the bookkeeping is conditional.
+`addLabelToEdge`'s own unconditional add is left alone (a rare path).
+
+### TEETH (`packages/core/src/deferred-edge-check-skip.test.ts`, new, 9 tests)
+
+- A no-constraint commit, and a rollback that restores.
+- Each of the six collections still enforced inside a transaction:
+  - required;
+  - unique;
+  - type;
+  - `'string NOT NULL'`;
+  - `'RECORD'`;
+  - an edge-type validator.
+- A constraint created INSIDE the transaction before the write, and after it (creation validates the staged data).
+
+| Mutant (run with item 2181's tests too) | Failures                                     |
+| --------------------------------------- | -------------------------------------------- |
+| drop `edgeRequiredConstraints`          | 2                                            |
+| drop `edgeTypeConstraints`              | 1                                            |
+| drop `edgeRecordConstraints`            | 1                                            |
+| drop `edgeUniqueConstraints`            | 1                                            |
+| drop `validatorRegistry`                | 1                                            |
+| the guard always false                  | 7                                            |
+| drop `edgeTypeNotNull`                  | 0: STRUCTURAL, as item 2181's `drop-notnull` |
+
+The last survivor is structural because `'string NOT NULL'` also populates `edgeTypeConstraints`, so the NOT NULL map is
+never the only non-empty one. The term is redundant and kept as defence.
+
+### MEASURED (write census rows alone; warm median of 3 / cold; two rounds; PRE = HEAD's Graph.ts, core + gql rebuilt)
+
+```text
+                                               PRE warm / cold           POST warm / cold
+    AR4 SET r.w2 = r.w * 2 (400k edges)        565.3/809.3 609.3/862.4   364.8/377.0 366.2/374.5
+    AR1 SET n.z = n.n + 1 (ctl, vertices)       41.0/82.4   41.1/83.7     42.8/83.7   41.1/82.0
+    AR2 SET n.k = 5 (ctl, vertices)             40.4/80.8   44.7/88.4     41.8/84.5   40.4/79.7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 540 / 0; gql 10183 / 0; gremlin 9418 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change: the native engine's commit
+recheck already skips a side with no constraint of its kind ([[write-cost-deferred-checks]], 2026-07-24).
+
 ## Item 3349: SHIPPED (20-31x, TS GQL; an equivalent-spelling gap) + GQL write census AR — the start seed filter's give-up RE-ARMS: past `PREFILTER_GIVE_UP` (512 seeds with no rejection) it probes one seed in 64, and a rejection resumes full evaluation (`prefilterSkips`, `PREFILTER_PROBE`, `matching.ts`): `MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.n < 3000 RETURN c.n` 787-794 ms -> 40, the 3-hop 4265-4297 -> 137, the census SET twin (AR12) 806-812 -> 40, at 200,000 nodes / fanout 8
 
 ### FOUND BY THE WRITE CENSUS, AND IT IS A READ BUG
