@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3421: CLOSED AT THE FLOOR, NOT BUILT (TS GQL) — census Q9 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 4 RETURN b.n AS x ORDER BY b.n DESC LIMIT 5` (94-99 ms) sits ~1.1x its own floor, the edge-filtered `count(*)` (86); and GQL census batch Q is CLOSED
+
+### Q9
+
+- Inline and clause spellings are level (94 / 94).
+- The unfiltered page reads 59.
+- The filtered `count(*)` (86) already takes `relOnlyHopCount` with the LIFTED predicate (item 1034's form).
+- A profile of that count shows only its own walk and the edge property getter.
+
+So the filtered page's cost is the per-edge filter read, not its ranking. Nothing to take on the page itself.
+
+### BATCH Q, FINAL STATE
+
+Opened at item 3407. In-sweep numbers (median of 3, 200,000 vertices / fanout 8) read ~1.4x the isolated A/B ones
+(CLAUDE.md's in-sweep inflation). Isolated figures are in each item.
+
+| Row                                 | Status                                                                |
+| ----------------------------------- | --------------------------------------------------------------------- |
+| Q14 2-hop DISTINCT middle, gated    | 660 -> 15, item 3407 (index decline: 3414)                            |
+| Q8 2-hop page, gated                | 200 -> 31, item 3410 (+ ungated 1490 -> 34)                           |
+| Q11 DISTINCT far rows, gated        | 87 -> 18, item 3413                                                   |
+| Q13 grouped max, edge filter        | 178 -> 135, items 3408 / 3409 / 3420                                  |
+| Q7 both edges filtered              | 145 -> 130, item 3411                                                 |
+| Q2 avg(e.w), far filter             | 108 -> 83, item 3419                                                  |
+| Q1 min far, edge filter             | 89 -> 74, item 3419                                                   |
+| Q12 far label + edge filter         | 104 -> 91, item 3419 (item 3412's fold refuted)                       |
+| Q3 / Q4 grouped counts, edge filter | -8% / -6%, item 3420                                                  |
+| Q9 edge-filtered page               | at floor (this item)                                                  |
+| Q15 CASE sum                        | near floor (item 3413's note: 1.25x its WHERE twin, the edge read 77) |
+| Q10 collect size, gated             | 79 in-sweep, unpriced                                                 |
+| Q5 / Q6 / Q16                       | 10-24, nothing to take                                                |
+
+Also found and fixed beside the batch: the index-seek cliff in every level-walk slot (items 3414-3416), and the one-hop
+edge aggregate fold (items 3418 / 3419).
+
+STILL OPEN:
+
+- Q10 (`WITH a, collect(b.n) AS xs RETURN sum(size(xs))`, gated);
+- the per-edge property read itself (the edge `get properties` getter recurs in every edge-filtered profile).
+
 ## Item 3420: SHIPPED (1.05-1.55x, TS GQL) — `optionalEdgeFilterOf` tests a relationship-only WHERE that cannot raise through its LIFTED predicate (`compilePredicate` + `predFor` + `inlineHolds`, item 3404's form), not the compiled expression with the relationship bound and an env object per edge. It serves items 3285 / 3286 (the edge-filtered grouped count and aggregate) and item 510's OPTIONAL hop count. At 200,000 vertices / fanout 8:
 
 | Query                                                                          | PRE        | POST    |
