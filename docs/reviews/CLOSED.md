@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3335: SHIPPED (~4.6x warm, up to ~90x, TS Gremlin; cold SLOWER on one-hop rows) — item 3292's gated dense walk count takes an END-ONLY property gate from a LABELLED start (`gatedWalkCount`): `hasLabel(Q).out(E).has(k, within(1, 2, 3)).count()` 72.3-76.4 ms -> 15.4-16.9 warm (cold 94-99 -> 196-210), and `hasLabel(Q).out(E).out(E).has(n, gt(100000)).count()` 1376 -> 14.6 (cold 1427 -> 13), at 200,000 vertices / fanout 8. Census row AO10
+
+### WHERE THE LINE IS, MEASURED
+
+Item 3292 declined a gate after only the LAST hop and left those shapes to the end-filtered routes the dense route runs
+ahead of. Pricing every end-gated shape against both routes (warm ms, same process) shows where each wins:
+
+```text
+                                               end-filtered routes   dense route
+    hasLabel(Q).out.has(k, within(1,2,3))            69.8               16.1      <- labelled start, property gate
+    hasLabel(Q).out.hasKey(k)                        59.4               13.1
+    hasLabel(Q).out.has(k, eq(1))                    61.7               16.5
+    hasLabel(Q).out.out.has(n, gt(100000))         1375.9               15.1
+    V.out.has(k, eq(1))                               3.2               18.2      <- UNLABELLED start: per-vertex in-degree
+    V.out.hasKey(k)                                   3.5               18.6         sums the dense route cannot beat
+    V.out.has(k, within(1,2,3))                       3.9               13.4
+    V.out.has(n, gt(100000))                          3.2               21.8
+    V.out.out.has(k, eq(1))                           9.8               17.0
+    hasLabel(Q).in.hasLabel(Q)                       10.6               21.0      <- a LABEL gate: item 3134's mask
+    hasLabel(Q).out.hasLabel(Q)                      11.3               25.7
+```
+
+The route therefore admits an end-only gate only from a LABELLED start, and only when no gate after the last hop is a
+`hasLabel`. With that rule, every row above takes the faster of the two. A mid-walk gate is admitted as before.
+
+### THE COLD COST
+
+The one-hop labelled rows now build the chain CSR on their first run: AO10 cold 94-99 -> 196-210, and
+`hasLabel(Q).out.has(k, eq(1))` 75 -> 187. That is the eager build every Gremlin dense route pays. Item 3316 priced a
+second-ask policy for Gremlin and refuted it. The two-hop row is faster cold too (1427 -> 13).
+
+### TEETH (`gated-walk-count.test.ts`, now 18 tests)
+
+- Three end-only shapes from a labelled start, on both graphs, comparing the ROUTE's value and the full run against
+  an `identity()`-before-the-gate oracle:
+  - `out.has(gt)`;
+  - `out.out.hasKey`;
+  - `in.hasNot`.
+- Two new declines:
+  - a label gate alone at the end;
+  - a label gate beside a property gate at the end.
+- The unlabelled end-only decline stays.
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| an unlabelled end-only gate admitted | 1        |
+| a label gate at the end admitted     | 1        |
+| end-only gates refused               | 6        |
+
+### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
+
+```text
+                                                    PRE warm / cold       POST warm / cold
+    AO10 hasLabel(Q).out.has(k, within(1,2,3))       76.4/98.5  72.3/94.2   16.9/210.2 15.4/196.0
+    Z3 select(a,b).by(n).count() (mid gates, ctl)    22.6/215.2 21.4/233.6  21.8/216.9 20.5/207.3
+    AO2 where(out().hasLabel(Q)) (ctl)               27.8/256.7 28.5/250.9  29.4/247.3 28.5/259.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10160 / 0; gremlin 9288 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3334: SHIPPED (~2.8x warm, TS Gremlin; cold SLOWER, recorded) — the existence check `hopThenHasExistence` takes `hasLabel(…)` on the far vertex beside `has(k, p)` (`labelSets`, read by every consumer through the new `vertexPasses`), so `where(<hop>.hasLabel(L))`, `not`, `filter` and `optional(…).count()` keep their rungs: `hasLabel(Q).where(out(E).hasLabel(Q)).count()` 80.6-83.8 ms -> 28.7-29.7 warm, at 200,000 vertices / fanout 8; COLD 135.5-154.6 -> 248.6-262.7. Census row AO2
 
 ### THE GAP

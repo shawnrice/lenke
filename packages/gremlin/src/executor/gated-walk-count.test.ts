@@ -87,6 +87,19 @@ const SHAPES: [string, Mk][] = [
     (o) => t(V(), hasLabel('Q'), out('E'), ...id(o), hasLabel('Q'), hasKey('n'), in_('E'), count()),
   ],
   ['untyped out.hasKey.out', (o) => t(V(), out(), ...id(o), hasKey('n'), out(), count())],
+  // Item 3335: an END-ONLY property gate from a LABELLED start (the end-filtered routes were slow there).
+  [
+    'hasLabel(Q) start, out.has(gt) at the end',
+    (o) => t(V(), hasLabel('Q'), out('E'), ...id(o), has('n', gt(9)), count()),
+  ],
+  [
+    'hasLabel(Q) start, out.out.hasKey at the end',
+    (o) => t(V(), hasLabel('Q'), out('E'), out('E'), ...id(o), hasKey('n'), count()),
+  ],
+  [
+    'hasLabel(P) start, in.hasNot.has(gt) at the end',
+    (o) => t(V(), hasLabel('P'), in_('E'), ...id(o), hasNot('n'), count()),
+  ],
 ];
 
 describe('vertex gates between hops as dense walk weights (item 3292)', () => {
@@ -116,7 +129,7 @@ describe('vertex gates between hops as dense walk weights (item 3292)', () => {
     expect(gated).toBeLessThan(endOnly);
   });
 
-  test('declines: an end gate only, a leading gate, one hop, a non-gate step', () => {
+  test('declines: an end gate only (unlabelled start, or a label gate at the end), a leading gate, one hop, a non-gate step', () => {
     const g = build(false);
 
     for (const plan of [
@@ -124,6 +137,9 @@ describe('vertex gates between hops as dense walk weights (item 3292)', () => {
       t(V(), hasKey('n'), out('E'), out('E'), count()),
       t(V(), out('E'), hasKey('n'), count()),
       t(V(), out('E'), hasKey('n'), identity(), out('E'), count()),
+      // Item 3335: a LABEL gate at the end keeps item 3134's mask, alone or beside a property gate.
+      t(V(), hasLabel('Q'), out('E'), hasLabel('Q'), count()),
+      t(V(), hasLabel('Q'), out('E'), hasKey('n'), hasLabel('Q'), count()),
     ]) {
       expect(gatedWalkCount(plan, g, denseWeights)).toBeUndefined();
     }

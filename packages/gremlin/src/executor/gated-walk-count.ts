@@ -48,6 +48,8 @@ export const gatedWalkCount = (
 
   const hops: { kind: 'out' | 'in' | 'both'; labels: readonly string[] }[] = [];
   const gates: Gate[][] = [];
+  // Item 3335: the hop a `hasLabel` gate last followed (an end-only label gate keeps item 3134's label mask).
+  let lastLabelGateHop = -1;
 
   for (let i = head.next; i < steps.length - 1; i += 1) {
     const step = steps[i];
@@ -69,10 +71,22 @@ export const gatedWalkCount = (
     }
 
     gates[gates.length - 1].push(gate);
+
+    if (step.kind === 'hasLabel') {
+      lastLabelGateHop = hops.length - 1;
+    }
   }
 
-  // A gate BETWEEN hops: some hop other than the last carries one.
-  if (hops.length < 2 || !gates.slice(0, -1).some((g) => g.length > 0)) {
+  // A gate BETWEEN hops: some hop other than the last carries one. Item 3335: or ONLY after the last hop, from a
+  // LABELLED start, with no `hasLabel` among those gates — measured, that is where the end-filtered routes this one
+  // runs ahead of are slow (`hasLabel(Q).out().has(k, within(1, 2, 3)).count()` 70 ms against 16 here,
+  // `…out().out().has(n, gt(100000))` 1376 against 15), while from an UNLABELLED start they read 3-10 ms (per-vertex
+  // in-degree sums the dense route cannot beat) and a label-only end gate keeps item 3134's mask (11 against 26).
+  const midGated = gates.slice(0, -1).some((g) => g.length > 0);
+  const labelGateAtEnd = lastLabelGateHop === hops.length - 1;
+  const endGated = (gates.at(-1)?.length ?? 0) > 0;
+
+  if (!midGated && !(endGated && head.label !== undefined && !labelGateAtEnd)) {
     return undefined;
   }
 
