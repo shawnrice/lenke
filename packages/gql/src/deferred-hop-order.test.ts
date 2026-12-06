@@ -82,7 +82,6 @@ describe('every hop walk variant takes the rung now', () => {
     'MATCH (a:P)-[:E]->(b:P) RETURN b.k + 1 AS c ORDER BY b.k + 1 LIMIT 3',
     'MATCH (a:P)-[:E]->(b:P) WHERE b.k > 0 RETURN b.k + 1 AS c ORDER BY c LIMIT 3',
     'MATCH (a:P)-[:E]-(b:P) RETURN b.k + 1 AS c ORDER BY c LIMIT 4',
-    "MATCH (a:P {t: 'a'})-[:E]->(b:P) RETURN b.k + 1 AS c ORDER BY c LIMIT 3",
     'MATCH (a:P)-[e:E]->(b:P) RETURN e.w + 1 AS c ORDER BY c LIMIT 3',
     'MATCH (a:P)-[:E]->(b:P) RETURN upper(b.s) AS c ORDER BY c LIMIT 3',
     'MATCH (a:P)-[:E]->(b:P) RETURN a.k AS x, b.k + 1 AS c ORDER BY x LIMIT 3',
@@ -103,6 +102,14 @@ describe('every hop walk variant takes the rung now', () => {
       expect(routes(q)).toEqual(['hopProjection']);
     });
   }
+
+  // Item 3406: an inline-property START is a GATED start (the properties arrive as its node WHERE), so item 3406's
+  // streaming page claims it first, in the `chainStarCount` slot, with this rung still compiled behind it.
+  it("routes MATCH (a:P {t: 'a'})-[:E]->(b:P) RETURN b.k + 1 AS c ORDER BY c LIMIT 3", () => {
+    expect(
+      routes("MATCH (a:P {t: 'a'})-[:E]->(b:P) RETURN b.k + 1 AS c ORDER BY c LIMIT 3"),
+    ).toEqual(['chainStarCount', 'hopProjection']);
+  });
 
   const REFUSED = [
     // A window with no sort: the general path is lazy and a materializing rung scans everything.

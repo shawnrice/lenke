@@ -110665,7 +110665,7 @@ caught it before the write-up.
 
 GATES. `bun run fmt` 0, `bun run check` 0. No production change.
 
-## Item 2210 — **THE TOP-K TARGET IS REFUTED AND ITEM 698 IS CONFIRMED, NOT RE-DERIVED: 1.20-1.66x of the HONEST floor at every degree. My 3.5x ceiling used the floor item 698 explicitly warns against, and a refutation sat ON the line I was about to change**
+## Item 2210 — **THE TOP-K TARGET IS REFUTED AND ITEM 698 IS CONFIRMED, NOT RE-DERIVED: 1.20-1.66x of the HONEST floor at every degree. My 3.5x ceiling used the floor item 698 explicitly warns against, and a refutation sat ON the line I was about to change** ~~[a far-driven walk only]~~ **Item 3406 took the GATED-start one-hop page as a START-driven streaming top-k, 1.35-1.7x, priced against a hand-rolled fused floor; this item's tie-order blocker was about a far-driven walk.**
 
 Items 2208/2209 carried a "3.5x, routing change, build it" handoff. Before touching anything, reading the
 site turned up a comment on the exact line:
@@ -134150,6 +134150,89 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3406: SHIPPED (1.35-1.7x, TS GQL) — a one-hop `RETURN … ORDER BY <keys> [SKIP s] LIMIT k` over a GATED start (a node `WHERE`, inline properties, or a clause `WHERE` reading the start) streams as a top-k (`detectHopStreamPage`, `hop-stream-page.ts`, in the `chainStarCount` slot after item 3307's page): census P5 `MATCH (a:Q WHERE a.k < 50)-[:E]->(b) RETURN b.n AS x ORDER BY b.k LIMIT 5` 57 ms -> 40-44, at 200,000 vertices / fanout 8
+
+### WHERE IT FELL
+
+Item 3105's level page declines a gated start (`gatedStart`: its walk is O(|V| + |E|) whatever the start admits).
+Item 3307's page takes only a key FIRST on the start, over plain nodes. So P5 fell to `hopProjection`'s deferred arm
+(item 1063). That arm builds a keyed row object per EDGE (~235k here) and ranks them afterwards.
+
+A hand-rolled fused loop in the probe (gated starts, `far.properties.k` per edge, a 5-entry window) read 21-26 ms
+against the engine's 57-59, with the same five rows.
+
+### WHAT THE RUNG DOES
+
+- Walks START-driven, in the general path's order: `hopSeek` when an index narrows the start, else the label bucket.
+- Splits the clause `WHERE`. Start-only conjuncts join the node `WHERE` as one LIFTED gate per start (item 3404's
+  `compilePredicate` + `predFor`). The rest are evaluated per row.
+- Evaluates the sort keys for every row that passes. A bare far property is read directly (`propOf`).
+- Keeps a sorted window (strictly-better admission, so ties keep arrival order) and projects only the survivors.
+
+Fault parity holds by construction:
+
+- The general path evaluates every row's filter and keys, and projects only the survivors' items. The rung does the same.
+- Every filter must be `filterCannotFault`, so evaluating a start-only conjunct once per start cannot raise where the
+  general path does not.
+
+**ITEM 2210'S REFUTATION DID NOT BLOCK THIS.** It priced a far-DRIVEN walk, unsound then because it reordered
+observable ties. This walk is start-driven in the general path's own order. Since 2026-11-22 an equal-key group is a
+multiset anyway (item 3310 relies on the same contract).
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 9 after 3 warm-ups, two rounds; each arm asserted by `grep -c` before its build)
+
+```text
+              P5     C (clause twin)  MX (mixed WHERE, 2 keys)  SEL (a.k = 3)  ctl (ungated, declined)
+    PRE      57.1   58.8             71.1                      3.2            151.0
+    POST     43.6   38.9             51.8                      1.5            158.7
+    PRE      57.2   58.3             69.8                      2.5            160.8
+    POST     40.2   41.2             52.8                      1.5            168.3
+```
+
+The control moved +5% in that sweep. Re-measured alone (three alternated rounds, two processes each), it is flat: post
+156-165 against pre 158-165.
+
+Two refinements were found by measuring:
+
+- The first cut evaluated the whole clause `WHERE` per edge, and the mixed row REGRESSED (79 -> 115). The conjunct
+  split fixed it.
+- The lifted start gate and the direct far key took P5 from 45 to 40.
+
+STILL OPEN: the floor is ~23. The rest is `propOf` + `get properties` + `compareSort` per edge.
+
+### TEETH (`hop-stream-page.test.ts`, new, 12 tests)
+
+- Seven pages against the read-path-variable oracle, each also pinned to the `chainStarCount` slot. They cover:
+  - the inline and clause spellings;
+  - a start/row conjunct split with two keys and a SKIP;
+  - a row conjunct that removes the best keys;
+  - inbound with a far label and a computed key;
+  - nulls under NULLS FIRST and DESC.
+- An indexed start (hash index on `k`).
+- Declines, each still answering: ungated, a relationship variable, an unwindowed sort, `LIMIT 0`.
+- A faultable filter is declined and raises on both paths; a faulting KEY raises on both paths.
+- Non-vacuity.
+
+| Mutant                        | Failures                                         |
+| ----------------------------- | ------------------------------------------------ |
+| start gate ignored            | 6                                                |
+| row filter ignored            | 0 at first; 1 after adding the row-conjunct case |
+| skip ignored                  | 1                                                |
+| direction flipped             | 8                                                |
+| far label ignored             | 1                                                |
+| direct key read off the start | 7                                                |
+| DESC ignored                  | 4                                                |
+| NULLS FIRST ignored           | 1                                                |
+| window never evicts           | 8                                                |
+| gated-only check removed      | 1                                                |
+
+`deferred-hop-order.test.ts`: the inline-property spelling `(a:P {t: 'a'})` now reports `chainStarCount` +
+`hopProjection` (this rung first, the deferred arm still compiled behind it). It was split out of the `CLAIMED` loop
+with that reason. Its raise-parity tests are unchanged and pass.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10354 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
 ## Item 3405: SHIPPED (1.15-1.7x, TS GQL) — item 2973 / 2976's edge-chain AGGREGATE folds (ungrouped `sum` / `max` / … over the last relationship, and the far-keyed grouped edge fold) visit the last segment's kept edges through `visitKeptEdges`: no next-level vector, and the LIFTED filter as item 3404's count uses. Results at 200,000 vertices / fanout 8 (`MATCH (a:Q)-[:E]->(b)-[e:E]->(c) WHERE … RETURN …`):
 
