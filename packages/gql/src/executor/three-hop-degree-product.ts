@@ -324,16 +324,21 @@ export type TopologyMemo = {
  * condition, so read and write can never disagree about what is cacheable.
  */
 export const topologyMemo = (): TopologyMemo => {
-  // `-1` means empty: `topologyVersion` is a non-negative counter, so no real generation collides.
-  let tv = -1;
-  let count = 0;
+  // Item 3454: keyed PER GRAPH, not on `topologyVersion` alone. A compiled plan is cached per query TEXT and shared
+  // by every graph, and `topologyVersion` is a per-graph counter, so two graphs at the same generation shared one slot:
+  // a written three-hop count asked on graph A answered A's number on graph B (4 where B's is 24). The WeakMap holds
+  // no graph alive.
+  const slots = new WeakMap<Graph, { tv: number; count: number }>();
 
   return {
-    get: (graph, memoable) => (memoable && tv === graph.topologyVersion ? count : undefined),
+    get: (graph, memoable) => {
+      const slot = memoable ? slots.get(graph) : undefined;
+
+      return slot !== undefined && slot.tv === graph.topologyVersion ? slot.count : undefined;
+    },
     put: (graph, n, memoable) => {
       if (memoable) {
-        tv = graph.topologyVersion;
-        count = n;
+        slots.set(graph, { tv: graph.topologyVersion, count: n });
       }
     },
   };

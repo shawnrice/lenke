@@ -134151,7 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3453: NOT SHIPPED — WRONG ANSWER, ROOT CAUSE OPEN (TS GQL): a rewrite pass expanding `MATCH WALK (a)-[:T]->{k}(b)` (k = 2-4) into k written hops made `trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts` FAIL (WALK `{3}` counted 64 walks where enumeration counts 33) although the expanded AST is IDENTICAL to the hand-written chain, which answers 33 in the same process. Reverted. The prize is large: WALK `{2}` `count(DISTINCT b)` 2,115-2,236 ms -> 6.1 and WALK `{3}` `sum(b.n)` 10.4-10.6 s -> 15.7, at 200,000 vertices / fanout 8
+## Item 3454: FIXED A SILENT CROSS-GRAPH WRONG ANSWER (TS GQL) — the three-hop count's `topologyMemo` (item 2135) was keyed on `topologyVersion` ALONE, while a compiled plan is cached per query TEXT and shared by every graph. Once a plan was warm on graph A, a different graph B at the SAME generation got A's count: `MATCH (a)-[:K]->(b)-[:K]->(c)-[:K]->(d) RETURN count(*)` answered 4 on a graph whose answer is 24. The memo is now a per-graph `WeakMap`. This is item 3453's root cause
+
+### HOW IT WAS FOUND
+
+Item 3453's WALK `{k}` expansion pass answered 64 where enumeration says 33, only inside
+`trail-count-bruteforce.test.ts`'s process. Instrumenting that test at the miss and compiling the SAME text afresh,
+then calling each slot on the graph, gave `countShortcut = 33`, while `query()` returned 64. So `query()` was serving
+a CACHED plan, compiled for an earlier graph of the loop. That plan's `buildThreeHopCount` closure held a
+`topologyMemo` slot filled by that earlier graph at the same `topologyVersion` (20).
+
+The pass was innocent. It only routed more queries into a three-hop count that a test exercised across many graphs.
+
+### WHY NOTHING CAUGHT IT FOR 1,300 ITEMS
+
+- The memo is consulted only on the WARM CSR arm (`csrDegreeProductApplies`), and a first ask does not take that arm.
+  A two-graph check that asks each graph once passes, as this item's first probe did.
+- It needs two graphs with EQUAL generations. That is common in tests, where every graph is built by the same number
+  of operations, and plausible in production, where one process holds several graphs of similar history.
+- Every per-graph cache elsewhere checks identity: `csr-cache`'s `WeakMap`, and `hop-sides`' `hit.graph === graph`.
+  This was the one plan-level cache keyed on the counter alone.
+
+### TEETH (`topology-memo-per-graph.test.ts`, new, 2 tests)
+
+Two four-vertex graphs are built to the same `topologyVersion` with different three-walk counts (a ring: 4; parallel
+self-loops: 24, both by enumeration). The plan is warmed on one graph, then the other is asked twice, then the first
+again. This is run for the default and the WALK written chains.
+
+The PRE code fails both tests (`Expected: 24, Received: 4`); the POST code passes both.
+
+### MEASURED
+
+The memo-hit path on a warm three-hop count is unchanged: 4-6 µs per query in both arms over two rounds (200,000
+vertices / fanout 8, one shape per process, median of 9). The two-hop control reads 0.23-0.37 ms in both arms.
+
+### WHAT THIS REOPENS
+
+Item 3453's WALK `{k}` expansion (WALK `{2}` `count(DISTINCT b)` 2,150 ms -> 6, WALK `{3}` `sum` 10.5 s -> 16) failed
+ONLY because of this bug. It can be rebuilt and re-run against `trail-count-bruteforce.test.ts` and
+`trail-three-hop-count.test.ts`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10694 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3453: NOT SHIPPED — WRONG ANSWER, ~~ROOT CAUSE OPEN~~ ROOT CAUSE FOUND by item 3454 (a cross-graph `topologyMemo`, not the pass) (TS GQL): a rewrite pass expanding `MATCH WALK (a)-[:T]->{k}(b)` (k = 2-4) into k written hops made `trail-count-bruteforce.test.ts` and `trail-three-hop-count.test.ts` FAIL (WALK `{3}` counted 64 walks where enumeration counts 33) although the expanded AST is IDENTICAL to the hand-written chain, which answers 33 in the same process. Reverted. The prize is large: WALK `{2}` `count(DISTINCT b)` 2,115-2,236 ms -> 6.1 and WALK `{3}` `sum(b.n)` 10.4-10.6 s -> 15.7, at 200,000 vertices / fanout 8
 
 ### THE IDEA, AND WHY ONLY WALK
 
