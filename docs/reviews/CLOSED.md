@@ -134151,6 +134151,27 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3330: CLOSED AT THE FLOOR, NOT BUILT (TS GQL) — census row K9, `MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*) AS c` (59.7 ms at 200,000 vertices / fanout 8, answered by `chainGroupedFoldLevels`), is already at a hand-written loop's floor: 58.5 ms for the same walk, `propOf(e, 'w')` and the engine's `groupIndex().bump`
+
+### THE FLOOR
+
+All three arms run in one process, median of 5, over 400,000 `E` edges from the Q starts:
+
+```text
+    engine K9                         59.7 ms
+    hand loop: walk + propOf + bump   58.5      (the rung's own work, with no closure, binding or generator overhead)
+    hand loop: walk only              15.0
+```
+
+The 43 ms above the walk is the EDGE PROPERTY READ plus the group bump, about 107 ns per edge. Item 3317 measured the
+edge property read alone at about 27 ns in insertion order. Here the edges come from every third vertex, so the reads are
+less sequential.
+
+A faster read needs an edge-property COLUMN, which the settled ruling `element-caches-beat-the-store` closes. No rung
+can beat the loop it would be, so the row is closed.
+
+No code change.
+
 ## Item 3329: SHIPPED (~11x warm, TS GQL) — a DIRECTED chain's `count(DISTINCT z)` (two segments or more) takes item 3090's reached-set expansion over the CSR, at the FRONT of the `chainFoldLevels` slot (`detectDirectedChainDistinctCount`, `undirected-distinct-count.ts`): `MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c)` 64.1-66.4 ms -> 5.9-6.1 warm (293-299 -> 229-241 cold), at 200,000 vertices / fanout 8. Census row K12
 
 ### WHY THE SET
