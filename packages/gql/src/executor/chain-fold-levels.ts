@@ -8,6 +8,12 @@ import { closedWalkCounts } from './closed-walks.js';
 import type { CompiledExpr, CClause, Params, Row } from './core.js';
 import { compileExpr, repeatsNodeVariable } from './core.js';
 import { csrFor } from './csr-cache.js';
+import {
+  type EdgeSegment,
+  stepEdgeSegment,
+  stepTableSegment,
+  walkToLastSegment,
+} from './edge-segment-walk.js';
 import { endKeyIds } from './end-key-ids.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
@@ -3105,15 +3111,6 @@ const anyKeyTie = (
   return false;
 };
 
-/** One segment of an edge-variable chain (item 2973): its type, direction, far label, variable and edge filter. */
-type EdgeSegment = {
-  readonly type: string;
-  readonly forward: boolean;
-  readonly label: string | undefined;
-  readonly relVar: string | undefined;
-  readonly filter: CompiledExpr | undefined;
-};
-
 /** The `WHERE`'s conjuncts. */
 const conjunctsOf = (where: Expr | undefined): readonly Expr[] => {
   if (where === undefined) {
@@ -3136,6 +3133,10 @@ const edgeChainOf = (
   segments: EdgeSegment[];
   lastRel: string | undefined;
   farVar: string | undefined;
+  // Item 3391: the conjuncts reading ONLY the start variable, as one per-start keep (item 2936's treatment of a start
+  // filter in the vertex folds). `undefined` when there are none.
+  startVar: string | undefined;
+  startFilter: CompiledExpr | undefined;
 } | null => {
   if (m.kind !== 'match' || m.optional || m.patterns.length !== 1) {
     return null;
@@ -3189,12 +3190,22 @@ const edgeChainOf = (
     return null;
   }
 
-  // Each conjunct must read exactly one relationship variable; it filters that segment's edges.
+  // Each conjunct must read exactly one relationship variable; it filters that segment's edges. Item 3391: or ONLY the
+  // start variable, which filters the starts. `MATCH (a:Q)-[:E]->(b)-[e:E]->(c) WHERE a.k < 50 AND e.w = 3
+  // RETURN count(*)` fell to the path matcher: 2042 ms against 188 without the start conjunct (200,000 vertices /
+  // fanout 8).
   const filters = new Map<string, Expr[]>();
+  const startVar = pattern.start.variable;
+  const startConjuncts: Expr[] = [];
 
   for (const conjunct of conjunctsOf(m.where)) {
     const reads = freePredicateVars(conjunct);
     const [only] = reads;
+
+    if (reads.size === 1 && startVar !== undefined && only === startVar) {
+      startConjuncts.push(conjunct);
+      continue;
+    }
 
     if (reads.size !== 1 || !shapes.some((g) => g.relVar === only)) {
       return null;
@@ -3218,105 +3229,16 @@ const edgeChainOf = (
     segments,
     lastRel: shapes.at(-1)?.relVar,
     farVar: pattern.segments.at(-1)?.node.variable,
+    startVar,
+    startFilter:
+      startConjuncts.length === 0
+        ? undefined
+        : compileExpr(
+            startConjuncts.length === 1
+              ? startConjuncts[0]
+              : { kind: 'and', items: startConjuncts },
+          ),
   };
-};
-
-/**
- * An UNFILTERED segment's forward step over the cached `csrFor` tables (item 2974) — `levelWalk`'s own step and
- * label mask — where `stepEdgeSegment` reads every edge object and looks its far end up in a Map. The slot numbering
- * is the one `stepEdgeSegment`'s `idx` uses: every `csrFor` table shares it.
- */
-const stepTableSegment = (graph: Graph, u: Float64Array, segment: EdgeSegment): Float64Array => {
-  const { off, nbr, order } = csrFor(graph, !segment.forward, [segment.type]);
-  const next = new Float64Array(order.length);
-  const want = segment.label;
-
-  for (let v = 0; v < order.length; v += 1) {
-    const m = u[v];
-
-    if (m !== 0) {
-      for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
-        next[nbr[k]] += m;
-      }
-    }
-  }
-
-  if (want !== undefined) {
-    for (let v = 0; v < order.length; v += 1) {
-      if (next[v] !== 0 && !order[v].labelSet.has(want)) {
-        next[v] = 0;
-      }
-    }
-  }
-
-  return next;
-};
-
-/** One edge segment's forward step over the vertex adjacency: kept edges add their source's walks to their far end. */
-const stepEdgeSegment = (
-  order: readonly Vertex[],
-  idx: ReadonlyMap<Vertex, number>,
-  u: Float64Array,
-  segment: EdgeSegment,
-  env: FoldEnv,
-  visit?: (edge: { from: Vertex; to: Vertex }, w: number) => void,
-): Float64Array => {
-  const { type, forward, label, relVar, filter } = segment;
-  const next = new Float64Array(order.length);
-
-  for (let v = 0; v < order.length; v += 1) {
-    const w = u[v];
-    const bucket = w === 0 ? undefined : (forward ? order[v].adjFrom : order[v].adjTo)?.get(type);
-
-    if (bucket === undefined) {
-      continue;
-    }
-
-    for (const edge of bucket) {
-      const far = forward ? edge.to : edge.from;
-
-      if (label !== undefined && !far.labelSet.has(label)) {
-        continue;
-      }
-
-      if (filter !== undefined && relVar !== undefined) {
-        env.binding.set(relVar, edge);
-
-        if (asTruth(filter(env)) !== true) {
-          continue;
-        }
-      }
-
-      next[idx.get(far) ?? 0] += w;
-      visit?.(edge, w);
-    }
-  }
-
-  return next;
-};
-
-/** Item 2973's forward walk counts through every segment BUT the last, over one shared `csrFor` slot numbering. */
-const walkToLastSegment = (
-  graph: Graph,
-  startLabel: string | undefined,
-  segments: readonly EdgeSegment[],
-  env: FoldEnv,
-): { order: readonly Vertex[]; idx: ReadonlyMap<Vertex, number>; u: Float64Array } => {
-  const { order, idx } = csrFor(graph, false, [segments[0].type]);
-  let u: Float64Array = new Float64Array(order.length);
-
-  for (let v = 0; v < order.length; v += 1) {
-    u[v] = startLabel === undefined || order[v].labelSet.has(startLabel) ? 1 : 0;
-  }
-
-  for (const segment of segments.slice(0, -1)) {
-    u =
-      segment.filter === undefined
-        ? stepTableSegment(graph, u, segment)
-        : stepEdgeSegment(order, idx, u, segment, env);
-  }
-
-  return { order, idx, u };
 };
 
 /**
@@ -3387,7 +3309,10 @@ export const detectChainEdgeFold = (
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env);
+    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env, {
+      variable: shape.startVar,
+      filter: shape.startFilter,
+    });
     const lastSegment = segments[segments.length - 1];
 
     // An unfiltered LAST segment under `count(*)` needs no edge either.
@@ -3502,7 +3427,10 @@ export const detectChainGroupedEdgeFold = (
   return (graph: Graph, params: Params) => {
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
-    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env);
+    const { order, idx, u } = walkToLastSegment(graph, startLabel, segments, env, {
+      variable: shape.startVar,
+      filter: shape.startFilter,
+    });
     const groupId = objectKeyInterner();
     const groups = new Map<unknown, { key: unknown; edges: unknown[]; weights: number[] }>();
 
@@ -3824,6 +3752,8 @@ export const detectChainStartGroupedEdgeCount = (
 
   if (
     shape === null ||
+    // Item 3391: a start conjunct is a filter this BACKWARD walk (`walksLeavingEdgeChain`) does not apply: decline.
+    shape.startFilter !== undefined ||
     startVar === undefined ||
     projection.distinct ||
     projection.star ||

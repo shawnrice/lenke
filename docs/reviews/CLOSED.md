@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3391: SHIPPED (10-12x, TS GQL) — item 2973's edge-variable chain fold (`edgeChainOf`) takes clause-`WHERE` conjuncts reading ONLY the start variable, as a per-start keep in the forward walk (`walkToLastSegment`); the backward START-grouped walk (`detectChainStartGroupedEdgeCount`, via `walksLeavingEdgeChain`) DECLINES them. Results at 200,000 vertices / fanout 8: `MATCH (a:Q)-[:E]->(b)-[e:E]->(c) WHERE a.k < 50 AND e.w = 3 RETURN count(*)` 2092-2154 ms -> 175-178; `….[r:E]…[e:E]… WHERE a.k < 50 AND r.w < 3 RETURN sum(e.w)` 2607 -> 245-246
+
+### FOUND FROM CENSUS ROW P8
+
+Spellings priced for P8 (`(a:Q WHERE a.k < 50)-[:E]->(b)-[e:E WHERE e.w = 3]->(c)`):
+
+| Spelling                            | Time |
+| ----------------------------------- | ---- |
+| as written                          | 801  |
+| all-clause                          | 2042 |
+| clause edge filter, no start filter | 188  |
+
+A CPU profile put the 188 ms route at `stepEdgeSegment`, which is item 2973's fold. Its parse required every conjunct to
+read ONE relationship variable, so a start conjunct sent the whole query to the path matcher.
+
+A START CONJUNCT IS A FILTER A BACKWARD WALK CANNOT SEE. `edgeChainOf` has three callers. Two walk forward and now
+seed the start keep. The third walks backward from the far end (`walksLeavingEdgeChain`) and would have IGNORED it, a
+silent wrong answer, so it declines whenever `startFilter` is set. A mutant pins that.
+
+`chain-fold-levels.ts` hit its 3000-line lint cap with the change. The edge-segment walk (`EdgeSegment`,
+`stepTableSegment`, `stepEdgeSegment`, `walkToLastSegment`) moved to the new module `edge-segment-walk.ts` unchanged,
+except for the start keep.
+
+STILL OPEN, P8 AS WRITTEN (801 ms): the INLINE edge `WHERE` (`[e:E WHERE e.w = 3]`) fails `plainRel`. It wants a
+`liftRelWhere` beside items 3366 / 3390's lifts, under the same cannot-raise and own-variable guards.
+
+### TEETH (`chain-edge-start-filter.test.ts`, new, 19 tests)
+
+- Four start filters × four chains, each asserting the `chainFoldLevels` slot is taken and the oracle's is not, against
+  item 2973's oracle (a vacuous middle-node conjunct). The start filters:
+  - `<`;
+  - `IS NULL`;
+  - a two-conjunct start;
+  - `NOT`.
+- The chains:
+  - `count(*)`;
+  - `sum(r.w)`;
+  - a first-segment edge filter under `max`;
+  - three hops under `count(r.w)`.
+- The fixture has a null and an absent `w`, self-loops and parallel edges.
+- The grouped edge fold.
+- The start-grouped backward walk answers the same through its decline.
+- Non-vacuity.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| the walk ignores the start keep        | 14       |
+| the backward decline removed           | 1        |
+| the start conjunct declines, as before | 16       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 7 after 3 warm-ups, two rounds)
+
+| Shape                             | PRE            | POST         |
+| --------------------------------- | -------------- | ------------ |
+| gC start + edge filter `count(*)` | 2154.3, 2091.7 | 174.7, 178.2 |
+| uC edge filter only (control)     | 176.9, 182.7   | 179.6, 174.2 |
+| gS start + edge filter `sum(e.w)` | 2607.1, 2606.9 | 244.8, 246.1 |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10265 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3390: SHIPPED (5-60x, TS GQL) + census batch P — a SPELLING GAP: the START node's element `WHERE` (`MATCH (a:Q WHERE a.k < 50)-…`) read up to 60x slower than the same filter as a clause `WHERE`. New pass `liftStartWhere` (wired LAST, after `liftFarFilters`) lifts it into the clause `WHERE` when the predicate CANNOT RAISE and reads ONLY the start's own variable. Results at 200,000 vertices / fanout 8:
 
 | Row                                   | Before      | After     |
