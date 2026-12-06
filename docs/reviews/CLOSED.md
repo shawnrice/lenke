@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3446: REFUTED, NOT SHIPPED (TS GQL) — a one-pass bitset tally for the start-keyed fold's `count(DISTINCT <far element>)` (census bT9, `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN a.k, count(DISTINCT c)`): BIMODAL, 81-83 ms -> 68-93, while the repeated-value control it cannot take paid +3% for the new uniqueness scan. Reverted
+
+### THE LEVER
+
+`distinctCounts`' bitset branch (at most `MAX_SWEPT_GROUPS` groups) scans ALL `n` vertices once per group per
+aggregate: 98 groups x 200,000 = 19.6M steps for bT9.
+
+When every reached vertex carries its OWN id (the DISTINCT argument is the far element, or values that never repeat),
+there is no per-group dedupe. One pass can credit each set bit to its group, costing `n` x words plus the set bits
+(about 2.4M). It was gated by a run-time check that the number of ids interned equals the number of vertices carrying
+one. All three test shapes matched the read-path-variable oracle:
+
+- `count(DISTINCT c)`;
+- `sum(DISTINCT c.n)`, unique values;
+- `count(DISTINCT c.k)`, repeated values, so not taken.
+
+### MEASURED (each row ALONE, median of 11 after 3 warm-ups, three alternated rounds, POST first, load average ~1.5-2.5)
+
+```text
+              T9 (count(DISTINCT c))   ctl (count(DISTINCT c.k), not taken)
+    POST     69.1                     90.1
+    PRE      82.8                     86.3
+    POST     92.9                     90.8
+    PRE      81.1                     87.4
+    POST     68.4                     88.7
+    PRE      82.0                     86.1
+```
+
+An earlier two-round A/B under load ~3 read T9 81.7 / 80.5 -> 87.0 / 68.7, and `sum(DISTINCT c.n)` 102 -> 91.
+
+### WHY IT WAS NOT KEPT
+
+The 19.6M-step scan is a tight typed-array loop and is not where most of the time goes. `groupReach`, the per-group
+reach bitsets over two levels, carries the rest. So the best case gained ~15% while one POST round in three LOST 12%,
+and the control paid for the `uniqueIds` scan on every query.
+
+The real lever for this row is `groupReach` itself, one bitset row per vertex per level. It is unpriced.
+
+GATES. Not run: nothing shipped. The tree was restored to HEAD and `bun run check` / `lint` pass on it.
+
 ## Item 3445: SHIPPED (~40x, TS GQL) — item 3393's `EXISTS` chain count also reads the chain BACKWARD (`reversedChainMatch`, which keeps the `WHERE`), so an `EXISTS` on the START of a hop chain is the reversed chain's far-gated count. Census bT17's `EXISTS` spelling `MATCH (b)-[:F]->(c) WHERE EXISTS { (:Q)-[:E]->(b) } RETURN count(*)` 344 ms -> 8.2-8.6, at 200,000 vertices / fanout 8 (item 3444's STILL OPEN line)
 
 ### WHY IT IS THE SAME COUNT
