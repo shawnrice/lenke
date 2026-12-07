@@ -348,8 +348,20 @@ export const bucketLone = (
   // Straight into the slot's own array (a copy doubled the pass), truncated back to `from` on a decline.
   const values = acc.kind === 'values' ? (state[at] as unknown[]) : undefined;
   const from = values?.length ?? 0;
+  // Item 3522: a plain `sum` / `avg` into an EMPTY slot keeps a running integer total and pushes ONE summary value at
+  // the end. `aggregateOverValues` finishes `sum` as `0 + Σ` and `avg` as `Σ / n`, so with Σ exact (the gate below)
+  // `[Σ]` and `[Σ / n]` finish to the same bits as the full list, without a million-entry array.
+  const summed =
+    values !== undefined &&
+    from === 0 &&
+    acc.kind === 'values' &&
+    (acc.name === 'sum' || acc.name === 'avg')
+      ? acc.name
+      : undefined;
   let local = acc.kind === 'fold' ? state[at] : undefined;
   let magnitude = 0;
+  let total = 0;
+  let counted = 0;
   let n = 0;
 
   for (const edge of bucket ?? []) {
@@ -376,7 +388,10 @@ export const bucketLone = (
       return -1;
     }
 
-    if (values !== undefined) {
+    if (summed !== undefined) {
+      total += value;
+      counted += 1;
+    } else if (values !== undefined) {
       values.push(value);
     } else if (acc.kind === 'fold') {
       local = acc.fold.step(local, value);
@@ -385,6 +400,8 @@ export const bucketLone = (
 
   if (acc.kind === 'fold') {
     state[at] = local;
+  } else if (summed !== undefined && counted > 0) {
+    values!.push(summed === 'sum' ? total : total / counted);
   }
 
   return n;

@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3522: SHIPPED (~1.5x, TS GQL) — item 3521's bucket fold keeps a running integer total for a plain `sum` / `avg` and pushes ONE summary value, instead of collecting 1.2M values for `aggregateOverValues`. `MATCH (a)-[e:E]->(b) RETURN sum(e.w)` 62.6-63.5 ms -> 42.0-43.0, `MATCH ()<-[e:E]-() RETURN avg(e.w)` 62.8-63.7 -> 41.9-43.6, at 1.2M edges; `max` (a fold) and a labelled start flat; the same answers. Item 3521's OPEN line, taken
+
+### WHY ONE VALUE IS THE SAME ANSWER
+
+`aggregateOverValues` finishes `sum` as `0 + Σ` and `avg` as `Σ / n`. Under item 3521's gate (safe integers, no -0,
+`Σ|x|` below 2^53), Σ is exact in any order. So `[Σ]` finishes to `Σ` and `[Σ / n]` to `Σ / n`: the same bits as the
+full list.
+
+An all-null bucket pushes nothing, so `sum` is still 0 and `avg` still null. Any other `values` aggregate (the
+`stddev`s, the percentiles) keeps every value. DISTINCT never reaches here, because `groupedAccs` declines it.
+
+### TEETH (`edge-bucket-aggregate.test.ts`, 29 tests; 2 new)
+
+- Direct pins on `bucketLone`: `sum` gives `[9]`, `avg` gives `[1.5]`, all-null gives `[]`, a fraction declines with the
+  slot empty, and `stddev_pop` keeps both values.
+- An all-null fixture, through the query, against the oracle, for `avg` (null) and `sum` (0).
+
+| Mutant                              | Failures     |
+| ----------------------------------- | ------------ |
+| `avg` pushes the total              | 2            |
+| a value pushed on an empty count    | 2            |
+| every `values` aggregate summed     | 1            |
+| the slot-empty precondition dropped | 0 (SURVIVOR) |
+
+The survivor is unobservable because `walkFold` hands `bucketLone` a fresh slot every query. It stays, because it is
+what makes a single summary value correct.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average 2.8-5.4, high; the arm asserted by `grep -c "Item 3522"`)
+
+`MAX` is a fold this item does not touch. `ctl` is a labelled start, which takes the ordered walk.
+
+```text
+              SUM          AVG          MAX          ctl
+    PRE     63.5 / 373   62.8 / 373   47.9 / 371   44.3 / 373
+    POST    42.0 / 376   41.9 / 376   48.8 / 371   42.8 / 372
+    PRE     62.6 / 373   63.7 / 373   46.7 / 372   42.5 / 372
+    POST    43.0 / 376   43.6 / 376   48.6 / 371   42.6 / 372
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10905 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3521: SHIPPED (~1.5x / ~1.9x / ~2.5x, TS GQL) + a 2^53 BOUND CORRECTED AT SIX SITES — item 3418's one-hop edge aggregate reads an EDGE-only argument between unlabelled ends with no filter from the type's edge BUCKET (`bucketLone`, `edge-hop-aggregate.ts`), when the values make the fold order-free; else the ordered walk answers, unchanged. `MATCH (a)-[e:E]->(b) RETURN sum(e.w)` 90-94 ms -> 62-65, `max(e.w)` 87-93 -> 47-48, the reversed `avg(e.w)` 155-158 -> 62-63, at 1.2M edges; a labelled start (`ctl`) flat. The lever item 3519 left OPEN
 
 ### WHY THE BUCKET, AND THE GATE THAT MAKES IT SAFE
@@ -134213,7 +134255,7 @@ precondition that keeps a future routing change from becoming a wrong answer.
     POST    62.1 / 373           48.1 / 371              61.9 / 373       42.5 / 372
 ```
 
-OPEN: `sum` still collects 1.2M values into the `values` slot and finishes through `aggregateOverValues` (~40 ms over
+~~OPEN~~ TAKEN item 3522 (63 -> 42): `sum` still collects 1.2M values into the `values` slot and finishes through `aggregateOverValues` (~40 ms over
 the 23 ms floor). An integer-gated running sum would skip the array.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10903 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0

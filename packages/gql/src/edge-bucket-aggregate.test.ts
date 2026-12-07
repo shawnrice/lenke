@@ -119,6 +119,37 @@ describe('an edge-only hop aggregate from the type bucket (item 3521)', () => {
     expect(sum([2 ** 52, 2 ** 52, 1])).toEqual([-1, []]);
   });
 
+  test('item 3522: a plain sum / avg pushes ONE summary value, and nothing for an all-null bucket', () => {
+    const edges = (values: unknown[]) =>
+      new Set(values.map((w) => ({ properties: w === undefined ? {} : { w } }))) as never;
+    const run = (name: string, values: unknown[]): [number, unknown] => {
+      const state: unknown[] = [[]];
+
+      return [
+        bucketLone({ kind: 'values', name } as never, 'w', state, 0, edges(values)),
+        state[0],
+      ];
+    };
+
+    expect(run('sum', [1, null, 3, undefined, 5])).toEqual([5, [9]]);
+    expect(run('avg', [1, null, 2])).toEqual([3, [1.5]]);
+    expect(run('avg', [null, undefined])).toEqual([2, []]);
+    expect(run('sum', [1, 0.5])).toEqual([-1, []]);
+    // Any other values aggregate keeps every value.
+    expect(run('stddev_pop', [1, 2])).toEqual([2, [1, 2]]);
+  });
+
+  test('item 3522: an all-null avg is null and an all-null sum is 0, as the general path answers', () => {
+    const nulls = build(() => null);
+
+    for (const text of [
+      'MATCH ()-[e:E]->() RETURN avg(e.w) AS s',
+      'MATCH ()-[e:E]->() RETURN sum(e.w) AS s',
+    ]) {
+      expect(one(nulls, text)).toEqual(one(nulls, oracleOf(text)));
+    }
+  });
+
   test('a decline leaves a fold state untouched', () => {
     const state: unknown[] = ['before'];
     const fold = { kind: 'fold', fold: { step: () => 'stepped' } } as never;
