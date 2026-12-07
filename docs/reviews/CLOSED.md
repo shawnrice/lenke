@@ -134151,6 +134151,25 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3572: SHIPPED (1.3-1.4x, MEMORY 200k -> ~550 objects, TS Gremlin; census BDx7, item 3571's OPEN) — `chooseWalkCount`'s DENSE prefix is summed by an index walk over `vtx` / `ways` (`denseChooseTotal`). It used to build a `[vertex, ways]` pair per reached slot (`prefixWeights`'s `out.push`). Census BDx7 `V().out(E).choose(has(k,1), out(), in()).count()` 31.9-32.8 ms -> 23.4-24.9 (200,545 -> 548 objects); same counts
+
+Slot order is the order the pairs were built in, so the sum is the same. A declining branch still declines the whole
+count. The sparse walk (`walkWeights`) keeps its pairs, because it yields them anyway.
+
+TEETH: the existing `choose-walk-count.test.ts` (145 tests, `identity()` oracle, over hop prefixes `out`, `both` and
+`in.out`).
+
+| Mutant                           | Failures |
+| -------------------------------- | -------- |
+| the weight multiplier dropped    | 108      |
+| the loop stops at the first slot | 108      |
+
+MEASURED one census row per process, two rounds alternated, load ~2.6-3.8. The arm was asserted in Python. Controls
+were flat: BDx4 16.8-18.4 / 18.3-18.9, and BDx1 50.3-52.7 / 49.4-58.9.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10967 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3571: SHIPPED (1.6-2.0x, MEMORY 600k -> ~500 objects, TS Gremlin; census BDx4) — `chooseWalkCount` (item 3082) allocated three ways per start vertex on every WARM run. All three are removed. Census BDx4 `V().choose(has(k,1).has(n,gt(5)), out(), in()).count()` 29.9-39.6 ms -> 18.7-19.8 (600,531 -> 516 objects); BDx6, the same with a `hasLabel(Q)` start and one `has`, 14.6-15.6 -> 11.8-13.5 (200,541 -> 539)
 
 ### THE THREE PER-VERTEX ALLOCATIONS (each measured as removed, in order)
@@ -134184,7 +134203,7 @@ defensive decline it always was.
 MEASURED one census row per process, two rounds alternated, load 2.7-4.4. The arm was asserted in Python
 (`forEach(visit)`: 0 against 2). Control BDx1 was flat: 50.1-50.2 / 49.8-56.8.
 
-OPEN: BDx7 `V().out(E).choose(has(k,1), out(), in()).count()` is flat at 33-35 ms but still makes 200k `Array`s per
+~~OPEN~~ TAKEN item 3572: BDx7 `V().out(E).choose(has(k,1), out(), in()).count()` is flat at 33-35 ms but still makes 200k `Array`s per
 run. The dense prefix path builds a `[vertex, ways]` pair per slot (`prefixWeights`'s `out.push`); an index walk over
 `dense.vtx` / `dense.ways` would remove them.
 

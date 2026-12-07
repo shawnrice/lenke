@@ -104,21 +104,38 @@ const prefixWeights = (
     return undefined;
   }
 
-  const dense = denseWeights(graph, label, hops);
+  // Item 3572: the dense arm is the caller's (`denseChooseTotal`, an index walk over `vtx` / `ways`); this builds the
+  // `[vertex, ways]` pairs only for the sparse walk, which yields them anyway.
+  return walkWeights(graph, label, hops);
+};
 
-  if (dense === undefined) {
-    return walkWeights(graph, label, hops);
-  }
+/**
+ * Item 3572: the dense prefix weights summed by INDEX over `vtx` / `ways`, in slot order — the order the pairs were
+ * built in, so the same total. It replaced a `[vertex, ways]` pair per reached slot: census BDx7
+ * `V().out(E).choose(has(k,1), out(), in()).count()` made 200k arrays per run. `undefined` when a branch declines.
+ */
+const denseChooseTotal = (
+  dense: { readonly vtx: readonly Vertex[]; readonly ways: ArrayLike<number> },
+  pick: (v: Vertex) => number | undefined,
+): number | undefined => {
+  const { vtx, ways } = dense;
+  let total = 0;
 
-  const out: (readonly [Vertex, number])[] = [];
+  for (let slot = 0; slot < vtx.length; slot += 1) {
+    const m = ways[slot];
 
-  for (let slot = 0; slot < dense.vtx.length; slot += 1) {
-    if (dense.ways[slot] !== 0) {
-      out.push([dense.vtx[slot], dense.ways[slot]]);
+    if (m !== 0) {
+      const w = pick(vtx[slot]);
+
+      if (w === undefined) {
+        return undefined;
+      }
+
+      total += m * w;
     }
   }
 
-  return out;
+  return total;
 };
 
 export const chooseWalkCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
@@ -157,6 +174,14 @@ export const chooseWalkCount = (plan: Plan, graph: Graph): unknown[] | undefined
 
   if (yes === undefined || no === undefined) {
     return undefined;
+  }
+
+  const dense = prefix.length === 0 ? undefined : denseWeights(graph, head.label, prefix);
+
+  if (dense !== undefined) {
+    const sum = denseChooseTotal(dense, (v) => (test(v) ? yes(v) : no(v)));
+
+    return sum !== undefined && Number.isSafeInteger(sum) ? [sum] : undefined;
   }
 
   const weights = prefixWeights(graph, head.label, prefix);
