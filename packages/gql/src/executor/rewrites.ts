@@ -214,6 +214,7 @@ import {
   detectDirectedChainDistinctCount,
   detectUndirectedDistinctCount,
 } from './undirected-distinct-count.js';
+import { detectUndirectedEdgeAggregate } from './undirected-edge-aggregate.js';
 import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
 import { unreadWithAggregateAsCount } from './unread-with-aggregate.js';
 import { propOf } from './values.js';
@@ -4533,7 +4534,10 @@ const hopAggregateOf = (
   fast: readonly Clause[],
   compiled: readonly CClause[],
 ): ReturnType<typeof detectHopAggregate> =>
-  detectEdgeHopAggregate(fast, compiled) ?? detectHopAggregate(fast, compiled);
+  // Item 3575: the UNDIRECTED one-hop edge-property aggregate, which the directed rung refuses.
+  detectUndirectedEdgeAggregate(fast, compiled) ??
+  detectEdgeHopAggregate(fast, compiled) ??
+  detectHopAggregate(fast, compiled);
 
 /**
  * Item 3466: a one-hop group whose clause WHERE holds a SUBQUERY (`EXISTS { (b)-[:F]->() }`) and that item 2928's

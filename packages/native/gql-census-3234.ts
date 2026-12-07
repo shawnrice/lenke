@@ -81,6 +81,10 @@ const rows: [string, string][] = [
   ['cCx2 hop far DISTINCT', 'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k'],
   ['cCx3 start-label edge DISTINCT', 'MATCH (a:Q)-[e:E]->() RETURN DISTINCT e.w AS w'],
   ['cCx4 edge DISTINCT two keys', 'MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w, e.w % 2 AS p'],
+  ['cCy1 directed edge sum', 'MATCH ()-[e:E]->() RETURN sum(e.w) AS s'],
+  ['cCy2 undirected edge count', 'MATCH ()-[e:E]-() RETURN count(*) AS c'],
+  ['cCy3 undirected edge avg', 'MATCH ()-[e:E]-() RETURN avg(e.w) AS a'],
+  ['cCy4 undirected edge group', 'MATCH ()-[e:E]-() RETURN e.w AS w, count(*) AS c'],
   ['cC18 start-label out-degree', 'MATCH (a:Q)-[e:E]->() RETURN count(e) AS c'],
   // Item 3548: census batch cB (string functions, keys(), list comprehension / reduce, percentiles, DISTINCT nodes, UNWIND, CASE / two-key groups).
   ['cB1 lower in WHERE count', "MATCH (n:P) WHERE lower(n.s) STARTS WITH 'a' RETURN count(*) AS c"],

@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3575: SHIPPED (3-4.5x, MEMORY 4.8M -> 367 objects, TS GQL; census cC9) — new `undirected-edge-aggregate.ts` (`detectUndirectedEdgeAggregate`, first in `rewrites.ts`'s `hopAggregateOf`) answers `MATCH (a)-[r:T]-(b) RETURN <sum|avg|min|max|count>(r.k)` from one pass over the type's edges. Census cC9 `MATCH ()-[e:E]-() RETURN sum(e.w) AS s` 166.7-196.3 ms -> 54.6-55.6, and `avg(e.w)` 227.5-242.8 -> 54.2-56.8 (4,800,359 -> 367 objects); the same answers
+
+### THE MULTIPLICITY IS THE ENGINE'S, NOT ASSUMED
+
+An undirected hop matches from BOTH ends: each edge yields two rows, a SELF-LOOP one. That is item 3539's
+`relBoundUndirectedPass`, whose header records it. So each value enters at multiplicity 2, or 1 on a self-loop. `min`
+and `max` ignore multiplicity.
+
+The tests assert this is not a vacuous doubling: on the fixture, the undirected sum is not twice the directed one,
+because of the self-loops.
+
+That pass built a projected row per edge per end and folded the rows. The directed rung (item 3418,
+`detectEdgeHopAggregate`) refuses `both`.
+
+### EXACT ONLY, so the visit order cannot matter
+
+Every counted value must be a safe integer other than `-0`, with `Σ mult·|v|` below 2^53. A null or absent value is
+skipped, as the aggregates skip it. Anything else declines at run time (`null`) and the general path answers:
+
+- a float;
+- a `-0`;
+- a string;
+- an overflow;
+- an EMPTY match.
+
+The gate: plain UNLABELLED ends, one named type, no `WHERE`, one non-DISTINCT aggregate over a relationship property.
+The tally is a `forEach`, not a `for…of` over the `Set`, because the body calls out (item 3559's mechanism).
+
+### TEETH (`undirected-edge-aggregate.test.ts`, 10 tests)
+
+All five aggregates are compared with the `WITH a, e, b, abs(1) AS one` oracle, on a fixture with self-loops, nulls,
+missing keys, negatives and a two-label edge. Each asserts the route through `undirectedAggRunsForTest`. Also covered:
+
+- the not-vacuous self-loop check;
+- three runtime declines (a float, `-0`, a string) that still agree and are NOT routed;
+- five compile-time declines: an empty type, a repeated end variable, a labelled end, a `WHERE`, a DISTINCT argument.
+
+| Mutant                         | Failures    |
+| ------------------------------ | ----------- |
+| self-loop counted twice        | 4           |
+| every edge once                | 3           |
+| exactness check dropped        | 2           |
+| `avg` over edges               | 1           |
+| repeated end variable admitted | survives, 0 |
+
+The survivor is a SURVIVOR by item 1016's rule. Routing upstream already keeps `(a)-[r]-(a)` off this rung: measured
+with the line removed, route 0 and the same answer. The guard is kept, and commented, as the statement of the semantic
+this pass depends on.
+
+The repeated-variable oracle needed its own `WITH a, e, …`, because the default oracle names `b`, which that pattern
+does not bind.
+
+MEASURED one census row per process, two rounds alternated, load ~1.7-3.1. The arm was asserted in Python. The
+directed `sum` control was flat: 43.6-44.3 / 42.5-43.0. The undirected `count(*)` stays in its existing closed form
+(0.0 ms).
+
+OPEN: cCy4 undirected `MATCH ()-[e:E]-() RETURN e.w AS w, count(*)` read 1,304 ms with 7.1M objects. It is a grouped
+form; item 3574's edge-key rung refuses `both`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11072 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3574: SHIPPED (~19x and ~7x, MEMORY ~35M -> 405 objects, TS GQL; census cC opened) — `detectEdgeKeyGroupedCount` (item 2992) answers the ONE-column `RETURN DISTINCT <edge key>` (no aggregate) as its grouping with the count dropped. Census cC4 `MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w` 981.6-1012.2 ms -> 52.3-53.5 (34.8M objects -> 405; one PRE reading was 1.13M, a GC landing mid-run under that much allocation perturbs `heapStats`, so the PRE object count is a range); cCx3 `MATCH (a:Q)-[e:E]->() RETURN DISTINCT e.w AS w` 382.7-385.2 -> 55.6-55.9 (11.6M -> 408); the same rows as a multiset
 
 ### WHY IT WAS A GAP
@@ -134199,7 +134261,7 @@ MEASURED one census row per process, two rounds alternated, load ~2.8-3.2. The a
 Census cC (18 rows plus `cCx1`-`cCx4`, `gql-census-3234.ts`, 200,000 nodes / 1.6M edges). OPEN rows:
 
 - cC8 `RETURN element_id(e) … ORDER BY e.w DESC LIMIT 5`: 198 ms, 1.2M objects.
-- cC9 undirected `MATCH ()-[e:E]-() RETURN sum(e.w)`: 184 ms, 4.8M objects.
+- ~~cC9 undirected `MATCH ()-[e:E]-() RETURN sum(e.w)`: 184 ms, 4.8M objects.~~ TAKEN item 3575 (55 ms, 367).
 - cC10 `count(DISTINCT b)` behind an edge filter: 148 ms, 400k objects.
 - cC13 CASE-branched hop count: 84 ms, 1.35M objects.
 - cC16 start-label edge page DESC: 79 ms, 800k objects.
