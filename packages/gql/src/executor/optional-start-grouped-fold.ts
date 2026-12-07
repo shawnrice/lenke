@@ -30,7 +30,10 @@ export const detectOptionalStartGroupedFold = (
   if (
     m.kind !== 'match' ||
     m.optional ||
-    m.where !== undefined ||
+    // Item 3472: a WHERE on the ANCHOR clause is admitted: it can read only the anchor (nothing else is bound there), and
+    // the merged chain carries it as the start fold's KEY gate (`keyAndFarGates`), tested on every start, the
+    // null-filled ones included. Census bX15 `MATCH (a:Q WHERE a.k < 20) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN
+    // a.k, sum(c.n)` read 273-293 ms on the general path against 47 ungated.
     m.patterns.length !== 1 ||
     om.kind !== 'match' ||
     !om.optional ||

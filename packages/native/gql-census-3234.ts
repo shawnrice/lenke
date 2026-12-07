@@ -37,6 +37,63 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  [
+    'bX1 OPTIONAL hop count by start',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.k AS k, count(b) AS c',
+  ],
+  [
+    'bX2 top-10 far by count 2-hop',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN c.k AS k, count(*) AS c ORDER BY c DESC LIMIT 10',
+  ],
+  ['bX3 upper() key grouped', 'MATCH (a:Q)-[:E]->(b) RETURN upper(b.s) AS k, count(*) AS c'],
+  [
+    'bX4 CASE inside sum',
+    'MATCH (a:Q)-[:E]->(b) RETURN sum(CASE WHEN b.k > 50 THEN 1 ELSE 0 END) AS c',
+  ],
+  ['bX5 two MATCH joined count', 'MATCH (a:Q)-[:E]->(b) MATCH (b)-[:F]->(c) RETURN count(*) AS c'],
+  [
+    'bX6 WITH filter then count',
+    'MATCH (a:Q)-[:E]->(b) WITH b WHERE b.k < 10 RETURN count(*) AS c',
+  ],
+  ['bX7 RETURN DISTINCT far key 2-hop', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN DISTINCT c.k AS k'],
+  [
+    'bX8 far IN list count',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3, 5, 8] RETURN count(*) AS c',
+  ],
+  ['bX9 edge prop sum by start', 'MATCH (a:Q)-[r:E]->(b) RETURN a.k AS k, sum(r.w) AS s'],
+  [
+    'bX10 size(collect) per start',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs RETURN sum(size(bs)) AS s',
+  ],
+  [
+    'bX11 starts-with filter count',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s STARTS WITH 'a' RETURN count(*) AS c",
+  ],
+  ['bX12 coalesce sum', 'MATCH (a:Q)-[:E]->(b) RETURN sum(coalesce(b.k, 0)) AS s'],
+  [
+    'bX13 count DISTINCT pair 2-hop',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(DISTINCT [a, c]) AS d',
+  ],
+  [
+    'bX14 min/max by middle',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN b.k AS k, min(c.n) AS lo, max(c.n) AS hi',
+  ],
+  [
+    'bX15 OPTIONAL 2-hop sum by start',
+    'MATCH (a:Q WHERE a.k < 20) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, sum(c.n) AS s',
+  ],
+  ['bX16 WITH count then avg', 'MATCH (a:Q)-[:E]->(b) WITH a, count(*) AS d RETURN avg(d) AS m'],
+  [
+    'bX17 top-5 start by sum',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, sum(b.n) AS s ORDER BY s DESC LIMIT 5',
+  ],
+  [
+    'bX18 NOT EXISTS 2-hop count',
+    'MATCH (a:Q)-[:E]->(b) WHERE NOT EXISTS { (b)-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
+  ['bX19 abs diff filter', 'MATCH (a:Q)-[:E]->(b) WHERE abs(a.k - b.k) < 5 RETURN count(*) AS c'],
+  ['bX20 labels() grouped', 'MATCH (a:Q)-[:E]->(b) RETURN size(labels(b)) AS k, count(*) AS c'],
   // Item 3460: census batch W (reversed writing, comma joins, inline far props, NOT labels, IN / OR starts, WALK ranges).
   ['bW1 reversed hop far sum', 'MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n) AS s'],
   ['bW2 reversed 2-hop DISTINCT', 'MATCH (c)<-[:E]-(b)<-[:E]-(a:Q) RETURN count(DISTINCT c) AS c'],

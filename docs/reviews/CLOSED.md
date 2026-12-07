@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3472: SHIPPED (~6x / ~1.2x, TS GQL) — item 3268's OPTIONAL start-keyed fold admits a WHERE on the ANCHOR clause, as the fold's key gate. Census bX15 `MATCH (a:Q WHERE a.k < 20) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.k, sum(c.n)` 290-303 ms -> 49-50 (the ungated form's level); one-hop clause-WHERE `max` 63.5-64.5 -> 51.7-52.1, at 200,000 vertices / fanout 8. Census batch X opened (`ONLY=bX`)
+
+### THE CHANGE
+
+`detectOptionalStartGroupedFold` dropped its `m.where !== undefined` refusal. A WHERE on the anchor clause can read only
+the anchor, since nothing else is bound there, and the inline spelling is lifted to the same clause WHERE.
+
+The merged one-chain clause carries it to `detectChainStartGroupedFold`, whose `keyAndFarGates` takes a start-only
+conjunct as the KEY gate and declines anything else. The fold tests that gate on every start it emits, after the
+open-empty check, so a gated-out start with no walk opens NO null-filled group. That matches the general path, where
+the anchor WHERE removes the row before the OPTIONAL clause sees it.
+
+A WHERE on the OPTIONAL clause still declines: it would filter inside the optional match, not the anchor.
+
+### TEETH (`optional-start-grouped-fold.test.ts`)
+
+Two shapes are added to item 3268's table, each compared against the file's own oracle (an extra `count(*)` column the
+fold refuses, so the general path answers) and pinned to the slot:
+
+- a clause anchor WHERE over one hop;
+- an inline anchor WHERE over two hops, with `sum` and `count(b.n)`.
+
+The anchor-WHERE case left the decline list, and its name now says what still declines.
+
+| Mutant                                                                 | Failures |
+| ---------------------------------------------------------------------- | -------- |
+| the key gate skipped on null-filled starts (in `chain-fold-levels.ts`) | 2        |
+
+### CENSUS BATCH X (first read, in-sweep median of 3; `gql-census-3234.ts`, `ONLY=bX`)
+
+| Row      | Shape                      | ms              |
+| -------- | -------------------------- | --------------- |
+| bX15     | OPTIONAL gated 2-hop sum   | 320 (this item) |
+| bX19     | `abs(a.k - b.k) < 5` count | 132             |
+| bX9      | edge-property sum by start | 89              |
+| bX17     | top-5 start by sum         | 57              |
+| bX14     | min / max by middle        | 56              |
+| bX3      | `upper()` key              | 32              |
+| bX20     | `size(labels(b))` key      | 31              |
+| the rest | —                          | 7-20            |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.5-1.9; the arm asserted by `grep -c "Item 3472"`)
+
+`ctl` is the ungated OPTIONAL form, already on the fold.
+
+```text
+              X15      CL (clause, 1 hop, max)   ctl
+    PRE      289.6    63.5                      48.9
+    POST      49.2    51.7                      50.0
+    PRE      302.8    64.5                      48.8
+    POST      49.7    52.1                      50.8
+```
+
+Rows are identical as multisets in every arm.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10764 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3471: PRICED, NOT BUILT (TS GQL) — census bW14 (`avg` of the far node keyed on the MIDDLE node) is level with its siblings; census batch W is CLOSED
 
 ### bW14

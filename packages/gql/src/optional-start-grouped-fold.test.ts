@@ -108,6 +108,17 @@ const SHAPES: [string, string, string][] = [
     'MATCH (a) OPTIONAL MATCH (a)-[:E]->(:Q)-[:E]->(b)',
     'a.k AS k, sum(b.n) AS s, count(b.n) AS c',
   ],
+  // Item 3472: a WHERE on the ANCHOR clause, as the fold's key gate (clause and inline spellings).
+  [
+    'anchor WHERE',
+    'MATCH (a:Q) WHERE a.n > 3 OPTIONAL MATCH (a)-[:E]->(b)',
+    'a.k AS k, max(b.n) AS m',
+  ],
+  [
+    'inline anchor WHERE, two hops',
+    'MATCH (a:Q WHERE a.n > 3) OPTIONAL MATCH (a)-[:E]->()-[:E]->(b)',
+    'a.k AS k, sum(b.n) AS s, count(b.n) AS c',
+  ],
   [
     'three hops avg',
     'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->()-[:E]->(b)',
@@ -142,10 +153,9 @@ describe('the OPTIONAL one-hop start-keyed grouped fold (item 3268)', () => {
     ).toBe(false);
   });
 
-  test('declines: count(*), a WHERE, a re-labelled optional anchor, count(b) alone', () => {
+  test('declines: count(*), an OPTIONAL-clause WHERE, a re-labelled optional anchor, count(b) alone', () => {
     for (const src of [
       'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, count(*) AS c, max(b.n) AS m',
-      'MATCH (a:Q) WHERE a.n > 3 OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, max(b.n) AS m',
       'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b) WHERE b.n > 3 RETURN a.k AS k, max(b.n) AS m',
       'MATCH (a) OPTIONAL MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, max(b.n) AS m',
       // count(b) alone is optionalGroupedHopCount's (items 2123 / 2785).
