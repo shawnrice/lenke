@@ -49,6 +49,26 @@ const PAGES: readonly (readonly [number, number])[] = [
   [0, 200],
 ];
 
+/**
+ * Item 3512: the rows inside one run of equal `n` come in unspecified order (CLAUDE.md, cross-engine identity is
+ * content, decided 2026-11-22), and `m` exposes it. Since `n = m % 5`, each run of equal `n` is sorted by `m`. The
+ * `n` sequence and each run's MEMBERS stay positional, so a page boundary that drops or adds a row is still caught.
+ * Item 3512's weighted page now answers `range(0, 200)`, which cuts no tie, in its own walk order.
+ */
+const tieRuns = (ms: unknown[]): number[] => {
+  const out: number[] = [];
+  let start = 0;
+
+  for (let i = 1; i <= ms.length; i += 1) {
+    if (i === ms.length || (ms[i] as number) % 5 !== (ms[start] as number) % 5) {
+      out.push(...(ms.slice(start, i) as number[]).toSorted((x, y) => x - y));
+      start = i;
+    }
+  }
+
+  return out;
+};
+
 describe('order().range(a, b) is a top-b sort, pinned at the boundaries (item 2970)', () => {
   const g = build();
 
@@ -67,7 +87,7 @@ describe('order().range(a, b) is a top-b sort, pinned at the boundaries (item 29
           values('m'),
         );
 
-        expect(toArray(capped, g)).toEqual(toArray(oracle, g));
+        expect(tieRuns(toArray(capped, g))).toEqual(tieRuns(toArray(oracle, g)));
       });
 
       test(`values(n).order(${desc ? 'desc' : 'asc'}).range(${a}, ${b}) — bare values`, () => {

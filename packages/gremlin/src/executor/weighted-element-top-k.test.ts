@@ -24,6 +24,7 @@ import {
   run,
   toArray,
   traversal,
+  values,
 } from '../index.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
 
@@ -210,6 +211,92 @@ describe('several key bys (item 3079)', () => {
         run,
       ),
     ).toHaveLength(5);
+  });
+});
+
+describe('a values(k) tail after the page (item 3512)', () => {
+  const orders: [string, () => ReturnType<typeof order>][] = [
+    ['by(m).by(n)', () => order().by('m').by('n')],
+    ['by(n, desc)', () => order().by('n', Order.desc)],
+  ];
+
+  for (const mode of ['unique', 'ties', 'mixed'] as const) {
+    const g = build(mode);
+
+    for (const [hn, hop] of hops.slice(0, 6)) {
+      for (const [on, ord] of orders) {
+        for (const key of ['n', 'm', 'absent']) {
+          for (const n of [1, 4, 200]) {
+            test(`[${mode}] V().${hn}.order().${on}.limit(${n}).values(${key})`, () => {
+              const fast = traversal(V(), ...(hop() as never[]), ord(), limit(n), values(key));
+              const slow = traversal(
+                V(),
+                ...(hop() as never[]),
+                identity(),
+                ord(),
+                limit(n),
+                values(key),
+              );
+
+              const got = toArray(fast, g).map((x) => JSON.stringify(x));
+              const want = toArray(slow, g).map((x) => JSON.stringify(x));
+
+              // Positional only for a SORT key: rows tied on the sort keys come in unspecified order, which a
+              // non-key projection shows (CLAUDE.md, cross-engine identity is content).
+              if (on.includes(`(${key}`)) {
+                expect(got).toEqual(want);
+              } else {
+                expect(got.toSorted()).toEqual(want.toSorted());
+              }
+
+              // The tail maps the route's OWN page, positionally.
+              const page = toArray(
+                traversal(V(), ...(hop() as never[]), ord(), limit(n)),
+                g,
+              ) as Vertex[];
+
+              expect(got).toEqual(
+                page
+                  .filter((v) => key in v.properties)
+                  .map((v) => JSON.stringify(v.properties[key])),
+              );
+            });
+          }
+        }
+      }
+    }
+  }
+
+  test('a TWO-key values tail is not the first key alone', () => {
+    const g = build('mixed');
+    const fast = traversal(V(), out('E'), order().by('m').by('n'), limit(6), values('n', 'm'));
+    const slow = traversal(
+      V(),
+      out('E'),
+      identity(),
+      order().by('m').by('n'),
+      limit(6),
+      values('n', 'm'),
+    );
+    const rows = (t: ReturnType<typeof traversal>) =>
+      toArray(t, g)
+        .map((x) => JSON.stringify(x))
+        .toSorted();
+
+    expect(rows(fast)).toEqual(rows(slow));
+  });
+
+  test('THE ROUTE: a values tail is taken, and a vertex without the key yields nothing', () => {
+    const g = build('unique');
+    const plan = (key: string) =>
+      effectivePlan(
+        traversal(V(), out('E'), order().by('m').by('n'), limit(5), values(key)),
+        g,
+        false,
+      );
+
+    expect(weightedElementTopK(plan('n'), g, false, run)).toHaveLength(5);
+    expect(weightedElementTopK(plan('absent'), g, false, run)).toEqual([]);
   });
 });
 

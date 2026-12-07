@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3512: SHIPPED (~17x one hop / ~220x two hops, TS Gremlin) — item 3073 / 3079's weighted element page admits a single-key `values(k)` TAIL (`tailOf` in `weighted-element-top-k.ts`, beside item 3379's `id()` / `label()`). The page is cut first, then each page vertex yields `k` if it has it. Item 3508's open two-key page `out().order().by(k, desc).by(n, desc).limit(10).values(n)` 360-378 ms -> 21, and two hops `out().out().order().by(k).by(n).limit(10).values(n)` 4,887-4,916 -> 22-24 (30.8M -> 573k objects), at 200,000 vertices / fanout 8; the same rows
+
+### WHAT THE PRICING FOUND
+
+Item 3508 recorded the two-key page as "no fast rung takes a two-key page". That was wrong: item 3079 takes it, and
+the bare page reads 19 ms (one hop) and 23 (two hops). It was the trailing `values(n)` that fell off the route.
+Item 3379 had admitted only `id()` / `label()`. A one-key page with `values` read 18.9 only because item 1574's
+single-key top-k took it.
+
+### THE RULE
+
+`values(k)` with ONE key maps each page vertex to zero or one value. The rule is `projectValues`': `k in properties`,
+so a stored null is kept and an absent key yields nothing. The window is applied before the tail, exactly as the
+generic `values` step runs after the `limit`. Several keys decline: their order per vertex is the generic step's.
+
+### A TEST THAT PINNED WALK ORDER
+
+`order-range-cap.test.ts` (item 2970) compared `out x2 order().by(n).range(0, 200).values(m)` POSITIONALLY. Its `n`
+takes five values over 40 vertices, and `range(0, 200)` cuts no tie, so the weighted page now answers it. `m`
+exposes the order inside each tie on `n`, which the 2026-11-22 ruling leaves unspecified. The test now sorts each
+run of equal `n` by `m` (`n = m % 5`); the `n` sequence and each run's members stay positional. A mutant dropping a
+page row still fails 18 of its tests.
+
+### TEETH (`weighted-element-top-k.test.ts`, 1,061 tests; 650 new)
+
+Every `values(n | m | absent)` tail after `by(m).by(n)` and `by(n, desc)` is checked:
+
+- over six hop shapes, three fixtures (unique, ties, mixed keys with null / strings / -0) and three caps;
+- against the `identity()` oracle, positionally when the key is a sort key and as a multiset otherwise;
+- and against the route's own page without the tail, positionally.
+
+There is also a route pin (taken; an absent key yields `[]`) and a two-key `values(n, m)` case.
+
+| Mutant                                                 | Failures |
+| ------------------------------------------------------ | -------- |
+| an absent key yields null                              | 140      |
+| a stored null dropped                                  | 18       |
+| the values tail never taken                            | 13       |
+| a multi-key `values` admitted (after the two-key case) | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.8-2.1; the arm asserted by `grep -c "Item 3512"`)
+
+`ONE1` is item 1574's one-key page. `ctl` is item 3379's `id()` tail.
+
+```text
+              ONE2 (1 hop, two keys)   TWO2 (2 hops)              ONE1             ctl
+    PRE     359.6 / 1,801,438        4886.9 / 30,801,353        11.2 / 1,019     20.2 / 572,422
+    POST     21.3 /   577,340          21.5 /    572,513        11.6 / 1,019     20.8 / 572,422
+    PRE     377.8 / 3,133,229        4916.2 / 30,801,353        14.0 / 1,019     20.9 / 572,422
+    POST     21.5 /   577,340          23.6 /    572,513        12.5 / 1,019     20.6 / 572,422
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10775 / 0 (after the item 2970
+fix); `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3511: SHIPPED (MEMORY ~2,900x fewer objects, and ~1.6x faster, TS Gremlin) — `E()[.hasLabel(L)].values(k).<sum|mean|min|max>()` is one fold over the edges through item 3300's `folder` (`edgeSourceReduce`, `edge-step-reduce.ts`, after item 3130's `edgeStepReduce`). Census AZ13 `V().inE(E).values(w).sum()` (which reaches the route as an `E()` source) 1,600,629 -> 563 objects per query and 58-60 ms -> 36-37; `E().values(w).mean()` and `V().outE(E).values(w).sum()` the same, at 1.6M edges; identical answers
 
 ### WHAT IT WAS
@@ -134352,8 +134407,8 @@ Direct pins:
 AZ18 `hasLabel(Q).repeat(both()).times(2).dedup().count()` exceeded `repeat()`'s traversal budget: an engine guard,
 and a spelling to replace.
 
-ALSO SEEN: a TWO-key page `order({desc}).by(k).by(n).limit(10)` reads ~350 in BOTH spellings (no fast rung takes a
-two-key page). OPEN, a separate shape.
+ALSO SEEN: a TWO-key page `order({desc}).by(k).by(n).limit(10)` reads ~350 in BOTH spellings ~~(no fast rung takes a
+two-key page). OPEN, a separate shape.~~ TAKEN item 3512: the page was fast, the trailing `values(n)` was not.
 
 ### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.6-2.6; the arm asserted by `grep -c normalizeOrderDescIntoBys index.ts`)
 

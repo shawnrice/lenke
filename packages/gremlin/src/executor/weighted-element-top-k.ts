@@ -17,7 +17,7 @@
  */
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Plan } from '../ast.js';
+import type { Plan, Step } from '../ast.js';
 import { compareTotal } from '../predicates.js';
 import { denseWeights } from './degree-where-count.js';
 import { hopsOf, walkWeights } from './element-group-count.js';
@@ -33,8 +33,24 @@ type Page = {
   /** Item 3086: the `a` of a `range(a, b)`; 0 for a `limit`. */
   readonly skip: number;
   readonly at: number;
-  // Item 3379: a bare `id()` / `label()` after the page, a one-to-one map over each page vertex.
-  readonly tail: 'id' | 'label' | undefined;
+  // Item 3379: a bare `id()` / `label()` after the page, a one-to-one map over each page vertex. Item 3512: or a
+  // single-key `values(k)`, a one-to-zero-or-one map (a vertex without `k` yields nothing).
+  readonly tail: 'id' | 'label' | { readonly values: string } | undefined;
+};
+
+/**
+ * The page's projection tail. Item 3512: a single-key `values(k)` too. The page is cut FIRST, so a page vertex without
+ * `k` simply yields nothing, exactly as the generic `values` step after the window. Census AZ10-style pages
+ * `out().out().order().by(k).by(n).limit(10).values(n)` read 5,099 ms against the bare page's 23.
+ */
+const tailOf = (end: Step | undefined): Page['tail'] => {
+  if ((end?.kind === 'id' || end?.kind === 'label') && bare(end)) {
+    return end.kind;
+  }
+
+  return end?.kind === 'values' && end.keys.length === 1 && bare(end, ['keys'])
+    ? { values: end.keys[0] }
+    : undefined;
 };
 
 const pageOf = (plan: Plan): Page | undefined => {
@@ -60,7 +76,7 @@ const pageOf = (plan: Plan): Page | undefined => {
   // `dispatch.ts`), so the page's order and size are the projection's. `out().order().by(k).limit(5).id()` read 195 ms
   // against the bare page's 22.
   const end = after.at(-1);
-  const tail = (end?.kind === 'id' || end?.kind === 'label') && bare(end) ? end.kind : undefined;
+  const tail = tailOf(end);
   const paged = tail === undefined ? after : after.slice(0, -1);
   const [take] = paged;
 
@@ -165,6 +181,13 @@ export const weightedElementTopK = (
 
   if (page === undefined || tail === undefined) {
     return page;
+  }
+
+  if (typeof tail === 'object') {
+    // `projectValues`' single-key rule: `k in properties` (a stored null included), else no value.
+    const key = tail.values;
+
+    return page.flatMap((v) => (key in v.properties ? [v.properties[key]] : []));
   }
 
   return tail === 'id' ? page.map((v) => v.id) : page.map((v) => labelOf(v) ?? null);
