@@ -165,6 +165,7 @@ import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-cou
 import { unionCountSplit, unionSumSplit } from './union-count-split.js';
 import { normalizeValuesIsToHas } from './values-is-has.js';
 import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
+import { CURSOR_CHUNK } from './walk-cursor.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
 import { weightedProjectedTopK } from './weighted-top-k.js';
 
@@ -4183,6 +4184,39 @@ export const weightedKeyOf = (
  * `V().group().by(k).by(values(n).sum())` made 689k objects (3.4 per vertex) and read 33 ms at 200,000 vertices,
  * against 3 for `by(count())`. `V(ids)` enumerates a given set and is declined.
  */
+/**
+ * Item 3559: the vertex scan as a CURSOR (item 2900's protocol), filled from `verticesById` in a tight loop with no calls,
+ * in `graph.vertices`' own order. Iterating `graph.vertices` with `for…of` inside `groupOverWalk` made ONE object per
+ * vertex whenever the loop body called out of line (`evalBy`, `stepGroupReducer`, `compareTotal`): bisected, each
+ * call alone was enough, and writing the same work inline removed it. The `{ value, done }` iterator result is the
+ * object that is scalar-replaced only when nothing in the loop body escapes it; here the fill loop has no call.
+ */
+const vertexScanWalk = (
+  graph: Graph,
+): Iterable<unknown> & { cursor: () => (buf: unknown[]) => number } => ({
+  [Symbol.iterator]: () => graph.verticesById.values(),
+  cursor: () => {
+    const it = graph.verticesById.values();
+
+    return (buf) => {
+      let m = 0;
+
+      while (m < CURSOR_CHUNK) {
+        const r = it.next();
+
+        if (r.done === true) {
+          break;
+        }
+
+        buf[m] = r.value;
+        m += 1;
+      }
+
+      return m;
+    };
+  },
+});
+
 let scanGroupRuns = 0;
 
 /** How many times the bare-scan group ran: a test's evidence of the route (item 3558). */
@@ -4208,7 +4242,7 @@ const scanGroup = (
   scanGroupRuns += 1;
 
   if (reduce.kind === 'fold' && bareStep(reduce)) {
-    return [groupFoldOverWalk(graph.vertices, keyBy, read.keys[0], graph, ctx)];
+    return [groupFoldOverWalk(vertexScanWalk(graph), keyBy, read.keys[0], graph, ctx)];
   }
 
   if (!GROUP_REDUCERS.has(reduce.kind) || (reduce as { scope?: unknown }).scope !== undefined) {
@@ -4216,7 +4250,14 @@ const scanGroup = (
   }
 
   return [
-    groupOverWalk(graph.vertices, keyBy, read.keys[0], reduce.kind as GroupReducerKind, graph, ctx),
+    groupOverWalk(
+      vertexScanWalk(graph),
+      keyBy,
+      read.keys[0],
+      reduce.kind as GroupReducerKind,
+      graph,
+      ctx,
+    ),
   ];
 };
 

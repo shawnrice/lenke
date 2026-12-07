@@ -197,4 +197,40 @@ describe('a bare V().group() folds the vertex scan (item 3558)', () => {
       ),
     ).toBe(0);
   });
+
+  test('item 3559: the cursor scan crosses CURSOR_CHUNK (4,096) without dropping or repeating a vertex', () => {
+    const big = new Graph();
+
+    for (let i = 0; i < 5000; i += 1) {
+      big.addVertex({ id: `b${i}`, labels: ['P'], properties: { k: i % 7, n: i } });
+    }
+
+    const out = (t: ReturnType<typeof traversal>): string =>
+      JSON.stringify(toArray(t, big), (_k, v: unknown) =>
+        v instanceof Map ? [...v.entries()] : v,
+      );
+
+    for (const [, reducer] of REDUCERS) {
+      expect(
+        out(
+          traversal(
+            V(),
+            group()
+              .by('k')
+              .by(traversal(values('n'), reducer())),
+          ),
+        ),
+      ).toBe(
+        out(
+          traversal(
+            V(),
+            identity(),
+            group()
+              .by('k')
+              .by(traversal(values('n'), reducer())),
+          ),
+        ),
+      );
+    }
+  });
 });

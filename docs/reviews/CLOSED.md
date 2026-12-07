@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3559: SHIPPED (MEMORY 201k -> ~993 objects, ~1.2-1.4x, TS Gremlin; takes item 3558's OPEN) — item 3558's bare `V().group()` scan hands `groupOverWalk` / `groupFoldOverWalk` the vertex scan as a CURSOR (`vertexScanWalk`, item 2900's protocol), filled from `verticesById` in a tight loop with no calls, instead of `graph.vertices` iterated with `for…of`. `V().group().by(k).by(values(n).sum())` 7.2-9.3 ms -> 5.9-6.6 (200,987 -> 994 objects); `max` 6.9-7.0 -> 5.3-5.7 (200,987 -> 992); `fold` unchanged (it never allocated); at 200,000 vertices; the same maps, in the same order
+
+### THE MECHANISM, BISECTED (each a one-process build-and-measure, the 200k as the signal)
+
+| Variant of `groupOverWalk`'s per-vertex body           | Objects |
+| ------------------------------------------------------ | ------- |
+| as shipped (`evalBy` + `stepGroupReducer`)             | 200,987 |
+| `sum` step written INLINE (no `stepGroupReducer` call) | 984     |
+| a verbatim LOCAL copy of `stepGroupReducer`            | 200,987 |
+| small per-kind steps (`sum` / `max`)                   | 200,988 |
+| `evalBy` replaced by a direct key read, `sum`          | 984     |
+| the same, `max` (still calls `compareTotal`)           | 200,987 |
+| direct key read and INLINE numeric `max`               | 984     |
+| `fold` (`list.push`, an intrinsic)                     | 991     |
+
+ANY out-of-line call in the loop body cost one object per element, and removing every call removed it. The
+`{ value, done }` result of `for…of` over the `Map` iterator is the object the JIT scalar-replaces only when nothing in
+the loop body can escape it. Feeding the body from a cursor, whose fill loop has no call, removes it without touching
+`groupOverWalk`. (Inferred from the bisection; JSC's own allocation-sinking report was not consulted.)
+
+That suggests a general lesson for any `for…of` whose body calls out: a cursor-fed loop keeps the iterator result
+sunk. Item 2900 adopted cursors for a different reason (dispatch), and this is a second one.
+
+### TEETH (`scan-group.test.ts`, now 15 tests)
+
+Item 3558's 14, plus a 5,000-vertex fixture crossing `CURSOR_CHUNK` (4,096) for every reducer, against the
+`identity()`-broken oracle.
+
+| Mutant (under `timeout` + the cgroup cap) | Result                              |
+| ----------------------------------------- | ----------------------------------- |
+| a vertex skipped                          | 9 fail                              |
+| the iterator restarted on every call      | exit 124, caught (never terminates) |
+| the walk stopping after the first chunk   | 1 fail (the new test)               |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 7 after 3 warm-ups, two rounds, load ~1.5-1.7; the arm asserted by `grep -c vertexScanWalk`)
+
+```text
+            SUM (ms / objects)    MAX                 FOLD
+    PRE    7.2 / 200,987        7.0 / 200,987       6.5 / 991
+    POST   5.9 /     994        5.7 /     992       6.6 / 999
+    PRE    9.3 / 200,987        6.9 / 200,987       6.4 / 991
+    POST   6.6 /     994        5.3 /     992       6.8 / 999
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10922 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3558: SHIPPED (~3-5x, MEMORY 690k -> 201k / ~990 objects, TS Gremlin; census BC6) — a bare `V().group().by(<key>).by(values(<v>).<sum|mean|min|max|count|fold>())` folds the vertex scan (`scanGroup`, `index.ts`) through the SAME `groupOverWalk` / `groupFoldOverWalk` the hop chains use (items 2940 / 3264), instead of the generic `groupStep`, which kept every member traverser and ran the value sub-traversal per group. Census BC6 `V().group().by(k).by(values(n).sum())` 28-30 ms -> 7.5-10.3 (690k -> 201k objects); `max` 30-34 -> 8-11; `fold` 31-35 -> 6-8 (686k -> ~990); at 200,000 vertices; the same maps, in the same first-seen key order
 
 ### WHY IT WAS NOT TAKEN, TWICE
@@ -134165,7 +134212,7 @@ compared ORDERED with Rust) is the same. `V(ids)` enumerates a given set and is 
 
 ### OPEN
 
-The numeric reducers still make one `Object` per vertex (200k), and `fold`, through a near-identical walk, makes none.
+~~The numeric reducers still make one `Object` per vertex (200k)~~ TAKEN item 3559 (a cursor-fed scan), and `fold`, through a near-identical walk, makes none.
 The two differ only in the per-element step (`stepGroupReducer` against `list.push`). Not found this item, and not
 guessed at.
 
