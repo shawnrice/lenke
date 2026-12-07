@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3468: PRICED, NOT BUILT (TS GQL) — a dedicated ONE-hop arm for item 2928's start-keyed fold (item 3467's named lever) is bounded at ~2x on a ~45 ms query: the fold's time is spread over four phases, and a one-hop arm would keep two and a half of them
+
+### THE PHASE SPLIT
+
+The split was measured by instrumenting the closure, three warm reps each, at 200,000 vertices / fanout 8. The
+instrumented copy was restored and verified with `cmp`.
+
+| Query                                                  | Total | Forward `levelWalk` | Per-far-vertex loop | Batched backward passes | Grouping |
+| ------------------------------------------------------ | ----- | ------------------- | ------------------- | ----------------------- | -------- |
+| `MATCH (a:Q)-[:E]->(b) RETURN a.k, sum(b.n)`           | 43    | 8.4                 | ~11                 | ~14.5                   | ~9.5     |
+| `… WHERE EXISTS { (b)-[:F]->() } RETURN a.k, count(*)` | 47    | 7.9                 | ~21                 | ~9                      | ~8.5     |
+
+The per-far-vertex loop holds the gate and the seeds.
+
+### WHY IT IS NOT BUILT
+
+A one-hop arm reads each start's passing out-edges directly. Here the 66,000 `Q` starts have ~400,000 `E` edges, which
+reach nearly every vertex, so it would still:
+
+- evaluate the gate and the argument on every reached far vertex (the second phase);
+- key and group every start (the fourth).
+
+What it saves is the full-CSR backward pass (1.2M `E` edges, not 400,000) and part of the forward walk: ~15-20 ms of
+~45. That ~2x is not worth a third route over shapes two rungs already answer correctly. Item 3466's warm bW16 stays at
+~50.
+
+The ~2 ms one-hop `count(*)` group on `groupedHopAggregate` is not a comparable floor: it reads out-DEGREES and never
+visits a far vertex.
+
+GATES. Not run: nothing shipped (an instrumented copy, restored).
+
 ## Item 3467: REFUTED, NOT BUILT (TS GQL) — compiling a bare one-hop `EXISTS { (b)-[:T]->() }` as a degree test (item 3466's named next lever) would save ~4 ms of bW16's ~47: the subquery is ALREADY a degree probe (item 492's `oneHopExistsShape` / `oneHopExists`), and the cost is item 2928's START-keyed fold itself at one hop
 
 ### MEASURED (one process, median of 5 after 2 warm-ups, 200,000 vertices / fanout 8)
@@ -134170,7 +134201,7 @@ The fold costs ~43 ms with no gate at all, and the `EXISTS` gate adds ~4. A degr
 
 ### WHAT IS OPEN INSTEAD
 
-- **The start-keyed fold at ONE hop: ~43 ms.** That is several O(V + E) passes (a forward `levelWalk`, then seeded
+- ~~**The start-keyed fold at ONE hop: ~43 ms.**~~ PRICED item 3468 (a one-hop arm is bounded at ~2x; not built). That is several O(V + E) passes (a forward `levelWalk`, then seeded
   backward recurrences over the CSR) for what is per-start edge counting. The ungated one-hop group reads ~2 ms on
   `groupedHopAggregate`. A dedicated one-hop arm, with per start its passing out-edges and the far gate memoized per
   vertex, is priced at the ~2-10 ms level. It would take item 3466's shapes and every other one-hop shape that reaches
