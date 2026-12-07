@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3574: SHIPPED (~19x and ~7x, MEMORY ~35M -> 405 objects, TS GQL; census cC opened) — `detectEdgeKeyGroupedCount` (item 2992) answers the ONE-column `RETURN DISTINCT <edge key>` (no aggregate) as its grouping with the count dropped. Census cC4 `MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w` 981.6-1012.2 ms -> 52.3-53.5 (34.8M objects -> 405; one PRE reading was 1.13M, a GC landing mid-run under that much allocation perturbs `heapStats`, so the PRE object count is a range); cCx3 `MATCH (a:Q)-[e:E]->() RETURN DISTINCT e.w AS w` 382.7-385.2 -> 55.6-55.9 (11.6M -> 408); the same rows as a multiset
+
+### WHY IT WAS A GAP
+
+Node and hop DISTINCT are fused (census cCx1 5 ms, cCx2 16 ms), but `distinctShape` keys its dedup on a VERTEX. An
+edge-keyed DISTINCT therefore never matched, while its grouped twin cC12 `RETURN e.w AS w, count(*)` rode this rung
+at 55 ms.
+
+### EQUALITY
+
+DISTINCT and the grouping agree on value equality on this path. The test fixture's edge key holds `0` and `-0`, `NaN`,
+a stored null, a missing key, `3` and `3.5`, strings and a list. Every spelling matches the general path as a multiset
+with `-0` / `NaN` written distinguishably.
+
+This is NOT a ruling on item 3162 (which of `-0`/`0` labels a merged group, OWNER). It shows only that this route
+reproduces the general path's answer, whatever that is.
+
+A page (`… RETURN DISTINCT e.x AS w ORDER BY w DESC LIMIT 2`) rides the rung through item 3541's
+`groupedSortedOrPaged` wrapper. A two-column DISTINCT (cCx4, 214-233 ms) still declines; it is a separate item.
+
+### TEETH (`edge-key-distinct.test.ts`, 10 tests)
+
+Eight spellings are compared against the `WITH a, e, b, abs(1) AS one` oracle, each asserting the route through
+`edgeKeyCountRunsForTest`:
+
+- untyped, typed, start-labelled and far-labelled hops;
+- an incoming hop;
+- a carried `WHERE`;
+- an expression key;
+- the page.
+
+Also covered: a not-vacuous check (one null, one NaN, fewer rows than edges), and a two-column decline.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the column count unguarded      | 1        |
+| admission off                   | 8        |
+| the count column emitted anyway | 25       |
+
+A first draft's extra `projection.items.length === 1` guard was an EQUIVALENT survivor, because the length check
+repeated it. It was removed, so the guard left is the one a test reaches.
+
+MEASURED one census row per process, two rounds alternated, load ~2.8-3.2. The arm was asserted in Python
+(`distinctKey`: 0 against 5). Control cC12 was flat: 54.9-55.1 / 51.9-53.2.
+
+Census cC (18 rows plus `cCx1`-`cCx4`, `gql-census-3234.ts`, 200,000 nodes / 1.6M edges). OPEN rows:
+
+- cC8 `RETURN element_id(e) … ORDER BY e.w DESC LIMIT 5`: 198 ms, 1.2M objects.
+- cC9 undirected `MATCH ()-[e:E]-() RETURN sum(e.w)`: 184 ms, 4.8M objects.
+- cC10 `count(DISTINCT b)` behind an edge filter: 148 ms, 400k objects.
+- cC13 CASE-branched hop count: 84 ms, 1.35M objects.
+- cC16 start-label edge page DESC: 79 ms, 800k objects.
+- cCx4 two-column edge DISTINCT: 214-233 ms, 2.4M objects.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11062 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3573: SHIPPED (MEMORY 200k -> ~700 objects, ~1.15-1.2x, TS Gremlin; census BDx5) — `edgeFilteredChainCount`'s `stepSegment` read a filtered segment's named buckets through `bucketsOf`, which allocated a fresh array of buckets per REACHED vertex. It now reads them in place, in `labels` order, the order `bucketsOf` returned, and `bucketsOf` is removed. Census BDx5 `V().out(E).outE(E).has(w, 3).inV().count()` 144.3-152.6 ms -> 125.2-125.8 (200,696 -> 697 objects); the same counts
 
 Most of the remaining ~125 ms is the per-edge `Set` walk with a `slotOf` map lookup per kept edge (`addKept`). Removing

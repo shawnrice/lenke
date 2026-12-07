@@ -40,6 +40,48 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3574: census batch cC (GQL twins of the Gremlin edge items 3564-3573: start-filtered edge reads, edge
+  // DISTINCT / grouping / pages, CASE-branched hop counts, filtered chains).
+  ['cC1 start-label edge sum', 'MATCH (a:Q)-[e:E]->() RETURN sum(e.w) AS s'],
+  ['cC2 start-label edge filter count', 'MATCH (a:Q)-[e:E]->() WHERE e.w = 3 RETURN count(*) AS c'],
+  ['cC3 start-label edge group', 'MATCH (a:Q)-[e:E]->() RETURN e.w AS w, count(*) AS c'],
+  ['cC4 edge DISTINCT', 'MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w'],
+  ['cC5 edge avg', 'MATCH ()-[e:E]->() RETURN avg(e.w) AS a'],
+  ['cC6 start-label edge far max', 'MATCH (a:Q)-[e:E]->(b) RETURN max(b.n) AS m'],
+  ['cC7 in-edge page', 'MATCH ()<-[e:E]-() RETURN e.w AS w ORDER BY w LIMIT 5'],
+  [
+    'cC8 edge page returns element id',
+    'MATCH ()-[e:E]->() RETURN element_id(e) AS i ORDER BY e.w DESC LIMIT 5',
+  ],
+  ['cC9 undirected edge sum', 'MATCH ()-[e:E]-() RETURN sum(e.w) AS s'],
+  [
+    'cC10 filtered far DISTINCT count',
+    'MATCH ()-[e:E]->(b) WHERE e.w = 4 RETURN count(DISTINCT b) AS c',
+  ],
+  ['cC11 start-label edge collect size', 'MATCH (a:Q)-[e:E]->() RETURN size(collect(e.w)) AS c'],
+  ['cC12 edge group by w', 'MATCH ()-[e:E]->() RETURN e.w AS w, count(*) AS c'],
+  [
+    'cC13 CASE-branched hop count',
+    'MATCH (a)-[:E]->(b) RETURN sum(CASE WHEN a.k = 1 THEN 1 ELSE 0 END) AS c',
+  ],
+  [
+    'cC14 hop then filtered edge count',
+    'MATCH ()-[:E]->(b)-[e:E]->(c) WHERE e.w = 3 RETURN count(*) AS c',
+  ],
+  ['cC15 edge min', 'MATCH ()-[e:E]->() RETURN min(e.w) AS m'],
+  [
+    'cC16 start-label edge page tail',
+    'MATCH (a:Q)-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 3',
+  ],
+  [
+    'cC17 edge filter gt count start-label',
+    'MATCH (a:Q)-[e:E]->() WHERE e.w > 2 RETURN count(*) AS c',
+  ],
+  ['cCx1 node DISTINCT', 'MATCH (n:P) RETURN DISTINCT n.k AS k'],
+  ['cCx2 hop far DISTINCT', 'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k'],
+  ['cCx3 start-label edge DISTINCT', 'MATCH (a:Q)-[e:E]->() RETURN DISTINCT e.w AS w'],
+  ['cCx4 edge DISTINCT two keys', 'MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w, e.w % 2 AS p'],
+  ['cC18 start-label out-degree', 'MATCH (a:Q)-[e:E]->() RETURN count(e) AS c'],
   // Item 3548: census batch cB (string functions, keys(), list comprehension / reduce, percentiles, DISTINCT nodes, UNWIND, CASE / two-key groups).
   ['cB1 lower in WHERE count', "MATCH (n:P) WHERE lower(n.s) STARTS WITH 'a' RETURN count(*) AS c"],
   ['cB2 lower group key', 'MATCH (n:P) RETURN lower(n.s) AS s, count(*) AS c'],

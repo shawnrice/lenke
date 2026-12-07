@@ -176,25 +176,32 @@ export const detectEdgeKeyGroupedCount = (
   const hop = edgeHopOf(m);
   const { projection } = ret;
 
+  // Item 3574: `RETURN DISTINCT <edge key>` (ONE column, no aggregate) is the same grouping with the count dropped. Census
+  // cC4 `MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w` read 959 ms and 36M objects on the general path, where its
+  // grouped twin `RETURN e.w AS w, count(*)` rode this rung at 55 ms.
+  // ONE column: the length check below declines a wider DISTINCT.
+  const distinctKey = projection.distinct;
+
   if (
     hop === null ||
-    projection.distinct ||
     projection.star ||
     projection.groupBy !== undefined ||
     (projection.orderBy?.length ?? 0) > 0 ||
     projection.skip !== undefined ||
     projection.limit !== undefined ||
-    projection.items.length !== 2
+    projection.items.length !== (distinctKey ? 1 : 2)
   ) {
     return null;
   }
 
-  const countAt = projection.items.findIndex(
-    ({ expr }) => expr.kind === 'func' && expr.name === 'count' && expr.star && !expr.distinct,
-  );
-  const keyAt = 1 - countAt;
+  const countAt = distinctKey
+    ? -1
+    : projection.items.findIndex(
+        ({ expr }) => expr.kind === 'func' && expr.name === 'count' && expr.star && !expr.distinct,
+      );
+  const keyAt = distinctKey ? 0 : 1 - countAt;
 
-  if (countAt === -1) {
+  if (!distinctKey && countAt === -1) {
     return null;
   }
 
