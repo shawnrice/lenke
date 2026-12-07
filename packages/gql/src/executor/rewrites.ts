@@ -4431,11 +4431,43 @@ const hopAggregateOf = (
 ): ReturnType<typeof detectHopAggregate> =>
   detectEdgeHopAggregate(fast, compiled) ?? detectHopAggregate(fast, compiled);
 
+/**
+ * Item 3466: a one-hop group whose clause WHERE holds a SUBQUERY (`EXISTS { (b)-[:F]->() }`) and that item 2928's
+ * START-keyed fold admits at one hop. The one-hop grouped count (`groupHopShortcut`) evaluates that subquery once per
+ * EDGE; the fold evaluates it as a per-vertex far gate, once per reached far vertex. Census bW16 `MATCH (a:Q)-[:E]->(b)
+ * WHERE EXISTS { (b)-[:F]->() } RETURN a.k, count(*)` read 82 ms against 2 for the same group with no WHERE.
+ */
+const subqueryStartFold = (fast: readonly Clause[], compiled: readonly CClause[]): boolean => {
+  const [m] = fast;
+
+  return (
+    m?.kind === 'match' &&
+    m.where !== undefined &&
+    hasSubquery(m.where) &&
+    detectChainStartGroupedFold(fast, compiled, 1) !== null
+  );
+};
+
+/** Item 3019's one-hop gate for the start-keyed fold, and item 3466's subquery case beside it. */
+const startFoldMinHops = (
+  fast: readonly Clause[],
+  compiled: readonly CClause[],
+  hopAggregateRaw: unknown,
+): number =>
+  (hopAggregateRaw === null && detectGroupedHopCount(fast) === null) ||
+  subqueryStartFold(fast, compiled)
+    ? 1
+    : 2;
+
 const inlineRelGroupCount = (
   fast: readonly Clause[],
   compiled: readonly CClause[],
   open: boolean,
 ): ReturnType<typeof groupedHopOrEdgeFiltered> => {
+  if (subqueryStartFold(fast, compiled)) {
+    return null;
+  }
+
   const written = groupedHopOrEdgeFiltered(fast, open);
   const both = written === null && open ? liftedClauses(fast, compiled, liftRelWheres) : null;
 
@@ -4779,7 +4811,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
                 detectChainStartGroupedFold(
                   c,
                   cc,
-                  hopAggregateRaw === null && detectGroupedHopCount(fast) === null ? 1 : 2,
+                  startFoldMinHops(fast, clauses, hopAggregateRaw),
                 ),
               fast,
               clauses,

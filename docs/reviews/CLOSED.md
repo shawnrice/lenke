@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3466: SHIPPED (~1.7x warm, TS GQL; the first ask ~1.6x SLOWER) — a one-hop START-keyed group whose clause WHERE holds a subquery takes item 2928's start-keyed fold (`subqueryStartFold`, `startFoldMinHops` in `rewrites.ts`) instead of `groupHopShortcut`. Census bW16 `MATCH (a:Q)-[:E]->(b) WHERE EXISTS { (b)-[:F]->() } RETURN a.k, count(*)` 84-86 ms -> 50 warm; `NOT EXISTS` 83-84 -> 49-50; the first ask 179-185 -> 279-295, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+`groupHopShortcut` evaluated the subquery once per EDGE. The start fold evaluates it as a per-vertex gate, once per
+reached far vertex (`keyAndFarGates`), and a subquery on the START becomes its key gate.
+
+When the clause WHERE holds a subquery and the fold admits the shape at one hop, the fold's one-hop gate opens
+(item 3019's `detectGroupedHopCount === null` condition, now `|| subqueryStartFold`). `inlineRelGroupCount` then steps
+aside, so the fold answers.
+
+### THE TRADE, RECORDED
+
+The fold walks a CSR, and the FIRST ask builds it: ~100 ms one-off, the same profile as item 3465. Break-even is the
+third run of the query.
+
+### THE REAL COST, AND THE NEXT LEVER (OPEN)
+
+The warm 50 ms is still mostly the compiled subquery, now ~200,000 evaluations instead of ~400,000. Evaluating a bare
+one-hop `EXISTS { (b)-[:T]->() }` (no WHERE, no labels on the far end) as a DEGREE test, `b`'s `T` bucket being
+non-empty, would take every route that evaluates such a predicate. Item 3393's ungrouped count already reads it as a
+walk weight (~10 ms here). That is a change to the predicate compiler, so it is its own item.
+
+### TEETH (`subquery-start-grouped-fold.test.ts`, 7 tests)
+
+Five subquery-gated groups are compared as MULTISETS against a READ-path-variable oracle, and each is pinned to
+`chainStartGroupedFold` and off `groupHopShortcut`. They cover `EXISTS` and `NOT EXISTS`, `sum` / `avg` over the far
+node, a labelled far end inside the subquery, the reversed arrow, and a union type. The fixture has self-loops,
+parallel edges and a two-label edge. The other two tests:
+
+- a subquery on the START takes the fold as its KEY gate, and agrees;
+- a plain far WHERE keeps `groupHopShortcut`.
+
+Mutants were run against that file plus `routes-fired.test.ts`:
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| the hop shortcut not stepping aside | 4        |
+| the fold not admitted at one hop    | 4        |
+| any WHERE counting as a subquery    | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, first ask, then median of 5 after one more warm-up, two rounds, load average ~1.8-2.2; the arm asserted by `grep -c subqueryStartFold`)
+
+`ctl` is a plain far-WHERE group, which keeps `groupHopShortcut`.
+
+```text
+              W16 (first / warm)   NOT EXISTS        ctl
+    PRE      179 / 85.7            183 / 82.7        103 / 43.6
+    POST     293 / 50.1            287 / 49.1        107 / 49.7
+    PRE      185 / 83.6            185 / 84.0        104 / 47.4
+    POST     279 / 49.8            295 / 49.8        104 / 48.4
+```
+
+Rows are identical as multisets in every arm.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10759 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3465: SHIPPED (~9x / ~7x, TS GQL) — every lone UNDIRECTED hop grouped by a far key takes item 3045's level fold (item 3464 admitted only a start-gated one). The ungated `MATCH (a:Q)-[:E]-(b) RETURN b.k, count(*)` 144-155 ms -> 16.5-17.5; element-keyed `RETURN b, count(*)` 369-370 -> 53, at 200,000 vertices / fanout 8. Item 3096's positional first-seen-order pins became multiset pins (row order is unspecified, owner ruling 2026-11-22)
 
 ### THE CHANGE
