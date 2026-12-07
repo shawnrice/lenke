@@ -13,7 +13,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
-import { hasSomeKey } from './all-pass.js';
+import { allPass, hasSomeKey } from './all-pass.js';
 import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { hasAnyLabel } from './label-any.js';
 import { adjacentEdges } from './movement.js';
@@ -125,7 +125,8 @@ const startEdgeCount = (
       only === undefined ? undefined : (edge.kind === 'outE' ? v.adjFrom : v.adjTo)?.get(only);
 
     for (const e of bucket ?? (direct ? [] : adjacentEdges(edge.kind, graph, v, edge.labels))) {
-      if (!tests.every((t) => t(e))) {
+      // Item 3567: a loop, not `tests.every((t) => t(e))`, which made an arrow and its scope per EDGE (BD2: 1.13M objects).
+      if (!allPass(tests, e)) {
         continue;
       }
 
@@ -226,7 +227,7 @@ export const edgeFilterWalkCount = (
       continue;
     }
 
-    if (!(tests as ((e: Edge) => boolean)[]).every((t) => t(e))) {
+    if (!allPass(tests as ((e: Edge) => boolean)[], e)) {
       continue;
     }
 

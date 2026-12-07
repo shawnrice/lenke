@@ -18,6 +18,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { vertexDegreeOf } from './runtime.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
@@ -156,7 +157,7 @@ export const chooseArmCount = (
       if (w !== 0) {
         const v = vtx[slot];
 
-        total += w * (tests.every((t) => t(v)) ? yes(v) : no(v));
+        total += w * (allPass(tests, v) ? yes(v) : no(v));
       }
     }
 
@@ -176,7 +177,7 @@ export const chooseArmCount = (
       : walkWeights(graph, head.label, hops, startTest);
 
   for (const [v, ways] of weights) {
-    total += ways * (tests.every((t) => t(v)) ? yes(v) : no(v));
+    total += ways * (allPass(tests, v) ? yes(v) : no(v));
   }
 
   return Number.isSafeInteger(total) ? [total] : undefined;

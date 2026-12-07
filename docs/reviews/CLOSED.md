@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3567: SHIPPED (1.2-1.3x, MEMORY 1.13M -> ~1,000 objects, TS Gremlin; census BD opened) — `startEdgeCount`'s per-edge `tests.every((t) => t(e))` made an arrow and its scope per EDGE; it is `allPass(tests, e)` now (item 3514's loop helper, `all-pass.ts`). Census BD2 `hasLabel(Q).outE(E).has(w, 3).count()` 58.9-61.0 ms -> 45.6-46.2 (1,134,274 -> 935 objects; 600,168 `JSLexicalEnvironment` were one per edge plus one per start); BD17 `hasLabel(Q).outE(E).values(w).is(gt(2)).count()` 63.5-66.3 -> 52.6-53.3 (1,134,354 -> 1,015); the unfiltered control `outE(E).has(w, 3).count()` flat (50.5-51.4 / 51.0-53.7, 1,002 objects both arms)
+
+### THE SIBLINGS (audit-the-siblings rule)
+
+The same `every((t) => t(x))` arrow per element was converted at five more sites:
+
+- `edge-filter-walk-count.ts`'s edge-scan tally;
+- `choose-arm-count.ts` (two sites);
+- `edge-endpoints-dedup.ts`;
+- `weighted-top-k.ts`'s gate composition.
+
+These are the change item 3514 measured, and they are UNMEASURED here: the two rows written to reach them took other
+routes.
+
+- `choose(has(k,1).has(n,gt(5)), out(), in()).count()` is 30-32 ms in both arms, with 600k `Array`s of its own.
+- `out().outE().has(w, 3).inV().count()` is 127-135 ms in both arms, with 200k `Array`s.
+
+Both are OPEN as allocation targets.
+
+Two sites were left alone because they are a different shape: `degree-where-count.ts`'s `tests.every((t) => t(v) ===
+want)` (~569 and ~699).
+
+### TEETH, MEASUREMENT, GATES
+
+TEETH: the existing suite. The mutant `allPass(tests.slice(1), e)` at the `startEdgeCount` site fails 95 executor
+tests.
+
+MEASURED one census row per process (`ONLY=…`, `OBJS=1`), two rounds alternated, load ~1.4-2.6. The arm was asserted
+by the `allPass(` count (0 against 6).
+
+Census BD (18 rows, `gremlin-census-3214.ts`, 200,000 vertices / 1.6M edges). OPEN rows:
+
+- BD7 `inE().order().by(w).limit(5).id()`: 413 ms, 3.68M objects, an edge-element page.
+- BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`: 98 ms; its 67k objects are `Set` iterators, one per start.
+- BD15 `E().values(w).groupCount()`: 72 ms, 1.6M objects, one per edge.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10946 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3566: SHIPPED (1.8-2.8x, MEMORY 3.2-4.7M -> ~190-240k objects, TS Gremlin; the last length gap after item 3565) — `edgeFilteredHopValues`'s length guard `< 3` -> `< 2`, so the bare two-step `V().outE(T)` / `V().inE(T)` (the edge stream, `elementPick`) rides the edge walk. 1.2M `E` edges of 1.6M: `outE(E)` 132-134 ms / 4.69M objects -> 47.5-50.3 / 189-194k; `inE(E)` 154-156 ms / 3.2M -> 86.7-87.2 / 230-242k; the same ORDERED id hash both arms
 
 TEETH: `edge-three-step.test.ts` gains the two edge streams (ORDERED against the `identity()`-after-`V()` oracle, three

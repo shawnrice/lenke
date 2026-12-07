@@ -111,6 +111,75 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3567: census batch BD (the edge family after items 3564-3566: start-filtered, reducers, groups, pages, both).
+  [
+    'BD1 hasLabel(Q).outE().values(w).sum()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), sum()),
+  ],
+  [
+    'BD2 hasLabel(Q).outE().has(w, 3).count()',
+    () => t(V(), hasLabel('Q'), outE('E'), has('w', 3), count()),
+  ],
+  [
+    'BD3 hasLabel(Q).outE().values(w).groupCount()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), groupCount()),
+  ],
+  ['BD4 outE().values(w).dedup()', () => t(V(), outE('E'), values('w'), dedupe())],
+  ['BD5 outE().values(w).mean()', () => t(V(), outE('E'), values('w'), mean())],
+  [
+    'BD6 hasLabel(Q).outE().inV().values(n).max()',
+    () => t(V(), hasLabel('Q'), outE('E'), inV(), values('n'), max()),
+  ],
+  [
+    'BD7 inE().order().by(w).limit(5).id()',
+    () => t(V(), inE('E'), order().by('w'), limit(5), id()),
+  ],
+  ['BD8 bothE().values(w).sum()', () => t(V(), bothE('E'), values('w'), sum())],
+  ['BD9 hasLabel(Q).bothE().count()', () => t(V(), hasLabel('Q'), bothE('E'), count())],
+  [
+    'BD10 outE().has(w, 4).outV().dedup().count()',
+    () => t(V(), outE('E'), has('w', 4), outV(), dedupe(), count()),
+  ],
+  [
+    'BD11 hasLabel(Q).outE().values(w).fold()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), fold()),
+  ],
+  [
+    'BD12 outE().group().by(w).by(count())',
+    () => t(V(), outE('E'), group().by('w').by(t(count()))),
+  ],
+  [
+    'BD13 hasLabel(Q).outE().has(w, within(1,2)).inV().id()',
+    () => t(V(), hasLabel('Q'), outE('E'), has('w', within(1, 2)), inV(), id()),
+  ],
+  ['BD14 outE().values(w).min()', () => t(V(), outE('E'), values('w'), min())],
+  ['BD15 E().values(w).groupCount()', () => t(E(), values('w'), groupCount())],
+  [
+    'BD16 hasLabel(Q).outE().values(w).tail(3)',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), tail(3)),
+  ],
+  [
+    'BD17 hasLabel(Q).outE().values(w).is(gt(2)).count()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), is(gt(2)), count()),
+  ],
+  ['BDx1 outE().has(w, 3).count()', () => t(V(), outE('E'), has('w', 3), count())],
+  [
+    'BDx2 hasLabel(Q).outE().has(w, 3).values(w).sum()',
+    () => t(V(), hasLabel('Q'), outE('E'), has('w', 3), values('w'), sum()),
+  ],
+  [
+    'BDx3 hasLabel(Q).out().has(n, 3).count()',
+    () => t(V(), hasLabel('Q'), out('E'), has('n', 3), count()),
+  ],
+  [
+    'BDx4 choose(has(k,1).has(n,gt(5)), out(), in()).count()',
+    () => t(V(), choose(t(has('k', 1), has('n', gt(5))), t(out('E')), t(in_('E'))), count()),
+  ],
+  [
+    'BDx5 out().outE().has(w, 3).inV().count()',
+    () => t(V(), out('E'), outE('E'), has('w', 3), inV(), count()),
+  ],
+  ['BD18 hasLabel(Q).outE().count()', () => t(V(), hasLabel('Q'), outE('E'), count())],
   // Item 3553: census batch BC (pages in BOTH directions, project / group / local shapes, degree-gated filters).
   [
     'BC1 hasLabel(Q).order().by(n, desc).limit(5).values(n)',

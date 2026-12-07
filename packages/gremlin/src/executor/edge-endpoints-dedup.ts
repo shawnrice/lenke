@@ -16,6 +16,7 @@
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { edgeTestOf } from './edge-filter-walk-count.js';
 import { hasAnyLabel } from './label-any.js';
@@ -63,7 +64,7 @@ const scanEndpoints = (
     const fromSide = kind !== 'inE' && inR(e.from);
     const toSide = kind !== 'outE' && inR(e.to);
 
-    if ((fromSide || toSide) && passes.every((t) => t(e))) {
+    if ((fromSide || toSide) && allPass(passes, e)) {
       ends.add(e.from);
       ends.add(e.to);
     }

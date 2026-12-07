@@ -21,6 +21,7 @@ import type { Plan } from '../ast.js';
 import type { Step } from '../ast.js';
 import { compareTotal } from '../predicates.js';
 import { fusableProjectedOrderTail, fusableProjectedTopK } from './aggregation.js';
+import { allPass } from './all-pass.js';
 import { denseWeights } from './degree-where-count.js';
 import { walkWeights } from './element-group-count.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
@@ -73,7 +74,7 @@ const gatedHopsOf = (
         return undefined;
       }
 
-      return g.length === 1 ? g[0] : (v: Vertex) => g.every((t) => t(v));
+      return g.length === 1 ? g[0] : (v: Vertex) => allPass(g, v);
     }),
   };
 };
