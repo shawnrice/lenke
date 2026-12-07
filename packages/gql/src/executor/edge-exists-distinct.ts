@@ -228,17 +228,54 @@ const segmentOf = (pattern: Pattern) => {
  * every vertex), so no per-seed test runs; anything else is `seedVertices` re-checked by the start's label and
  * `matchNode`, since `seedVertices` may only narrow.
  */
+/** The vertex an edge reaches, by direction. */
+const farOf = (e: Edge, out: boolean): Vertex => (out ? e.to : e.from);
+
+/**
+ * Item 3579: does any edge pass? A plain loop that STOPS at the first pass. Walking a `Set` with `forEach` instead
+ * (no `Set` iterator per start) was REFUTED: it cannot stop early, so it tests every edge of a start, and measured
+ * 152.6-153.9 ms against this loop's 127.3-132.7 on census cC10 (three rounds) — even with ONE module-level callback,
+ * since a per-call closure cost 400k scopes. The iterator per start (200k) is the cheaper price.
+ */
+const someEdge = (edges: Iterable<Edge>, passes: (e: Edge) => boolean): boolean => {
+  for (const e of edges) {
+    if (passes(e)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/** What `startsOf` hands back: anything `forEach` walks in the general path's start order. */
+type Starts = { forEach(visit: (v: Vertex) => void): void };
+
+/** Item 3579: how many starts `reached` accepts, walking them with `forEach`. */
+const countStarts = (starts: Starts, reached: (v: Vertex) => boolean): number => {
+  let total = 0;
+
+  starts.forEach((v) => {
+    if (reached(v)) {
+      total += 1;
+    }
+  });
+
+  return total;
+};
+
 const startsOf = (
   graph: Graph,
   pattern: Pattern,
   cstart: Shape['cm']['patterns'][number]['start'],
   params: Params,
-): Iterable<Vertex> => {
+): Starts => {
   const { label } = pattern.start;
   const plain = (pattern.start.properties?.length ?? 0) === 0 && pattern.start.where === undefined;
 
+  // Item 3579: `verticesById` itself, not the `graph.vertices` view: the callers walk with `forEach`, whose callback
+  // needs no `{ value, done }` per vertex (item 3559's mechanism). Same insertion order.
   if (plain && label === undefined) {
-    return graph.vertices;
+    return graph.verticesById;
   }
 
   if (plain && label?.kind === 'label') {
@@ -293,41 +330,30 @@ const passingStarts = (
         return test(env) === true;
       })
     : null;
-  let starts = 0;
-  let hits = 0;
+  // Item 3579: the per-edge test, built once per run (not per vertex) for `someEdge`.
+  const passes = (e: Edge): boolean => {
+    let kept: boolean;
 
-  for (const v of startsOf(graph, pattern, cstart, params)) {
+    if (fast === undefined) {
+      binding.set(bound.name, bound.far ? farOf(e, out) : e);
+      kept = test(env) === true;
+    } else {
+      kept = fast(e);
+    }
+
+    return kept && (farLabel === undefined || matchesLabel(out ? e.to : e.from, farLabel));
+  };
+  let starts = 0;
+  const reached = (v: Vertex): boolean => {
     starts += 1;
 
     if (hit !== null) {
-      if (hit(v)) {
-        hits += 1;
-      }
-
-      continue;
+      return hit(v);
     }
 
-    for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
-      let kept: boolean;
-
-      if (fast === undefined) {
-        if (bound.far) {
-          binding.set(bound.name, out ? e.to : e.from);
-        } else {
-          binding.set(bound.name, e);
-        }
-
-        kept = test(env) === true;
-      } else {
-        kept = fast(e);
-      }
-
-      if (kept && (farLabel === undefined || matchesLabel(out ? e.to : e.from, farLabel))) {
-        hits += 1;
-        break;
-      }
-    }
-  }
+    return someEdge(edgesOfTypes(out ? v.adjFrom : v.adjTo, types), passes);
+  };
+  const hits = countStarts(startsOf(graph, pattern, cstart, params), reached);
 
   return { starts, hits };
 };
@@ -383,40 +409,28 @@ export const detectEdgeExistsDistinct = (
           return test(env) === true;
         })
       : null;
-    let total = 0;
+    // Item 3579: the per-edge test, built once per run (not per vertex) for `someEdge`.
+    const passes = (e: Edge): boolean => {
+      let kept: boolean;
 
-    for (const v of startsOf(graph, pattern, cstart, params)) {
+      if (fast === undefined) {
+        binding.set(bound.name, bound.far ? farOf(e, out) : e);
+        kept = test(env) === true;
+      } else {
+        kept = fast(e);
+      }
+
+      return kept && (farLabel === undefined || matchesLabel(out ? e.to : e.from, farLabel));
+    };
+    const reached = (v: Vertex): boolean => {
       if (hit !== null) {
-        if (hit(v)) {
-          total += 1;
-        }
-
-        continue;
+        return hit(v);
       }
 
-      for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
-        let kept: boolean;
+      return someEdge(edgesOfTypes(out ? v.adjFrom : v.adjTo, types), passes);
+    };
 
-        if (fast === undefined) {
-          if (bound.far) {
-            binding.set(bound.name, out ? e.to : e.from);
-          } else {
-            binding.set(bound.name, e);
-          }
-
-          kept = test(env) === true;
-        } else {
-          kept = fast(e);
-        }
-
-        if (kept && (farLabel === undefined || matchesLabel(out ? e.to : e.from, farLabel))) {
-          total += 1;
-          break;
-        }
-      }
-    }
-
-    return [{ [name]: total }];
+    return [{ [name]: countStarts(startsOf(graph, pattern, cstart, params), reached) }];
   };
 };
 

@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3579: SHIPPED (~1.07-1.10x, MEMORY 400k -> 200k objects, TS GQL; census cC10) — `edge-exists-distinct.ts` walks its starts with `forEach` (`startsOf` hands back `verticesById` itself, the label's `Set`, or the filtered array, all `forEach`-able, same order) through one `countStarts`, and builds the per-edge test `passes` once per run. Census cC10 `MATCH ()-[e:E]->(b) WHERE e.w = 4 RETURN count(DISTINCT b)` 139.0-150.2 ms -> 127.3-132.7 (400,394 -> 200,389 objects) over five PRE and five MID/POST readings; the same counts
+
+### THE REFUTED HALF (recorded so it is not retried)
+
+The 200k objects left are one `Set` iterator per start, from the inner `for…of … break` over the start's typed bucket.
+Removing them with `Set.forEach` was built twice and REFUTED both times.
+
+| Attempt                                                                  | Census cC10                                                                             |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| a per-call closure (`(e) => { if (!found && passes(e)) found = true; }`) | 600k objects, 400k `JSLexicalEnvironment`                                               |
+| ONE module-level callback over saved / restored module state             | 389 objects, but 152.6-153.9 ms against the loop's 127.3-132.7, three alternated rounds |
+
+`forEach` cannot stop at the first passing edge, so it tests every edge of every start, where the loop stops early.
+The iterator per start is the cheaper price. The comment on `someEdge` records this.
+
+### TEETH
+
+The existing 36 tests across `edge-exists-distinct.test.ts`, `edge-exists-count.test.ts` and
+`edge-exists-distinct-far.test.ts`.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| `countStarts` ignores `reached`              | 22       |
+| `someEdge` never stops (always false)        | 22       |
+| `passes` ignores the far label (both copies) | 3        |
+| unlabelled starts empty                      | 8        |
+
+MEASURED one census row per process, rounds alternated, load 3.4-5.4. The arm was asserted in Python. The control cC12
+was flat: 51.7-53.5 / 53.8-58.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11091 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3578: SHIPPED, MEMORY ONLY (800k -> ~393 objects; SPEED FLAT within noise, TS GQL; census cC16) — item 3538's edge page (`detectEdgePage`) admits a simple START label. It walks the label's vertices (`candidateVertexSource`, which drops a vacuous label) and each one's typed bucket: the order `relBoundHopWalk`, the general path, walks, so the index tie-break keeps the same rows among equal keys. Census cC16 `MATCH (a:Q)-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 3` 800,377-800,378 -> 393-394 objects in all three rounds; time 82.2-105.7 PRE against 95.4-102.6 POST, NOT a speedup
 
 ### WHY NOT FASTER
@@ -134407,7 +134440,7 @@ Census cC (18 rows plus `cCx1`-`cCx4`, `gql-census-3234.ts`, 200,000 nodes / 1.6
 
 - cC8 `RETURN element_id(e) … ORDER BY e.w DESC LIMIT 5`: 198 ms, 1.2M objects.
 - ~~cC9 undirected `MATCH ()-[e:E]-() RETURN sum(e.w)`: 184 ms, 4.8M objects.~~ TAKEN item 3575 (55 ms, 367).
-- cC10 `count(DISTINCT b)` behind an edge filter: 148 ms, 400k objects.
+- ~~cC10 `count(DISTINCT b)` behind an edge filter: 148 ms, 400k objects.~~ TAKEN item 3579 (130 ms, 200k; the Set iterators kept, Set.forEach refuted).
 - ~~cC13 CASE-branched hop count: 84 ms, 1.35M objects.~~ TAKEN item 3577 (58 ms, 300k).
 - ~~cC16 start-label edge page DESC: 79 ms, 800k objects.~~ TAKEN item 3578 (393 objects; speed flat).
 - cCx4 two-column edge DISTINCT: 214-233 ms, 2.4M objects.
