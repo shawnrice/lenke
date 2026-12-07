@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3471: PRICED, NOT BUILT (TS GQL) — census bW14 (`avg` of the far node keyed on the MIDDLE node) is level with its siblings; census batch W is CLOSED
+
+### bW14
+
+Measured in one process, median of 5 after 2 warm-ups, at 200,000 vertices / fanout 8:
+
+| Query                                                  | ms   | Route                                           |
+| ------------------------------------------------------ | ---- | ----------------------------------------------- |
+| `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN b.k, avg(c.n)` | 50.1 | `chainStartGroupedFold` (middle key, item 2931) |
+| … `sum(c.n)`                                           | 55.8 | same                                            |
+| … `count(*)`                                           | 17.5 | `chainGroupedLevels`                            |
+| … keyed on `c.k`                                       | 47.1 | `chainGroupedFoldLevels`                        |
+| … keyed on `a.k`                                       | 49.2 | `chainStartGroupedFold`                         |
+
+There is no spelling gap: the middle-keyed `avg` reads what the far- and start-keyed ones do. The level is the fold's own
+phase cost, split at item 3468 (forward walk, per-far-vertex seeds, backward passes, grouping, each ~8-15 ms). The
+`count(*)` route is cheaper because it never reads a far value.
+
+### Batch W, closed
+
+| Row      | Item        | ms                                         |
+| -------- | ----------- | ------------------------------------------ |
+| bW2      | 3460        | 2,283 -> 6                                 |
+| bW17     | 3460        | 727 -> 10                                  |
+| bW4      | 3460        | 769 -> 17                                  |
+| bW20     | 3461        | 1,715 -> 267                               |
+| bW10     | 3462        | ~500 -> 90 (ungated 12 s -> 8)             |
+| bW1      | 3463        | ~270 -> 16                                 |
+| bW12     | 3464 / 3465 | 160 -> 20 (and the ungated twin 155 -> 17) |
+| bW16     | 3466        | 85 -> 50 (3467 / 3468 priced the rest)     |
+| bW14     | this item   | level                                      |
+| the rest | —           | 9-39                                       |
+
+Items 3469 / 3470 added WALK `count` / `avg` on the way.
+
+### Still open from this batch
+
+- The vacuous-start-label one-hop twin (item 3463): ~250 ms. It needs a run-time choice in the hop rung.
+- The ungated two-recurrence `avg` (item 3470).
+- A node scan grouped under a per-row `EXISTS` (item 3467): 29 ms against 4.5.
+
+GATES. Not run: nothing shipped (pricing only).
+
 ## Item 3470: SHIPPED (~1.9x, TS GQL) — item 3469's `avg` over a bounded WALK fills its denominator in the SAME per-source frontier pass as its sum (`DegreeCountSpec.divisor`, a holder `perSourceWalkCount` fills). Gated `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN avg(b.k)` 208-210 ms -> 108, at 200,000 vertices / fanout 8, answers bit-identical
 
 ### THE CHANGE
