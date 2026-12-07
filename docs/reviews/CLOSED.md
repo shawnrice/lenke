@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3571: SHIPPED (1.6-2.0x, MEMORY 600k -> ~500 objects, TS Gremlin; census BDx4) — `chooseWalkCount` (item 3082) allocated three ways per start vertex on every WARM run. All three are removed. Census BDx4 `V().choose(has(k,1).has(n,gt(5)), out(), in()).count()` 29.9-39.6 ms -> 18.7-19.8 (600,531 -> 516 objects); BDx6, the same with a `hasLabel(Q)` start and one `has`, 14.6-15.6 -> 11.8-13.5 (200,541 -> 539)
+
+### THE THREE PER-VERTEX ALLOCATIONS (each measured as removed, in order)
+
+1. **`testOf`'s closure.** It returned `(v) => checks.every(({ key, test }) => test(props[key]))`, an arrow capturing
+   `props`, so every tested vertex made one `Function` and one scope (200k each). It is a loop now.
+2. **`prefixWeights` with NO prefix hop.** It built `[v, 1]` per vertex (200k `Array`s). It now returns `undefined`,
+   and the caller walks the starts at weight 1.
+3. **That walk, as a `for…of` over `graph.vertices`.** That is a `Map` view, and with a calling body it materialized
+   `{value, done}` per vertex (200k `Object`s, item 3559's mechanism). It is `verticesById.forEach` (or the label
+   bucket's `forEach`) now. Same insertion order, and the count is order-free anyway.
+
+A warm-run probe (four runs, one process) showed the cache was never the issue. `buildChainCsr` dominated a cold profile
+only because run 0 builds the two CSRs (~400 ms); warm runs hit the cache.
+
+### TEETH
+
+The existing `choose-walk-count.test.ts` covers the shape: 145 tests against an `identity()` oracle, over empty and hop
+prefixes, one and two `has` tests, a `hasLabel` start, and a two-label decline.
+
+| Mutant                                            | Failures    |
+| ------------------------------------------------- | ----------- |
+| the test loop checks only the first `has`         | 34          |
+| the label bucket ignored                          | 18          |
+| a declined branch (`w === undefined`) summed as 0 | survives, 0 |
+
+The survivor is a SURVIVOR by item 1016's rule, and it pre-exists this item (the old `for…of` had the same check).
+`slotOf` comes from a CSR built over every vertex, so a branch lookup cannot miss. The guard is kept as the
+defensive decline it always was.
+
+MEASURED one census row per process, two rounds alternated, load 2.7-4.4. The arm was asserted in Python
+(`forEach(visit)`: 0 against 2). Control BDx1 was flat: 50.1-50.2 / 49.8-56.8.
+
+OPEN: BDx7 `V().out(E).choose(has(k,1), out(), in()).count()` is flat at 33-35 ms but still makes 200k `Array`s per
+run. The dense prefix path builds a `[vertex, ways]` pair per slot (`prefixWeights`'s `out.push`); an index walk over
+`dense.vtx` / `dense.ways` would remove them.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10967 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3570: SHIPPED (1.4-1.8x, MEMORY 1.7-3.4M -> 0.15-0.21M objects, TS Gremlin; the census BD `E()` family) — `scanValuesResidual` hands the EDGE scan (`E()[.hasLabel(L)].values(k)`, `edgeValuesShortcut`, item 1858) to the residual fusion, not only the vertex scan. At 1.6M edges:
 
 | Query                            | Before                      | After                  |
@@ -134331,7 +134371,7 @@ The same `every((t) => t(x))` arrow per element was converted at five more sites
 These are the change item 3514 measured, and they are UNMEASURED here: the two rows written to reach them took other
 routes.
 
-- `choose(has(k,1).has(n,gt(5)), out(), in()).count()` is 30-32 ms in both arms, with 600k `Array`s of its own.
+- ~~`choose(has(k,1).has(n,gt(5)), out(), in()).count()` is 30-32 ms in both arms, with 600k `Array`s of its own.~~ TAKEN item 3571 (19 ms, 516).
 - `out().outE().has(w, 3).inV().count()` is 127-135 ms in both arms, with 200k `Array`s.
 
 Both are OPEN as allocation targets.

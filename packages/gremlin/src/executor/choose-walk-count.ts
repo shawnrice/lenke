@@ -54,10 +54,18 @@ const testOf = (steps: readonly Step[]): ((v: Vertex) => boolean) | undefined =>
     checks.push({ key: s.key, test: specializePredicate(pred) ?? ((x) => matches(pred, x)) });
   }
 
+  // Item 3571: a loop, not `checks.every(({ key, test }) => test(props[key]))`, whose arrow captured `props` — one
+  // `Function` and its scope per vertex tested (census BDx4: 200k each per run).
   return (v) => {
     const props = v.properties;
 
-    return checks.every(({ key, test }) => test(props[key]));
+    for (const { key, test } of checks) {
+      if (!test(props[key])) {
+        return false;
+      }
+    }
+
+    return true;
   };
 };
 
@@ -89,11 +97,11 @@ const prefixWeights = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],
-): Iterable<readonly [Vertex, number]> => {
+): Iterable<readonly [Vertex, number]> | undefined => {
+  // With no prefix hop every start weighs 1, and the caller reads that from `undefined` (item 3571) instead of a
+  // `[v, 1]` pair per vertex: census BDx4 made 200k such arrays per run.
   if (hops.length === 0) {
-    return [
-      ...(label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])),
-    ].map((v) => [v, 1] as const);
+    return undefined;
   }
 
   const dense = denseWeights(graph, label, hops);
@@ -151,9 +159,42 @@ export const chooseWalkCount = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
+  const weights = prefixWeights(graph, head.label, prefix);
   let total = 0;
 
-  for (const [v, ways] of prefixWeights(graph, head.label, prefix)) {
+  if (weights === undefined) {
+    // Every start at weight 1, in the order the pairs were built in (`graph.vertices` is `verticesById`'s insertion
+    // order, or the label's bucket). `forEach`, not `for…of` over the `Map` view: the body calls out, so the
+    // iterator's `{ value, done }` result materialized once per vertex (item 3559's mechanism, 200k on BDx4).
+    let declined = false;
+    const visit = (v: Vertex): void => {
+      if (declined) {
+        return;
+      }
+
+      const w = test(v) ? yes(v) : no(v);
+
+      if (w === undefined) {
+        declined = true;
+      } else {
+        total += w;
+      }
+    };
+
+    if (head.label === undefined) {
+      graph.verticesById.forEach(visit);
+    } else {
+      (graph.verticesByLabel.get(head.label) ?? []).forEach(visit);
+    }
+
+    if (declined) {
+      return undefined;
+    }
+
+    return Number.isSafeInteger(total) ? [total] : undefined;
+  }
+
+  for (const [v, ways] of weights) {
     const w = test(v) ? yes(v) : no(v);
 
     if (w === undefined) {

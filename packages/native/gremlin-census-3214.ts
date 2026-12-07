@@ -200,6 +200,14 @@ const rows: [string, () => unknown][] = [
   ['BDz7 E().values(w).max()', () => t(E(), values('w'), max())],
   ['BDz8 E().values(w).count()', () => t(E(), values('w'), count())],
   ['BDz9 E().values(w).fold()', () => t(E(), values('w'), fold())],
+  [
+    'BDx6 hasLabel(Q).choose(has(k,1), out(), in()).count()',
+    () => t(V(), hasLabel('Q'), choose(t(has('k', 1)), t(out('E')), t(in_('E'))), count()),
+  ],
+  [
+    'BDx7 out().choose(has(k,1), out(), in()).count()',
+    () => t(V(), out('E'), choose(t(has('k', 1)), t(out('E')), t(in_('E'))), count()),
+  ],
   ['BD18 hasLabel(Q).outE().count()', () => t(V(), hasLabel('Q'), outE('E'), count())],
   // Item 3553: census batch BC (pages in BOTH directions, project / group / local shapes, degree-gated filters).
   [
