@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3462: SHIPPED (~5.5x gated / ~1,430x ungated, TS GQL) — `sum(<far>.k)` over a bounded WALK is item 588's level count seeded with each endpoint's VALUE (`detectVarLengthCount`'s new `weight`, `var-length-count.ts`). Census bW10 `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN sum(b.n)` 490-512 ms -> 90; ungated `MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN sum(b.n)` 12,002-12,077 -> 8.2-8.6, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+The recurrence counts walks into a 0/1 endpoint mask `u_0`. Seeding `u_0(v)` with the endpoint's value instead gives
+Σ over walks of the far value, which is exactly `sum(b.n)`. The per-source frontier (item 1978, which a selective
+start gate takes) multiplies each reach by the same weight, memoized per CSR slot (`slotWeight`). Unmemoized, that arm
+read 126 ms; memoized, 90.
+
+- **The projection:** `farSumColumn` admits one non-DISTINCT `sum(<far>.k)` over the quantified hop's own endpoint
+  variable, with no path variable, grouping or page.
+- **The arms:** the weight takes exactly the arms item 3435's length weight takes (`lengthWeightDeclines`: level
+  recurrence only, `min >= 1`, not ACYCLIC), and is WALK-only besides: the trail corrections assume a 0/1 mask. The
+  far-seeded reversal (item 2823) counts unweighted, so a weighted query skips it, as a length-weighted one does.
+- **Null and empty:** null or absent weighs 0. That is exact, because this engine's `sum` over no rows (or only nulls)
+  is 0, measured.
+- **The run-time decline:** a non-number weighs NaN, which every sum carries, so a NaN total declines
+  (`rowUnlessNaN`). The general path then raises, as it did before: `a number is required, string is not coerced`. A
+  non-number the walk never reaches does not decline.
+- **Precision:** integers below 2^53 are exact. Fractional values are under item 2401's precision contract, since
+  the recurrence reassociates the sum.
+
+### TEETH (`var-length-far-sum.test.ts`, 13 tests)
+
+Eight shapes are compared against a READ-path-variable oracle (`path_length(p) >= 0`). The fixture has self-loops, a
+2-cycle, parallel edges, and null, absent and negative values. The shapes cover the recurrence and the per-source
+frontier, both spellings of a start gate, in / out directions, `{1,2}` to `{2,4}`, endpoint labels and predicates, and
+a union type. The other tests:
+
+- fractional values against the precision contract;
+- a string reached in BOTH arms, where both paths must raise identically;
+- a stray unreached string;
+- an INDEXED unique far gate asked TWICE (the reversal needs warm tables, item 2824);
+- TRAIL default / `{0,2}` / DISTINCT / start-variable shapes agreeing with the oracle.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| recurrence unweighted           | 8        |
+| per-source unweighted           | 4        |
+| per-slot memo keyed wrong       | 4        |
+| NaN total not declined          | 1        |
+| a string weighs 0               | 1        |
+| TRAIL admitted                  | 1        |
+| far-seeded reversal not skipped | 1        |
+| any variable summed             | 1        |
+| DISTINCT admitted               | 1        |
+
+The reversal mutant needed a unique key (a 25%-selective one is below the seek's break-even) and a second ask.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.8-2.4; the arm asserted by `grep -c farSumColumn`)
+
+`ctl` is the gated range `count(*)` on the same rung.
+
+```text
+              W10      UNG        ctl
+    PRE      512.2   12001.6    47.6
+    POST     125.0       8.6    46.8
+    PRE      490.5   12076.8    48.0
+    POST     128.3       8.2    47.4
+    MEMO      90.3       8.5    47.2
+    MEMO      90.1       8.2    47.2
+```
+
+Answers are identical in every arm.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10743 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3461: SHIPPED (~6.4x, TS GQL) — a two-hop `count(*)` whose WHERE compares a property of EACH hop's EDGE (`WHERE r.w < s.w`) is counted per middle vertex from sorted values (`detectEdgePairCompareCount`, `edge-pair-compare.ts`, in `extraStarCount`). Census bW20 `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w < s.w RETURN count(*)` 1,707-1,723 ms -> 266-268; `<>` 1,710-1,754 -> 266-269, at 200,000 vertices / fanout 8
 
 ### THE CHANGE

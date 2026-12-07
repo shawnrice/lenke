@@ -145,6 +145,9 @@ export type DegreeCountSpec = {
   passesIsVacuous: boolean;
   // Item 3435: weight each walk by its LENGTH (`sum(path_length(p))`), in the level-recurrence arms only.
   byLength?: boolean;
+  // Item 3462: weight each walk by its ENDPOINT's value (`sum(<far>.k)`), WALK level-recurrence arms only. A non-number
+  // weighs NaN, which every sum carries through, so a NaN total is the caller's run-time decline.
+  weight?: (v: Vertex) => number;
 };
 /** Bundled, not eight positional parameters: the arity limit, and the same reason
  *  `buildOneHopCount` bundles its `ends`. */
@@ -541,6 +544,32 @@ const slotPasses = (order: readonly Vertex[], spec: DegreeCountSpec): ((v: numbe
 };
 
 /**
+ * Item 3462: the endpoint weight per CSR slot, read once per slot rather than once per reach (`slotPasses`' idea). A
+ * frontier reaches one vertex from many sources and at several levels, so the unmemoized property read cost the gated
+ * census bW10 ~2.6x its own `count(*)`. `undefined` (no weight) is the plain count's 1, without a call.
+ */
+const slotWeight = (
+  order: readonly Vertex[],
+  weight: ((v: Vertex) => number) | undefined,
+): ((v: number) => number) | undefined => {
+  if (weight === undefined) {
+    return undefined;
+  }
+
+  const memo = new Float64Array(order.length);
+  const known = new Uint8Array(order.length);
+
+  return (v) => {
+    if (known[v] === 0) {
+      memo[v] = weight(order[v]);
+      known[v] = 1;
+    }
+
+    return memo[v];
+  };
+};
+
+/**
  * A WALK count from each source, as a frontier carrying multiplicity.
  *
  * `u_0 = passes` propagated BACKWARDS is what the recurrence computes, so `u_j(s)` is the number of
@@ -567,6 +596,7 @@ const perSourceWalkCount = (
   const { min, max, passes } = spec;
   const weighed = spec.byLength === true;
   const holds = slotPasses(order, spec);
+  const weigh = slotWeight(order, spec.weight);
   let work = 0;
   let total = 0;
 
@@ -601,7 +631,7 @@ const perSourceWalkCount = (
       if (len >= min) {
         for (const [v, c] of frontier) {
           if (holds(v)) {
-            total += weighed ? c * len : c;
+            total += (weighed ? c * len : c) * (weigh === undefined ? 1 : weigh(v));
           }
         }
       }
@@ -701,6 +731,29 @@ const perSourceTrailCount = (
 
   return total;
 };
+/**
+ * `u_0`: 1 per passing vertex, or its weight (item 3462). A helper for `walkLevelCount`'s complexity cap, with the
+ * unweighted loop kept exactly as it was rather than calling a constant-1 weight per vertex.
+ */
+const seedLevel = (
+  u: Float64Array,
+  order: readonly Vertex[],
+  passes: (v: Vertex) => boolean,
+  weight: ((v: Vertex) => number) | undefined,
+): void => {
+  if (weight === undefined) {
+    for (let i = 0; i < order.length; i += 1) {
+      u[i] = passes(order[i]) ? 1 : 0;
+    }
+
+    return;
+  }
+
+  for (let i = 0; i < order.length; i += 1) {
+    u[i] = passes(order[i]) ? weight(order[i]) : 0;
+  }
+};
+
 export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
   const { types, min, max, isTrail, inward, startName, passes, seedPasses } = spec;
   // The flattened adjacency, from the cross-query cache — see {@link csrFor}. The tables are READ
@@ -761,9 +814,7 @@ export const walkLevelCount = (graph: Graph, spec: DegreeCountSpec): number => {
   let u = new Float64Array(order.length);
   let next = new Float64Array(order.length);
 
-  for (let i = 0; i < order.length; i += 1) {
-    u[i] = passes(order[i]) ? 1 : 0;
-  }
+  seedLevel(u, order, passes, spec.weight);
 
   // The sources' indices, resolved ONCE. They are read at every level, and when the start label is
   // absent that is one map lookup per vertex per level — the same cost this route exists to remove.
@@ -1345,7 +1396,7 @@ export const detectVarLengthCount = (
   }
 
   const [pattern] = m.patterns;
-  const { column, byLength, shape } = countColumnOf(ret.projection, pattern);
+  const { column, byLength, shape, weight } = countColumnOf(ret.projection, pattern);
 
   if (column === null || (ret.projection.orderBy ?? []).length > 0) {
     return null;
@@ -1382,7 +1433,7 @@ export const detectVarLengthCount = (
     return null;
   }
 
-  if (lengthWeightDeclines(byLength, min, max, pattern.mode)) {
+  if (lengthWeightDeclines(byLength, min, max, pattern.mode, weight)) {
     return null;
   }
 
@@ -1531,7 +1582,7 @@ export const detectVarLengthCount = (
         return undefined;
       }
 
-      return [
+      return rowUnlessNaN(column, [
         {
           [column]: varLengthDegreeCount(graph, {
             types,
@@ -1543,9 +1594,10 @@ export const detectVarLengthCount = (
             passes: eff === undefined ? alwaysTrue : (v: Vertex): boolean => v.labelSet.has(eff),
             passesIsVacuous: eff === undefined,
             byLength,
+            weight,
           }),
         },
-      ];
+      ]);
     };
   }
 
@@ -1560,21 +1612,22 @@ export const detectVarLengthCount = (
 
     // SEED THE FAR END WHEN AN INDEX SERVES IT AND THE START IS FREE (item 2823) — see `farSeededCount`.
     // The far-seeded reversal counts walks without their length: a weighted sum takes the forward walk.
-    const reversed = byLength
-      ? undefined
-      : farSeededCount(graph, params, {
-          types,
-          min,
-          max,
-          isTrail,
-          inward,
-          eff,
-          startLabel,
-          startPred,
-          endPred,
-          farNode,
-          binding,
-        });
+    const reversed =
+      byLength || weight !== undefined
+        ? undefined
+        : farSeededCount(graph, params, {
+            types,
+            min,
+            max,
+            isTrail,
+            inward,
+            eff,
+            startLabel,
+            startPred,
+            endPred,
+            farNode,
+            binding,
+          });
 
     if (reversed !== undefined) {
       return [{ [column]: reversed }];
@@ -1595,7 +1648,7 @@ export const detectVarLengthCount = (
         ? undefined
         : (v: Vertex): boolean => inlineHolds(startPred, v, binding, params, graph);
 
-    return [
+    return rowUnlessNaN(column, [
       {
         [column]: varLengthDegreeCount(graph, {
           types,
@@ -1634,9 +1687,10 @@ export const detectVarLengthCount = (
           // A carried predicate is never vacuous — it is the whole reason this arm exists.
           passesIsVacuous: false,
           byLength,
+          weight,
         }),
       },
-    ];
+    ]);
   };
 };
 
@@ -1682,11 +1736,23 @@ const pathLengthSumColumn = (proj: Projection, pattern: PathPattern): string | n
 const countColumnOf = (
   proj: Projection,
   pattern: PathPattern,
-): { column: string | null; byLength: boolean; shape: PathPattern } => {
+): {
+  column: string | null;
+  byLength: boolean;
+  shape: PathPattern;
+  // Item 3462: the far endpoint's value as each walk's weight (`sum(<far>.k)`).
+  weight?: (v: Vertex) => number;
+} => {
   const star = countStarColumn(proj);
 
   if (star !== null) {
     return { column: star, byLength: false, shape: pattern };
+  }
+
+  const far = farSumColumn(proj, pattern);
+
+  if (far !== null) {
+    return { column: far.column, byLength: false, shape: pattern, weight: weightOf(far.key) };
   }
 
   const length = pathLengthSumColumn(proj, pattern);
@@ -1697,6 +1763,65 @@ const countColumnOf = (
 };
 
 /**
+ * Item 3462: `RETURN sum(<far>.k) [AS c]` alone, where `<far>` is the quantified hop's own endpoint variable: the walk
+ * count weighted by each endpoint's value. Census bW10 `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN sum(b.n)`
+ * read 533 ms on the general path against 46 for the same walk's `count(*)`, and the ungated form 11.6 s.
+ */
+const farSumColumn = (
+  proj: Projection,
+  pattern: PathPattern,
+): { column: string; key: string } | null => {
+  const far = pattern.segments[0]?.node.variable;
+  const [item] = proj.items;
+  const e = item?.expr;
+  const arg = e?.kind === 'func' ? e.args[0] : undefined;
+
+  if (
+    far === undefined ||
+    far === pattern.start.variable ||
+    pattern.pathVar !== undefined ||
+    !plainAggregateProjection(proj) ||
+    e?.kind !== 'func' ||
+    e.name !== 'sum' ||
+    e.distinct ||
+    e.args.length !== 1 ||
+    arg?.kind !== 'prop' ||
+    arg.variable !== far
+  ) {
+    return null;
+  }
+
+  return { column: item.alias ?? columnName(e), key: arg.key };
+};
+
+/** One item, no DISTINCT / grouping / HAVING / page: the projection a single-number rung answers. */
+const plainAggregateProjection = (proj: Projection): boolean =>
+  !proj.star &&
+  !proj.distinct &&
+  proj.groupBy === undefined &&
+  proj.having === undefined &&
+  proj.skip === undefined &&
+  proj.limit === undefined &&
+  proj.items.length === 1;
+
+/** Item 3462: a number weighs itself, null / absent weighs 0 (`sum` skips it), anything else NaN (the decline). */
+const weightOf =
+  (key: string) =>
+  (v: Vertex): number => {
+    const x = v.properties[key];
+
+    if (x === undefined || x === null) {
+      return 0;
+    }
+
+    return typeof x === 'number' ? x : Number.NaN;
+  };
+
+/** The row, or `undefined` (the general clause loop runs) when a weighted total is NaN: a non-number was reached. */
+const rowUnlessNaN = (column: string, rows: Row[]): Row[] | undefined =>
+  Number.isNaN(rows[0][column]) ? undefined : rows;
+
+/**
  * Item 3435: the length weight lives in the level-recurrence arms alone, so every other arm declines: the acyclic DFS,
  * the shallow closed form, and a zero-length row (`min === 0`'s own term is unweighted).
  */
@@ -1705,8 +1830,12 @@ const lengthWeightDeclines = (
   min: number,
   max: number,
   mode: PathPattern['mode'],
+  // Item 3462: an endpoint-value weight takes the same arms, and is WALK-only besides: the trail corrections assume a
+  // 0/1 endpoint mask.
+  weight?: (v: Vertex) => number,
 ): boolean =>
-  byLength &&
+  (byLength || weight !== undefined) &&
   (min < 1 ||
+    (weight !== undefined && mode !== 'walk') ||
     mode === 'acyclic' ||
     !takesTheLevelRecurrence({ max, isTrail: mode !== 'walk' } as DegreeCountSpec));
