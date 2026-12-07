@@ -134151,6 +134151,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3486: SHIPPED (~3.6x, TS Gremlin) — item 1998's fused `choose` walk (`chooseHopValues`) admits a leading `hasLabel(…)` as a START filter. Census AX8 `hasLabel(Q).choose(has(k, lt(50)), out(), in()).values(n).sum()` 212-213 ms -> 58-61; the `has(k, 3)` twin 211-214 -> 54-55, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+`chooseHopValues` required the `choose` directly after `V()`. A labelled start (`hasLabel(Q).choose(…)`) ran
+`chooseStep`'s two sub-plans per traverser. Only a bare `has(k)` test escaped, through another rung (the control, 31).
+
+The label cannot join the test: a vertex without it must emit NOTHING, not take the else arm. So it is a start filter
+(`startPasses`, any of the step's labels) in each of the walk's three loops:
+
+- `chooseWalk`, the cold first ask;
+- the CSR walk's iterator;
+- its eager `drain`, which item 169 requires to be the iterator's twin.
+
+`V().hasLabel(L)` emits in the vertex order those loops walk, filtered, so the row order is the generic one.
+
+### TEETH (`choose-hop-values-label.test.ts`, 3 tests)
+
+Three shapes are asserted taken and declined by the oracle (an `identity()` in the test, which `collectVertexFilters`
+refuses), and compared IN ORDER on all three routes: a cold graph's first ask, then the warm iterator (`run`), then the
+warm drain (`toArray`).
+
+- a `values(n)` row stream from `hasLabel(Q)`;
+- a two-label start under `sum`;
+- a no-else pass-through.
+
+The fixture has off-label vertices, dead ends, a self-loop and missing keys.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| the start filter ignored everywhere          | 2        |
+| only the first label                         | 1        |
+| the rest offset ignored                      | 3        |
+| the filter skipped in `chooseWalk` alone     | 2        |
+| the filter skipped in the CSR iterator alone | 2        |
+| the filter skipped in the drain alone        | 2        |
+
+The per-site mutants needed the three-route read. Comparing only the warm `toArray` caught the drain's mutant alone, and
+the other two loops survived.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.4-2.1; the arm asserted by `grep -c startPasses`)
+
+`ctl` is the `has(k)` twin on its own rung.
+
+```text
+              AX8      EQ (has(k, 3))   ctl
+    PRE      211.7    213.7            31.0
+    POST      60.9     55.4            30.8
+    PRE      213.2    211.4            32.7
+    POST      57.9     53.9            32.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10323 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3485: SHIPPED (~12x, TS Gremlin) + Gremlin census batch AX — `V()[.hasLabel(L)].<outE|inE|bothE>([labels]).groupCount().by(T.label)` from bucket SIZES (`edgeLabelGroupCount`, new `edge-label-group-count.ts`, composed with `groupCountShortcut` at module scope as `groupCountOrEdgeLabels`). Census AX10 `hasLabel(Q).bothE(E).groupCount().by(T.label)` 360-364 ms -> 30; `V().outE().groupCount().by(T.label)` 394-408 -> 33-40, at 200,000 vertices / fanout 8. Census batch AX opened (`gremlin-census-3214.ts`, `ONLY=AX`)
 
 ### WHY THE SIZES ARE THE ANSWER

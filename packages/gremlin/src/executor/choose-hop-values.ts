@@ -1,4 +1,4 @@
-import type { Element, Graph } from '@lenke/core';
+import type { Element, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { type ChainCsr, chainCsrFor, collectVertexFilters } from './count-shortcut.js';
@@ -7,6 +7,7 @@ import type { HopValues, HopWalk } from './hop-values.js';
 import { optionalSingleHop } from './optional-hop.js';
 import { seenBefore } from './second-ask.js';
 import { type Gate, compileGates, survives } from './start-filtered-hop-values.js';
+import { bare } from './vertex-gate.js';
 
 /**
  * `V().choose(<vertex filter>, <one hop>, <one hop>).values(k)` answered WHOLESALE (item 1999).
@@ -52,7 +53,13 @@ type ChooseSpec = {
   readonly elseHop: Hop | undefined;
   readonly pick: (e: Element) => unknown;
   readonly drops: boolean;
+  // Item 3486: a leading `hasLabel(…)` keeps only starts carrying one of these labels; `undefined` keeps every vertex.
+  readonly startLabels?: readonly string[];
 };
+
+/** Item 3486: does `v` pass the leading `hasLabel` (any of its labels), when there is one? */
+const startPasses = (v: Vertex, labels: readonly string[] | undefined): boolean =>
+  labels === undefined || labels.some((l) => v.labelSet.has(l));
 
 /**
  * ONE LOOP, PARAMETERIZED, AT MODULE SCOPE — [[ts-closure-size-is-load-bearing]], where a walk
@@ -60,9 +67,13 @@ type ChooseSpec = {
  */
 const chooseWalk = (graph: Graph, spec: ChooseSpec): Iterable<unknown> => ({
   *[Symbol.iterator]() {
-    const { gates, thenHop, elseHop, pick, drops } = spec;
+    const { gates, thenHop, elseHop, pick, drops, startLabels } = spec;
 
     for (const v of graph.vertices) {
+      if (!startPasses(v, startLabels)) {
+        continue;
+      }
+
       const hop = survives(v, gates) ? thenHop : elseHop;
 
       if (hop === undefined) {
@@ -126,7 +137,7 @@ const csrBothArms = (
   thenCsr: ChainCsr | undefined,
   elseCsr: ChainCsr | undefined,
 ): HopWalk => {
-  const { gates, thenHop, elseHop, pick, drops } = spec;
+  const { gates, thenHop, elseHop, pick, drops, startLabels } = spec;
   // The slot ordering is shared, so either arm's `vtx` can drive the loop (and one of them exists:
   // the gate below refuses the all-bucket case, which `chooseWalk` already answers).
   const driver = thenCsr ?? elseCsr;
@@ -137,6 +148,11 @@ const csrBothArms = (
 
       for (let slot = 0; slot < vtx.length; slot += 1) {
         const v = vtx[slot];
+
+        if (!startPasses(v, startLabels)) {
+          continue;
+        }
+
         const take = survives(v, gates);
         const csr = take ? thenCsr : elseCsr;
 
@@ -179,6 +195,11 @@ const csrBothArms = (
 
       for (let slot = 0; slot < vtx.length; slot += 1) {
         const v = vtx[slot];
+
+        if (!startPasses(v, startLabels)) {
+          continue;
+        }
+
         const take = survives(v, gates);
         const csr = take ? thenCsr : elseCsr;
 
@@ -268,10 +289,17 @@ export const chooseHopValues = (plan: Plan, graph: Graph): HopValues | undefined
     return undefined;
   }
 
-  const [source, wrapper] = steps;
+  const [source, maybeLabel] = steps;
+  // Item 3486: a bare leading `hasLabel(…)` filters the STARTS (it cannot join the test: a vertex without the label
+  // must emit nothing, not take the else arm). Census AX8 `hasLabel(Q).choose(has(k, lt(50)), out(), in())
+  // .values(n).sum()` read 224 ms on the generic route against the unlabelled form's fused walk.
+  const labelled =
+    maybeLabel?.kind === 'hasLabel' && bare(maybeLabel, ['labels']) && maybeLabel.labels.length > 0;
+  const off = labelled ? 1 : 0;
+  const wrapper = steps[1 + off];
 
   // `V(id, …)` enumerates a given set, not the whole graph — the bound every values rung has.
-  if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0) {
+  if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0 || wrapper === undefined) {
     return undefined;
   }
 
@@ -315,7 +343,7 @@ export const chooseHopValues = (plan: Plan, graph: Graph): HopValues | undefined
     return undefined;
   }
 
-  const [, , proj] = steps;
+  const proj = steps[2 + off];
   // ONE key: `values()` with no key emits every property value and `values(a, b)` fans out per key.
   const valueKey = proj?.kind === 'values' && proj.keys.length === 1 ? proj.keys[0] : undefined;
   const picked = pickFor(proj, valueKey);
@@ -324,7 +352,13 @@ export const chooseHopValues = (plan: Plan, graph: Graph): HopValues | undefined
     return undefined;
   }
 
-  const spec: ChooseSpec = { gates: compileGates(filters), thenHop, elseHop, ...picked };
+  const spec: ChooseSpec = {
+    gates: compileGates(filters),
+    thenHop,
+    elseHop,
+    ...picked,
+    startLabels: labelled ? (maybeLabel as { labels: readonly string[] }).labels : undefined,
+  };
   const thenCsr = armCsr(graph, thenHop);
   const elseCsr = armCsr(graph, elseHop);
   // BOTH arms must be served before the CSR walk is worth taking: with only one of them fused the
@@ -340,7 +374,7 @@ export const chooseHopValues = (plan: Plan, graph: Graph): HopValues | undefined
 
   return {
     // `consumed` rather than `proj === undefined`: an unconsumed terminal must stay in `rest`.
-    rest: steps.slice(picked.consumed ? 3 : 2),
+    rest: steps.slice((picked.consumed ? 3 : 2) + off),
     values: csr ?? chooseWalk(graph, spec),
   };
 };
