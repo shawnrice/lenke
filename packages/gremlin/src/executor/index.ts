@@ -4177,6 +4177,49 @@ export const weightedKeyOf = (
   return tokenLike ? (element) => evalBy(keyBy, element, graph, ctx) : undefined;
 };
 
+/**
+ * Item 3558: `V().group().by(<key>).by(values(<v>).<sum|mean|min|max|count|fold>())` over the plain vertex scan. It took
+ * the generic `groupStep`, which keeps every member traverser and runs the value sub-traversal per group: census BC6
+ * `V().group().by(k).by(values(n).sum())` made 689k objects (3.4 per vertex) and read 33 ms at 200,000 vertices,
+ * against 3 for `by(count())`. `V(ids)` enumerates a given set and is declined.
+ */
+let scanGroupRuns = 0;
+
+/** How many times the bare-scan group ran: a test's evidence of the route (item 3558). */
+export const scanGroupRunsForTest = (): number => scanGroupRuns;
+
+const scanGroup = (
+  source: Step,
+  keyBy: By,
+  read: Step,
+  reduce: Step,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] | undefined => {
+  if (
+    source.kind !== 'V' ||
+    (source.ids?.length ?? 0) > 0 ||
+    read.kind !== 'values' ||
+    read.keys.length !== 1
+  ) {
+    return undefined;
+  }
+
+  scanGroupRuns += 1;
+
+  if (reduce.kind === 'fold' && bareStep(reduce)) {
+    return [groupFoldOverWalk(graph.vertices, keyBy, read.keys[0], graph, ctx)];
+  }
+
+  if (!GROUP_REDUCERS.has(reduce.kind) || (reduce as { scope?: unknown }).scope !== undefined) {
+    return undefined;
+  }
+
+  return [
+    groupOverWalk(graph.vertices, keyBy, read.keys[0], reduce.kind as GroupReducerKind, graph, ctx),
+  ];
+};
+
 export const fusedHopChainGroup = (
   plan: Plan,
   graph: Graph,
@@ -4184,7 +4227,7 @@ export const fusedHopChainGroup = (
 ): unknown[] | undefined => {
   const last = plan.steps.at(-1);
 
-  if (ctx.tracksPath || plan.steps.length < 3 || last?.kind !== 'group') {
+  if (ctx.tracksPath || plan.steps.length < 2 || last?.kind !== 'group') {
     return undefined;
   }
 
@@ -4201,6 +4244,12 @@ export const fusedHopChainGroup = (
   }
 
   const [read, reduce] = valueBy.plan.steps;
+
+  // Item 3558: a bare `V().group()…` (no hop) folds `graph.vertices` directly, the same elements in the same order the
+  // generic `groupStep` sees, through the same `groupOverWalk` / `groupFoldOverWalk` the hop chains use.
+  if (plan.steps.length === 2) {
+    return scanGroup(plan.steps[0], keyBy, read, reduce, graph, ctx);
+  }
 
   // Item 3264: `values(<v>).fold()` per group, in walk order, over the fused walk (no weighted fold: a list keeps order).
   if (
@@ -4371,6 +4420,12 @@ const fusedHopChainGroupCount = (
 
   if (degreeFiltered !== undefined) {
     return degreeFiltered;
+  }
+
+  // Item 3558: a bare `V().group()…` is handed to `fusedHopChainGroup` (which declines what it does not take) BEFORE
+  // the three-step floor; a two-step `groupCount` still stops here, so its route is unchanged.
+  if (plan.steps.length === 2 && plan.steps[1].kind === 'group') {
+    return fusedHopChainGroup(plan, graph, ctx);
   }
 
   if (ctx.tracksPath || plan.steps.length < 3) {

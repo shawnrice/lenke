@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3558: SHIPPED (~3-5x, MEMORY 690k -> 201k / ~990 objects, TS Gremlin; census BC6) — a bare `V().group().by(<key>).by(values(<v>).<sum|mean|min|max|count|fold>())` folds the vertex scan (`scanGroup`, `index.ts`) through the SAME `groupOverWalk` / `groupFoldOverWalk` the hop chains use (items 2940 / 3264), instead of the generic `groupStep`, which kept every member traverser and ran the value sub-traversal per group. Census BC6 `V().group().by(k).by(values(n).sum())` 28-30 ms -> 7.5-10.3 (690k -> 201k objects); `max` 30-34 -> 8-11; `fold` 31-35 -> 6-8 (686k -> ~990); at 200,000 vertices; the same maps, in the same first-seen key order
+
+### WHY IT WAS NOT TAKEN, TWICE
+
+1. `fusedHopChainGroup` required three steps (`V`, a hop, `group`), so a bare `V().group()` never met its reducers.
+2. Lowering that floor was not enough: its CALLER returns for any plan under three steps before reaching it. A
+   two-step plan ending in `group` is now handed over ahead of that check. A two-step `groupCount` still stops there,
+   so its route is unchanged.
+
+`graph.vertices` is the order the generic stream visits, so the first-seen group order (observable: Gremlin is
+compared ORDERED with Rust) is the same. `V(ids)` enumerates a given set and is declined.
+
+### OPEN
+
+The numeric reducers still make one `Object` per vertex (200k), and `fold`, through a near-identical walk, makes none.
+The two differ only in the per-element step (`stepGroupReducer` against `list.push`). Not found this item, and not
+guessed at.
+
+### TEETH (`scan-group.test.ts`, 14 tests)
+
+All six reducers keyed by `k` and five keyed by `T.label` over string values (`sum` / `mean` skipped there) are
+compared as JSON with a Map written as its entry list, against the `identity()`-broken oracle. The fixture has
+vertices missing the key, vertices missing the value, a group whose every member lacks it, and string values. Also
+covered:
+
+- `sum` over strings raising alike;
+- a route pin (`scanGroupRunsForTest`): taken per reducer, not for the oracle or a `V(ids)` source.
+
+| Mutant                        | Failures          |
+| ----------------------------- | ----------------- |
+| the two-step hand-off removed | 1 (the route pin) |
+| `V(ids)` admitted             | 1                 |
+| `fold` answered as `count`    | 2                 |
+| every reducer forced to `sum` | 7                 |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 3 warm-ups, two rounds, load ~1.7; the arm asserted by `grep -c "Item 3558"`)
+
+`CNT` is `group().by(k).by(count())`, already on its own route.
+
+```text
+            SUM (ms / objects)   MAX                  FOLD               CNT
+    PRE   29.9 / 690,147       33.9 / 700,022       31.0 / 686,038     3.1 / 616
+    POST   7.5 / 200,987       10.7 / 200,987        5.9 /     993     3.6 / 615
+    PRE   28.4 / 499,449       29.8 / 688,135       34.6 / 690,247     3.6 / 616
+    POST  10.3 / 200,987        8.3 / 200,987        7.7 /     991     3.1 / 616
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (the packages built before the typecheck, after item 3555's one-off);
+gql `bun test` 11052 / 0; gremlin 10921 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test`
+3060 / 0. No Rust change.
+
 ## Item 3557: SHIPPED (MEMORY 351k -> ~940 objects on a DESC hop page, ~1.2x, TS Gremlin; census BC3; item 3534's direction gap, missed in two heaps) — `weightedProjectedTopK` (`weighted-top-k.ts`) and its sibling `weightedElementTopK` (`weighted-element-top-k.ts`) swap heap entries through a temporary instead of `[heap[i], heap[j]] = [heap[j], heap[i]]`, which built an ARRAY per swap. A DESC page over values that ascend along the walk swaps on nearly every element, so the two directions of one page measured 350k objects against ~920. Census BC3 `V().out(E).order().by(n, desc).limit(5).values(n)` 350,937 -> 944 objects (15.9-16.7 ms -> 13.1-17.3); `V().out(E).values(n).order().by(desc).limit(5)` 350,909 -> 917 (16.2-16.5 -> 13.4); an element page `V().out(E).order().by(n, desc).limit(5)` 950,904 -> 600,913 (29-30 -> 27-28); at 200,000 vertices / 1.6M edges; the same pages
 
 ### THE SAME LESSON, A THIRD TIME
@@ -134362,7 +134413,7 @@ missing `k`. The first groupCount yields ~8,000 values, crossing `CURSOR_CHUNK`.
 | BC14 `hasLabel(Q).map(out().values(n).max()).sum()`             | 218      | 2.7M                       | ~~OPEN~~ TAKEN item 3555 |
 | BC20 `outE().has(w, 4).inV().values(k).groupCount()`            | 165      | 256k (`Set Iterator` 200k) | TAKEN here               |
 | BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | OPEN                     |
-| BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | OPEN                     |
+| BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | ~~OPEN~~ TAKEN item 3558 |
 | BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | OPEN                     |
 | BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |                          |
 | BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | ~~OPEN~~ TAKEN item 3557 |
