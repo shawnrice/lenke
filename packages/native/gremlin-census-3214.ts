@@ -192,6 +192,70 @@ const rows: [string, () => unknown][] = [
           .by(t(values('n'), max())),
       ),
   ],
+  // Batch BB (item 3530).
+  [
+    'BB1 hasLabel(Q).out().values(n).mean()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), mean()),
+  ],
+  ['BB2 out().in().count()', () => t(V(), out('E'), in_('E'), count())],
+  [
+    'BB3 hasLabel(Q).out().dedup().values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), dedupe(), values('n'), sum()),
+  ],
+  ['BB4 outE().has(w, gt(1)).count()', () => t(V(), outE('E'), has('w', gt(1)), count())],
+  ['BB5 out().groupCount().by(label)', () => t(V(), out('E'), groupCount().by(T.label))],
+  [
+    'BB6 has(n, lt(1000)).out().out().count()',
+    () => t(V(), has('n', lt(1000)), out('E'), out('E'), count()),
+  ],
+  ['BB7 out().values(k).max()', () => t(V(), out('E'), values('k'), max())],
+  [
+    'BB8 hasLabel(Q).values(n).order().limit(5)',
+    () => t(V(), hasLabel('Q'), values('n'), order(), limit(5)),
+  ],
+  [
+    'BB9 out().out().dedup().values(n).max()',
+    () => t(V(), out('E'), out('E'), dedupe(), values('n'), max()),
+  ],
+  ['BB10 where(out().has(k, 2)).count()', () => t(V(), where(t(out('E'), has('k', 2))), count())],
+  [
+    'BB11 hasLabel(Q).inE().values(w).sum()',
+    () => t(V(), hasLabel('Q'), inE('E'), values('w'), sum()),
+  ],
+  [
+    'BB12 out().has(n, gt(100000)).values(k).sum()',
+    () => t(V(), out('E'), has('n', gt(100000)), values('k'), sum()),
+  ],
+  ['BB13 values(k).groupCount()', () => t(V(), values('k'), groupCount())],
+  [
+    'BB14 hasLabel(Q).out().out().values(k).groupCount()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), values('k'), groupCount()),
+  ],
+  ['BB15 both().values(n).min()', () => t(V(), both('E'), values('n'), min())],
+  [
+    'BB16 hasLabel(Q).order().by(n, desc).limit(3).values(n)',
+    () => t(V(), hasLabel('Q'), order().by('n', Order.desc), limit(3), values('n')),
+  ],
+  ['BB17 out().has(k).count()', () => t(V(), out('E'), has('k'), count())],
+  [
+    'BB18 hasLabel(Q).outE().inV().values(n).max()',
+    () => t(V(), hasLabel('Q'), outE('E'), inV(), values('n'), max()),
+  ],
+  [
+    'BB19 out().out().has(k, within(1,2)).count()',
+    () => t(V(), out('E'), out('E'), has('k', within(1, 2)), count()),
+  ],
+  [
+    'BB20 hasLabel(Q).group().by(k).by(out().count())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(out('E'), count())),
+      ),
+  ],
   // Batch BA (item 3514).
   ['BA1 out().values(k).dedup().count()', () => t(V(), out('E'), values('k'), dedupe(), count())],
   [

@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3530: SHIPPED (MEMORY 334k-1.0M -> ~660 objects, ~1.05-1.2x faster, TS Gremlin) + Gremlin census batch BB — the walk-count reducer's edge tails (`edgeFold`, `edgeSumFold`) list a vertex's buckets into ONE scratch array per fold (`bucketsInto`), not `labels.map(get).filter(…)` (two arrays per vertex) or a spread. Census BB11 `hasLabel(Q).inE().values(w).sum()` 333,998 -> 664 objects (70.5-70.7 ms -> 67); a labelled `outE().values(w).max()` 333,991 -> 658 (68-70 -> 64-65); `out().outE().values(w).sum()` 1,000,648 -> 649 (110 -> 90-95), at 200,000 vertices / 1.6M edges; the same answers. Also: the bZ7 GQL census row was an alias-shadowing artifact (item 3528)
+
+### TEETH (the gremlin suite, mutated: a helper rewrite)
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| the labels ignored (every bucket)  | 41       |
+| the scratch not cleared per vertex | 73       |
+| a labelled bucket dropped          | 11       |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.8-2.2; the arm asserted by `grep -c bucketsInto`)
+
+`ctl` is item 3511's `E()` source fold, another route.
+
+```text
+              BB11 (ms / objects)    MAX (labelled outE max)   HOP (out().outE() sum)     ctl
+    PRE     70.7 / 333,998         68.3 / 333,991            109.6 / 1,000,648          36.7 / 528
+    POST    67.0 /     664         65.2 /     658             89.8 /       649          35.1 / 528
+    PRE     70.5 / 333,998         70.3 / 333,991            110.1 / 1,000,648          34.8 / 528
+    POST    67.1 /     665         64.0 /     658             95.3 /       649          35.9 / 528
+```
+
+### CENSUS BATCH BB (`ONLY=BB`, first read; warm ms, objects)
+
+| Row                                                       | ms       | objects   |                              |
+| --------------------------------------------------------- | -------- | --------- | ---------------------------- |
+| BB11 `hasLabel(Q).inE().values(w).sum()`                  | 71       | 334k      | TAKEN here                   |
+| BB14 `hasLabel(Q).out().out().values(k).groupCount()`     | 53       | 892       |                              |
+| BB4 `outE().has(w, gt(1)).count()`                        | 50       | 992       |                              |
+| BB5 `out().groupCount().by(label)`                        | 38       | 711       |                              |
+| BB10 `where(out().has(k, 2)).count()`                     | 25       | 832       |                              |
+| BB12 `out().has(n, gt(100000)).values(k).sum()`           | 25       | 641       |                              |
+| BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` | 7        | 201k      | OPEN (memory, a single read) |
+| BB8 `hasLabel(Q).values(n).order().limit(5)`              | 5        | 134k      | OPEN (memory, a single read) |
+| the rest                                                  | under 18 | under 12k |                              |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10921 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3529: REFUTED, NOT SHIPPED (TS GQL) — reading item 3136's relationship-keyed end aggregate (census bZ6 `MATCH (a)-[e:E]->(b) RETURN e.w, max(b.n)`) at LOCAL property sites, instead of through the compiled `prop`'s engine-wide `propOf`. It removes PRE's bimodal SLOW mode but costs ~10% in PRE's fast mode: an ambiguous trade on a shared rung, so it was reverted. Kept: an ABSENT-key edge in item 3136's fixture
 
 ### THE MEASUREMENT THAT DECIDED IT

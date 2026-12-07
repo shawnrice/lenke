@@ -160,6 +160,35 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
 };
 
 /**
+ * Item 3530: a vertex's edge buckets for the hop's labels (every bucket when there are none), written into ONE scratch
+ * array per fold and returned. `labels.map(get).filter(…)` built two arrays per vertex, and the unlabelled spread one:
+ * census BB11 `hasLabel(Q).inE().values(w).sum()` made 133,000 a query.
+ */
+const bucketsInto = <B>(
+  scratch: B[],
+  byType: ReadonlyMap<string, B>,
+  labels: readonly string[],
+): B[] => {
+  scratch.length = 0;
+
+  if (labels.length === 0) {
+    for (const bucket of byType.values()) {
+      scratch.push(bucket);
+    }
+  } else {
+    for (const t of labels) {
+      const bucket = byType.get(t);
+
+      if (bucket !== undefined) {
+        scratch.push(bucket);
+      }
+    }
+  }
+
+  return scratch;
+};
+
+/**
  * The edge tail (item 2954): every edge leaving (`outE`), entering (`inE`) or touching (`bothE`: both buckets, so a
  * self-loop twice, as `bothE()` emits it) a vertex `v` is reached `C(v)` times, so its `values(k)` folds with that
  * weight. Each wanted bucket is read once per vertex; the multi-type guard has cleared, so no edge is in two of them.
@@ -181,6 +210,7 @@ const edgeFold = (
 
   const f = folder(key, reducer, map);
   const sides = edgeHop.kind === 'bothE' ? [true, false] : [edgeHop.kind === 'outE'];
+  const scratch: ReadonlySet<{ properties: Readonly<Record<string, unknown>> }>[] = [];
 
   for (let v = 0; v < vtx.length; v += 1) {
     const w = c[v];
@@ -196,10 +226,7 @@ const edgeFold = (
         continue;
       }
 
-      const buckets =
-        edgeHop.labels.length === 0
-          ? [...byType.values()]
-          : edgeHop.labels.map((t) => byType.get(t)).filter((b) => b !== undefined);
+      const buckets = bucketsInto(scratch, byType, edgeHop.labels);
 
       for (const bucket of buckets) {
         for (const e of bucket) {
@@ -228,6 +255,7 @@ const edgeSumFold = (
   reducer: 'sum' | 'mean',
 ): unknown[] | undefined => {
   const sides = edgeHop.kind === 'bothE' ? [true, false] : [edgeHop.kind === 'outE'];
+  const scratch: ReadonlySet<{ properties: Readonly<Record<string, unknown>> }>[] = [];
   let total = 0;
   let magnitude = 0;
   let count = 0;
@@ -250,10 +278,7 @@ const edgeSumFold = (
         continue;
       }
 
-      const buckets =
-        edgeHop.labels.length === 0
-          ? [...byType.values()]
-          : edgeHop.labels.map((t) => byType.get(t)).filter((b) => b !== undefined);
+      const buckets = bucketsInto(scratch, byType, edgeHop.labels);
 
       for (const bucket of buckets) {
         for (const e of bucket) {
