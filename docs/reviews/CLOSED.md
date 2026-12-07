@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3474: REFUTED, NOT SHIPPED (TS GQL) — two levers on item 3014's end-keyed edge aggregate (`detectEndKeyedEdgeAggregate`, census bX9 `MATCH (a:Q)-[r:E]->(b) RETURN a.k, sum(r.w)`, 71-83 ms): walking the live START label's buckets instead of every edge of the type, and memoizing a DIRECT far key's group per end vertex. The first is a regression; the second is inside the noise
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, the three arms alternated twice, 200,000 vertices / fanout 8)
+
+| Arm            | X9 (start-keyed) | FAR (`b.k` key) | REV (`(b)<-[r:E]-(a:Q) RETURN a.k`) |
+| -------------- | ---------------- | --------------- | ----------------------------------- |
+| pre            | 83.0 / 71.1      | 108.6 / 165.2   | 97.8 / 100.2                        |
+| memo only      | 71.3 / 67.8      | 158.4 / 157.3   | 82.8 / 83.0                         |
+| buckets + memo | 114.6 / 114.2    | 157.1 / 126.7   | 101.7 / 104.9                       |
+
+- **The bucket walk** (a generator over each `Q` start's out-bucket, ~400,000 edges instead of 1.2M) makes the
+  start-keyed row ~1.5x SLOWER. Per-bucket `yield*` costs more than the per-edge label test it replaces.
+- **The memo** (the far `b.k` key's group cached per end vertex, as the start-keyed branch already does) is flat on its
+  own row. The FAR row swings 108-165 within the PRE arm alone, so nothing under ~1.5x is readable there. It moves the
+  reversed spelling 98-100 -> 83, which is under that row's own noise too.
+
+Both were reverted, and the tree is the pre code.
+
+### WHAT THE PRICING DID FIND (OPEN)
+
+`(b)<-[r:E]-(a:Q) RETURN a.k, sum(r.w)` is bX9 spelled from the other end, and the end it keys on is the far end as
+WRITTEN. It reads ~100 ms against bX9's ~75, an equivalent-spelling gap of ~1.3x, inside this rung's noise. The
+ungrouped `sum(r.w)` floor on `hopAggregate` is ~42.
+
+GATES. Not run: nothing shipped (reverted).
+
 ## Item 3473: SHIPPED (~1.6-2x, TS GQL) — a one-hop `count(*)` whose WHERE reads each end only through ONE property is evaluated once per distinct VALUE PAIR and memoized (`detectHopPairMemoCount`, new `hop-pair-memo-count.ts`, in `extraStarCount` after item 3138's column compare). Census bX19 `MATCH (a:Q)-[:E]->(b) WHERE abs(a.k - b.k) < 5 RETURN count(*)` 121-125 ms -> 61-66; `a.k - b.k < 5` 108-121 -> 65-75, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
