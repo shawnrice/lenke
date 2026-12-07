@@ -282,10 +282,29 @@ const walkFold =
         farLabel,
       };
 
-      slot.n =
-        keep === undefined
-          ? loneWalk(accs[lone], args[lone]!, slot.state, lone, walk)
-          : loneWalkKept(accs[lone], args[lone]!, slot.state, lone, { ...walk, keep });
+      // Item 3521: an EDGE-only argument with both ends unlabelled and no filter visits exactly the type's edges once
+      // each: read them from the type's bucket in insertion order, when the values make the fold order-free.
+      const bucketed =
+        keep === undefined &&
+        startLabel === undefined &&
+        farLabel === undefined &&
+        args[lone]!.on === 'rel'
+          ? bucketLone(
+              accs[lone],
+              args[lone]!.key,
+              slot.state,
+              lone,
+              graph.edgesByLabel.get(types![0]),
+            )
+          : -1;
+
+      if (bucketed >= 0) {
+        slot.n = bucketed;
+      } else if (keep === undefined) {
+        slot.n = loneWalk(accs[lone], args[lone]!, slot.state, lone, walk);
+      } else {
+        slot.n = loneWalkKept(accs[lone], args[lone]!, slot.state, lone, { ...walk, keep });
+      }
     } else {
       for (const v of candidateVertexSource(graph, startLabel)) {
         for (const edge of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
@@ -310,6 +329,66 @@ const walkFold =
 
     return [row];
   };
+
+/**
+ * Item 3521: `loneWalk` over the type's EDGE BUCKET, for an edge-only argument between unlabelled ends with no filter.
+ * The walk visits exactly these edges, each once, but in START order: a vertex's edges sit far apart in insertion order,
+ * so its property reads were random (91 ms for `MATCH (a)-[e:E]->(b) RETURN sum(e.w)` at 1.2M edges, against 23 for a
+ * bucket pass). The bucket's order differs from the walk's, so the values must make the fold ORDER-FREE: safe integers
+ * other than -0 (min / max then have no distinct ties), with `Σ|x|` BELOW 2^53 (an integer sum is then exact in any
+ * order; `>=`, because the running magnitude is itself a float and 2^53 + 1 rounds back to 2^53). Anything else returns -1 and leaves `state` untouched, and the ordered walk answers. Returns the edge count.
+ */
+export const bucketLone = (
+  acc: Acc,
+  key: string,
+  state: unknown[],
+  at: number,
+  bucket: ReadonlySet<Edge> | undefined,
+): number => {
+  // Straight into the slot's own array (a copy doubled the pass), truncated back to `from` on a decline.
+  const values = acc.kind === 'values' ? (state[at] as unknown[]) : undefined;
+  const from = values?.length ?? 0;
+  let local = acc.kind === 'fold' ? state[at] : undefined;
+  let magnitude = 0;
+  let n = 0;
+
+  for (const edge of bucket ?? []) {
+    n += 1;
+
+    const value = edge.properties[key] ?? null;
+
+    if (isNullish(value)) {
+      continue;
+    }
+
+    magnitude += typeof value === 'number' ? Math.abs(value) : Infinity;
+
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      Object.is(value, -0) ||
+      magnitude >= 2 ** 53
+    ) {
+      if (values !== undefined) {
+        values.length = from;
+      }
+
+      return -1;
+    }
+
+    if (values !== undefined) {
+      values.push(value);
+    } else if (acc.kind === 'fold') {
+      local = acc.fold.step(local, value);
+    }
+  }
+
+  if (acc.kind === 'fold') {
+    state[at] = local;
+  }
+
+  return n;
+};
 
 /** The start bucket read directly (no label = every vertex), as the ladder priced it. */
 const startsOf = (

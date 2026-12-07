@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3521: SHIPPED (~1.5x / ~1.9x / ~2.5x, TS GQL) + a 2^53 BOUND CORRECTED AT SIX SITES — item 3418's one-hop edge aggregate reads an EDGE-only argument between unlabelled ends with no filter from the type's edge BUCKET (`bucketLone`, `edge-hop-aggregate.ts`), when the values make the fold order-free; else the ordered walk answers, unchanged. `MATCH (a)-[e:E]->(b) RETURN sum(e.w)` 90-94 ms -> 62-65, `max(e.w)` 87-93 -> 47-48, the reversed `avg(e.w)` 155-158 -> 62-63, at 1.2M edges; a labelled start (`ctl`) flat. The lever item 3519 left OPEN
+
+### WHY THE BUCKET, AND THE GATE THAT MAKES IT SAFE
+
+The walk visits exactly the type's edges, each once, but in START order. A vertex's edges sit far apart in insertion
+order, so the property reads were random: 91 ms against 23 for a bucket pass, the layout floor item 3513 measured. The
+bucket's order differs from the walk's, so `bucketLone` folds only values that make the order unobservable:
+
+- safe integers;
+- not -0, so `min` / `max` have no distinct ties;
+- `Σ|x|` below 2^53, so an integer sum is exact in any order.
+
+Anything else returns -1. A `values` slot is truncated back, a fold slot is never written, and the walk answers.
+
+### THE BOUND WAS WRONG, HERE AND AT FIVE OLDER SITES
+
+The gate's own test found it. The running magnitude is itself a float, so `2^52 + 2^52 + 1` rounds back to EXACTLY 2^53
+and passes a `> 2 ** 53` test, while the true sum needs a 54th bit. Only magnitudes BELOW 2^53 guarantee every partial
+sum is exact. Following "audit the siblings of a fix", the same comparison is corrected at:
+
+- Gremlin `walk-count-reduce.ts` ×2: item 3300's `folder`, and its sibling fold;
+- Gremlin `tagged-start-group-count.ts`;
+- GQL `key-equality-count.ts`;
+- GQL `end-sum-distributed.ts` (`<=` -> `<`).
+
+`folder` is pinned directly (`edge-source-reduce.test.ts`: 2^52, then 2^52 - 1, then 1 declines). The other three are
+corrected by the same argument and are UNPINNED survivors: their boundary needs a 2^53-magnitude fixture on each rung's
+own shape.
+
+### TEETH (`edge-bucket-aggregate.test.ts`, 27 tests)
+
+Six shapes (`sum`, `avg`, `max`, `min`, `count(e.w)`, and an end's `sum(b.w)`) run over four fixtures: integers with
+missing and null values, floats whose sum is order-sensitive (±1e16 beside fractions), -0 / 0, and strings. Each is
+compared with an oracle that carries every variable, by `Object.is` on the sign of zero. Direct pins on `bucketLone`'s
+gate cover integers, a fraction, -0, a string, the 2^53 boundary, and a declined fold state left untouched.
+
+| Mutant                       | Failures     |
+| ---------------------------- | ------------ |
+| the bucket bound back to `>` | 1            |
+| fractions admitted           | 2            |
+| -0 admitted                  | 1            |
+| no truncate on a decline     | 1            |
+| a labelled start admitted    | 1            |
+| `folder`'s bound back to `>` | 1            |
+| an END argument admitted     | 0 (SURVIVOR) |
+
+The end-argument mutant survives because end aggregates never reach this rung: `orientAggregateFar` and the far-sum
+rungs take them (~4 ms) first. The `on === 'rel'` test stays: `bucketLone` reads EDGE properties, so it is the
+precondition that keeps a future routing change from becoming a wrong answer.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.2-2.4; the arm asserted by `grep -c bucketLone`)
+
+`ctl` is `(a:Q)-[e:E]->(b) RETURN sum(e.w)`, a labelled start, which the bucket path does not take.
+
+```text
+              SUM (ms / objects)   MAX (anonymous ends)   AVG (reversed)    ctl
+    PRE     93.9 / 375           87.1 / 373             158.0 / 375       43.1 / 372
+    POST    64.9 / 373           46.7 / 371              63.0 / 373       42.9 / 372
+    PRE     90.4 / 375           93.1 / 373             155.0 / 375       44.3 / 372
+    POST    62.1 / 373           48.1 / 371              61.9 / 373       42.5 / 372
+```
+
+OPEN: `sum` still collects 1.2M values into the `values` slot and finishes through `aggregateOverValues` (~40 ms over
+the 23 ms floor). An integer-gated running sum would skip the array.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10903 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3520: SHIPPED, WITH A RECORDED TRADE (~2.7-3x on untyped, TS GQL) — an UNTYPED edge-filtered hop count reads `graph.edgesById` (`tallyEdges`' last source, `shortcuts.ts`), each edge once, instead of `edgesOfTypes(graph.edgesByLabel, undefined)`'s deduping generator over every label bucket. Census bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` 147-148 ms -> 50.5-50.7, and the inline `(a)-[e {w: 3}]->(b)` 115-117 -> 43, at 1.6M edges (one shape per process); identical counts. In a MIXED process, typed filtered counts pay +10-17% (below)
 
 ### WHAT IT WAS
@@ -134248,7 +134316,7 @@ an edge carrying both, self-loops, and missing and null `w`. Also covered:
     POST     88.3 /       375     126.2 /        370      157.7 /       375     92.9 / 375
 ```
 
-OPEN: the named rung itself reads ~90 ms for 1.2M edges, where Gremlin's direct edge fold (item 3511) reads ~36 for
+~~OPEN~~ TAKEN item 3521 (92 -> 63): the named rung itself reads ~90 ms for 1.2M edges, where Gremlin's direct edge fold (item 3511) reads ~36 for
 1.6M. An edge-bucket fold for an edge-only aggregate, with both ends unread, is the next lever.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10868 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0

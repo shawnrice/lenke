@@ -475,7 +475,8 @@ const exactWeightedReduce = (
 
     magnitude += Math.abs(x) * w;
 
-    if (magnitude > 2 ** 53) {
+    // `>=` (item 3521): the float magnitude rounds 2^53 + 1 back to 2^53, so `>` let an inexact sum through.
+    if (magnitude >= 2 ** 53) {
       return undefined;
     }
 

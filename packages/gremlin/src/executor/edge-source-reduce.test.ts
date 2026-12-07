@@ -25,6 +25,7 @@ import {
 } from '../index.js';
 import { edgeSourceReduce } from './edge-step-reduce.js';
 import { run } from './index.js';
+import { folder } from './walk-count-reduce.js';
 
 const build = (bad: boolean): Graph => {
   const g = new Graph();
@@ -134,6 +135,14 @@ describe('an E() source reduced in one fold over the edges (item 3511)', () => {
 
     expect(edgeSourceReduce(traversal(E(), values('w'), sum()), f)).toBeUndefined();
     expect(toArray(traversal(E(), values('w'), sum()), f)).toEqual([2.5]);
+  });
+
+  test('folder declines once the total magnitude REACHES 2^53 (item 3521: 2^53 + 1 rounds back to 2^53)', () => {
+    const f = folder('w', 'sum');
+
+    expect(f.add({ w: 2 ** 52 }, 1)).toBe(true);
+    expect(f.add({ w: 2 ** 52 - 1 }, 1)).toBe(true);
+    expect(f.add({ w: 1 }, 1)).toBe(false);
   });
 
   test('not vacuous: the string really reaches the sum, and the label narrows the max', () => {

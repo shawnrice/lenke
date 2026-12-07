@@ -112,7 +112,8 @@ const addEnd = (
     tally.walks += counts ? w : 0;
   }
 
-  return tally.magnitude <= 2 ** 53;
+  // `<` (item 3521): the float magnitude rounds 2^53 + 1 back to 2^53, so `<=` let an inexact sum through.
+  return tally.magnitude < 2 ** 53;
 };
 
 const distributedEndSum = (
