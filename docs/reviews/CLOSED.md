@@ -134151,6 +134151,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3525: PRICED, NOT SHIPPED (TS GQL) — census bY13 / bY14 two-key pages and their one-key twin (`MATCH (a)-[:E]->(b) RETURN b.n ORDER BY b.k DESC[, b.n DESC] LIMIT 10`, 28-42 ms) allocate ~400k `Object`s a query: TWO per reached far vertex, all from item 2920's `orderedLevelRows` projecting a full row for EVERY reached vertex before ranking. Also: a sweep for item 3524's `edgesOfTypes(…, [x])` per-loop array found no other site
+
+### WHAT WAS RULED OUT
+
+- **The heap.** `sortRowsByColumns` selects a small window through `boundedTopRows`, which keeps row INDICES and
+  allocates nothing per row.
+- **The `mult` map.** `orderedLevelRows` keeps `Map<Row, number>` of path multiplicities. Moving the multiplicity onto
+  the row under a NUL-prefixed hidden key measured 400,406 -> 400,393 objects, so the map entries are not the cost.
+  That change was REVERTED.
+
+What remains is `projectRow` (the row, and the second object it builds) per reached vertex: 200,000 rows for a 10-row
+page.
+
+### THE LEVER, PRICED FOR THE NEXT ATTEMPT
+
+Rank vertex INDICES before projecting. Each sort column becomes ONE array over the reached vertices: an output column
+from its compiled item `fn`, a hidden one from `propOf`. Then a bounded heap runs over indices, with `compareSort` on
+those arrays and the index as the tiebreak, exactly `boundedTopRows`' order. Only the `cap` winners get a `projectRow`.
+
+That is 2 arrays instead of 400k objects. The answer is item-for-item the current one, because the comparator and the
+tiebreak are the same. Decline when a sort column is neither an output item nor a hidden element property.
+
+No code change in this item. No gates were needed: the tree is back at its committed state.
+
 ## Item 3524: SHIPPED (MEMORY 117k / 134k -> ~408 objects, ~1.1x faster, TS GQL) — item 2992 / 3212's relationship-keyed grouped count walks a labelled start's type bucket with `get(type)?.forEach(visitEdge)` (one callback made before the loop). Before, `edgesOfTypes(…, [hop.type])` built a one-element array per start and a `for…of` a Set iterator per start. Census bY5 `MATCH (a:Q)-[e:E]->() RETURN e.w, count(*)` 117,074 -> 409 objects (58-60 ms -> 51-52); the reversed `(a:Q)<-[e:E]-(b)` 133,741 -> 408 (70-71, flat), at 200,000 vertices / fanout 8; the same groups
 
 ### WHAT IT WAS
