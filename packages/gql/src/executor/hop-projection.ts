@@ -54,9 +54,11 @@ import {
 } from './ordered-rows.js';
 import { predicateCannotRaise, satisfies } from './predicates.js';
 import { foldFor } from './projection.js';
+import { returnReadsName } from './return-reads-name.js';
 import { projectRow } from './rows.js';
 import { plainRowProjection, plainRowProjectionIgnoringDistinct } from './rows.js';
 import { asTruth } from './scalars.js';
+import { sharedRows } from './shared-rows.js';
 import {
   edgeSeek,
   hopSeek,
@@ -2092,44 +2094,6 @@ const relVariableHidden = (
  *     constrained anchor — the same list item 510's count rung refuses, for the same reasons.
  */
 /** The anchor-and-optional-hop shape `detectOptionalHopProjection` walks, or `null`. */
-/**
- * Does the RETURN clause read this name? — item 1850.
- *
- * THE RETURN IS THE ONLY POSSIBLE READER HERE, and that is a property of `optionalHopShape`'s
- * other refusals rather than an assumption: both clauses' `WHERE`s are refused outright
- * (`m.where !== undefined`, `om.where !== undefined`), and `plainRowProjection` refuses a `star`
- * projection, which would bind every name in scope. So nothing but these expressions can mention
- * the edge variable.
- *
- * A SUBQUERY ANYWHERE REFUSES, because `freePredicateVars` does not see inside one — the same
- * guard `nameIsUnread` makes in `rewrites.ts`, restated here rather than imported because that
- * module imports THIS one and the cycle is the larger cost.
- *
- * THE SORT KEYS ARE SEARCHED AND THAT IS UNREACHABLE TODAY — a mutant removing them SURVIVES
- * (item 1850), and the reason is worth stating so the line is not later read as load-bearing or
- * deleted as dead. Two gates get there first: the unordered rung refuses any `orderBy` at all
- * (`plainRowProjection`), and the ordered one (item 1849) refuses a sort key that does not name an
- * OUTPUT COLUMN — so `ORDER BY e.w` is already declined by `outputColumnSorts`, and a key that
- * DOES name an output column is reachable through `projection.items`, which is searched above.
- * The line stays because it costs nothing and the day either gate relaxes it becomes the guard
- * that matters; `groupBy`/`having` are included for the same reason.
- */
-const returnReadsName = (ret: Extract<Clause, { kind: 'return' }>, name: string): boolean => {
-  const { projection } = ret;
-  const exprs: Expr[] = [
-    ...projection.items.map((it) => it.expr),
-    ...(projection.orderBy ?? []).map((o) => o.expr),
-    ...(projection.groupBy ?? []),
-    ...(projection.having === undefined ? [] : [projection.having]),
-  ];
-
-  if (exprs.some(hasSubquery)) {
-    return true;
-  }
-
-  return exprs.some((e) => freePredicateVars(e).has(name));
-};
-
 const optionalHopShape = (
   m: Clause,
   om: Clause,
@@ -2505,6 +2469,8 @@ export const detectHopProjection = (
    * walk, and only this one.
    */
   forceStartDriven = false,
+  /** Item 3577: the caller only READS the rows (an aggregate's fold), so identical rows may share one object. */
+  shareRows = false,
 ): RowsFn | null => {
   if (clauses.length !== 2) {
     return null;
@@ -3135,6 +3101,7 @@ export const detectHopProjection = (
     gate,
     startOnly: carried.startOnly,
     projStartOnly,
+    shareRows,
     cstart: cm.patterns[0].start,
     startVar: needsStart ? startVar : undefined,
     // The COMPILED far node carries both the inline equalities and the seed hints lifted from
@@ -4400,12 +4367,14 @@ const filteredHopWalk = (w: {
    * copy — `farDrivenHopWalk`'s template-and-copy with the ends swapped.
    */
   projStartOnly: boolean;
+  /** Item 3577: push the start's one template for every edge instead of a copy per edge (see `detectHopProjection`). */
+  shareRows: boolean;
   cstart: CNode | undefined;
   startVar: string | undefined;
   cfar: CNode | undefined;
 }): RowsFn => {
   const { startLabel, typeName, out, farVar, farLabel, proj, farPred, gate, startVar, cfar } = w;
-  const { startOnly, projStartOnly, cstart, forceStartDriven, farProp } = w;
+  const { startOnly, projStartOnly, cstart, forceStartDriven, farProp, shareRows } = w;
   // Built per compile, like the two walks below it, and consulted only by the general closure —
   // the START-ONLY walk already gates a vertex before reading its adjacency and seeds the start
   // through `hopSeek`, which is the good case this is for.
@@ -4485,8 +4454,11 @@ const filteredHopWalk = (w: {
 
         rows.push(template);
 
+        // Item 3577: a read-only caller (`shareRows`) takes the template itself: census cC13 made 1.35M copies.
+        sharedRows.runs += shareRows ? 1 : 0;
+
         for (n -= 1; n > 0; n -= 1) {
-          rows.push({ ...template });
+          rows.push(shareRows ? template : { ...template });
         }
       }
 
@@ -6309,12 +6281,14 @@ const hopAggregateWalks = (
     readonly idempotent: boolean;
     /** Force the start-driven walk, for an order-sensitive fold (item 551). */
     readonly forceStartDriven: boolean;
+    /** Item 3577: the caller only reads each row's value, so identical rows may share one object. */
+    readonly shareRows?: boolean;
   },
 ): { walks: RowsFn[]; noSelfLoops: boolean; looped: RowsFn | undefined } | null => {
-  const { idempotent, forceStartDriven } = opts;
+  const { idempotent, forceStartDriven, shareRows = false } = opts;
 
   if (direction !== 'both') {
-    const one = detectHopProjection([m, synthRet], [cm, synthCret], forceStartDriven);
+    const one = detectHopProjection([m, synthRet], [cm, synthCret], forceStartDriven, shareRows);
 
     return one === null ? null : { walks: [one], noSelfLoops: false, looped: undefined };
   }
@@ -6777,6 +6751,8 @@ export const detectHopAggregate = (
   const turned = hopAggregateWalks(m, synthRet, cm, synthCret, hopDir, {
     idempotent: EXTREMA.has(aggNode.name),
     forceStartDriven: orderSensitive,
+    // Item 3577: `walkRows` below reads only `row[VALUE_COL]`.
+    shareRows: true,
   });
 
   if (turned === null) {

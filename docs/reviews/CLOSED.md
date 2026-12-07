@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3577: SHIPPED (~1.4x, MEMORY 1.35M -> 300k objects, TS GQL; census cC13) — the hop aggregate (`detectHopAggregate`) asks its start-only walk (`filteredHopWalk`'s `projStartOnly` branch, item 1525) to push the start's ONE template row for every edge (`shareRows`), instead of `{ ...template }` per edge. The aggregate reads only `row[VALUE_COL]`, so the copies bought nothing there. Census cC13 `MATCH (a)-[:E]->(b) RETURN sum(CASE WHEN a.k = 1 THEN 1 ELSE 0 END) AS c` 79.7-82.4 ms -> 58.2-58.8 (1,350,369 -> 300,369 objects); the same answers
+
+### ONLY THE READ-ONLY CALLER SHARES
+
+The flag defaults to `false` all the way down (`detectHopProjection`'s new `shareRows` parameter,
+`hopAggregateWalks`' `shareRows` option, `filteredHopWalk`'s field). Only `detectHopAggregate`'s call sets it, beside
+its `walkRows`, which reads only the value. The multi-aggregate caller of `hopAggregateWalks` (~7208) was NOT checked
+and does not set it.
+
+A PROJECTION's rows reach the caller, where shared objects would be observable (mutate one, see another change), so
+they keep the copy. The test pins exactly that.
+
+### THE LINE CAP
+
+`hop-projection.ts` is capped by `eslint(max-lines)` at 3,000, the cap item 3539 named. The change took it to 3,010.
+To come back under:
+
+- the `detectHopProjection` call was tightened by destructuring `shareRows`;
+- `returnReadsName`, a self-contained 15-line helper, moved unchanged with its doc to `return-reads-name.ts`;
+- the route counter lives in `shared-rows.ts`.
+
+The cap was not raised.
+
+### TEETH (`hop-aggregate-shared-rows.test.ts`, 5 tests)
+
+Four aggregates are compared against the `WITH a, b, abs(1) AS one` oracle, each asserting the route through
+`sharedRows.runs`:
+
+- `sum(CASE …)`;
+- `sum(a.n)`;
+- `max(a.k)` with a start label;
+- `count(a.k)`.
+
+One more test: a start-only PROJECTION returns distinct row objects (mutating one leaves its sibling unchanged), and
+does NOT share.
+
+| Mutant                                                | Failures |
+| ----------------------------------------------------- | -------- |
+| share for every caller (rows reach the user)          | 1        |
+| the aggregate does not share                          | 4        |
+| the flag dropped in the `detectHopProjection` handoff | 4        |
+
+MEASURED one census row per process, two rounds alternated, load 4.8-11.5 (high, but both rounds agree). The arm was
+asserted in Python. Controls that do not take the branch were flat: cC6 15.7-22.9 / 16.8-18.3, and cB7 17.0-17.9 /
+15.1-15.6.
+
+OPEN: the 300k objects left on cC13 are one template row per START (200k starts) plus the walk's row array. A weighted
+fold (value × bucket size) would remove them, but `sum` of a float would then differ from adding in row order (item
+2401's contract allows it; not taken here).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11083 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3576: SHIPPED (~24x, MEMORY 8.8M -> 410 objects, TS GQL; census cCy4) — the relationship-keyed grouped count (`detectEdgeKeyGroupedCount`, item 2992) takes an UNDIRECTED hop between unlabelled ends, adding each edge at multiplicity 2 and a self-loop at 1. That is the engine's own undirected rows (item 3539), the same rule item 3575 used. Census cCy4 `MATCH ()-[e:E]-() RETURN e.w AS w, count(*) AS c` 1,337.2-1,343.7 ms -> 49.9-56.4 (8,771,473-8,771,537 -> 410 objects); the same multiset
 
 ### THE CHANGE
@@ -134311,7 +134364,7 @@ Census cC (18 rows plus `cCx1`-`cCx4`, `gql-census-3234.ts`, 200,000 nodes / 1.6
 - cC8 `RETURN element_id(e) … ORDER BY e.w DESC LIMIT 5`: 198 ms, 1.2M objects.
 - ~~cC9 undirected `MATCH ()-[e:E]-() RETURN sum(e.w)`: 184 ms, 4.8M objects.~~ TAKEN item 3575 (55 ms, 367).
 - cC10 `count(DISTINCT b)` behind an edge filter: 148 ms, 400k objects.
-- cC13 CASE-branched hop count: 84 ms, 1.35M objects.
+- ~~cC13 CASE-branched hop count: 84 ms, 1.35M objects.~~ TAKEN item 3577 (58 ms, 300k).
 - cC16 start-label edge page DESC: 79 ms, 800k objects.
 - cCx4 two-column edge DISTINCT: 214-233 ms, 2.4M objects.
 
