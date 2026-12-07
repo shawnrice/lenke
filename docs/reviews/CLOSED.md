@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3511: SHIPPED (MEMORY ~2,900x fewer objects, and ~1.6x faster, TS Gremlin) — `E()[.hasLabel(L)].values(k).<sum|mean|min|max>()` is one fold over the edges through item 3300's `folder` (`edgeSourceReduce`, `edge-step-reduce.ts`, after item 3130's `edgeStepReduce`). Census AZ13 `V().inE(E).values(w).sum()` (which reaches the route as an `E()` source) 1,600,629 -> 563 objects per query and 58-60 ms -> 36-37; `E().values(w).mean()` and `V().outE(E).values(w).sum()` the same, at 1.6M edges; identical answers
+
+### WHAT IT WAS
+
+The edge-sourced value reducer had no fused route. The generic pipeline built a traverser per edge (`startTraverser`
+plus generators: 1.6M objects, 36% `generatorResume` in the profile). `edgeSourceReduce` folds each edge of the label's
+bucket, or of the whole graph, at weight 1, in the generic walk's own edge order. It uses `folder`'s rules, exported
+for this: safe integers only, so a fractional value or a string DECLINES and the generic path answers or raises; a
+null or absent key is skipped; min / max keep the first of equals.
+
+### A SECOND ALLOCATION SOURCE, FOUND BY MEASURING THE ROUTE ALONE
+
+The first version still allocated 1.6M objects for the unlabelled source. A probe on the rung by itself found the
+cause: ONE `for…of` over a variable holding either the label's `Set` or `graph.edges` (an `Iterable` wrapping
+`edgesById.values()`) lost JSC's fast iteration and allocated an iterator result per edge. The same loop over either
+iterator alone allocated nothing (342 / 351 objects). Two monomorphic loops, the label bucket or
+`graph.edgesById.values()`, fixed it: 1.6M -> 405.
+
+Also corrected on the way: `V().inE(E)` is NOT rewritten by `normalizePlanForRun`, but a logged probe shows it reaches
+`edgeSourceReduce` through `run` (CLOSED's earlier "routed via `E().hasLabel`" note was right). `Graph.ts` contains
+Unicode, so `grep` missed its `edges` getter; Python found it ([[grep-silently-skips-unicode]]).
+
+### TEETH (`edge-source-reduce.test.ts`, 16 tests)
+
+Six shapes, against an `identity()`-before-reducer oracle, with route pins:
+
+- `sum` and `mean` over every edge;
+- a labelled `max`, a labelled `min` and a labelled `sum`;
+- an absent key (`[null]`).
+
+The fixture has two labels plus a multi-label edge, a missing and a null `w`, `-0`, and integers that differ by label.
+A second graph holds a STRING on an `E` edge, and every shape raises exactly as its oracle. Also checked:
+
+- a two-label `hasLabel` declines and answers;
+- a fractional value declines and the generic sum is right;
+- `V().inE(E)` answers as its oracle;
+- non-vacuity.
+
+| Mutant                                                        | Failures |
+| ------------------------------------------------------------- | -------- |
+| the label ignored                                             | 4        |
+| each edge at weight 2                                         | 3        |
+| the unlabelled decline ignored                                | 4        |
+| the labelled decline ignored (after the labelled `sum` shape) | 1        |
+| a two-label `hasLabel` admitted (after its decline test)      | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1-2.3; three files swapped per arm, asserted by `grep -c edgeSourceReduce index.ts`)
+
+`ctl` is item 3130's `V().bothE(E).values(w).mean()`.
+
+```text
+              AZ13 (ms / objects)    ESRC (E() mean)       OUTE                  ctl
+    PRE      60.1 / 1,600,629       56.5 / 1,600,585      71.9 / 1,600,629      59.2 / 617
+    POST     36.0 /       563       34.7 /       521      35.4 /       563      61.5 / 618
+    PRE      58.1 / 1,600,629       56.3 / 1,600,585      55.4 / 1,600,629      60.8 / 617
+    POST     36.7 /       563       38.6 /       521      37.2 /       563      61.1 / 618
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10449 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3510: SHIPPED (~20x / ~55x, TS Gremlin) — a chain count with a `both` hop, from a LABELLED start or over three or more hops, rides item 3292 / 3487's dense weights (`gatedWalkCount`, which runs ahead of `countShortcut`; one more admission, `bothChain`). Census AZ14 `hasLabel(Q).both().both().count()` 205-211 ms -> 9-11, and three `both` hops 617-631 -> 11, at 200,000 vertices / fanout 8; identical counts. The lever item 3509 left OPEN
 
 ### WHY HERE, AND NOT IN `bothChainCount`

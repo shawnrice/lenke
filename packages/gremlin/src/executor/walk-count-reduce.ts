@@ -329,7 +329,7 @@ const filteredTotal = (
  * edges and weights into two arrays first (item 3300 measured those arrays as most of `out().inE().values(w).sum()`).
  * Same visit order either way, so the first-seen tie rule of `min` / `max` cannot move.
  */
-const folder = (key: string, reducer: Reducer, map?: (x: unknown) => number) => {
+export const folder = (key: string, reducer: Reducer, map?: (x: unknown) => number) => {
   let total = 0;
   let magnitude = 0;
   let count = 0;
