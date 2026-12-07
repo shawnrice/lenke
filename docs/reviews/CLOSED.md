@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3557: SHIPPED (MEMORY 351k -> ~940 objects on a DESC hop page, ~1.2x, TS Gremlin; census BC3; item 3534's direction gap, missed in two heaps) — `weightedProjectedTopK` (`weighted-top-k.ts`) and its sibling `weightedElementTopK` (`weighted-element-top-k.ts`) swap heap entries through a temporary instead of `[heap[i], heap[j]] = [heap[j], heap[i]]`, which built an ARRAY per swap. A DESC page over values that ascend along the walk swaps on nearly every element, so the two directions of one page measured 350k objects against ~920. Census BC3 `V().out(E).order().by(n, desc).limit(5).values(n)` 350,937 -> 944 objects (15.9-16.7 ms -> 13.1-17.3); `V().out(E).values(n).order().by(desc).limit(5)` 350,909 -> 917 (16.2-16.5 -> 13.4); an element page `V().out(E).order().by(n, desc).limit(5)` 950,904 -> 600,913 (29-30 -> 27-28); at 200,000 vertices / 1.6M edges; the same pages
+
+### THE SAME LESSON, A THIRD TIME
+
+Item 3534 overwrote these heaps' ROOT in place, and item 3527 replaced GQL's destructuring swaps. The sift loops here
+still destructured, and neither item's sweep looked at the swap. The census rows found it by being measured in BOTH
+directions, item 3534's rule. Searching for `] = [heap[` found exactly these two files and no others.
+
+### TEETH (the five weighted / heap suites, 1,234 tests)
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| value heap: sift-down drops the parent   | 31       |
+| value heap: sift-up drops the child      | 93       |
+| element heap: sift-down drops the parent | 348      |
+| element heap: sift-up drops the child    | 351      |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 3 warm-ups, two rounds, load ~1.3-2.0; the arm asserted by `grep -c "Item 3557"`)
+
+`VALASC` is the ascending page, which never swapped much.
+
+```text
+            ELDESC (ms / objects)   VALDESC             ELEM                 VALASC
+    PRE   16.7 / 350,937          16.2 / 350,909      30.0 / 950,904       11.4 / 924
+    POST  17.3 /     944          13.4 /     917      28.3 / 600,913       12.0 / 918
+    PRE   15.9 / 350,937          16.5 / 350,908      29.2 / 950,904       10.2 / 924
+    POST  13.1 /     944          13.4 /     917      27.0 / 600,913       11.6 / 918
+```
+
+OPEN: the element page still makes ~600k objects (`Object` 200k: three per far vertex). That is the walk, not the heap.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10907 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3556: SHIPPED (~2.6x, MEMORY 610k -> ~726 objects, TS Gremlin; takes item 3555's OPEN) — `normalizePlanForRun` also applies `normalizeMapOneToLocal` INSIDE `normalizeLocalSumSum`, so a `map(…sum()).sum()` reaches that pass as the `local(…sum()).sum()` it already folds. `V().hasLabel(Q).map(out().values(n).sum()).sum()` 35.1-37.6 ms -> 13.5-13.9 (609,945 -> 726 objects), equal to its `local` twin (13.7-14.3); at 200,000 vertices / fanout 8; the same answer
 
 ### WHY A SECOND APPLICATION, NOT A MOVE
@@ -134331,7 +134365,7 @@ missing `k`. The first groupCount yields ~8,000 values, crossing `CURSOR_CHUNK`.
 | BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | OPEN                     |
 | BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | OPEN                     |
 | BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |                          |
-| BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | OPEN                     |
+| BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | ~~OPEN~~ TAKEN item 3557 |
 | BC16 `order().by(out().count(), desc).limit(5)`                 | 15       | 134k                       |                          |
 | the rest                                                        | under 20 | under 2k                   |                          |
 

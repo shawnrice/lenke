@@ -231,7 +231,11 @@ const pageVertices = (
         return;
       }
 
-      [heap[i], heap[top]] = [heap[top], heap[i]];
+      // Item 3557: a swap through a temporary; the destructuring swap built an array per swap (`weighted-top-k.ts`).
+      const t = heap[i];
+
+      heap[i] = heap[top];
+      heap[top] = t;
       i = top;
     }
   };
@@ -257,7 +261,10 @@ const pageVertices = (
           break;
         }
 
-        [heap[i], heap[parent]] = [heap[parent], heap[i]];
+        const t = heap[i];
+
+        heap[i] = heap[parent];
+        heap[parent] = t;
         i = parent;
       }
     } else if (cap > 0 && cmp(heap[0].k, entry.k) > 0) {

@@ -143,7 +143,12 @@ export const weightedProjectedTopK = (
         return;
       }
 
-      [heap[i], heap[top]] = [heap[top], heap[i]];
+      // Item 3557: a swap through a temporary. The destructuring swap built an array per swap, and a DESC page over
+      // ascending values swaps on nearly every element (census BC3: 350,255 arrays, against ~900 for the ASC page).
+      const t = heap[i];
+
+      heap[i] = heap[top];
+      heap[top] = t;
       i = top;
     }
   };
@@ -169,7 +174,10 @@ export const weightedProjectedTopK = (
           break;
         }
 
-        [heap[i], heap[parent]] = [heap[parent], heap[i]];
+        const t = heap[i];
+
+        heap[i] = heap[parent];
+        heap[parent] = t;
         i = parent;
       }
     } else if (cap > 0 && worse(heap[0].value, value)) {
