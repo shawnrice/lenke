@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3543: SHIPPED (MEMORY: one env per element removed at three sites; time flat to ~10%, TS GQL; takes item 3542's first OPEN) — item 3528's `envFor` (one `EvalEnv` cached on the binding, now exported from `predicates.ts`) replaces a `{ binding, params, graph }` literal per element in `optionalEdgeFilterOf`'s compiled (raising) edge test, the grouped node count's computed key (`node-scan.ts`), and the node projection's computed items. `MATCH (a)-[e:E]->(b) WHERE 10 / (e.w + 1) > 3 RETURN e.x AS w, count(*)` 600,463 -> 464 objects (49.8-55.1 ms -> 41.9-47.9); `RETURN n.k % 5 AS k, count(*)` 200,391 -> 392 (time flat); `RETURN n.n + 1 AS x, n.k AS k` 400,376 -> 200,375, its output rows (time flat); the same answers
+
+### WHICH SITES, AND WHICH NOT
+
+A census of six shapes over the 21 `({ binding, params, graph })` call sites in the executor found that only these
+three allocate one env per element. A lifted predicate's or an inlined closure's env is scalar-replaced, as item 3528
+found. The other sites were not edited (`executor-edits-perturb`).
+
+### TIME, AND WHY IT IS NOT THE CLAIM
+
+The node projection is item 424's corollary again: a per-row allocation removed there measured 1.01x before, and it
+measures flat here. The claim is the allocation count. Only the edge filter, with three objects' worth of work per
+edge, reads ~10% faster across three alternated rounds.
+
+### TEETH
+
+The change moves no answer, so its evidence is the object count above.
+
+`env-reuse-sites.test.ts` (3 tests) re-runs each shape with four parameter values through the query cache, against the
+general path with the same value. It CANNOT catch `envFor` ignoring the params: every one of these sites builds its
+binding `Map` per run, so the cached env never outlives its run. That mutant survives it, 3 / 0, and that is the
+reason these sites are safe. The params rule itself is guarded by item 3528's `satisfies-env.test.ts`, which fails 1
+under the same mutant.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 11 after 3 dropped warm-ups, three order-alternated rounds, load ~2.2-3.1; arms marked by `grep -c "Item 3543" node-scan.ts`)
+
+`ctl` is a direct-key projection, which never built an env.
+
+```text
+                 WDIV (ms / objects)   GKEY                 PROJ                 ctl
+    r1 PRE     49.8 / 600,463         8.4 / 200,391       12.0 / 400,376       6.4 / 200,375
+    r1 POST    47.9 /     464         7.3 /     392       10.4 / 200,374       6.4 / 200,375
+    r2 POST    46.6 /     464        10.5 /     392       10.7 / 200,377       6.4 / 200,375
+    r2 PRE     55.1 / 600,463         8.5 / 200,390       12.2 / 400,376       6.6 / 200,375
+    r3 PRE     52.2 / 600,463         9.0 / 200,392       11.4 / 400,376       6.7 / 200,372
+    r3 POST    41.9 /     464         9.3 /     391       12.7 / 200,377       8.1 / 200,373
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11004 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3542: SHIPPED (~3.7-10x, MEMORY 3.7-11.6M -> ~460 objects, TS GQL) — item 2992's relationship-keyed `count(*)` (`detectEdgeKeyGroupedCount`, `edge-key-grouped.ts`) CARRIES a clause `WHERE` that reads only the relationship, through item 3285's `optionalEdgeFilterOf` (the lifted test for one that cannot raise, the compiled one otherwise). `MATCH (a)-[e:E]->(b) WHERE e.w > 1 RETURN e.x AS w, count(*) AS c` 320-331 ms -> 33 (11.0M -> 460 objects); its labelled-start twin 141-144 -> 38-39 (3.7M -> 461); a RAISING `WHERE 10 / (e.w + 1) > 3` 334-339 -> 52.5 (11.6M -> 600k: the compiled test's env per edge); at 600k `E` edges; the same groups. Takes item 3541's OPEN
 
 ### THE CHANGE
@@ -134201,7 +134242,7 @@ check lives.
 
 OPEN, small:
 
-- `WDIV`'s compiled test builds an env object per edge (600k). `optionalEdgeFilterOf`'s raising arm could reuse one
+- ~~`WDIV`'s compiled test builds an env object per edge (600k).~~ TAKEN item 3543. `optionalEdgeFilterOf`'s raising arm could reuse one
   env, as item 3528's `envFor` does.
 - Item 3136's aggregate rung could carry the same filter.
 

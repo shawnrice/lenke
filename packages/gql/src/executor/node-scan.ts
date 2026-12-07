@@ -53,6 +53,7 @@ import {
   withoutDistinct,
 } from './ordered-rows.js';
 import type { SortPlan } from './ordered-rows.js';
+import { envFor } from './predicates.js';
 import { foldFor } from './projection.js';
 import { columnName, objectKeyInterner, resolveCount } from './rows.js';
 import { AGGREGATES, collectAggregates, hasAggregate } from './scalars.js';
@@ -1674,13 +1675,13 @@ export const detectNodeProjection = (
           const dk = directKeys[i];
 
           row[cols[i]] =
-            dk === undefined ? fns[i]({ binding, params, graph }) : (bag?.[dk] ?? null);
+            dk === undefined ? fns[i](envFor(binding, params, graph)) : (bag?.[dk] ?? null);
         }
       } else {
         for (let i = 0; i < width; i++) {
           const dk = directKeys[i];
 
-          row[cols[i]] = dk === undefined ? fns[i]({ binding, params, graph }) : propOf(v, dk);
+          row[cols[i]] = dk === undefined ? fns[i](envFor(binding, params, graph)) : propOf(v, dk);
         }
       }
 
@@ -1844,7 +1845,8 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
         groups.bump(propOf(v, key!), 1, v);
       } else {
         binding.set(keyVar, v);
-        groups.bump(keyFn({ binding, params, graph }), 1, v);
+        // Item 3543: the run's one env, not a literal per vertex (200k objects at 200k vertices).
+        groups.bump(keyFn(envFor(binding, params, graph)), 1, v);
       }
     }
 

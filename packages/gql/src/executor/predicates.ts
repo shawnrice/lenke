@@ -351,7 +351,7 @@ export const predicateCannotRaise = (pred: CPredicate): boolean =>
  */
 const ENV_OF: unique symbol = Symbol('envOf');
 
-const envFor = (binding: Binding, params: Params, graph: Graph): EvalEnv => {
+export const envFor = (binding: Binding, params: Params, graph: Graph): EvalEnv => {
   const holder = binding as Binding & { [ENV_OF]?: EvalEnv };
   const cached = holder[ENV_OF];
 

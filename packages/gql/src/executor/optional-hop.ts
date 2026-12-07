@@ -32,6 +32,7 @@ import { inlineHolds, inlinePredOf, predFor } from './inline-gate.js';
 import { vacuousLabel } from './labels.js';
 import { seekedSeeds } from './matching.js';
 import { predicateCannotRaise } from './predicate-raise.js';
+import { envFor } from './predicates.js';
 import { valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { anchorFilterGate, countStarColumn, pageOneRow } from './shortcuts.js';
@@ -350,7 +351,8 @@ export const optionalEdgeFilterOf = (
   return (edge, binding, params, graph) => {
     binding.set(relVar, edge);
 
-    return asTruth(test({ binding, params, graph })) === true;
+    // Item 3543: one env per binding (item 3528's `envFor`), not a literal per edge: 600k objects at 600k edges.
+    return asTruth(test(envFor(binding, params, graph))) === true;
   };
 };
 
