@@ -337,8 +337,24 @@ const stepSegment = (
     for (const forward of sides) {
       const byType = forward ? vtx[v].adjFrom : vtx[v].adjTo;
 
-      if (byType !== undefined) {
-        for (const bucket of labels.length === 0 ? byType.values() : bucketsOf(byType, labels)) {
+      if (byType === undefined) {
+        continue;
+      }
+
+      if (labels.length === 0) {
+        for (const bucket of byType.values()) {
+          kept += addKept(bucket, forward, test, slotOf, next, w);
+        }
+
+        continue;
+      }
+
+      // Item 3573: the named buckets read in place, in `labels` order (what `bucketsOf` returned), rather than gathered
+      // into a fresh array per reached vertex: census BDx5 `V().out(E).outE(E).has(w, 3).inV().count()` made 200k.
+      for (const t of labels) {
+        const bucket = byType.get(t);
+
+        if (bucket !== undefined) {
           kept += addKept(bucket, forward, test, slotOf, next, w);
         }
       }
@@ -351,24 +367,6 @@ const stepSegment = (
   }
 
   return next;
-};
-
-/** The wanted buckets of one adjacency map (`count-shortcut.ts`'s `bucketsOf`, guarded by the multi-type rule). */
-const bucketsOf = (
-  byType: ReadonlyMap<string, ReadonlySet<Edge>>,
-  labels: readonly string[],
-): ReadonlySet<Edge>[] => {
-  const out: ReadonlySet<Edge>[] = [];
-
-  for (const t of labels) {
-    const bucket = byType.get(t);
-
-    if (bucket !== undefined) {
-      out.push(bucket);
-    }
-  }
-
-  return out;
 };
 
 /** Add `w` to the far end of every edge in `bucket` that `test` keeps. */

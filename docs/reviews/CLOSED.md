@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3573: SHIPPED (MEMORY 200k -> ~700 objects, ~1.15-1.2x, TS Gremlin; census BDx5) — `edgeFilteredChainCount`'s `stepSegment` read a filtered segment's named buckets through `bucketsOf`, which allocated a fresh array of buckets per REACHED vertex. It now reads them in place, in `labels` order, the order `bucketsOf` returned, and `bucketsOf` is removed. Census BDx5 `V().out(E).outE(E).has(w, 3).inV().count()` 144.3-152.6 ms -> 125.2-125.8 (200,696 -> 697 objects); the same counts
+
+Most of the remaining ~125 ms is the per-edge `Set` walk with a `slotOf` map lookup per kept edge (`addKept`). Removing
+that would need a CSR that keeps the EDGE per slot, which `chainCsrFor`'s `memo` does not.
+
+### TEETH (`edge-filtered-chain-count.test.ts`, 36 tests)
+
+The suite had no FILTERED multi-label segment (it admits one when no edge carries two labels), so "read only the first
+named bucket" survived at first: 34 pass, 0 fail. Added `outE(E,F).has(w, gt(0)).inV()` then `outE(F,E).has(w,
+lt(4)).inV()`, in both label orders, against its `identity()` oracle, with and without a `hasLabel(Q)` start. The
+two-label-graph test now expects that chain to decline too, by the multi-type rule.
+
+| Mutant                 | Failures |
+| ---------------------- | -------- |
+| first named label only | 2        |
+| named labels skipped   | 17       |
+
+MEASURED one census row per process, two rounds alternated, load ~2.5-3.1. The arm was asserted in Python
+(`bucketsOf(`: 1 against 0). Controls were flat: BD10 84.0-84.7 / 86.4-89.0, and BDx1 51.5-55.0 / 51.1-61.0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3572: SHIPPED (1.3-1.4x, MEMORY 200k -> ~550 objects, TS Gremlin; census BDx7, item 3571's OPEN) — `chooseWalkCount`'s DENSE prefix is summed by an index walk over `vtx` / `ways` (`denseChooseTotal`). It used to build a `[vertex, ways]` pair per reached slot (`prefixWeights`'s `out.push`). Census BDx7 `V().out(E).choose(has(k,1), out(), in()).count()` 31.9-32.8 ms -> 23.4-24.9 (200,545 -> 548 objects); same counts
 
 Slot order is the order the pairs were built in, so the sum is the same. A declining branch still declines the whole
@@ -134391,7 +134414,7 @@ These are the change item 3514 measured, and they are UNMEASURED here: the two r
 routes.
 
 - ~~`choose(has(k,1).has(n,gt(5)), out(), in()).count()` is 30-32 ms in both arms, with 600k `Array`s of its own.~~ TAKEN item 3571 (19 ms, 516).
-- `out().outE().has(w, 3).inV().count()` is 127-135 ms in both arms, with 200k `Array`s.
+- ~~`out().outE().has(w, 3).inV().count()` is 127-135 ms in both arms, with 200k `Array`s.~~ TAKEN item 3573 (697 objects).
 
 Both are OPEN as allocation targets.
 

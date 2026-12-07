@@ -101,6 +101,14 @@ describe('edge-filtered hop chains under count() from walk counts (item 2963)', 
         [outE('E'), inV()],
       ],
     ],
+    // Item 3573: a FILTERED multi-label segment reads each named bucket in place (no per-vertex bucket array).
+    [
+      'outE(E,F).has.inV, outE(F,E).has.inV',
+      () => [
+        [outE('E', 'F'), has('w', gt(0)), inV()],
+        [outE('F', 'E'), has('w', lt(4)), inV()],
+      ],
+    ],
     [
       'three segments',
       () => [[outE('E'), has('w', gt(1)), inV()], [out('E')], [inE('E'), has('w', lt(4)), outV()]],
@@ -197,7 +205,7 @@ describe('edge-filtered hop chains under count() from walk counts (item 2963)', 
       const [first, ...others] = chain();
       const fused = traversal(V(), ...first, ...others.flat(), count());
       const generic = traversal(V(), ...first, identity(), ...others.flat(), count());
-      const multiLabel = name.startsWith('unlabeled');
+      const multiLabel = name.startsWith('unlabeled') || name.includes('(E,F)');
 
       expect(`${name} ${edgeFilteredChainCount(fused, multi) === undefined}`).toBe(
         `${name} ${multiLabel}`,
