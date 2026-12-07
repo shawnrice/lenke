@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3475: PRICED, NOT BUILT (TS GQL) — census batch X's remaining rows are level with their own twins; batch X is CLOSED
+
+### MEASURED (one process, median of 5 after 2 warm-ups, 200,000 vertices / fanout 8)
+
+| Row  | Shape                                       | ms   | Twin                | ms   | Route                    |
+| ---- | ------------------------------------------- | ---- | ------------------- | ---- | ------------------------ |
+| bX17 | top-5 starts by `sum(b.n)` keyed on `a.n`   | 66.2 | unpaged             | 56.9 | `chainStartGroupedFold`  |
+| bX14 | `min` / `max` of the far node by middle key | 56.0 | the same with `sum` | 45.7 | `chainStartGroupedFold`  |
+| bX3  | `upper(b.s)` key                            | 30.8 | plain `b.s` key     | 31.4 | `chainGroupedFoldLevels` |
+| bX20 | `size(labels(b))` key                       | 31.1 | plain `b.k` key     | 18.2 | `chainGroupedFoldLevels` |
+
+- **bX17:** the page costs ~9 ms over the unpaged group of 50,000 starts, and the rest is the start fold at one hop,
+  which item 3468 priced at a ~2x bound and left.
+- **bX14:** the extremum pass (`extremaFromStart`) over the fold's `sum` route.
+- **bX3 / bX20:** a computed key costs what a plain key of the same cardinality does. The string key's 112 groups read
+  like the numeric key's 98.
+
+### Batch X, closed
+
+| Row                   | Item      | ms             |
+| --------------------- | --------- | -------------- |
+| bX15                  | 3472      | 296 -> 50      |
+| bX19                  | 3473      | 123 -> 63      |
+| bX9                   | 3474      | refuted at ~75 |
+| bX17, bX14, bX3, bX20 | this item | level          |
+| the rest              | —         | 7-20           |
+
+GATES. Not run: nothing shipped (pricing only).
+
 ## Item 3474: REFUTED, NOT SHIPPED (TS GQL) — two levers on item 3014's end-keyed edge aggregate (`detectEndKeyedEdgeAggregate`, census bX9 `MATCH (a:Q)-[r:E]->(b) RETURN a.k, sum(r.w)`, 71-83 ms): walking the live START label's buckets instead of every edge of the type, and memoizing a DIRECT far key's group per end vertex. The first is a regression; the second is inside the noise
 
 ### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, the three arms alternated twice, 200,000 vertices / fanout 8)
