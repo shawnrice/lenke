@@ -134151,6 +134151,70 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3500: SHIPPED (~17x / ~41x on real stars, ~10x on the census fixture, TS GQL) — item 1863's `keyedCountOf` (Σ over the shared vertex of the product of each side's count) takes a STAR of three or more one-hop patterns, read off the RAW clauses (`countShortcutOf`, `rewrites.ts`), because item 1864's splice turns a fork's first leg into a reversed chain and leaves three legs as a chain plus a fork no count rung reads. Census D3 `MATCH (a:Q)-[:E]->(b), (a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*)` 457-480 ms -> 45-48; on a fixture with real stars a three-leg star 2,246 -> 133 and a four-leg 10,176 -> 249, at 200,000 nodes; identical counts. Batch D's D3 OPEN line is this
+
+### WHY IT IS THE SAME COUNT
+
+Given the shared vertex, the legs are independent: the engine counts walks, with no distinctness between the other
+variables. So the count is Σ over the centre of the product of its per-side edge counts. Each side keeps item 1863's
+far-end label and inline tests and its orientation (out-degree or in-degree), and multiplicity throughout.
+
+`sharedKeyOf` requires every pair of patterns to share exactly one variable. A pair-to-pair consistency test SURVIVED
+its mutant and came out (item 1016): every side must have the key at one end, so every pattern contains it.
+
+### WHY THE RAW CLAUSES, AND WHY ONLY THREE OR MORE
+
+The splice runs in `PASSES`, so `source` (and `fast`) hold `(b)<-[:E]-(a)-[:F]->(c), (a)-[:E]->(d)`.
+
+- **The fork of two** is one pattern after the splice, which a chain count answers (~7 ms).
+- **The fork of three** is a chain plus a fork, and `keyedCountOf` refuses a two-segment pattern.
+
+The raw clauses keep the star. `keyedCountOf` admits only plain hops with no `WHERE`, so nothing a pass would have
+normalized is read. The compiled list is not passed, since `detectCountShortcut` reads it only for ONE pattern.
+
+`patterns < 3` is a SCOPE rule, and its mutant survives (documented in place): counting on the raw clauses is right
+at any width, but two patterns are the splice's shape.
+
+### THE FIXTURE CAVEAT, A THIRD TIME
+
+No census-fixture `Q` vertex has an F edge, so every census star count is 0. The pricing was repeated on a fixture
+where every vertex has 1-6 E and 0-2 F out-edges (3.97M and 14.46M stars). Census fixtures are vacuous for every
+closing, fork and star shape tried here (items 3494, 3499, 3500); a shape-specific fixture is part of pricing one.
+
+### TEETH (`keyed-count-orientation.test.ts`, 14 tests; 5 new)
+
+Pinned against a `WHERE true` oracle (the rung declines a clause `WHERE`), with route pins:
+
+- the E-F-E out-star of three (= 9, by hand);
+- the E-E-E star (= 56, by hand);
+- a mixed four-leg star with far labels (non-vacuous).
+
+Two declines: pairs sharing different variables, and a disjoint third pattern.
+
+| Mutant                                    | Failures |
+| ----------------------------------------- | -------- |
+| the product over the first two sides only | 3        |
+| the raw fallback dropped                  | 3        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 3 after 2 warm-ups, load average ~3.7-5.2; both files swapped per arm, asserted by `grep -c countShortcutOf rewrites.ts`)
+
+```text
+    census fixture (no star), two rounds                        PRE               POST
+      D3 fork of three                                       480.4 / 456.8      47.9 / 44.9
+      four legs (one inbound)                                481.1 / 491.5      44.8 / 44.6
+      fork of two (ctl, the splice)                            7.5 /   7.1       8.0 /  7.2
+
+    real stars, answers identical
+      three legs = 3,966,631                                2246.1              132.9
+      four legs = 14,457,000                               10175.7              249.3
+```
+
+STILL OPEN from batch D: D12 (two closing hops); D14 (a fork of three written as chain + fork: it reaches the same
+spliced list, but its RAW form has a two-segment pattern, so this rung does not read it).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10817 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3499: SHIPPED (~6x on closed rows, ~15x on the census fixture, TS GQL) — `count(*)` of a two-hop chain closed between its MIDDLE and far nodes is Σ over middles `b` of (first-hop walks into `b`) × (hop-2 neighbours `c` weighted by the closing edges between `b` and `c`) (`detectMiddleClosedCount`, new `middle-closed-count.ts`, in `extraStarCount`, reading the source list when a repeated `b` empties `fast`). Census D13 `MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(b) RETURN count(*)` 2,239-2,259 ms -> 151-160 and D11 (the comma `(b)-[:F]->(c)`) 1,739-1,790 -> 143-154 at 200,000 nodes / fanout 8; on a fixture with 400,035 such rows 2,484 -> 371 and 2,056 -> 366, identical counts. Batch D's D11 OPEN line is this
 
 ### WHY IT IS THE SAME COUNT
@@ -146392,7 +146456,7 @@ the same answer (4), with a pointer here. The pinned pass list grows to 34.
    1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        ~~OPEN~~ TAKEN item 3499 (148)
    2132.2  two closing hops                                                  OPEN
    1753.2  closing MATCH … MATCH                                             TAKEN here (46-48)
-    467.7  fork of three comma                                               OPEN
+    467.7  fork of three comma                                               ~~OPEN~~ TAKEN item 3500 (46)
     329.7  chain with a REVERSED second comma pattern (c)<-[:E]-(b)          TAKEN item 3275 (9.3-9.5)
     139.4  square comma (4-cycle)
    < 45    closing reversed comma, chain as MATCH … MATCH, chain spellings

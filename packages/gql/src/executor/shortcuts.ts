@@ -5465,6 +5465,31 @@ type KeyedSide = {
  * be a second correlation, and an edge predicate would have to be applied per edge), an
  * undirected hop, a quantifier, a path variable, and a non-default selector.
  */
+/**
+ * Item 3500: the ONE variable every pair of `patterns` shares (and nothing else), or `null`. Two patterns: their single
+ * overlap, as before; three or more: the star's centre. Pairs sharing DIFFERENT single variables need no test here:
+ * every side must have the key at one end (`keyIsEnd !== keyIsStart` below), so every pattern contains it and every
+ * pair then shares exactly it. A `shared[0] !== key` test survived its mutant and came out (item 1016).
+ */
+const sharedKeyOf = (patterns: readonly PathPattern[]): string | null => {
+  const vars = patterns.map((p) => new Set(patternVarsOf(p)));
+  let key: string | null = null;
+
+  for (let i = 0; i < vars.length; i += 1) {
+    for (let j = i + 1; j < vars.length; j += 1) {
+      const shared = [...vars[i]].filter((n) => vars[j].has(n));
+
+      if (shared.length !== 1) {
+        return null;
+      }
+
+      [key] = shared;
+    }
+  }
+
+  return key;
+};
+
 export const keyedCountOf = <T>(
   matches: readonly Extract<Clause, { kind: 'match' }>[],
   rowOf: (n: number) => T,
@@ -5479,20 +5504,20 @@ export const keyedCountOf = <T>(
     patterns.push(...match.patterns);
   }
 
-  if (patterns.length !== 2) {
+  // Item 3500: TWO OR MORE patterns (a STAR): every pair must share exactly the same one variable. Given the shared
+  // vertex the legs are independent (the engine counts walks: no distinctness between them), so the count is the sum
+  // over it of the PRODUCT of every side's count. `(a:Q)-[:E]->(b), (a)-[:F]->(c), (a)-[:E]->(d)` (census D3) ran the
+  // general join: 467 ms at 200,000 nodes / fanout 8.
+  if (patterns.length < 2) {
     return null;
   }
 
-  // The shared variable must be the ONLY overlap, and must be each pattern's endpoint.
-  const [p0, p1] = patterns;
-  const vars0 = new Set(patternVarsOf(p0));
-  const shared = patternVarsOf(p1).filter((n) => vars0.has(n));
+  const key = sharedKeyOf(patterns);
 
-  if (shared.length !== 1) {
+  if (key === null) {
     return null;
   }
 
-  const [key] = shared;
   const sides: KeyedSide[] = [];
   // Both patterns constrain the shared vertex, and BOTH constraints have to hold.
   const keyPreds: InlinePred[] = [];
@@ -5601,7 +5626,6 @@ export const keyedCountOf = <T>(
     });
   }
 
-  const [s0, s1] = sides;
   const keyName = keyLabel?.kind === 'label' ? keyLabel.name : undefined;
 
   return (graph, params) => {
@@ -5652,13 +5676,19 @@ export const keyedCountOf = <T>(
         continue;
       }
 
-      const c0 = sideCount(q, s0);
-
-      // A zero on one side makes the product zero, so the other side is not walked at all —
+      // A zero on one side makes the product zero, so the remaining sides are not walked at all —
       // which is the common case for a vertex with edges of only one type.
-      if (c0 !== 0) {
-        total += c0 * sideCount(q, s1);
+      let product = 1;
+
+      for (const sd of sides) {
+        product *= sideCount(q, sd);
+
+        if (product === 0) {
+          break;
+        }
       }
+
+      total += product;
     }
 
     return rowOf(total);

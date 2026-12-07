@@ -246,3 +246,63 @@ describe('the shared variable may be either end of both patterns', () => {
     expect(countOf(g, q)).toBe(viaGeneral(g, q));
   });
 });
+
+describe('item 3500: a STAR of three or more patterns sharing one variable', () => {
+  /**
+   * Out-degrees: `:E` s0=3, s1=3, s2=1, t0=1 (e8); `:F` s0=1. So the E-F-E star is SUM E·F·E = s0's 3·1·3 = 9 (every other
+   * vertex has no F edge), and the E-E-E star is 27 + 27 + 1 + 1 = 56.
+   */
+  for (const [name, q, want] of [
+    [
+      'an out-star of three, E-F-E',
+      'MATCH (a)-[:E]->(b), (a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+      9,
+    ],
+    [
+      'an out-star of three, E-E-E',
+      'MATCH (a)-[:E]->(b), (a)-[:E]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+      56,
+    ],
+    [
+      'a MIXED star of four, labels on the legs',
+      'MATCH (a)-[:E]->(b:U), (c)-[:E]->(a), (a)-[:E]->(d), (a)-[:E]->(e:T) RETURN count(*) AS c',
+      undefined,
+    ],
+  ] as const) {
+    test(name, () => {
+      const g = build();
+
+      expect(takesTheRung(q)).toBe(true);
+
+      const general = viaGeneral(g, q);
+
+      expect(countOf(g, q)).toBe(general);
+
+      if (want !== undefined) {
+        expect(general).toBe(want);
+      }
+    });
+  }
+
+  test('the mixed star is non-vacuous (t0 has an in-edge and an out-edge)', () => {
+    const g = build();
+
+    expect(
+      viaGeneral(
+        g,
+        'MATCH (a)-[:E]->(b:U), (c)-[:E]->(a), (a)-[:E]->(d), (a)-[:E]->(e:T) RETURN count(*) AS c',
+      ),
+    ).toBeGreaterThan(0);
+  });
+
+  test('declines: pairs sharing DIFFERENT variables (a chain and a fork), and a pattern sharing nothing', () => {
+    for (const q of [
+      'MATCH (a)-[:E]->(b), (b)-[:E]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+      'MATCH (a)-[:E]->(b), (a)-[:E]->(c), (d)-[:E]->(e) RETURN count(*) AS c',
+    ]) {
+      const g = build();
+
+      expect(countOf(g, q)).toBe(viaGeneral(g, q));
+    }
+  });
+});

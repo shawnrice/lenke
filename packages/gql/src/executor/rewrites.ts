@@ -4568,6 +4568,30 @@ const orRows = (first: RowsFn | null, second: RowsFn | null): RowsFn | null => {
   return second === null ? first : (graph, params) => first(graph, params) ?? second(graph, params);
 };
 
+/**
+ * Item 3500: a STAR of three or more one-hop patterns sharing one variable, counted on the RAW clauses. Item 1864's
+ * splice rewrites a fork's first leg into a reversed chain (`(b)<-[:E]-(a)-[:F]->(c), (a)-[:E]->(d)`), which is what
+ * answers a fork of TWO; for three legs it leaves a chain plus a fork, which no count rung reads. `keyedCountOf` reads
+ * the star itself. Only plain hops with no `WHERE` qualify there, so nothing a pass would have normalized is read; the
+ * compiled list (`source`'s) is NOT passed, because `detectCountShortcut` reads it only for ONE pattern, never here.
+ *
+ * `patterns < 3` IS A SCOPE RULE AND ITS MUTANT SURVIVES, recorded rather than left unexplained (item 1016). Counting on
+ * the raw clauses is correct at any width; two patterns are the splice's (a fork of two IS a chain), and keeping the
+ * raw route to the shape that needs it keeps every other count on the spliced, seek-aware list.
+ */
+const countShortcutOf = (
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+  raw: readonly Clause[],
+): ReturnType<typeof detectCountShortcut> => {
+  const spliced = detectCountShortcut(fast, clauses);
+  const patterns = raw.reduce((n, c) => n + (c.kind === 'match' ? c.patterns.length : 0), 0);
+
+  return spliced !== null || patterns < 3 || repeatsNodeVariable(raw)
+    ? spliced
+    : detectCountShortcut(raw);
+};
+
 export const compileLinear = (linear: LinearQuery): CLinear => {
   const source = PASSES.reduce<readonly Clause[]>((cs, pass) => pass(cs), linear.clauses);
   const clauses = source.map(compileClause);
@@ -4699,7 +4723,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     clauses,
     varLengthCount: detectVarLengthCount(fast, clauses),
     shortestEndpointCount: detectShortestEndpointCount(fast, clauses),
-    countShortcut: detectCountShortcut(fast, clauses),
+    countShortcut: countShortcutOf(fast, clauses, linear.clauses),
     /*
      * The GROUPED optional-hop count (item 2123), above its ungrouped sibling because it is the
      * narrower shape: a bare `count(*)` cannot reach it.
