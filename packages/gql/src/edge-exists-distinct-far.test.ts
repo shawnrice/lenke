@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { numericEdgeTest } from './executor/edge-exists-distinct.js';
+import { detectEdgeExistsDistinctFar, numericEdgeTest } from './executor/edge-exists-distinct.js';
 import { compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
@@ -151,5 +151,50 @@ describe('item 3506: EQUALITY on the edge (`=` / `<>`) through compareTruth, not
     expect(numericEdgeTest(pred('<>', { kind: 'lit', value: 'x' }), 'e', {})).toBeDefined();
     expect(numericEdgeTest(pred('<', { kind: 'lit', value: 'x' }), 'e', {})).toBeUndefined();
     expect(numericEdgeTest(pred('=', { kind: 'param', name: 'missing' }), 'e', {})).toBeUndefined();
+  });
+});
+
+describe('item 3507: from a LABELLED start, the far ends are collected walking FORWARD', () => {
+  /** The forward arm alone, or `null`: the slot is a `??` chain, so an earlier rung may answer a shape first. */
+  const arm = (text: string) => {
+    const [part] = (parse(text) as never as { parts: readonly { clauses: readonly never[] }[] })
+      .parts;
+    const lin = compileLinear(part) as unknown as { clauses: readonly never[] };
+
+    return detectEdgeExistsDistinctFar(part.clauses, lin.clauses);
+  };
+  const forward = (text: string): boolean => arm(text) !== null;
+
+  for (const text of [
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b) AS c',
+    'MATCH (a:Q)-[e:E]->(b) WHERE b.k = 1 RETURN count(DISTINCT b) AS c',
+    // An INBOUND hop that must differ from its outbound reading on this fixture.
+    'MATCH (a:Q)<-[e:E]-(b) WHERE e.w < 2 RETURN count(DISTINCT b) AS c',
+    'MATCH (a:Q)-[e:E WHERE e.w IS NULL]->(b) RETURN count(DISTINCT b) AS c',
+    'MATCH (a:P)-[e:F]->(b) WHERE e.w = 1 RETURN count(DISTINCT b) AS c',
+  ]) {
+    test(text, () => {
+      expect(forward(text)).toBe(true);
+
+      const want = query(g, oracleOf(text));
+
+      expect(Number(want[0].c)).toBeGreaterThan(0);
+      expect(arm(text)?.(g, {})).toEqual(want);
+      expect(linear(text).chainFoldLevels?.(g, {})).toEqual(want);
+      expect(query(g, text)).toEqual(want);
+    });
+  }
+
+  test('declines (the mirror keeps them): an unlabelled start, a labelled far node, an inline-property start, a start-node WHERE', () => {
+    for (const text of [
+      'MATCH (a)-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b) AS c',
+      // A LABELLED far node: the mirror's start is then that bucket, which measured faster.
+      'MATCH (a:Q)<-[e:E]-(b:Q) WHERE e.w <> 3 RETURN count(DISTINCT b) AS c',
+      'MATCH (a:Q {k: 1})-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b) AS c',
+      'MATCH (a:Q WHERE a.k = 1)-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b) AS c',
+    ]) {
+      expect(`${text} ${forward(text)}`).toBe(`${text} false`);
+      expect(query(g, text)).toEqual(query(g, oracleOf(text)));
+    }
   });
 });

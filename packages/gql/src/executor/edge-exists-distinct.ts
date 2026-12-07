@@ -421,6 +421,88 @@ export const detectEdgeExistsDistinct = (
 };
 
 /** A bare single-row `RETURN count(*)`. */
+/**
+ * Item 3507: `count(DISTINCT <far>)` from a LABELLED start, walked FORWARD: each start in the label bucket, each typed
+ * edge, the far end collected in a `Set` once its edge (or itself) passes the filter. Item 3403's mirror reads the
+ * same answer as the mirrored pattern's distinct starts, which visits EVERY vertex's in-edges and tests the start's
+ * label per edge, so it "gains little" for a labelled start (its own note: 146 -> 136). Forward costs only the bucket's
+ * degree. An unlabelled start, or one with inline properties or a node WHERE, keeps the mirror (both directions then
+ * visit every edge, and the mirror's masks are tuned for it). A LABELLED far node keeps the mirror too: the mirror's
+ * start is then that label's bucket, and forward measured slower there (59-61 -> 79-80 ms). Census M7
+ * `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b)` read 187 ms after item 3506.
+ *
+ * The filter is `filterOf`'s: it reads only the edge or only the far node and cannot raise, so a far end already
+ * collected needs no second test.
+ */
+export const detectEdgeExistsDistinctFar = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const shape = onePatternMatchReturn(clauses, compiled);
+  const pattern = shape?.m.patterns[0];
+  const segment = pattern === undefined ? undefined : segmentOf(pattern);
+  const start = pattern?.start;
+
+  if (
+    shape === null ||
+    segment === undefined ||
+    start?.label?.kind !== 'label' ||
+    (start.properties?.length ?? 0) > 0 ||
+    start.where !== undefined ||
+    segment.z.variable === undefined ||
+    segment.z.label !== undefined
+  ) {
+    return null;
+  }
+
+  const { m, ret, cret } = shape;
+  const pred = filterOf(m.where, segment.rel.where, segment.r, segment.z.variable);
+
+  if (pred === undefined || !countsDistinctStart(ret.projection, segment.z.variable)) {
+    return null;
+  }
+
+  const { rel, types } = segment;
+  const test = compileExpr(pred);
+  const label = start.label.name;
+  const out = rel.direction === 'out';
+  const [{ name }] = cret.projection.items;
+
+  return (graph, params) => {
+    const binding = new Map<string, unknown>();
+    const env = { binding, params, graph };
+    const bound = boundVar(pred, segment);
+    const fast = numericEdgeTest(pred, bound.name, params);
+    const seen = new Set<Vertex>();
+
+    for (const v of graph.verticesByLabel.get(label) ?? []) {
+      for (const e of edgesOfTypes(out ? v.adjFrom : v.adjTo, types)) {
+        const w = out ? e.to : e.from;
+
+        if (seen.has(w)) {
+          continue;
+        }
+
+        const subject = bound.far ? w : e;
+        let kept: boolean;
+
+        if (fast === undefined) {
+          binding.set(bound.name, subject);
+          kept = test(env) === true;
+        } else {
+          kept = fast(subject);
+        }
+
+        if (kept) {
+          seen.add(w);
+        }
+      }
+    }
+
+    return [{ [name]: seen.size }];
+  };
+};
+
 const countsStar = (projection: Shape['ret']['projection']): boolean => {
   const [item] = projection.items;
   const e = item?.expr;

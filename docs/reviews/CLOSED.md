@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3507: SHIPPED (~3x, TS GQL) — `count(DISTINCT <far>)` over an edge-filtered hop from a LABELLED start with an UNLABELLED far node walks FORWARD over the start bucket, collecting passing far ends in a `Set` (`detectEdgeExistsDistinctFar`, `edge-exists-distinct.ts`, ahead of item 3403's mirror in the `chainFoldLevels` slot). Census M7 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b)` 190-191 ms -> 63-64 (279 before item 3506), and `WHERE e.w < 2` 175 -> 66-67, at 200,000 vertices / fanout 8; identical counts. The lead item 3506 recorded
+
+### WHY FORWARD, AND WHERE NOT
+
+Item 3403 answers a far-side distinct count as the MIRRORED pattern's distinct starts. That visits every vertex's
+in-edges and tests the original start's label per edge, and its own entry records that the labelled-start variant
+"gains little" (146 -> 136). Walking forward costs only the start bucket's degree: each start's typed edges, the far
+end added to a `Set` once its edge (or the far node) passes `filterOf`'s filter. The filter reads only the edge or
+only the far node and cannot raise, so an already-collected far end skips its test. The filter closure is the
+compiled one or `numericEdgeTest` (item 3506).
+
+The arm DECLINES, and the mirror keeps the shape, when:
+
+- the start is unlabelled (both directions visit every edge);
+- the start has inline properties or a node `WHERE`;
+- the far node is LABELLED.
+
+The last decline was found by the A/B. With `(b:Q)` the mirror's start is that label's bucket, and forward measured
+SLOWER there (59-61 -> 79-80). With the decline, the shape is back on the mirror and flat. Its forward far-label test
+then had no reachable use and came out (item 1016).
+
+### TEETH (`edge-exists-distinct-far.test.ts`, 29 tests with its sibling)
+
+Five forward shapes, each run DIRECTLY through the arm, through the slot and through `query` against the read-path
+oracle, each non-vacuous:
+
+- an edge filter;
+- a far-node filter;
+- an inbound hop that must differ from its outbound reading;
+- an inline edge `IS NULL`;
+- a second type.
+
+Running the arm directly matters: the slot is a `??` chain, and an earlier rung answers some shapes first. The
+first round's survivors ("far filter tested on the edge", "direction ignored") came from that. Declines, each still
+answering: an unlabelled start, a labelled far node, an inline-property start, a start-node `WHERE`.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| a labelled far node admitted                 | 1        |
+| the edge tested where the far node should be | 1        |
+| direction ignored                            | 1        |
+| every vertex walked, not the bucket          | 5        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~0.8-1.6, census fixture; both files swapped per arm, asserted by `grep -c detectEdgeExistsDistinctFar rewrites.ts`)
+
+```text
+                                             PRE              POST
+    M7 (a:Q) e.w = 3      (80,008)         191.1 / 190.3     63.9 / 62.7
+    (a:Q) e.w < 2         (123,670)        174.8 / 175.4     66.1 / 66.9
+    (a:Q)->(b:Q) e.w < 2  (mirror, ctl)     60.0 /  59.9     61.4 / 60.3
+    (a) e.w = 3           (mirror, ctl)    128.4 / 129.3    130.4 / 127.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10425 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3506: SHIPPED (~1.5x / ~1.3x, TS GQL) — item 3403's edge-filtered DISTINCT rungs specialize an EQUALITY edge test too (`numericEdgeTest`, `edge-exists-distinct.ts`), through `compareTruth` rather than `===`. Census M7 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b)` 276-283 ms -> 187, and `<> 3` 227-240 -> 177-181, at 200,000 vertices / fanout 8, now level with the `<` filter (170-181); identical counts. Also priced in the same pass: the re-census's other top GQL rows
 
 ### WHY EQUALITY WAS REFUSED, AND WHY THIS FORM IS EXACT
@@ -139704,7 +139760,7 @@ conjunct becomes a far-node filter there, which item 3337's rung already takes. 
 the rest (a bare far node, which is now the original start; the filter's raise and variable rules).
 
 The labelled-start variant `(a:Q)-…-(b)` gains little, 146-148 -> 136-137. In the mirror, `a:Q` is a far LABEL tested
-per edge.
+per edge. **(Taken forward at item 3507: 66 for an unlabelled far node.)**
 
 ### TEETH (`edge-exists-distinct-far.test.ts`, new, 7 tests)
 

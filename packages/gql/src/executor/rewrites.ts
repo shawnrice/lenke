@@ -110,7 +110,7 @@ import { detectCountShortcut } from './count-shortcut.js';
 import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
 import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
 import { detectEdgeExistsCount } from './edge-exists-distinct.js';
-import { detectEdgeExistsDistinct } from './edge-exists-distinct.js';
+import { detectEdgeExistsDistinct, detectEdgeExistsDistinctFar } from './edge-exists-distinct.js';
 import {
   detectEdgeFilteredGroupedAggregate,
   detectEdgeFilteredGroupedCount,
@@ -4337,6 +4337,8 @@ const chainFoldLevelsOf = (fast: readonly Clause[], clauses: readonly CClause[])
   detectChainMiddleFold(fast, clauses) ??
   // Item 3012: several far-node aggregates in one RETURN, over one walk; item 3190: a short trail's `sum(b.k)`.
   laterChainFolds(fast, clauses) ??
+  // Item 3507: from a LABELLED start, walked forward over the bucket (the mirror tests that label per in-edge).
+  detectEdgeExistsDistinctFar(fast, clauses) ??
   // Item 3403: `count(DISTINCT <far>)` is the mirrored pattern's `count(DISTINCT <start>)`.
   mirroredEdgeExistsDistinct(fast);
 
