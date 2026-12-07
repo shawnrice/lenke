@@ -134151,6 +134151,78 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3564: SHIPPED (~2.3x, MEMORY 1.2M -> ~1,000 objects, TS Gremlin; census BC9, a ROUTE gap behind a start filter) — `edgeFilteredHopValues` admits a run of vertex filters between `V()` and `outE`/`inE`. Census BC9 `V().hasLabel(Q).outE(E).order().by(w, desc).limit(5).values(w)` 128-131 ms -> 54-56 (1,201,069 -> 1,016 objects); the `values(w).order().limit(5)` spelling likewise; the full projection `hasLabel(Q).outE(E).values(w)` 140-143 -> 97-101 ms (1.67M -> 268k objects); the unlabelled control flat
+
+### WHY IT WAS A ROUTE GAP, NOT A SPELLING GAP
+
+All three spellings of the page cost the same before (BC9, the adjacent `order…values…limit`, and `values…order…limit`:
+~128 ms / 1.2M objects each). Deleting `hasLabel(Q)` sent the page to this rung at 41-44 ms and 946 objects over 1.6M
+edges: 27 ns per edge, against 240 ns per edge with the filter over 533k. The rung required the edge step at position 1.
+The vertex-hop sibling (`startFilteredHopValues`, item 1534) already admits a start run, and the edge twin never did.
+
+### THE CHANGE
+
+- **Admission** is `collectVertexFilters`, exported from `count-shortcut.ts` and shared with the vertex sibling. A
+  seekable `has` therefore still defers to the index seed: the test pins that an indexed `has(k, 1)` start does not take
+  this route.
+- **The gates** are `compileGates`/`survives`, again the sibling's.
+- **The bucket walk** (`run`'s iterator, `drain`, `count`) iterates `startsOf`: `graph.vertices` when nothing filters,
+  otherwise the passing vertices gathered once into an array. The three loop bodies are unchanged.
+- **The flat cursor.** It gets a twin, `startFilteredFlatCursor`, and only the twin reads the start filter.
+  - `edgeFlatFor` lays each start's bucket out as one contiguous run in `graph.vertices` order, so the start is tested
+    once per RUN: the last start and its verdict are kept.
+  - `drain` and `count` keep their flat loops for the unfiltered case only (`flatWalk`).
+- **A first cut gave the filtered case no cursor at all.** It dropped the page to 109 ms but left 734k objects, because
+  the top-k consumer pulled the bucket generator once per value. The cursor took it to ~1,000.
+
+### TEETH (`edge-start-filtered.test.ts`, 9 tests)
+
+Eight spellings are compared ORDERED against the same traversal with an `identity()` between the start filter and the
+edge step, which declines the rung. Each runs three times on one graph, so the first-ask bucket walk and the second-ask
+flat cursor are both checked. The spellings:
+
+- `hasLabel` with `outE` and `values`;
+- `has` with `inE`;
+- two start filters plus an edge `has`;
+- the BC9 page;
+- `values().order().limit()`;
+- the edge `id()`;
+- a move to `inV().values(n)`;
+- `count()`.
+
+The fixture interleaves passing and failing starts, has edges missing `w`, self-loops, and a second edge type. One
+route test reads `startFilteredEdgeWalksForTest`, and also covers the indexed-start decline.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the cursor ignores the start verdict     | 2        |
+| the cursor's memo is never refreshed     | 2        |
+| the cursor tests the far end             | 2        |
+| `startsOf` ignores the gates             | 4        |
+| `drain`/`count` flat loops ignore starts | 4        |
+| lead filters not collected               | 7        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects after a forced GC, median of 5 after 3 warm-ups, two rounds alternated, load ~2.4; the arm asserted by `grep -c startFilteredFlatCursor`)
+
+Fixture: 200,000 vertices with `Q` on a third, 1.6M `E` edges, 1 in 9 missing `w`.
+
+```text
+            BC9 page            values page         LABV full list       NOLAB (control)
+    POST   56.2 /  1,016       52.7 /    987       100.5 /   267,581      41.6 / 947
+    PRE   130.0 / 1,201,069   128.4 / 1,201,040    140.8 / 1,667,593      36.8 / 946
+    POST   56.3 /  1,016       54.7 /    988        97.2 /   267,580      39.4 / 950
+    PRE   130.8 / 1,201,069   132.7 / 1,201,040    142.9 / 1,667,594      43.2 / 949
+```
+
+OPEN:
+
+- The unfiltered `V().outE(E).values(w)` with NO trailing step (length 3) still declines the rung's `steps.length < 4`
+  guard: 325 ms and 5.1M objects in this probe. That is a separate item.
+- The `LABV` full list's 268k objects are the eager bucket walk's per-start `Set` iterators.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10937 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3563: SHIPPED (~1.3-1.6x, MEMORY 1.07M -> 268k objects, TS Gremlin; census BC5, an EQUIVALENT-SPELLING gap) — `project(…).order().by(select(k) [, dir])` normalizes to `project(…).order().by(k [, dir])` (`normalizeOrderBySelectKey`, new `order-by-select-key.ts`, innermost in `normalizePlanForRun`) when `k` is one of the project's keys and no `as(k)` names a path position. Census BC5 `V().hasLabel(Q).project(n, d).by(n).by(out().count()).order().by(select(d), desc).limit(5)` 26.7-28.5 ms -> 16.9-18.0 (1,067,658 -> 267,706 objects), now the cost of the hand-written `order().by('d', desc)` (16.9-18.5); the ascending and `select(n)` spellings likewise; the same pages
 
 ### WHY IT IS THE SAME KEY (probed)
@@ -134622,7 +134694,7 @@ missing `k`. The first groupCount yields ~8,000 values, crossing `CURSOR_CHUNK`.
 | --------------------------------------------------------------- | -------- | -------------------------- | ------------------------ |
 | BC14 `hasLabel(Q).map(out().values(n).max()).sum()`             | 218      | 2.7M                       | ~~OPEN~~ TAKEN item 3555 |
 | BC20 `outE().has(w, 4).inV().values(k).groupCount()`            | 165      | 256k (`Set Iterator` 200k) | TAKEN here               |
-| BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | OPEN                     |
+| BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | ~~OPEN~~ TAKEN item 3564 |
 | BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | ~~OPEN~~ TAKEN item 3558 |
 | BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | ~~OPEN~~ TAKEN item 3563 |
 | BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |                          |

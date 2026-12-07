@@ -1,10 +1,17 @@
-import type { Edge, Graph } from '@lenke/core';
+import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { collectVertexFilters } from './count-shortcut.js';
 import { edgeFlatFor } from './edge-flat.js';
 import type { HopValues, HopWalk } from './hop-values.js';
 import { seenBefore } from './second-ask.js';
+import {
+  compileGates,
+  type Gate,
+  isVertexFilterStep,
+  survives,
+} from './start-filtered-hop-values.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
 
 /**
@@ -61,6 +68,25 @@ import { CURSOR_CHUNK } from './walk-cursor.js';
  * already is.
  */
 let unfilteredEdgeWalks = 0;
+let startFilteredEdgeWalks = 0;
+
+/** How many walks were admitted with a START filter before the edge step: a test's evidence of the route (item 3564). */
+export const startFilteredEdgeWalksForTest = (): number => startFilteredEdgeWalks;
+
+/**
+ * Item 3564: the vertex filters between `V()` and the edge step (`V().hasLabel(Q).outE(E)…`), admitted by
+ * `collectVertexFilters` — the SAME judgement the vertex-hop sibling uses, so a seekable `has` still defers to the index
+ * seed (`seekWorthTaking`) instead of this scan. `undefined` declines; an empty run is `[]`, no filter.
+ */
+const leadGates = (steps: readonly Step[], hopAt: number, graph: Graph): Gate[] | undefined => {
+  if (hopAt === 1) {
+    return [];
+  }
+
+  const filters = collectVertexFilters(steps.slice(1, hopAt), graph);
+
+  return filters === undefined ? undefined : compileGates(filters);
+};
 
 /** How many UNFILTERED edge-valued walks were admitted: a test's evidence of the route (item 3554). */
 export const unfilteredEdgeWalksForTest = (): number => unfilteredEdgeWalks;
@@ -74,7 +100,17 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
     return undefined;
   }
 
-  const [source, hop] = steps;
+  const [source] = steps;
+  // Item 3564: the edge step after a run of vertex filters, which this rung used to require at position 1 — so census
+  // BC9 `V().hasLabel(Q).outE(E).order().by(w, desc).limit(5).values(w)` ran the traverser pipeline at 128 ms and 1.2M
+  // objects over 533k edges, where the unlabelled spelling rode this walk at 44 ms over 1.6M.
+  let hopAt = 1;
+
+  while (hopAt < steps.length && isVertexFilterStep(steps[hopAt])) {
+    hopAt += 1;
+  }
+
+  const hop = steps[hopAt];
 
   // `V(id, …)` enumerates a given set, not the whole graph — the same bound every values rung has.
   if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0) {
@@ -83,13 +119,19 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
 
   // ONE named type. An untyped `outE()` walks every bucket and a multi-type one has to dedupe an
   // edge carrying two of the named types (`iterLabeled`'s `seen` set) — both are other walks.
-  if ((hop.kind !== 'outE' && hop.kind !== 'inE') || hop.labels.length !== 1) {
+  if (hop === undefined || (hop.kind !== 'outE' && hop.kind !== 'inE') || hop.labels.length !== 1) {
+    return undefined;
+  }
+
+  const starts = leadGates(steps, hopAt, graph);
+
+  if (starts === undefined) {
     return undefined;
   }
 
   // The `has` run between the edge step and the vertex move. One or more; a `hasLabel`/`hasId`/
   // `hasKey` ends the run and will fail the move check below, which declines the plan.
-  let at = 2;
+  let at = hopAt + 1;
 
   while (at < steps.length && steps[at].kind === 'has') {
     at += 1;
@@ -104,11 +146,15 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
   // The `inV` / `outV` decline is a SURVIVOR by item 1016's rule: `hopValuesShortcut` sits earlier in the chain and
   // answers that shape first, so dropping the decline moved no answer. It stays as one comparison per plan that keeps
   // the precedence true if the chain is ever reordered.
-  if (at === 2 && move?.kind === (hop.kind === 'outE' ? 'inV' : 'outV')) {
+  if (
+    at === hopAt + 1 &&
+    move?.kind === (hop.kind === 'outE' ? 'inV' : 'outV') &&
+    starts.length === 0
+  ) {
     return undefined;
   }
 
-  if (at === 2) {
+  if (at === hopAt + 1) {
     unfilteredEdgeWalks += 1;
   }
 
@@ -147,7 +193,7 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
     return undefined;
   }
 
-  const edgeTest = compileEdgeTests(steps.slice(2, at));
+  const edgeTest = compileEdgeTests(steps.slice(hopAt + 1, at));
   const [type] = hop.labels;
   const { pick, drops } = picked;
 
@@ -160,12 +206,18 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
    * sharing it here would mark `>E` as seen and arm each of THEIR builds on its own first ask —
    * the 1.64x first-query regression the policy exists to prevent. See `second-ask.ts`.
    */
+  // With a START filter (item 3564) only the CURSOR reads the flat array, through `startFilteredFlatCursor`; `drain` and
+  // `count` take the bucket walk over the passing starts (`flatWalk` below), so their flat loops stay unfiltered.
   const flat = seenBefore(graph, outward, type, 'e');
+
+  if (starts.length > 0) {
+    startFilteredEdgeWalks += 1;
+  }
 
   return {
     // `consumed` rather than `proj === undefined`: an unconsumed terminal must stay in `rest`.
     rest: steps.slice(projAt + (picked.consumed ? 1 : 0)),
-    values: walk(graph, { type, outward, edgeTest, pick, drops, flat }),
+    values: walk(graph, { type, outward, edgeTest, pick, drops, flat, starts }),
   };
 };
 
@@ -327,6 +379,29 @@ type WalkSpec = {
    * reads it, which is why there is no generator twin of the flat pass.
    */
   readonly flat: boolean;
+  /** Item 3564: the start-vertex gates, in written order; empty when the plan has none. */
+  readonly starts: readonly Gate[];
+};
+
+/**
+ * The vertices the walk starts from (item 3564): `graph.vertices` itself when nothing filters, otherwise the passing
+ * vertices IN THAT ORDER, gathered once per walk into a plain array so the three loops below stay the same `for…of`
+ * over an iterable and the per-start test runs once per vertex, never per edge.
+ */
+const startsOf = (graph: Graph, spec: WalkSpec): Iterable<Vertex> => {
+  if (spec.starts.length === 0) {
+    return graph.vertices;
+  }
+
+  const kept: Vertex[] = [];
+
+  for (const v of graph.vertices) {
+    if (survives(v, spec.starts)) {
+      kept.push(v);
+    }
+  }
+
+  return kept;
 };
 
 /**
@@ -434,7 +509,7 @@ const walkCount = (graph: Graph, spec: WalkSpec): number => {
   const { type, outward, edgeTest, pick, drops } = spec;
   let n = 0;
 
-  if (spec.flat) {
+  if (flatWalk(spec)) {
     for (const edge of edgeFlatFor(graph, outward, type)) {
       if (edgeTest(edge) && (!drops || pick(edge) !== undefined)) {
         n += 1;
@@ -444,7 +519,7 @@ const walkCount = (graph: Graph, spec: WalkSpec): number => {
     return n;
   }
 
-  for (const v of graph.vertices) {
+  for (const v of startsOf(graph, spec)) {
     const bucket = outward ? v.adjFrom?.get(type) : v.adjTo?.get(type);
 
     if (bucket === undefined) {
@@ -498,11 +573,57 @@ const flatCursor = (graph: Graph, spec: WalkSpec): ((buf: unknown[]) => number) 
   };
 };
 
+/**
+ * Item 3564: `flatCursor` with the START filter. `edgeFlatFor` lays each start's bucket out as one contiguous run in
+ * `graph.vertices` order (`edge-flat.ts`), so the start is tested once per RUN — the last start seen and its verdict are
+ * kept — and a failing start's run is skipped edge by edge without a call. The values arrive in the bucket walk's order
+ * over the passing starts, which is `startsOf`'s. Census BC9 made 734k objects pulling the bucket generator instead.
+ */
+const startFilteredFlatCursor = (graph: Graph, spec: WalkSpec): ((buf: unknown[]) => number) => {
+  const { type, outward, edgeTest, pick, drops, starts } = spec;
+  const flat = edgeFlatFor(graph, outward, type);
+  let at = 0;
+  let last: Vertex | undefined;
+  let pass = false;
+
+  return (buf) => {
+    let m = 0;
+
+    while (at < flat.length && m < CURSOR_CHUNK) {
+      const edge = flat[at];
+      const start = outward ? edge.from : edge.to;
+
+      at += 1;
+
+      if (start !== last) {
+        last = start;
+        pass = survives(start, starts);
+      }
+
+      if (!pass || !edgeTest(edge)) {
+        continue;
+      }
+
+      const value = pick(edge);
+
+      if (!drops || value !== undefined) {
+        buf[m] = value;
+        m += 1;
+      }
+    }
+
+    return m;
+  };
+};
+
+/** The flat loops in `drain` and `count` serve only an UNFILTERED start (item 3564); a filtered one walks buckets. */
+const flatWalk = (spec: WalkSpec): boolean => spec.flat && spec.starts.length === 0;
+
 const walk = (graph: Graph, spec: WalkSpec): HopWalk => ({
   *[Symbol.iterator]() {
     const { type, outward, edgeTest, pick, drops } = spec;
 
-    for (const v of graph.vertices) {
+    for (const v of startsOf(graph, spec)) {
       const bucket = outward ? v.adjFrom?.get(type) : v.adjTo?.get(type);
 
       if (bucket === undefined) {
@@ -542,20 +663,23 @@ const walk = (graph: Graph, spec: WalkSpec): HopWalk => ({
   // THE COUNTING FAST PATH (item 2063), read by `countProjectedWalk` when a residual is only a
   // `count()`. It never replaces the iterable or the drain — `hop-values.ts`'s rule.
   count: () => walkCount(graph, spec),
-  cursor: spec.flat ? () => flatCursor(graph, spec) : undefined,
+  cursor: spec.flat
+    ? () =>
+        spec.starts.length === 0 ? flatCursor(graph, spec) : startFilteredFlatCursor(graph, spec)
+    : undefined,
   drain() {
     /*
      * THE ROUTE CHOICE IS MADE ONCE, HERE, OUTSIDE THE LOOP — not per vertex and not per edge.
      * `spec.flat` was decided by the second-ask policy when the plan was admitted.
      */
-    if (spec.flat) {
+    if (flatWalk(spec)) {
       return flatDrain(graph, spec);
     }
 
     const { type, outward, edgeTest, pick, drops } = spec;
     const out: unknown[] = [];
 
-    for (const v of graph.vertices) {
+    for (const v of startsOf(graph, spec)) {
       const bucket = outward ? v.adjFrom?.get(type) : v.adjTo?.get(type);
 
       if (bucket === undefined) {
