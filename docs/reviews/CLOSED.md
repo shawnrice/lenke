@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3491: SHIPPED (MEMORY ~250x / ~630x fewer objects, time flat, TS Gremlin) — item 3485's edge-label `groupCount` (`edgeLabelGroupCount`) makes its bucket-adding closure ONCE per query, not once per start, and an unlabelled hop reads its label map with `Map.forEach`, not `[label, bucket]` entries. `hasLabel(Q).bothE(E).groupCount().by(T.label)` 133,859 -> 526 objects per query; the unlabelled `bothE()` twin 333,862 -> 526. Time is unchanged (33-35 ms, and 51-54), at 200,000 vertices / fanout 8, answers identical
+
+### THE CHANGE
+
+Item 3489's allocation census listed this row at 134k objects, 133k of them `Function`: `add1` was declared inside `add`,
+which runs per start and per direction. It is now `addBucket`, declared once per query with the `(value, key)` parameter
+order that `Map.forEach` passes. The unlabelled branch calls `byLabel.forEach(addBucket)`, so it no longer allocates an
+entry array per bucket, the 200k the unlabelled twin added. The labelled branch calls it directly.
+
+### TEETH
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| the unlabelled branch counting nothing | 3 of 6   |
+
+The rest of the route is unchanged.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.6-1.7; the arm asserted by `grep -c "Item 3491"`)
+
+```text
+              TYPED (ms / objects)   ALL (bothE())
+    PRE      35.4 / 133,859         52.7 / 333,862
+    POST     33.1 /     526         54.0 /     526
+    PRE      34.0 / 133,859         50.9 / 333,862
+    POST     33.4 /     526         53.0 /     526
+```
+
+The harness's control row (a plain count) crashed in the harness's own printing of a non-Map result, so it is not a
+reading. The time columns are themselves flat, so they serve as the check that nothing else moved.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10368 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3490: SHIPPED (MEMORY ~20x fewer objects, and ~1.25x faster, TS GQL) — the bounded-WALK per-source frontier (`perSourceWalkCount`, items 1978 / 3462) iterates its `Map` by KEYS with a `get`, not by `[key, value]` entries. A gated `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN sum(b.n)` 834,316 -> 41,653 objects per query and 95-97 ms -> 76-78; the gated `count(*)` the same objects, 46-49 -> 42, at 200,000 vertices / fanout 8, answers identical
 
 ### THE CHANGE

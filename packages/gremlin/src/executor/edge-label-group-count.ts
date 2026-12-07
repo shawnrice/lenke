@@ -45,26 +45,25 @@ export const edgeLabelGroupCount = (plan: Plan, graph: Graph): Map<string, numbe
   const out = hop.kind !== 'inE';
   const inn = hop.kind !== 'outE';
   const counts = new Map<string, number>();
+  // No `size > 0` test: the store DELETES a label bucket when it empties (item 492's note on `deIndexEdgeLabel`), so a
+  // present bucket emits at least one edge; the test survived its mutant (item 1016).
+  // Item 3491: ONE closure per query, in `Map.forEach`'s `(value, key)` order. A closure made per start was 133k
+  // `Function`s a query, and `for (const [label, bucket] of byLabel)` an entry array per bucket.
+  const addBucket = (bucket: Set<Edge> | undefined, label: string): void => {
+    if (bucket !== undefined) {
+      counts.set(label, (counts.get(label) ?? 0) + bucket.size);
+    }
+  };
   const add = (byLabel: Map<string, Set<Edge>> | undefined): void => {
     if (byLabel === undefined) {
       return;
     }
 
-    // No `size > 0` test: the store DELETES a label bucket when it empties (item 492's note on `deIndexEdgeLabel`), so a
-    // present bucket emits at least one edge; the test survived its mutant (item 1016).
-    const add1 = (label: string, bucket: Set<Edge> | undefined): void => {
-      if (bucket !== undefined) {
-        counts.set(label, (counts.get(label) ?? 0) + bucket.size);
-      }
-    };
-
     if (labels.length === 0) {
-      for (const [label, bucket] of byLabel) {
-        add1(label, bucket);
-      }
+      byLabel.forEach(addBucket);
     } else {
       for (const label of labels) {
-        add1(label, byLabel.get(label));
+        addBucket(byLabel.get(label), label);
       }
     }
   };
