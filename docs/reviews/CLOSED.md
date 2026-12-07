@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3541: SHIPPED (~3-10x, MEMORY 4-12.6M -> ~470 objects, TS GQL) — item 3136's relationship-keyed aggregate (`detectEndKeyedEdgeAggregate`, `edge-key-grouped.ts`) admits an ARGUMENT that reads the relationship too: `MATCH ()-[e:E]->() RETURN e.x AS w, sum(e.w) AS c` 346-356 ms -> 34-41 (12.6M -> 470 objects), `max(e.w)` 344-349 -> 46, and the labelled `(a:Q)-[e:E]->(b) … avg(e.w)` 141-150 -> 52-54 (4.2M -> 469), at 600k `E` edges; the same groups. Also: the census of item 3540's "window-refusal family" found NO paging cliff, and the reason is recorded below
+
+### WHAT THE FAMILY CENSUS FOUND
+
+Item 3540 listed ~20 aggregate rungs that refuse `proj.limit` and proposed one window-stripping wrapper for them.
+**That wrapper already exists**: `groupedSortedOrPaged` (`rewrites.ts`) wraps every rung in the `chainGroupedFoldLevels`
+slot. The census measured eleven grouped shapes, each unpaged and as `ORDER BY c DESC LIMIT 5`, and every pair read the
+same. `groupedNodeAggregate` sat OUTSIDE that wrapper, which is why item 3540 was a real 6x cliff. Item 3540's OPEN
+line is corrected.
+
+The census found two shapes slow in BOTH spellings, 14x their siblings:
+
+- `RETURN e.x AS w, sum(e.w)`, taken here;
+- a `WHERE` on the edge, `(a)-[e:E]->(b) WHERE e.w > 1 RETURN e.x AS w, count(*)` at 341 ms and 11M objects. OPEN:
+  `edgeHopOf` declines any `WHERE`.
+
+### THE CHANGE
+
+`keyOnRel` admitted a relationship key only with an END argument. It now also admits an argument reading the
+relationship (`argOnRel`).
+
+The `keyOnRel` arm's `binding.set(argVar, end)` then briefly binds the edge's name to an end vertex. The
+unconditional `binding.set(hop.relVar, edge)` before the argument is read restores it. A guard skipping that set
+SURVIVED its mutant, so by item 1016's rule it was removed, and the comment names the restore it relies on.
+
+- Streaming `sum` / `avg` / `count` and the list-buffered `min` / `max` are item 3039's existing code.
+- So is the run-time decline on a non-number `sum` argument (a string: pinned).
+
+### TEETH (`edge-key-rel-arg.test.ts`, 10 tests)
+
+Eight shapes are compared as multisets against a `WITH a, e, b, abs(1) AS one` general-path oracle: `sum`, `avg`,
+`min`, `max` (item order swapped), `count(e.w)`, a computed key on a labelled start, `<-` with a labelled far end on
+`F`, and the key and argument properties swapped. The fixture has null and missing arguments, a self-loop and a
+multi-label edge. Also covered: a STRING argument (the run-time decline answering like the oracle) and a slot pin,
+including the paged spelling.
+
+| Mutant (with `edge-key-grouped.test.ts`)       | Failures             |
+| ---------------------------------------------- | -------------------- |
+| the rel argument not admitted                  | 1 (the slot pin)     |
+| the edge restore dropped                       | 9                    |
+| a guard skipping the end bind (before removal) | 0, SURVIVOR: removed |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load ~2.0-2.7; the arm asserted by `grep -c argOnRel`)
+
+`ctl` is item 2992's `count(*)`; `ctl2` is item 3136's end-argument mirror, the same function.
+
+```text
+            SUM (ms / objects)    MAX                  AVGQ                ctl          ctl2
+    PRE   355.8 / 12,600,949    348.8 / 12,600,911   141.3 / 4,200,948   23.0 / 408   96.8 / 469
+    POST   33.6 /        470     46.1 /        541    51.8 /       469   24.2 / 408  114.9 / 469
+    PRE   346.4 / 12,600,942    344.3 / 12,600,911   150.1 / 4,200,947   23.1 / 408  106.3 / 469
+    POST   41.0 /        469     45.6 /        542    53.9 /       469   23.4 / 408  106.7 / 469
+```
+
+`ctl2` read +19% in round 1 and +0.4% in round 2, against PRE's own 97-106 spread. It is within this row's range, and
+not claimed as flat beyond that.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10991 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3540: SHIPPED (~4.5-9x, MEMORY 1-3M -> under 1k objects, TS GQL) — `detectGroupedNodeAggregate` (`node-scan.ts`) ADMITS a `SKIP` / `LIMIT` (literal, or a `$param` `LIMIT`), applied to the finished group rows after its sort. It declined any window ("paging is the tally's business", items 190 / 199), so census cA16 `MATCH (n:P) RETURN n.k AS k, min(n.n) AS m ORDER BY m DESC LIMIT 5` ran the general path: 52-54 ms -> 8.7-12.6 (3.0M -> 780 objects); `ORDER BY k LIMIT 5` 53 -> 9.2 (3.0M -> 781); `n.k, sum(n.n), count(*) ORDER BY s DESC SKIP 2 LIMIT 5` on `:Q` 36-42 -> 4.1-5.4 (1.0M -> 972), at 200,000 vertices; the same rows. The unwindowed sort (`ctl`) flat. Item 2617's pin MOVED (see below)
 
 ### WHY A WINDOW COSTS NOTHING HERE
@@ -134202,7 +134262,7 @@ compared directly.)
     POST  12.6 /       782        9.2 /       780      5.4 /       972      9.2 / 779
 ```
 
-OPEN, A FAMILY: about twenty other aggregate rungs refuse `proj.limit !== undefined` the same way. Among them are
+~~OPEN, A FAMILY~~ CORRECTED by item 3541 (they are already wrapped by `groupedSortedOrPaged`; no paging cliff measured): about twenty other aggregate rungs refuse `proj.limit !== undefined` the same way. Among them are
 `edge-hop-aggregate`, `edge-key-grouped` ×2, `edge-sum-distributed`, `closed-chain-sum`, `chain-multi-far-fold`,
 `edge-filtered-grouped-count` and eight sites in `chain-fold-levels`. Each one that groups is the same 5-6x cliff on a
 paged spelling. The candidate is one wrapper: strip the window and its sort, run the rung, then sort and slice its

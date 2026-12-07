@@ -301,7 +301,13 @@ export const detectEndKeyedEdgeAggregate = (
   // Item 3136: the MIRROR shape too — keyed by the RELATIONSHIP, aggregating an END
   // (`RETURN r.w AS w, sum(z.n) AS s`, 761 ms on the general path at 200,000 nodes / fanout 8). The key is then a
   // function of the edge, computed per edge (no per-vertex key cache); the argument reads the bound end.
-  const keyOnRel = keyVar === hop.relVar && isEnd(argVar);
+  // Item 3541: and an argument reading the RELATIONSHIP too (`RETURN e.x AS w, sum(e.w) AS c`), which took the
+  // general path at 343 ms and 12.6M objects against the `count(*)` twin's 24 ms. Nothing then reads an end. The
+  // `keyOnRel` arm's `binding.set(argVar, end)` then binds the EDGE's name to an end vertex for an instant: the
+  // unconditional `binding.set(hop.relVar, edge)` before the argument is read restores it. A guard skipping that set
+  // survived its mutant (item 1016), so it is not there.
+  const argOnRel = argVar === hop.relVar;
+  const keyOnRel = keyVar === hop.relVar && (isEnd(argVar) || argOnRel);
   const onStart = keyOnRel ? argVar === hop.startVar : keyVar === hop.startVar;
 
   if (
