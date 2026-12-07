@@ -27,7 +27,16 @@ const isHop = (s: Step | undefined): s is HopStep =>
  * One segment of the chain as its hop ALTERNATIVES: a single hop, or a `union` whose every branch is exactly one
  * hop. `undefined` for anything else.
  */
-const alternativesOf = (step: Step): readonly HopStep[] | undefined => {
+/**
+ * Item 3505: a union branch may also be a vertex GATE (`where(outE())`, `has(k)`, …): it keeps the frontier vertex itself
+ * when the gate holds, so as a set it contributes `frontier[v] && gate(v)`.
+ */
+type Alternative = HopStep | ((v: Vertex) => boolean);
+
+const hopOrGate = (step: Step): Alternative | undefined =>
+  isHop(step) ? step : vertexGateOf(step);
+
+const alternativesOf = (step: Step): readonly Alternative[] | undefined => {
   if (isHop(step)) {
     return [step];
   }
@@ -36,19 +45,20 @@ const alternativesOf = (step: Step): readonly HopStep[] | undefined => {
     return undefined;
   }
 
-  const hops: HopStep[] = [];
+  const alternatives: Alternative[] = [];
 
   for (const plan of step.plans) {
     const [only, ...rest] = plan.steps;
+    const alternative = rest.length > 0 || only === undefined ? undefined : hopOrGate(only);
 
-    if (rest.length > 0 || !isHop(only)) {
+    if (alternative === undefined) {
       return undefined;
     }
 
-    hops.push(only);
+    alternatives.push(alternative);
   }
 
-  return hops;
+  return alternatives;
 };
 
 /** The slot tables one hop reads: `both` is the out table and the in table. */
@@ -97,7 +107,7 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   }
 
   const label = labeled ? maybeLabel.labels[0] : undefined;
-  const segments: (readonly HopStep[])[] = [];
+  const segments: (readonly Alternative[])[] = [];
   // Item 3340: vertex GATES (`has`, `hasKey`, `hasNot`, `hasLabel`, item 3225's `vertexGateOf`) after a segment mask
   // that level's frontier: a traverser on a failing vertex is dropped, so the vertex leaves the reached SET.
   const gates: Gate[][] = [];
@@ -142,9 +152,11 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
     return undefined;
   }
 
-  const { vtx } = chainCsrFor(graph, true, segments[0][0].labels);
+  // The vertex ORDER is the graph's, whichever table supplies it; the first hop's labels pick a table already built.
+  const firstHop = segments.flat().find((a): a is HopStep => typeof a !== 'function');
+  const { vtx } = chainCsrFor(graph, true, firstHop?.labels ?? []);
   const n = vtx.length;
-  let frontier = new Uint8Array(n);
+  let frontier: Uint8Array = new Uint8Array(n);
 
   for (let v = 0; v < n; v += 1) {
     frontier[v] =
@@ -154,16 +166,8 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   }
 
   for (const [i, alternatives] of segments.entries()) {
-    const next = new Uint8Array(n);
-
-    for (const hop of alternatives) {
-      for (const table of tablesOf(graph, hop)) {
-        markReached(table, frontier, next);
-      }
-    }
-
-    maskByGates(next, vtx, gates[i]);
-    frontier = next;
+    frontier = stepSegment(graph, alternatives, frontier, vtx);
+    maskByGates(frontier, vtx, gates[i]);
   }
 
   if (map !== undefined) {
@@ -264,6 +268,43 @@ const maskByGates = (next: Uint8Array, vtx: readonly Vertex[], gates: readonly G
 };
 
 /** Mark every slot one table reaches from a frontier member. */
+/** One segment: the union of what each alternative reaches (a hop's neighbours, a gate's passing frontier). */
+const stepSegment = (
+  graph: Graph,
+  alternatives: readonly Alternative[],
+  frontier: Uint8Array,
+  vtx: readonly Vertex[],
+): Uint8Array => {
+  const next = new Uint8Array(frontier.length);
+
+  for (const alternative of alternatives) {
+    if (typeof alternative === 'function') {
+      keepPassing(frontier, next, vtx, alternative);
+      continue;
+    }
+
+    for (const table of tablesOf(graph, alternative)) {
+      markReached(table, frontier, next);
+    }
+  }
+
+  return next;
+};
+
+/** Item 3505: a gate branch keeps each frontier vertex that passes it. */
+const keepPassing = (
+  frontier: Uint8Array,
+  next: Uint8Array,
+  vtx: readonly Vertex[],
+  gate: (v: Vertex) => boolean,
+): void => {
+  for (let v = 0; v < frontier.length; v += 1) {
+    if (frontier[v] === 1 && gate(vtx[v])) {
+      next[v] = 1;
+    }
+  }
+};
+
 const markReached = ({ flat, off, len }: Csr, frontier: Uint8Array, next: Uint8Array): void => {
   for (let v = 0; v < frontier.length; v += 1) {
     if (frontier[v] === 1) {

@@ -28,8 +28,14 @@ import {
   union,
   valueMap,
   values,
+  where,
+  not,
+  outE,
+  inE,
+  bothE,
 } from '../index.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
+import { vertexGateOf } from './walk-count-reduce.js';
 
 const ABSENT = Symbol('absent');
 const K_VALUES: readonly unknown[] = [
@@ -299,5 +305,104 @@ describe('item 3504: <hops>[.dedup()].valueMap(…).dedup().count() counts DISTI
         g,
       ),
     ).toBeUndefined();
+  });
+});
+
+describe('item 3505: a union branch may be a vertex GATE (census X17 `union(where(outE()), out())`)', () => {
+  const mk = (head: unknown[], o: boolean): ReturnType<typeof traversal> =>
+    traversal(
+      V(),
+      ...(head as never[]),
+      ...((o ? [identity()] : []) as never[]),
+      dedupe(),
+      count(),
+    );
+
+  for (const twoLabelEdge of [false, true]) {
+    const g = build(twoLabelEdge);
+
+    for (const [name, head] of [
+      [
+        'union(where(outE()), out())',
+        [union(traversal(where(traversal(outE()))), traversal(out()))],
+      ],
+      [
+        'hasLabel(Q).union(where(inE(E)), out(E))',
+        [hasLabel('Q'), union(traversal(where(traversal(inE('E')))), traversal(out('E')))],
+      ],
+      ['out().union(has(k), in())', [out('E'), union(traversal(has('k')), traversal(inV()))]],
+      [
+        'union(not(bothE(E)), out(E)).out()',
+        [union(traversal(not(traversal(bothE('E')))), traversal(out('E'))), out()],
+      ],
+    ] as const) {
+      test(`${name}${twoLabelEdge ? ' [two-label edge]' : ''}`, () => {
+        expect(reachableDedupCount(mk([...head], false), g)).toBeDefined();
+        expect(reachableDedupCount(mk([...head], true), g)).toBeUndefined();
+
+        const want = toArray(mk([...head], true), g);
+
+        expect(want[0]).toBeGreaterThan(0);
+        expect(toArray(mk([...head], false), g)).toEqual(want);
+      });
+    }
+  }
+
+  test('the gate branch is not vacuous: dropping it changes the count', () => {
+    const g = build(false);
+
+    expect(
+      toArray(mk([union(traversal(where(traversal(outE()))), traversal(out()))], false), g),
+    ).not.toEqual(toArray(mk([out()], false), g));
+  });
+
+  test('declines: an edge step with something after it in the where, a two-step branch', () => {
+    const g = build(false);
+
+    for (const head of [
+      [union(traversal(where(traversal(outE(), has('w')))), traversal(out()))],
+      [union(traversal(has('k'), out()), traversal(out()))],
+    ]) {
+      expect(reachableDedupCount(mk(head, false), g)).toBeUndefined();
+    }
+  });
+});
+
+describe('item 3505: `where(<edge step>)` is the existence of an adjacent edge of that type and side', () => {
+  // `in1` has only an IN edge, `f` only an F edge, `none` no edge, `out1` an E out edge.
+  const g = new Graph();
+
+  for (const id of ['in1', 'f', 'none', 'out1', 'sink']) {
+    g.addVertex({ id, labels: ['P'], properties: {} });
+  }
+
+  g.addEdge({
+    id: 'e1',
+    from: g.getVertexById('out1')!,
+    to: g.getVertexById('in1')!,
+    labels: ['E'],
+    properties: {},
+  });
+  g.addEdge({
+    id: 'e2',
+    from: g.getVertexById('f')!,
+    to: g.getVertexById('sink')!,
+    labels: ['F'],
+    properties: {},
+  });
+
+  const holds = (edgeStep: unknown): string[] => {
+    const gate = vertexGateOf(traversal(where(traversal(edgeStep as never))).steps[0]);
+
+    return ['in1', 'f', 'none', 'out1', 'sink'].filter(
+      (id) => gate?.(g.getVertexById(id)!) === true,
+    );
+  };
+
+  test('outE(E), inE(E), bothE(E) and an untyped outE()', () => {
+    expect(holds(outE('E'))).toEqual(['out1']);
+    expect(holds(inE('E'))).toEqual(['in1']);
+    expect(holds(bothE('E'))).toEqual(['in1', 'out1']);
+    expect(holds(outE())).toEqual(['f', 'out1']);
   });
 });

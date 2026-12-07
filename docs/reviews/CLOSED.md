@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3505: SHIPPED (~13x / ~15x, TS Gremlin) — item 2964's reachable-set count takes a union branch that is a vertex GATE (it keeps the frontier vertex when the gate holds), and item 3481's `where(<hop>)` gate takes a bare EDGE step (`where(outE(T))` is the existence of an adjacent edge, read as `where(out(T))`). Census X17 `V().union(where(outE()), out()).dedup().count()` 460-475 ms -> 36, and `union(where(outE(F)), in(F))` 214-219 -> 14-15, at 200,000 vertices / fanout 8; identical counts. Item 3282's OPEN note on this spelling (402 then) is this
+
+### WHY IT IS THE SAME SET
+
+`union` sends each frontier traverser down every branch. A hop branch reaches the vertex's neighbours. A gate branch
+(`where(…)`, `has(k)`, `not(…)`: `vertexGateOf`'s grammar) yields the vertex itself or nothing. So, as a SET, a gate
+branch contributes `frontier[v] && gate(v)` (`keepPassing`), and `dedup().count()` is the size of the union of what
+the branches reach.
+
+`where(outE(T))` with nothing after the edge step holds exactly when the vertex has an adjacent `T` edge on that
+side, which is `where(out(T))`'s test (`in` for `inE`, both boxes for `bothE`, every bucket untyped).
+
+The CSR's vertex order is the graph's. The first HOP anywhere in the segments picks the table, or all labels when
+every branch is a gate. The segment walk moved into `stepSegment` (`reachableDedupCount` was at the complexity cap).
+
+### TEETH (`reachable-dedup-count.test.ts`, 127 tests; 11 new)
+
+Four shapes on both fixtures, against the `identity()` oracle, each non-vacuous:
+
+- `union(where(outE()), out())`;
+- a labelled start with `where(inE(E))`;
+- `out().union(has(k), in())`;
+- `union(not(bothE(E)), out(E)).out()`.
+
+Plus: dropping the gate branch changes the count. Declines: an edge step with a tail inside the `where`; a two-step
+branch. A DIRECT `vertexGateOf` test on a five-vertex graph (an in-edge only, an F edge only, none, an E out-edge, a
+sink) pins `outE(E)`, `inE(E)`, `bothE(E)` and an untyped `outE()`.
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| a gate branch keeping every frontier vertex     | 6        |
+| a gate branch keeping none                      | 3        |
+| `inE` read as `out`                             | 2        |
+| `bothE` read as `out` (after the direct test)   | 1        |
+| an edge step with a tail admitted               | 1        |
+| the edge labels dropped (after the direct test) | 1        |
+
+The two that needed the direct test survived the reachable fixture: every vertex there has an out-edge and every edge
+carries `E`.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.1-2.2; both files swapped per arm, asserted by `grep -c "Item 3505"`)
+
+`ctl` is item 2964's `union(out(E), in(E)).dedup().count()`.
+
+```text
+              X17       TYPED (where(outE(F)), in(F))   ctl
+    PRE     475.2     213.8                            3.7
+    POST     35.9      15.1                            3.9
+    PRE     460.4     219.3                            3.7
+    POST     36.1      13.8                            4.0
+```
+
+Answers 200,000 / 50,000 / 200,000 in both arms.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10829 / 0; gremlin 10425 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3504: SHIPPED (~12x / ~14x, TS Gremlin) — item 2964's reachable-set count (`reachableDedupCount`) takes a `valueMap(…)` before the final `dedup()` (each reached vertex's generic row, keyed by the same `valueDedupeFilter`) and skips a bare `dedup()` between segments (a set is a set). Census AM10 `out().valueMap(n).dedup().count()` 405-407 ms -> 32-38; `valueMap(k)` 364 -> 24-26, at 200,000 vertices / fanout 8; identical counts. Item 3302 had taken AM10 to 423-446 by deduping elements first
 
 ### WHY MAPS, NOT "DISTINCT VALUES + 1"
@@ -146215,7 +146272,7 @@ There are three paths:
   `dedup()`.
 - The first cut's scan alone read 259 ms, mostly its ~3.2M `Set.add`s.
 
-The spelling `union(where(outE), out).dedup().count()` reads 402, also open.
+The spelling `union(where(outE), out).dedup().count()` reads 402, ~~also open~~ TAKEN item 3505 (36).
 
 ### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
 

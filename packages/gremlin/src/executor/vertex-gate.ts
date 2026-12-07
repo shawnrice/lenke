@@ -27,8 +27,21 @@ export const bare = (step: Step, allowed: readonly string[] = []): boolean =>
  * test). An unlabelled hop reads every bucket. Census AW13 `hasLabel(Q).where(out().has(k, 3)).out().out().count()`
  * read 161 ms: no walk rung took a `where` start gate, so every hop after it ran generically.
  */
+/** Item 3505: a bare EDGE step's vertex-hop twin: an out-edge exists exactly when an out-neighbour does. */
+const EDGE_TO_VERTEX: Readonly<Record<string, 'out' | 'in' | 'both'>> = {
+  outE: 'out',
+  inE: 'in',
+  bothE: 'both',
+};
+
 const hopGateOf = (plan: Plan): ((v: Vertex) => boolean) | undefined => {
-  const [hop, ...rest] = plan.steps;
+  const [first, ...rest] = plan.steps;
+  // Item 3505: `where(outE(T))` (nothing after the edge step) is `where(out(T))`: the existence of an adjacent edge.
+  const twin = first === undefined ? undefined : EDGE_TO_VERTEX[first.kind];
+  const hop: Step | undefined =
+    twin !== undefined && rest.length === 0 && bare(first, ['labels'])
+      ? { kind: twin, labels: (first as Extract<Step, { kind: 'outE' }>).labels }
+      : first;
 
   if (
     (hop?.kind !== 'out' && hop?.kind !== 'in' && hop?.kind !== 'both') ||
