@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3562: PRICED, NO CHANGE (docs only) — item 3561's typed-array `for…of` sweep: each site its name-based search flagged was checked for its target's real type and, where it is a typed array, measured. None allocates per element, so nothing was changed
+
+| Site                                                               | Target                                                                                                 | Verdict                                                  |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `count-shortcut.ts` ~3533 / ~3562                                  | `frontier: number[]` (a PLAIN array in that function; another function's `frontier` is a `Uint8Array`) | false positive: plain-array `for…of`, call-free body     |
+| `chain-shape.ts` ~284                                              | `f`, a short plain array of one `Float64Array` per aggregate                                           | iterates a handful of vectors per level, not per element |
+| `var-length-count.ts` ~381-392 (`len` 2 / 3 / 4 TRAIL corrections) | `srcIdx: Int32Array`                                                                                   | MEASURED clean                                           |
+
+The `var-length-count.ts` measurements, one shape per process (200,000 vertices / 800k edges with self-loops):
+
+```text
+    MATCH (a)-[:E]->{1,2}(b) RETURN count(*)          9.0 ms     384 objects
+    MATCH (a)-[:E]->{1,3}(b) RETURN count(*)         10.3 ms     385
+    MATCH (a)-[:E]->{2,4}(b) RETURN count(*)         41.1 ms     392
+    MATCH WALK (a)-[:E]->{1,3}(b) RETURN count(*)     2.9 ms     372
+```
+
+So an `Int32Array` read in a short correction loop did not reproduce item 3561's `Float64Array` sum (200k objects).
+The rule from item 3561 holds as "measure", not "rewrite every typed-array `for…of`". The main level loop beside these
+was already indexed on measurement (8% at depth 6).
+
+No code change; no gates beyond `bun run fmt:check`.
+
 ## Item 3561: SHIPPED (MEMORY 200k -> ~670 objects, ~1.1-1.4x, TS Gremlin; census AP5 / AP8) — `gatedWalkCount` (`gated-walk-count.ts`) sums its 200,000-slot weight array with an INDEX loop instead of `for (const w of dense.ways)`. A `for…of` over a `Float64Array` made ONE object per slot even with a call-free body. Census AP5 `V().hasLabel(Q).out().values(n).is(gt(100000)).count()` 200,667 -> 666 objects (11.6-11.9 ms -> 10.5-10.8 one per process; 17.3 -> 12.3 in the mixed `AP` family run); AP8 200,631 -> 628 in the same family; the same counts
 
 ### HOW IT WAS FOUND (three wrong guesses, one profile, one bisection)
@@ -134189,7 +134212,7 @@ The repo already knew this one: `chain-fold-levels.ts` disables `prefer-for-of` 
 ```
 
 OPEN, found by the same family run: AP7 `hasLabel(Q).out().out().simplePath().count()` reads 1,430 ms and 23.7M
-objects. `simplePath` rows are held for the owner's item 1466 decision, so it is not a free target. Also unmeasured:
+objects. `simplePath` rows are held for the owner's item 1466 decision, so it is not a free target. ~~Also unmeasured:~~ CHECKED item 3562, no change:
 other `for…of` loops over typed arrays that a name-based sweep flagged (`count-shortcut.ts` 3533 / 3562,
 `var-length-count.ts` `srcIdx`, `chain-shape.ts`). Each needs its target's type checked and a mixed-process census
 before any change.
