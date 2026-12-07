@@ -134151,6 +134151,83 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3485: SHIPPED (~12x, TS Gremlin) + Gremlin census batch AX — `V()[.hasLabel(L)].<outE|inE|bothE>([labels]).groupCount().by(T.label)` from bucket SIZES (`edgeLabelGroupCount`, new `edge-label-group-count.ts`, composed with `groupCountShortcut` at module scope as `groupCountOrEdgeLabels`). Census AX10 `hasLabel(Q).bothE(E).groupCount().by(T.label)` 360-364 ms -> 30; `V().outE().groupCount().by(T.label)` 394-408 -> 33-40, at 200,000 vertices / fanout 8. Census batch AX opened (`gremlin-census-3214.ts`, `ONLY=AX`)
+
+### WHY THE SIZES ARE THE ANSWER
+
+With no multi-label edge in the graph (`multiTypeEdgeCount === 0`), every edge sits in exactly one bucket, named by its
+one label, which is what `T.label` reads (`labelOf`). So each start adds `bucket.size` per walked bucket:
+
+- **`outE`:** the out map.
+- **`inE`:** the in map.
+- **`bothE`:** out THEN in (`iterBoth`), so a self-loop counts twice, as `bothE()` emits it.
+- **Named labels:** in argument order.
+- **No labels:** every bucket, in map order.
+
+Key order is first-seen, as the generic `groupCount` builds it. A multi-label graph declines: the step dedupes such an
+edge and keys it by its FIRST label.
+
+### WIRING
+
+Calling the new rung as a `??` inside `run` pushed `run` over the complexity gate (36 against 35). It is composed at
+module scope with `groupCountShortcut` instead, and `projection.ts` is not edited.
+
+### TEETH (`edge-label-group-count.test.ts`, 6 tests)
+
+Five shapes are asserted taken, declined by the oracle (an `identity()` after the edge step), and equal to it ENTRY BY
+ENTRY IN ORDER, since a groupCount's key order is observable:
+
+- `outE` / `inE` / `bothE`;
+- named labels in a non-map order;
+- a start label.
+
+The fixture has three labels, self-loops and edgeless starts. A two-label graph must decline and agree.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| a multi-label graph admitted | 1        |
+| `bothE`'s in side skipped    | 2        |
+| in before out                | 2        |
+| named labels ignored         | 2        |
+| the start label ignored      | 2        |
+
+A `size > 0` test on each bucket survived its mutant: the store deletes a label bucket when it empties (item 492's
+`deIndexEdgeLabel` note). So it came out (item 1016).
+
+### CENSUS BATCH AX (first read; the census harness's median of 3)
+
+| Row      | Shape                                     | ms              |
+| -------- | ----------------------------------------- | --------------- |
+| AX9      | `out().out().simplePath().count()`        | 1,431           |
+| AX10     | edges grouped by label                    | 361 (this item) |
+| AX8      | `choose(has(k, lt(50)), out(), in())` sum | 224             |
+| AX2      | gated `repeat(out()).times(3).count()`    | 89              |
+| the rest | —                                         | 4-32            |
+
+AX9 is LEFT. Item 1466's owner decision declined a fused `simplePath` walk ("do not re-raise"), for the regression risk
+of editing `hop-values.ts`. Item 3226 later shipped a depth-1 `simplePath` count in another module. So a depth-2 count by
+inclusion-exclusion (walks minus a = b, c = b and c = a, plus self-loop terms) in a NEW module may sit within the
+decision's reason, but that is the owner's call, and it is recorded rather than taken.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.5-3.8; the arm asserted by `grep -c groupCountOrEdgeLabels`)
+
+`ctl` is the vertex-label twin `out().groupCount().by(T.label)`, on its own route.
+
+```text
+              AX10     OUTE (untyped, every vertex)   ctl
+    PRE      359.8    394.3                          28.7
+    POST      30.3     39.6                          28.5
+    PRE      364.3    408.1                          27.2
+    POST      29.9     32.6                          29.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10320 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run LOGGED one retried divergence, GQL seed 3777876440. It is an OPTIONAL MATCH with an inline AND WHERE: TS
+raises, native returns rows. That is the open AND-evaluation-order owner question again, untouched by this Gremlin
+change.
+
 ## Item 3484: PRICED, NOT BUILT (TS Gremlin) — census AW15 / AW16 (edge-property sums) sit at or near the per-edge property-read floor; Gremlin census batch AW is CLOSED
 
 ### MEASURED (one process, median of 5 after 1 warm-up, 200,000 vertices / fanout 8)

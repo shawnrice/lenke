@@ -75,6 +75,7 @@ import { edgeEndpointsDedupCount } from './edge-endpoints-dedup.js';
 import { edgeFilteredChainCount, optionalChainReduce } from './edge-filtered-chain-count.js';
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
+import { edgeLabelGroupCount } from './edge-label-group-count.js';
 import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
 import { edgeStepReduce } from './edge-step-reduce.js';
 import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
@@ -4828,6 +4829,13 @@ const runContextFor = (planned: Plan): RunContext => ({
   neighbourExtremum: denseNeighbourExtremum,
 });
 
+/**
+ * `groupCountShortcut`, then item 3485's edges grouped by their label from bucket sizes (`edge-label-group-count.ts`).
+ * Composed here rather than in `run`, which sits at the complexity gate.
+ */
+const groupCountOrEdgeLabels = (plan: Plan, graph: Graph): Map<unknown, number> | undefined =>
+  groupCountShortcut(plan, graph) ?? edgeLabelGroupCount(plan, graph);
+
 export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Before anything runs: static faults the engine raises at parse time — a plan that
   // cannot succeed on any graph, and an aggregate/sort/vertex-move on the wrong frontier.
@@ -4909,7 +4917,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // Unguarded by `tracksPath`, unlike the walk below: this plan is exactly `V()` + `groupCount`, so
   // there is no path-consuming step in it, and the step it replaces would discard any path it was
   // handed — a `groupCount` yields one Map and carries nothing forward.
-  const grouped = groupCountShortcut(effective, graph);
+  const grouped = groupCountOrEdgeLabels(effective, graph);
 
   if (grouped !== undefined) {
     return [grouped];

@@ -109,6 +109,106 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3485: census batch AX (repeat sums, unions of chains, paths, dedups, local limits, projections, choose over
+  // hops, simple paths, edge-label groups, ordered pages, local sums, side effects).
+  [
+    'AX1 hasLabel(Q).repeat(out()).times(2).values(n).sum()',
+    () => t(V(), hasLabel('Q'), repeat(t(out('E'))).times(2), values('n'), sum()),
+  ],
+  [
+    'AX2 hasLabel(Q).has(k, lt(10)).repeat(out()).times(3).count()',
+    () => t(V(), hasLabel('Q'), has('k', lt(10)), repeat(t(out('E'))).times(3), count()),
+  ],
+  [
+    'AX3 hasLabel(Q).union(out(), out().out()).values(n).sum()',
+    () => t(V(), hasLabel('Q'), union(t(out('E')), t(out('E'), out('E'))), values('n'), sum()),
+  ],
+  [
+    'AX4 hasLabel(Q).out().out().path().count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), path(), count()),
+  ],
+  [
+    'AX5 hasLabel(Q).out().out().dedup().values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), dedupe(), values('n'), sum()),
+  ],
+  [
+    'AX6 hasLabel(Q).local(out().limit(2)).count()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), limit(2))), count()),
+  ],
+  [
+    'AX7 hasLabel(Q).project(d).by(out().count()).select(d).sum()',
+    () => t(V(), hasLabel('Q'), project('d').by(t(out('E'), count())), select('d'), sum()),
+  ],
+  [
+    'AX8 hasLabel(Q).choose(has(k, lt(50)), out(), in()).values(n).sum()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        choose(t(has('k', lt(50))), t(out('E')), t(in_('E'))),
+        values('n'),
+        sum(),
+      ),
+  ],
+  [
+    'AX9 hasLabel(Q).out().out().simplePath().count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), simplePath(), count()),
+  ],
+  [
+    'AX10 hasLabel(Q).bothE().groupCount().by(T.label)',
+    () => t(V(), hasLabel('Q'), bothE('E'), groupCount().by(T.label)),
+  ],
+  [
+    'AX11 hasLabel(Q).out().out().order().by(n, desc).limit(5).values(n)',
+    () =>
+      t(V(), hasLabel('Q'), out('E'), out('E'), order().by('n', Order.desc), limit(5), values('n')),
+  ],
+  [
+    'AX12 hasLabel(Q).values(k).dedup().count()',
+    () => t(V(), hasLabel('Q'), values('k'), dedupe(), count()),
+  ],
+  [
+    'AX13 hasLabel(Q).out().out().has(k, within(1, 2, 3)).count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), has('k', within(1, 2, 3)), count()),
+  ],
+  [
+    'AX14 hasLabel(Q).out().both().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), both('E'), dedupe(), count()),
+  ],
+  [
+    'AX15 hasLabel(Q).out().local(out().values(n).sum()).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), local(t(out('E'), values('n'), sum())), sum()),
+  ],
+  [
+    'AX16 hasLabel(Q).sideEffect(out()).out().count()',
+    () => t(V(), hasLabel('Q'), sideEffect(t(out('E'))), out('E'), count()),
+  ],
+  [
+    'AX17 has(k, 3).in().in().values(n).mean()',
+    () => t(V(), has('k', 3), in_('E'), in_('E'), values('n'), mean()),
+  ],
+  [
+    'AX18 hasLabel(Q).out().out().values(n).max()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), values('n'), max()),
+  ],
+  [
+    'AX19 hasLabel(Q).out().count(local) sum (degree)',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), count())), sum()),
+  ],
+  [
+    'AX20 hasLabel(Q).out().out().groupCount().by(k).select(values).unfold().max()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        out('E'),
+        out('E'),
+        groupCount().by('k'),
+        select(Column.values),
+        unfold(),
+        max(),
+      ),
+  ],
   // Item 3476: census batch AW (GQL batches W / X shapes in Gremlin: gated range sums, start- and middle-keyed groups,
   // undirected groups, optional chains, edge-value pairs, arithmetic filters).
   [
