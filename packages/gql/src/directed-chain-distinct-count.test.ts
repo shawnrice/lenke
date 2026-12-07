@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3329: a DIRECTED chain's `count(DISTINCT z)` (two segments or more) is the reached set's size, by item 3090's
  * level-wise set expansion over the CSR, ahead of the weighted level fold. ORACLE: the same count through
- * `WITH z, 1 AS one` (three clauses, so no chain rung takes it). 30 random graphs with self-loops, parallel edges,
+ * `WITH z, abs(1) AS one` (three clauses, so no chain rung takes it). 30 random graphs with self-loops, parallel edges,
  * two node labels and two edge types; the route is pinned, and its declines.
  */
 import { Graph } from '@lenke/core';
@@ -66,7 +66,7 @@ describe('a directed chain count(DISTINCT z) is the reached set (item 3329)', ()
 
       for (let seed = 1; seed <= 30; seed += 1) {
         const g = randomGraph(seed);
-        const want = query(g, `MATCH ${chain} WITH z, 1 AS one RETURN count(DISTINCT z) AS c`);
+        const want = query(g, `MATCH ${chain} WITH z, abs(1) AS one RETURN count(DISTINCT z) AS c`);
 
         expect(query(g, text), `seed ${seed}`).toEqual(want);
       }

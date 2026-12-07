@@ -109,7 +109,7 @@ describe('collect then FOR then count(*) is the MATCH count (item 3288)', () => 
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs WHERE size(bs) > 1 FOR x IN bs RETURN count(*) AS c',
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs, collect(a) AS cs FOR x IN bs RETURN count(*) AS c',
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN cs RETURN count(*) AS c',
-    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN bs RETURN count(*) AS c, 1 AS one',
+    'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN bs RETURN count(*) AS c, abs(1) AS one',
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN bs RETURN count(x.k) AS c',
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs FOR x IN bs WITH ORDINALITY i RETURN count(*) AS c',
     'MATCH (a:Q)-[:E]->(b) WITH a, collect(b) AS bs LIMIT 1 FOR x IN bs RETURN count(*) AS c',

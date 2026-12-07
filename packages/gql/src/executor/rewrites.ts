@@ -1268,7 +1268,10 @@ const inlineTrailingLetOnce = (clauses: readonly Clause[]): readonly Clause[] =>
     // never an answer.
     const free = freePredicateVars(out);
 
-    if ([...bound.keys()].some((n) => free.has(n))) {
+    // Item 3518: an IDENTITY binding (`WITH b`, bound to itself) is exempt. Its name surviving is the right answer, not
+    // a missed arm, and the check declined every pass-through `WITH` before a final `RETURN`:
+    // `WITH b RETURN sum(b.n * 2)` read 741 ms against the folded 6.
+    if ([...bound].some(([n, be]) => free.has(n) && !(be.kind === 'var' && be.name === n))) {
       return null;
     }
 

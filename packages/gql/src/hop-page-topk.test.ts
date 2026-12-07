@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3307: a one-hop page whose every column is a sort key, as a streaming top-k that evaluates start-only items once
  * per start and skips a start whose first-key value is strictly worse than a full window's worst. ORACLE: the same page
- * after `WITH a, b, 1 AS one` (three clauses, so the rung declines; not a pass-through, so it is kept), compared
+ * after `WITH a, b, abs(1) AS one` (three clauses, so the rung declines; not a pass-through, so it is kept), compared
  * POSITIONALLY — the order is the answer. 40 random graphs (HIGH LCG bits, item 3298) with heavily TIED keys (so the
  * window boundary falls inside ties and the pruning's strict comparison matters), nulls, strings and numbers mixed, and
  * self-loops. The ROUTE's own rows are compared too.
@@ -98,7 +98,7 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
 
       for (let seed = 1; seed <= 40; seed += 1) {
         const g = randomGraph(seed);
-        const want = query(g, `${head} WITH ${varsOf(head)}, 1 AS one RETURN ${ret}`);
+        const want = query(g, `${head} WITH ${varsOf(head)}, abs(1) AS one RETURN ${ret}`);
 
         expect(route!(g, {}), `seed ${seed} route`).toEqual(want);
         expect(query(g, text), `seed ${seed}`).toEqual(want);
@@ -126,7 +126,7 @@ describe('a one-hop page whose every column is a sort key, streamed (item 3307)'
         const g = randomGraph(seed);
         const all = query(
           g,
-          `${head} WITH ${varsOf(head)}, 1 AS one RETURN ${ret} ORDER BY ${order}`,
+          `${head} WITH ${varsOf(head)}, abs(1) AS one RETURN ${ret} ORDER BY ${order}`,
         );
         const got = query(g, text);
         const keyOf = (r: Record<string, unknown>): string => JSON.stringify(r.x);

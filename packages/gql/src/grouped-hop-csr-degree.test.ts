@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
  * Item 3328: the REQUIRED start-keyed grouped hop count (`detectGroupedHopCount`) reads each start's degree from the
  * warm CSR — plain, or through item 3327's far-label mask. The CSR is built on the SECOND ask, so each query runs THREE
  * times (cold walk, warm CSR, warm again), every run compared as a multiset against the same query through
- * `WITH a, b, 1 AS one` (the rung declines three clauses). 30 random graphs with self-loops, parallel edges, starts
+ * `WITH a, b, abs(1) AS one` (the rung declines three clauses). 30 random graphs with self-loops, parallel edges, starts
  * with no edge, a second label, and (in the second pass) edges carrying two types.
  */
 import { Graph } from '@lenke/core';
@@ -72,7 +72,7 @@ describe('the required start-keyed grouped hop count reads the CSR degree (item 
       test(`${multiType ? 'multi-type edges: ' : ''}${head} ${where} RETURN ${ret}`, () => {
         for (let seed = 1; seed <= 30; seed += 1) {
           const g = randomGraph(seed, multiType);
-          const want = canon(query(g, `${head} ${where} WITH a, b, 1 AS one RETURN ${ret}`));
+          const want = canon(query(g, `${head} ${where} WITH a, b, abs(1) AS one RETURN ${ret}`));
           const text = `${head} ${where} RETURN ${ret}`;
 
           expect(canon(query(g, text)), `seed ${seed} first`).toEqual(want);

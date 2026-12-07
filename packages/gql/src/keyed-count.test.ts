@@ -14,7 +14,7 @@ import { query } from './index.js';
 // that the author and the code agree.
 const counted = (g: Graph, pattern: string): number => {
   const viaCount = query(g, `${pattern} RETURN count(*) AS c`) as { c: number }[];
-  const viaRows = query(g, `${pattern} RETURN 1 AS one`) as unknown[];
+  const viaRows = query(g, `${pattern} RETURN abs(1) AS one`) as unknown[];
 
   expect(viaCount[0]?.c).toBe(viaRows.length);
 

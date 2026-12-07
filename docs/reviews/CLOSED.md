@@ -134151,6 +134151,81 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3518: SHIPPED (~130x, MEMORY 19M -> ~380 objects, TS GQL; an EQUIVALENT-SPELLING gap) + GQL census batch bY — a `WITH` right before the final `RETURN` folds into it in two more cases (`inlineTrailingLet`): an IDENTITY item (`WITH b`), and a ONE-item `WITH` over any non-aggregate expression (`WITH b.n * 2 AS x`). Census bY10 `MATCH (a)-[:E]->(b) WITH b.n * 2 AS x RETURN sum(x)` 721-722 ms -> 5.4-5.5 (19,000,530 -> 379 objects); `WITH b RETURN sum(b.n * 2)` 732-734 -> 5.7-5.8; a grouped `WITH b.k + 1 AS x RETURN x, count(*)` 270-273 -> 16-20 (6.7M -> 790), at 200,000 vertices / fanout 8; level with `RETURN sum(b.n * 2)` (6.1); the same rows
+
+### TWO CAUSES
+
+1. **`WITH b` never folded.** `inlineTrailingLet`'s post-check declines when a bound name survives the substitution,
+   because `substituteVarsDeep` does not descend a subquery, and a surviving name there means a missed occurrence.
+   But an IDENTITY binding (`b -> b`) ALWAYS survives, and correctly. So every pass-through `WITH` before the final
+   `RETURN` declined: a narrowing one like `WITH b` after `MATCH (a)-[:E]->(b)`, which `dropPassThroughWith` (covering
+   every bound name) does not take either. Identity bindings are now exempt. A RENAMING (`WITH b AS c`) read inside a
+   subquery still declines.
+2. **`WITH <expr> AS x` never folded.** `boundExprs`' `WITH` arm admitted only `cheapPureExpr` items, while the `LET`
+   arm admits ANY expression under the once-read guard (item 1926). A ONE-item `WITH` now takes the `LET` rule. One
+   item keeps the guard exact, because `guardedReads` counts reads over the whole map. Read twice (`RETURN x + x`,
+   `x ORDER BY x`, `min(x), max(x)`) or never (`RETURN count(*)`), the `WITH` stays. A second computed item keeps it
+   too, so `WITH b.n * 2 AS x, b.n / 0 AS y RETURN sum(x)` still raises.
+
+Scope was already validated before the rewrites run: `WITH b RETURN count(a)` raised before this change, and still
+does. That is pinned.
+
+### 27 TEST ORACLES DEPENDED ON THE BUG
+
+`WITH a, 1 AS one` was the gql suite's standard "keep this off the rungs" oracle (53 uses in 27 files). It stayed
+standing only because the identity item `a` tripped the post-check. After cause 1 it folds, so the oracle would
+silently take the fast path it exists to avoid. That is item 3497's collapsed-oracle trap. Four tests asserted the
+oracle's route and failed; the others would have gone vacuous without failing. Every use is now `abs(1) AS one`: a
+second, computed item, which neither arm can fold (checked through `PASSES`). The gql suite passes with every oracle
+restored.
+
+### TEETH (`with-expression-inline.test.ts`, 11 tests)
+
+Six folding spellings, each with its clause count (2), its oracle's count (3) and the same rows as a multiset. Also
+covered:
+
+- the once-read guard (read twice, read never, a sort key plus an item, two aggregates);
+- a second computed item keeping the `WITH` and its fault;
+- a renaming read inside a subquery;
+- scope;
+- non-vacuity.
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| the identity exemption removed                            | 2        |
+| EVERY variable binding exempted (after the renaming case) | 1        |
+| any number of non-cheap items admitted                    | 5        |
+| the one-item admission removed (the old rule)             | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.5-2.9; two files swapped per arm, asserted by `grep -c "Item 3518" core.ts`)
+
+`ctl` is `WITH b.n AS x RETURN sum(x)`, which already folded.
+
+```text
+              bY10 (ms / objects)    PASS (WITH b)          GRP (grouped)          ctl
+    PRE     720.9 / 19,000,530     731.5 / 19,000,529     273.4 / 6,735,999      4.0 / 379
+    POST      5.4 /        379       5.7 /        379      19.8 /       789      4.1 / 379
+    PRE     721.6 / 19,000,530     733.6 / 19,000,529     269.9 / 6,735,999      4.3 / 380
+    POST      5.5 /        378       5.8 /        378      16.0 /       790      4.6 / 379
+```
+
+### CENSUS BATCH bY (`ONLY=bY`, first read; warm ms, objects)
+
+| Row                                                  | ms       | objects  |                                                          |
+| ---------------------------------------------------- | -------- | -------- | -------------------------------------------------------- |
+| bY10 `WITH b.n * 2 AS x RETURN sum(x)`               | 833      | 19.0M    | TAKEN here (5.4)                                         |
+| bY7 `WHERE e.w > 2 RETURN sum(b.n)`                  | 232      | 391      | OPEN (Gremlin twin AZ9 refuted at 100: layout floor)     |
+| bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)`             | 167      | 2.40M    | OPEN: an object per edge (Gremlin twin 36 ms, item 3511) |
+| bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` | 153      | 412      | OPEN: the typed twin bY1 reads 49                        |
+| bY5 labelled edge-value histogram                    | 68       | 117k     |                                                          |
+| bY8 `b.k, count(DISTINCT b)`                         | 63       | 203k     |                                                          |
+| bY1 / bY2 / bY4                                      | 49-51    | ~400     |                                                          |
+| bY13 / bY14 two-key pages                            | 38-43    | 400k     |                                                          |
+| the rest                                             | under 37 | under 1k |                                                          |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10853 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3517: SHIPPED (MEMORY 0.6M-2.35M -> ~700 objects, ~1.2-1.3x faster, TS Gremlin) — item 2996 / 3132's edge-histogram rung (`edgeKeyGroupCount`) tallies each edge's key STRAIGHT into a new accumulator, `groupCountTally` (`projection.ts`, the same `tallyGroupCount` / `groupCountResult` rules), not through a generator yielding a `[key, 1]` pair per edge; and its start loop is two monomorphic loops. Census BA5 `outE().values(w).groupCount()` 2.33M -> 701 objects (136-138 ms -> 107); `hasLabel(Q).outE().values(w).groupCount()` 0.6-1.1M -> 751 (80 -> 64); `inE().groupCount().by(w)` 2.32M -> 668 (247-250 -> 209), at 1.6M edges; identical maps, keys in the same first-seen order
 
 ### TWO ALLOCATION SOURCES

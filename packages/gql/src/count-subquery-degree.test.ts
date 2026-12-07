@@ -512,7 +512,10 @@ describe('the THREE-hop form (item 497)', () => {
     );
     // The same pattern as a top-level MATCH: `(a)` becomes `(a:A)` and nothing else moves, so the
     // direction arrows and types are the body's own.
-    const rows = query(h, `MATCH ${body.replace('(a)', '(a:A)')} WHERE a.n = 1 RETURN 1 AS one`);
+    const rows = query(
+      h,
+      `MATCH ${body.replace('(a)', '(a:A)')} WHERE a.n = 1 RETURN abs(1) AS one`,
+    );
 
     expect(sub).toEqual([{ c: want }]);
     expect(twin).toEqual([{ c: want }]);
@@ -586,7 +589,7 @@ describe('the THREE-hop form (item 497)', () => {
     // with a truncated chain.
     const rows = query(
       h,
-      'MATCH (a:A)-[:T]->(m)-[:T]->(c)-[:T]->(d)-[:T]->(x) WHERE a.n=1 RETURN 1 AS one',
+      'MATCH (a:A)-[:T]->(m)-[:T]->(c)-[:T]->(d)-[:T]->(x) WHERE a.n=1 RETURN abs(1) AS one',
     );
 
     expect(

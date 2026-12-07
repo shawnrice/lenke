@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 /**
  * Item 3315: a grouped page keyed on the START walks the starts best-first and stops once the page's groups are complete.
- * ORACLE: the same query after `WITH <vars>, 1 AS one` (three clauses, so the rung declines; not a pass-through, so it
+ * ORACLE: the same query after `WITH <vars>, abs(1) AS one` (three clauses, so the rung declines; not a pass-through, so it
  * is kept), compared POSITIONALLY: each group has its own key, so the page's order is the answer. 40 random graphs
  * (HIGH LCG bits, item 3298) with heavily repeated group keys, nulls, strings and numbers, missing keys and self-loops;
  * `i` rises with bucket order, so a DESC page on it pops the best starts LAST unless the rung is best-first.
@@ -97,7 +97,7 @@ describe('a grouped page keyed on the start, best-first (item 3315)', () => {
         const g = randomGraph(seed);
         const want = query(
           g,
-          `${head} WITH ${varsOf(head)}, 1 AS one RETURN ${ret} ORDER BY ${order}`,
+          `${head} WITH ${varsOf(head)}, abs(1) AS one RETURN ${ret} ORDER BY ${order}`,
         );
 
         expect(route!(g, {}), `seed ${seed} route`).toEqual(want);
@@ -110,7 +110,7 @@ describe('a grouped page keyed on the start, best-first (item 3315)', () => {
     const g = randomGraph(7);
     const all = query(
       g,
-      'MATCH (a:P)-[:E]->(b) WITH a, b, 1 AS one RETURN a.g AS x, count(*) AS c ORDER BY x DESC',
+      'MATCH (a:P)-[:E]->(b) WITH a, b, abs(1) AS one RETURN a.g AS x, count(*) AS c ORDER BY x DESC',
     );
 
     expect(all.length).toBeGreaterThan(4);

@@ -113,7 +113,7 @@ describe('distinct (start, far) pairs of a chain (item 2982)', () => {
       // (`WITH DISTINCT a AS x, z` — aliased — is item 3003's: distinct VALUE pairs, `distinct-key-pair-count.test.ts`.)
       'WITH a, z RETURN count(*) AS c',
       'WITH DISTINCT a, z WHERE a <> z RETURN count(*) AS c',
-      'WITH DISTINCT a, z RETURN count(z) AS c, 1 AS one',
+      'WITH DISTINCT a, z RETURN count(z) AS c, abs(1) AS one',
       'WITH DISTINCT a, z, b RETURN count(*) AS c',
     ]) {
       const text = `${chain} ${tail}`;

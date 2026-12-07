@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3337: the EXISTS / `count(DISTINCT a)` edge-exists runners take a subquery `WHERE` that reads only the FAR node,
  * each far vertex tested once through a lazy memo over the warm CSR (numeric `z.k <op> n` by `numericEdgeTest`, else
- * the compiled expression). ORACLE: the same query through `WITH a, 1 AS one` (the runners take one MATCH-RETURN only),
+ * the compiled expression). ORACLE: the same query through `WITH a, abs(1) AS one` (the runners take one MATCH-RETURN only),
  * as a value. 30 random graphs with mixed-kind, null and missing far values, two labels, self-loops and parallel edges.
  * Each query runs TWICE: the first ask walks the edges, the second reads the CSR memo.
  */
@@ -51,15 +51,15 @@ const FILTERS = ['b.n > 4', 'b.n <= 5', 'b.n = 9', "b.n < 'b'", 'b.n IS NULL'];
 const shapesFor = (f: string): [string, string][] => [
   [
     `MATCH (a:Q) WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE ${f} } RETURN count(*) AS c`,
-    `MATCH (a:Q) WITH a, 1 AS one WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE ${f} } RETURN count(*) AS c`,
+    `MATCH (a:Q) WITH a, abs(1) AS one WHERE EXISTS { MATCH (a)-[:E]->(b) WHERE ${f} } RETURN count(*) AS c`,
   ],
   [
     `MATCH (a:P) WHERE NOT EXISTS { MATCH (a)<-[:E]-(b:Q) WHERE ${f} } RETURN count(*) AS c`,
-    `MATCH (a:P) WITH a, 1 AS one WHERE NOT EXISTS { MATCH (a)<-[:E]-(b:Q) WHERE ${f} } RETURN count(*) AS c`,
+    `MATCH (a:P) WITH a, abs(1) AS one WHERE NOT EXISTS { MATCH (a)<-[:E]-(b:Q) WHERE ${f} } RETURN count(*) AS c`,
   ],
   [
     `MATCH (a:P)-[:F]->(b) WHERE ${f} RETURN count(DISTINCT a) AS c`,
-    `MATCH (a:P)-[:F]->(b) WITH a, b, 1 AS one WHERE ${f} RETURN count(DISTINCT a) AS c`,
+    `MATCH (a:P)-[:F]->(b) WITH a, b, abs(1) AS one WHERE ${f} RETURN count(DISTINCT a) AS c`,
   ],
 ];
 

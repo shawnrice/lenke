@@ -93,7 +93,10 @@ describe('the node-scan projection answers as the general path does', () => {
   });
 
   test('a literal item that reads no variable at all', () => {
-    expect(agree("MATCH (n:P) WHERE n.k = 'a' RETURN 1 AS one")).toEqual([{ one: 1 }, { one: 1 }]);
+    expect(agree("MATCH (n:P) WHERE n.k = 'a' RETURN abs(1) AS one")).toEqual([
+      { one: 1 },
+      { one: 1 },
+    ]);
   });
 
   test('no WHERE at all — every vertex of the label', () => {

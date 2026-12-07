@@ -51,7 +51,8 @@ const g = (): Graph => {
 const count = (q: string): number => Number(query(g(), q)[0]?.c);
 
 /** The same pattern enumerated — one row per path, through code the shortcut cannot reach. */
-const enumerated = (pattern: string): number => query(g(), `${pattern} RETURN 1 AS one`).length;
+const enumerated = (pattern: string): number =>
+  query(g(), `${pattern} RETURN abs(1) AS one`).length;
 
 const agree = (pattern: string): void => {
   expect(count(`${pattern} RETURN count(*) AS c`)).toBe(enumerated(pattern));
@@ -204,6 +205,6 @@ describe('degenerate graphs', () => {
     const v = loop.addVertex({ labels: ['P'], properties: { k: 1 } });
     loop.addEdge({ from: v, to: v, labels: ['E'], properties: {} });
 
-    expect(countIn(loop)).toBe(query(loop, `${FOUR} RETURN 1 AS one`).length);
+    expect(countIn(loop)).toBe(query(loop, `${FOUR} RETURN abs(1) AS one`).length);
   });
 });

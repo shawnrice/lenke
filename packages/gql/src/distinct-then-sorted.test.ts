@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 /**
  * Item 3326: `RETURN DISTINCT <far key> ORDER BY … [SKIP] [LIMIT]` takes `chainDistinctLevels` (the unordered rung) and
- * sorts its deduped rows with the engine's own column sort. ORACLE: the same query through `WITH <vars>, 1 AS one`
+ * sorts its deduped rows with the engine's own column sort. ORACLE: the same query through `WITH <vars>, abs(1) AS one`
  * (three clauses, so the rung declines), compared POSITIONALLY: distinct keys are unique, so the order is the answer.
  * 30 random graphs with numbers, strings, nulls and missing keys mixed; the route is checked to be taken.
  */
@@ -86,7 +86,7 @@ describe('a DISTINCT far key under ORDER BY takes the unordered rung, sorted aft
 
       for (let seed = 1; seed <= 30; seed += 1) {
         const g = randomGraph(seed);
-        const want = query(g, `${head} WITH ${v}, 1 AS one RETURN ${ret}`);
+        const want = query(g, `${head} WITH ${v}, abs(1) AS one RETURN ${ret}`);
 
         expect(query(g, text), `seed ${seed}`).toEqual(want);
       }
@@ -105,7 +105,7 @@ describe('a DISTINCT far key under ORDER BY takes the unordered rung, sorted aft
         ).toEqual(
           query(
             g,
-            'MATCH (a:Q)-[:E]->(b) WITH b, 1 AS one RETURN DISTINCT b.k AS k ORDER BY k DESC LIMIT $n',
+            'MATCH (a:Q)-[:E]->(b) WITH b, abs(1) AS one RETURN DISTINCT b.k AS k ORDER BY k DESC LIMIT $n',
             {
               n,
             },

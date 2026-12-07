@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 /**
  * Item 3297: `MATCH M OPTIONAL MATCH P WITH <vars> WHERE b IS NULL RETURN count(*)` is `MATCH M WHERE NOT EXISTS { P }
- * RETURN count(*)`. Each admitted shape must REWRITE (to two clauses) and answer as the same query with `1 AS one` added
+ * RETURN count(*)`. Each admitted shape must REWRITE (to two clauses) and answer as the same query with `abs(1) AS one` added
  * to the WITH, which the pass declines (not bare variables) and `dropPassThroughWith` cannot drop. The fixture has
  * starts with no F edge, starts with several (each one null-padded row or none), parallel edges, a self-loop and an
  * isolated label.
@@ -63,8 +63,8 @@ const build = (): Graph => {
 
 const oracleOf = (text: string): string =>
   text
-    .replace(' WHERE b IS NULL', ', 1 AS one WHERE b IS NULL')
-    .replace(' WHERE r IS NULL', ', 1 AS one WHERE r IS NULL');
+    .replace(' WHERE b IS NULL', ', abs(1) AS one WHERE b IS NULL')
+    .replace(' WHERE r IS NULL', ', abs(1) AS one WHERE r IS NULL');
 
 describe('OPTIONAL MATCH then WITH … WHERE b IS NULL under count(*) is an anti-join (item 3297)', () => {
   const g = build();

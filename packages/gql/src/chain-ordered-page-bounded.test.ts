@@ -83,7 +83,7 @@ describe('the ordered chain rung bounds its buffer (item 2887)', () => {
     // The GENERAL path: three clauses, so no chain rung takes it.
     const want = query(
       g,
-      `${H3} WITH a, z, 1 AS one RETURN DISTINCT z.k AS m, a.k AS s ORDER BY m DESC, s LIMIT 4`,
+      `${H3} WITH a, z, abs(1) AS one RETURN DISTINCT z.k AS m, a.k AS s ORDER BY m DESC, s LIMIT 4`,
       {},
     );
 

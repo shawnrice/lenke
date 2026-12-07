@@ -216,7 +216,7 @@ describe('a two-segment pattern projecting rows', () => {
   });
 
   test('an expression over two variables, and a literal item', () => {
-    agrees('MATCH (a:L)-[:R]->(b)-[:R]->(c) RETURN a.id AS a, c.k AS ck, 1 AS one', 'a, ck');
+    agrees('MATCH (a:L)-[:R]->(b)-[:R]->(c) RETURN a.id AS a, c.k AS ck, abs(1) AS one', 'a, ck');
     // `AS sum` does not parse — `sum` is an aggregate name and `bindName` refuses it. `tot` is
     // the same test without the reserved word.
     agrees('MATCH (a:L)-[:R]->(b)-[:R]->(c) RETURN a.k + c.k AS tot', 'tot');

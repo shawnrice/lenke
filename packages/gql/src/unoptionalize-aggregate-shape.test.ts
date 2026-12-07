@@ -183,6 +183,6 @@ describe('item 2614: unoptionalizeForAggregate', () => {
     const plain = clausesOf('MATCH (x:P) MATCH (x)-[:E]->(y:P) RETURN max(y.n) AS m');
 
     expect(unoptionalizeForAggregate(plain as never)).toBe(plain as never);
-    expect(after('RETURN 1 AS one')).toBe('return');
+    expect(after('RETURN abs(1) AS one')).toBe('return');
   });
 });

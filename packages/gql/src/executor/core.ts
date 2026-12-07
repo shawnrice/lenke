@@ -6082,7 +6082,15 @@ export const boundExprs = (c: Clause): Map<string, Expr> | null => {
     // declines.
     const name = item.alias ?? (item.expr.kind === 'var' ? item.expr.name : undefined);
 
-    if (name === undefined || !cheapPureExpr(item.expr) || hasAggregate(item.expr)) {
+    // Item 3518: a ONE-item `WITH` admits ANY non-aggregate expression, the `LET` arm's rule and for its reason:
+    // `inlineTrailingLet`'s once-read guard then proves the projection reads the name exactly once, so the expression
+    // is evaluated once per row either way. One item keeps that guard exact (it counts reads over the whole map).
+    // `MATCH (a)-[:E]->(b) WITH b.n * 2 AS x RETURN sum(x)` read 720 ms against `RETURN sum(b.n * 2)`'s 6.
+    if (
+      name === undefined ||
+      (!cheapPureExpr(item.expr) && proj.items.length !== 1) ||
+      hasAggregate(item.expr)
+    ) {
       return null;
     }
 

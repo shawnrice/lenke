@@ -897,7 +897,7 @@ describe('a shape with no shortcut takes NO fast path', () => {
   // A detector that starts firing on a shape it does not handle answers it with the wrong closure —
   // a wrong ANSWER, not a slow one. These pin the other direction.
   const NONE: ReadonlyArray<readonly [string, string]> = [
-    ['a bare RETURN', 'RETURN 1 AS one'],
+    ['a bare RETURN', 'RETURN abs(1) AS one'],
     ['a write', 'INSERT (:L {k: 1})'],
     ['an UNBOUNDED var-length count', 'MATCH (a:L)-[:R]->*(b) RETURN count(*) AS c'],
     ['a FOR over a literal list', 'FOR x IN [1, 2, 3] RETURN x AS v'],

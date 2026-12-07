@@ -56,7 +56,8 @@ const count = (q: string): number => Number(query(g(), q)[0]?.c ?? -1);
  * The same question asked so the shortcut cannot answer it. Returning a VALUE builds a row per
  * match through the general matcher, so the row count is the independent answer.
  */
-const viaGeneralPath = (pattern: string): number => query(g(), `${pattern} RETURN 1 AS one`).length;
+const viaGeneralPath = (pattern: string): number =>
+  query(g(), `${pattern} RETURN abs(1) AS one`).length;
 
 const agree = (pattern: string): void => {
   expect(count(`${pattern} RETURN count(*) AS c`)).toBe(viaGeneralPath(pattern));

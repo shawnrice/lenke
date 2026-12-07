@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3452: `detectNodeProjection`'s deferred sort admits a SUBQUERY sort key (`ORDER BY COUNT { (a)-[:E]->() }`, or
  * an alias naming one); one that reads a name the sort scope resolves to an output column still declines. ORACLE: a
- * `WITH a, 1 AS one` before the RETURN (kept, so three clauses and the general path). Pages are compared under the ordering contract: the page's keys exactly, and a tie at the
+ * `WITH a, abs(1) AS one` before the RETURN (kept, so three clauses and the general path). Pages are compared under the ordering contract: the page's keys exactly, and a tie at the
  * boundary allowed to admit any of the tied rows (`validPage`).
  */
 import { Graph } from '@lenke/core';
@@ -50,7 +50,7 @@ const slot = (text: string): unknown => {
 };
 // A WITH carrying a non-variable item is not dropped, so the query has three clauses and no node rung takes it.
 const oracleOf = (text: string): string =>
-  text.replace(/^MATCH \((\w):(\w+)\)/, 'MATCH ($1:$2) WITH $1, 1 AS one');
+  text.replace(/^MATCH \((\w):(\w+)\)/, 'MATCH ($1:$2) WITH $1, abs(1) AS one');
 
 const CASES = [
   'MATCH (a:Q) RETURN a.n AS n, COUNT { (a)-[:E]->() } AS d ORDER BY d DESC, n LIMIT 5',

@@ -1,7 +1,7 @@
 /**
  * Item 3367: `foldPassThroughWithFilter` — a pass-through WITH's filter moves onto the preceding non-optional MATCH, so
  * `dropPassThroughWith` can remove the bare WITH. ORACLE: the same query with a computed item added to the WITH
- * (`1 AS one`), which the pass refuses, so the WITH and its filter run as written.
+ * (`abs(1) AS one`), which the pass refuses, so the WITH and its filter run as written.
  */
 import { describe, expect, test } from 'bun:test';
 
@@ -65,8 +65,8 @@ const SHAPES = [
 
 const fill = (shape: string, oracle: boolean): string =>
   shape
-    .replace('{W}', oracle ? 'a, 1 AS one' : 'a')
-    .replace('{W2}', oracle ? 'a, b, 1 AS one' : 'a, b');
+    .replace('{W}', oracle ? 'a, abs(1) AS one' : 'a')
+    .replace('{W2}', oracle ? 'a, b, abs(1) AS one' : 'a, b');
 
 describe('a pass-through WITH filter moves onto the preceding MATCH (item 3367)', () => {
   for (const shape of SHAPES) {
@@ -104,7 +104,7 @@ describe('a pass-through WITH filter moves onto the preceding MATCH (item 3367)'
       'MATCH (a:Q) WITH DISTINCT a WHERE a.k < 3 MATCH (a)-[:E]->(b) RETURN count(*) AS c',
       'MATCH (a:Q) WITH a ORDER BY a.n LIMIT 5 WHERE a.k < 3 MATCH (a)-[:E]->(b) RETURN count(*) AS c',
       'MATCH (a:Q) WITH a AS z WHERE z.k < 3 MATCH (z)-[:E]->(b) RETURN count(*) AS c',
-      'MATCH (a:Q) WITH a, 1 AS one WHERE a.k < 3 MATCH (a)-[:E]->(b) RETURN count(*) AS c',
+      'MATCH (a:Q) WITH a, abs(1) AS one WHERE a.k < 3 MATCH (a)-[:E]->(b) RETURN count(*) AS c',
     ]) {
       let result: boolean | string;
 

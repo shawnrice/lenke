@@ -97,7 +97,7 @@ describe('a one-hop edge-filtered EXISTS under count(*) (item 3193)', () => {
       'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->()-[s:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
       'MATCH (a:P) WHERE EXISTS { (a:Q)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
       'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->() WHERE r.w > 2 } AND a.k = 1 RETURN count(*) AS c',
-      'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c, 1 AS one',
+      'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c, abs(1) AS one',
       // An UNCORRELATED subquery: a different start variable is the same EXISTS for every row, not a per-start test.
       'MATCH (a:P) WHERE EXISTS { (b)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
     ]) {

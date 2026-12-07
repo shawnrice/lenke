@@ -12,7 +12,7 @@ import { parse } from './parser.ts';
  * those rows. `MATCH (a:P) WITH DISTINCT a.k AS k RETURN count(*)` was 122 ms against `RETURN DISTINCT a.k`'s 3, and
  * 1346 ms against 28 over one hop, at 200,000 nodes.
  *
- * THE ORACLE adds a LITERAL item (`1 AS one`): not a property read, so `withPrefix` declines and the general path
+ * THE ORACLE adds a LITERAL item (`abs(1) AS one`): not a property read, so `withPrefix` declines and the general path
  * answers, with the same distinct tuples (one constant column more) and so the same row count. The fixture's `k`
  * values are chosen to split every equivalence the DISTINCT must keep: `1` and `'1'`, `0` and `-0` (one value), `NaN`,
  * a boolean, two EQUAL lists, an absent key and a stored-absent one.
@@ -83,7 +83,7 @@ describe('a DISTINCT WITH of property reads rides the RETURN DISTINCT prefix (it
 
   for (const [head, tail] of shapes) {
     const text = `${head} ${tail}`;
-    const oracle = text.replace(' AS k', ' AS k, 1 AS one');
+    const oracle = text.replace(' AS k', ' AS k, abs(1) AS one');
 
     test(text, () => {
       expect(prefixed(text)).toBe(true);

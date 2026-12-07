@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 /**
- * Item 3304: a one-hop grouping on one key from EACH end. ORACLE: the same RETURN after `WITH a, b, 1 AS one` (not a
+ * Item 3304: a one-hop grouping on one key from EACH end. ORACLE: the same RETURN after `WITH a, b, abs(1) AS one` (not a
  * pass-through, so `dropPassThroughWith` keeps it, and three clauses, so the rung declines). 40 random graphs from the
  * HIGH bits of an LCG (item 3298) with missing, null, string and boolean keys, integer values with nulls, self-loops and
  * parallel edges. The ROUTE's own value is compared, and the full answer, as multisets keeping column order. A `-0`,
@@ -85,7 +85,7 @@ describe('a one-hop grouping on one key from each end (item 3304)', () => {
 
       for (let seed = 1; seed <= 40; seed += 1) {
         const g = randomGraph(seed);
-        const want = bag(query(g, `${head} WITH a, b, 1 AS one RETURN ${ret}`));
+        const want = bag(query(g, `${head} WITH a, b, abs(1) AS one RETURN ${ret}`));
 
         expect(bag(route!(g, {}) ?? []), `seed ${seed} route`).toEqual(want);
         expect(bag(query(g, text)), `seed ${seed}`).toEqual(want);
@@ -112,7 +112,7 @@ describe('a one-hop grouping on one key from each end (item 3304)', () => {
 
       expect(routeOf(text)!(g, {})).toBeUndefined();
       expect(bag(query(g, text))).toEqual(
-        bag(query(g, `${head} WITH a, b, 1 AS one RETURN ${ret}`)),
+        bag(query(g, `${head} WITH a, b, abs(1) AS one RETURN ${ret}`)),
       );
     }
   });

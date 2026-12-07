@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3294: a start-keyed `{m,n}` (n <= 2) quantified one-type hop count, per start with a self-loop TRAIL term. Each
  * shape's ROUTE value and full answer must equal, as a multiset keeping column order, the general path through
- * `WITH a, b, 1 AS one` (the rung refuses three clauses; a bare `WITH a, b` is dropped as a pass-through and would
+ * `WITH a, b, abs(1) AS one` (the rung refuses three clauses; a bare `WITH a, b` is dropped as a pass-through and would
  * reach the rung itself — its first oracle, which every mutant survived). The fixture has self-loops (the trail term), a vertex with TWO
  * self-loops, parallel edges, two-cycles (legal trails: different edges), a second edge type, null and absent keys, and
  * two labels for the far test.
@@ -90,8 +90,8 @@ describe('a start-keyed quantified hop count of depth <= 2 (item 3294)', () => {
         const text = `${head} ${hop} RETURN ${ret}`;
 
         test(text, () => {
-          // `1 AS one` keeps the WITH: a bare `WITH a, b` is dropped by `dropPassThroughWith` and reaches this rung.
-          const want = bag(query(g, `${head} ${hop} WITH a, b, 1 AS one RETURN ${ret}`));
+          // `abs(1) AS one` keeps the WITH: a bare `WITH a, b` is dropped by `dropPassThroughWith` and reaches this rung.
+          const want = bag(query(g, `${head} ${hop} WITH a, b, abs(1) AS one RETURN ${ret}`));
           const route = detectStartGroupedVarLengthCount(clausesOf(text));
 
           expect(route).not.toBeNull();

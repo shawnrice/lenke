@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 /**
  * Item 3321: `MATCH p = <1-3 plain hops> [WHERE …] RETURN p` builds each `Path` straight from the walk. ORACLE: the same
- * query through `WITH p, 1 AS one` (three clauses, so the rung declines; not a pass-through, so it is kept), compared
+ * query through `WITH p, abs(1) AS one` (three clauses, so the rung declines; not a pass-through, so it is kept), compared
  * as MULTISETS of paths, each path canonicalized as its vertex ids and edge ids in order (row order is the walk's,
  * unspecified by contract). 30 random graphs (HIGH LCG bits) with self-loops, parallel edges, two labels and two edge
  * types; the ROUTE's own rows are compared too.
@@ -87,7 +87,7 @@ describe('a fixed chain’s read path variable, built from the walk (item 3321)'
 
       for (let seed = 1; seed <= 30; seed += 1) {
         const g = randomGraph(seed);
-        const want = canon(query(g, `${head} WITH p, 1 AS one RETURN ${ret}`), col);
+        const want = canon(query(g, `${head} WITH p, abs(1) AS one RETURN ${ret}`), col);
 
         expect(canon(route!(g, {}), col), `seed ${seed} route`).toEqual(want);
         expect(canon(query(g, text), col), `seed ${seed}`).toEqual(want);

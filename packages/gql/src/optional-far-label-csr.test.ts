@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
  * Item 3327: the OPTIONAL grouped count with a FAR LABEL reads the CSR through a per-call far-label mask
  * (`csrLabelledDegree`). The CSR is built on the SECOND ask (`csrIfWarm`), so every query runs TWICE and both runs
  * are compared — the first answers from the edge walk, the second from the mask. ORACLE: the same query through
- * `WITH a, b, 1 AS one` (four clauses, so the rung declines), compared as a multiset of group rows. 30 random graphs
+ * `WITH a, b, abs(1) AS one` (four clauses, so the rung declines), compared as a multiset of group rows. 30 random graphs
  * with self-loops, parallel edges, starts without a match, and a second label on some vertices.
  */
 import { Graph } from '@lenke/core';
@@ -69,7 +69,7 @@ describe('the OPTIONAL grouped count with a far label reads the CSR (item 3327)'
       test(`${multiType ? 'multi-type edges: ' : ''}${head} RETURN ${ret}`, () => {
         for (let seed = 1; seed <= 30; seed += 1) {
           const g = randomGraph(seed, multiType);
-          const want = canon(query(g, `${head} WITH a, b, 1 AS one RETURN ${ret}`));
+          const want = canon(query(g, `${head} WITH a, b, abs(1) AS one RETURN ${ret}`));
           const text = `${head} RETURN ${ret}`;
 
           expect(canon(query(g, text)), `seed ${seed} first`).toEqual(want);

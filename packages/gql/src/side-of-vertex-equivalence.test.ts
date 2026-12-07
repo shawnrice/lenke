@@ -132,7 +132,7 @@ describe('the two-hop counts the change serves are unchanged', () => {
       // The ROW form has no count shortcut to take, so it is the independent oracle — the same
       // argument items 1329 and 1330 use.
       const counted = Number(query(g, q, {})[0]?.c);
-      const rows = query(g, q.replace(' RETURN count(*) AS c', ' RETURN 1 AS one'), {});
+      const rows = query(g, q.replace(' RETURN count(*) AS c', ' RETURN abs(1) AS one'), {});
 
       expect(counted).toBe(rows.length);
       // And non-zero, or the agreement is free: item 1330's vacuity trap, where two arms both
