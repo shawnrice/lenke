@@ -134151,6 +134151,98 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3497: SHIPPED (~3.7x, and ~150x fewer objects, TS GQL) — a FAR-keyed grouping of a START value over an optional hop, `MATCH (a[:L]) OPTIONAL MATCH (a)-[:T]->(b[:F]) RETURN b.k, sum|count|avg(a.p)`, walks each anchor's edges into its far end's group plus one null-key row per unmatched anchor (`detectOptionalFarStartFold`, new `optional-far-start-fold.ts`, in `extraStarCount`). Census B2 `… RETURN b.k AS k, sum(a.n) AS s` 325-326 ms -> 86, `avg` 326-329 -> 89-93, and 7.7M -> 50.7k objects per query, at 200,000 nodes / fanout 8; identical rows (multiset hashes). Batch B's "OPTIONAL far-keyed sum" OPEN line is this
+
+### WHY IT IS THE SAME ROWS
+
+This is item 2124's far-keyed walk (`detectOptionalGroupedHopCount`, `count(*)` only), with the start's value folded in
+place of the tally:
+
+- each qualifying edge (`edgesOfTypes`, so a multi-type edge counts ONCE; the far label is tested per edge) lands in
+  its far end's group;
+- an anchor with no qualifying edge adds ONE row to the null group;
+- a far end with a null or absent key merges into that group, keyed as `Groups` keys it (a primitive by value, a list
+  by `valueKey`).
+
+Every row carries its anchor's value:
+
+| Aggregate | Result                                       |
+| --------- | -------------------------------------------- |
+| `sum`     | adds the numbers, skipping null and absent   |
+| `count`   | counts the non-null values (a string counts) |
+| `avg`     | the sum over that count, null at 0           |
+
+A non-number under `sum` / `avg` DECLINES, so the general path raises: every anchor yields at least one row, so it
+always would. Columns come in the written order.
+
+What declines:
+
+- an anchor `WHERE`;
+- an OPTIONAL `WHERE` (item 2638's open question stays untouched);
+- a relationship variable;
+- an undirected hop;
+- a start key;
+- a far aggregate;
+- `DISTINCT`;
+- a third item.
+
+### THE ORACLE TRAP, HIT AND CAUGHT
+
+The first oracle was a pass-through `WITH a, b` before the RETURN: four clauses, which the rung's direct detection
+declined. Seven of nine mutants SURVIVED, including "columns swapped", which must change every answer. A log in the
+rung's closure showed `query()` did reach it, so the oracle was reaching it too: a rewrite collapses the pass-through
+`WITH` before the detectors run. The oracle is now an unread relationship variable `[r:E]`, which the rung declines,
+and every mutant dies. This is the [[unread-path-var-oracle]] lesson in another form: **a direct-detection decline does
+not prove the RUN declines. Only a mutant can prove the oracle is independent.**
+
+### TEETH (`optional-far-start-fold.test.ts`, 12 tests)
+
+Nine shapes are compared as multisets with the oracle:
+
+- `sum` with the items in both orders;
+- `count` and `avg`;
+- `[:E|F]` with a multi-label edge;
+- a far label;
+- an inward hop over every vertex;
+- a default column name;
+- `count` of a string-valued key.
+
+Also covered:
+
+- a null-group check (exactly one null group, and the answer differs from the plain hop's);
+- `sum` / `avg` of a string raising as the general path does;
+- eight declines.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| no null row for an unmatched anchor | 10       |
+| the far label ignored               | 1        |
+| a missing key not merged into null  | 9        |
+| list keys by identity               | 8        |
+| a string not declined               | 1        |
+| an empty `avg` answering 0          | 1        |
+| columns swapped                     | 1        |
+| `count` counting every row          | 3        |
+| direction ignored                   | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.6-5; the arm asserted by `grep -c detectOptionalFarStartFold rewrites.ts`)
+
+The control is the plain hop `MATCH (a:Q)-[:E]->(b) RETURN b.k, sum(a.n)`, which takes another rung.
+
+```text
+                          sum (ms / objects)    avg                   plain hop (ctl)
+    PRE                   325.5 / 7,703,813     326.1 / 7,703,814     44.6 /  1,540
+    POST                   86.3 /    50,663      93.4 /    50,663     43.9 / 18,538
+    PRE                   325.4 / 7,703,814     329.1 / 7,703,813     59.4 / 18,537
+    POST                   85.9 /    50,663      89.0 /    50,663     44.5 / 14,006
+```
+
+The residual ~50k objects are, by their count, one per anchor: `edgesOfTypes`' generator. A per-anchor bucket read
+(item 3489's move) is the next lever on this row, worth pricing against the 44 ms plain twin.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10801 / 0; gremlin 10377 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3496: SHIPPED (~450x+, TS Gremlin) — item 3188's backwards `tail` read takes a CHAIN of vertex hops, depth-first from the end (`hopTail`, `hop-tail.ts`): census Z9 `out().out().tail(5).values(n)` 3,634-3,823 ms -> 2-8, and a labelled three-hop `hasLabel(Q).out().out().out().tail(20).id()` 8.7-20 s -> 2-4, at 200,000 vertices / fanout 8; the same rows IN THE SAME ORDER. The last OPEN census-3183 `tail` row ("the LAST five walks: walk order is the answer")
 
 ### WHY IT IS THE SAME ROWS, IN ORDER
@@ -146421,7 +146513,7 @@ Three chain shapes, each comparing the route slot and the full run with the gene
 ```text
    2859.9  MATCH p = (a:Q)-[:E]->{1,2}(b) RETURN sum(path_length(p))   PRICED item 3270 (not taken)
    1529.7  OPTIONAL two hops grouped max                              TAKEN here (56-62)
-    358.8  OPTIONAL far-keyed sum (b.k, sum(a.n))                     OPEN
+    358.8  OPTIONAL far-keyed sum (b.k, sum(a.n))                     ~~OPEN~~ TAKEN item 3497 (86)
     343.0  grouped min of a STRING (the chain fold declines non-numbers for extrema)   TAKEN item 3271 (64-67)
     275.3  WHERE a.n < b.n grouped sum                                PRICED item 3270 (~1.5-2x ceiling)
    < 80    grouped size(collect), collect size, nested WITH avg, FOR aggregate, EXISTS grouped, count DISTINCT far key,

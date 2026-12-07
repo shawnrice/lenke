@@ -183,6 +183,7 @@ import {
   detectNodeProjection,
 } from './node-scan.js';
 import { dropOneRowPage } from './one-row-page.js';
+import { detectOptionalFarStartFold } from './optional-far-start-fold.js';
 import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional-hop.js';
 import { optionalNullAntiJoinCount } from './optional-null-anti-join.js';
 import { optionalGroupedFolds } from './optional-start-grouped-fold.js';
@@ -4239,6 +4240,8 @@ const extraStarCount = (
     // Item 3494: `sum` / `count` / `avg` of one chain node's property over the closed chain, opened or written.
     (opened === null ? null : detectClosedChainSum(opened, clauses)) ??
     detectClosedChainSum(fast, clauses) ??
+    // Item 3497: `MATCH (a) OPTIONAL MATCH (a)-[:T]->(b) RETURN b.k, sum|count|avg(a.p)`, the far-keyed start fold.
+    detectOptionalFarStartFold(fast, clauses) ??
     detectHopCompareCount(fast, clauses) ??
     // Item 3473: a WHERE reading each end through one property only, memoized per value pair.
     detectHopPairMemoCount(fast, clauses) ??
