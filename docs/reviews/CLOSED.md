@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3519: SHIPPED (~1.5-6.4x, MEMORY 2.4M-25.6M -> ~370 objects, TS GQL; an EQUIVALENT-SPELLING gap) — `MATCH ()-[e…]->() RETURN …` names its anonymous endpoints (`nameAnonymousHopEnds`, the LAST rewrite pass), so it runs as `(a)-[e…]->(b)` does. Census bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)` 156-164 ms -> 88-90 (2,400,372 -> 375 objects), the untyped `()-[e]->()` 808-825 -> 126 (25.6M -> 370), the reversed `()<-[e:E]-()` 236-239 -> 158-160, at 200,000 vertices / fanout 8; level with the named spelling (93-96); the same sums
+
+### WHAT IT WAS
+
+Both spellings compile to the same `hopAggregate` slot, so no route choice differed. The gap is INSIDE that rung: with
+an anonymous endpoint, it built an object per edge, or about 16 per edge untyped. An anonymous node is a fresh
+variable, so naming it changes no match. The synthetic names begin with a space, as the `' hopagg'` column's does, so
+no GQL identifier can collide with them.
+
+The pass is NARROW, to the measured gap:
+
+- `[MATCH, RETURN]`;
+- one non-optional single-hop pattern, with no quantifier and a NAMED edge variable;
+- at least one anonymous end;
+- a `RETURN` that is not `*`, which would list the new names.
+
+It runs last, so no earlier pass sees a name it did not write.
+
+### TEETH (`name-anonymous-hop-ends.test.ts`, 15 tests; plus item 2601's pinned pass list)
+
+Eleven spellings are checked as multisets against a `WITH e, abs(1) AS one` oracle: typed, untyped, reversed,
+undirected, `sum` / `min` / `max` / `avg` / `count(e)`, a grouped `e.w`, and one end named. The fixture has two labels,
+an edge carrying both, self-loops, and missing and null `w`. Also covered:
+
+- the `hopAggregate` slot, on both the folded spelling and its oracle;
+- that only the anonymous ends are named, and with unwritable names;
+- six declines;
+- `RETURN *` lists no synthetic name.
+
+| Mutant                                        | Failures |
+| --------------------------------------------- | -------- |
+| `RETURN *` admitted                           | 2        |
+| `OPTIONAL` admitted                           | 1        |
+| a quantifier admitted                         | 1        |
+| an unnamed edge admitted                      | 1        |
+| writable names (after the both-ends check)    | 1        |
+| the pass not wired (`rewrite-passes.test.ts`) | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.1-2.4; the arm asserted by `grep -c nameAnonymousHopEnds rewrites.ts`)
+
+`ctl` is the named `(a)-[e:E]->(b)`.
+
+```text
+              bY6 (ms / objects)    UNTY (()-[e]->())       REV (reversed)        ctl
+    PRE     156.0 / 2,400,372     807.9 / 25,600,515      238.8 / 2,400,372     95.0 / 375
+    POST     89.6 /       375     126.1 /        369      160.2 /       375     96.4 / 375
+    PRE     163.5 / 2,400,372     825.1 / 25,600,514      236.2 / 2,400,373     93.0 / 375
+    POST     88.3 /       375     126.2 /        370      157.7 /       375     92.9 / 375
+```
+
+OPEN: the named rung itself reads ~90 ms for 1.2M edges, where Gremlin's direct edge fold (item 3511) reads ~36 for
+1.6M. An edge-bucket fold for an edge-only aggregate, with both ends unread, is the next lever.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10868 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3518: SHIPPED (~130x, MEMORY 19M -> ~380 objects, TS GQL; an EQUIVALENT-SPELLING gap) + GQL census batch bY — a `WITH` right before the final `RETURN` folds into it in two more cases (`inlineTrailingLet`): an IDENTITY item (`WITH b`), and a ONE-item `WITH` over any non-aggregate expression (`WITH b.n * 2 AS x`). Census bY10 `MATCH (a)-[:E]->(b) WITH b.n * 2 AS x RETURN sum(x)` 721-722 ms -> 5.4-5.5 (19,000,530 -> 379 objects); `WITH b RETURN sum(b.n * 2)` 732-734 -> 5.7-5.8; a grouped `WITH b.k + 1 AS x RETURN x, count(*)` 270-273 -> 16-20 (6.7M -> 790), at 200,000 vertices / fanout 8; level with `RETURN sum(b.n * 2)` (6.1); the same rows
 
 ### TWO CAUSES
@@ -134211,17 +134267,17 @@ covered:
 
 ### CENSUS BATCH bY (`ONLY=bY`, first read; warm ms, objects)
 
-| Row                                                  | ms       | objects  |                                                          |
-| ---------------------------------------------------- | -------- | -------- | -------------------------------------------------------- |
-| bY10 `WITH b.n * 2 AS x RETURN sum(x)`               | 833      | 19.0M    | TAKEN here (5.4)                                         |
-| bY7 `WHERE e.w > 2 RETURN sum(b.n)`                  | 232      | 391      | OPEN (Gremlin twin AZ9 refuted at 100: layout floor)     |
-| bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)`             | 167      | 2.40M    | OPEN: an object per edge (Gremlin twin 36 ms, item 3511) |
-| bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` | 153      | 412      | OPEN: the typed twin bY1 reads 49                        |
-| bY5 labelled edge-value histogram                    | 68       | 117k     |                                                          |
-| bY8 `b.k, count(DISTINCT b)`                         | 63       | 203k     |                                                          |
-| bY1 / bY2 / bY4                                      | 49-51    | ~400     |                                                          |
-| bY13 / bY14 two-key pages                            | 38-43    | 400k     |                                                          |
-| the rest                                             | under 37 | under 1k |                                                          |
+| Row                                                  | ms       | objects  |                                                                   |
+| ---------------------------------------------------- | -------- | -------- | ----------------------------------------------------------------- |
+| bY10 `WITH b.n * 2 AS x RETURN sum(x)`               | 833      | 19.0M    | TAKEN here (5.4)                                                  |
+| bY7 `WHERE e.w > 2 RETURN sum(b.n)`                  | 232      | 391      | OPEN (Gremlin twin AZ9 refuted at 100: layout floor)              |
+| bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)`             | 167      | 2.40M    | ~~OPEN: an object per edge~~ TAKEN item 3519 (89 ms, 375 objects) |
+| bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` | 153      | 412      | OPEN: the typed twin bY1 reads 49                                 |
+| bY5 labelled edge-value histogram                    | 68       | 117k     |                                                                   |
+| bY8 `b.k, count(DISTINCT b)`                         | 63       | 203k     |                                                                   |
+| bY1 / bY2 / bY4                                      | 49-51    | ~400     |                                                                   |
+| bY13 / bY14 two-key pages                            | 38-43    | 400k     |                                                                   |
+| the rest                                             | under 37 | under 1k |                                                                   |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10853 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.

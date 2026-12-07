@@ -3697,6 +3697,64 @@ export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Claus
  * code — see `foldPageIntoReturn` and `normalizeCountOfBoundVar` below, both found by flattening
  * this and neither a change of order.
  */
+/**
+ * Item 3519: `MATCH ()-[e…]->() RETURN …` names its anonymous endpoints, so it is `MATCH (a)-[e…]->(b) RETURN …`. An
+ * anonymous node IS a fresh variable, matching what a named one does, and the hop rungs read only the named spelling:
+ * census bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)` read 166 ms against `(a)-[e:E]->(b)`'s 95, and the untyped
+ * `()-[e]->()` 795 (25.6M objects) against 127, at 200,000 vertices / fanout 8.
+ *
+ * The names begin with a space, which no GQL identifier can (the `' hopagg'` column's convention), so they cannot
+ * collide with a user's. NARROW BY DESIGN, to the measured gap: `[MATCH, RETURN]`, one NON-optional single-hop pattern
+ * with no quantifier and a NAMED edge variable, and a `RETURN` that is not `*` (which would list the new names).
+ */
+export const nameAnonymousHopEnds = (clauses: readonly Clause[]): readonly Clause[] => {
+  const [m, ret] = clauses;
+
+  if (
+    clauses.length !== 2 ||
+    m?.kind !== 'match' ||
+    m.optional ||
+    m.patterns.length !== 1 ||
+    ret?.kind !== 'return' ||
+    ret.projection.star
+  ) {
+    return clauses;
+  }
+
+  const [p] = m.patterns;
+  const [seg] = p.segments;
+
+  if (
+    p.segments.length !== 1 ||
+    seg.rel.quantifier !== undefined ||
+    seg.rel.variable === undefined ||
+    seg.hopFrom !== undefined ||
+    seg.hopTo !== undefined ||
+    (seg.unitRest?.length ?? 0) > 0 ||
+    (p.start.variable !== undefined && seg.node.variable !== undefined)
+  ) {
+    return clauses;
+  }
+
+  return [
+    {
+      ...m,
+      patterns: [
+        {
+          ...p,
+          start: p.start.variable === undefined ? { ...p.start, variable: ' anon0' } : p.start,
+          segments: [
+            seg.node.variable === undefined
+              ? { ...seg, node: { ...seg.node, variable: ' anon1' } }
+              : seg,
+          ],
+        },
+      ],
+    },
+    ret,
+  ];
+};
+
 const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3164: FIRST, so every pass and rung below sees `EXISTS { p }` where `COUNT { p } > 0` was written.
   normalizeCountSubqueryTest,
@@ -3837,6 +3895,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   liftFarFilters,
   // Item 3390: the START node's element `WHERE`, LAST, conjoined ahead of any `WHERE` the two lifts above produced.
   liftStartWhere,
+  // Item 3519: after every pass, so no earlier pass sees a name it did not write.
+  nameAnonymousHopEnds,
 ];
 
 /**
