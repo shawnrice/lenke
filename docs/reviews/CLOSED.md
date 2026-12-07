@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3464: SHIPPED (~7.6x / ~2.6x, TS GQL) — item 3045's far-grouped level fold (`detectChainGroupedFoldLevels`) admits a lone UNDIRECTED hop when a clause WHERE conjunct reads the START (`startGated`). Census bW12 `MATCH (a:Q WHERE a.k < 10)-[:E]-(b) RETURN b.k, count(*)` 153-160 ms -> 19.5-21.9 (the directed spelling's level); the clause-WHERE `sum` sibling 70-79 -> 28-29, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+The one-segment caller now passes `loneUndirected` to `chainShapeOf` (item 3436's admission for the ungrouped fold),
+but only for a gated start. A gated undirected group had fallen to `groupHopShortcut`'s per-edge walk.
+
+An UNGATED undirected group stays with item 3096's tally: admitting it moved eight of 3096's FIRST-SEEN-ORDER pins.
+The multisets were equal; only the order moved.
+
+An inline start gate (`{k: v}`, `(a WHERE …)`) reaches the detector already lifted into the clause WHERE. So separate
+inline checks in `startGated` survived their mutants and came out (item 1016's rule). The test pins both inline
+spellings through the one clause check.
+
+### OPEN (priced here, not taken)
+
+Measured ONE SHAPE PER PROCESS, the UNGATED undirected group `MATCH (a:Q)-[:E]-(b) RETURN b.k, count(*)` reads 154-160
+ms on item 3096's route. Pricing read it at 21.8 in a mixed process, where earlier queries had built shared tables.
+The fold answers the gated twin in ~20.
+
+Its only blocker is item 3096's positional first-seen-order pins. Row order is unspecified by owner ruling
+(2026-11-22, `order-is-unspecified`), so like item 2404's `collect` pins those pin implementation, not contract. Taking
+it means converting them to multiset pins in the same change.
+
+### TEETH (`undirected-gated-grouped-fold.test.ts`, 7 tests)
+
+Six gated undirected groups are compared as MULTISETS against a READ-path-variable oracle, on a fixture with self-loops
+(met once by an undirected hop), a 2-cycle, parallel edges and a two-label edge. They cover inline WHERE, clause WHERE,
+inline properties, and `count` / `sum` / `max`, a computed key and a union type. Each is pinned to
+`chainGroupedFoldLevels`. An ungated group must keep its route and agree.
+
+Mutants were run against that file plus item 3096's suites:
+
+| Mutant                                            | Failures |
+| ------------------------------------------------- | -------- |
+| never admitted                                    | 6        |
+| the gate ignored (every lone undirected)          | 8        |
+| the clause conjunct not a gate                    | 6        |
+| any WHERE counts (not only one reading the start) | 6        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.1-2.2; the arm asserted by `grep -c startGated`)
+
+`ctl` is the ungated group, which stays on item 3096's route.
+
+```text
+              W12      CL (clause, sum)   ctl
+    PRE      159.8    78.8               159.7
+    POST      21.9    29.1               155.0
+    PRE      160.4    70.3               153.7
+    POST      19.5    28.1               156.7
+```
+
+Rows are identical as multisets in every arm.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10752 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3463: SHIPPED (~17x / ~33x, TS GQL) — item 3460's `orientAggregateFar` admits ONE hop when the start is UNLABELLED and the far node LABELLED. Census bW1 `MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n)` 260-287 ms -> 16 (the forward spelling's level); undirected `MATCH (b)-[:E]-(a:Q) RETURN max(b.n)` 487-509 -> 15, at 200,000 vertices / fanout 8
 
 ### THE RULE
