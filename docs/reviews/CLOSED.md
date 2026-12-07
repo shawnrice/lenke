@@ -134151,6 +134151,89 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3499: SHIPPED (~6x on closed rows, ~15x on the census fixture, TS GQL) — `count(*)` of a two-hop chain closed between its MIDDLE and far nodes is Σ over middles `b` of (first-hop walks into `b`) × (hop-2 neighbours `c` weighted by the closing edges between `b` and `c`) (`detectMiddleClosedCount`, new `middle-closed-count.ts`, in `extraStarCount`, reading the source list when a repeated `b` empties `fast`). Census D13 `MATCH (a:Q)-[:E]->(b)-[:E]->(c)<-[:F]-(b) RETURN count(*)` 2,239-2,259 ms -> 151-160 and D11 (the comma `(b)-[:F]->(c)`) 1,739-1,790 -> 143-154 at 200,000 nodes / fanout 8; on a fixture with 400,035 such rows 2,484 -> 371 and 2,056 -> 366, identical counts. Batch D's D11 OPEN line is this
+
+### WHY IT IS THE SAME COUNT
+
+Every first-hop walk ending at `b` (a start passing its label, along one edge) continues identically. So per `b` the
+count is W(b), its in-walks, times P(b) = Σ over `b`'s hop-2 neighbours `c` (passing `c`'s label) of the closing edges
+between `b` and `c` in the written direction, with multiplicity throughout.
+
+The engine counts WALKS on a fixed-length pattern (item 3298: no edge-distinctness), so an edge carrying both hop 2's
+type and the closing type serves both. It sits in both type buckets, so it is counted there too. Accepted: labels on
+`a`, `b` and `c`. Declined:
+
+- a type set;
+- an undirected hop;
+- a relationship variable;
+- a `WHERE`;
+- `SKIP` / `LIMIT` (a `LIMIT 0` must yield no row);
+- any item but `count(*)`;
+- a label on the closing pattern's own ends.
+
+### SPELLINGS, AND A BRANCH THAT CAME OUT
+
+The one-pattern form repeats `b`, so `compileLinear` hands every detector an empty list. This rung reads the source
+list then, as item 3137's closed count does.
+
+The comma `(b)-[:F]->(c)` stays two patterns: item 3273's `closingHop` splices only a hop closing onto the START. The
+reversed comma `(c)-[:F]->(b)` starts at the chain's far node, so `spliceChainedPatterns` has already joined it into
+the one-pattern form. A two-pattern branch for it was unreachable through `query()`, its mutant SURVIVED, and it came
+out (item 1016).
+
+### THE FIXTURE CAVEAT, AGAIN
+
+The census fixture has NO middle-closed row: every count is 0, as D9's was (item 3494). Its answers validate nothing,
+so the A/B was repeated on a fixture with E `i -> i+1` (plus five scattered) and F `i -> i+1` (plus one scattered):
+400,035 rows.
+
+### TEETH (`middle-closed-count.test.ts`, 11 tests)
+
+Seven shapes are compared with a READ-path-variable oracle (`MATCH p = … WHERE path_length(p) >= 0`, which the rung
+declines), each non-vacuous (count > 0):
+
+- the one-pattern form in both closing directions;
+- the comma form;
+- a far label (`(a:Q)…(c:R)`: 1 of 16);
+- a middle label;
+- an inbound chain;
+- a comma whose hop 2 and closing types are swapped.
+
+Also pinned: the reversed comma (spliced) against its oracle and against the one-pattern form; directions counting
+differently; closing narrowing the chain; eight declines.
+
+| Mutant                                                                                             | Failures |
+| -------------------------------------------------------------------------------------------------- | -------- |
+| the one-pattern closing direction not flipped                                                      | 5        |
+| the first hop's back-reading not flipped                                                           | 1        |
+| the start label ignored                                                                            | 7        |
+| the middle label ignored (after the middle-label row)                                              | 1        |
+| the far label ignored (after the `Q`-start far-label row; the first row's label was vacuous there) | 2        |
+| the comma closing direction flipped                                                                | 2        |
+| the closing multiplicity dropped                                                                   | 2        |
+| the closing map not cleared between middles                                                        | 7        |
+| the walk weight dropped                                                                            | 2        |
+| a `LIMIT` admitted                                                                                 | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 3 after 2 warm-ups, load average ~3.9-7.1; the arm asserted by `grep -c detectMiddleClosedCount rewrites.ts`)
+
+```text
+    census fixture (no closed rows), two rounds                PRE                POST
+      D13 one pattern                                        2259.0 / 2238.5    159.5 / 150.7
+      D11 comma                                              1789.9 / 1739.1    153.7 / 142.7
+      closing onto the START (ctl, item 3274)                  44.1 /   41.8     41.2 /  42.5
+
+    middle-closed fixture (400,035 rows), answers identical
+      D13 one pattern                                        2484.2              371.0
+      D11 comma                                              2055.7              366.4
+```
+
+OPEN: the residual is the per-middle closing `Map<Vertex, number>`, rebuilt for every middle with a closing edge. A
+dense per-vertex mark array (item 3033's `mark`) is the next lever here.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10812 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3498: SHIPPED (~24x / ~5.8x, TS Gremlin) — item 3225's `chooseArmSum` reads a ONE-HOP arm (`<out|in|both>(…).values(k)`, summed over the reached vertex's neighbours, one label straight from its buckets), and item 3371's `choose`-to-`union` normalization leaves a bare-`sum()` choose whose arms that rung reads (`armsSummable`). `out().choose(has(k), out().values(n), constant(1)).sum()` (VALS, item 3495's OPEN row) 2,995-3,009 ms -> 125-127; two hop arms `… out().values(n), in().values(n)).sum()` 866-883 -> 149-151, at 200,000 vertices / fanout 8; identical sums
 
 ### TWO HALVES, AND WHY BOTH
@@ -146306,7 +146389,7 @@ the same answer (4), with a pointer here. The pinned pass list grows to 34.
 ```text
    2179.7 / 2127.9  closed triangle GROUPED by a.k, comma AND one-pattern   TAKEN item 3277 (56-58)
    2162.2  closing comma then sum(b.n)                                       ~~OPEN~~ TAKEN item 3494 (36)
-   1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        OPEN (closes onto b, not the start)
+   1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        ~~OPEN~~ TAKEN item 3499 (148)
    2132.2  two closing hops                                                  OPEN
    1753.2  closing MATCH … MATCH                                             TAKEN here (46-48)
     467.7  fork of three comma                                               OPEN

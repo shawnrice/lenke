@@ -172,6 +172,7 @@ import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equal
 import { detectLastHopPairCount } from './last-hop-pair-count.js';
 import { mergeAdjacentMatches } from './merge-adjacent-matches.js';
 import { detectMiddleAggregateGrouped } from './middle-aggregate-grouped.js';
+import { detectMiddleClosedCount } from './middle-closed-count.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
 import { detectMiddleDistinctProjection } from './middle-distinct-projection.js';
 import {
@@ -4242,6 +4243,9 @@ const extraStarCount = (
     detectClosedChainSum(fast, clauses) ??
     // Item 3497: `MATCH (a) OPTIONAL MATCH (a)-[:T]->(b) RETURN b.k, sum|count|avg(a.p)`, the far-keyed start fold.
     detectOptionalFarStartFold(fast, clauses) ??
+    // Item 3499: `count(*)` of a two-hop chain closed between its MIDDLE and far nodes (the one-pattern spelling repeats
+    // `b`, so `fast` is empty and the source list is read, as item 3137's closed count reads it).
+    detectMiddleClosedCount(fast.length === 0 ? source : fast, clauses) ??
     detectHopCompareCount(fast, clauses) ??
     // Item 3473: a WHERE reading each end through one property only, memoized per value pair.
     detectHopPairMemoCount(fast, clauses) ??
