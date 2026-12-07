@@ -815,8 +815,9 @@ const distinctLevel = (
     const cells: unknown[] = [];
     let key = '';
 
-    for (const [i, col] of cols.entries()) {
-      const cell = col.fn(env);
+    // Index loops (item 3523): `.entries()` builds an `[i, x]` array per element, here per column per reached vertex.
+    for (let i = 0; i < cols.length; i += 1) {
+      const cell = cols[i].fn(env);
 
       cells.push(cell);
       key = i === 0 ? valueKey(cell) : `${key}\u0001${valueKey(cell)}`;
@@ -836,7 +837,8 @@ const distinctLevel = (
      */
     const row: Row = {};
 
-    for (const [i, col] of cols.entries()) {
+    for (let i = 0; i < cols.length; i += 1) {
+      const col = cols[i];
       // `?? null` MATCHES `propOf`: an absent property is NULL in ISO GQL. Defensive for a property
       // read (which already nulls) and NOT for an arbitrary expression, which can yield `undefined`.
       row[col.name] = cells[i] ?? null;
@@ -1993,7 +1995,11 @@ export const detectChainGroupedFoldLevels = (
       const subU = new Float64Array(at.length);
       const subOrder: Vertex[] = [];
 
-      for (const [j, v] of at.entries()) {
+      // An index loop (item 3523): `at.entries()` built an `[j, v]` array per reached vertex, 200,000 a query for
+      // census bY8 `MATCH (a)-[:E]->(b) RETURN b.k, count(DISTINCT b)`.
+      for (let j = 0; j < at.length; j += 1) {
+        const v = at[j];
+
         subU[j] = u[v];
         subOrder.push(order[v]);
       }

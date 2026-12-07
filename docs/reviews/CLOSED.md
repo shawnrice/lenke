@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3523: SHIPPED (MEMORY ~70x / ~85x fewer objects, time flat, TS GQL) — `detectChainGroupedFoldLevels`' grouped fold copies each group's reached vertices with an index loop, not `for (const [j, v] of at.entries())`: one `[j, v]` array per reached vertex. The two other per-element `.entries()` loops in `chain-fold-levels.ts`, the multi-column DISTINCT key and row, are converted too. Census bY8 `MATCH (a)-[:E]->(b) RETURN b.k, count(DISTINCT b)` 203,037 -> 2,939 objects (52-53 ms either way); `MATCH (a:Q)-[:E]->(b) RETURN b.k, max(b.n), count(*)` 166,279 -> 1,865-2,257 (35-38 either way), at 200,000 vertices / fanout 8; the same rows
+
+### WHAT IT WAS
+
+This is item 3040 / 3490 / 3509's finding: `.entries()` builds an entry array per element. The profile put bY8's time
+in `foldLevel` and this closure. The allocation was the 200k `[j, v]` pairs made while splitting the reached vertices
+into per-group `subU` / `subOrder`.
+
+The census read bY8 at 63 ms with one warm-up. Twice-warmed and in its own process it reads 52-53, and that does not
+move: the cost is the per-group `foldLevel` and the key evaluation, not the arrays. This item is a memory item.
+
+### TEETH (the gql suite, mutated: these are loop rewrites)
+
+| Mutant                                              | Failures |
+| --------------------------------------------------- | -------- |
+| the group copy drops its last member                | 148      |
+| the multi-column DISTINCT key drops its last column | 8        |
+| the DISTINCT row drops its last column              | 7        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.7-2.4; the arm asserted by `grep -c "item 3523"`)
+
+`ctl` is the plain grouped `count(*)` (another rung).
+
+```text
+              bY8 (ms / objects)    MAXN (grouped max + count)   ctl
+    PRE     52.4 / 203,037        36.4 / 166,279               5.8 / 777
+    POST    51.8 /   2,939        35.2 /   1,865               5.8 / 777
+    PRE     53.1 / 203,037        38.4 / 166,279               5.7 / 777
+    POST    51.9 /   2,939        35.8 /   2,257               5.8 / 777
+```
+
+OPEN: bY8's time. `count(DISTINCT b)` grouped by `b.k` is the number of distinct reached vertices per key. A reached-set
+bitmap and one key tally would skip `foldLevel`'s per-group binding and interner.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10905 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3522: SHIPPED (~1.5x, TS GQL) — item 3521's bucket fold keeps a running integer total for a plain `sum` / `avg` and pushes ONE summary value, instead of collecting 1.2M values for `aggregateOverValues`. `MATCH (a)-[e:E]->(b) RETURN sum(e.w)` 62.6-63.5 ms -> 42.0-43.0, `MATCH ()<-[e:E]-() RETURN avg(e.w)` 62.8-63.7 -> 41.9-43.6, at 1.2M edges; `max` (a fold) and a labelled start flat; the same answers. Item 3521's OPEN line, taken
 
 ### WHY ONE VALUE IS THE SAME ANSWER
