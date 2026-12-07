@@ -134,8 +134,13 @@ export const gatedWalkCount = (
 
   let total = 0;
 
-  for (const w of dense.ways) {
-    total += w;
+  // Item 3561: an index loop. `for…of` over the 200,000-slot `Float64Array` made ONE object per slot (census AP5
+  // `V().hasLabel(Q).out().values(n).is(gt(100000)).count()`: 200,187), bisected after inlining the gate changed nothing.
+  const { ways } = dense;
+
+  // eslint-disable-next-line prefer-for-of -- per-slot: `for…of` over a Float64Array allocates per element (above)
+  for (let slot = 0; slot < ways.length; slot += 1) {
+    total += ways[slot];
   }
 
   return Number.isSafeInteger(total) ? [total] : undefined;

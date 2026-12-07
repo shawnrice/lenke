@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3561: SHIPPED (MEMORY 200k -> ~670 objects, ~1.1-1.4x, TS Gremlin; census AP5 / AP8) — `gatedWalkCount` (`gated-walk-count.ts`) sums its 200,000-slot weight array with an INDEX loop instead of `for (const w of dense.ways)`. A `for…of` over a `Float64Array` made ONE object per slot even with a call-free body. Census AP5 `V().hasLabel(Q).out().values(n).is(gt(100000)).count()` 200,667 -> 666 objects (11.6-11.9 ms -> 10.5-10.8 one per process; 17.3 -> 12.3 in the mixed `AP` family run); AP8 200,631 -> 628 in the same family; the same counts
+
+### HOW IT WAS FOUND (three wrong guesses, one profile, one bisection)
+
+AP5 was the label-bucket row item 3560 left open: 200k objects even ONE shape per process. Three guesses were wrong and
+are recorded so they are not re-made:
+
+1. The filtered-walk `count` (`filteredProjectedWalk`). A `count` was added there; AP5 never reaches it. The change was
+   REVERTED, not shipped, since it had no measured effect on any row.
+2. `countProjectedWalk`. Not called for AP5 either.
+3. The label-bucket seeding in `denseWeights`. 66,667 vertices, not 200k.
+
+A CPU profile named `denseWeights`, and a stack print named its caller, `gatedWalkCount`: `values(n).is(gt(…))` is
+normalized to a `has` gate. Inlining the gate (a call-free body) left the count at 200k. The sum loop after the walk is
+exactly `vtx.length` iterations over a typed array, and its index loop removed the objects.
+
+The repo already knew this one: `chain-fold-levels.ts` disables `prefer-for-of` on measurement for the same
+`Float64Array` sum. This loop follows that convention (an `eslint-disable-next-line` with its reason).
+
+### TEETH (the full gremlin suite: every rung reaching `gatedWalkCount`)
+
+| Mutant                 | Failures |
+| ---------------------- | -------- |
+| the first slot skipped | 100      |
+| the last slot skipped  | 74       |
+
+### MEASURED (one shape per process, objects after a forced GC, median of 5 after 3 warm-ups, two rounds, load ~2.0-2.8; and one mixed `ONLY=AP` family run per arm)
+
+```text
+    per process            PRE (ms / objects)               POST
+    AP5                    11.9 / 200,667   11.6 / 200,667  10.8 / 666   10.5 / 667
+    NOIS (no is: control)  10.7 / 600       10.4 / 599       9.6 / 598   10.1 / 599
+    QISSUM (sum: control)  17.4 / 713       17.1 / 715      16.8 / 713   18.5 / 713
+
+    mixed AP family        AP5 17.3 / 200,666 -> 12.3 / 672;   AP8 11.8 / 200,631 -> 11.0 / 628;   the other ten rows unchanged
+```
+
+OPEN, found by the same family run: AP7 `hasLabel(Q).out().out().simplePath().count()` reads 1,430 ms and 23.7M
+objects. `simplePath` rows are held for the owner's item 1466 decision, so it is not a free target. Also unmeasured:
+other `for…of` loops over typed arrays that a name-based sweep flagged (`count-shortcut.ts` 3533 / 3562,
+`var-length-count.ts` `srcIdx`, `chain-shape.ts`). Each needs its target's type checked and a mixed-process census
+before any change.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10922 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3560: SHIPPED (~1.2-1.5x, MEMORY ~200k -> ~700 objects IN A MIXED PROCESS, TS Gremlin; item 3559's mechanism, swept) — the shared dense walk-weight seeding (`denseOrderedArrays`, `element-group-count.ts`) seeds an UNLABELLED start from the CSR's own `vtx` array by index instead of `for (const v of graph.vertices)` plus a `slotOf.get(v)` per vertex. `vtx` is `[...verticesById.values()]` (the CSR's documented order), so slot `i` IS the i-th vertex and the seeds arrive in the same order. A labelled start keeps its bucket loop. In ONE process running the census's `groupCount` family: BB5 `out().groupCount().by(label)…` 64.9 ms -> 43.8 (200,708 -> 698 objects); V17 `out().out().groupCount().by(k)` 58.1 -> 37.9; G3 `out().groupCount().by(k)` 36.2 -> 24.1; G1 `out().label().groupCount()` 42.2 -> 29.9; Z15 44.4 -> 32.5; the same maps
 
 ### HOW IT WAS FOUND, AND A MEASUREMENT CORRECTION
