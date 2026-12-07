@@ -2542,6 +2542,9 @@ const keyAndFarGates = (
   return { keyGate: conjunction(onKey), farGate: conjunction(onFar) };
 };
 
+/** Item 3545: the `starts` of every group when no DISTINCT key reads them. Never written. */
+const NO_STARTS: number[] = [];
+
 /**
  * `MATCH <chain of 1+ segments> RETURN <start-only key> AS g, <count / sum / avg of the far node>` GROUPED, from
  * SEEDED backward recurrences (item 2928): `walksFromStart` seeded with `x(z)` gives each start `v` the sum of
@@ -2794,9 +2797,15 @@ export const detectChainStartGroupedFold = (
       let group = groups.get(id);
 
       if (group === undefined) {
-        group = { key, acc: new Float64Array(width), starts: [] };
+        // Item 3545: `starts` is read only by `distinctCounts`, so without a DISTINCT key every group shares ONE empty
+        // array (never pushed to: the push below is guarded by the same test), and the loops are indexed rather than
+        // `.entries()`, which made an iterator and an entry array per aggregate per group (cA10: 300k arrays and 100k
+        // iterators for 66,667 groups).
+        group = { key, acc: new Float64Array(width), starts: keysAt.size > 0 ? [] : NO_STARTS };
 
-        for (const [i, agg] of aggs.entries()) {
+        for (let i = 0; i < aggs.length; i += 1) {
+          const agg = aggs[i];
+
           if (agg?.name === 'min' || agg?.name === 'max') {
             group.acc[i * 3 + 1] = identityOf(agg.name);
           }
@@ -2821,7 +2830,9 @@ export const detectChainStartGroupedFold = (
     for (const { key, acc } of groups.values()) {
       const row: Row = {};
 
-      for (const [i, agg] of aggs.entries()) {
+      for (let i = 0; i < aggs.length; i += 1) {
+        const agg = aggs[i];
+
         row[names[i]] = rankedCell(
           ranks[i],
           agg === undefined ? key : startFoldCell(agg, acc, i * 3),

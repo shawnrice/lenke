@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3545: SHIPPED (MEMORY 550k -> 200k objects on census cA10's shape, time flat to ~1.1x, TS GQL) — `detectChainStartGroupedFold`'s grouping loop stops allocating per GROUP: a new group's `starts` (read only by `count(DISTINCT …)`'s `distinctCounts`) is one shared empty array unless a DISTINCT key is present, and the group-open and row-building loops are indexed instead of `aggs.entries()` (an iterator and an entry array per aggregate per group, item 3040 / 3523's pattern). `MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, max(b.n)` 550,471 -> 200,469 objects, `sum` 550,464 -> 200,463, a two-hop `sum` + `min` 700,485 -> 250,485, and `count(DISTINCT b.k)` 940,015 -> 640,011, at 66,667 groups; the same rows. Also: census cA17's `collect` priced and DEFERRED (below)
+
+### cA17, PRICED
+
+`MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, collect(b.n) AS f` takes the general path at 155 ms and 4.5M objects, against
+`max(b.n)` on this rung at 50 ms. This rung works from per-vertex seed vectors and walk counts, so it cannot build a
+list. `groupedHopAggregate` admits `collect` (item 553's `unfiltered` flag) but needs the argument to read the KEYED end.
+
+A rung for it is a one-hop start-keyed walk pushing far values into a per-group list. Item 2404 made the element order
+free, so walk order is admissible. OPEN, priced at ~3x / 4.5M objects; not built here.
+
+### TEETH (the rung's five suites, 394 tests: `chain-start-grouped-fold`, `distinct-sum-avg-folds`, `grouped-fold-ordered`, `one-hop-reversed-start-fold`, `one-hop-start-grouped-fold`)
+
+| Mutant                                               | Failures |
+| ---------------------------------------------------- | -------- |
+| DISTINCT groups also given the shared empty `starts` | 36       |
+| the extremum identity seeded on the wrong slot       | 53       |
+| the output reading the wrong aggregate               | 260      |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 9 after 2 warm-ups, two rounds, load ~2.0-2.7; the arm asserted by `grep -c NO_STARTS`)
+
+```text
+            MAX (ms / objects)   SUM                 TWO (2-hop)         DIST
+    PRE   50.0 / 550,471       49.6 / 550,464      69.6 / 700,485      55.1 / 940,015
+    POST  51.5 / 200,469       42.3 / 200,463      62.5 / 250,485      68.1 / 640,011
+    PRE   52.7 / 550,469       46.7 / 550,463      66.4 / 700,485      56.8 / 940,015
+    POST  52.1 / 200,470       42.1 / 200,463      66.6 / 250,488      56.1 / 640,015
+```
+
+`DIST` read +24% in round 1 and -1% in round 2: within its own spread, as the other rows' ~5% wobble is.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11013 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3544: SHIPPED (~2.2-9.5x, MEMORY 3.8-11.4M -> ~470-1,550 objects, TS GQL; takes item 3542's second OPEN) — the edge-aggregate rung (`detectEndKeyedEdgeAggregate`, items 3014 / 3136 / 3541) CARRIES a relationship-only clause `WHERE`, as item 3542's count rung does, through one shared `carriedEdgeTest` (item 3285's `optionalEdgeFilterOf` + the indexed-key run-time decline). Item 3542 made it decline one explicitly. `WHERE e.w > 1 RETURN e.x AS w, sum(e.w)` 347-376 ms -> 40-57 (11.4M -> 473 objects); `… a.k AS k, sum(e.w)` 373-375 -> 50-65 (11.4M -> 1,068); `… e.x AS w, sum(b.n)` 434-513 -> 107-120; `(a:Q)… b.k AS k, max(e.x)` 174-202 -> 71-79 (3.8M -> 1,546); at 600k `E` edges; the same groups
 
 ### WHERE THE TEST RUNS
@@ -134598,17 +134632,17 @@ it returns, so skipping a loser's projection is unobservable. The gate stays as 
 
 ### CENSUS BATCH cA (`ONLY=cA`, first read; pages in BOTH directions, item 3534's lesson)
 
-| Row                                                   | ms       | objects                                    |                          |
-| ----------------------------------------------------- | -------- | ------------------------------------------ | ------------------------ |
-| cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here               |
-| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                     |
-| cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | ~~OPEN~~ TAKEN item 3538 |
-| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | ~~OPEN~~ TAKEN item 3540 |
-| cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | OPEN                     |
-| cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                          |
-| cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                          |
-| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | OPEN (closure capture)   |
-| the rest                                              | under 47 | under 2k                                   |                          |
+| Row                                                   | ms       | objects                                    |                                         |
+| ----------------------------------------------------- | -------- | ------------------------------------------ | --------------------------------------- |
+| cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here                              |
+| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                                    |
+| cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | ~~OPEN~~ TAKEN item 3538                |
+| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | ~~OPEN~~ TAKEN item 3540                |
+| cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | ~~OPEN~~ TAKEN item 3545 (550k -> 200k) |
+| cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                                         |
+| cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                                         |
+| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | OPEN (closure capture)                  |
+| the rest                                              | under 47 | under 2k                                   |                                         |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10947 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
