@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3510: SHIPPED (~20x / ~55x, TS Gremlin) — a chain count with a `both` hop, from a LABELLED start or over three or more hops, rides item 3292 / 3487's dense weights (`gatedWalkCount`, which runs ahead of `countShortcut`; one more admission, `bothChain`). Census AZ14 `hasLabel(Q).both().both().count()` 205-211 ms -> 9-11, and three `both` hops 617-631 -> 11, at 200,000 vertices / fanout 8; identical counts. The lever item 3509 left OPEN
+
+### WHY HERE, AND NOT IN `bothChainCount`
+
+A probe measured `denseWeights` directly against the route: 6.6 ms against 252 for two hops and 9.8 against 609
+for three, the same counts. `denseWeights` already reads `both` as the out table then the in table, so a self-loop
+counts twice, exactly as item 1091's walk pushes it (item 3347).
+
+The first cut called it from `bothChainCount` in `count-shortcut.ts`. That is an IMPORT CYCLE: `dense-weights.ts`
+imports `chainCsrFor` from there. `gatedWalkCount` already counts chains over `denseWeights` from its own module, ahead
+of `countShortcut`, so the change is one admission there and `count-shortcut.ts` is untouched.
+
+An UNLABELLED two-hop `both` chain keeps item 1091's O(V) degree inner product (~0 ms, flat). The admission's
+`hops.length >= 3` takes an unlabelled three-hop chain too, which the map walk answered.
+
+### TEETH
+
+Item 1091's `both-chain-count.test.ts` labelled cases are TinkerPop-console counts on a self-loop fixture, plus item
+3509's asymmetric degrees. They now run through this route, and all pass. A route pin
+(`gated-start-chain-count.test.ts`) asserts that a labelled two-hop chain and an unlabelled `both / out / both` chain are
+taken, equal to the `identity()` oracle, and that an unlabelled two-hop chain is not.
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| `bothChain` never                                         | 1        |
+| an unlabelled two-hop chain admitted                      | 1        |
+| any labelled or three-hop chain admitted (no `both` test) | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.2-2.9; the arm asserted by `grep -c "Item 3510"`)
+
+```text
+              AZ14      THREE (both x3)   UNL2 (closed form)   ctl (out().out())
+    PRE     205.3     631.3             0.0                  8.5
+    POST     10.9      11.3             0.0                  7.3
+    PRE     210.8     617.2             0.0                  7.9
+    POST      9.0      11.4             0.0                  7.5
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10433 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3509: SHIPPED (MEMORY ~33% / ~63% fewer objects, time flat, TS Gremlin) + REFUTED a two-hop arm — item 1091's `bothChainCount` iterates its per-level frontier `Map` by KEYS, not `[v, m]` entries. Census AZ14 `hasLabel(Q).both().both().count()` 400,606 -> 267,281 objects per query (202-209 ms either way), and three `both` hops 1.43M -> 534k (628-639 ms either way), at 200,000 vertices / fanout 8; identical counts
 
 ### WHAT THE PRICING FOUND
@@ -134195,7 +134236,7 @@ The asymmetric two-hop test was added in this item.
     the refuted arm, for the record:  AZ14 POST 359.8 / 375.4 with 133,920 objects
 ```
 
-OPEN: AZ14's time. A labelled both-chain is a dense weighted walk, as `out` chains already are (item 3347's
+~~OPEN~~ TAKEN item 3510 (9-11): AZ14's time. A labelled both-chain is a dense weighted walk, as `out` chains already are (item 3347's
 `denseWeights` takes `both`). Routing `bothChainCount`'s filtered source through it is the lever to price next.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10432 / 0; `bun run fuzz` 57 / 0

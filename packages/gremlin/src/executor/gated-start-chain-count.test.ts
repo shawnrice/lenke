@@ -106,3 +106,20 @@ describe('a start-gated chain count of three or more hops on the dense walk (ite
     ).toBeUndefined();
   });
 });
+
+describe('item 3510: a `both` chain from a labelled start, or of three or more hops, on the dense walk', () => {
+  test('the ROUTE: labelled two-hop and unlabelled three-hop both chains are taken; an unlabelled two-hop is not', () => {
+    const labelled = traversal(V(), hasLabel('Q'), both('E'), both('E'), count());
+    const three = traversal(V(), both('E'), out('E'), both('E'), count());
+    const unlabelled = traversal(V(), both('E'), both('E'), count());
+
+    expect(gatedWalkCount(labelled, g, denseWeights)).toEqual(
+      toArray(traversal(V(), hasLabel('Q'), both('E'), both('E'), identity(), count()), g),
+    );
+    expect(gatedWalkCount(three, g, denseWeights)).toEqual(
+      toArray(traversal(V(), both('E'), out('E'), both('E'), identity(), count()), g),
+    );
+    expect(gatedWalkCount(unlabelled, g, denseWeights)).toBeUndefined();
+    expect(toArray(labelled, g)[0]).toBeGreaterThan(0);
+  });
+});

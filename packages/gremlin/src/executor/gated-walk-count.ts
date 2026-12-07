@@ -109,7 +109,19 @@ export const gatedWalkCount = (
       // 86-90 ms against the ungated dense recurrence's 15-17.
       (hops.length >= 3 && start.from > head.next));
 
-  if (!midGated && !subGated && !(endGated && head.label !== undefined && !labelGateAtEnd)) {
+  // Item 3510: or a `both` hop, from a LABELLED start or over three or more hops. `countShortcut`'s both-chain count
+  // (item 1091) walks a per-level `Map` there: census AZ14 `hasLabel(Q).both().both().count()` read ~205 ms and three
+  // hops ~635, against ~7 / ~10 on the dense weights (`both` reads the out table then the in table, a self-loop twice).
+  // An unlabelled two-hop `both` chain keeps item 1091's O(V) degree inner product (~0 ms).
+  const bothChain =
+    hops.some((h) => h.kind === 'both') && (head.label !== undefined || hops.length >= 3);
+
+  if (
+    !midGated &&
+    !subGated &&
+    !bothChain &&
+    !(endGated && head.label !== undefined && !labelGateAtEnd)
+  ) {
     return undefined;
   }
 
