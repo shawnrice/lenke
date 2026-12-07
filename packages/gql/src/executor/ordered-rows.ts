@@ -467,7 +467,7 @@ export const boundedTopKeyed = <T>(
   sorts: readonly { readonly descending: boolean; readonly nullsFirst?: boolean | undefined }[],
   cap: number,
 ): T[] => {
-  type Kept = { item: T; keys: readonly unknown[]; at: number };
+  type Kept = { item: T; keys: unknown[]; at: number };
   // ONE KEY AT A TIME rather than an array per item (item 1064). The signature used to be
   // `keysOf: (item) => readonly unknown[]`, so EVERY candidate allocated an array — and the loop
   // boxed every candidate into a `Kept` as well, for `n` items to keep `cap`. Over 200,000
@@ -476,7 +476,9 @@ export const boundedTopKeyed = <T>(
   // the heap. Now a LOSER is compared without being boxed and only a winner is materialized.
   const keysOf = (item: T): unknown[] => sorts.map((_, i) => keyAt(item, i));
   const cmp = (a: Kept, b: Kept): number => {
-    for (const [i, spec] of sorts.entries()) {
+    // An index loop (item 3535): `sorts.entries()` built an `[i, spec]` array per COMPARISON, several per sift.
+    for (let i = 0; i < sorts.length; i += 1) {
+      const spec = sorts[i];
       const c = compareSort(a.keys[i], b.keys[i], spec.descending, spec.nullsFirst);
 
       if (c !== 0) {
@@ -567,7 +569,18 @@ export const boundedTopKeyed = <T>(
       h.push({ item, keys: keysOf(item), at });
       siftUp(h.length - 1);
     } else if (beatsRoot(item, at)) {
-      h[0] = { item, keys: keysOf(item), at };
+      // Item 3535: the root is overwritten IN PLACE, its own keys array refilled (`keysOf`'s reads, one per sort).
+      // A fresh entry and keys array per replacement was ~2 objects per item on a page whose input runs against its
+      // order: `MATCH (n:P) RETURN n.n AS x ORDER BY x DESC LIMIT 5` read 23 ms and 1.5M objects against ASC's 5.5.
+      const [root] = h;
+
+      root.item = item;
+      root.at = at;
+
+      for (let i = 0; i < sorts.length; i += 1) {
+        root.keys[i] = keyAt(item, i);
+      }
+
       siftDown();
     }
   }

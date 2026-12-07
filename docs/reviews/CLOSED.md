@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3535: SHIPPED (~1.3-2.6x, MEMORY up to 1.5M -> ~420 objects, TS GQL; the GQL twin of item 3534's ASC / DESC gap) — `boundedTopKeyed` (`ordered-rows.ts`) overwrites its root IN PLACE when a candidate beats it (item, arrival and its own keys array refilled), and its `cmp` is an index loop rather than `sorts.entries()`. `MATCH (n:P) RETURN n.n AS x ORDER BY x DESC LIMIT 5` 19.0-19.8 ms -> 9.9-10.7 (1,500,390 -> 417 objects); the labelled `(n:Q) … ORDER BY n.n DESC LIMIT 5` 8.7-8.9 -> 3.3 (500,394 -> 419); a two-key page 7.5-7.9 -> 5.6-6.0 (26.6k -> 420); the ascending page (`ctl`) flat, at 200,000 vertices; the same pages
+
+### TWO ALLOCATIONS, BOTH SCALING WITH REPLACEMENTS
+
+1. **A fresh entry plus a `keysOf(item)` array per root replacement.** Over values that ascend with arrival, a DESC page
+   replaces its root on nearly every row, so the two directions of one page measured 1.5M objects against 442.
+2. **An `[i, spec]` entry array per COMPARISON in `cmp`.** Each replacement's sift compares several times. With the
+   entries gone, the descending page still made 700k `Array`s until `cmp` became an index loop: item 3040's
+   `.entries()` pattern.
+
+Only the heap holds an entry, so overwriting the root is the same state.
+
+### TEETH (`keyed-heap-root.test.ts`, 6 tests)
+
+Five pages are checked by `validPage` against a `WITH n, abs(1) AS one` general-path oracle: two descending limits, a
+labelled descending page, a two-key page and an ascending control. One EXACT page cuts inside a tie, so which `n`
+survive (395-399, then 390-392) is the arrival rule.
+
+| Mutant                          | Failures           |
+| ------------------------------- | ------------------ |
+| the root's item not updated     | 5                  |
+| the root's arrival not updated  | 1 (the exact page) |
+| only the first key refilled     | 1                  |
+| `cmp` reads only the first sort | 1                  |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 9 after 3 warm-ups, two rounds, load average ~1.8-2.4; the arm asserted by `grep -c "item 3535"`)
+
+```text
+              DESC (ms / objects)    QDESC                 TWO (two keys)       ctl (ascending)
+    PRE     19.77 / 1,500,390      8.71 / 500,394        7.87 / 26,631        5.80 / 442
+    POST     9.91 /       417      3.35 /     419        5.58 /    420        5.57 / 419
+    PRE     19.00 / 1,500,391      8.85 / 500,395        7.45 / 26,693        5.93 / 446
+    POST    10.69 /       417      3.28 /     419        5.97 /    420        5.32 / 420
+```
+
+OPEN: a page keyed on an UNPROJECTED property (`ORDER BY n.k DESC, x DESC`) takes item 1961's keyed-row path, at ~200k
+objects: one wrapper per row.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10927 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3534: SHIPPED (MEMORY 67k-200k -> ~600 objects, ~1.1-1.5x faster, TS Gremlin; an ASC / DESC spelling gap) — the four bounded top-k heaps overwrite their ROOT in place when a candidate beats it (`topKProjectedWalk`, `streamTopByKey`, `streamTopByBys` with the keys copied into the root's own array, and `weightedProjectedTopK`), instead of allocating a fresh entry per replacement. Census BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` 67,299 -> 635-637 objects (1.8-2.6 ms -> 1.47); `V().values(n).order(desc).limit(5)` 200,567 -> 572 (8.0-8.4 -> 7.1); the ascending twin (`ctl`) flat at 633. A first lever, `orderStep` routing a one-`by`-with-direction to `streamTopByKey`, was REFUTED on the way
 
 ### WHAT IT WAS: THE INPUT ORDER DECIDED THE ALLOCATIONS
