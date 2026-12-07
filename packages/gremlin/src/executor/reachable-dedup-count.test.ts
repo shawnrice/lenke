@@ -26,6 +26,7 @@ import {
   toArray,
   traversal,
   union,
+  valueMap,
   values,
 } from '../index.js';
 import { reachableDedupCount } from './reachable-dedup-count.js';
@@ -238,5 +239,65 @@ describe('a reachable set answers <hops>.dedup().count() (item 2964)', () => {
     ].entries()) {
       expect(`${i} ${reachableDedupCount(plan, g) === undefined}`).toBe(`${i} true`);
     }
+  });
+});
+
+describe('item 3504: <hops>[.dedup()].valueMap(…).dedup().count() counts DISTINCT MAPS over the reached set', () => {
+  // `k` carries NaN AND a stored null: as MAPS `{k: NaN}` and `{k: null}` dedupe together, as plain values they do not,
+  // which is why the count is NOT "distinct values + 1" (item 3302's note).
+  const mk = (head: unknown[], o: boolean): ReturnType<typeof traversal> =>
+    traversal(
+      V(),
+      ...(head as never[]),
+      ...((o ? [identity()] : []) as never[]),
+      dedupe(),
+      count(),
+    );
+
+  for (const twoLabelEdge of [false, true]) {
+    const g = build(twoLabelEdge);
+
+    for (const [name, head] of [
+      ['out().valueMap(k)', [out('E'), valueMap('k')]],
+      [
+        "out().dedup().valueMap(k) (item 3302's normalized form)",
+        [out('E'), dedupe(), valueMap('k')],
+      ],
+      [
+        'hasLabel(Q).out().in().valueMap(k, n)',
+        [hasLabel('Q'), out('E'), inV('E'), valueMap('k', 'n')],
+      ],
+      ['out().valueMap(true, k) (tokens)', [out('E'), valueMap(true, 'k')]],
+      ['both().valueMap() (every key)', [both('E'), valueMap()]],
+    ] as const) {
+      test(`${name}${twoLabelEdge ? ' [two-label edge]' : ''}`, () => {
+        expect(reachableDedupCount(mk([...head], false), g)).toBeDefined();
+        expect(reachableDedupCount(mk([...head], true), g)).toBeUndefined();
+        expect(toArray(mk([...head], false), g)).toEqual(toArray(mk([...head], true), g));
+      });
+    }
+  }
+
+  test('not vacuous: the map count differs from the distinct values plus one (NaN and null merge as maps)', () => {
+    const g = build(false);
+    const maps = toArray(mk([out('E'), valueMap('k')], false), g)[0] as number;
+    const vals = toArray(
+      traversal(V(), out('E'), values('k'), identity(), dedupe(), count()),
+      g,
+    )[0] as number;
+
+    expect(maps).toBeGreaterThan(1);
+    expect(maps).not.toBe(vals + 1);
+  });
+
+  test('declines: a keyed dedup between hops', () => {
+    const g = build(false);
+
+    expect(
+      reachableDedupCount(
+        traversal(V(), out('E'), dedupe().by('k'), valueMap('k'), dedupe(), count()),
+        g,
+      ),
+    ).toBeUndefined();
   });
 });

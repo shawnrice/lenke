@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { valueMapRow } from './element-rows.js';
 import { seekWorthTaking } from './index-seed.js';
 import { valueDedupeFilter } from './runtime.js';
 import { vertexGateOf } from './walk-count-reduce.js';
@@ -73,7 +74,10 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   // Item 3346: a `values(k)` before the `dedup()` counts the DISTINCT VALUES over the reached set (multiplicity never
   // matters to a dedup), each keyed by `dedupe`'s own `valueDedupeFilter`.
   const key = valuesKeyOf(steps.at(-3));
-  const tail = key === undefined ? -2 : -3;
+  // Item 3504: a `valueMap(…)` there counts the DISTINCT MAPS, built by `projectValueMap`'s rules and keyed by the same
+  // `valueDedupeFilter` (maps dedupe differently from their values: `{n: NaN}` merges with `{n: null}`).
+  const map = valueMapOf(steps.at(-3));
+  const tail = key === undefined && map === undefined ? -2 : -3;
 
   if (
     source?.kind !== 'V' ||
@@ -102,6 +106,12 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
   const startGates: Gate[] = [];
 
   for (const step of steps.slice(labeled ? 2 : 1, tail)) {
+    // Item 3504: a bare `dedup()` between segments changes multiplicities only, never the reached SET (item 3302's
+    // element dedupe before a projection puts one there).
+    if (step.kind === 'dedupe' && bare(step)) {
+      continue;
+    }
+
     const alternatives = alternativesOf(step);
 
     if (alternatives !== undefined) {
@@ -138,8 +148,7 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
 
   for (let v = 0; v < n; v += 1) {
     frontier[v] =
-      (label === undefined || vtx[v].labelSet.has(label)) &&
-      startGates.every((gate) => gate(vtx[v]))
+      (label === undefined || vtx[v].labelSet.has(label)) && passesGates(startGates, vtx[v])
         ? 1
         : 0;
   }
@@ -157,7 +166,48 @@ export const reachableDedupCount = (plan: Plan, graph: Graph): unknown[] | undef
     frontier = next;
   }
 
+  if (map !== undefined) {
+    return [distinctMaps(frontier, vtx, map)];
+  }
+
   return [key === undefined ? setSize(frontier) : distinctValues(frontier, vtx, key)];
+};
+
+/** Every start gate holds — a loop, not `.every((gate) => …)`, an arrow per vertex (item 3493). */
+const passesGates = (gates: readonly Gate[], v: Vertex): boolean => {
+  for (const gate of gates) {
+    if (!gate(v)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/** Item 3504: a bare `valueMap([keys…])` (tokens allowed), else `undefined`. */
+const valueMapOf = (
+  step: Step | undefined,
+): { keys: readonly string[] | undefined; tokens: boolean } | undefined =>
+  step?.kind === 'valueMap' && bare(step, ['keys', 'includeTokens'])
+    ? { keys: step.keys, tokens: step.includeTokens ?? false }
+    : undefined;
+
+/** Item 3504: the distinct `valueMap` rows over the reached set, each the generic projection's own row. */
+const distinctMaps = (
+  frontier: Uint8Array,
+  vtx: readonly Vertex[],
+  map: { keys: readonly string[] | undefined; tokens: boolean },
+): number => {
+  const fresh = valueDedupeFilter();
+  let distinct = 0;
+
+  for (let v = 0; v < vtx.length; v += 1) {
+    if (frontier[v] === 1 && fresh(valueMapRow(vtx[v], map.keys, map.tokens))) {
+      distinct += 1;
+    }
+  }
+
+  return distinct;
 };
 
 /** Item 3346: the key of a bare single-key `values(k)`, else `undefined`. */

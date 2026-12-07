@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3504: SHIPPED (~12x / ~14x, TS Gremlin) — item 2964's reachable-set count (`reachableDedupCount`) takes a `valueMap(…)` before the final `dedup()` (each reached vertex's generic row, keyed by the same `valueDedupeFilter`) and skips a bare `dedup()` between segments (a set is a set). Census AM10 `out().valueMap(n).dedup().count()` 405-407 ms -> 32-38; `valueMap(k)` 364 -> 24-26, at 200,000 vertices / fanout 8; identical counts. Item 3302 had taken AM10 to 423-446 by deduping elements first
+
+### WHY MAPS, NOT "DISTINCT VALUES + 1"
+
+Item 3302 recorded that the values+1 spelling "differs", and a probe shows how. Over `k` values `1, -0, 0, NaN, NaN,
+null, 'a', 'a', [1,2], [1,2], true, '1'` plus two vertices without `k`:
+
+- `values(k).dedup().count()` is 8;
+- `valueMap(k).dedup().count()` is also 8, of which 7 are valued maps plus `{}`.
+
+`{k: NaN}` and `{k: null}` DEDUPE TOGETHER as maps (structural keying) but not as values. So the rung builds each
+reached vertex's row with `valueMapRow` (`projectValueMap`'s own rules, tokens and multiple keys included) and feeds
+it to `valueDedupeFilter`, the filter `dedupe` uses. The answer is the generic path's by construction, at one row per
+reached vertex instead of one per walk.
+
+A bare `dedup()` between segments changes multiplicities only, never the reached SET. Item 3302's normalization puts
+one there (`out().dedup().valueMap(n)…`), and without this skip the rung declined that shape.
+
+`startGates.every((gate) => gate(vtx[v]))` became a loop (`passesGates`): an arrow per vertex, item 3493's mechanism.
+
+### TEETH (`reachable-dedup-count.test.ts`, 116 tests; 12 new)
+
+Five shapes, on both fixtures (with and without a two-label edge), against an `identity()`-before-`dedup` oracle, with
+route pins:
+
+- `valueMap(k)`;
+- the mid-`dedup` normalized form;
+- `valueMap(k, n)` after a labelled `out().in()`;
+- `valueMap(true, k)` (tokens);
+- `both().valueMap()` (every key).
+
+The fixture's `k` holds NaN and a stored null, and a non-vacuity row pins that the map count differs from values + 1.
+A keyed `dedup().by(k)` between hops declines.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| maps keyed as their values             | 11       |
+| tokens dropped                         | 2        |
+| a keyed mid `dedup` skipped too        | 1        |
+| the start-gate loop passing everything | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.2-2.4; the arm asserted by `grep -c "Item 3504"`)
+
+`ctl` is item 3346's `out().values(n).dedup().count()`.
+
+```text
+              AM10 (valueMap(n))    KMAP (valueMap(k))    ctl
+    PRE     404.7                 363.7                 15.3
+    POST     38.0                  24.2                  8.9
+    PRE     406.9                 363.6                  8.6
+    POST     31.9                  26.2                  8.8
+```
+
+Answers: AM10 171,429 (the `values(n)` count plus `{}` for the vertices without `n`), `valueMap(k)` 97.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10829 / 0; gremlin 10414 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3503: SHIPPED (~60x, TS Gremlin) — a global sort right before `sum` / `mean` is dropped at RUN time (`orderSumSplit`, `skip-count.ts`, in the split chain after item 3488's): the plan runs without the sort, and ANY raise declines to the generic sorted path. Census R10 `out().values(n).order().sum()` 423-433 ms -> 7-11 and Q20 `out().order().by(n).values(n).sum()` 424-446 -> 7, a descending `order().mean()` 408-411 -> 6-7, at 200,000 vertices / fanout 8, level with the unsorted sum (7-10); identical answers. Item 3233's OPEN "reassociation question" was settled by item 2401's owner ruling
 
 ### WHY DROPPING THE SORT IS ALLOWED
@@ -144961,7 +145019,7 @@ one array per traverser, are gone.
 ### THE TWELFTH PROBE (census 3214 rows AM1-AM12, warm ms)
 
 ```text
-   1020.4  AM10 out().valueMap(n).dedup().count()           TAKEN item 3302 (423-446; NOT the values+1 spelling, which differs)
+   1020.4  AM10 out().valueMap(n).dedup().count()           TAKEN item 3302 (423-446; NOT the values+1 spelling, which differs); item 3504 (32-38)
     586.2  AM12 out().path().by(n).count()                  TAKEN here (0.0)
    < 4     path count / page, valueMap count, elementMap page / count, project count, values fold unfold count,
            local(out.values.fold) count, path.by page, select(a) count
