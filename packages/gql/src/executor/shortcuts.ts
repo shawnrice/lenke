@@ -1851,7 +1851,11 @@ const tallyEdges = (scan: HopScan, env: EvalEnv): Iterable<Edge> => {
     }
   }
 
-  return edgesOfTypes(graph.edgesByLabel, types);
+  // Item 3520: an UNTYPED scan reads `edgesById`, which lists each edge once. `edgesOfTypes` over every label bucket
+  // runs the deduping multi-bucket generator, testing each edge against the earlier buckets: census bY3
+  // `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` read 145 ms at 1.6M edges against the typed spelling's 43 at
+  // 1.2M. Both callers only COUNT, so the different visiting order is unobservable.
+  return types === undefined ? graph.edgesById.values() : edgesOfTypes(graph.edgesByLabel, types);
 };
 
 const tallyHopCount = (scan: HopScan): number => {

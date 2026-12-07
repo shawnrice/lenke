@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3520: SHIPPED, WITH A RECORDED TRADE (~2.7-3x on untyped, TS GQL) — an UNTYPED edge-filtered hop count reads `graph.edgesById` (`tallyEdges`' last source, `shortcuts.ts`), each edge once, instead of `edgesOfTypes(graph.edgesByLabel, undefined)`'s deduping generator over every label bucket. Census bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` 147-148 ms -> 50.5-50.7, and the inline `(a)-[e {w: 3}]->(b)` 115-117 -> 43, at 1.6M edges (one shape per process); identical counts. In a MIXED process, typed filtered counts pay +10-17% (below)
+
+### WHAT IT WAS
+
+With no type, the last edge source walked every label bucket through `edgesOfManyTypes`, a generator that tests each
+edge against the earlier buckets so that one carrying two labels is yielded once. A whole-graph scan needs none of
+that: `edgesById` lists each edge exactly once. Both callers, `tallyHopCount` and `relOnlyHopCount`, only COUNT, so the
+visiting order is unobservable. The typed spelling had read 43 ms at 1.2M edges against the untyped 145 at 1.6M:
+3.3x the cost for 1.33x the edges.
+
+### THE TRADE, MEASURED IN BOTH WAYS
+
+One shape per process, the typed controls are FLAT: TYPED 41.5 / 48.0 PRE against 39.3 / 45.5 POST, and TYPEDINL
+46.9 / 45.1 against 47.3 / 45.9.
+
+In a MIXED process (all four shapes warmed together, median of 7, three alternated rounds), the counting loop sees a
+second iterator kind and the typed shapes slow:
+
+```text
+              bY3            INL            TYPED          TYPEDINL
+    PRE     166.0-169.9    147.9-158.9    71.7-74.8      60.3-68.4
+    POST     51.9- 60.6     45.0- 53.6    80.1-83.1      72.7-78.8
+```
+
+Kept, because:
+
+- a process that never runs an untyped filtered count pays nothing;
+- one that does gains ~3x on those, and pays ~12% on its typed ones.
+
+The alternatives were the deduping generator, which was the 3x cost, or a duplicated counting body, which item 1033
+showed is closure-size sensitive in this file. Revisit if a typed-heavy mixed workload shows up.
+
+### TEETH (`untyped-edge-filter-count.test.ts`, 8 tests)
+
+Seven untyped spellings are checked against a `WITH e, abs(1) AS one` oracle: a clause `WHERE`, anonymous ends with
+`count(e)`, an inline `{w: 3}`, reversed, a labelled start, a labelled far end with `IS NULL`, and an endpoint conjunct.
+The fixture has two-label edges, self-loops, and missing and null `w`. A non-vacuity test checks inclusion-exclusion
+(`E + F - E&F` = untyped) with a non-empty `E&F`.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| every bucket walked, no dedupe | 8        |
+| one bucket only                | 8        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10876 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3519: SHIPPED (~1.5-6.4x, MEMORY 2.4M-25.6M -> ~370 objects, TS GQL; an EQUIVALENT-SPELLING gap) — `MATCH ()-[e…]->() RETURN …` names its anonymous endpoints (`nameAnonymousHopEnds`, the LAST rewrite pass), so it runs as `(a)-[e…]->(b)` does. Census bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)` 156-164 ms -> 88-90 (2,400,372 -> 375 objects), the untyped `()-[e]->()` 808-825 -> 126 (25.6M -> 370), the reversed `()<-[e:E]-()` 236-239 -> 158-160, at 200,000 vertices / fanout 8; level with the named spelling (93-96); the same sums
 
 ### WHAT IT WAS
@@ -134272,7 +134319,7 @@ covered:
 | bY10 `WITH b.n * 2 AS x RETURN sum(x)`               | 833      | 19.0M    | TAKEN here (5.4)                                                  |
 | bY7 `WHERE e.w > 2 RETURN sum(b.n)`                  | 232      | 391      | OPEN (Gremlin twin AZ9 refuted at 100: layout floor)              |
 | bY6 `MATCH ()-[e:E]->() RETURN sum(e.w)`             | 167      | 2.40M    | ~~OPEN: an object per edge~~ TAKEN item 3519 (89 ms, 375 objects) |
-| bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` | 153      | 412      | OPEN: the typed twin bY1 reads 49                                 |
+| bY3 `MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e)` | 153      | 412      | ~~OPEN~~ TAKEN item 3520 (148 -> 51)                              |
 | bY5 labelled edge-value histogram                    | 68       | 117k     |                                                                   |
 | bY8 `b.k, count(DISTINCT b)`                         | 63       | 203k     |                                                                   |
 | bY1 / bY2 / bY4                                      | 49-51    | ~400     |                                                                   |
