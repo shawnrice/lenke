@@ -134151,7 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3525: PRICED, NOT SHIPPED (TS GQL) — census bY13 / bY14 two-key pages and their one-key twin (`MATCH (a)-[:E]->(b) RETURN b.n ORDER BY b.k DESC[, b.n DESC] LIMIT 10`, 28-42 ms) allocate ~400k `Object`s a query: TWO per reached far vertex, all from item 2920's `orderedLevelRows` projecting a full row for EVERY reached vertex before ranking. Also: a sweep for item 3524's `edgesOfTypes(…, [x])` per-loop array found no other site
+## Item 3526: SHIPPED (~2-2.7x, MEMORY 400k -> 454-5,352 objects, TS GQL) — item 2920's level-walk page (`orderedLevelRows`) ranks vertex POSITIONS on one array per sort column and projects only the winners (`indexed-page.ts`: `rankKeysOf`, `indexedPage`, `topPositions`), when the projection `cannotFault` and every sort key is an output item or a hidden element property. Census bY13 `MATCH (a)-[:E]->(b) RETURN b.n ORDER BY b.k DESC, b.n DESC LIMIT 10` 30.6-31.3 ms -> 12.8-13.2 (400,410 -> 5,352 objects), the one-key twin 29.3-29.8 -> 10.7-11.2 (-> 640), and bY14's two-hop page 30.7-31.2 -> 16.5-17.3 (-> 454), at 200,000 vertices / fanout 8; the same pages under the ordering contract. Item 3525's priced lever, taken
+
+### HOW
+
+The walk evaluates each sort key once per kept vertex into ONE array per column:
+
+- an output column through its compiled item `fn`;
+- a hidden one by `propOf` on the far vertex, or on an output column, as the row path fills it.
+
+A max-heap of the worst kept position (`boundedTopRows`' scheme) keeps the best `cap`. It uses `compareSort` and the
+POSITION as the tiebreak, which is the stable full sort's order. Only the winners are bound and projected, each repeated
+up to its path multiplicity. The row path stays for everything else. The helpers live in their own module, because
+`chain-fold-levels.ts` is at its 3000-line cap.
+
+### THE FAULT GUARD IS CONSERVATIVE, AND KEPT
+
+Skipping the losers' projection would lose a fault only if the general path raised one. It does not: a sorted page
+projects only the rows it returns. `RETURN 1 / b.k ORDER BY b.n DESC LIMIT 1` answers 0.5 on the general path over a
+`k = 0` vertex, and `RETURN 1 / b.k` unpaged raises. So `cannotFault` cannot be observed against the general path. It
+stays as a survivor-by-design: a faulting projection keeps the path that has always answered it. A test pins that the
+outcome equals the general path's.
+
+### TEETH (`indexed-page.test.ts`, 12 tests)
+
+Eight pages are checked with `validPage` against a `WITH <every node>, abs(1) AS one` oracle: two keys, one key, an
+output-column key, a labelled start, two hops, `NULLS FIRST`, a window past the vertex count, and a far `WHERE`. The
+fixture has ties, a null and a missing `k`, and parallel edges, so a far vertex repeats. Also covered:
+
+- a route pin (`indexedPageRunsForTest`: once for the page, not for the oracle);
+- the faulting-projection outcome;
+- `rankKeysOf`'s four cases;
+- non-vacuity (repeats exist).
+
+| Mutant                                            | Failures |
+| ------------------------------------------------- | -------- |
+| `descending` ignored                              | 4        |
+| `nullsFirst` ignored                              | 1        |
+| the multiplicity ignored                          | 5        |
+| the second key ignored                            | 5        |
+| a hidden self property read as null               | 5        |
+| the far gate ignored (after the far-`WHERE` case) | 1        |
+| the path never taken (the route pin)              | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.3-2.7; the arm asserted by `grep -c rankKeysOf chain-fold-levels.ts`)
+
+`ctl` is a labelled grouped count, another rung.
+
+```text
+              bY13 (ms / objects)   ONE (one key)        bY14 (two hops)      ctl
+    PRE     30.6 / 400,410        29.8 / 400,408       31.2 / 400,420       14.4 / 787
+    POST    12.8 /   5,352        10.7 /     640       17.3 /     454       14.4 / 789
+    PRE     31.3 / 400,410        29.3 / 400,408       30.7 / 400,422       14.0 / 787
+    POST    13.2 /   5,352        11.2 /     640       16.5 /     454       13.9 / 790
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10918 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3525: PRICED, NOT SHIPPED ~~(TS GQL)~~ (TS GQL; the lever TAKEN item 3526) — census bY13 / bY14 two-key pages and their one-key twin (`MATCH (a)-[:E]->(b) RETURN b.n ORDER BY b.k DESC[, b.n DESC] LIMIT 10`, 28-42 ms) allocate ~400k `Object`s a query: TWO per reached far vertex, all from item 2920's `orderedLevelRows` projecting a full row for EVERY reached vertex before ranking. Also: a sweep for item 3524's `edgesOfTypes(…, [x])` per-loop array found no other site
 
 ### WHAT WAS RULED OUT
 

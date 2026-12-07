@@ -25,6 +25,7 @@ import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
+import { indexedPage, rankKeysOf } from './indexed-page.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { elementColumn, sortRowsByColumns } from './ordered-rows.js';
@@ -2935,6 +2936,9 @@ export const orderedLevelRows = (
   }
 
   const window: SortPlan = { sorts: plan.sorts, skip: 0, limit: cap };
+  // Item 3525 / 3526: rank vertex POSITIONS on per-sort-column arrays and project only the winners, when skipping the
+  // losers' projection is unobservable (`cannotFault`) and every sort key is computable without the row.
+  const keyFns = proj.cannotFault ? rankKeysOf(proj, plan.sorts, self) : null;
 
   return (graph: Graph, params: Params) => {
     levelRowsRuns += 1;
@@ -2946,6 +2950,22 @@ export const orderedLevelRows = (
     );
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
+
+    if (keyFns !== null) {
+      return indexedPage({
+        u,
+        order,
+        binding,
+        env,
+        farVar,
+        gate,
+        keyFns,
+        sorts: plan.sorts,
+        cap,
+        proj,
+      });
+    }
+
     const vertexRows: Row[] = [];
     const mult = new Map<Row, number>();
 
