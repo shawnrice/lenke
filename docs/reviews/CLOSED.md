@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3563: SHIPPED (~1.3-1.6x, MEMORY 1.07M -> 268k objects, TS Gremlin; census BC5, an EQUIVALENT-SPELLING gap) — `project(…).order().by(select(k) [, dir])` normalizes to `project(…).order().by(k [, dir])` (`normalizeOrderBySelectKey`, new `order-by-select-key.ts`, innermost in `normalizePlanForRun`) when `k` is one of the project's keys and no `as(k)` names a path position. Census BC5 `V().hasLabel(Q).project(n, d).by(n).by(out().count()).order().by(select(d), desc).limit(5)` 26.7-28.5 ms -> 16.9-18.0 (1,067,658 -> 267,706 objects), now the cost of the hand-written `order().by('d', desc)` (16.9-18.5); the ascending and `select(n)` spellings likewise; the same pages
+
+### WHY IT IS THE SAME KEY (probed)
+
+A `project` row is a Map of its keys, and this engine OMITS a key whose `by` yields nothing. Probed: `project('n','k').
+by('n').by('k')` over a vertex without `k` gives `{n}`.
+
+- `select(k)` reads a Map's key first and falls back to a PATH label.
+- `by(k)` reads the key (`evalBy`'s Map arm) and yields NO_VALUE when it is absent.
+- With no path label named `k`, both read the key or both find nothing. The order step drops a missing key either way
+  (probed: the two spellings give the same rows on a row missing `k`).
+
+`pop` (the builder sets `'last'`) chooses among repeated path labels only, and is admitted. A first draft refused it
+(`bare(step, ['labels'])`), so the rewrite never fired; the hand-written key spelling's 20 ms against the unchanged
+28 ms is what exposed it. A `select` with its own `by`, two labels, a key outside the project, or a step between
+`project` and `order` declines.
+
+### TEETH (`order-by-select-key.test.ts`, 6 tests)
+
+Four spellings are compared ORDERED (a Map written as its entries) against the same traversal with an `identity()`
+between `project` and `order`, which stops the rewrite but keeps the row input:
+
+- `d` desc and asc pages;
+- `k` desc over rows MISSING `k`;
+- a two-key `k` then `n`.
+
+Also covered:
+
+- the normalized plan equal (as JSON) to the hand-written key plan;
+- five declines: a path label of that name, a key not in the project, a `select(…).by(…)`, two labels, a step in
+  between.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| the path-label guard dropped                 | 1        |
+| the key-membership guard dropped             | 1        |
+| the direction dropped                        | 4        |
+| the project-immediately-before guard dropped | 5        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects after a forced GC, median of 5 after 3 warm-ups, two rounds, load ~2.0; the arm asserted by `grep -c normalizeOrderBySelectKey`)
+
+`KEY` is the hand-written `order().by('d', desc)`, unchanged.
+
+```text
+            DESC (ms / objects)    ASC                   BYN                   KEY
+    PRE   26.7 / 1,067,658       28.1 / 1,067,647      28.4 / 1,067,656      16.9 / 267,672
+    POST  16.9 /   267,706       18.8 /   267,696      22.0 /   267,704      18.5 / 267,686
+    PRE   28.5 / 1,067,658       28.3 / 1,067,646      30.2 / 1,067,656      18.4 / 267,673
+    POST  18.0 /   267,706       18.6 /   267,695      21.7 /   267,704      17.6 / 267,686
+```
+
+OPEN: the keyed page still builds every project row (268k objects for a five-row page). A projection-aware top-k
+would project only the winners.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10928 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3562: PRICED, NO CHANGE (docs only) — item 3561's typed-array `for…of` sweep: each site its name-based search flagged was checked for its target's real type and, where it is a typed array, measured. None allocates per element, so nothing was changed
 
 | Site                                                               | Target                                                                                                 | Verdict                                                  |
@@ -134567,7 +134624,7 @@ missing `k`. The first groupCount yields ~8,000 values, crossing `CURSOR_CHUNK`.
 | BC20 `outE().has(w, 4).inV().values(k).groupCount()`            | 165      | 256k (`Set Iterator` 200k) | TAKEN here               |
 | BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | OPEN                     |
 | BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | ~~OPEN~~ TAKEN item 3558 |
-| BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | OPEN                     |
+| BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | ~~OPEN~~ TAKEN item 3563 |
 | BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |                          |
 | BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | ~~OPEN~~ TAKEN item 3557 |
 | BC16 `order().by(out().count(), desc).limit(5)`                 | 15       | 134k                       |                          |

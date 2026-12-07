@@ -117,6 +117,7 @@ import {
 import { normalizeOptionalAtMostOneBeforeCount } from './optional-at-most-one.js';
 import { optionalHopValues } from './optional-hop-values.js';
 import { normalizeOrderByKeyThenValues } from './order-by-key-values.js';
+import { normalizeOrderBySelectKey } from './order-by-select-key.js';
 import { normalizePathByKeyCount } from './path-by-key-count.js';
 import { pathHopValues } from './path-hop-values.js';
 import { normalizeProjectSelectValues } from './project-select-values.js';
@@ -3359,7 +3360,12 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                                               normalizePathByKeyCount(
                                                                 normalizeDedupeBeforeValueMap(
                                                                   normalizeSelectStartReversed(
-                                                                    normalizeOrderDescIntoBys(plan),
+                                                                    // Item 3563: `project(…).order().by(select(k))` -> `by(k)`.
+                                                                    normalizeOrderBySelectKey(
+                                                                      normalizeOrderDescIntoBys(
+                                                                        plan,
+                                                                      ),
+                                                                    ),
                                                                   ),
                                                                 ),
                                                               ),
