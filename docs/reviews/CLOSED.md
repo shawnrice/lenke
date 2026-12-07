@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3503: SHIPPED (~60x, TS Gremlin) — a global sort right before `sum` / `mean` is dropped at RUN time (`orderSumSplit`, `skip-count.ts`, in the split chain after item 3488's): the plan runs without the sort, and ANY raise declines to the generic sorted path. Census R10 `out().values(n).order().sum()` 423-433 ms -> 7-11 and Q20 `out().order().by(n).values(n).sum()` 424-446 -> 7, a descending `order().mean()` 408-411 -> 6-7, at 200,000 vertices / fanout 8, level with the unsorted sum (7-10); identical answers. Item 3233's OPEN "reassociation question" was settled by item 2401's owner ruling
+
+### WHY DROPPING THE SORT IS ALLOWED
+
+Item 3233 dropped a sort before `count` / `min` / `max`, and left `sum` / `mean` OPEN because "the sort changes the
+order a float sum is added in". Item 2401 is the owner's ruling, engine-agnostic and in Gremlin since item 2408: float
+aggregates carry a PRECISION contract (`n·ε·Σ|x|`), not bit-identity. A re-associated float sum is within it, and over
+safe integers it is exact. Within-engine determinism holds, because the walk order is fixed.
+
+### WHY AT RUN TIME, NOT A NORMALIZATION
+
+`sum` raises at the first non-number IN STREAM ORDER, and the message names its type (`asNumber`: "got string",
+"got boolean"). A stream holding two non-number types raises differently sorted and unsorted, and a plan-time rewrite
+cannot see the values. So the split TRIES the unsorted plan and declines on any throw. The generic path then sorts and
+raises its own error. The cost is one extra pass only on a stream that raises anyway.
+
+### THE SHAPE, AND TWO CASES THAT CAME OUT
+
+Admitted: a global `order()`, bare or with ONE identity `by` (either direction), directly before a bare `sum` / `mean`.
+
+A logged probe found a normalization rewriting Q20's `order().by(n).values(n)` into `values(n).order().by(identity)`
+before the split runs. The first cut, which admitted only a bare sort, missed Q20 entirely (it still read 433 after the
+change). A separate case for the `by(k).values(k)` spelling was then built and never reached through `run`, so it came
+out (item 1016).
+
+A `values`-frontier requirement SURVIVED its mutant and came out: a sort over ELEMENTS raises, and so does the
+unsorted `sum` of elements, which the catch declines.
+
+### TEETH (`order-sum.test.ts`, 14 tests)
+
+Four shapes: plain `sum`, descending `mean`, and both keyed spellings. Each is checked three ways:
+
+- integers EXACTLY against an `identity()`-between oracle the split declines;
+- floats within item 2401's 1e-9 relative contract;
+- a STRING and a BOOLEAN on the walk, which must raise the sorted path's own error.
+
+Direct pins: the normalized identity form is taken. Declines: a non-identity `by`, an inherited key, a `fold` tail
+(where the order IS observable and nothing raises).
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| a raise not declined                                      | 4        |
+| any `by` admitted                                         | 1        |
+| the identity `by` refused (after the normalized-form pin) | 1        |
+| a non-reducer tail admitted (after the `fold` decline)    | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.7-5.3; both files swapped per arm, asserted by `grep -c orderSumSplit index.ts`)
+
+`ctl` is the unsorted `out().values(n).sum()`.
+
+```text
+              R10       Q20       MEAN (desc)   ctl
+    PRE     433.0     423.7     411.0          6.8
+    POST      7.4       6.9       6.1          7.5
+    PRE     428.3     445.5     407.7          7.6
+    POST     10.9       6.9       6.8         10.0
+```
+
+The GQL differential fuzz logged seed 3989003518 (passed on retry): an OPTIONAL `WHERE` with an `AND` whose false
+conjunct TS short-circuits and native raises on. That is the owner's open AND-order class, unrelated to this Gremlin
+change; it is added to that list.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10829 / 0; gremlin 10402 / 0; `bun run fuzz` 57 / 0
+(one AND-order divergence logged, above); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3502: SHIPPED (~8.5x on real triangles, ~20x on the census fixture, TS GQL) — `count(*)` of three node variables joined PAIRWISE by single-hop legs (any number of legs per pair) is Σ_x Σ_y M_xy · Σ_z M_yz · M_xz, the per-pair products of edge multiplicities tallied from each vertex's buckets (`detectTriangleCount`, new `triangle-count.ts`, on item 3501's split legs after item 3500's star count declines). Census D12 `MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c), (a)-[:F]->(b) RETURN count(*)` ~2.1 s -> 105 ms; on a fixture with 66,674 such rows 2,173-2,193 -> 256-258, identical counts. Batch D's last OPEN row: BATCH D IS CLOSED
 
 ### WHY IT IS THE SAME COUNT
@@ -148596,7 +148661,7 @@ stored null kept. That is `hasKey(k)`. `by(k)` tests `Object.hasOwn` and `hasKey
 inherited from `Object.prototype` (`toString`, …) declines.
 
 NOT admitted: `sum` / `mean`. The sort changes the order a float sum is added in, and probe 2's
-`values(n).order().sum()` stays OPEN for that reason.
+`values(n).order().sum()` ~~stays OPEN for that reason~~ TAKEN item 3503, at run time, under item 2401's ruling.
 
 ### MEASURED (census rows alone; cold = first run, warm = median of 3; two rounds; PRE = HEAD's file)
 
@@ -148832,7 +148897,7 @@ The trailing `is` had hidden every reducer rung.
 ### THE THIRD SPELLING PROBE (census 3214 rows Q1-Q20, each alone, warm ms)
 
 ```text
-    783.1  out().order().by(n).values(n).sum()       OPEN (a sort before a float sum: the reassociation question)
+    783.1  out().order().by(n).values(n).sum()       ~~OPEN~~ TAKEN item 3503 (7)
     641.7  out().values(n).order().count()           TAKEN item 3233 (3.4)
     599.3  out().values(n).order().max()             TAKEN item 3233 (5.6)
     576.1  out().label().dedup().count()             TAKEN item 3230 (39)
@@ -149074,7 +149139,7 @@ splicing it keeps the same elements in the same order. Item 2047 had unwrapped o
 
 ```text
     702.0  out().choose(has(k), values(n), constant(0)).sum()   TAKEN item 3225 (52)
-    696.4  out().values(n).order().sum()                        OPEN (dropping the sort re-associates a float sum)
+    696.4  out().values(n).order().sum()                        ~~OPEN~~ TAKEN item 3503 (7)
     578.3  out().where(has(k, 1)).count()                       TAKEN here (3.4)
     460.4  E().elementMap().count()                             TAKEN item 3224 (0.0)
     424.0  out().simplePath().count()                           TAKEN item 3226 (8.4)

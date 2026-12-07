@@ -139,6 +139,58 @@ export const constantSumSplit = (
  * generic empty `sum` is `[null]`), as does an unsafe product. Census AY1 `hasLabel(Q).out().out().path().by(n)
  * .count(local).sum()` read 1,948 ms: every traverser built and counted a path.
  */
+/**
+ * Item 3503: a global sort directly before a `sum` / `mean` only changes the ORDER the values are added in, which item
+ * 2401's owner ruling (engine-agnostic; Gremlin since item 2408) puts under the precision contract: a re-associated
+ * float sum is within it, and over safe integers it is exact. So the plan runs WITHOUT the sort:
+ *
+ * a global `order()` right after `values(…)`, bare or with one IDENTITY `by`. `order().by(k).values(k)` needs no case
+ * of its own: a normalization has already turned it into `values(k).order().by(identity)`, and a separate case for it
+ * was never reached through `run` (a logged probe), so it came out (item 1016).
+ *
+ * THE ERROR IS KEPT EXACT, which a plan-time rewrite could not do: `sum` raises at the first non-number IN STREAM
+ * ORDER, naming its type, so two non-number types would raise differently sorted and unsorted. The unsorted run is
+ * therefore tried, and ANY throw declines to the generic sorted path, which raises its own error. Census R10
+ * `out().values(n).order().sum()` read 691 ms and Q20 `out().order().by(n).values(n).sum()` 773 (200,000 vertices /
+ * fanout 8), against 5 for the unsorted sum; item 3233 left them OPEN on the reassociation question 2401 had settled.
+ */
+/**
+ * A global `order()`, bare or with a single IDENTITY `by` (either direction). A normalization turns
+ * `order().by(k).values(k)` into `values(k).order().by(identity)` before the split runs (census Q20 arrives that way).
+ * The frontier it sorts needs no test: a sort over ELEMENTS raises, and so does the unsorted `sum` of elements, which
+ * the split's catch declines (a `values`-frontier test survived its mutant, item 1016).
+ */
+const plainSort = (order: Step | undefined): boolean =>
+  order?.kind === 'order' &&
+  (order.scope ?? 'global') === 'global' &&
+  bare(order, ['scope', 'desc', 'bys']) &&
+  (order.bys === undefined || (order.bys.length === 1 && order.bys[0].kind === 'identity'));
+
+export const orderSumSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const last = steps.at(-1);
+
+  if (plan.readsPath || (last?.kind !== 'sum' && last?.kind !== 'mean') || !bare(last)) {
+    return undefined;
+  }
+
+  const at = steps.length - 2;
+
+  if (!plainSort(steps[at])) {
+    return undefined;
+  }
+
+  try {
+    return [...run(planOf([...steps.slice(0, at), ...steps.slice(at + 1)]), graph)];
+  } catch {
+    return undefined;
+  }
+};
+
 export const pathCountSumSplit = (
   plan: Plan,
   run: (plan: Plan, graph: Graph) => Iterable<unknown>,
