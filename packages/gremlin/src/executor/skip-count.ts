@@ -130,6 +130,64 @@ export const constantSumSplit = (
   return Number.isSafeInteger(c * n) ? [c * n] : undefined;
 };
 
+/**
+ * Item 3488: `V()[.hasLabel(L)].<one or more vertex hops>.path()[.by(<key | token>)…].count(local).sum()` is `(hops + 1) ·
+ * <the chain>.count()`. A vertex-hop path holds the start and one element per hop, and a key or token `by` maps each to
+ * ONE value (a missing key maps to `null`, probed: `[[1, null, 3]]`; a TRAVERSAL `by` is refused, since it can raise on an
+ * element and the generic pipeline must raise it), so `count(local)` is the path's length on every
+ * traverser. The chain's count goes through `run`, so whatever rung counts it answers; an EMPTY chain declines (the
+ * generic empty `sum` is `[null]`), as does an unsafe product. Census AY1 `hasLabel(Q).out().out().path().by(n)
+ * .count(local).sum()` read 1,948 ms: every traverser built and counted a path.
+ */
+export const pathCountSumSplit = (
+  plan: Plan,
+  run: (plan: Plan, graph: Graph) => Iterable<unknown>,
+  graph: Graph,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const [pathStep, local, sum] = steps.slice(-3);
+  const chain = steps.slice(0, -3);
+  const [source, maybeLabel] = chain;
+  const from = maybeLabel?.kind === 'hasLabel' && bare(maybeLabel, ['labels']) ? 2 : 1;
+  const hops = chain.slice(from);
+
+  if (
+    source?.kind !== 'V' ||
+    !bare(source) ||
+    hops.length === 0 ||
+    !hops.every(
+      (h) => (h.kind === 'out' || h.kind === 'in' || h.kind === 'both') && bare(h, ['labels']),
+    ) ||
+    pathStep?.kind !== 'path' ||
+    !(pathStep.bys ?? []).every((b) => b.kind === 'key' || b.kind === 'token') ||
+    local?.kind !== 'count' ||
+    local.scope !== 'local' ||
+    !bare(local, ['scope']) ||
+    sum?.kind !== 'sum' ||
+    !bare(sum)
+  ) {
+    return undefined;
+  }
+
+  let out: unknown[];
+
+  try {
+    out = [...run(planOf([...chain, COUNT]), graph)];
+  } catch {
+    return undefined;
+  }
+
+  const [n] = out;
+
+  if (out.length !== 1 || typeof n !== 'number' || !Number.isSafeInteger(n) || n === 0) {
+    return undefined;
+  }
+
+  const total = (hops.length + 1) * n;
+
+  return Number.isSafeInteger(total) ? [total] : undefined;
+};
+
 const REDUCERS = new Set(['count', 'sum', 'min', 'max', 'mean']);
 
 /**

@@ -109,6 +109,85 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3488: census batch AY (paths and selects, projections, tag compares, coalesce over chains, pages, otherV walks,
+  // aggregate / cap, fold / unfold round trips).
+  [
+    'AY1 hasLabel(Q).out().out().path().by(n).count(local).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), path().by('n'), count(Scope.local), sum()),
+  ],
+  [
+    'AY2 hasLabel(Q).as(a).out().as(b).select(a, b).by(n).count()',
+    () => t(V(), hasLabel('Q'), as_('a'), out('E'), as_('b'), select('a', 'b').by('n'), count()),
+  ],
+  ['AY3 hasLabel(Q).valueMap(n).count()', () => t(V(), hasLabel('Q'), valueMap('n'), count())],
+  [
+    'AY4 hasLabel(Q).out().elementMap().count()',
+    () => t(V(), hasLabel('Q'), out('E'), elementMap(), count()),
+  ],
+  [
+    'AY5 hasLabel(Q).project(a, b).by(n).by(out().count()).count()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), count())),
+        count(),
+      ),
+  ],
+  [
+    'AY6 hasLabel(Q).as(a).out().out().where(eq(a)).count()',
+    () => t(V(), hasLabel('Q'), as_('a'), out('E'), out('E'), where(eq('a')), count()),
+  ],
+  [
+    'AY7 hasLabel(Q).coalesce(out().out(), out()).count()',
+    () => t(V(), hasLabel('Q'), coalesce(t(out('E'), out('E')), t(out('E'))), count()),
+  ],
+  [
+    'AY8 hasLabel(Q).out().limit(1000).values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), limit(1000), values('n'), sum()),
+  ],
+  [
+    'AY9 hasLabel(Q).out().out().range(100, 200).count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), range(100, 200), count()),
+  ],
+  [
+    'AY10 hasLabel(Q).out().values(k).dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), values('k'), dedupe(), count()),
+  ],
+  [
+    'AY11 hasLabel(Q).outE().otherV().values(n).sum()',
+    () => t(V(), hasLabel('Q'), outE('E'), otherV(), values('n'), sum()),
+  ],
+  [
+    'AY12 hasLabel(Q).bothE().otherV().dedup().count()',
+    () => t(V(), hasLabel('Q'), bothE('E'), otherV(), dedupe(), count()),
+  ],
+  [
+    'AY13 hasLabel(Q).aggregate(x).out().where(without(x))... as within count',
+    () => t(V(), hasLabel('Q'), aggregate('x'), out('E'), out('E'), where(within('x')), count()),
+  ],
+  [
+    'AY14 hasLabel(Q).out().fold().unfold().values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), fold(), unfold(), values('n'), sum()),
+  ],
+  [
+    'AY15 hasLabel(Q).out().out().values(n).fold().count(local)',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), values('n'), fold(), count(Scope.local)),
+  ],
+  [
+    'AY16 hasLabel(Q).out().order().by(n).range(10, 20).values(n)',
+    () => t(V(), hasLabel('Q'), out('E'), order().by('n'), range(10, 20), values('n')),
+  ],
+  [
+    'AY17 hasLabel(Q).out().properties(n).count()',
+    () => t(V(), hasLabel('Q'), out('E'), properties('n'), count()),
+  ],
+  [
+    'AY18 hasLabel(Q).out().out().id().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), id(), dedupe(), count()),
+  ],
   // Item 3485: census batch AX (repeat sums, unions of chains, paths, dedups, local limits, projections, choose over
   // hops, simple paths, edge-label groups, ordered pages, local sums, side effects).
   [

@@ -134151,6 +134151,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3488: SHIPPED (~240x / ~170x, TS Gremlin) + Gremlin census batch AY — `V()[.hasLabel(L)].<vertex hops>.path()[.by(<key | token>)…].count(local).sum()` is `(hops + 1) · <chain>.count()` (`pathCountSumSplit`, `skip-count.ts`, in the split chain after item 3214's `constantSumSplit`). Census AY1 `hasLabel(Q).out().out().path().by(n).count(local).sum()` 1,960-1,981 ms -> 7.6-8.5; without the `by` 1,371-1,423 -> 8.4, at 200,000 vertices / fanout 8. Census batch AY opened (`ONLY=AY`); batch AX re-run and confirmed
+
+### WHY IT IS EXACT
+
+A vertex-hop path holds the start and one element per hop. A key or token `by` maps each element to ONE value: a missing
+key maps to `null`, probed as `[[1, null, 3]]`, and drops nothing. So `count(local)` is the path's length on every
+traverser, and the sum is that length times the number of traversers.
+
+The chain's count goes through `run`, so the count rungs answer it. What declines:
+
+- an empty chain (the generic empty `sum` is `[null]`);
+- an unsafe product;
+- any step that is not a bare `V`, a single `hasLabel` or a bare vertex hop;
+- a TRAVERSAL `by`. It measured equal on a dead end (an empty `by` does not drop the element), but it can raise on an
+  element, and the generic pipeline must be the one to raise it.
+
+### TEETH (`path-count-sum.test.ts`, 5 tests)
+
+Three shapes are asserted taken, declined by the oracle (an `identity()` before `path()`), and equal to it:
+
+- `path()` with no `by`;
+- a labelled start with a key `by` hitting a vertex WITHOUT the key;
+- a three-hop in / both / out chain with a key and a token `by`.
+
+A traversal `by` must decline, and an empty chain must decline and answer the generic `[null]`.
+
+| Mutant                                              | Failures |
+| --------------------------------------------------- | -------- |
+| the path length off by one                          | 3        |
+| the label step counted as a hop                     | 1        |
+| an empty chain answered 0                           | 1        |
+| a traversal `by` admitted (after its pin was added) | 1        |
+
+### CENSUS BATCH AY (first read)
+
+AY1 is the only slow row. AY2-AY18 read 0-20 ms:
+
+- paths and selects, `valueMap` / `elementMap` / `project`;
+- tag compares, `coalesce` over chains, pages, `otherV` walks;
+- `fold` / `unfold` round trips, `properties`, `id().dedup()`.
+
+AY13 failed on its own spelling (`where(within(x))` takes a single-value predicate).
+
+Batch AX re-run: AX2 / AX8 / AX10 hold their new levels. Only AX9 (`simplePath`, owner decision) remains slow, at
+~1.48 s.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.2-2.5; the arm asserted by `grep -c pathCountSumSplit`)
+
+`ctl` is the plain chain count.
+
+```text
+              AY1       NOBY      ctl
+    PRE     1980.8    1422.7    8.2
+    POST       7.6       8.4    8.5
+    PRE     1960.1    1371.2    7.5
+    POST       8.5       8.4    7.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10332 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3487: SHIPPED (~6.9x / ~1.5x, TS Gremlin) — a start-gated chain count of THREE or more vertex hops rides item 3292's dense walk (`gatedWalkCount`). Census AX2 `hasLabel(Q).has(k, lt(10)).repeat(out()).times(3).count()` 86-88 ms -> 12.5; the selective `has(k, 3)` start 19 -> 11-15, at 200,000 vertices / fanout 8
 
 ### WHAT THE PRICING FOUND

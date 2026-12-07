@@ -153,6 +153,7 @@ import {
   localCountSumSplit,
   reducerIsSplit,
   skipCountSplit,
+  pathCountSumSplit,
 } from './skip-count.js';
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
@@ -4795,6 +4796,8 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   skipCountSplit(planned, run, graph) ??
   // Item 3214: `constant(c).sum()` as `c` times the prefix's count.
   constantSumSplit(planned, run, graph) ??
+  // Item 3488: a vertex-hop path's local count, summed, as the path length times the chain's count.
+  pathCountSumSplit(planned, run, graph) ??
   // Item 3228: a reducer followed by `is` filters, as the reducer's own route then the filters.
   reducerIsSplit(planned, run, graph) ??
   // Item 3230: distinct labels as the size of the label groupCount.
