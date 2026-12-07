@@ -129,6 +129,24 @@ const liveLabel = (graph: Graph, label: string | undefined): string | undefined 
     ? undefined
     : label;
 
+/**
+ * Item 3542 / 3544: a hop's carried `WHERE` as a per-edge test (item 3285's `optionalEdgeFilterOf`: `null` declines one
+ * reading anything but the relationship), with the edge keys it reads, which an INDEXED key hands back to the general
+ * path at run time. No `WHERE`: no test.
+ */
+const carriedEdgeTest = (
+  hop: EdgeHop,
+): { edgeOk: EdgeTest | undefined; indexedKeys: readonly string[] } | null => {
+  const edgeOk = optionalEdgeFilterOf(hop.where, hop.where === undefined ? undefined : hop.relVar, [
+    hop.startVar,
+    hop.farVar,
+  ]);
+
+  return edgeOk === null ? null : { edgeOk, indexedKeys: relPropKeys(hop.where, hop.relVar) };
+};
+
+type EdgeTest = NonNullable<ReturnType<typeof optionalEdgeFilterOf>>;
+
 let edgeKeyCountRuns = 0;
 
 /** How many times the relationship-keyed count ran: the index guard's own evidence, since it moves no answer (item 3542). */
@@ -176,16 +194,13 @@ export const detectEdgeKeyGroupedCount = (
     return null;
   }
 
-  const edgeOk = optionalEdgeFilterOf(hop.where, hop.where === undefined ? undefined : hop.relVar, [
-    hop.startVar,
-    hop.farVar,
-  ]);
+  const carried = carriedEdgeTest(hop);
 
-  if (edgeOk === null) {
+  if (carried === null) {
     return null;
   }
 
-  const indexedKeys = relPropKeys(hop.where, hop.relVar);
+  const { edgeOk, indexedKeys } = carried;
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const keyExpr = projection.items[keyAt].expr;
   // Item 3212: a plain `r.p` key is read straight off the edge (`propOf`, the compiled `prop` node's own read).
@@ -308,6 +323,11 @@ const streamed = (name: string, sum: number, n: number): unknown => {
   return undefined;
 };
 
+let edgeAggRuns = 0;
+
+/** How many times the edge aggregate ran: its index guard's own evidence, since it moves no answer (item 3544). */
+export const edgeAggRunsForTest = (): number => edgeAggRuns;
+
 export const detectEndKeyedEdgeAggregate = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -324,8 +344,6 @@ export const detectEndKeyedEdgeAggregate = (
 
   if (
     hop === null ||
-    // Item 3542: this rung does not apply the carried `WHERE`.
-    hop.where !== undefined ||
     projection.distinct ||
     projection.star ||
     projection.groupBy !== undefined ||
@@ -376,6 +394,14 @@ export const detectEndKeyedEdgeAggregate = (
     return null;
   }
 
+  // Item 3544: the carried `WHERE`, as the count rung applies it (item 3542).
+  const carried = carriedEdgeTest(hop);
+
+  if (carried === null) {
+    return null;
+  }
+
+  const { edgeOk, indexedKeys } = carried;
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const argFn = compileExpr(agg.args[0]);
   const keyExpr = projection.items[keyAt].expr;
@@ -388,6 +414,12 @@ export const detectEndKeyedEdgeAggregate = (
   const names = cret.projection.items.map((it) => it.name);
 
   return (graph: Graph, params: Params) => {
+    if (indexedKeys.some((k) => graph.edgePropertyIndex.isIndexed(k))) {
+      return null;
+    }
+
+    edgeAggRuns += 1;
+
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const groupId = objectKeyInterner();
@@ -414,6 +446,11 @@ export const detectEndKeyedEdgeAggregate = (
         (startLabel !== undefined && !a.labelSet.has(startLabel)) ||
         (farLabel !== undefined && !b.labelSet.has(farLabel))
       ) {
+        continue;
+      }
+
+      // Item 3544: BEFORE any group is opened, so an end with no passing edge opens none (as on the general path).
+      if (edgeOk !== undefined && !edgeOk(edge, binding, params, graph)) {
         continue;
       }
 

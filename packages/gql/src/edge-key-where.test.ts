@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { edgeKeyCountRunsForTest } from './executor/edge-key-grouped.js';
+import { edgeAggRunsForTest, edgeKeyCountRunsForTest } from './executor/edge-key-grouped.js';
 import { compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
@@ -90,7 +90,10 @@ describe('a relationship-keyed count with a relationship WHERE (item 3542)', () 
     expect(
       slot("MATCH (a)-[e:E]->(b) WHERE element_id(e) = 'e3' RETURN e.x AS w, count(*) AS c"),
     ).toBeFalsy();
-    expect(slot('MATCH (a)-[e:E]->(b) WHERE e.w > 2 RETURN e.x AS w, sum(e.w) AS c')).toBeFalsy();
+    // ITEM 3544 MOVED THIS PIN: the aggregate rung now carries the WHERE too (it declined it at item 3542).
+    expect(slot('MATCH (a)-[e:E]->(b) WHERE e.w > 2 RETURN e.x AS w, sum(e.w) AS c')).toBeTypeOf(
+      'function',
+    );
   });
 
   test('the declined shapes still answer like their oracles', () => {
@@ -115,5 +118,41 @@ describe('a relationship-keyed count with a relationship WHERE (item 3542)', () 
     // `run(g, text)` (no index) ran the rung once; the indexed graph's run did not.
     expect(edgeKeyCountRunsForTest()).toBe(before + 1);
     expect(run(indexed, text)).toBe(run(indexed, oracleOf(text)));
+  });
+
+  // Item 3544: the edge-aggregate rung (`detectEndKeyedEdgeAggregate`) carries the same WHERE, before a group opens.
+  for (const text of [
+    'MATCH (a)-[e:E]->(b) WHERE e.w > 2 RETURN e.x AS w, sum(e.w) AS c',
+    'MATCH (a)-[e:E]->(b) WHERE e.w > 1 RETURN a.n AS k, sum(e.w) AS c',
+    'MATCH (a)-[e:E]->(b) WHERE e.w > 6 RETURN b.n AS k, max(e.x) AS c',
+    'MATCH (a)-[e:E]->(b) WHERE e.w IS NULL RETURN e.x AS w, sum(b.n) AS c',
+    "MATCH (a:Q)-[e:E]->(b) WHERE e.s = 't2' RETURN a.n AS k, avg(e.w) AS c",
+    'MATCH (a)<-[e:F]-(b:Q) WHERE e.w <> 3 RETURN e.s AS w, min(e.x) AS c',
+    'MATCH (a)-[e:E]->(b) WHERE 10 / e.x > 3 RETURN a.n AS k, sum(e.w) AS c',
+  ]) {
+    test(`aggregate: ${text}`, () => {
+      expect(run(g, text)).toBe(run(g, oracleOf(text)));
+    });
+  }
+
+  test('aggregate: an end whose every edge FAILS opens no group', () => {
+    const text = 'MATCH (a)-[e:E]->(b) WHERE e.w > 7 RETURN a.n AS k, sum(e.w) AS c';
+    const got = run(g, text);
+
+    expect(got).toBe(run(g, oracleOf(text)));
+    expect(JSON.parse(got).length).toBeLessThan(30);
+  });
+
+  test('aggregate: an INDEXED edge key leaves the query to the general path, with the same answer', () => {
+    const indexed = build();
+
+    indexed.createIndex({ on: 'edge', kind: 'hash', keys: ['w'] });
+
+    const text = 'MATCH (a)-[e:E]->(b) WHERE e.w = 4 RETURN a.n AS k, sum(e.x) AS c';
+    const before = edgeAggRunsForTest();
+
+    expect(run(indexed, text)).toBe(run(g, text));
+    // `run(g, text)` (no index) ran the rung once; the indexed graph's run did not.
+    expect(edgeAggRunsForTest()).toBe(before + 1);
   });
 });

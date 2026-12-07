@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3544: SHIPPED (~2.2-9.5x, MEMORY 3.8-11.4M -> ~470-1,550 objects, TS GQL; takes item 3542's second OPEN) — the edge-aggregate rung (`detectEndKeyedEdgeAggregate`, items 3014 / 3136 / 3541) CARRIES a relationship-only clause `WHERE`, as item 3542's count rung does, through one shared `carriedEdgeTest` (item 3285's `optionalEdgeFilterOf` + the indexed-key run-time decline). Item 3542 made it decline one explicitly. `WHERE e.w > 1 RETURN e.x AS w, sum(e.w)` 347-376 ms -> 40-57 (11.4M -> 473 objects); `… a.k AS k, sum(e.w)` 373-375 -> 50-65 (11.4M -> 1,068); `… e.x AS w, sum(b.n)` 434-513 -> 107-120; `(a:Q)… b.k AS k, max(e.x)` 174-202 -> 71-79 (3.8M -> 1,546); at 600k `E` edges; the same groups
+
+### WHERE THE TEST RUNS
+
+Per edge, after the label checks and BEFORE a group is opened or a per-end key cached, so an end whose every edge
+fails opens no group, as on the general path. A mutant moving the test to just before the argument is read (a group
+already opened) fails 4, including the pinned "an end whose every edge FAILS opens no group".
+
+### TEETH (`edge-key-where.test.ts`, now 19 tests)
+
+Seven aggregate shapes are compared against the general path's `WITH … abs(1) AS one` oracle: relationship- and
+end-keyed `sum`, a far-keyed `max`, `IS NULL` with an end argument, a labelled-start `avg` on a string equality, `<-`
+with `min`, and a RAISING `10 / e.x`. Also covered:
+
+- the empty-group case;
+- an indexed edge key, with a run counter (`edgeAggRunsForTest`) showing the rung did not run.
+
+Item 3542's route pin MOVED deliberately: `WHERE … sum(e.w)` declined, and is now taken.
+
+| Mutant (with `edge-key-grouped` / `edge-key-rel-arg` tests)         | Failures |
+| ------------------------------------------------------------------- | -------- |
+| the aggregate rung's filter skipped                                 | 8        |
+| the filter applied after the group opens                            | 4        |
+| the aggregate rung's index guard dropped (after adding the counter) | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load ~2.2-3.1; the arm asserted by `grep -c edgeAggRuns`)
+
+`ctl` is the unfiltered end-keyed `sum`. Its round-1 PRE (105.9) is an outlier against 57.6-60.2 in every other run.
+
+```text
+            RSUM (ms / objects)    ESUM                  RFAR                  QMAX                 ctl
+    PRE   346.8 / 11,400,952     372.6 / 11,403,798    433.5 / 11,400,967    202.4 / 3,803,604   105.9 / 1,065
+    POST   57.1 /        473      65.0 /      1,068    120.3 /        473     79.0 /     1,546    57.8 / 1,067
+    PRE   375.7 / 11,400,965     375.1 / 11,403,798    512.8 / 11,400,952    174.3 / 3,803,603    57.6 / 1,065
+    POST   39.6 /        474      50.2 /      1,068    107.0 /        473     70.9 /     1,546    60.2 / 1,067
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11013 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3543: SHIPPED (MEMORY: one env per element removed at three sites; time flat to ~10%, TS GQL; takes item 3542's first OPEN) — item 3528's `envFor` (one `EvalEnv` cached on the binding, now exported from `predicates.ts`) replaces a `{ binding, params, graph }` literal per element in `optionalEdgeFilterOf`'s compiled (raising) edge test, the grouped node count's computed key (`node-scan.ts`), and the node projection's computed items. `MATCH (a)-[e:E]->(b) WHERE 10 / (e.w + 1) > 3 RETURN e.x AS w, count(*)` 600,463 -> 464 objects (49.8-55.1 ms -> 41.9-47.9); `RETURN n.k % 5 AS k, count(*)` 200,391 -> 392 (time flat); `RETURN n.n + 1 AS x, n.k AS k` 400,376 -> 200,375, its output rows (time flat); the same answers
 
 ### WHICH SITES, AND WHICH NOT
@@ -134244,7 +134284,7 @@ OPEN, small:
 
 - ~~`WDIV`'s compiled test builds an env object per edge (600k).~~ TAKEN item 3543. `optionalEdgeFilterOf`'s raising arm could reuse one
   env, as item 3528's `envFor` does.
-- Item 3136's aggregate rung could carry the same filter.
+- ~~Item 3136's aggregate rung could carry the same filter.~~ TAKEN item 3544.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11001 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3056 / 0. No Rust change.
