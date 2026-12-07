@@ -103,7 +103,11 @@ export const gatedWalkCount = (
   // At least one hop: a zero-hop existence count is items 3016 / 3177's.
   const subGated =
     hops.length > 0 &&
-    steps.slice(head.next, start.from).some((s) => s.kind === 'where' || s.kind === 'not');
+    (steps.slice(head.next, start.from).some((s) => s.kind === 'where' || s.kind === 'not') ||
+      // Item 3487: ANY start gate before THREE or more hops. The seeded chain count walks a per-source frontier there,
+      // and its cost grows with the walk: census AX2 `hasLabel(Q).has(k, lt(10)).repeat(out()).times(3).count()` read
+      // 86-90 ms against the ungated dense recurrence's 15-17.
+      (hops.length >= 3 && start.from > head.next));
 
   if (!midGated && !subGated && !(endGated && head.label !== undefined && !labelGateAtEnd)) {
     return undefined;

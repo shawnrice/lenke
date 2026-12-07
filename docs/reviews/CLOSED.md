@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3487: SHIPPED (~6.9x / ~1.5x, TS Gremlin) — a start-gated chain count of THREE or more vertex hops rides item 3292's dense walk (`gatedWalkCount`). Census AX2 `hasLabel(Q).has(k, lt(10)).repeat(out()).times(3).count()` 86-88 ms -> 12.5; the selective `has(k, 3)` start 19 -> 11-15, at 200,000 vertices / fanout 8
+
+### WHAT THE PRICING FOUND
+
+`repeat(out()).times(3)` was already normalized: it read the same as the written `out().out().out()` (86 against 90).
+The gap was the GATE. Ungated, the three-hop count reads ~16 on the dense level recurrence. Gated, the seeded chain count
+walks a per-source frontier whose cost grows with the walk.
+
+### THE CHANGE
+
+`gatedWalkCount`'s start-only admission (item 3481: a `where` / `not` start gate) widens to ANY start gate in front of
+three or more hops. `denseWeights` already applies the start test to the initial weights (only the start label's
+vertices, `dense-weights.ts`).
+
+Two hops keep the seeded count, which is cheaper there (the two-hop control is unchanged). An ungated chain keeps its own
+recurrence.
+
+### TEETH (`gated-start-chain-count.test.ts`, 4 tests)
+
+Three answer shapes are checked against an oracle with an `identity()` after the start gate (every walk rung declines it):
+
+- a labelled `has(k, lt(3))` three-hop chain;
+- `has(k, 2).repeat(out()).times(3)`;
+- a four-hop `out / in / both / out` chain.
+
+The fixture has dead ends, a self-loop, parallel edges and a second label. Because the route is answer-equivalent, a
+direct `gatedWalkCount` call pins it ([[perf-gate-needs-its-own-test]]): gated three hops are taken, while two hops and
+an ungated three-hop chain are not.
+
+| Mutant                                                      | Failures |
+| ----------------------------------------------------------- | -------- |
+| the three-hop admission dropped                             | 1        |
+| two hops admitted                                           | 1        |
+| an ungated chain admitted (after the ungated pin was added) | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.3-2.1; the arm asserted by `grep -c "Item 3487"`)
+
+`ctl` is a two-hop `has` start, which keeps its route.
+
+```text
+              AX2      SEL (has(k, 3), 3 hops)   ctl
+    PRE      86.5     19.2                      25.9
+    POST     12.5     14.8                      27.8
+    PRE      87.5     19.0                      26.0
+    POST     12.6     11.1                      25.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10327 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3486: SHIPPED (~3.6x, TS Gremlin) — item 1998's fused `choose` walk (`chooseHopValues`) admits a leading `hasLabel(…)` as a START filter. Census AX8 `hasLabel(Q).choose(has(k, lt(50)), out(), in()).values(n).sum()` 212-213 ms -> 58-61; the `has(k, 3)` twin 211-214 -> 54-55, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
