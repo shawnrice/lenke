@@ -1049,7 +1049,15 @@ const oneHopExists = (
       return false;
     }
 
-    return types.some((t) => (byType.get(t)?.size ?? 0) > 0);
+    // Item 3547: a plain loop, not `types.some((t) => …)`, whose arrow captured `byType` and so allocated a function
+    // and a scope per OUTER ROW (census cA18: 66,685 of each for one `EXISTS { (a)-[:F]->() }` page).
+    for (const t of types) {
+      if ((byType.get(t)?.size ?? 0) > 0) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   // A LABEL-ONLY endpoint with no sub-`WHERE`. `matchNode` would do the same label test and
@@ -1465,6 +1473,17 @@ const memoizeIfUncorrelated = (
   };
 };
 
+/** Is any of `names` bound? A plain loop, so a per-row caller allocates no closure (item 3547). */
+const anyBound = (names: readonly string[], binding: Binding): boolean => {
+  for (const name of names) {
+    if (binding.has(name)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 const compileCountSubquery = (expr: Extract<Expr, { kind: 'countSubquery' }>): CompiledExpr => {
   const sub = compileSubMatch(expr);
   const degree = degreeCountSubquery(expr);
@@ -1486,7 +1505,8 @@ const compileCountSubquery = (expr: Extract<Expr, { kind: 'countSubquery' }>): C
 
       // Every INNER variable being UNBOUND is what makes this a degree rather than a pair or
       // triple count, and `has` is the check — a variable bound to `null` is still bound.
-      if (isVertex(anchor) && !degree.inner.some((v) => env.binding.has(v))) {
+      // Item 3547: `anyBound`, not `degree.inner.some((v) => env.binding.has(v))`, whose arrow captured `env` per row.
+      if (isVertex(anchor) && !anyBound(degree.inner, env.binding)) {
         return degree.countOf === undefined
           ? degree.count(env.graph, anchor.id)
           : degree.countOf(anchor, env.graph);

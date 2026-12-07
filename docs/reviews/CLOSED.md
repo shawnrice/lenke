@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3547: SHIPPED (MEMORY 133k / 200k -> 423 / 67k objects, ~1.5x on the COUNT projection, TS GQL; census cA18 / cA19) — the per-row `EXISTS { (a)-[:T…]->() }` probe (`oneHopExists`, `core.ts`) and the degree `COUNT { … }` (`compileCountSubquery`) loop over the type list and the inner variables (`anyBound`) instead of `types.some((t) => byType.get(t)…)` / `degree.inner.some((v) => env.binding.has(v))`, whose arrows captured a per-row value and so allocated a function and a scope per OUTER ROW. cA18 `MATCH (a:Q) WHERE EXISTS { (a)-[:F]->() } RETURN a.n AS n ORDER BY n DESC LIMIT 5` 133,757 -> 423 objects (time flat, 10.6-12.3 -> 10.1-11.5 ms); `MATCH (a:Q) RETURN a.n AS n, COUNT { (a)-[:E]->() } AS c` 200,379 -> 67,045 (its output rows), 7.5-8.5 -> 4.9-5.3 ms; the same answers
+
+### WHAT THE WARM-UP CHANGED
+
+cA19 (`ORDER BY COUNT { … } DESC, n LIMIT 5`) read 82,982 objects in the census, after two warm-ups. With three
+warm-ups it reads 398 on BOTH arms: the JIT scalar-replaces that closure once it has tiered up on the paged shape.
+The unpaged `COUNT` projection (`ROWS`) still made it after three warm-ups, and that is where the change shows.
+
+### A COVERAGE GAP CLOSED
+
+`oneHopExists`'s MULTI-TYPE probe had no test. Checking only the first listed type survived the full gql suite
+(11,022 / 0), before this item as well as after, since `.some` was equally unguarded.
+
+`exists-count-closures.test.ts` (3 tests) pins it:
+
+- a start whose only edge is of the SECOND listed type must pass `EXISTS { (a)-[:E|F]->() }`, against the pattern
+  spelling `MATCH (a:P)-[:E|F]->() RETURN DISTINCT a.n`, in both type orders;
+- `NOT EXISTS` keeps only the starts with neither type;
+- a degree `COUNT` per start.
+
+| Mutant                           | Failures                                             |
+| -------------------------------- | ---------------------------------------------------- |
+| EXISTS tests only the first type | 2 (0 across the whole gql suite before the new test) |
+| `anyBound` always false          | 3 (full gql suite)                                   |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 11 after 3 dropped warm-ups, two rounds, load ~2.4-2.8; the arm asserted by `grep -c "Item 3547" core.ts`)
+
+`ctl` is the `EXISTS` count, which never allocated.
+
+```text
+            cA18 (ms / objects)   cA19              ROWS                 ctl
+    PRE   12.3 / 133,757        7.3 / 398         8.5 / 200,379        7.1 / 380
+    POST  11.5 /     423        6.1 / 398         5.3 /  67,045        7.5 / 380
+    PRE   10.6 / 133,758        7.5 / 398         7.5 / 200,379        7.6 / 380
+    POST  10.1 /     423        6.2 / 398         4.9 /  67,045        7.7 / 380
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11025 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3546: SHIPPED (~2.5-2.8x, MEMORY 4.5M / 10.8M -> 350k / 151k objects, TS GQL; takes item 3545's priced OPEN) — a one-hop START-keyed `collect` of the far end (`detectStartKeyedCollect`, new `start-keyed-collect.ts`, first in the `chainStartGroupedFold` chain, so `groupedSortedOrPaged` gives it sorted and paged spellings) walks each start's typed adjacency and pushes the far values into the group's lists. Census cA17's unpaged shape `MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, collect(b.n) AS f` 150-158 ms -> 60 (4.5M -> 350k objects); `MATCH (a)-[:E]->(b) RETURN a.k AS k, collect(b.n)` (97 groups merging ~2,000 starts each) 395-402 -> 141-157 (10.8M -> 151k), at 200,000 vertices / 600k `E` edges; the same rows, each list in the same ORDER
 
 ### THE ORDER IS THE GENERAL PATH'S, ON PURPOSE
@@ -134703,7 +134743,7 @@ it returns, so skipping a loser's projection is unobservable. The gate stays as 
 | cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | ~~OPEN~~ TAKEN item 3545 (550k -> 200k) |
 | cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                                         |
 | cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                                         |
-| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | OPEN (closure capture)                  |
+| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | ~~OPEN~~ TAKEN item 3547                |
 | the rest                                              | under 47 | under 2k                                   |                                         |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10947 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
