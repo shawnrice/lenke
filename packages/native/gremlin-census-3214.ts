@@ -196,6 +196,10 @@ const rows: [string, () => unknown][] = [
   ['BDz3 E().values(w)', () => t(E(), values('w'))],
   ['BDz4 E().values(w).dedup()', () => t(E(), values('w'), dedupe())],
   ['BDz5 E().values(w).order().limit(5)', () => t(E(), values('w'), order(), limit(5))],
+  ['BDz6 E().values(w).mean()', () => t(E(), values('w'), mean())],
+  ['BDz7 E().values(w).max()', () => t(E(), values('w'), max())],
+  ['BDz8 E().values(w).count()', () => t(E(), values('w'), count())],
+  ['BDz9 E().values(w).fold()', () => t(E(), values('w'), fold())],
   ['BD18 hasLabel(Q).outE().count()', () => t(V(), hasLabel('Q'), outE('E'), count())],
   // Item 3553: census batch BC (pages in BOTH directions, project / group / local shapes, degree-gated filters).
   [

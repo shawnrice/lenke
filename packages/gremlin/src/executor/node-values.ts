@@ -38,6 +38,7 @@ import type { RunContext } from './runtime.js';
 import { labelOf, valueDedupeFilter } from './runtime.js';
 import { asStringId } from './sources.js';
 import { hasAdjacency, singleHopExistence } from './sub-plan-existence.js';
+import { bare } from './vertex-gate.js';
 
 /** The same shape `hopValuesShortcut` returns, so `run` can treat both identically. */
 export type NodeValues = Iterable<unknown> & {
@@ -412,6 +413,35 @@ export const nodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
  * shape and this cannot shadow it. The `dedupe` rung also runs BEFORE this (both are inside
  * `scanValuesShortcut`), so `values(k).dedupe()` keeps its narrower, better path.
  */
+/**
+ * Item 3570: a residual that is exactly ONE bare `sum` / `mean` / `min` / `max` is `edgeSourceReduce`'s (item 3511), a
+ * later rung in `run` that folds the edges in one exact pass. The edge prefix here would SHADOW it (item 1535's
+ * precedence trap) — measured: `E().values(w).sum()` 35.3 ms through that rung, 66.0-66.7 through this residual.
+ */
+const EDGE_REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
+
+const leavesEdgeReduce = (rest: readonly Step[]): boolean =>
+  rest.length === 1 && EDGE_REDUCERS.has(rest[0].kind) && bare(rest[0]);
+
+let edgeScanResiduals = 0;
+
+/** How many `E()` scans were handed to the residual fusion: a test's evidence of the route (item 3570). */
+export const edgeScanResidualsForTest = (): number => edgeScanResiduals;
+
+const edgeScanFor = (head: Plan, rest: readonly Step[], graph: Graph): NodeValues | undefined => {
+  if (leavesEdgeReduce(rest)) {
+    return undefined;
+  }
+
+  const walk = edgeValuesShortcut(head, graph);
+
+  if (walk !== undefined) {
+    edgeScanResiduals += 1;
+  }
+
+  return walk;
+};
+
 export const scanValuesResidual = (
   plan: Plan,
   graph: Graph,
@@ -426,7 +456,11 @@ export const scanValuesResidual = (
     return undefined;
   }
 
-  const values = nodeValuesShortcut(withSteps(plan, steps.slice(0, prefix)), graph);
+  const head = withSteps(plan, steps.slice(0, prefix));
+  // Item 3570: the EDGE twin's prefix too (`E()[.hasLabel(L)].values(k)`, `edgeValuesShortcut`), so a trailing step
+  // reaches the same residual fusion. `E().values(w).dedup()` read 87 ms and 3.36M objects at 1.6M edges, and
+  // `.order().limit(5)` 77 ms and 1.6M, through the traverser pipeline.
+  const values = nodeValuesShortcut(head, graph) ?? edgeScanFor(head, steps.slice(prefix), graph);
 
   return values === undefined ? undefined : { values, rest: steps.slice(prefix) };
 };

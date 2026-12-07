@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3570: SHIPPED (1.4-1.8x, MEMORY 1.7-3.4M -> 0.15-0.21M objects, TS Gremlin; the census BD `E()` family) — `scanValuesResidual` hands the EDGE scan (`E()[.hasLabel(L)].values(k)`, `edgeValuesShortcut`, item 1858) to the residual fusion, not only the vertex scan. At 1.6M edges:
+
+| Query                            | Before                      | After                  |
+| -------------------------------- | --------------------------- | ---------------------- |
+| `E().values(w).dedup()`          | 94.6-99.2 ms, 3.36M objects | 53.3-57.7 ms, 148-205k |
+| `E().values(w).order().limit(5)` | 76.8-80.5 ms, 1.74M         | 56.1-57.5 ms, 205-212k |
+| `E().values(w).fold()`           | 104.6-109.4 ms, 3.36M       | 64.4-76.9 ms, 502      |
+
+### THE PRECEDENCE TRAP IT HAD TO AVOID (measured, item 1535's)
+
+The first cut shadowed `edgeSourceReduce` (item 3511), which folds a bare `sum`/`mean`/`min`/`max` over the edges in one
+exact pass from a LATER rung in `run`. `E().values(w).sum()` went from 35.3 ms to 66.0-66.7, alternated twice.
+
+So the edge arm DECLINES a residual that is exactly one bare reducer (`leavesEdgeReduce`). Those rows are flat:
+
+- `sum` 34.8-35.5 / 35.2-36.9;
+- `mean` 35.1-36.9 / 36.6;
+- `max` 41.3-42.8 / 43.9-46.3.
+
+The controls are flat too: `count()` 34.6-35.7 / 32.9-36.5, and BD15's `groupCount` 45.0-50.0 / 44.3-46.6.
+
+A second draft tested bareness with `Object.keys(step).length === 1`, and that did NOT decline. A builder step carries
+own properties whose value is `undefined` (`scope`), invisible to `JSON.stringify` and counted by `Object.keys`. The
+repo's `bare()` treats undefined as absent; use it.
+
+### TEETH (`edge-scan-residual.test.ts`, 10 tests)
+
+Ten shapes are compared ORDERED against an `identity()`-after-`E()` oracle:
+
+- `dedup`;
+- `order().limit()`, ascending and descending;
+- `fold`;
+- `tail`;
+- a labelled `dedup`;
+- `sum`, `mean` and `max`;
+- `count`.
+
+The fixture has edges missing `w`, a stored null, two labels, repeats, and inserts in descending id order.
+`edgeScanResidualsForTest` pins the route: routed for the six fused shapes, NOT routed for the three reducers.
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| the edge arm off        | 6        |
+| the reducer decline off | 3        |
+| decline every residual  | 6        |
+
+MEASURED one census row per process, two rounds alternated, load ~1.4-2.0. The arm was asserted in Python
+(`count('edgeScanFor(')`: 0 against 1), since grep skips files with Unicode (item 3569's note).
+
+OPEN: the 148-212k objects left on `dedup` and `order…limit` are the residual iterating `edgeValuesWalk`'s generator,
+because the edge scan offers a `drain` and no cursor. `graph.edges` is a `Map` iterator view now, not the array item
+2321 described. A cursor would need a resumable walk over it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10967 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3569: SHIPPED (1.4x, MEMORY 1.73-1.75M -> 503 objects, TS Gremlin; census BD15) — `groupCountShortcut` answers `E().groupCount().by(k)` too. That covers `E().values(k).groupCount()`, which item 1834 normalizes to it. Both sources iterate with `Map.forEach`. Census BD15 `E().values(w).groupCount()` 70.0-70.3 ms -> 49.1-50.9 (1,733,785-1,754,267 -> 503 objects) at 1.6M edges; the same Map, in first-seen order
 
 ### WHY BD15 WAS GENERIC
