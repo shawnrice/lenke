@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3537: SHIPPED (~65-80x, MEMORY 18M -> ~400 objects, TS GQL) + GQL census batch cA — a far-only PAGE over a quantified hop of depth <= 3 (`detectVarLengthFarPage`, `var-length-grouped.ts`, in the `hopProjection` slot ahead of the general hop projection) ranks item 2984's exact per-far-vertex path multiplicities (`endCounts`, TRAIL corrections included) with item 3526's `indexedPage`, projecting only the winners. Census cA13 `MATCH (a:Q)-[:E]->{1,2}(b) RETURN b.n AS x ORDER BY x DESC LIMIT 5` 1,609-1,640 ms -> 24-25 (~18M -> ~400 objects), and its ascending twin 1,637-1,660 -> 20-21, at 200,000 vertices / fanout 8; the same pages. Also: census bZ7 respelled (`AS x`, item 3528's alias-shadowing artifact)
+
+### WHAT IT WAS
+
+A var-length page had NO rung in either direction: the general path built a binding per path. The fixed-hop page
+already rode item 2920's level walk (~21 ms). Item 2984's `endCounts` gives each far vertex's exact TRAIL (or WALK)
+path count for `{lo,hi}` up to depth 3. A far-only projection yields the SAME row for every path ending at a vertex,
+so the page is the vertices ranked by their keys, each repeated up to its count. That is `indexedPage`: one array per
+sort key, a position heap, only the winners projected. `sortedRows` applies the window, as the fixed-hop page does.
+
+It declines:
+
+- a projection that can fault (`cannotFault`; kept as a conservative guard, see below);
+- an item reading anything but the far node;
+- a non-output sort key, a parameterized page, and every shape `quantifiedHopOf` declines (an unbounded or deeper
+  quantifier, a `WHERE`, a path variable).
+
+### TEETH (`var-length-far-page.test.ts`, 10 tests)
+
+Eight pages are checked by `validPage` against a `WITH b, abs(1) AS one` general-path oracle:
+
+- `{1,2}` both directions, `{2,2}` with two keys, `{0,2}`;
+- `{1,3}` with a labelled far end and `NULLS FIRST`;
+- reversed `{2,3}` with `SKIP`;
+- `WALK` mode, and the `F` type at a 400 limit.
+
+The fixture has SELF-LOOPS, so the depth-2 / depth-3 TRAIL corrections decide answers. Also covered: a slot pin, three
+declines, and non-vacuity (TRAIL and WALK pages differ).
+
+| Mutant                               | Failures     |
+| ------------------------------------ | ------------ |
+| a start-reading item admitted        | 1            |
+| the window cap ignoring `SKIP`       | 1            |
+| the depth-2 TRAIL correction dropped | 2            |
+| the fault gate dropped               | 0 (SURVIVOR) |
+
+The fault-gate survivor is item 3526's finding again: a sorted page on the general path also projects only the rows
+it returns, so skipping a loser's projection is unobservable. The gate stays as a conservative guard.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 3 after 2 warm-ups, two rounds, load average ~1.3-2.5; the arm asserted by `grep -c detectVarLengthFarPage rewrites.ts`)
+
+`ctl` is the fixed-hop page (item 2920's route).
+
+```text
+              cA13 (ms / objects)       ASC                       ctl
+    PRE     1609.1 / 18,049,087       1636.6 / 18,049,321       20.3 / 427
+    POST      25.4 /        402         21.3 /        403       21.0 / 428
+    PRE     1640.3 / 17,889,179       1660.1 / 18,049,235       19.9 / 427
+    POST      24.1 /        404         20.0 /        403       20.8 / 427
+```
+
+### CENSUS BATCH cA (`ONLY=cA`, first read; pages in BOTH directions, item 3534's lesson)
+
+| Row                                                   | ms       | objects                                    |                        |
+| ----------------------------------------------------- | -------- | ------------------------------------------ | ---------------------- |
+| cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here             |
+| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                   |
+| cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | OPEN                   |
+| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | OPEN                   |
+| cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | OPEN                   |
+| cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                        |
+| cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                        |
+| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | OPEN (closure capture) |
+| the rest                                              | under 47 | under 2k                                   |                        |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10947 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3536: SHIPPED (MEMORY ~200k -> ~400 objects, time flat, TS GQL) — the node scan's deferred-key sort (`keyRowSortedNodeWalk`, item 1961's keyed arm), for a LITERAL window whose every sort column is one of its own keys (mapped by NAME), ranks vertex POSITIONS on one array per key (`rankedWindow`, item 3526's `topPositions`) instead of building a `{ [HELD_VERTEX]: v }` key row per scanned vertex. `MATCH (n:P) RETURN n.n AS x ORDER BY n.k DESC, x DESC LIMIT 5`, `ORDER BY n.k LIMIT 5` and `ORDER BY n.k + 1 DESC LIMIT 5` 200,399 -> ~400 objects each, at 200,000 vertices; the same pages. Also: the sweep for item 3534 / 3535's patterns found no other site
 
 ### WHAT IS THE SAME, AND WHAT IS NOT REACHED

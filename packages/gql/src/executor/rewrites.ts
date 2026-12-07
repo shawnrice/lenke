@@ -215,7 +215,7 @@ import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
 import { unreadWithAggregateAsCount } from './unread-with-aggregate.js';
 import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
-import { detectVarLengthGroupedCount } from './var-length-grouped.js';
+import { detectVarLengthGroupedCount, detectVarLengthFarPage } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
 import { detectWithCount } from './with-count-histogram.js';
 import { withDistinctVarCount } from './with-distinct-var-count.js';
@@ -4842,7 +4842,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     groupHopShortcut: inlineRelGroupCount(fast, clauses, farGroupedFold === null),
     reachShortcut: detectReachableShortcut(fast, clauses),
     // Item 3105: a one-hop ORDERED page off the level walk first; a decline falls through to the edge-row rung.
-    hopProjection: orRows(detectHop1LevelPage(fast, clauses), detectHopProjection(fast, clauses)),
+    hopProjection: orRows(
+      detectHop1LevelPage(fast, clauses),
+      // Item 3537: a page over a quantified hop, ahead of the general hop projection.
+      orRows(detectVarLengthFarPage(fast, clauses), detectHopProjection(fast, clauses)),
+    ),
     // Item 3049: a two-hop `RETURN DISTINCT <start key>, <far key>` takes the per-middle pair rung, not the per-walk
     // projection (3.8 s -> see CLOSED.md); `hop2Projection` keeps every other shape.
     hop2Projection: keyPairProjection === null ? detectHop2Projection(fast, clauses) : null,

@@ -40,6 +40,69 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3537: census batch cA (pages in BOTH directions, item 3534's lesson; DESC grouped / hop / var-length pages).
+  ['cA1 hop page DESC', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS x ORDER BY x DESC LIMIT 5'],
+  ['cA2 hop page ASC', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS x ORDER BY x LIMIT 5'],
+  ['cA3 2-hop page DESC', 'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN c.n AS x ORDER BY x DESC LIMIT 5'],
+  ['cA4 edge page DESC', 'MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 5'],
+  [
+    'cA5 grouped count page DESC',
+    'MATCH (a)-[:E]->(b) RETURN b.k AS k, count(*) AS c ORDER BY c DESC LIMIT 5',
+  ],
+  [
+    'cA6 grouped sum page DESC',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, sum(b.n) AS s ORDER BY s DESC LIMIT 5',
+  ],
+  [
+    'cA7 node page two keys DESC',
+    'MATCH (n:P) RETURN n.n AS x, n.k AS k ORDER BY k DESC, x DESC LIMIT 10',
+  ],
+  ['cA8 node page SKIP DESC', 'MATCH (n:P) RETURN n.n AS x ORDER BY x DESC SKIP 100 LIMIT 10'],
+  [
+    'cA9 DISTINCT page DESC',
+    'MATCH (a)-[:E]->(b) RETURN DISTINCT b.k AS k ORDER BY k DESC LIMIT 5',
+  ],
+  [
+    'cA10 max far DESC page by start',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, max(b.n) AS m ORDER BY m DESC LIMIT 5',
+  ],
+  ['cA11 node page string DESC', 'MATCH (n:P) RETURN n.s AS s ORDER BY s DESC LIMIT 5'],
+  [
+    'cA12 hop count by far DESC',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.n AS n, count(*) AS c ORDER BY c DESC, n LIMIT 5',
+  ],
+  [
+    'cA13 var-length page DESC',
+    'MATCH (a:Q)-[:E]->{1,2}(b) RETURN b.n AS x ORDER BY x DESC LIMIT 5',
+  ],
+  [
+    'cA14 OPTIONAL page DESC',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.n AS n, b.n AS m ORDER BY n DESC LIMIT 5',
+  ],
+  [
+    'cA15 edge-prop group DESC',
+    'MATCH (a)-[e:E]->(b) RETURN e.w AS w, count(*) AS c ORDER BY w DESC',
+  ],
+  [
+    'cA16 node min DESC page by key',
+    'MATCH (n:P) RETURN n.k AS k, min(n.n) AS m ORDER BY m DESC LIMIT 5',
+  ],
+  [
+    'cA17 collect page',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5',
+  ],
+  [
+    'cA18 EXISTS page DESC',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:F]->() } RETURN a.n AS n ORDER BY n DESC LIMIT 5',
+  ],
+  [
+    'cA19 COUNT subquery sort DESC',
+    'MATCH (a:Q) RETURN a.n AS n ORDER BY COUNT { (a)-[:E]->() } DESC, n LIMIT 5',
+  ],
+  [
+    'cA20 avg grouped DESC',
+    'MATCH (a)-[:E]->(b) RETURN b.k AS k, avg(b.n) AS m ORDER BY m DESC LIMIT 5',
+  ],
   // Item 3527: census batch bZ (GQL: subqueries, DISTINCT, OPTIONAL, var-length, node pages and string filters).
   [
     'bZ1 two-hop far key histogram labelled',
@@ -53,7 +116,7 @@ const rows: [string, string][] = [
   ['bZ4 start key with far sum', 'MATCH (a)-[:E]->(b) RETURN a.k AS k, sum(b.n) AS s'],
   ['bZ5 far avg by start label', 'MATCH (a:Q)-[:F]->(b) RETURN avg(b.n) AS m'],
   ['bZ6 edge-prop group max far', 'MATCH (a)-[e:E]->(b) RETURN e.w AS w, max(b.n) AS m'],
-  ['bZ7 node page by two keys', 'MATCH (n:P) RETURN n.n AS n ORDER BY n.k DESC, n.n LIMIT 10'],
+  ['bZ7 node page by two keys', 'MATCH (n:P) RETURN n.n AS x ORDER BY n.k DESC, x LIMIT 10'],
   ['bZ8 node count by key IN list', 'MATCH (n:P) WHERE n.k IN [1, 2, 3] RETURN count(*) AS c'],
   ['bZ9 node DISTINCT key count', 'MATCH (n:P) RETURN count(DISTINCT n.k) AS c'],
   ['bZ10 hop exists count', 'MATCH (a:Q) WHERE EXISTS { (a)-[:F]->() } RETURN count(*) AS c'],

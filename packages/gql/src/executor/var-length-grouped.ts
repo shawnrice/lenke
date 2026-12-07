@@ -24,6 +24,8 @@ import { csrFor } from './csr-cache.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
+import { indexedPage, rankKeysOf } from './indexed-page.js';
+import { elementColumn, outputColumnSorts, sortableColumn, sortedRows } from './ordered-rows.js';
 import { objectKeyInterner } from './rows.js';
 
 type Hop = {
@@ -315,4 +317,74 @@ export const detectVarLengthGroupedCount = (
       return row;
     });
   };
+};
+
+/**
+ * Item 3537: `MATCH (a[:L])-[:T]->{lo,hi}(b) RETURN <far only> ORDER BY … LIMIT n`, a PAGE over a quantified hop of
+ * depth <= 3, from `endCounts`' exact per-far-vertex path multiplicities (TRAIL corrections included), ranked by item
+ * 3526's `indexedPage`: each sort key read once per reached far vertex, only the winners projected, each repeated up
+ * to its multiplicity. `sortedRows` then applies the window, as item 2920's level page does. It had no rung: census cA13
+ * `MATCH (a:Q)-[:E]->{1,2}(b) RETURN b.n AS x ORDER BY x DESC LIMIT 5` read 1,681 ms (16M objects) in EITHER direction.
+ * Declines unless the projection cannot fault (so skipping a loser's projection is unobservable) and every sort key is
+ * an output column or a far property.
+ */
+export const detectVarLengthFarPage = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const hop = quantifiedHopOf(m);
+  const { projection } = ret;
+  const proj = cret.projection;
+
+  if (
+    hop === null ||
+    projection.distinct ||
+    projection.star ||
+    proj.aggregating ||
+    !proj.cannotFault ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) === 0 ||
+    projection.items.some(({ expr }) => [...freePredicateVars(expr)].some((v) => v !== hop.farVar))
+  ) {
+    return null;
+  }
+
+  const plan = outputColumnSorts(ret, projection.items.map(sortableColumn));
+
+  if (plan === null || plan?.limit === undefined || plan.page !== undefined) {
+    return null;
+  }
+
+  const keyFns = rankKeysOf(proj, plan.sorts, elementColumn(hop.farVar));
+
+  if (keyFns === null) {
+    return null;
+  }
+
+  const cap = plan.skip + plan.limit;
+
+  return sortedRows((graph: Graph, params: Params) => {
+    const { total, order } = endCounts(graph, hop);
+    const binding = new Map<string, unknown>();
+
+    return indexedPage({
+      u: total,
+      order,
+      binding,
+      env: { binding, params, graph },
+      farVar: hop.farVar,
+      gate: undefined,
+      keyFns,
+      sorts: plan.sorts,
+      cap,
+      proj,
+    });
+  }, plan);
 };
