@@ -94,6 +94,48 @@ describe('a bounded WALK sum over the far endpoint, as a weighted level count (i
     });
   }
 
+  test('count(<far>.k) and avg(<far>.k) in both arms (item 3469)', () => {
+    const close = (x: unknown, y: unknown): boolean =>
+      typeof x === 'number' && typeof y === 'number'
+        ? Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(x), Math.abs(y))
+        : x === y;
+
+    for (const text of [
+      'MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN count(b.n) AS s',
+      'MATCH WALK (a:Q WHERE a.k = 1)-[:E]->{1,3}(b) RETURN count(b.n) AS s',
+      'MATCH WALK (a)-[:E]->{2,3}(b:Q) RETURN avg(b.n) AS s',
+      'MATCH WALK (a:Q WHERE a.k = 1)-[:E]->{1,3}(b) RETURN avg(b.n) AS s',
+      // A key no vertex has: count 0, avg null.
+      'MATCH WALK (a:Q)-[:E]->{1,2}(b) RETURN avg(b.none) AS s',
+      'MATCH WALK (a:Q)-[:E]->{1,2}(b) RETURN count(b.none) AS s',
+    ]) {
+      const got = query(g, text)[0].s;
+      const want = query(g, oracleOf(text))[0].s;
+
+      expect(`${text} ${close(got, want)}`).toBe(`${text} true`);
+    }
+
+    expect(query(g, 'MATCH WALK (a:Q)-[:E]->{1,2}(b) RETURN avg(b.none) AS s')).toEqual([
+      { s: null },
+    ]);
+  });
+
+  test('a string COUNTS under count (no decline needed) and raises under avg, as on the general path', () => {
+    const odd = build('x');
+
+    for (const text of [
+      'MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN count(b.n) AS s',
+      'MATCH WALK (a:Q WHERE a.k = 1)-[:E]->{1,3}(b) RETURN count(b.n) AS s',
+    ]) {
+      expect(query(odd, text)).toEqual(query(odd, oracleOf(text)));
+    }
+
+    expect(() =>
+      query(odd, oracleOf('MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN avg(b.n) AS s')),
+    ).toThrow();
+    expect(() => query(odd, 'MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN avg(b.n) AS s')).toThrow();
+  });
+
   test('fractional values agree to the precision contract (item 2401)', () => {
     const frac = build(0.1);
 

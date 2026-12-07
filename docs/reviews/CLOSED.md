@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3469: SHIPPED (~2.5x / ~5.3x / ~55-125x, TS GQL) — `count(<far>.k)` and `avg(<far>.k)` over a bounded WALK join item 3462's `sum` on the weighted level count. Gated `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN avg(b.k)` 509-542 ms -> 203-212; `count(b.k)` 487-489 -> 92; ungated `{1,2}` `avg` 1,890-1,974 -> 15-35, at 200,000 vertices / fanout 8, answers bit-identical in every arm
+
+### THE CHANGE (`var-length-count.ts`)
+
+`farSumColumn` admits `sum` / `count` / `avg` (`FAR_FOLDS`), and each folds over the same walks:
+
+| Aggregate  | Weight                                                                                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `count(x)` | `presentOf`: 1 for a non-null value. A string COUNTS, as `count` counts any non-null value, so there is no decline.                                                                    |
+| `avg`      | item 3462's value weight, over a SECOND weighted count with the `presentOf` weight (`weightedTotal`'s `divisor`). The result is null when that count is 0, as `avg` over no values is. |
+
+`avg` still declines at run time on a non-number reached by its sum weight, and the general path then raises.
+
+### OPEN
+
+`avg` runs the recurrence TWICE (205 ms ≈ `sum` 89 + `count` 92 + overhead). One pass carrying both vectors (item 3139's
+`batchedPasses` idea, applied to `walkLevelCount`) would take it toward ~100.
+
+### TEETH (`var-length-far-sum.test.ts`, now 15 tests)
+
+`count` and `avg` are checked in both arms (recurrence and per-source frontier) against the READ-path-variable oracle,
+with `avg` under item 2401's precision contract. The cases include a key no vertex has (count 0, avg null). Strings
+COUNT under `count` and RAISE under `avg`, on both paths.
+
+| Mutant                               | Failures |
+| ------------------------------------ | -------- |
+| `count` weighing the value           | 1        |
+| `avg` not divided                    | 1        |
+| an empty `avg` as 0                  | 1        |
+| the divisor counting every walk      | 2        |
+| the divisor reusing the value weight | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.3-1.8; the arm asserted by `grep -c FAR_FOLDS`)
+
+`ctl` is item 3462's gated `sum`, unchanged.
+
+```text
+              AVG     CNT     UAVG      ctl
+    PRE      542.0   489.1   1974.3    88.9
+    POST     212.0    91.9     35.4    88.6
+    PRE      508.7   486.6   1890.0    89.3
+    POST     202.9    92.2     15.3    91.6
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10761 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3468: PRICED, NOT BUILT (TS GQL) — a dedicated ONE-hop arm for item 2928's start-keyed fold (item 3467's named lever) is bounded at ~2x on a ~45 ms query: the fold's time is spread over four phases, and a one-hop arm would keep two and a half of them
 
 ### THE PHASE SPLIT

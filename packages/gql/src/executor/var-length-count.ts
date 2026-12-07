@@ -1396,7 +1396,7 @@ export const detectVarLengthCount = (
   }
 
   const [pattern] = m.patterns;
-  const { column, byLength, shape, weight } = countColumnOf(ret.projection, pattern);
+  const { column, byLength, shape, weight, divisor } = countColumnOf(ret.projection, pattern);
 
   if (column === null || (ret.projection.orderBy ?? []).length > 0) {
     return null;
@@ -1584,7 +1584,7 @@ export const detectVarLengthCount = (
 
       return rowUnlessNaN(column, [
         {
-          [column]: varLengthDegreeCount(graph, {
+          [column]: weightedTotal(graph, divisor, {
             types,
             min,
             max,
@@ -1650,7 +1650,7 @@ export const detectVarLengthCount = (
 
     return rowUnlessNaN(column, [
       {
-        [column]: varLengthDegreeCount(graph, {
+        [column]: weightedTotal(graph, divisor, {
           types,
           min,
           max,
@@ -1742,6 +1742,8 @@ const countColumnOf = (
   shape: PathPattern;
   // Item 3462: the far endpoint's value as each walk's weight (`sum(<far>.k)`).
   weight?: (v: Vertex) => number;
+  // Item 3469: `avg`'s denominator, a second weighted count the first total is divided by.
+  divisor?: (v: Vertex) => number;
 } => {
   const star = countStarColumn(proj);
 
@@ -1752,7 +1754,13 @@ const countColumnOf = (
   const far = farSumColumn(proj, pattern);
 
   if (far !== null) {
-    return { column: far.column, byLength: false, shape: pattern, weight: weightOf(far.key) };
+    return {
+      column: far.column,
+      byLength: false,
+      shape: pattern,
+      weight: far.name === 'count' ? presentOf(far.key) : weightOf(far.key),
+      divisor: far.name === 'avg' ? presentOf(far.key) : undefined,
+    };
   }
 
   const length = pathLengthSumColumn(proj, pattern);
@@ -1770,7 +1778,7 @@ const countColumnOf = (
 const farSumColumn = (
   proj: Projection,
   pattern: PathPattern,
-): { column: string; key: string } | null => {
+): { column: string; key: string; name: string } | null => {
   const far = pattern.segments[0]?.node.variable;
   const [item] = proj.items;
   const e = item?.expr;
@@ -1782,7 +1790,7 @@ const farSumColumn = (
     pattern.pathVar !== undefined ||
     !plainAggregateProjection(proj) ||
     e?.kind !== 'func' ||
-    e.name !== 'sum' ||
+    !FAR_FOLDS.has(e.name) ||
     e.distinct ||
     e.args.length !== 1 ||
     arg?.kind !== 'prop' ||
@@ -1791,8 +1799,15 @@ const farSumColumn = (
     return null;
   }
 
-  return { column: item.alias ?? columnName(e), key: arg.key };
+  return { column: item.alias ?? columnName(e), key: arg.key, name: e.name };
 };
+
+/**
+ * Item 3469: `count(<far>.k)` and `avg(<far>.k)` beside item 3462's `sum`. `count(x)` is the walk count weighted by
+ * "x is not null" (`presentOf`: a string counts, as `count` counts any non-null value); `avg` is the `sum` weight's
+ * total over that count, null when it is 0. Census-style gated `avg` read 532 ms on the general path, `count(b.k)` 519.
+ */
+const FAR_FOLDS: ReadonlySet<string> = new Set(['sum', 'count', 'avg']);
 
 /** One item, no DISTINCT / grouping / HAVING / page: the projection a single-number rung answers. */
 const plainAggregateProjection = (proj: Projection): boolean =>
@@ -1816,6 +1831,35 @@ const weightOf =
 
     return typeof x === 'number' ? x : Number.NaN;
   };
+
+/** Item 3469: 1 for a non-null value of `key`, else 0 — `count(x)`'s weight, and `avg`'s denominator. */
+const presentOf =
+  (key: string) =>
+  (v: Vertex): number => {
+    const x = v.properties[key];
+
+    return x === undefined || x === null ? 0 : 1;
+  };
+
+/**
+ * Item 3469: the weighted total, or for `avg` that total over a second weighted count (`divisor`) of the SAME walks —
+ * null when no walk has a value, as `avg` over no values is.
+ */
+const weightedTotal = (
+  graph: Graph,
+  divisor: ((v: Vertex) => number) | undefined,
+  spec: DegreeCountSpec,
+): number | null => {
+  const total = varLengthDegreeCount(graph, spec);
+
+  if (divisor === undefined) {
+    return total;
+  }
+
+  const count = varLengthDegreeCount(graph, { ...spec, weight: divisor });
+
+  return count === 0 ? null : total / count;
+};
 
 /** The row, or `undefined` (the general clause loop runs) when a weighted total is NaN: a non-number was reached. */
 const rowUnlessNaN = (column: string, rows: Row[]): Row[] | undefined =>
