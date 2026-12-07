@@ -509,17 +509,30 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
 
   // Item 3203: one `where` / `filter` DEGREE filter, as a pass over the warm tables' slots.
   const lone = steps.length === head.next + 2 ? steps[head.next] : undefined;
-  const slotTest =
-    (lone?.kind === 'where' || lone?.kind === 'filter') && 'plan' in lone
+  // Item 3583: `not(<sub-plan>)` is the same slot test NEGATED: it keeps a vertex exactly when `where` drops it. Census
+  // BE16 `V().not(out().has(k, 1)).count()` scanned each vertex's bucket instead (191 ms, 200k objects), against
+  // BE11's `where` spelling of the same test at 30. A vertex OUTSIDE the slot table would be kept by `not` and never
+  // visited by this loop, so `not` takes it only when the table covers every vertex. That guard is a SURVIVOR by item
+  // 1016's rule: the slot tables are built over every vertex today (mutating it away moved no answer), and it is kept
+  // as the statement this negation depends on.
+  const negate = lone?.kind === 'not';
+  const candidate =
+    (lone?.kind === 'where' || lone?.kind === 'filter' || negate) && 'plan' in lone
       ? slotTestOf(lone.plan, graph)
       : undefined;
+  const slotTest =
+    candidate !== undefined && negate && candidate.vtx.length !== graph.vertexCount
+      ? undefined
+      : candidate;
 
   if (slotTest !== undefined) {
     const { vtx, test } = slotTest;
     let n = 0;
 
+    notSlotRuns += negate ? 1 : 0;
+
     for (let v = 0; v < vtx.length; v += 1) {
-      if ((head.label === undefined || vtx[v].labelSet.has(head.label)) && test(v)) {
+      if ((head.label === undefined || vtx[v].labelSet.has(head.label)) && test(v) !== negate) {
         n += 1;
       }
     }
@@ -730,6 +743,11 @@ const hopFilterWalk = (plan: Plan, graph: Graph): unknown[] | undefined => {
     last.kind as Reducer,
   );
 };
+
+let notSlotRuns = 0;
+
+/** How many `not(…).count()` plans the negated slot test answered: a test's evidence of the route (item 3583). */
+export const notSlotRunsForTest = (): number => notSlotRuns;
 
 export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const zeroHop =

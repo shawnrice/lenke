@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3583: SHIPPED (~6.6x, MEMORY 200k -> ~890 objects, TS Gremlin; census BE opened, row BE16) — `zeroHopWhereCount`'s slot test (item 3203) takes `not(<sub-plan>)` too, NEGATED: `not` keeps a vertex exactly when `where` drops it. Census BE16 `V().not(out().has(k, 1)).count()` 182.6-190.2 ms -> 27.9-28.8 (200,916 -> 888 objects), the cost of its `where` twin BE11 (28.4-30.4, unchanged); the same counts
+
+### WHY IT WAS A GAP
+
+The slot test answered `where` / `filter` from a precomputed pass-per-vertex mask over the warm CSR. `not` fell to
+`hopGateOf`'s per-vertex bucket scan: one `Set` iterator per vertex, and every edge tested for each vertex with no
+match.
+
+### THE ONE NEW RULE
+
+The loop counts only the slot table's vertices. `not` would KEEP a vertex the table lacks, so `not` takes the slot
+test only when the table covers every vertex (`vtx.length === graph.vertexCount`).
+
+That guard is a SURVIVOR by item 1016's rule: the tables are built over every vertex today (mutating it moved no
+answer, 1,384 / 0). It is kept, and commented, as the statement the negation depends on.
+
+### TEETH (`not-slot-count.test.ts`, 8 tests)
+
+Six spellings are compared against an `identity()`-before-`count()` oracle, each run three times so the tables are
+warm:
+
+- `not(out().has)`;
+- `not(in().has(gt))`;
+- `hasLabel(Q).not(out())`;
+- `not(out(F))`;
+- the `where` twin;
+- the `filter` twin.
+
+Also covered: a not-vacuous partition check (`not` + `where` = all vertices), and a route test on `notSlotRunsForTest`.
+The fixture has isolated vertices and one added after every edge, which a `not` must keep, plus self-loops and a
+second edge type.
+
+| Mutant                     | Failures                              |
+| -------------------------- | ------------------------------------- |
+| the negation dropped       | 49                                    |
+| `not` excluded again       | 1 (the route test; answer-equivalent) |
+| the coverage guard dropped | survives, 0 (above)                   |
+
+### CENSUS BE (18 rows, `gremlin-census-3214.ts`, 200,000 vertices / 1.6M edges)
+
+BE18's 0 rows were checked against an `identity()` oracle, which also returns 0: the three lowest-`n` targets all lack
+`k`.
+
+OPEN rows:
+
+- BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.
+- BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.
+- BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.
+- BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s.
+- BE12 `hasLabel(Q).inE().values(w).groupCount()`: 91 ms.
+
+MEASURED one census row per process, two rounds alternated, load ~3.8-4.1. The arm was asserted in Python.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 10977 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3582: SHIPPED (~2.2-2.5x, MEMORY 2.4M -> 398 objects, TS GQL; census cCx4, the last open cC row) — new `detectEdgeTwoColumnDistinct` (in `edge-key-grouped.ts`) answers `MATCH (a)-[r:T]->(b) RETURN DISTINCT <x(r)>, <y(r)>` (two columns, each reading only the relationship, neither aggregating) from one pass over the edges. It keeps a row only when its pair is NEW under the general path's own two-column DISTINCT equality, `addTwoColumnKey` (`distinctRows`' width-2 arm). Census cCx4 `MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w, e.w % 2 AS p` 208.9-222.7 ms -> 89.5-97.1 (2,400,390 -> 398 objects); the same multiset
 
 ### WHAT IT REUSES

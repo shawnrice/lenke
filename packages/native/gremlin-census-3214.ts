@@ -7,6 +7,7 @@ import { heapStats } from 'bun:jsc';
 import { Graph } from '@lenke/core';
 import {
   eq,
+  identity,
   T,
   cyclicPath,
   outV,
@@ -111,6 +112,70 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3583: census batch BE (dedup over hops, union / local / coalesce / not / where, grouped reducers, both sums).
+  [
+    'BE1 hasLabel(Q).values(n).order().by(desc).limit(10)',
+    () => t(V(), hasLabel('Q'), values('n'), order().by(Order.desc), limit(10)),
+  ],
+  ['BE2 out().dedup().count()', () => t(V(), out('E'), dedupe(), count())],
+  ['BE3 both().count()', () => t(V(), both('E'), count())],
+  ['BE4 union(out(), in()).count()', () => t(V(), union(t(out('E')), t(in_('E'))), count())],
+  [
+    'BE5 hasLabel(Q).out().groupCount().by(k)',
+    () => t(V(), hasLabel('Q'), out('E'), groupCount().by('k')),
+  ],
+  ['BE6 local(out().limit(2)).count()', () => t(V(), local(t(out('E'), limit(2))), count())],
+  [
+    'BE7 hasLabel(Q).values(k).dedup().count()',
+    () => t(V(), hasLabel('Q'), values('k'), dedupe(), count()),
+  ],
+  [
+    'BE8 out().hasLabel(Q).values(n).mean()',
+    () => t(V(), out('E'), hasLabel('Q'), values('n'), mean()),
+  ],
+  [
+    'BE9 hasLabel(Q).group().by(k).by(values(n).max())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(values('n'), max())),
+      ),
+  ],
+  [
+    'BE10 hasLabel(Q).out().out().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), dedupe(), count()),
+  ],
+  ['BE11 where(out().has(k,1)).count()', () => t(V(), where(t(out('E'), has('k', 1))), count())],
+  [
+    'BE12 hasLabel(Q).inE().values(w).groupCount()',
+    () => t(V(), hasLabel('Q'), inE('E'), values('w'), groupCount()),
+  ],
+  [
+    'BE13 coalesce(out().has(k,1), in()).count()',
+    () => t(V(), coalesce(t(out('E'), has('k', 1)), t(in_('E'))), count()),
+  ],
+  [
+    'BE14 hasLabel(Q).outE().inV().dedup().count()',
+    () => t(V(), hasLabel('Q'), outE('E'), inV(), dedupe(), count()),
+  ],
+  ['BE15 out().values(k).groupCount()', () => t(V(), out('E'), values('k'), groupCount())],
+  ['BE16 not(out().has(k,1)).count()', () => t(V(), not(t(out('E'), has('k', 1))), count())],
+  [
+    'BE17 hasLabel(Q).both().values(k).sum()',
+    () => t(V(), hasLabel('Q'), both('E'), values('k'), sum()),
+  ],
+  [
+    'BEo18 oracle identity',
+    () => t(V(), hasLabel('Q'), out('E'), identity(), order().by('n'), limit(3), values('k')),
+  ],
+  ['BEo18b ids', () => t(V(), hasLabel('Q'), out('E'), order().by('n'), limit(3), id())],
+  [
+    'BE18 hasLabel(Q).out().order().by(n).limit(3).values(k)',
+    () => t(V(), hasLabel('Q'), out('E'), order().by('n'), limit(3), values('k')),
+  ],
   // Item 3567: census batch BD (the edge family after items 3564-3566: start-filtered, reducers, groups, pages, both).
   [
     'BD1 hasLabel(Q).outE().values(w).sum()',
