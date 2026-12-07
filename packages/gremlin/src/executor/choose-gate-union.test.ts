@@ -134,4 +134,26 @@ describe('choose(<key gate>, A, B) before a reducer is a union (item 3371)', () 
       expect(`${i} ${normalizeChooseGateAsUnion(plan) === plan}`).toBe(`${i} true`);
     }
   });
+
+  test('item 3495: under a bare count, an arm that is NOT a hop keeps the choose for chooseArmCount', () => {
+    // Taking it starved item 3258's `chooseArmCount`: census U15 went from 34 ms to 3.2 s.
+    for (const [i, plan] of [
+      t(V(), out('E'), choose(t(has('k')), t(out('E')), t(constant(0))), count()),
+      t(V(), out('E'), choose(t(has('k')), t(constant(0)), t(out('E'))), count()),
+    ].entries()) {
+      expect(`${i} ${normalizeChooseGateAsUnion(plan) === plan}`).toBe(`${i} true`);
+    }
+
+    // Every arm a hop, a hop with no else (the complement passes through), or a non-hop arm under any OTHER tail:
+    // still a union.
+    for (const [i, plan] of [
+      t(V(), out('E'), choose(t(has('k')), t(out('E')), t(in_('E'))), count()),
+      t(V(), out('E'), choose(t(has('k')), t(out('E'))), count()),
+      t(V(), out('E'), choose(t(hasNot('k')), t(out('E')), t(constant(1))), values('n'), sum()),
+    ].entries()) {
+      expect(`${i} ${normalizeChooseGateAsUnion(plan).steps.some((s) => s.kind === 'union')}`).toBe(
+        `${i} true`,
+      );
+    }
+  });
 });

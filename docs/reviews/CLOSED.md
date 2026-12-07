@@ -134151,6 +134151,81 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3495: FIXED A REGRESSION (~55x, TS Gremlin) — item 3371's `choose`-to-`union` normalization STARVED item 3258's `chooseArmCount`: under a bare `count()`, a key-gated choose with an arm that is NOT a hop now keeps its `choose` (`starvesArmCount`, `choose-gate-union.ts`). Census U15 `out().choose(has(k), out(), constant(0)).count()` 2,050-2,090 ms -> 37-39, back to item 3258's 32-37, at 200,000 vertices / fanout 8; identical counts. Item 3371's own row (AU7) and an all-hop choose are unchanged
+
+### HOW IT WAS FOUND
+
+Item 3494's whole-census `OBJS=1` read listed U15 at 3,244 ms and 35M objects. Item 3258's heading says 32-37. Finding
+the cause:
+
+1. A direct `chooseArmCount` call still answered in 6-9 ms (and `degreeWhereCount` too).
+2. `run` took ~700 ms at 50,000 vertices, on the generic generator pipeline (`generatorResume` 72% inclusive, no rung
+   frame).
+3. A log at each exit of `fusedHopChainGroupCount` showed `degreeWhereCount` WAS reached.
+4. Printing the plan it receives showed `run`'s `effective` plan:
+   `union(hasKey(k).out(E), hasNot(k).constant(0))`, not the `choose`.
+
+Item 3371 (shipped after item 3258) normalizes a key-gated `choose` into that union before any global reducer, when
+"at least one arm starts with a hop". Its header protected item 3225's `chooseArmSum` and measured only `sum` rows. The
+union's `hasNot(k).constant(0)` branch runs generically.
+
+**Item 3258's tests call the rung directly, so nothing could see a normalization upstream starve it.** This is
+[[rung-precedence-decides-speed]] in a new form: the rung was not outranked but REWRITTEN AWAY. A route test for a
+rung behind `normalizePlanForRun` has to go through `run` or through the normalizer.
+
+### THE PRICING (direct `chooseArmCount` against `run` at HEAD, 50,000 vertices)
+
+Only the non-hop-arm shape was slow; an all-hop union is as fast as the arm count.
+
+| Shape                                         | `chooseArmCount` direct | `run`                              |
+| --------------------------------------------- | ----------------------- | ---------------------------------- |
+| U15 (a `constant(0)` arm)                     | 57 (cold)               | 442                                |
+| `hasLabel(Q).choose(has(k), out, in).count()` | 6.5                     | 4.6                                |
+| no else                                       | 10.2                    | 5.8                                |
+| `hasNot(k)` test                              | 19.1                    | 5.5                                |
+| `values(n).count()` tail                      | declines                | 634, generic on both routes (OPEN) |
+
+### THE CHANGE, AND THE FIRST VERSION THAT WAS NARROWED
+
+The first version required EVERY present arm to start with a hop, for every reducer tail. That also moved
+`out().choose(has(k), out().values(n), constant(1)).sum()` (VALS) off the union. VALS is generic both ways (~3 s), and
+it read 3,239-3,346 against 2,990-3,024 at load 4.2: not evidence, but not a change worth shipping either.
+
+The shipped version declines ONLY a bare `count()` tail with a non-hop arm (`starvesArmCount`), exactly item 3258's
+shape. Every other shape keeps item 3371's route.
+
+### TEETH (`choose-gate-union.test.ts`, 42 tests)
+
+The direct pure-function pin:
+
+- U15, and its arms swapped, keep the `choose`;
+- an all-hop count, a no-else count, and a non-hop arm under `values(n).sum()` are still rewritten.
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| the pre-fix rule               | 1        |
+| the guard dropped              | 1        |
+| any tail, not just `count`     | 1        |
+| an all-hop choose declined too | 9        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~3.1-3.5; the arm asserted by `grep -c starvesArmCount`)
+
+```text
+              U15       AU7 (3371's row)   HOPS (all-hop count)   VALS (OPEN, generic)
+    PRE     2053.7      32.0               31.7                   3004.5
+    POST      36.7      30.2               31.5                   3079.8
+    PRE     2050.2      32.1               31.8                   3055.5
+    POST      37.8      32.2               33.0                   3057.9
+```
+
+OPEN, both found here:
+
+- VALS, a choose whose arm projects a value (`out().values(n)`) beside a constant, under `sum` (~3 s, generic);
+- `<choose with hop arms>.values(n).count()` (634 ms at 50,000, generic).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10789 / 0; gremlin 10369 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3494: SHIPPED (~60x, TS GQL) + a WHOLE-CENSUS ALLOCATION READ (`OBJS=1`) — `sum` / `count` / `avg` of ONE chain node's property over a chain CLOSED on its start is item 3033's meet-in-the-middle closed walk with that node's weight multiplied in (`detectClosedChainSum`, new `closed-chain-sum.ts`, in `extraStarCount` for the opened list and the written `WHERE a = z`). Census D9 `MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN sum(b.n)` 2,125-2,221 ms -> 36; the one-pattern `avg(c.n)` 2,136-2,180 -> 68-72; the written `<-[:F]-(z) WHERE a = z` sum 2,154-2,174 -> 35.5, at 200,000 nodes / fanout 8. Item 3274's "closing comma then sum(b.n)" OPEN line is this
 
 ### HOW IT WAS FOUND: `OBJS=1` ON BOTH CENSUS FILES
@@ -140631,7 +140706,7 @@ scalar stream reaches this branch. The check stays as defence, and the scalar ro
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9577 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3371: SHIPPED (~1.75x, TS Gremlin) — `choose(<key gate>, A[, B])` before a global reducer is normalized to `union(<gate>.A, <complement>.B)`, where the test is one `hasKey` / `hasNot` gate whose complement is the other and an arm starts with a hop (`normalizeChooseGateAsUnion`, new `choose-gate-union.ts`, OUTERMOST in `normalizePlanForRun`): `hasLabel(Q).choose(has(k), out(E), in(E)).values(n).sum()` 207-212 ms -> 119-121 (cold 225-227 -> 156-171), at 200,000 vertices / fanout 8. Census row AU7. AND A LEVER PRICED FOR LATER: `not(<gates>)`
+## Item 3371: SHIPPED (~1.75x, TS Gremlin) — `choose(<key gate>, A[, B])` before a global reducer is normalized to `union(<gate>.A, <complement>.B)` (**NOT under a bare `count()` with a non-hop arm, item 3495: that starved item 3258's `chooseArmCount`, 34 ms -> 3.2 s**), where the test is one `hasKey` / `hasNot` gate whose complement is the other and an arm starts with a hop (`normalizeChooseGateAsUnion`, new `choose-gate-union.ts`, OUTERMOST in `normalizePlanForRun`): `hasLabel(Q).choose(has(k), out(E), in(E)).values(n).sum()` 207-212 ms -> 119-121 (cold 225-227 -> 156-171), at 200,000 vertices / fanout 8. Census row AU7. AND A LEVER PRICED FOR LATER: `not(<gates>)`
 
 ### WHY IT IS THE SAME MULTISET
 

@@ -33,6 +33,7 @@ export const normalizeChooseGateAsUnion = (plan: Plan): Plan => {
     complement === undefined ||
     // A HOP in an arm: constant / `values` arms are item 3225's `chooseArmSum`, which this must not take (it is faster).
     ![choose.thenPlan, choose.elsePlan].some((p) => HOPS.has(p?.steps[0]?.kind ?? '')) ||
+    starvesArmCount(choose, steps.slice(at + 1)) ||
     choose.thenPlan.readsPath ||
     choose.elsePlan?.readsPath === true ||
     !reducerTail(steps.slice(at + 1))
@@ -81,6 +82,22 @@ const complementOf = (test: readonly Step[]): Step | undefined => {
 };
 
 /** A bare global reducer, optionally after one bare single-key `values(k)`. */
+/**
+ * Item 3495: under a BARE `count()`, a choose with an arm that is NOT a hop (a `constant(0)`) is item 3258's
+ * `chooseArmCount` shape, and the union starved it: census U15 `out().choose(has(k), out(), constant(0)).count()` went
+ * from 34 ms to 3.2 s, the union's `hasNot(k).constant(0)` branch running generically. An all-hop choose stays a union
+ * (it measured ~32 ms either way), and no other reducer tail is affected.
+ */
+const starvesArmCount = (
+  choose: Extract<Step, { kind: 'choose' }>,
+  tail: readonly Step[],
+): boolean =>
+  tail.length === 1 &&
+  tail[0].kind === 'count' &&
+  [choose.thenPlan, choose.elsePlan].some(
+    (p) => p !== undefined && !HOPS.has(p.steps[0]?.kind ?? ''),
+  );
+
 const reducerTail = (tail: readonly Step[]): boolean => {
   const last = tail.at(-1);
   const between = tail.slice(0, -1);
