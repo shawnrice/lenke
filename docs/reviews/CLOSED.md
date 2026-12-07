@@ -134155,7 +134155,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
 ### THE CHANGE
 
-`readsOnlyEndProps` (item 3301's `hop-value-pair-distinct.ts`) proves the WHERE reads nothing but `a.k1`, `b.k2`,
+`readsOnlyEndProps` (items 3103 / 3104's `hop-value-pair-distinct.ts`, the same value-pair argument for `count(DISTINCT f(a.p, z.q))`) proves the WHERE reads nothing but `a.k1`, `b.k2`,
 literals and parameters. A bare end variable, a subquery or an aggregate declines, and the function table has no
 nondeterministic function. So the predicate's truth is a function of the value pair, and each pair is evaluated once,
 with the real vertices bound, at its first edge. A pair that RAISES therefore raises exactly as the general path does.
