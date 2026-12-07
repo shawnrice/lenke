@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3492: SHIPPED (MEMORY ~420x fewer objects, and ~1.16x faster, TS Gremlin) — item 3486's start-label test (`startPasses`, `choose-hop-values.ts`) is a plain loop, not `labels.some((l) => …)`, which made a closure and its scope per VERTEX. `hasLabel(Q).choose(has(k, lt(50)), out(E), in(E)).values(n).sum()` 400,966 -> 962 objects per query and 46.4-46.5 ms -> 39.6-40.0, at 200,000 vertices / fanout 8, answers identical
+
+### THE CHANGE
+
+Item 3489's allocation census listed this row at 401k objects: 200k `Function` and 200k scopes, one pair per vertex the
+walk tests. `startPasses` runs on every vertex in all three loops (`chooseWalk`, the CSR iterator, the drain). Its
+`labels.some` callback was a fresh closure each call, because it captures `v`. It is now an indexed `for…of` over the
+label list, with the same answer and the same short-circuit.
+
+### TEETH (`choose-hop-values-label.test.ts`)
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| only the first label tested            | 1 of 3   |
+| a start with no matching label passing | 2 of 3   |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.8-2.6; the arm asserted by `grep -c "Item 3492"`)
+
+`NOLBL` is the same `choose` with no `hasLabel`, so `startPasses` returns at its first test. `ctl` is a plain chain
+count.
+
+```text
+              SUM (ms / objects)    NOLBL                ctl
+    PRE      46.4 / 400,966        85.9 / 57,559        7.2 / 67,207
+    POST     40.0 /     962        85.0 /    922        7.4 / 67,207
+    PRE      46.5 / 400,966        83.8 / 57,360        6.8 / 67,207
+    POST     39.6 /     963        86.6 /    921        8.4 / 67,207
+```
+
+`NOLBL`'s PRE objects (~57k, varying between runs) are NOT explained by this change, since its label list is
+`undefined`. They are recorded as observed, not claimed: its time did not move.
+
+`ctl`'s 67k objects (a `hasLabel(Q).out(E).count()`, about one per start) are a lead for a later item.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10368 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3491: SHIPPED (MEMORY ~250x / ~630x fewer objects, time flat, TS Gremlin) — item 3485's edge-label `groupCount` (`edgeLabelGroupCount`) makes its bucket-adding closure ONCE per query, not once per start, and an unlabelled hop reads its label map with `Map.forEach`, not `[label, bucket]` entries. `hasLabel(Q).bothE(E).groupCount().by(T.label)` 133,859 -> 526 objects per query; the unlabelled `bothE()` twin 333,862 -> 526. Time is unchanged (33-35 ms, and 51-54), at 200,000 vertices / fanout 8, answers identical
 
 ### THE CHANGE

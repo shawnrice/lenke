@@ -57,9 +57,23 @@ type ChooseSpec = {
   readonly startLabels?: readonly string[];
 };
 
-/** Item 3486: does `v` pass the leading `hasLabel` (any of its labels), when there is one? */
-const startPasses = (v: Vertex, labels: readonly string[] | undefined): boolean =>
-  labels === undefined || labels.some((l) => v.labelSet.has(l));
+/**
+ * Item 3486: does `v` pass the leading `hasLabel` (any of its labels), when there is one? Item 3492: a plain loop, not
+ * `labels.some((l) => …)`, which made a closure and its scope per VERTEX (200k `Function`s per query).
+ */
+const startPasses = (v: Vertex, labels: readonly string[] | undefined): boolean => {
+  if (labels === undefined) {
+    return true;
+  }
+
+  for (const l of labels) {
+    if (v.labelSet.has(l)) {
+      return true;
+    }
+  }
+
+  return false;
+};
 
 /**
  * ONE LOOP, PARAMETERIZED, AT MODULE SCOPE — [[ts-closure-size-is-load-bearing]], where a walk
