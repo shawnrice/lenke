@@ -135,7 +135,10 @@ suite('the grouped-HOP rung collects them too (item 554)', () => {
     // Unlike the un-grouped hop rungs (items 551, 552), this walk takes `both` through a single
     // `expand`, so there is no two-pass order to refuse.
     agree('MATCH (a)-[:K]-(b) RETURN b.tag AS k, collect(b.age) AS m');
-    agree('MATCH (a)-[:K]-(b) RETURN b.tag AS k, sum(b.age) AS m');
+    // Item 3465: a lone undirected far-keyed group now takes TS's level fold too, so its float `sum` is compared to
+    // item 2401's precision contract, in key order, exactly as item 3045 did for the directed one above (measured
+    // `27.2` against native's `27.199999999999996`).
+    agreeFloat('MATCH (a)-[:K]-(b) RETURN b.tag AS k, sum(b.age) AS m');
   });
 
   test('a FILTER declines, for item 553s demonstrated reason', () => {

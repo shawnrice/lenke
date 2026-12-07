@@ -241,13 +241,24 @@ describe('a grouped hop aggregate beyond the count tally (item 476)', () => {
     // per orientation), and a walk that sums buckets would instead double-count it in one
     // group. `SKIP 0` declines this rung and preserves first-seen order, so it is an
     // order-faithful oracle where `ORDER BY` would only compare sorted rows.
-    expect(query(g, 'MATCH (:P)-[:T]-(x) RETURN x.k AS k, count(*) AS c, max(x.n) AS m')).toEqual(
-      query(g, 'MATCH (:P)-[:T]-(x) RETURN x.k AS k, count(*) AS c, max(x.n) AS m SKIP 0'),
+    // As MULTISETS since item 3465: row order is unspecified (owner ruling 2026-11-22), and a lone undirected hop now
+    // takes item 3045's level fold, which emits groups in vertex order rather than first-seen order. The hazard this
+    // pins — each orientation counted once per group, not double-counted into one — is a VALUE, and still pinned.
+    const bag = (rows: readonly unknown[]): string[] => rows.map((r) => JSON.stringify(r)).sort();
+
+    expect(
+      bag(query(g, 'MATCH (:P)-[:T]-(x) RETURN x.k AS k, count(*) AS c, max(x.n) AS m')),
+    ).toEqual(
+      bag(query(g, 'MATCH (:P)-[:T]-(x) RETURN x.k AS k, count(*) AS c, max(x.n) AS m SKIP 0')),
     );
-    expect(query(g, 'MATCH (:P)-[:T]-(x) RETURN x.k AS k, count(*) AS c, max(x.n) AS m')).toEqual([
-      { k: 'k2', c: 1, m: 2 },
-      { k: 'k1', c: 1, m: 1 },
-    ]);
+    expect(
+      bag(query(g, 'MATCH (:P)-[:T]-(x) RETURN x.k AS k, count(*) AS c, max(x.n) AS m')),
+    ).toEqual(
+      bag([
+        { k: 'k2', c: 1, m: 2 },
+        { k: 'k1', c: 1, m: 1 },
+      ]),
+    );
   });
 
   test('the EDGE TYPE selects: an S edge is not a T edge', () => {

@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3465: SHIPPED (~9x / ~7x, TS GQL) — every lone UNDIRECTED hop grouped by a far key takes item 3045's level fold (item 3464 admitted only a start-gated one). The ungated `MATCH (a:Q)-[:E]-(b) RETURN b.k, count(*)` 144-155 ms -> 16.5-17.5; element-keyed `RETURN b, count(*)` 369-370 -> 53, at 200,000 vertices / fanout 8. Item 3096's positional first-seen-order pins became multiset pins (row order is unspecified, owner ruling 2026-11-22)
+
+### THE CHANGE
+
+`detectChainGroupedFoldLevels` passes `loneUndirected` for every one-segment call, and item 3464's `startGated`
+helper is gone.
+
+The ungated undirected group had stayed on item 3096's tally only because that tally's FIRST-SEEN group order was
+pinned positionally. The level fold emits groups in vertex order. The multisets were identical; only the order moved.
+That order is not contracted (item 2404's language: such pins record implementation, not contract), so they are
+converted rather than routed around:
+
+- `grouped-hop-undirected.test.ts` compares as a multiset always;
+- `grouped-hop-aggregate.test.ts`'s item 477 case compares as a multiset, and still pins its hazard: each orientation
+  counted once per group, a VALUE.
+
+Native's cross-engine `grouped-hop-collect.test.ts` compared the undirected `sum(b.age)` bit-exactly and in sequence. It
+read `27.2` against native's `27.199999999999996`, plus a different group order. It now uses the file's own
+`agreeFloat`, item 2401's precision contract in key order, exactly as item 3045 did for the directed twin.
+
+### THE COST, RECORDED
+
+The FIRST ask builds the symmetric CSR: 459-471 ms against 173-176 on the old route. The directed route already pays
+the same one-off build (241-249 here), and every later ask reads ~17. So a one-shot undirected group is ~2.7x slower
+once, and a repeated one ~9x faster.
+
+### TEETH
+
+`undirected-gated-grouped-fold.test.ts`'s ungated case now asserts it TAKES `chainGroupedFoldLevels` and agrees as a
+multiset.
+
+| Mutant                        | Failures                                   |
+| ----------------------------- | ------------------------------------------ |
+| a lone undirected hop refused | 7, across that file and item 3096's suites |
+
+### MEASURED (ONE SHAPE PER PROCESS, first ask, then median of 5 after one more warm-up, two rounds, load average ~2.4-3.9; arms asserted by `grep -c`)
+
+`ctl` is the directed twin.
+
+```text
+              UNG (first / warm)   EL (element key)   ctl (directed)
+    PRE      176 / 154.5           443 / 368.8        245 / 17.6
+    POST     459 / 16.5            509 / 53.3         242 / 16.4
+    PRE      173 / 144.3           430 / 370.0        249 / 17.4
+    POST     471 / 17.5            506 / 53.3         241 / 16.5
+```
+
+Rows are identical as multisets in every arm.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10752 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. The first run read 3050 / 1, the positional float pin above, before
+its conversion. No Rust change.
+
 ## Item 3464: SHIPPED (~7.6x / ~2.6x, TS GQL) — item 3045's far-grouped level fold (`detectChainGroupedFoldLevels`) admits a lone UNDIRECTED hop when a clause WHERE conjunct reads the START (`startGated`). Census bW12 `MATCH (a:Q WHERE a.k < 10)-[:E]-(b) RETURN b.k, count(*)` 153-160 ms -> 19.5-21.9 (the directed spelling's level); the clause-WHERE `sum` sibling 70-79 -> 28-29, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
@@ -134165,7 +134218,7 @@ An inline start gate (`{k: v}`, `(a WHERE …)`) reaches the detector already li
 inline checks in `startGated` survived their mutants and came out (item 1016's rule). The test pins both inline
 spellings through the one clause check.
 
-### OPEN (priced here, not taken)
+### ~~OPEN (priced here, not taken)~~ CLOSED item 3465
 
 Measured ONE SHAPE PER PROCESS, the UNGATED undirected group `MATCH (a:Q)-[:E]-(b) RETURN b.k, count(*)` reads 154-160
 ms on item 3096's route. Pricing read it at 21.8 in a mixed process, where earlier queries had built shared tables.

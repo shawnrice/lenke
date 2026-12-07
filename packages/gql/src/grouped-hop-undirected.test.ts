@@ -96,24 +96,16 @@ describe('an undirected one-hop grouped count (item 3096)', () => {
           ),
         );
 
-      // WHERE THE LABELS DIFFER (or only the far end has one), the oracle's own `WHERE` moves the general path's
-      // ANCHOR, so its group order is not the unfiltered query's: compared as a MULTISET there. The rung's order was
-      // checked against the PRE-CHANGE engine on the identical query text instead, and matched in every case
-      // (item 3096's entry).
-      const anchorMoves =
-        !/\(a(:[A-Z])?\)-\[[^\]]*\]-\(z\)/.test(match) &&
-        !/\(a:P\)-\[[^\]]*\]-\(z:P\)/.test(match) &&
-        !match.includes('(:P)');
+      // AS A MULTISET, ALWAYS, since item 3465. Row order is unspecified (owner ruling 2026-11-22,
+      // `order-is-unspecified`): this used to pin item 3096's FIRST-SEEN group order wherever the oracle's anchor did
+      // not move, which pinned implementation, not contract (item 2404's language for `collect`). A lone undirected hop
+      // now takes item 3045's level fold, which emits groups in vertex order — 155 ms -> 17 for an ungated group.
       const fastRows = norm(query(g, fast));
       const slowRows = norm(query(g, slow));
 
-      if (anchorMoves) {
-        expect([...JSON.parse(fastRows)].map((r) => JSON.stringify(r)).sort()).toEqual(
-          [...JSON.parse(slowRows)].map((r) => JSON.stringify(r)).sort(),
-        );
-      } else {
-        expect(fastRows).toBe(slowRows);
-      }
+      expect([...JSON.parse(fastRows)].map((r) => JSON.stringify(r)).sort()).toEqual(
+        [...JSON.parse(slowRows)].map((r) => JSON.stringify(r)).sort(),
+      );
     });
   }
 });

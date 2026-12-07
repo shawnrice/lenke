@@ -21,7 +21,7 @@ import {
 } from './edge-segment-walk.js';
 import { endKeyIds } from './end-key-ids.js';
 import { endpointCompareOf, endpointWithStart } from './endpoint-compare.js';
-import { freePredicateVars, mentionsName } from './expr-analysis.js';
+import { freePredicateVars } from './expr-analysis.js';
 import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
@@ -1847,22 +1847,6 @@ const groupedFoldAggOf = (expr: Expr, farVar: string): GroupedFoldAgg | null => 
  * plain grouped form), more than one key item, a key or aggregate reading any other variable, and an aggregate
  * WRAPPED in an expression. A `sum` / `avg` meeting a non-number hands the whole query back (`WEIGHTED_BAIL`).
  */
-/**
- * Item 3464: does a clause WHERE conjunct read the START? An INLINE start gate (`{k: v}`, `(a WHERE …)`) reaches here
- * already lifted into the clause WHERE by the rewrite passes, so separate inline checks survived their mutants and came
- * out (item 1016's rule); `undirected-gated-grouped-fold.test.ts` pins both inline spellings through this one test.
- */
-const startGated = (m: Clause): boolean => {
-  const start = m.kind === 'match' ? m.patterns[0]?.start.variable : undefined;
-
-  return (
-    m.kind === 'match' &&
-    m.where !== undefined &&
-    start !== undefined &&
-    mentionsName(m.where, start)
-  );
-};
-
 export const detectChainGroupedFoldLevels = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -1894,10 +1878,10 @@ export const detectChainGroupedFoldLevels = (
   // TWO SEGMENTS AND UP since item 2927 (it was three): no rung folded a far-keyed group at two hops (~500 ms).
   // NOT ONE: one hop works and wins too (a computed key 128 -> 7 ms), but it puts this rung beside
   // `groupedHopAggregate`, whose admission tests pin its exact route list; that precedence is its own item.
-  // Item 3464: a lone UNDIRECTED hop too, at one segment, when the START is gated (`startGated`). A gated undirected
-  // far-keyed group fell to `groupHopShortcut`'s per-edge walk: census bW12 163 ms against the directed spelling's ~20.
-  // An UNGATED one stays with item 3096's tally, which is as fast and whose first-seen group order its tests pin.
-  const shape = chainShapeOf(withoutWhere(m), minSegments, minSegments === 1 && startGated(m));
+  // Items 3464 / 3465: a lone UNDIRECTED hop too, at one segment (item 3436's admission for the ungrouped fold). It
+  // fell to `groupHopShortcut`'s per-edge walk (gated, census bW12 163 ms -> 20) or item 3096's tally (ungated, 155 ->
+  // 17); the tally's first-seen group order was pinned positionally, which item 3465 converted to multiset pins.
+  const shape = chainShapeOf(withoutWhere(m), minSegments, minSegments === 1);
 
   if (shape === null) {
     return null;

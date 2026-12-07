@@ -92,10 +92,10 @@ describe('a gated lone undirected hop grouped by a far key, on the level fold (i
     });
   }
 
-  test('an UNGATED undirected group keeps its route (item 3096), and agrees', () => {
+  test('an UNGATED undirected group takes the fold too since item 3465, and agrees', () => {
     const text = 'MATCH (a:Q)-[:E]-(b) RETURN b.k AS k, count(*) AS c';
 
-    expect(routes(text)).not.toContain('chainGroupedFoldLevels');
+    expect(routes(text)).toContain('chainGroupedFoldLevels');
     expect(bag(query(g, text))).toEqual(bag(query(g, oracleOf(text))));
   });
 });
