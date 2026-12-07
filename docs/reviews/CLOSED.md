@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3484: PRICED, NOT BUILT (TS Gremlin) — census AW15 / AW16 (edge-property sums) sit at or near the per-edge property-read floor; Gremlin census batch AW is CLOSED
+
+### MEASURED (one process, median of 5 after 1 warm-up, 200,000 vertices / fanout 8)
+
+| Query                                                                                        | ms   |
+| -------------------------------------------------------------------------------------------- | ---- |
+| AW15 `hasLabel(Q).outE().values(w).sum()`                                                    | 57.8 |
+| `V().outE().values(w).sum()`                                                                 | 52.9 |
+| `E().values(w).sum()`                                                                        | 51.5 |
+| AW16 `hasLabel(Q).group().by(k).by(outE().values(w).sum())`                                  | 89.4 |
+| a hand-written loop over the `Q` starts' `E` buckets summing `e.properties.w` (one cold run) | 48.0 |
+
+AW15 is at the floor: one property read per edge. AW16 is ~1.8x over it, from keying and bucketing each start on item
+3015's fold.
+
+A dense edge-value table, like item 3483's vertex read, would need a cache invalidated on edge PROPERTY writes, which do
+not move `topologyVersion`. Built per query, it costs the same reads. So neither is worth building at this margin.
+
+### Gremlin census batch AW, closed
+
+| Row                                                    | Item               | ms                                                            |
+| ------------------------------------------------------ | ------------------ | ------------------------------------------------------------- |
+| AW10 (groupCount then a local sort / slice)            | 3476               | 1,610 -> 31                                                   |
+| AW4 (`out().group().by(k).by(out().values(n).mean())`) | 3477 / 3478        | ~1,010 -> 469 (its count twin 708 -> 198)                     |
+| AW7 (`optional(out().out())` sum)                      | 3479 refuted, 3480 | 269 -> 39 (ungated 1.5 s -> 37)                               |
+| AW13 (`where(out().has(k, 3))` start)                  | 3481 / 3482        | 152 -> 65 (a `not(has)` start 1,108 -> 13)                    |
+| AW3 (`group().by(k).by(out().values(n).sum())`)        | 3483               | 111 -> 31 warm                                                |
+| AW15 / AW16                                            | this item          | at / near the read floor                                      |
+| AW1 / AW2                                              | —                  | exceed the traversal budget (a configured limit, not a speed) |
+| the rest                                               | —                  | 12-35                                                         |
+
+AW8 / AW9 were dropped: the `where(<pred>).by(…)` spelling is not in this API.
+
+GATES. Not run: nothing shipped (pricing only).
+
 ## Item 3483: SHIPPED (~3.6x warm, first ask unchanged, TS Gremlin) — item 3075's dense slot-table neighbour read serves a `sum` / `mean` over a ONE-label vertex hop too, once its tables are warm (item 3141's second-ask policy, `tablesWarm`). Census AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())` 108-113 ms -> 31; the `mean` twin 108-114 -> 30-31; first ask 127-152 -> 122-138, answers bit-identical, at 200,000 vertices / fanout 8
 
 ### WHY IT IS EXACT
