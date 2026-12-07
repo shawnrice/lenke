@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3496: SHIPPED (~450x+, TS Gremlin) — item 3188's backwards `tail` read takes a CHAIN of vertex hops, depth-first from the end (`hopTail`, `hop-tail.ts`): census Z9 `out().out().tail(5).values(n)` 3,634-3,823 ms -> 2-8, and a labelled three-hop `hasLabel(Q).out().out().out().tail(20).id()` 8.7-20 s -> 2-4, at 200,000 vertices / fanout 8; the same rows IN THE SAME ORDER. The last OPEN census-3183 `tail` row ("the LAST five walks: walk order is the answer")
+
+### WHY IT IS THE SAME ROWS, IN ORDER
+
+The generic pipeline emits a hop chain's traversers in lexicographic order: per start in `graph.vertices` order, per
+first-hop edge in `adjacentEdges` order, and so on. So reversing every level (starts from the end, each level's edge
+list from the end) reaches the walk's LAST `n` traversers first, and the walk stops once it has `n`. The rest of the
+plan then runs on those `n`, seeded in walk order, as item 3188 does for one hop. Dead-end middles simply add nothing.
+
+Each picked walk keeps only its START and END vertex. The rung declines a path-tracking run, and with `NO_PATH`
+`extend` keeps the value alone (`runtime.ts`), so a middle vertex is unobservable. The first version kept the whole
+trail, and two mutants (the trail never popped, the middles dropped) SURVIVED, so it came out (item 1016's rule).
+
+### TEETH (`hop-tail.test.ts`, 18 tests; 8 new)
+
+Seven chain shapes are compared IN ORDER (JSON of the rows) with an oracle carrying `identity()` before the `tail`,
+which the rung declines; the route is pinned directly. The shapes:
+
+- two hops typed and untyped, the untyped one over dead-end middles (v27-v29 have no out-edges);
+- an `out` / `in(F)` / `both(E)` chain;
+- a labelled start;
+- `tail(0)`;
+- a `tail` longer than the walk;
+- three hops under `count`.
+
+Plus one INDEPENDENT check: the chain tail equals the full generic walk's last five ids (`slice(-5)` of a materialized
+`out().out().id()`), and they are not all one vertex.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| edges walked forward         | 12       |
+| the start kept as the end    | 13       |
+| no early stop within a level | 10       |
+| one hop only                 | 7        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds; the arm asserted by `grep -c "Item 3496"`)
+
+The load average was 27 during round 1 (an outside job), falling to ~9, so the readings are noisy. The effect is three
+orders of magnitude. `ctl` is item 3188's one-hop row.
+
+```text
+              Z9        THREE (labelled, 3 hops, tail(20))   ctl (one hop)
+    PRE     3822.8      19957.9                              2.5
+    POST       7.9          4.2                              6.2
+    PRE     3633.9       8730.7                              1.5
+    POST       2.0          2.3                              1.9
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10789 / 0; gremlin 10377 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3495: FIXED A REGRESSION (~55x, TS Gremlin) — item 3371's `choose`-to-`union` normalization STARVED item 3258's `chooseArmCount`: under a bare `count()`, a key-gated choose with an arm that is NOT a hop now keeps its `choose` (`starvesArmCount`, `choose-gate-union.ts`). Census U15 `out().choose(has(k), out(), constant(0)).count()` 2,050-2,090 ms -> 37-39, back to item 3258's 32-37, at 200,000 vertices / fanout 8; identical counts. Item 3371's own row (AU7) and an all-hop choose are unchanged
 
 ### HOW IT WAS FOUND
@@ -145211,7 +145262,7 @@ A key `Object.prototype` carries is left alone (the settled prototype-key class)
    7634.2  out().as(a).out().as(b).select(a,b).by(n).count()        TAKEN items 3291-3292 (22-24)
    4330.0  out().out().cyclicPath().count()                         NOT TAKEN item 3293 (simplePath's complement; item 1466 ruling)
    3364.2  out().choose(values(n).is(gt(100000)), out(), in())      TAKEN here (53-55)
-   3245.8  out().out().tail(5).values(n)                            OPEN (the LAST five walks: walk order is the answer)
+   3245.8  out().out().tail(5).values(n)                            ~~OPEN~~ TAKEN item 3496 (2-8)
    2332.6  out().local(out().limit(2)).count()                      TAKEN item 3290 (22-24)
      53.1  out().group().by(k).by(values(n).sum())
    < 31    skip(5) count, dedup().by(k) count, values mean, values max, where(out.count.is) count, inE.outV count,

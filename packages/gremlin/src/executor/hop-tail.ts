@@ -22,6 +22,10 @@ import type { RunContext, Traverser } from './runtime.js';
 import { extend, startTraverser, unwrap } from './runtime.js';
 import { bare } from './walk-count-reduce.js';
 
+type VertexHop = Extract<Step, { kind: 'out' | 'in' | 'both' }>;
+
+const HOP_KINDS: ReadonlySet<string> = new Set(['out', 'in', 'both']);
+
 export const hopTail = (
   plan: Plan,
   graph: Graph,
@@ -31,16 +35,22 @@ export const hopTail = (
   const [source] = steps;
   const labelled = steps[1]?.kind === 'hasLabel';
   const filter = labelled ? (steps[1] as Extract<Step, { kind: 'hasLabel' }>) : undefined;
-  const hop = steps[labelled ? 2 : 1];
-  const tail = steps[labelled ? 3 : 2];
+  const first = labelled ? 2 : 1;
+  // Item 3496: one hop or a CHAIN of them (`out().out().tail(5)`), each bare.
+  let end = first;
+
+  while (end < steps.length && HOP_KINDS.has(steps[end].kind) && bare(steps[end], ['labels'])) {
+    end += 1;
+  }
+
+  const hops = steps.slice(first, end) as readonly VertexHop[];
+  const tail = steps[end];
 
   if (
     source?.kind !== 'V' ||
     !bare(source) ||
     (filter !== undefined && (!bare(filter, ['labels']) || filter.labels.length === 0)) ||
-    hop === undefined ||
-    (hop.kind !== 'out' && hop.kind !== 'in' && hop.kind !== 'both') ||
-    !bare(hop, ['labels']) ||
+    hops.length === 0 ||
     tail?.kind !== 'tail' ||
     tail.scope === 'local' ||
     !bare(tail, ['n', 'scope']) ||
@@ -59,20 +69,32 @@ export const hopTail = (
   }
 
   const starts: Vertex[] = [...graph.vertices];
-  // Collected from the end: `picked[0]` is the walk's LAST traverser.
+  // Collected from the end: `picked[0]` is the walk's LAST traverser, as its start and end vertices.
   const picked: [Vertex, Vertex][] = [];
+  // Item 3496: depth-first from the END. The generic walk emits a chain's traversers in lexicographic order (start,
+  // then each hop's edges in `adjacentEdges` order), so reversing every level reaches its last n first. Only the start
+  // and the end are kept: with no path tracked (`NO_PATH`), `extend` keeps the value alone, so a middle vertex is
+  // unobservable (a kept middle survived its mutant, item 1016).
+  const back = (start: Vertex, v: Vertex, h: number): void => {
+    if (h === hops.length) {
+      picked.push([start, v]);
+
+      return;
+    }
+
+    const { kind, labels } = hops[h];
+    const edges: Edge[] = [...adjacentEdges(kind, graph, v, labels)];
+
+    for (let j = edges.length - 1; j >= 0 && picked.length < tail.n; j -= 1) {
+      back(start, otherEndpoint(kind, edges[j], v), h + 1);
+    }
+  };
 
   for (let i = starts.length - 1; i >= 0 && picked.length < tail.n; i -= 1) {
     const v = starts[i];
 
-    if (filter !== undefined && !hasAnyLabel(v.labelSet, filter.labels)) {
-      continue;
-    }
-
-    const edges: Edge[] = [...adjacentEdges(hop.kind, graph, v, hop.labels)];
-
-    for (let j = edges.length - 1; j >= 0 && picked.length < tail.n; j -= 1) {
-      picked.push([v, otherEndpoint(hop.kind, edges[j], v)]);
+    if (filter === undefined || hasAnyLabel(v.labelSet, filter.labels)) {
+      back(v, v, 0);
     }
   }
 
@@ -84,7 +106,5 @@ export const hopTail = (
     seed.push(extend(startTraverser(from, false), to));
   }
 
-  return unwrap(
-    applyPlanToStream(withSteps(plan, steps.slice(labelled ? 4 : 3)), seed, graph, ctx),
-  );
+  return unwrap(applyPlanToStream(withSteps(plan, steps.slice(end + 1)), seed, graph, ctx));
 };

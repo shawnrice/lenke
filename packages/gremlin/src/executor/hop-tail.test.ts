@@ -103,3 +103,46 @@ describe('a one-hop walk tail, read backwards (item 3188)', () => {
     expect(JSON.stringify(toArray(fast, g))).toBe(JSON.stringify(toArray(oracle, g)));
   });
 });
+
+describe('a hop CHAIN tail, read backwards depth-first (item 3496)', () => {
+  const g = build();
+  const ctxFor = (): ReturnType<typeof newContext> => newContext(false);
+  const chain = (head: unknown[], hops: unknown[], n: number, rest: unknown[], o: boolean): Plan =>
+    traversal(
+      V(),
+      ...(head as never[]),
+      ...(hops as never[]),
+      ...((o ? [identity()] : []) as never[]),
+      tail(n),
+      ...(rest as never[]),
+    );
+  const CHAINS: [string, unknown[], () => unknown[], number, unknown[]][] = [
+    ['out(E).out(E).tail(5).values(n)', [], () => [out('E'), out('E')], 5, [values('n')]],
+    ['out().out().tail(11).id() (dead-end middles)', [], () => [out(), out()], 11, [id()]],
+    ['out().in(F).both(E).tail(8).id()', [], () => [out(), in_('F'), both('E')], 8, [id()]],
+    ['hasLabel(Q).out().out().tail(4).id()', [hasLabel('Q')], () => [out(), out()], 4, [id()]],
+    ['out().out().tail(0).id()', [], () => [out(), out()], 0, [id()]],
+    ['out().out().tail(900).id() (more than the walk)', [], () => [out(), out()], 900, [id()]],
+    ['out().out().out().tail(6).count()', [], () => [out(), out(), out()], 6, [count()]],
+  ];
+
+  for (const [name, head, hops, n, rest] of CHAINS) {
+    test(name, () => {
+      const fast = chain(head, hops(), n, rest, false);
+      const oracle = chain(head, hops(), n, rest, true);
+
+      expect(hopTail(fast, g, ctxFor)).toBeDefined();
+      expect(hopTail(oracle, g, ctxFor)).toBeUndefined();
+      expect(JSON.stringify(toArray(fast, g))).toBe(JSON.stringify(toArray(oracle, g)));
+    });
+  }
+
+  test("the chain tail is the FULL walk's last five, and they are not all one vertex", () => {
+    const fast = toArray(chain([], [out(), out()], 5, [id()], false), g);
+    const whole = toArray(traversal(V(), out(), out(), id()), g);
+
+    expect(whole.length).toBeGreaterThan(50);
+    expect(JSON.stringify(fast)).toBe(JSON.stringify(whole.slice(-5)));
+    expect(new Set(fast).size).toBeGreaterThan(1);
+  });
+});
