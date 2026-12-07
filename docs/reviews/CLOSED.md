@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3560: SHIPPED (~1.2-1.5x, MEMORY ~200k -> ~700 objects IN A MIXED PROCESS, TS Gremlin; item 3559's mechanism, swept) — the shared dense walk-weight seeding (`denseOrderedArrays`, `element-group-count.ts`) seeds an UNLABELLED start from the CSR's own `vtx` array by index instead of `for (const v of graph.vertices)` plus a `slotOf.get(v)` per vertex. `vtx` is `[...verticesById.values()]` (the CSR's documented order), so slot `i` IS the i-th vertex and the seeds arrive in the same order. A labelled start keeps its bucket loop. In ONE process running the census's `groupCount` family: BB5 `out().groupCount().by(label)…` 64.9 ms -> 43.8 (200,708 -> 698 objects); V17 `out().out().groupCount().by(k)` 58.1 -> 37.9; G3 `out().groupCount().by(k)` 36.2 -> 24.1; G1 `out().label().groupCount()` 42.2 -> 29.9; Z15 44.4 -> 32.5; the same maps
+
+### HOW IT WAS FOUND, AND A MEASUREMENT CORRECTION
+
+The full Gremlin census (`OBJS=1`, every row in one process) showed ~200,000 objects (one per vertex) on about 30 rows
+in several families: grouped counts after `out()`, `tail`, `choose`, `where(…count())`, `project`, `label`. A probe that
+made core's `graph.vertices` a cached array (NOT shipped: it would make a live, lazily-iterated view into a snapshot)
+cleared G3, T11 and Q5, which located the cost in that iteration. The walk-weight seeding is the one shared loop they
+reach.
+
+THE CORRECTION. The same rows measured ONE PER PROCESS show ~800 objects on BOTH arms. The per-vertex object appears
+only when the code has seen other shapes (`one-shape-per-process`'s mixed-process caveat), so this item's object
+claim is the MIXED-process measurement above. The single-process A/B still shows the time win:
+
+```text
+    one shape per process, two rounds (load ~1.1-1.8)    PRE           POST
+    G3  out().groupCount().by(k)                          32.6 / 35.0   24.8 / 26.1
+    AZ1 out().out().groupCount().by(k)                    49.2 / 42.6   36.5 / 40.3
+    Q5  out().tail(5).count()                              2.0 /  2.3    2.1 /  1.8
+    V3  out().group().by(label).by(count())                38.6 / 38.5   34.6 / 31.8
+    AP5 hasLabel(Q)… (a label bucket: not this loop)      14.3 / 14.1   14.9 / 16.4   (control)
+```
+
+AP5's 200k (a labelled `out().values().is()` count) is another loop, a label bucket's `for…of`. OPEN, with the other
+~50 `for…of` vertex scans in the executor: each is a candidate only where a mixed-process census shows it.
+
+### TEETH (the full gremlin suite: every rung that shares this seeding)
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| seeds visited in reverse (changes first-seen group order) | 114      |
+| the start gate ignored                                    | 34       |
+| the first vertex dropped                                  | 126      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0 (core restored from the probe and rebuilt first); gql `bun test`
+11052 / 0; gremlin 10922 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3559: SHIPPED (MEMORY 201k -> ~993 objects, ~1.2-1.4x, TS Gremlin; takes item 3558's OPEN) — item 3558's bare `V().group()` scan hands `groupOverWalk` / `groupFoldOverWalk` the vertex scan as a CURSOR (`vertexScanWalk`, item 2900's protocol), filled from `verticesById` in a tight loop with no calls, instead of `graph.vertices` iterated with `for…of`. `V().group().by(k).by(values(n).sum())` 7.2-9.3 ms -> 5.9-6.6 (200,987 -> 994 objects); `max` 6.9-7.0 -> 5.3-5.7 (200,987 -> 992); `fold` unchanged (it never allocated); at 200,000 vertices; the same maps, in the same order
 
 ### THE MECHANISM, BISECTED (each a one-process build-and-measure, the 200k as the signal)

@@ -126,12 +126,25 @@ const denseOrderedArrays = (
   let ways = new Float64Array(vtx.length);
   let seen: number[] = [];
 
-  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
-    const slot = slotOf.get(v);
+  // Item 3560: an UNLABELLED start seeds from the CSR's own `vtx` by index. `vtx` is `[...verticesById.values()]` (the
+  // CSR's documented order), so slot `i` IS the i-th vertex of `graph.vertices` and the seeds arrive in the same order.
+  // The `for…of` over `graph.vertices` made one iterator-result object per vertex once its body called out of line
+  // (item 3559's mechanism): census G3 `out().groupCount().by(k)` 200,293 objects at 200,000 vertices.
+  if (label === undefined) {
+    for (let slot = 0; slot < vtx.length; slot += 1) {
+      if (startTest === undefined || startTest(vtx[slot])) {
+        ways[slot] = 1;
+        seen.push(slot);
+      }
+    }
+  } else {
+    for (const v of graph.verticesByLabel.get(label) ?? []) {
+      const slot = slotOf.get(v);
 
-    if (slot !== undefined && ways[slot] === 0 && (startTest === undefined || startTest(v))) {
-      ways[slot] = 1;
-      seen.push(slot);
+      if (slot !== undefined && ways[slot] === 0 && (startTest === undefined || startTest(v))) {
+        ways[slot] = 1;
+        seen.push(slot);
+      }
     }
   }
 
