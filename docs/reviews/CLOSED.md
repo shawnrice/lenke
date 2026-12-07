@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3548: SHIPPED (~5-20x, MEMORY 18.8M / 6.3M / 800k -> ~410 objects, TS GQL) + GQL census batch cB — both edge-key rungs (`detectEdgeKeyGroupedCount`, `detectEndKeyedEdgeAggregate`, `edge-key-grouped.ts`) admit an UNTYPED hop, every edge once through `edgesById` (`edgesOf`; item 3520's reason: walking each label bucket would visit a multi-label edge once per label). Under a load average of 28-52 (another process on the box; arms alternated, controls flat): `MATCH ()-[e]->() RETURN e.w AS t, count(*)` 456-461 ms -> 23-24 (18.8M -> 413 objects); `… e.w AS t, avg(e.w)` 507-523 -> 50-51 (800k -> 415); `(a:Q)-[e]->() … e.w, count(*)` 196-199 -> 36-40 (6.3M -> 413); census cB12 `labels(e)[0] AS t, avg(e.w)` 594-612 -> 77-98; at 800k edges; the same groups
+
+### THE CHANGE
+
+`EdgeHop.type` is optional (`undefined` = any type). `edgeHopOf` admits a missing relationship label, and still
+declines an alternation or another label expression.
+
+- Both rungs read their edges through `edgesOf(graph, type)`.
+- The count rung's live-start-label arm walks a start's TYPED adjacency, so an untyped hop takes the edge pass and
+  tests the start label per edge. `visit` already supported that test.
+
+A float `sum` / `avg` then adds in `edgesById` order, within item 2401's precision contract.
+
+cB12's objects RISE slightly (1.36M -> 1.6M). Its key `labels(e)[0]` builds a list per edge, and the rung evaluates
+the key for every edge.
+
+### TEETH (`edge-key-untyped.test.ts`, 13 tests)
+
+Six count shapes and five aggregate shapes are compared as multisets against a `WITH a, e, b, abs(1) AS one` oracle,
+each with its rung's run counter. They cover both directions, a live start label, a carried `WHERE` and a
+`size(labels(e))` key. The fixture has a MULTI-LABEL edge in two type buckets, a third type, self-loops, and null
+and missing properties. Also covered:
+
+- the total count equalling the edge count (the multi-label edge counted once);
+- a type ALTERNATION still declining.
+
+| Mutant (with the other three edge-key suites)                                 | Failures |
+| ----------------------------------------------------------------------------- | -------- |
+| the untyped walk reading every type bucket (double-counts a multi-label edge) | 10       |
+| the untyped pass skipping the start label                                     | 1        |
+| untyped declined again                                                        | 11       |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 3 after 2 warm-ups, two rounds, LOAD 28-52; the arm asserted by `grep -c "edgesOf("`)
+
+`ctl` is the typed `e.w, count(*)`.
+
+```text
+            cB12 (ms / objects)    CNT                    AVG                QCNT                 ctl
+    PRE   612.1 / 1,366,085      461.0 / 18,800,607     522.7 / 799,939    199.1 / 6,267,305    25.3 / 410
+    POST   97.8 / 1,600,393       23.3 /        413      50.1 /     415     39.6 /       413    27.0 / 410
+    PRE   594.2 / 1,363,075      456.0 / 18,800,607     506.7 / 800,699    195.5 / 6,267,305    25.1 / 410
+    POST   77.1 / 1,600,393       23.9 /        413      51.2 /     415     36.2 /       413    25.4 / 410
+```
+
+### CENSUS BATCH cB (`ONLY=cB`, first read, 200,000 vertices / fanout 8)
+
+Five first-draft rows were Cypher, not ISO GQL: list comprehensions, `reduce`, `UNWIND`. They were respelled (`FOR`,
+list literals), as the repo's CLAUDE.md asks.
+
+| Row                                                                | ms       | objects                            |                                    |
+| ------------------------------------------------------------------ | -------- | ---------------------------------- | ---------------------------------- |
+| cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here                         |
+| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                               |
+| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | OPEN                               |
+| cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | OPEN (the plain `avg` twin ~10 ms) |
+| cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)            |
+| cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)`              | 148      | 1.8M (`JSLexicalEnvironment` 467k) | OPEN                               |
+| cB10 `count(DISTINCT b)` over a hop                                | 121      | 410                                |                                    |
+| cB11 `DISTINCT b.n … ORDER BY n DESC LIMIT 5`                      | 113      | 164k                               |                                    |
+| cB16 `WITH collect(n.k) AS ks FOR k IN ks RETURN k, count(*)`      | 89       | 346k                               |                                    |
+| cB3 `size(keys(n)), count(*)`                                      | 76       | 200k (an `Array` per vertex)       |                                    |
+| the rest                                                           | under 85 | under 1k                           |                                    |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11038 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3547: SHIPPED (MEMORY 133k / 200k -> 423 / 67k objects, ~1.5x on the COUNT projection, TS GQL; census cA18 / cA19) — the per-row `EXISTS { (a)-[:T…]->() }` probe (`oneHopExists`, `core.ts`) and the degree `COUNT { … }` (`compileCountSubquery`) loop over the type list and the inner variables (`anyBound`) instead of `types.some((t) => byType.get(t)…)` / `degree.inner.some((v) => env.binding.has(v))`, whose arrows captured a per-row value and so allocated a function and a scope per OUTER ROW. cA18 `MATCH (a:Q) WHERE EXISTS { (a)-[:F]->() } RETURN a.n AS n ORDER BY n DESC LIMIT 5` 133,757 -> 423 objects (time flat, 10.6-12.3 -> 10.1-11.5 ms); `MATCH (a:Q) RETURN a.n AS n, COUNT { (a)-[:E]->() } AS c` 200,379 -> 67,045 (its output rows), 7.5-8.5 -> 4.9-5.3 ms; the same answers
 
 ### WHAT THE WARM-UP CHANGED

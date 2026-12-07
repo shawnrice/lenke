@@ -40,6 +40,54 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3548: census batch cB (string functions, keys(), list comprehension / reduce, percentiles, DISTINCT nodes, UNWIND, CASE / two-key groups).
+  ['cB1 lower in WHERE count', "MATCH (n:P) WHERE lower(n.s) STARTS WITH 'a' RETURN count(*) AS c"],
+  ['cB2 lower group key', 'MATCH (n:P) RETURN lower(n.s) AS s, count(*) AS c'],
+  ['cB3 keys size', 'MATCH (n:P) RETURN size(keys(n)) AS w, count(*) AS c'],
+  ['cB4 FOR over a list literal', 'MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x) AS c'],
+  ['cB5 size of a list literal', 'MATCH (n:Q) RETURN size([n.n, n.k]) AS c, count(*) AS t'],
+  ['cB6 coalesce sum', 'MATCH (n:Q) RETURN sum(coalesce(n.k, 0) + n.n) AS r'],
+  ['cB7 round avg grouped', 'MATCH (n:P) RETURN n.k AS k, round(avg(n.n)) AS a'],
+  [
+    'cB8 percentile grouped hop',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, percentile_cont(b.n, 0.5) AS p',
+  ],
+  ['cB9 percentile scan', 'MATCH (n:P) RETURN percentile_disc(n.n, 0.9) AS p'],
+  ['cB10 DISTINCT node far', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'cB11 DISTINCT node page',
+    'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.n AS n ORDER BY n DESC LIMIT 5',
+  ],
+  ['cB12 edge prop avg by type label', 'MATCH ()-[e]->() RETURN labels(e)[0] AS t, avg(e.w) AS a'],
+  [
+    'cB13 hop with string far filter',
+    "MATCH (a:Q)-[:E]->(b) WHERE b.s ENDS WITH '3' RETURN count(*) AS c",
+  ],
+  ['cB14 hop lower far group', 'MATCH (a:Q)-[:E]->(b) RETURN lower(b.s) AS s, count(*) AS c'],
+  [
+    'cB15 FOR list join',
+    'FOR i IN [3, 6, 9, 12, 15, 300, 3000] MATCH (n:Q {n: i}) RETURN count(*) AS c',
+  ],
+  [
+    'cB16 FOR over collect',
+    'MATCH (n:Q) WITH collect(n.k) AS ks FOR k IN ks RETURN k, count(*) AS c',
+  ],
+  [
+    'cB17 WITH filter on agg',
+    'MATCH (a:Q)-[:E]->(b) WITH a, count(b) AS d WHERE d > 3 RETURN count(*) AS c',
+  ],
+  [
+    'cB18 CASE key on hop',
+    'MATCH (a:Q)-[e:E]->(b) RETURN CASE WHEN e.w > 2 THEN 1 ELSE 0 END AS h, count(*) AS c',
+  ],
+  [
+    'cB19 coalesce key two-key group',
+    'MATCH (n:P) RETURN coalesce(n.k, -1) % 3 AS a, n.n % 2 AS b, count(*) AS c',
+  ],
+  [
+    'cB20 two-key page DESC',
+    'MATCH (n:P) RETURN n.k AS k, n.n AS x ORDER BY k DESC, x DESC LIMIT 7',
+  ],
   // Item 3537: census batch cA (pages in BOTH directions, item 3534's lesson; DESC grouped / hop / var-length pages).
   ['cA1 hop page DESC', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS x ORDER BY x DESC LIMIT 5'],
   ['cA2 hop page ASC', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS x ORDER BY x LIMIT 5'],

@@ -24,7 +24,8 @@ import { numArg } from './scalars.js';
 import { isNullish, propOf } from './values.js';
 
 type EdgeHop = {
-  readonly type: string;
+  /** `undefined`: an UNTYPED hop (item 3548), every edge once through `edgesById`. */
+  readonly type: string | undefined;
   readonly out: boolean;
   readonly relVar: string;
   readonly startVar: string | undefined;
@@ -81,7 +82,7 @@ const edgeHopOf = (m: Clause): EdgeHop | null => {
 
   if (
     rel.variable === undefined ||
-    rel.label?.kind !== 'label' ||
+    (rel.label !== undefined && rel.label.kind !== 'label') ||
     !plainDirectedRel(segment) ||
     !plainNode(start) ||
     !plainNode(far) ||
@@ -97,7 +98,7 @@ const edgeHopOf = (m: Clause): EdgeHop | null => {
   }
 
   return {
-    type: rel.label.name,
+    type: rel.label?.name,
     out: rel.direction === 'out',
     relVar: rel.variable,
     startVar: start.variable,
@@ -122,6 +123,15 @@ const relPropKeys = (e: unknown, relVar: string): string[] => {
 
   return Object.values(e).flatMap((v) => relPropKeys(v, relVar));
 };
+
+/**
+ * Item 3548: the hop's edges, each ONCE. A typed hop reads its type's bucket; an UNTYPED one reads `edgesById` (item
+ * 3520's reason: every label bucket would visit a multi-label edge once per label). Census cB12
+ * `MATCH ()-[e]->() RETURN labels(e)[0] AS t, avg(e.w)` read 2.7 s on the general path, and `e.w, count(*)` 2.0 s with
+ * 18.8M objects, against ~40 ms typed.
+ */
+const edgesOf = (graph: Graph, type: string | undefined): Iterable<Edge> =>
+  type === undefined ? graph.edgesById.values() : (graph.edgesByLabel.get(type) ?? []);
 
 /** A label name, or `undefined` when every vertex carries it (the same test as `vacuousLabel`, on a plain name). */
 const liveLabel = (graph: Graph, label: string | undefined): string | undefined =>
@@ -260,11 +270,14 @@ export const detectEdgeKeyGroupedCount = (
       }
     };
 
-    if (startLabel === undefined) {
-      for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
-        visit(edge, false);
+    if (startLabel === undefined || hop.type === undefined) {
+      // Item 3548: an UNTYPED hop takes this edge pass too, testing a live start label per edge, since the start
+      // bucket's adjacency is per type.
+      for (const edge of edgesOf(graph, hop.type)) {
+        visit(edge, true);
       }
     } else {
+      const { type } = hop;
       // Item 3212: a live start label walks ITS bucket's typed edges (each edge once: a two-label edge sits in the type's
       // bucket once), not every edge of the type with a label test per edge.
       // Item 3524: the type's bucket read directly. `edgesOfTypes(…, [hop.type])` built a one-element array per START
@@ -275,7 +288,7 @@ export const detectEdgeKeyGroupedCount = (
       };
 
       for (const v of graph.verticesByLabel.get(startLabel) ?? []) {
-        (hop.out ? v.adjFrom : v.adjTo)?.get(hop.type)?.forEach(visitEdge);
+        (hop.out ? v.adjFrom : v.adjTo)?.get(type)?.forEach(visitEdge);
       }
     }
 
@@ -438,7 +451,7 @@ export const detectEndKeyedEdgeAggregate = (
     const startLabel = liveLabel(graph, hop.startLabel);
     const farLabel = liveLabel(graph, hop.farLabel);
 
-    for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
+    for (const edge of edgesOf(graph, hop.type)) {
       const a = hop.out ? edge.from : edge.to;
       const b = hop.out ? edge.to : edge.from;
 
