@@ -27,6 +27,11 @@ type EdgeHop = {
   /** `undefined`: an UNTYPED hop (item 3548), every edge once through `edgesById`. */
   readonly type: string | undefined;
   readonly out: boolean;
+  /**
+   * Item 3576: an UNDIRECTED hop, admitted only between UNLABELLED ends. The engine matches it from both ends, so each
+   * edge is two rows and a self-loop one (item 3539's `relBoundUndirectedPass`); only the grouped count reads this.
+   */
+  readonly both: boolean;
   readonly relVar: string;
   readonly startVar: string | undefined;
   readonly farVar: string | undefined;
@@ -44,7 +49,7 @@ const plainDirectedRel = (segment: Segment): boolean => {
     rel.quantifier === undefined &&
     (rel.properties?.length ?? 0) === 0 &&
     rel.where === undefined &&
-    (rel.direction === 'out' || rel.direction === 'in') &&
+    (rel.direction === 'out' || rel.direction === 'in' || rel.direction === 'both') &&
     (unitRest?.length ?? 0) === 0 &&
     hopFrom === undefined &&
     hopTo === undefined
@@ -92,14 +97,17 @@ const edgeHopOf = (m: Clause): EdgeHop | null => {
     // A relationship NAMED LIKE AN END binds two kinds of element to one name and matches nothing (item 488's
     // collision test caught this rung counting `(:P)-[y:T]->(y)`).
     rel.variable === start.variable ||
-    rel.variable === far.variable
+    rel.variable === far.variable ||
+    // Item 3576: an undirected hop only between unlabelled ends, where no end test can depend on the side.
+    (rel.direction === 'both' && (startLabel !== undefined || farLabel !== undefined))
   ) {
     return null;
   }
 
   return {
     type: rel.label?.name,
-    out: rel.direction === 'out',
+    out: rel.direction !== 'in',
+    both: rel.direction === 'both',
     relVar: rel.variable,
     startVar: start.variable,
     farVar: far.variable,
@@ -269,11 +277,13 @@ export const detectEdgeKeyGroupedCount = (
 
       const id = groupId(key);
       const group = groups.get(id);
+      // Item 3576: an undirected hop's edge is two rows, a self-loop one.
+      const rows = hop.both && edge.from !== edge.to ? 2 : 1;
 
       if (group === undefined) {
-        groups.set(id, { key, n: 1 });
+        groups.set(id, { key, n: rows });
       } else {
-        group.n += 1;
+        group.n += rows;
       }
     };
 
@@ -364,6 +374,8 @@ export const detectEndKeyedEdgeAggregate = (
 
   if (
     hop === null ||
+    // Item 3576: an undirected hop is the grouped count's alone; this rung keys an END, whose side it would pick.
+    hop.both ||
     projection.distinct ||
     projection.star ||
     projection.groupBy !== undefined ||

@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3576: SHIPPED (~24x, MEMORY 8.8M -> 410 objects, TS GQL; census cCy4) — the relationship-keyed grouped count (`detectEdgeKeyGroupedCount`, item 2992) takes an UNDIRECTED hop between unlabelled ends, adding each edge at multiplicity 2 and a self-loop at 1. That is the engine's own undirected rows (item 3539), the same rule item 3575 used. Census cCy4 `MATCH ()-[e:E]-() RETURN e.w AS w, count(*) AS c` 1,337.2-1,343.7 ms -> 49.9-56.4 (8,771,473-8,771,537 -> 410 objects); the same multiset
+
+### THE CHANGE
+
+- `EdgeHop` gains `both`. `edgeHopOf` admits `direction: 'both'` only when NEITHER end is labelled, so no end test
+  can depend on the side. An undirected hop walks the type's edges once each, through the existing edge pass.
+- The grouped count adds `2` per edge, or `1` on a self-loop. The DISTINCT form (item 3574) rides it too.
+- The other rung reading `edgeHopOf`, `detectEndKeyedEdgeAggregate` (item 3014), keys an END and would have to pick a
+  side, so it now declines `hop.both` explicitly.
+
+### THE PIN THAT MOVED
+
+`edge-key-grouped.test.ts`'s route test listed `MATCH (a)-[r:E]-(b) RETURN r.w AS w, count(*)` among the DECLINED
+shapes. That recorded scope, not a rule, the same way item 3136 moved its end-aggregate line. It is now asserted TAKEN,
+with its answers pinned in the new test.
+
+### TEETH (`edge-key-undirected.test.ts`, 6 tests)
+
+Four spellings are compared as a multiset against the `WITH a, e, b, abs(1) AS one` oracle, each with the route:
+
+- typed;
+- untyped;
+- with a carried `WHERE`;
+- a DISTINCT.
+
+Also covered:
+
+- a not-vacuous check: the undirected counts are NOT the directed ones doubled, because of the self-loops;
+- declines for a labelled start and a labelled far end;
+- the end-keyed aggregate NOT taking `MATCH (a)-[e:E]-(b) RETURN a.n, sum(e.w)`.
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| self-loop counted twice     | 5        |
+| every edge once             | 4        |
+| labelled ends admitted      | 2        |
+| the end-keyed guard dropped | 2        |
+
+MEASURED one census row per process, two rounds alternated, load 3.4-7.3 (high; the gain is ~24x, far outside any
+noise). The arm was asserted in Python. Controls were flat: cC12 51.2-56.7 / 55.1-55.4, and cC4 50.0-51.9 / 48.2-60.0.
+
+A first anchor for the end-keyed guard silently matched nothing. Its assert caught it (expected 2 matches, found 1,
+because item 3574 reworded the first gate), and the guard was then added against the one remaining match before any
+measurement or commit.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11078 / 0 (after the pin update); gremlin 10969 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3575: SHIPPED (3-4.5x, MEMORY 4.8M -> 367 objects, TS GQL; census cC9) — new `undirected-edge-aggregate.ts` (`detectUndirectedEdgeAggregate`, first in `rewrites.ts`'s `hopAggregateOf`) answers `MATCH (a)-[r:T]-(b) RETURN <sum|avg|min|max|count>(r.k)` from one pass over the type's edges. Census cC9 `MATCH ()-[e:E]-() RETURN sum(e.w) AS s` 166.7-196.3 ms -> 54.6-55.6, and `avg(e.w)` 227.5-242.8 -> 54.2-56.8 (4,800,359 -> 367 objects); the same answers
 
 ### THE MULTIPLICITY IS THE ENGINE'S, NOT ASSUMED
@@ -134207,7 +134255,7 @@ MEASURED one census row per process, two rounds alternated, load ~1.7-3.1. The a
 directed `sum` control was flat: 43.6-44.3 / 42.5-43.0. The undirected `count(*)` stays in its existing closed form
 (0.0 ms).
 
-OPEN: cCy4 undirected `MATCH ()-[e:E]-() RETURN e.w AS w, count(*)` read 1,304 ms with 7.1M objects. It is a grouped
+~~OPEN~~ TAKEN item 3576: cCy4 undirected `MATCH ()-[e:E]-() RETURN e.w AS w, count(*)` read 1,304 ms with 7.1M objects. It is a grouped
 form; item 3574's edge-key rung refuses `both`.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11072 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0

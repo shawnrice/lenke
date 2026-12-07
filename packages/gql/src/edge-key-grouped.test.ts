@@ -139,13 +139,18 @@ describe('a one-hop count grouped by the relationship (item 2992)', () => {
     expect(new Set(rows.map((r) => r.c)).size).toBeGreaterThan(1);
   });
 
-  test('the route: taken for a relationship key; declined undirected, alternation, or an end key', () => {
+  test('the route: taken for a relationship key; declined alternation, or an end key', () => {
     expect(
       routes('MATCH (a)-[r:E]->(b) RETURN r.w AS w, count(*) AS c').chainGroupedFoldLevels,
     ).not.toBeNull();
 
+    // Item 3576: an UNDIRECTED hop between unlabelled ends is now TAKEN (each edge twice, a self-loop once); its answers
+    // are pinned in `edge-key-undirected.test.ts`.
+    expect(
+      routes('MATCH (a)-[r:E]-(b) RETURN r.w AS w, count(*) AS c').chainGroupedFoldLevels,
+    ).not.toBeNull();
+
     for (const text of [
-      'MATCH (a)-[r:E]-(b) RETURN r.w AS w, count(*) AS c',
       'MATCH (a)-[r:E|F]->(b) RETURN r.w AS w, count(*) AS c',
       'MATCH (a)-[r:E]->(b) RETURN b.n + r.w AS w, count(*) AS c',
     ]) {
