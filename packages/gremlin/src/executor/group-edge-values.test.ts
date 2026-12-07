@@ -654,3 +654,78 @@ describe('the memoized fold declines each inexact case on its own (item 3478)', 
     expect(memo(tiny([2 ** 52, -(2 ** 52)], 3))).toBe(false);
   });
 });
+
+/**
+ * Item 3483: a `sum` / `mean` over a ONE-label vertex hop reads the dense slot tables (item 3075's read) once they are
+ * warm (item 3141's second-ask policy), so each case is asked TWICE before it is compared. Same oracle and in-order,
+ * bit-for-bit comparison as above: the fixture's vertex `w` mixes 1e15-scale floats, nulls and absent keys, so a
+ * reordered or duplicated value would show.
+ */
+describe('the dense neighbour read for a sum / mean (item 3483)', () => {
+  const entries = (rows: unknown[]): string =>
+    JSON.stringify(rows.map((m) => [...(m as Map<unknown, unknown>).entries()]));
+  const gap = (o: boolean): never[] => (o ? [identity()] : []) as never[];
+  const outcome = (g: Graph, o: boolean, hop: () => Step, reducer: typeof sum): string => {
+    try {
+      return entries(
+        toArray(
+          traversal(
+            V(),
+            group()
+              .by('k')
+              .by(traversal(hop(), ...gap(o), values('w'), reducer())),
+          ),
+          g,
+        ),
+      );
+    } catch (error) {
+      return `throws ${String(error)}`;
+    }
+  };
+
+  for (const [name, hop] of [
+    ['out(E)', () => out('E')],
+    ['in(E)', () => in_('E')],
+    ['both(E)', () => both('E')],
+    ['out(E, F) (two labels: stays on the iterator)', () => out('E', 'F')],
+  ] as const) {
+    for (const reducer of [sum, mean]) {
+      test(`${name} ${reducer.name}`, () => {
+        const g = build(false);
+
+        outcome(g, false, hop, reducer);
+
+        expect(outcome(g, false, hop, reducer)).toBe(outcome(g, true, hop, reducer));
+      });
+    }
+  }
+
+  test('a TWO-label edge onto a numeric value counts once (the multi-label tables list it twice)', () => {
+    const g = new Graph();
+    const a = g.addVertex({ id: 'a', labels: ['P'], properties: { k: 1 } });
+    const b = g.addVertex({ id: 'b', labels: ['P'], properties: { w: 5 } });
+    const c = g.addVertex({ id: 'c', labels: ['P'], properties: { w: 2 } });
+
+    g.addEdge({ id: 'ab', from: a, to: b, labels: ['E', 'F'], properties: {} });
+    g.addEdge({ id: 'ac', from: a, to: c, labels: ['E'], properties: {} });
+
+    for (const reducer of [sum, mean]) {
+      outcome(g, false, () => out('E', 'F'), reducer);
+
+      expect(outcome(g, false, () => out('E', 'F'), reducer)).toBe(
+        outcome(g, true, () => out('E', 'F'), reducer),
+      );
+    }
+  });
+
+  test('a string value falls back to the iterator and raises as the generic fold does', () => {
+    const g = build(true);
+
+    outcome(g, false, () => out('E'), sum);
+
+    const want = outcome(g, true, () => out('E'), sum);
+
+    expect(want).toStartWith('throws');
+    expect(outcome(g, false, () => out('E'), sum)).toBe(want);
+  });
+});

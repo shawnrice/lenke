@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3483: SHIPPED (~3.6x warm, first ask unchanged, TS Gremlin) — item 3075's dense slot-table neighbour read serves a `sum` / `mean` over a ONE-label vertex hop too, once its tables are warm (item 3141's second-ask policy, `tablesWarm`). Census AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())` 108-113 ms -> 31; the `mean` twin 108-114 -> 30-31; first ask 127-152 -> 122-138, answers bit-identical, at 200,000 vertices / fanout 8
+
+### WHY IT IS EXACT
+
+`denseNeighbourExtremum` was built for `min` / `max`, where order is nearly free. For a `sum` / `mean` the ORDER of the
+values decides a float's bits, and duplicates would double-count. With ONE label, the tables list each neighbour once,
+in the bucket order `adjacentEdges` walks. `both` is out then in, as `both()` emits. So every value reaches
+`stepGroupReducer` in the generic order, and the float sum keeps its bits.
+
+Two things decline:
+
+- **a two-label hop:** the multi-label tables list a two-label edge twice;
+- **`count`:** it counts a stored null, which the dense read drops.
+
+A value it cannot classify as a plain number hands that member to the exact iterator, which raises a string exactly as
+the generic fold does.
+
+### THE FIRST ASK
+
+Built unconditionally, the tables cost a one-shot group 231 ms against ~105 on the iterator. Under the second-ask
+policy, the first ask keeps the iterator (122-138 against 127-152 pre) and later asks read ~31.
+
+### TEETH (`group-edge-values.test.ts`, now 478 tests)
+
+Nine cases are each asked twice, so the warm route runs, and compared in order, bit for bit, with the `identity()`
+oracle, over the fixture's 1e15-scale float `w` with nulls and absent keys:
+
+- `out` / `in` / `both` × `sum` / `mean`;
+- a two-label hop (`out(E, F)`) that must stay on the iterator;
+- a tiny graph whose two-label edge lands on a NUMERIC value;
+- a string value that must fall back and raise.
+
+| Mutant                                                                                           | Failures |
+| ------------------------------------------------------------------------------------------------ | -------- |
+| a multi-label hop admitted (needed the tiny graph: the fixture's two-label edge lands on a null) | 1        |
+| `count` admitted                                                                                 | 18       |
+| any value classed as a number                                                                    | 35       |
+| `both` reading the in table first                                                                | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, the first ask, then median of 5 after one more warm-up, two rounds, load average ~2.5-3.0; the arm asserted by `grep -c tablesWarm`)
+
+`ctl` is `group().by(k).by(out().count())`, on item 3081's suffix-count route.
+
+```text
+              AW3 (first / warm)   MEAN           ctl
+    PRE      148 / 113.4          130 / 108.4    202 / 7.7
+    POST     122 / 31.0           138 / 30.3     194 / 7.8
+    PRE      127 / 108.5          152 / 113.6    209 / 7.9
+    POST     123 / 31.3           124 / 31.2     208 / 8.7
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10314 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3482: SHIPPED (~1.55x, TS Gremlin) — item 3481's `hopGateOf` takes a ONE-LABEL hop without a per-call bucket array, and calls a lone gate directly. Census AW13 `hasLabel(Q).where(out().has(k, 3)).out().out().count()` 99-104 ms -> 65; the `not(out().has(k, 3))` twin 100-101 -> 64-65, at 200,000 vertices / fanout 8
 
 ### WHAT THE PRICING REFUTED FIRST

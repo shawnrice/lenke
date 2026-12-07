@@ -29,6 +29,7 @@ import {
   newGroupReducerAcc,
   stepGroupReducer,
 } from './aggregation.js';
+import { chainCsrWarm } from './count-shortcut.js';
 import { denseNeighbourExtremum, type NeighbourExtremum } from './dense-neighbour-extremum.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { groupKey } from './projection.js';
@@ -252,6 +253,18 @@ export const groupChainCount = (
 type Buckets = Map<unknown, { key: unknown; acc: GroupReducerAcc }>;
 
 /**
+ * Item 3483: are the slot tables a vertex hop's dense read needs built, or asked for before in this generation (item
+ * 3141's second-ask policy)? Every table is asked (no short circuit), so each ask is recorded. A one-shot `sum` group
+ * would otherwise pay the cold build: 231 ms on the first ask against ~105 on the iterator.
+ */
+const tablesWarm = (graph: Graph, hop: { kind: string; labels: readonly string[] }): boolean => {
+  const outWarm = hop.kind === 'in' || chainCsrWarm(graph, true, hop.labels);
+  const inWarm = hop.kind === 'out' || chainCsrWarm(graph, false, hop.labels);
+
+  return outWarm && inWarm;
+};
+
+/**
  * Item 3478: after a hop PREFIX the same member recurs (~400,000 reaches of ~180,000 vertices in census AW4,
  * `hasLabel(Q).out().group().by(k).by(out().values(n).mean())`, ~1,010 ms), so each member's `sum` / `mean` partial is
  * folded ONCE and merged per reach. Merging partials re-associates the sum, which is bit-identical to the sequential
@@ -393,8 +406,16 @@ export const groupEdgeValues = (
   const memoized = memoizedSums(fold, graph, members, (v) => evalBy(keyBy, v, graph, ctx));
   const buckets: Buckets = memoized ?? new Map();
   const { kind, labels } = fold.hop;
+  // Item 3483: a `sum` / `mean` over a ONE-label vertex hop too. With one label the tables list each neighbour once, in
+  // `adjacentEdges`' order, so every value reaches `stepGroupReducer` in the generic order and a float sum keeps its
+  // bits. A neighbour value the dense read cannot classify as a plain number hands that member to the exact iterator,
+  // and a stored null is skipped exactly as `sum` / `mean` skip it (`count`, which counts a null, stays out).
   const dense: NeighbourExtremum | undefined =
-    (reducer === 'min' || reducer === 'max') &&
+    (reducer === 'min' ||
+      reducer === 'max' ||
+      ((reducer === 'sum' || reducer === 'mean') &&
+        fold.hop.labels.length === 1 &&
+        tablesWarm(graph, fold.hop))) &&
     fold.valueKey !== undefined &&
     (kind === 'out' || kind === 'in' || kind === 'both')
       ? denseNeighbourExtremum(graph, kind, labels, fold.valueKey)
