@@ -38,6 +38,9 @@ describe('the bare three-step edge walk (item 3565)', () => {
     ['outE id', (o: boolean) => traversal(V(), ...lead(o), outE('E'), id())],
     ['outE has (edges)', (o: boolean) => traversal(V(), ...lead(o), outE('E'), has('w', 4))],
     ['outE count', (o: boolean) => traversal(V(), ...lead(o), outE('E'), count())],
+    // Item 3566: the bare two-step edge stream.
+    ['outE (edges)', (o: boolean) => traversal(V(), ...lead(o), outE('E'))],
+    ['inE (edges)', (o: boolean) => traversal(V(), ...lead(o), inE('E'))],
   ] as const) {
     test(name, () => {
       const expected = json(mk(true));
@@ -47,6 +50,13 @@ describe('the bare three-step edge walk (item 3565)', () => {
       }
     });
   }
+
+  test('the two-step edge stream takes the walk (item 3566)', () => {
+    const before = unfilteredEdgeWalksForTest();
+
+    toArray(traversal(V(), outE('E')), g);
+    expect(unfilteredEdgeWalksForTest()).toBe(before + 1);
+  });
 
   test('the three-step values plan takes the walk', () => {
     const before = unfilteredEdgeWalksForTest();

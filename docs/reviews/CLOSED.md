@@ -134151,6 +134151,16 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3566: SHIPPED (1.8-2.8x, MEMORY 3.2-4.7M -> ~190-240k objects, TS Gremlin; the last length gap after item 3565) — `edgeFilteredHopValues`'s length guard `< 3` -> `< 2`, so the bare two-step `V().outE(T)` / `V().inE(T)` (the edge stream, `elementPick`) rides the edge walk. 1.2M `E` edges of 1.6M: `outE(E)` 132-134 ms / 4.69M objects -> 47.5-50.3 / 189-194k; `inE(E)` 154-156 ms / 3.2M -> 86.7-87.2 / 230-242k; the same ORDERED id hash both arms
+
+TEETH: `edge-three-step.test.ts` gains the two edge streams (ORDERED against the `identity()`-after-`V()` oracle, three
+runs each) and a route test on `unfilteredEdgeWalksForTest`. The mutant restoring `< 3` fails only that route test (1),
+as an answer-equivalent guard should. MEASURED one shape per process, two rounds alternated, load ~1.3, the arm asserted
+by `grep -c "steps.length < 2"`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10946 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3565: SHIPPED (1.5-3.2x, MEMORY ~5M -> ~220k objects, TS Gremlin; a ROUTE gap found at item 3564) — `edgeFilteredHopValues`'s length guard `< 4` -> `< 3`, so the bare three-step `V().outE(T).<step>` rides the edge walk. The guard dated from "at least one `has` + the vertex move", which items 1957 (the move optional) and 3554 (the unfiltered edge-valued walk) had both relaxed, while the guard itself was never relaxed
 
 Results, at 200,000 vertices / 1.6M `E` edges (1 in 9 missing `w`):
@@ -134163,7 +134173,7 @@ Results, at 200,000 vertices / 1.6M `E` edges (1 in 9 missing `w`):
 | `outE(E).has(w, 7)` (edges) | 248-258 ms, 3.7M objects | 79-80 ms, 347-350k                                    |
 | `outE(E).count()`           | 0.0 ms                   | unchanged (its closed form sits earlier in the chain) |
 
-The before and after rows were equal as an ORDERED hash in the probe. The bare two-step `V().outE(E)` is not this item.
+The before and after rows were equal as an ORDERED hash in the probe. ~~The bare two-step `V().outE(E)` is not this item.~~ TAKEN item 3566.
 
 ### TEETH (`edge-three-step.test.ts`, 6 tests)
 
