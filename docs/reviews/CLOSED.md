@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3508: SHIPPED (~18x, TS Gremlin; an EQUIVALENT-SPELLING gap) + Gremlin census batch AZ — a step-level `desc` (`order({ desc: true }).by(k)`) is written into each `by` WITHOUT its own direction and dropped (`normalizeOrderDescIntoBys`, innermost in `normalizePlanForRun`). Census AZ10 `out().order({ desc: true }).by(n).limit(10).values(n)` 329-344 ms -> 18.6, level with `order().by(n, Order.desc)` (18-19), at 200,000 vertices / fanout 8; the same rows in the same order. Census batch AZ opened (`ONLY=AZ`)
+
+### WHY IT IS THE SAME SORT
+
+Every sort reads a by's direction as `by.direction ?? (desc ? 'desc' : 'asc')`: the single-key `sortByBys` path, the
+multi-key `dirs` (three sites) and the tail order (item 3131). A by's own direction wins and the step flag fills in.
+Writing `desc` into each directionless `by` is therefore the same rule applied early. The fast rungs (the top-K page,
+item 3073's weighted page) read only a by's direction, so the step-level spelling missed them.
+
+A KEYLESS `order({ desc: true })` keeps its flag: an identity sort is what some fused paths read `desc` on directly
+(`fusedValuesTopK`). Only a step with `bys` (or the legacy `key`) is rewritten.
+
+### TEETH (`order-desc-bys.test.ts`, 6 tests)
+
+Each pair is compared IN ORDER with the by-direction spelling, on a fixture with ties on `k`, missing keys and
+parallel edges:
+
+- a page;
+- two keys where the second has its OWN `asc` (with a non-vacuity row: that direction changes the rows);
+- `desc: false`;
+- a full sort with ties.
+
+Direct pins:
+
+- the normalized step has no `desc` and directions `['desc', 'asc']`;
+- a keyless desc order is returned unchanged;
+- `normalizePlanForRun` applies the pass (a route choice is answer-equivalent).
+
+| Mutant                                                     | Failures |
+| ---------------------------------------------------------- | -------- |
+| `desc: false` read as desc                                 | 1        |
+| a by's own direction overwritten                           | 2        |
+| a keyless desc order rewritten too                         | 1        |
+| the pass not applied (after the `normalizePlanForRun` pin) | 1        |
+
+### CENSUS BATCH AZ (first read, warm ms; objects from one warm run)
+
+| Row                                              | ms       | objects |                                    |
+| ------------------------------------------------ | -------- | ------- | ---------------------------------- |
+| AZ10 `order({desc}).by(n).limit(10)`             | 371      | 1.90M   | TAKEN here (18.6)                  |
+| AZ14 `hasLabel(Q).both().both().count()`         | 205      | 400k    | OPEN                               |
+| AZ9 `outE().has(w, gt(2)).inV().values(n).sum()` | 129      | —       | OPEN                               |
+| AZ13 `inE().values(w).sum()`                     | 60       | 1.60M   | OPEN (memory: one object per edge) |
+| AZ7 / AZ20 / AZ1 / AZ8 / AZ15                    | 37-49    | —       |                                    |
+| the rest                                         | under 30 | —       |                                    |
+
+AZ18 `hasLabel(Q).repeat(both()).times(2).dedup().count()` exceeded `repeat()`'s traversal budget: an engine guard,
+and a spelling to replace.
+
+ALSO SEEN: a TWO-key page `order({desc}).by(k).by(n).limit(10)` reads ~350 in BOTH spellings (no fast rung takes a
+two-key page). OPEN, a separate shape.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.6-2.6; the arm asserted by `grep -c normalizeOrderDescIntoBys index.ts`)
+
+```text
+              AZ10      TWO (two keys)   ctl (by-direction spelling)
+    PRE     329.3     340.8            17.7
+    POST     18.6     362.2            18.6
+    PRE     333.3     362.2            18.2
+    POST     18.6     343.3            18.6
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10431 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3507: SHIPPED (~3x, TS GQL) — `count(DISTINCT <far>)` over an edge-filtered hop from a LABELLED start with an UNLABELLED far node walks FORWARD over the start bucket, collecting passing far ends in a `Set` (`detectEdgeExistsDistinctFar`, `edge-exists-distinct.ts`, ahead of item 3403's mirror in the `chainFoldLevels` slot). Census M7 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b)` 190-191 ms -> 63-64 (279 before item 3506), and `WHERE e.w < 2` 175 -> 66-67, at 200,000 vertices / fanout 8; identical counts. The lead item 3506 recorded
 
 ### WHY FORWARD, AND WHERE NOT

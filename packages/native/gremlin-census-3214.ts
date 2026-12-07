@@ -111,6 +111,87 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3508: census batch AZ (group by count / max, out-in dedups, value filters, degree-gated sums, local max sums,
+  // edge filters into values, ordered pages, three-hop dedups, both-both counts, within seeds, repeat-both dedups).
+  ['AZ1 out().out().groupCount().by(k)', () => t(V(), out('E'), out('E'), groupCount().by('k'))],
+  [
+    'AZ2 hasLabel(Q).out().in().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), in_('E'), dedupe(), count()),
+  ],
+  [
+    'AZ3 out().values(n).is(gt(100000)).count()',
+    () => t(V(), out('E'), values('n'), is(gt(100000)), count()),
+  ],
+  [
+    'AZ4 where(out().count().is(gt(5))).values(n).sum()',
+    () => t(V(), where(t(out('E'), count(), is(gt(5)))), values('n'), sum()),
+  ],
+  [
+    'AZ5 hasLabel(Q).out().group().by(k).by(count())',
+    () => t(V(), hasLabel('Q'), out('E'), group().by('k').by(t(count()))),
+  ],
+  ['AZ6 both().has(k, lt(10)).count()', () => t(V(), both('E'), has('k', lt(10)), count())],
+  [
+    'AZ7 out().has(k, lt(10)).out().values(n).mean()',
+    () => t(V(), out('E'), has('k', lt(10)), out('E'), values('n'), mean()),
+  ],
+  [
+    'AZ8 hasLabel(Q).local(out().values(n).max()).sum()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), max())), sum()),
+  ],
+  [
+    'AZ9 outE().has(w, gt(2)).inV().values(n).sum()',
+    () => t(V(), outE('E'), has('w', gt(2)), inV(), values('n'), sum()),
+  ],
+  [
+    'AZ10 out().order().by(n, desc).limit(10).values(n)',
+    () => t(V(), out('E'), order({ desc: true }).by('n'), limit(10), values('n')),
+  ],
+  [
+    'AZ11 out().out().out().dedup().count()',
+    () => t(V(), out('E'), out('E'), out('E'), dedupe(), count()),
+  ],
+  [
+    'AZ12 hasLabel(Q).out().values(k).groupCount()',
+    () => t(V(), hasLabel('Q'), out('E'), values('k'), groupCount()),
+  ],
+  ['AZ13 inE().values(w).sum()', () => t(V(), inE('E'), values('w'), sum())],
+  [
+    'AZ14 hasLabel(Q).both().both().count()',
+    () => t(V(), hasLabel('Q'), both('E'), both('E'), count()),
+  ],
+  [
+    'AZ15 out().where(out().has(k, 1)).count()',
+    () => t(V(), out('E'), where(t(out('E'), has('k', 1))), count()),
+  ],
+  [
+    'AZ16 hasLabel(Q).out().values(n).min()',
+    () => t(V(), hasLabel('Q'), out('E'), values('n'), min()),
+  ],
+  [
+    'AZ17 has(k, within(1,2,3)).out().out().count()',
+    () => t(V(), has('k', within(1, 2, 3)), out('E'), out('E'), count()),
+  ],
+  [
+    'AZ18 hasLabel(Q).repeat(both()).times(2).dedup().count()',
+    () => t(V(), hasLabel('Q'), repeat(t(both('E'))).times(2), dedupe(), count()),
+  ],
+  [
+    'AZ19 out().not(has(k)).out().count()',
+    () => t(V(), out('E'), not(t(has('k'))), out('E'), count()),
+  ],
+  [
+    'AZ20 hasLabel(Q).out().group().by(k).by(values(n).max())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), max())),
+      ),
+  ],
   // Item 3488: census batch AY (paths and selects, projections, tag compares, coalesce over chains, pages, otherV walks,
   // aggregate / cap, fold / unfold round trips).
   [

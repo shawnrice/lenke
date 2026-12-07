@@ -137,6 +137,7 @@ import {
   evalBy,
   keyToBy,
   newContext,
+  normalizeBys,
   planReadsPath,
   startTraverser,
   type Traverser,
@@ -2773,6 +2774,39 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3508: a step-level `desc` (`order({ desc: true }).by(n)`) written into each `by` WITHOUT its own direction, and
+ * dropped: every sort reads a by's direction as `by.direction ?? (desc ? 'desc' : 'asc')` (`sortByBys`, the multi-key
+ * `dirs`, the local order, the tail order), so the two spellings sort identically. The fast rungs read only a `by`'s
+ * direction: census AZ10 `out().order({ desc: true }).by(n).limit(10).values(n)` read 344 ms against 19 for
+ * `order().by(n, Order.desc)` (200,000 vertices / fanout 8), the same rows. A KEYLESS `order({ desc: true })` keeps its
+ * flag: an identity sort is what some fused paths read `desc` on directly.
+ */
+const hasDescAndKeys = (s: Step): s is Extract<Step, { kind: 'order' }> =>
+  s.kind === 'order' && s.desc !== undefined && ((s.bys?.length ?? 0) > 0 || s.key !== undefined);
+
+export const normalizeOrderDescIntoBys = (plan: Plan): Plan => {
+  if (!plan.steps.some(hasDescAndKeys)) {
+    return plan;
+  }
+
+  return rewritten(
+    plan,
+    plan.steps.map((s): Step => {
+      if (!hasDescAndKeys(s)) {
+        return s;
+      }
+
+      const direction: 'asc' | 'desc' = s.desc === true ? 'desc' : 'asc';
+      const bys = normalizeBys(s.bys, s.key).map((b) =>
+        b.direction === undefined ? { ...b, direction } : b,
+      );
+
+      return { kind: 'order', scope: s.scope, cap: s.cap, tailCap: s.tailCap, bys };
+    }),
+  );
+};
+
+/**
  * Item 3233: a global `order()` right before a bare `count`, `min` or `max` is dropped where that is exact.
  *
  * (A) A bare `order()` straight after `values(…)` sorts plain VALUES by the total order, which never raises (probed:
@@ -3246,7 +3280,9 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                                           normalizeSelectByKeyCount(
                                                             normalizePathByKeyCount(
                                                               normalizeDedupeBeforeValueMap(
-                                                                normalizeSelectStartReversed(plan),
+                                                                normalizeSelectStartReversed(
+                                                                  normalizeOrderDescIntoBys(plan),
+                                                                ),
                                                               ),
                                                             ),
                                                           ),
