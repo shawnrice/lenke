@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3551: SHIPPED, MODEST (~5-12% faster, ~13-15% fewer objects, TS GQL; census cB4) — the general path's `FOR` (`runFor`, `clauses.ts`) is ONE generator over the input rows that yields each element's binding directly (`forBindings`). It was `flatMap((binding) => elems.map((elem, i) => …))`, which made a mapping closure (a function and its scope) and an output array per INPUT row, on top of the binding `Map` per element it needs. cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)` 43.0-45.8 ms -> 39.9-41.6 (1.80M -> 1.53M objects); `… RETURN x` 43.7-45.1 -> 39.4-42.0; a stored-list `FOR x IN n.l RETURN x, count(*)` 53.1-53.2 -> 47.1-48.9 (2.15M -> 1.88M); at 66,667 rows; the same rows in the same order
+
+### WHAT IS LEFT, AND WHY IT IS NOT THIS ITEM
+
+The remaining ~1.5M objects (a generator, two functions and six scopes per row) come from UPSTREAM of the `FOR`, in the
+general path's matcher and projection. A `MATCH (n:Q) WITH n, abs(1) AS one RETURN n.n` control with no `FOR` makes
+1.0M on its own. That is a general-path question, not a `FOR` one. The `FOR` rungs (`forCount` / `forProjection`)
+admit `count(*)` over a literal list or a list read from a property; a list literal of expressions with `count(x)`
+(cB4) is unusual enough to leave to this general fix.
+
+### TEETH (the full gql suite: the existing `FOR` tests)
+
+| Mutant                                     | Failures |
+| ------------------------------------------ | -------- |
+| ordinality off by one                      | 4        |
+| a null list yielding a row                 | 9        |
+| a scalar not wrapped as a one-element list | 7        |
+| one binding shared across a row's elements | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 11 after 3 dropped warm-ups, three order-alternated rounds, load ~1.9-2.3; arms marked by `grep -c "Item 3551" clauses.ts`)
+
+`ctl` has no `FOR`.
+
+```text
+               cB4 (ms / objects)    ROWS                 LIST                 ctl
+    r1 PRE   43.0 / 1,800,498      44.1 / 1,800,433     53.2 / 2,153,142     31.2 / 1,000,431
+    r1 POST  41.6 / 1,556,215      42.0 / 1,533,761     47.1 / 1,876,945     31.4 / 1,000,431
+    r2 POST  40.6 / 1,533,825      39.4 / 1,533,761     48.9 / 1,876,943     29.0 / 1,000,431
+    r2 PRE   45.2 / 1,800,500      45.1 / 1,800,433     53.2 / 2,153,142     31.7 / 1,000,431
+    r3 PRE   45.8 / 1,818,572      43.7 / 1,800,433     53.1 / 2,153,130     34.4 / 1,000,431
+    r3 POST  39.9 / 1,533,823      40.9 / 1,533,761     48.2 / 1,876,942     30.4 / 1,000,431
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11049 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3550: SHIPPED (~5-6x, MEMORY 3.4-3.8M -> 436-7,169 objects, TS GQL; census cB19) — a node scan GROUPED BY TWO OR MORE KEYS gets a rung (`detectMultiKeyNodeGroup`, new `multi-key-node-group.ts`, in the `groupedNodeAggregate` slot after item 474's one-key rung, behind `groupedSortedOrPaged`). Every grouped node rung keyed on ONE item, so `MATCH (n:P) RETURN n.k AS a, n.s AS b, count(*)` took the general path, a binding per vertex. One reused binding, a nested `Map` per key position over `objectKeyInterner` ids, and the general path's own folds (`foldFor`) plus `count(*)`. cB19 `coalesce(n.k, -1) % 3 AS a, n.n % 2 AS b, count(*)` 103-105 ms -> 20-22 (3.8M -> 437 objects); plain `n.k, n.s, count(*)` 107-119 -> 17-18; `n.k % 3, n.s, max(n.n)` 115-118 -> 24-26; a filtered `ORDER BY c DESC LIMIT 5` page 108-110 -> 20-24; at 200,000 vertices; the same groups
 
 ### WHAT IT ADMITS, AND WHY THE FOLD SET
@@ -134306,19 +134342,19 @@ and missing properties. Also covered:
 Five first-draft rows were Cypher, not ISO GQL: list comprehensions, `reduce`, `UNWIND`. They were respelled (`FOR`,
 list literals), as the repo's CLAUDE.md asks.
 
-| Row                                                                | ms       | objects                            |                          |
-| ------------------------------------------------------------------ | -------- | ---------------------------------- | ------------------------ |
-| cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here               |
-| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                     |
-| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | ~~OPEN~~ TAKEN item 3550 |
-| cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | ~~OPEN~~ TAKEN item 3549 |
-| cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)  |
-| cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)`              | 148      | 1.8M (`JSLexicalEnvironment` 467k) | OPEN                     |
-| cB10 `count(DISTINCT b)` over a hop                                | 121      | 410                                |                          |
-| cB11 `DISTINCT b.n … ORDER BY n DESC LIMIT 5`                      | 113      | 164k                               |                          |
-| cB16 `WITH collect(n.k) AS ks FOR k IN ks RETURN k, count(*)`      | 89       | 346k                               |                          |
-| cB3 `size(keys(n)), count(*)`                                      | 76       | 200k (an `Array` per vertex)       |                          |
-| the rest                                                           | under 85 | under 1k                           |                          |
+| Row                                                                | ms       | objects                            |                                                                                    |
+| ------------------------------------------------------------------ | -------- | ---------------------------------- | ---------------------------------------------------------------------------------- |
+| cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here                                                                         |
+| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                                                                               |
+| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | ~~OPEN~~ TAKEN item 3550                                                           |
+| cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | ~~OPEN~~ TAKEN item 3549                                                           |
+| cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)                                                            |
+| cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)`              | 148      | 1.8M (`JSLexicalEnvironment` 467k) | ~~OPEN~~ PARTLY TAKEN item 3551 (FOR's own share; the rest is the general matcher) |
+| cB10 `count(DISTINCT b)` over a hop                                | 121      | 410                                |                                                                                    |
+| cB11 `DISTINCT b.n … ORDER BY n DESC LIMIT 5`                      | 113      | 164k                               |                                                                                    |
+| cB16 `WITH collect(n.k) AS ks FOR k IN ks RETURN k, count(*)`      | 89       | 346k                               |                                                                                    |
+| cB3 `size(keys(n)), count(*)`                                      | 76       | 200k (an `Array` per vertex)       |                                                                                    |
+| the rest                                                           | under 85 | under 1k                           |                                                                                    |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11038 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change.

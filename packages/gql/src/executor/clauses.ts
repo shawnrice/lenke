@@ -1496,35 +1496,49 @@ export const runCallInline = (
   }, bindings);
 };
 
+/**
+ * Item 3551: `runFor`'s body as ONE generator over the input rows, yielding each element's binding directly. It was
+ * `flatMap((binding) => elems.map((elem, i) => …))`, which made a mapping closure (a function and its scope) and an
+ * output array per INPUT row on top of the binding per element: census cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN
+ * count(x)` made 466,723 scopes and 333,349 arrays for 66,667 rows. Same order, same laziness, same bindings.
+ */
+const forBindings = function* (
+  graph: Graph,
+  clause: CFor,
+  bindings: Iterable<Binding>,
+  params: Params,
+): Generator<Binding> {
+  const { alias, ordinality } = clause;
+
+  for (const binding of bindings) {
+    const listv = clause.list({ binding, params, graph });
+
+    if (listv === null || listv === undefined) {
+      continue;
+    }
+
+    const elems: readonly unknown[] = Array.isArray(listv) ? listv : [listv];
+
+    for (let i = 0; i < elems.length; i += 1) {
+      const b = new Map(binding);
+
+      b.set(alias, elems[i]);
+
+      if (ordinality) {
+        b.set(ordinality.var, ordinality.kind === 'ordinality' ? i + 1 : i);
+      }
+
+      yield b;
+    }
+  }
+};
+
 export const runFor = (
   graph: Graph,
   clause: CFor,
   bindings: Iterable<Binding>,
   params: Params,
-): Iterable<Binding> =>
-  flatMap((binding: Binding) => {
-    const listv = clause.list({ binding, params, graph });
-    let elems: unknown[];
-
-    if (listv === null || listv === undefined) {
-      elems = [];
-    } else if (Array.isArray(listv)) {
-      elems = listv;
-    } else {
-      elems = [listv];
-    }
-
-    return elems.map((elem, i) => {
-      const b = new Map(binding);
-      b.set(clause.alias, elem);
-
-      if (clause.ordinality) {
-        b.set(clause.ordinality.var, clause.ordinality.kind === 'ordinality' ? i + 1 : i);
-      }
-
-      return b;
-    });
-  }, bindings);
+): Iterable<Binding> => forBindings(graph, clause, bindings, params);
 
 export const WRITE_CLAUSES = new Set(['insert', 'merge', 'set', 'remove', 'delete']);
 
