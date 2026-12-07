@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3481: SHIPPED (~87x / ~1.45x, TS Gremlin) — `where(<hop>.<gates>)` and `not(<hop>.<gates>)` are VERTEX GATES (`vertexGateOf`'s new `hopGateOf`), and item 3292's dense `gatedWalkCount` admits a chain whose only gate is a START gate the plain chain routes cannot parse (a `where` or a `not`). `hasLabel(Q).not(has(k, 3)).out().out().count()` 1,106-1,111 ms -> 12-13; census AW13 `hasLabel(Q).where(out().has(k, 3)).out().out().count()` 151-153 -> 103-107, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+**`hopGateOf`.** A sub-plan of one vertex hop then vertex gates is a test on the vertex it starts from: is there a
+neighbour through the hop passing every gate? That is exactly when the sub-plan yields anything, which is what
+`where(<plan>)` keeps and `not(<plan>)` drops. It reads the vertex's own adjacency boxes:
+
+- `out` reads the out box, `in` the in box, `both` both;
+- a multi-label edge seen twice is harmless to an existence test;
+- an unlabelled hop reads every bucket.
+
+Every consumer of `vertexGateOf` now takes these gates: the walk folds, the reachable sets and the multi-hop existence.
+
+**`gatedWalkCount`** declined a chain gated only at the start, leaving it to the plain chain rungs. Those parse `has`
+alone, so even item 3372's `not(<gates>)` start ran generically, at 1.1 s. It now admits that case when the start gates
+include a `where` or a `not` and there is at least one hop (zero-hop existence counts stay items 3016 / 3177's). A plain
+`has` start keeps its route (the control, unchanged).
+
+### OPEN
+
+AW13's `where` start reads ~105 ms where the `not(has)` start, on the same walk, reads ~13. The difference is the gate's
+cost. The dense walk probably tests the start gate on EVERY slot, not only on the `Q`-labelled starts: 200,000 × up to 8
+neighbour reads. This is unverified. Testing the label first would take it toward the `not` row.
+
+### TEETH
+
+- **`where-hop-gate.test.ts`, 6 tests:** five chain counts against an `identity()`-inside-the-gate oracle (a non-gate,
+  so the generic pipeline answers), covering `where` / `not` over `out` / `in` / `both`, gates after the hop, a label
+  gate, and a union hop. A gate pin checks `where` / `not` against the adjacency for every vertex, with a
+  non-vacuity check.
+- **Item 3372's `not-gate.test.ts` pin:** it asserted `not(out(E))` is NOT a gate. Item 3481 deliberately made it one,
+  so the pin now checks it against the adjacency, and keeps `not(out(E).identity())` as the non-gate.
+
+| Mutant                           | Failures |
+| -------------------------------- | -------- |
+| `not` over a hop not negated     | 4        |
+| `both`'s in box ignored          | 2        |
+| the far end read as the near end | 5        |
+| the gates after the hop ignored  | 5        |
+| the hop's labels ignored         | 2        |
+
+The first build admitted a ZERO-hop chain, which moved items 3016 / 3177's routes (10 failures). Hence the hop
+requirement.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.6-1.8; arms asserted by `grep -c subGated`)
+
+`ctl` is a `has` start gate, which keeps its route.
+
+```text
+              AW13     NOT       ctl
+    PRE      152.6    1110.5    24.9
+    POST     107.1      12.2    24.5
+    PRE      151.3    1105.7    25.6
+    POST     103.2      13.2    25.4
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10303 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3480: SHIPPED (~7x / ~40x / ~32x, TS Gremlin) — `optional(<two or more vertex hops>)` under a values reducer or a `count()`, as a weighted fold (`optionalMultiHopReduce`, new `optional-multi-hop-reduce.ts`, beside item 3122's `coalesceHopReduce`). Census AW7 `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()` 268-270 ms -> 38-39; ungated 1,453-1,509 -> 36-38; bare `V()` 1,107-1,172 -> 35, answers identical, at 200,000 vertices / fanout 8
 
 ### THE CHANGE

@@ -97,7 +97,15 @@ export const gatedWalkCount = (
   const labelGateAtEnd = lastLabelGateHop === hops.length - 1;
   const endGated = (gates.at(-1)?.length ?? 0) > 0;
 
-  if (!midGated && !(endGated && head.label !== undefined && !labelGateAtEnd)) {
+  // Item 3481: or ONLY a start gate the plain chain routes cannot parse — a `where(<hop>…)` or `not(…)` (they read
+  // `has` alone): `hasLabel(Q).where(out().has(k, 3)).out().out().count()` read 159 ms, `not(has(k, 3))` before the
+  // same chain 1,100, against 35 for a `has` start gate.
+  // At least one hop: a zero-hop existence count is items 3016 / 3177's.
+  const subGated =
+    hops.length > 0 &&
+    steps.slice(head.next, start.from).some((s) => s.kind === 'where' || s.kind === 'not');
+
+  if (!midGated && !subGated && !(endGated && head.label !== undefined && !labelGateAtEnd)) {
     return undefined;
   }
 

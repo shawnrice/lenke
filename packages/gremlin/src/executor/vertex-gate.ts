@@ -19,6 +19,55 @@ export const bare = (step: Step, allowed: readonly string[] = []): boolean =>
   );
 
 /**
+ * Item 3481: a sub-plan of ONE vertex hop then vertex gates (`out(T).has(k, 3)`) as a test on the vertex it starts from:
+ * does it have a neighbour through the hop that passes every gate? That is exactly when the sub-plan yields anything,
+ * which is what `where(<plan>)` keeps and `not(<plan>)` drops. It reads the vertex's own adjacency boxes, so it needs no
+ * graph: `out` the out box, `in` the in box, `both` both (a multi-label edge seen twice is harmless to an existence
+ * test). An unlabelled hop reads every bucket. Census AW13 `hasLabel(Q).where(out().has(k, 3)).out().out().count()`
+ * read 161 ms: no walk rung took a `where` start gate, so every hop after it ran generically.
+ */
+const hopGateOf = (plan: Plan): ((v: Vertex) => boolean) | undefined => {
+  const [hop, ...rest] = plan.steps;
+
+  if (
+    (hop?.kind !== 'out' && hop?.kind !== 'in' && hop?.kind !== 'both') ||
+    !bare(hop, ['labels'])
+  ) {
+    return undefined;
+  }
+
+  const gates = rest.map((step) => vertexGateOf(step));
+
+  if (gates.some((g) => g === undefined)) {
+    return undefined;
+  }
+
+  const tests = gates as ((v: Vertex) => boolean)[];
+  const { kind, labels } = hop;
+  const passes = (w: Vertex): boolean => tests.every((g) => g(w));
+  const anyIn = (box: Vertex['adjFrom'], forward: boolean): boolean => {
+    if (box === undefined) {
+      return false;
+    }
+
+    const buckets = labels.length === 0 ? [...box.values()] : labels.map((l) => box.get(l));
+
+    for (const bucket of buckets) {
+      for (const e of bucket ?? []) {
+        if (passes(forward ? e.to : e.from)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  };
+
+  return (v) =>
+    (kind !== 'in' && anyIn(v.adjFrom, true)) || (kind !== 'out' && anyIn(v.adjTo, false));
+};
+
+/**
  * Item 3155: a `has` / `hasKey` / `hasNot` step as a test on a reached vertex, else `undefined`. Item 3215: `hasLabel`
  * too (any of its labels, as the step keeps a vertex carrying any), which is why a gate takes the VERTEX, not just its
  * properties: `out().hasLabel(Q).values(n).sum()` fell to the generic pipeline (281 ms at 200,000 vertices / fanout 8,
@@ -50,7 +99,19 @@ export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) |
   if (step?.kind === 'not' && bare(step, ['plan'])) {
     const inner = gateChainOf(step.plan);
 
-    return inner === undefined ? undefined : (v) => !inner.every((gate) => gate(v));
+    if (inner !== undefined) {
+      return (v) => !inner.every((gate) => gate(v));
+    }
+
+    // Item 3481: `not(<hop>.<gates>)` keeps a vertex with NO such neighbour.
+    const hop = hopGateOf(step.plan);
+
+    return hop === undefined ? undefined : (v) => !hop(v);
+  }
+
+  // Item 3481: `where(<hop>.<gates>)` keeps a vertex with at least one neighbour through the hop passing every gate.
+  if (step?.kind === 'where' && 'plan' in step && bare(step, ['plan'])) {
+    return hopGateOf(step.plan);
   }
 
   if (step?.kind === 'hasLabel' && bare(step, ['labels']) && step.labels.length > 0) {

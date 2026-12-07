@@ -117,7 +117,19 @@ describe('not(<vertex gates>) as a gate (item 3372)', () => {
     expect(
       vertexGateOf(not(t(hasLabel('Q'), identity()))({ steps: [] } as never).steps[0]),
     ).toBeUndefined();
-    expect(vertexGateOf(not(t(out('E')))({ steps: [] } as never).steps[0])).toBeUndefined();
+    // Item 3481: `not(<hop>.<gates>)` IS a gate now (a vertex with no such neighbour); a hop followed by a non-gate is
+    // still not one.
+    expect(
+      vertexGateOf(not(t(out('E'), identity()))({ steps: [] } as never).steps[0]),
+    ).toBeUndefined();
+
+    const noOut = vertexGateOf(not(t(out('E')))({ steps: [] } as never).steps[0]);
+
+    expect(noOut).toBeDefined();
+
+    for (const v of [v0, v1]) {
+      expect(noOut!(v)).toBe((v.adjFrom?.get('E')?.size ?? 0) === 0);
+    }
   });
 
   test('not vacuous: the filter filters (some vertices pass, some do not)', () => {
