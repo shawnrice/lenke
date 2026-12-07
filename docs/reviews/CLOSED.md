@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3531: PRICED, NOT SHIPPED (TS Gremlin) — census BB8 `hasLabel(Q).values(n).order().limit(5)` (134k objects, ~2 per `Q` vertex) and BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` (201k) re-read warm: the objects are REAL, the time small (4-7 ms). A first attempt was UNREACHABLE and was reverted; the lever is located and priced below
+
+### WHAT WAS TRIED, AND WHY IT NEVER RAN
+
+The attempt was `bucketValuesTopK`, wired where the step loop fuses `values(k)` + a capped `order()`
+(`fusedValuesTopK`). For a source of `V()` or `V().hasLabel(L)`, it fed `streamTopByKey` the vertex bucket directly.
+A logged probe showed the loop never reaches that point for these plans. Rungs upstream answer them:
+
+- **Unlabelled** `V().values(k).order().limit(n)`: `scanValuesResidual` -> `nodeValuesShortcut` -> `fusedProjectedResidual`
+  -> `topKProjectedWalk`. The objects are the scan GENERATOR's per-value yields.
+- **Labelled** `V().hasLabel(L).values(k)…`: `scanValuesResidual` admits only a TWO-step prefix, and
+  `nodeValuesShortcut` REFUSES a `hasLabel` since item 1870. That rung scanned EVERY vertex and lost up to 678x to the
+  pipeline's label seeding (`seedFromIndex`). The plan therefore rides the label-seeded traverser pipeline
+  (`labelSeededValuesFusion`): `startTraverser` 18.7% plus `generatorResume` 49.7% in the profile, ~2 objects per vertex.
+
+Unreachable code with no measured route is not shipped.
+
+### THE LEVER, PRICED
+
+Give `nodeValuesShortcut` a LABEL-BUCKET scan: walk `verticesByLabel.get(L)`, not every vertex with a label test.
+That removes item 1870's reason for refusing, because it visits only the label's vertices, as the pipeline does, but
+builds no traverser. Then let `scanValuesResidual` admit the three-step prefix.
+
+It reverses a measured decision, so it needs item 1870's selectivity sweep (1 in 1 to 1 in 1000) against the pipeline
+before shipping. A non-generator hand-off to `topKProjectedWalk` (a `drain`, or a cursor as the GQL side uses) would
+remove the unlabelled generator's per-value yields too.
+
+No code change. The tree is at its committed state.
+
 ## Item 3530: SHIPPED (MEMORY 334k-1.0M -> ~660 objects, ~1.05-1.2x faster, TS Gremlin) + Gremlin census batch BB — the walk-count reducer's edge tails (`edgeFold`, `edgeSumFold`) list a vertex's buckets into ONE scratch array per fold (`bucketsInto`), not `labels.map(get).filter(…)` (two arrays per vertex) or a spread. Census BB11 `hasLabel(Q).inE().values(w).sum()` 333,998 -> 664 objects (70.5-70.7 ms -> 67); a labelled `outE().values(w).max()` 333,991 -> 658 (68-70 -> 64-65); `out().outE().values(w).sum()` 1,000,648 -> 649 (110 -> 90-95), at 200,000 vertices / 1.6M edges; the same answers. Also: the bZ7 GQL census row was an alias-shadowing artifact (item 3528)
 
 ### TEETH (the gremlin suite, mutated: a helper rewrite)
