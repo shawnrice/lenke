@@ -12,6 +12,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr, Segment } from '../ast.js';
 import { twoClauseReturn } from './clause-shape.js';
+import { addTwoColumnKey, newTwoColumnKeys } from './clauses.js';
 import type { CClause, Params, Row } from './core.js';
 import { aggregateOverValues, compileExpr } from './core.js';
 import { pinsEdges } from './edge-filtered-grouped-count.js';
@@ -319,6 +320,103 @@ export const detectEdgeKeyGroupedCount = (
 
       return row;
     });
+  };
+};
+
+let edgeDistinct2Runs = 0;
+
+/** How many two-column edge DISTINCT projections this pass answered: a test's evidence of the route (item 3582). */
+export const edgeDistinct2RunsForTest = (): number => edgeDistinct2Runs;
+
+/**
+ * Item 3582: `MATCH (a)-[r:T]->(b) RETURN DISTINCT <x(r)>, <y(r)>` — TWO columns, each reading only the relationship
+ * and neither aggregating — from one pass over the edges, keeping a row only when its pair is NEW under the general
+ * path's own two-column DISTINCT equality (`addTwoColumnKey`, `distinctRows`' width-2 arm). Item 3574 took the
+ * ONE-column form through the grouped count; census cCx4 `MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w, e.w % 2 AS p`
+ * built a row per edge on the general path (214-233 ms, 2.4M objects). The hop and its carried `WHERE` are
+ * `edgeHopOf` / `carriedEdgeTest`'s, an indexed edge key in that `WHERE` hands the query back at run time, and an
+ * undirected hop (item 3576) is admitted: multiplicity does not change a DISTINCT.
+ */
+export const detectEdgeTwoColumnDistinct = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const hop = edgeHopOf(m);
+  const { projection } = ret;
+
+  if (
+    hop === null ||
+    !projection.distinct ||
+    projection.star ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    projection.items.length !== 2 ||
+    cret.projection.items.some((it) => it.isAgg) ||
+    projection.items.some(({ expr }) => {
+      const reads = freePredicateVars(expr);
+
+      return reads.size !== 1 || !reads.has(hop.relVar);
+    })
+  ) {
+    return null;
+  }
+
+  const carried = carriedEdgeTest(hop);
+
+  if (carried === null) {
+    return null;
+  }
+
+  const { edgeOk, indexedKeys } = carried;
+  const [first, second] = projection.items.map((it) => compileExpr(it.expr));
+  const [firstName, secondName] = cret.projection.items.map((it) => it.name);
+
+  return (graph: Graph, params: Params) => {
+    if (indexedKeys.some((k) => graph.edgePropertyIndex.isIndexed(k))) {
+      return null;
+    }
+
+    edgeDistinct2Runs += 1;
+
+    const binding = new Map<string, unknown>();
+    const env = { binding, params, graph };
+    const keys = newTwoColumnKeys();
+    const rows: Row[] = [];
+    const startLabel = liveLabel(graph, hop.startLabel);
+    const farLabel = liveLabel(graph, hop.farLabel);
+
+    for (const edge of edgesOf(graph, hop.type)) {
+      const a = hop.out ? edge.from : edge.to;
+      const b = hop.out ? edge.to : edge.from;
+
+      if (
+        (startLabel !== undefined && !a.labelSet.has(startLabel)) ||
+        (farLabel !== undefined && !b.labelSet.has(farLabel)) ||
+        (edgeOk !== undefined && !edgeOk(edge, binding, params, graph))
+      ) {
+        continue;
+      }
+
+      binding.set(hop.relVar, edge);
+
+      const x = first(env);
+      const y = second(env);
+
+      if (addTwoColumnKey(keys, x, y)) {
+        rows.push({ [firstName]: x, [secondName]: y });
+      }
+    }
+
+    return rows;
   };
 };
 

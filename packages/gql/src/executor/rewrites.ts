@@ -117,7 +117,11 @@ import {
   groupedHopOrEdgeFiltered,
 } from './edge-filtered-grouped-count.js';
 import { detectEdgeHopAggregate } from './edge-hop-aggregate.js';
-import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
+import {
+  detectEdgeKeyGroupedCount,
+  detectEdgeTwoColumnDistinct,
+  detectEndKeyedEdgeAggregate,
+} from './edge-key-grouped.js';
 import { detectEdgePage } from './edge-page.js';
 import { detectEdgePairCompareCount } from './edge-pair-compare.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
@@ -4529,6 +4533,17 @@ const seekDeclining = <D extends null | undefined = null>(
       : declined;
 };
 
+/**
+ * Item 2992's relationship-keyed count, then item 3582's two-column edge DISTINCT, each behind `groupedSortedOrPaged`.
+ * One helper so the slot's chain keeps its complexity (the second `??` there took it to 36 against 35).
+ */
+const relationshipKeyed = (
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+): ReturnType<typeof detectEdgeKeyGroupedCount> =>
+  groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses) ??
+  groupedSortedOrPaged(detectEdgeTwoColumnDistinct, fast, clauses);
+
 /** Item 3418: an ungrouped WHERE-less aggregate over bare r / end properties folds in its walk, ahead of the rows. */
 const hopAggregateOf = (
   fast: readonly Clause[],
@@ -4955,8 +4970,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
             groupedSortedOrPaged(detectChainStartGroupedEdgeCount, fast, clauses) ??
             // Item 2984: a quantified hop of depth <= 2 grouped by the far node.
             groupedSortedOrPaged(detectVarLengthGroupedCount, fast, clauses) ??
-            // Item 2992: a one-hop count grouped by the RELATIONSHIP.
-            groupedSortedOrPaged(detectEdgeKeyGroupedCount, fast, clauses) ??
+            // Item 2992: a one-hop count grouped by the RELATIONSHIP; item 3582: a two-column edge DISTINCT.
+            relationshipKeyed(fast, clauses) ??
             // Item 3014: a one-hop edge-property aggregate grouped by an END.
             groupedSortedOrPaged(detectEndKeyedEdgeAggregate, fast, clauses) ??
             // Item 3002: `[NOT] EXISTS { <chain> }` as the group key, from backward walk counts.

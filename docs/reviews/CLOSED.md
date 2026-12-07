@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3582: SHIPPED (~2.2-2.5x, MEMORY 2.4M -> 398 objects, TS GQL; census cCx4, the last open cC row) — new `detectEdgeTwoColumnDistinct` (in `edge-key-grouped.ts`) answers `MATCH (a)-[r:T]->(b) RETURN DISTINCT <x(r)>, <y(r)>` (two columns, each reading only the relationship, neither aggregating) from one pass over the edges. It keeps a row only when its pair is NEW under the general path's own two-column DISTINCT equality, `addTwoColumnKey` (`distinctRows`' width-2 arm). Census cCx4 `MATCH ()-[e:E]->() RETURN DISTINCT e.w AS w, e.w % 2 AS p` 208.9-222.7 ms -> 89.5-97.1 (2,400,390 -> 398 objects); the same multiset
+
+### WHAT IT REUSES
+
+- The hop, its carried `WHERE` and the run-time indexed-key hand-back are item 2992's (`edgeHopOf`,
+  `carriedEdgeTest`).
+- The labels go through `liveLabel` (vacuous labels dropped).
+- An undirected hop (item 3576) is admitted, because multiplicity does not change a DISTINCT.
+- A page rides `groupedSortedOrPaged`.
+
+It is registered beside the count rung through one helper (`relationshipKeyed` in `rewrites.ts`), because a second `??`
+in that slot's chain took the function to complexity 36 against its cap of 35.
+
+### TEETH (`edge-two-column-distinct.test.ts`, 9 tests)
+
+Seven spellings are compared as a multiset (`-0` / `NaN` written distinguishably) against the `WITH a, e, b, abs(1)
+AS one` oracle, each with the route:
+
+- two properties;
+- a property with an `IS NULL` expression;
+- a start label;
+- an incoming hop with a far label;
+- an undirected hop;
+- an untyped hop;
+- a carried `WHERE`.
+
+Also covered: a page judged by `validPage`, and declines for three columns, an aggregate, and an end read. The fixture
+holds `0` / `-0`, `NaN`, null, missing, a list and strings in BOTH columns.
+
+| Mutant                               | Failures                                                       |
+| ------------------------------------ | -------------------------------------------------------------- |
+| no dedup                             | 7                                                              |
+| the second column ignored in the key | 6                                                              |
+| the end-read decline dropped         | 1                                                              |
+| the carried `WHERE` ignored          | 1 (after the `WHERE` case was added; it SURVIVED first, 8 / 0) |
+
+MEASURED one census row per process, two rounds alternated, load ~4.1-6.6. The arm was asserted in Python. Controls
+were flat: cC4 51.9-56.8 / 50.4-54.1, and cC12 48.6-50.5 / 51.4-52.0.
+
+Census cC is now fully TAKEN or recorded.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3581: SHIPPED (~2.2-2.9x, MEMORY 1.2-2.4M -> ~390 objects, TS GQL; census cC8 as written) — the edge page (`detectEdgePage`) sorts by an UNPROJECTED property of its relationship. When `outputColumnSorts` declines, it asks `elementPropSorts` (item 3111) for a HIDDEN key read off the walked edge, and slices its ranked winners itself, as `hiddenKeyPage` does (`sortedRows` cannot re-sort on a key the rows do not carry). Census cC8 `MATCH ()-[e:E]->() RETURN element_id(e) AS i ORDER BY e.w DESC LIMIT 5` 232.7-233.7 ms -> 79.5-86.5 (2,400,410 -> 396 objects); cCz2 `RETURN e.w ORDER BY e.x LIMIT 5` 182.8-190.3 -> 81.6 (1,200,398 -> 389)
 
 ### THE CHANGE
@@ -134538,7 +134582,7 @@ Census cC (18 rows plus `cCx1`-`cCx4`, `gql-census-3234.ts`, 200,000 nodes / 1.6
 - ~~cC10 `count(DISTINCT b)` behind an edge filter: 148 ms, 400k objects.~~ TAKEN item 3579 (130 ms, 200k; the Set iterators kept, Set.forEach refuted).
 - ~~cC13 CASE-branched hop count: 84 ms, 1.35M objects.~~ TAKEN item 3577 (58 ms, 300k).
 - ~~cC16 start-label edge page DESC: 79 ms, 800k objects.~~ TAKEN item 3578 (393 objects; speed flat).
-- cCx4 two-column edge DISTINCT: 214-233 ms, 2.4M objects.
+- ~~cCx4 two-column edge DISTINCT: 214-233 ms, 2.4M objects.~~ TAKEN item 3582 (93 ms, 398).
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11062 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
