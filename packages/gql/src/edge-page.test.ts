@@ -80,8 +80,10 @@ describe('an edge-only page over one type (item 3538)', () => {
   test('THE ROUTE: the page runs; its oracle and the declines do not', () => {
     expect(counted('MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 5')).toBe(1);
     expect(counted(oracleOf('MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 5'))).toBe(0);
-    // A labelled end, an end read, one end variable twice, an undirected hop, and a parameterized page decline.
-    expect(counted('MATCH (:Q)-[e:E]->() RETURN e.w AS w ORDER BY w LIMIT 3')).toBe(0);
+    // Item 3578: a labelled START is now taken (`edge-page-start-label.test.ts` pins its pages); a labelled FAR end, an
+    // end read, one end variable twice, an undirected hop, and a parameterized page decline.
+    expect(counted('MATCH (:Q)-[e:E]->() RETURN e.w AS w ORDER BY w LIMIT 3')).toBe(1);
+    expect(counted('MATCH ()-[e:E]->(:Q) RETURN e.w AS w ORDER BY w LIMIT 3')).toBe(0);
     expect(counted('MATCH (a)-[e:E]->() RETURN a.n AS w ORDER BY w LIMIT 3')).toBe(0);
     expect(counted('MATCH (a)-[e:E]->(a) RETURN e.w AS w ORDER BY w LIMIT 3')).toBe(0);
     expect(counted('MATCH ()-[e:E]-() RETURN e.w AS w ORDER BY w LIMIT 3')).toBe(0);

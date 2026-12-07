@@ -1,6 +1,7 @@
 import type { Edge, Graph } from '@lenke/core';
 
-import type { Clause } from '../ast.js';
+import type { Clause, LabelExpr } from '../ast.js';
+import { candidateVertexSource } from '../graph-queries.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CClause, Params, Row } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
@@ -22,7 +23,15 @@ export const edgePageRunsForTest = (): number => edgePageRuns;
  * `WHERE`, which `m.where` declines, so removing it changes no answer today. It stays because it costs one comparison
  * at compile and guards against that pass moving.
  */
-const typedEdgeOf = (m: Clause): { type: string; relVar: string } | null => {
+type TypedEdge = {
+  readonly type: string;
+  readonly relVar: string;
+  readonly out: boolean;
+  /** Item 3578: a simple START label, walked through its vertices' typed buckets (the general path's order). */
+  readonly startLabel: LabelExpr | undefined;
+};
+
+const typedEdgeOf = (m: Clause): TypedEdge | null => {
   if (m.kind !== 'match' || m.optional || m.where !== undefined || m.patterns.length !== 1) {
     return null;
   }
@@ -54,14 +63,37 @@ const typedEdgeOf = (m: Clause): { type: string; relVar: string } | null => {
     rel.label?.kind !== 'label' ||
     !plainNode(start) ||
     !plainNode(far) ||
-    start.label !== undefined ||
+    (start.label !== undefined && start.label.kind !== 'label') ||
     far.label !== undefined ||
     (start.variable !== undefined && start.variable === far.variable)
   ) {
     return null;
   }
 
-  return { type: rel.label.name, relVar: rel.variable };
+  return {
+    type: rel.label.name,
+    relVar: rel.variable,
+    out: rel.direction === 'out',
+    startLabel: start.label,
+  };
+};
+
+/**
+ * Item 3578: the matched edges in the general path's visit order. Unlabelled starts: the type's bucket, each edge once.
+ * A START label: its vertices (`candidateVertexSource`, which drops a vacuous label) and each one's typed bucket, the
+ * order `relBoundHopWalk` walks, so the index tie-break picks the same rows it did. Census cC16
+ * `MATCH (a:Q)-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 3` built a row per edge there (79 ms, 800k objects).
+ */
+const edgesOf = (graph: Graph, hop: TypedEdge, visit: (edge: Edge) => void): void => {
+  if (hop.startLabel === undefined) {
+    graph.edgesByLabel.get(hop.type)?.forEach(visit);
+
+    return;
+  }
+
+  for (const v of candidateVertexSource(graph, hop.startLabel)) {
+    (hop.out ? v.adjFrom : v.adjTo)?.get(hop.type)?.forEach(visit);
+  }
 };
 
 /**
@@ -123,7 +155,7 @@ export const detectEdgePage = (
     const cols: unknown[][] = keyFns.map(() => []);
     const at: Edge[] = [];
 
-    for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
+    edgesOf(graph, hop, (edge) => {
       binding.set(hop.relVar, edge);
 
       for (let c = 0; c < keyFns.length; c += 1) {
@@ -131,7 +163,7 @@ export const detectEdgePage = (
       }
 
       at.push(edge);
-    }
+    });
 
     const less = (x: number, y: number): boolean => {
       for (let c = 0; c < sorts.length; c += 1) {
