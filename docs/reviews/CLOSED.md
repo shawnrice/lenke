@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3569: SHIPPED (1.4x, MEMORY 1.73-1.75M -> 503 objects, TS Gremlin; census BD15) — `groupCountShortcut` answers `E().groupCount().by(k)` too. That covers `E().values(k).groupCount()`, which item 1834 normalizes to it. Both sources iterate with `Map.forEach`. Census BD15 `E().values(w).groupCount()` 70.0-70.3 ms -> 49.1-50.9 (1,733,785-1,754,267 -> 503 objects) at 1.6M edges; the same Map, in first-seen order
+
+### WHY BD15 WAS GENERIC
+
+`values(w).groupCount()` is normalized to `groupCount().by(w)` before any route sees it, so the scan-residual
+machinery never got the plan. The two-step tally `groupCountShortcut` took `V()` only, so `E()` ran a traverser per
+edge into `groupCountStep`.
+
+The generic `E()` source walks `graph.edges`, which is `edgesById.values()` in insertion order (read from core's built
+`get edges()`). `edgesById.forEach` visits the same order, so first-seen group order is unchanged.
+
+`forEach` rather than `for…of` over `.values()`, on both sources, because the body calls out (item 3559's mechanism).
+The `V()` side measured flat: 26.7-28.5 / 29.5-30.1 ms. Its 200,182 `Object`s are the ANSWER, 200,000 distinct `n`
+buckets, not waste.
+
+### THE PIN THAT MOVED
+
+`group-count-shortcut.test.ts`'s "declines a source that is not the whole vertex set" asserted the old SCOPE, `E()`
+declined. It is now:
+
+- "declines a source that is not a WHOLE element set": `V('v1')` and `E('e1')` still decline;
+- "answers the whole edge set".
+
+### TEETH (`edge-group-count-scan.test.ts`, 2 tests)
+
+`E().groupCount().by(w)` and `E().values(w).groupCount()` are compared with an `identity()`-after-source oracle, as the
+Map's entries IN ORDER. The fixture has edges missing `w`, a stored null, strings and numbers, and was inserted in
+descending id order. The route is pinned by `edgeGroupCountsForTest`, and the vertex spelling is checked against its
+oracle.
+
+| Mutant                 | Failures |
+| ---------------------- | -------- |
+| `V()` only again       | 1        |
+| `E()` tallies vertices | 1        |
+| absent key tallied     | 2        |
+
+### MEASURED, AND A HARNESS NOTE
+
+One census row per process, `OBJS=1`, two rounds alternated, load ~2.4. The fused `E().values(w).sum()` control was
+flat: 35.1-36.5 / 34.5-34.8.
+
+The arm-assert `grep -c edgesById.forEach` printed NOTHING for both arms. `projection.ts` contains non-ASCII text and
+this machine's grep skips such files silently (see the memory note on grep and Unicode). The arms were verified by
+their outputs (1.73M against 503 objects) instead. Use Python for an arm assert on a file that may hold Unicode.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10957 / 0 (after the pin update);
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3568: SHIPPED (2.6-4.6x, MEMORY 3.6-5.2M -> 2-7k objects, TS Gremlin; census BD7) — a capped `order().by(k)` page over an EDGE-walk ELEMENT stream is a fused residual. Census BD7 `V().inE(E).order().by(w).limit(5).id()` 415.7-419.9 ms -> 160.7-163.5 (3.61-3.68M -> 7,203 objects); `outE(E).order().by(w, desc).limit(5).id()` 311-339 -> 73-79 (3.6-5.2M -> 7.2k); `outE(E).has(w, 2).inV().order().by(n).limit(4).id()` 405-410 -> 82-88 (~4.0M -> 2.1k)
 
 ### THREE PARTS, EACH MEASURED ON ITS OWN
@@ -134247,7 +134295,7 @@ Census BD (18 rows, `gremlin-census-3214.ts`, 200,000 vertices / 1.6M edges). OP
 
 - ~~BD7 `inE().order().by(w).limit(5).id()`: 413 ms, 3.68M objects, an edge-element page.~~ TAKEN item 3568 (162 ms, 7k).
 - BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`: 98 ms; its 67k objects are `Set` iterators, one per start.
-- BD15 `E().values(w).groupCount()`: 72 ms, 1.6M objects, one per edge.
+- ~~BD15 `E().values(w).groupCount()`: 72 ms, 1.6M objects, one per edge.~~ TAKEN item 3569 (50 ms, 503).
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10946 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change.

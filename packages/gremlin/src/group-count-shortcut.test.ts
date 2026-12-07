@@ -51,9 +51,15 @@ describe('the decision: which shapes the tally claims', () => {
     expect(groupCountShortcut(traversal(V(), groupCount()), g)).toBeUndefined();
   });
 
-  test('declines a source that is not the whole vertex set', () => {
-    expect(groupCountShortcut(traversal(E(), groupCount({ by: 'age' })), g)).toBeUndefined();
+  test('declines a source that is not a WHOLE element set', () => {
     expect(groupCountShortcut(traversal(V('v1'), groupCount({ by: 'age' })), g)).toBeUndefined();
+    expect(groupCountShortcut(traversal(E('e1'), groupCount({ by: 'age' })), g)).toBeUndefined();
+  });
+
+  // Item 3569: the WHOLE edge set is answered too (it used to decline here); `edge-group-count-scan.test.ts` compares it
+  // with the pipeline in first-seen order.
+  test('answers the whole edge set', () => {
+    expect(groupCountShortcut(traversal(E(), groupCount({ by: 'age' })), g)).toBeDefined();
   });
 
   test('declines anything between the source and the aggregate', () => {
