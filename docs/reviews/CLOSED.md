@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3482: SHIPPED (~1.55x, TS Gremlin) — item 3481's `hopGateOf` takes a ONE-LABEL hop without a per-call bucket array, and calls a lone gate directly. Census AW13 `hasLabel(Q).where(out().has(k, 3)).out().out().count()` 99-104 ms -> 65; the `not(out().has(k, 3))` twin 100-101 -> 64-65, at 200,000 vertices / fanout 8
+
+### WHAT THE PRICING REFUTED FIRST
+
+Item 3481 guessed that the dense walk tested the start gate on EVERY slot. It does not: `denseWeights` iterates the start
+label's vertices only (`dense-weights.ts`). So AW13's extra cost over the `not(has)` row was the gate's own: ~1.4 us a
+start. The general form allocated a bucket array per call (`labels.map(…)`) and evaluated every gate through `every` with
+a closure.
+
+### THE CHANGE
+
+A single-label hop reads `adjFrom` / `adjTo` `.get(label)` directly. One gate is called directly, and two or more go
+through `every` as before. Multi- and zero-label hops keep the general form.
+
+### OPEN
+
+The gate still costs ~50 ms of AW13's 65 (the `has`-start control is 25). That is per-edge `Set` iteration and a
+property read per neighbour, per start. A CSR scan against a precomputed far-pass mask would be the next form, but
+`vertexGateOf` takes no graph, so it is a signature change across every gate consumer.
+
+### TEETH
+
+`where-hop-gate.test.ts` gains a case with TWO gates after a single-label hop. Without it, "only the first gate
+applied" survived. Mutants were run against that file and `not-gate.test.ts`:
+
+| Mutant                                           | Failures |
+| ------------------------------------------------ | -------- |
+| the fast path's gate ignored                     | 4        |
+| the near end read for the far end                | 4        |
+| `both`'s in box ignored                          | 2        |
+| only the first gate applied (after the new case) | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.0-3.8; the arm asserted by `grep -c "Item 3482"`)
+
+`ctl` is a `has` start gate, with no hop gate.
+
+```text
+              AW13     NOTH (not over a hop)   ctl
+    PRE      104.1    100.3                   26.1
+    POST      65.1     64.0                   26.6
+    PRE       99.1    101.0                   25.0
+    POST      65.3     64.6                   25.0
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10304 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3481: SHIPPED (~87x / ~1.45x, TS Gremlin) — `where(<hop>.<gates>)` and `not(<hop>.<gates>)` are VERTEX GATES (`vertexGateOf`'s new `hopGateOf`), and item 3292's dense `gatedWalkCount` admits a chain whose only gate is a START gate the plain chain routes cannot parse (a `where` or a `not`). `hasLabel(Q).not(has(k, 3)).out().out().count()` 1,106-1,111 ms -> 12-13; census AW13 `hasLabel(Q).where(out().has(k, 3)).out().out().count()` 151-153 -> 103-107, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
@@ -134170,7 +134217,7 @@ alone, so even item 3372's `not(<gates>)` start ran generically, at 1.1 s. It no
 include a `where` or a `not` and there is at least one hop (zero-hop existence counts stay items 3016 / 3177's). A plain
 `has` start keeps its route (the control, unchanged).
 
-### OPEN
+### ~~OPEN~~ the guess REFUTED and half the cost taken, item 3482 (105 -> 65)
 
 AW13's `where` start reads ~105 ms where the `not(has)` start, on the same walk, reads ~13. The difference is the gate's
 cost. The dense walk probably tests the start gate on EVERY slot, not only on the `Q`-labelled starts: 200,000 × up to 8

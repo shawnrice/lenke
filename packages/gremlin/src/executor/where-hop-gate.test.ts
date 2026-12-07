@@ -18,6 +18,7 @@ import {
   hasLabel,
   identity,
   in_,
+  lt,
   not,
   out,
   toArray,
@@ -62,6 +63,17 @@ type Mk = (o: boolean) => ReturnType<typeof traversal>;
 const gap = (o: boolean): never[] => (o ? [identity()] : []) as never[];
 
 const SHAPES: [string, Mk][] = [
+  // Item 3482: TWO gates after a single-label hop, which the fast path must apply both of.
+  [
+    'where(out(E).has(k, gt(0)).has(k, lt(3))).out().count()',
+    (o) =>
+      traversal(
+        V(),
+        where(traversal(out('E'), ...gap(o), has('k', gt(0)), has('k', lt(3)))),
+        out('E'),
+        count(),
+      ),
+  ],
   [
     'hasLabel(Q).where(out().has(k, 3)).out().out().count()',
     (o) =>

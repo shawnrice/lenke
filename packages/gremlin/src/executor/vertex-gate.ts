@@ -45,6 +45,33 @@ const hopGateOf = (plan: Plan): ((v: Vertex) => boolean) | undefined => {
   const tests = gates as ((v: Vertex) => boolean)[];
   const { kind, labels } = hop;
   const passes = (w: Vertex): boolean => tests.every((g) => g(w));
+
+  // Item 3482: ONE label, the common shape, without the per-call bucket array and with a lone gate called directly.
+  // Census AW13's `where(out().has(k, 3))` start gate cost ~1.4 us a start through the general form below.
+  if (labels.length === 1) {
+    const [label] = labels;
+    const [only] = tests;
+    const ok = tests.length === 1 ? only : passes;
+    const scan = (
+      bucket: ReadonlySet<{ to: Vertex; from: Vertex }> | undefined,
+      forward: boolean,
+    ): boolean => {
+      if (bucket !== undefined) {
+        for (const e of bucket) {
+          if (tests.length === 0 || ok(forward ? e.to : e.from)) {
+            return true;
+          }
+        }
+      }
+
+      return false;
+    };
+
+    return (v) =>
+      (kind !== 'in' && scan(v.adjFrom?.get(label), true)) ||
+      (kind !== 'out' && scan(v.adjTo?.get(label), false));
+  }
+
   const anyIn = (box: Vertex['adjFrom'], forward: boolean): boolean => {
     if (box === undefined) {
       return false;
