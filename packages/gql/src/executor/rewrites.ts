@@ -117,6 +117,7 @@ import {
 } from './edge-filtered-grouped-count.js';
 import { detectEdgeHopAggregate } from './edge-hop-aggregate.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
+import { detectEdgePairCompareCount } from './edge-pair-compare.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
@@ -4234,6 +4235,8 @@ const extraStarCount = (
   return (
     (opened === null ? null : detectChainStarCount(opened, clauses)) ??
     detectHopCompareCount(fast, clauses) ??
+    // Item 3461: a comparison between the two hops' EDGES, as sorted per-middle pair counts; a non-number declines.
+    detectEdgePairCompareCount(fast, clauses) ??
     // Item 3299: `sum(a.p * b.q)` over one hop, distributed per start (safe integers, else a run-time decline).
     detectHopProductSum(fast, clauses) ??
     // Item 3304: a grouping on one key from each end of one hop (run-time decline on a non-plain key).

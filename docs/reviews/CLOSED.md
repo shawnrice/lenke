@@ -134151,6 +134151,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3461: SHIPPED (~6.4x, TS GQL) — a two-hop `count(*)` whose WHERE compares a property of EACH hop's EDGE (`WHERE r.w < s.w`) is counted per middle vertex from sorted values (`detectEdgePairCompareCount`, `edge-pair-compare.ts`, in `extraStarCount`). Census bW20 `MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w < s.w RETURN count(*)` 1,707-1,723 ms -> 266-268; `<>` 1,710-1,754 -> 266-269, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+For each middle b, the rung:
+
+- reads the in-edge values from passing starts FIRST, so a middle with none is never read further;
+- sorts the out-edge values from passing far nodes;
+- adds, for each in-value, a binary-searched count of the out-values satisfying the operator (`<`, `<=`, `>`, `>=`, `=`
+  or `<>`).
+
+That costs O(deg log deg) per middle, where the general path enumerated every path and evaluated the predicate on each.
+
+Admitted:
+
+- one non-optional MATCH of exactly two plain DIRECTED single-type hops, each with its own relationship variable;
+- plain nodes with one label at most (start, middle and far labels are all honoured);
+- a WHERE that is ONE comparison of a property of each relationship variable, in either operand order;
+- a lone `count(*)`.
+
+The same edge twice (a self-loop at b) is counted, as the engine's fixed-length walk semantics count it. The TRAIL
+owner decision is untouched.
+
+Null and absent values are UNKNOWN and never count. Any other non-number, or a NaN, DECLINES at run time to the rungs
+after it. That decline is load-bearing, measured on the general path:
+
+- `'x' <> 1` is TRUE and `'x' = 1` is FALSE, not unknown;
+- two strings compare.
+
+So treating a string as unknown would be a wrong answer.
+
+### TEETH (`edge-pair-compare.test.ts`, 13 tests)
+
+Ten shapes are compared against a READ-path-variable oracle on a fixture with a self-loop, a parallel pair, a
+two-label edge, nulls, absent values and ties. They cover all six operators, flipped operands, in / out / mixed
+directions, start / middle / far labels, and two different keys. The same shapes run again on a variant with strings
+on every second edge.
+
+A tiny fixture puts strings ONLY on the in side, then ONLY on the out side. A fixture with strings on both sides of one
+middle let either decline cover for the other: both decline mutants survived it. Seven shapes must decline.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| `<` as `<=` (needed a tied `r.z < s.w` case) | 1        |
+| `>` as `>=`                                  | 4        |
+| `<>` as `=`                                  | 1        |
+| far end flipped                              | 2        |
+| middle label ignored                         | 1        |
+| in-side decline skipped                      | 2        |
+| out-side decline skipped                     | 2        |
+| a non-number read as unknown                 | 2        |
+| unsorted                                     | 6        |
+| in direction ignored                         | 2        |
+| out direction ignored                        | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.2-3.7; arms asserted by `grep -c`)
+
+`ctl` is item 3411's single-edge-filter shape, which this rung does not take.
+
+```text
+              W20      NE (<>)   ctl
+    PRE     1723.3   1753.6    63.6
+    POST     287.6    289.7    67.0
+    PRE     1706.5   1710.4    63.9
+    POST     295.1    293.4    66.3
+    POST'    266.1    268.7    66.6    (in side read first)
+    POST'    267.8    265.9    67.6
+```
+
+Answers are identical in every arm. The remaining ~265 ms is one pass over 200,000 vertices' two adjacency buckets and
+each edge's property read. It is OPEN only as a typed edge-property COLUMN (the per-edge read items 3197 / 3014
+priced).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10730 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3460: SHIPPED (~45-355x, TS GQL) — an ungrouped, order-free aggregate reading only a plain chain's START is answered over the REVERSED chain (`orientAggregateFar`, PASSES 46). Census bW2 `MATCH (c)<-[:E]-(b)<-[:E]-(a:Q) RETURN count(DISTINCT c)` 2,277-2,289 ms -> 6.3-6.5; bW17 `… (c:Q) RETURN count(DISTINCT a)` 721-734 -> 9.4-10.0; bW4 `… (c {k: 3}) RETURN sum(a.n)` 756-782 -> 16.6-17.0, at 200,000 vertices / fanout 8. Census batch W opened (`ONLY=bW`)
 
 ### THE CHANGE
