@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3565: SHIPPED (1.5-3.2x, MEMORY ~5M -> ~220k objects, TS Gremlin; a ROUTE gap found at item 3564) — `edgeFilteredHopValues`'s length guard `< 4` -> `< 3`, so the bare three-step `V().outE(T).<step>` rides the edge walk. The guard dated from "at least one `has` + the vertex move", which items 1957 (the move optional) and 3554 (the unfiltered edge-valued walk) had both relaxed, while the guard itself was never relaxed
+
+Results, at 200,000 vertices / 1.6M `E` edges (1 in 9 missing `w`):
+
+| Query                       | Before                   | After                                                 |
+| --------------------------- | ------------------------ | ----------------------------------------------------- |
+| `V().outE(E).values(w)`     | 298-315 ms, 5.1M objects | 138-144 ms, 219k                                      |
+| `inE(E).values(w)`          | 418-426 ms               | 287 ms                                                |
+| `outE(E).id()`              | 195-199 ms, 5.3M objects | 70 ms, 225-233k                                       |
+| `outE(E).has(w, 7)` (edges) | 248-258 ms, 3.7M objects | 79-80 ms, 347-350k                                    |
+| `outE(E).count()`           | 0.0 ms                   | unchanged (its closed form sits earlier in the chain) |
+
+The before and after rows were equal as an ORDERED hash in the probe. The bare two-step `V().outE(E)` is not this item.
+
+### TEETH (`edge-three-step.test.ts`, 6 tests)
+
+Five spellings are compared ORDERED against the same traversal with an `identity()` after `V()`, each run three times so
+the bucket walk and the second-ask flat arm are both checked:
+
+- `outE` with `values`;
+- `inE` with `values`;
+- `outE` with `id()`;
+- `outE` with `has`, emitting edges;
+- `outE` with `count()`.
+
+A route test reads `unfilteredEdgeWalksForTest`. The mutant restoring `< 4` fails only that route test (1 failure),
+because the guard is answer-equivalent. That is the perf-gate rule: the route test is the evidence.
+
+MEASURED one shape per process, two rounds alternated, load ~1.6, the arm asserted by `grep -c "steps.length < 3"`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10943 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3564: SHIPPED (~2.3x, MEMORY 1.2M -> ~1,000 objects, TS Gremlin; census BC9, a ROUTE gap behind a start filter) — `edgeFilteredHopValues` admits a run of vertex filters between `V()` and `outE`/`inE`. Census BC9 `V().hasLabel(Q).outE(E).order().by(w, desc).limit(5).values(w)` 128-131 ms -> 54-56 (1,201,069 -> 1,016 objects); the `values(w).order().limit(5)` spelling likewise; the full projection `hasLabel(Q).outE(E).values(w)` 140-143 -> 97-101 ms (1.67M -> 268k objects); the unlabelled control flat
 
 ### WHY IT WAS A ROUTE GAP, NOT A SPELLING GAP
@@ -134216,7 +134249,7 @@ Fixture: 200,000 vertices with `Q` on a third, 1.6M `E` edges, 1 in 9 missing `w
 
 OPEN:
 
-- The unfiltered `V().outE(E).values(w)` with NO trailing step (length 3) still declines the rung's `steps.length < 4`
+- ~~The unfiltered `V().outE(E).values(w)` with NO trailing step (length 3) still declines~~ TAKEN item 3565: the rung's `steps.length < 4`
   guard: 325 ms and 5.1M objects in this probe. That is a separate item.
 - The `LABV` full list's 268k objects are the eager bucket walk's per-start `Set` iterators.
 

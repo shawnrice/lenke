@@ -94,9 +94,12 @@ export const unfilteredEdgeWalksForTest = (): number => unfilteredEdgeWalks;
 export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | undefined => {
   const { steps } = plan;
 
-  // `V` + the edge hop + at least one `has` + the vertex move. Anything shorter cannot be this
-  // shape, and `edgef: outE inV values` (no predicate) is `hopValuesShortcut`'s plan.
-  if (steps.length < 4) {
+  // `V` + the edge hop + one more step. Item 3565: this was `< 4` — "at least one `has` + the vertex move" — from
+  // before the move became optional (item 1957) and the unfiltered edge-valued walk was admitted (item 3554), so the
+  // bare three-step `V().outE(E).values(w)` / `.id()` / `.has(w, 7)` still ran the traverser pipeline: 200-420 ms and
+  // 3.7-5.3M objects at 1.6M edges, while the same walk with any trailing step rode this rung. The unfiltered `outE inV`
+  // is still `hopValuesShortcut`'s plan (the decline below), and a bare `V().outE(E)` (two steps) is not this item.
+  if (steps.length < 3) {
     return undefined;
   }
 
