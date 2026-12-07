@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3470: SHIPPED (~1.9x, TS GQL) — item 3469's `avg` over a bounded WALK fills its denominator in the SAME per-source frontier pass as its sum (`DegreeCountSpec.divisor`, a holder `perSourceWalkCount` fills). Gated `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN avg(b.k)` 208-210 ms -> 108, at 200,000 vertices / fanout 8, answers bit-identical
+
+### THE CHANGE
+
+The per-source frontier carries each reach's multiplicity `c` once. It now adds `c · present(v)` beside `c · value(v)`,
+memoized per slot like the weight. The holder is marked `filled` only when the arm COMPLETES: an over-budget or past-2^53
+decline leaves it unfilled, and `weightedTotal` then runs the second pass as before.
+
+The level recurrence (`walkLevelCount`, at its complexity cap) does not fill it. So the ungated `avg` still runs two
+recurrences, which read bimodal 15 or 33 ms in both arms.
+
+### TEETH
+
+`var-length-far-sum.test.ts`, now 16 tests, gains a ROUTE test. It calls `varLengthDegreeCount` with a selective seed,
+which takes the per-source arm, and asserts that the holder is filled with a total equal to an independent unweighted
+count. The fill is answer-equivalent (an unfilled holder costs a second pass and answers the same), so the answer tests
+could not see it ([[perf-gate-needs-its-own-test]]).
+
+| Mutant                               | Failures                                                |
+| ------------------------------------ | ------------------------------------------------------- |
+| the divisor counting every reach     | 1                                                       |
+| the divisor reading the value weight | 1                                                       |
+| the holder never filled              | 0 on the answer tests, 1 after the route test was added |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.4-2.0; the arm asserted by `grep -c "divisor.filled = true"`)
+
+`ctl` is item 3462's gated `sum` on the same arm.
+
+```text
+              AVG     UAVG (recurrence, untouched)   ctl
+    PRE      209.5   34.8                           90.5
+    POST     108.0   32.9                           95.4
+    PRE      207.9   15.4                           91.0
+    POST     107.8   32.2                           97.6
+```
+
+`ctl` reads ~5% higher POST, from one `below +=` per reach with no divisor. That is under the ~10% noise floor, but
+consistent across both rounds, so it is recorded rather than claimed neutral.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10762 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3469: SHIPPED (~2.5x / ~5.3x / ~55-125x, TS GQL) — `count(<far>.k)` and `avg(<far>.k)` over a bounded WALK join item 3462's `sum` on the weighted level count. Gated `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN avg(b.k)` 509-542 ms -> 203-212; `count(b.k)` 487-489 -> 92; ungated `{1,2}` `avg` 1,890-1,974 -> 15-35, at 200,000 vertices / fanout 8, answers bit-identical in every arm
 
 ### THE CHANGE (`var-length-count.ts`)
@@ -134164,7 +134206,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
 `avg` still declines at run time on a non-number reached by its sum weight, and the general path then raises.
 
-### OPEN
+### ~~OPEN~~ the per-source half CLOSED item 3470 (209 -> 108); the recurrence half stays open
 
 `avg` runs the recurrence TWICE (205 ms ≈ `sum` 89 + `count` 92 + overhead). One pass carrying both vectors (item 3139's
 `batchedPasses` idea, applied to `walkLevelCount`) would take it toward ~100.

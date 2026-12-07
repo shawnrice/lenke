@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { varLengthDegreeCount } from './executor/var-length-count.js';
 import { query } from './index.js';
 
 /** `n` on most vertices; null on every ninth, absent on every eleventh, negative on every fifth, `bad` on one. */
@@ -134,6 +135,30 @@ describe('a bounded WALK sum over the far endpoint, as a weighted level count (i
       query(odd, oracleOf('MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN avg(b.n) AS s')),
     ).toThrow();
     expect(() => query(odd, 'MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN avg(b.n) AS s')).toThrow();
+  });
+
+  test('the per-source frontier FILLS the avg divisor in the same pass (item 3470), equal to the plain count', () => {
+    // A ROUTE claim the answers cannot make: an unfilled holder costs a second pass and answers the same. Two seeds over
+    // 40 vertices is selective enough for the per-source arm.
+    const seed = (v: { id: unknown }): boolean => v.id === 'v9' || v.id === 'v21';
+    const spec = {
+      types: ['E'],
+      min: 1,
+      max: 3,
+      isTrail: false,
+      inward: false,
+      startName: undefined,
+      passes: (): boolean => true,
+      passesIsVacuous: true,
+      seedPasses: seed,
+    };
+    const walks = varLengthDegreeCount(g, spec);
+    const held = { weight: (): number => 1, total: 0, filled: false };
+
+    varLengthDegreeCount(g, { ...spec, weight: (): number => 2, divisor: held });
+
+    expect(walks).toBeGreaterThan(0);
+    expect(held).toEqual({ weight: held.weight, total: walks, filled: true });
   });
 
   test('fractional values agree to the precision contract (item 2401)', () => {

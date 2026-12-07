@@ -148,6 +148,9 @@ export type DegreeCountSpec = {
   // Item 3462: weight each walk by its ENDPOINT's value (`sum(<far>.k)`), WALK level-recurrence arms only. A non-number
   // weighs NaN, which every sum carries through, so a NaN total is the caller's run-time decline.
   weight?: (v: Vertex) => number;
+  // Item 3470: `avg`'s denominator, accumulated BESIDE the main total by the per-source frontier (the same frontier
+  // carries both). `filled` is set only when that arm completes; otherwise the caller runs a second pass.
+  divisor?: { readonly weight: (v: Vertex) => number; total: number; filled: boolean };
 };
 /** Bundled, not eight positional parameters: the arity limit, and the same reason
  *  `buildOneHopCount` bundles its `ends`. */
@@ -597,8 +600,11 @@ const perSourceWalkCount = (
   const weighed = spec.byLength === true;
   const holds = slotPasses(order, spec);
   const weigh = slotWeight(order, spec.weight);
+  const { divisor } = spec;
+  const divide = slotWeight(order, divisor?.weight);
   let work = 0;
   let total = 0;
+  let below = 0;
 
   for (const s of src) {
     if (min === 0 && passes(s)) {
@@ -632,6 +638,7 @@ const perSourceWalkCount = (
         for (const [v, c] of frontier) {
           if (holds(v)) {
             total += (weighed ? c * len : c) * (weigh === undefined ? 1 : weigh(v));
+            below += divide === undefined ? 0 : c * divide(v);
           }
         }
       }
@@ -640,6 +647,11 @@ const perSourceWalkCount = (
     if (total > Number.MAX_SAFE_INTEGER) {
       return undefined;
     }
+  }
+
+  if (divisor !== undefined) {
+    divisor.total = below;
+    divisor.filled = true;
   }
 
   return total;
@@ -1850,13 +1862,18 @@ const weightedTotal = (
   divisor: ((v: Vertex) => number) | undefined,
   spec: DegreeCountSpec,
 ): number | null => {
-  const total = varLengthDegreeCount(graph, spec);
-
   if (divisor === undefined) {
-    return total;
+    return varLengthDegreeCount(graph, spec);
   }
 
-  const count = varLengthDegreeCount(graph, { ...spec, weight: divisor });
+  const held = { weight: divisor, total: 0, filled: false };
+  const total = varLengthDegreeCount(graph, { ...spec, divisor: held });
+
+  // Item 3470: the per-source frontier fills `held` beside the total in the SAME pass; the recurrence does not, and
+  // then the count is a second pass.
+  const count = held.filled
+    ? held.total
+    : varLengthDegreeCount(graph, { ...spec, weight: divisor });
 
   return count === 0 ? null : total / count;
 };
