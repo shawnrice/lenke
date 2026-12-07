@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3506: SHIPPED (~1.5x / ~1.3x, TS GQL) — item 3403's edge-filtered DISTINCT rungs specialize an EQUALITY edge test too (`numericEdgeTest`, `edge-exists-distinct.ts`), through `compareTruth` rather than `===`. Census M7 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b)` 276-283 ms -> 187, and `<> 3` 227-240 -> 177-181, at 200,000 vertices / fanout 8, now level with the `<` filter (170-181); identical counts. Also priced in the same pass: the re-census's other top GQL rows
+
+### WHY EQUALITY WAS REFUSED, AND WHY THIS FORM IS EXACT
+
+`numericEdgeTest` refused `=` / `<>` "as core's `specializeSingleProp` does" (item 1339). The reason is that its number
+shortcut uses `COMPARE[op]`, and `COMPARE['=']` is `===`, while the engine's equality is `structuralEq` (through
+`compareTruth`: lists, records, cross-type). So for equality the new closure calls
+`compareTruth(op, COMPARE[op], propOf(e, key), rhs)`, the compiled comparison's own call on the same two values. It
+saves the per-edge binding `Map` write and environment, which the profile put at ~35% of M7's query time.
+
+A missing parameter declines, so the compiled path raises. The ordering ops keep their number-only bound.
+
+### TEETH (`edge-exists-distinct-far.test.ts`, 23 tests with its sibling)
+
+A new fixture's edge `w` holds 3, -0, 0, NaN, `[3]`, `'3'`, `true`, null and an absent key. Five equality shapes (`= 3`,
+`= 0`, `<> 3` on a labelled start, `= '3'`, an inbound `= true`) run through the slot and through `query`, against the
+path-variable oracle. Hand counts: `= 0` takes the numeric zeros (-0 included), and `= 3` the number 3 only. A
+DIRECT route pin on `numericEdgeTest` (exported for it): equality is specialized; an ordering op with a string bound
+and a missing parameter decline.
+
+| Mutant                                | Failures |
+| ------------------------------------- | -------- |
+| equality declined                     | 1        |
+| equality through `===`                | 1        |
+| `<>` read as `=`                      | 2        |
+| an ordering op admitting a non-number | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.5-3.3, census fixture; the arm asserted by `grep -c "Item 3506"`)
+
+```text
+                                    PRE              POST
+    M7 e.w = 3     (80,008)       275.9 / 282.6     187.7 / 187.1
+    e.w <> 3       (156,580)      227.3 / 240.2     180.5 / 177.4
+    e.w < 3 (ctl)  (146,792)      176.1 / 181.1     176.0 / 170.1
+```
+
+The residual ~180 ms is this rung's own per-edge walk (the ordering control's level). `count(DISTINCT b.k)` with the
+same filter reads 98 on another route, a lead for later.
+
+### THE OTHER TOP GQL ROWS (re-census after item 3502), CHECKED AGAINST THIS FILE
+
+| Row                                        | Time                | Status                                                    |
+| ------------------------------------------ | ------------------- | --------------------------------------------------------- |
+| B12 `WHERE a.n < b.n RETURN a.k, sum(b.n)` | 322 ms              | PRICED item 3270 (a ~1.5-2x ceiling)                      |
+| R11 `sum(r.w + s.w)` over two hops         | 389 ms              | REFUTED item 3423 (linearity)                             |
+| bW20 `WHERE r.w < s.w` two-hop count       | 279-280 ms isolated | item 3461's level (266-268), not a regression             |
+| G9 / Q7                                    | —                   | CLOSED items 3295 / 3317                                  |
+| I10                                        | —                   | PRICED item 3307                                          |
+| L3 `collect(b.n)[0]`                       | —                   | reads a collect's order, which item 2404 left unspecified |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10836 / 0; gremlin 10425 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3505: SHIPPED (~13x / ~15x, TS Gremlin) — item 2964's reachable-set count takes a union branch that is a vertex GATE (it keeps the frontier vertex when the gate holds), and item 3481's `where(<hop>)` gate takes a bare EDGE step (`where(outE(T))` is the existence of an adjacent edge, read as `where(out(T))`). Census X17 `V().union(where(outE()), out()).dedup().count()` 460-475 ms -> 36, and `union(where(outE(F)), in(F))` 214-219 -> 14-15, at 200,000 vertices / fanout 8; identical counts. Item 3282's OPEN note on this spelling (402 then) is this
 
 ### WHY IT IS THE SAME SET

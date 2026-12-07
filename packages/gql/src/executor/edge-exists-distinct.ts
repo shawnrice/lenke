@@ -133,15 +133,20 @@ const countsDistinctStart = (projection: Shape['ret']['projection'], a: string):
 /**
  * `r.k <ordering op> <number>` (the number a literal or a parameter, the usual auto-param form) as a direct closure:
  * a NUMBER property is compared with `COMPARE[op]` itself, anything else goes through `compareTruth`, exactly as core's
- * `specializeSingleProp` does for an ordering `cmpProps` (item 1339, byte-identical NaN included). Equality is refused,
- * as it is there. `undefined` keeps the compiled expression.
+ * `specializeSingleProp` does for an ordering `cmpProps` (item 1339, byte-identical NaN included). `undefined` keeps the
+ * compiled expression.
+ *
+ * Item 3506: EQUALITY too (`=` / `<>`), but WITHOUT the number shortcut: `COMPARE['=']` is `===` while the engine's
+ * equality is `structuralEq` (via `compareTruth`), so the closure calls `compareTruth` itself, exactly as the compiled
+ * comparison does, and saves only the per-edge binding `Map` write and environment. Census M7 `MATCH (a:Q)-[e:E]->(b)
+ * WHERE e.w = 3 RETURN count(DISTINCT b)` ran the compiled predicate per edge.
  */
-const numericEdgeTest = (
+export const numericEdgeTest = (
   pred: Expr,
   r: string,
   params: Params,
 ): ((e: Edge | Vertex) => boolean) | undefined => {
-  if (pred.kind !== 'compare' || pred.op === '=' || pred.op === '<>') {
+  if (pred.kind !== 'compare') {
     return undefined;
   }
 
@@ -154,7 +159,14 @@ const numericEdgeTest = (
     bound = params[right.name];
   }
 
-  if (left.kind !== 'prop' || left.variable !== r || typeof bound !== 'number') {
+  const equality = op === '=' || op === '<>';
+
+  if (
+    left.kind !== 'prop' ||
+    left.variable !== r ||
+    bound === undefined ||
+    (!equality && typeof bound !== 'number')
+  ) {
     return undefined;
   }
 
@@ -162,10 +174,17 @@ const numericEdgeTest = (
   const cmp = COMPARE[op];
   const rhs = bound;
 
+  if (equality) {
+    return (e) => compareTruth(op, cmp, propOf(e, key), rhs) === true;
+  }
+
+  // An ordering op admitted only a NUMBER bound above.
+  const num = rhs as number;
+
   return (e) => {
     const lhs = propOf(e, key);
 
-    return typeof lhs === 'number' ? cmp(lhs, rhs) : compareTruth(op, cmp, lhs, rhs) === true;
+    return typeof lhs === 'number' ? cmp(lhs, num) : compareTruth(op, cmp, lhs, num) === true;
   };
 };
 

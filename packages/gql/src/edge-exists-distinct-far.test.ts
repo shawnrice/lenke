@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { numericEdgeTest } from './executor/edge-exists-distinct.js';
 import { compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
@@ -88,5 +89,67 @@ describe('count(DISTINCT far) over a one-hop edge filter, mirrored (item 3403)',
     expect(
       query(g, 'MATCH (a)-[e:E]->(b) WHERE e.w < 2 RETURN count(DISTINCT b) AS c'),
     ).not.toEqual(query(g, 'MATCH (a)-[e:E]->(b) RETURN count(DISTINCT b) AS c'));
+  });
+});
+
+describe('item 3506: EQUALITY on the edge (`=` / `<>`) through compareTruth, not `===`', () => {
+  // The edge values `structuralEq` and `===` would split: -0 against 0, NaN, a list, a string, a boolean, null, absent.
+  const W: readonly unknown[] = [3, -0, 0, Number.NaN, [3], '3', true, null, undefined, 3, 1];
+  const h = new Graph();
+
+  for (let i = 0; i < 20; i += 1) {
+    h.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: {} });
+  }
+
+  for (let i = 0; i < 20; i += 1) {
+    for (const [j, to] of [(i * 3 + 1) % 20, (i * 7 + 2) % 20].entries()) {
+      const w = W[(i * 2 + j) % W.length];
+
+      h.addEdge({
+        id: `e${i}-${j}`,
+        from: h.getVertexById(`v${i}`)!,
+        to: h.getVertexById(`v${to}`)!,
+        labels: ['E'],
+        properties: w === undefined ? {} : { w },
+      });
+    }
+  }
+
+  for (const text of [
+    'MATCH (a)-[e:E]->(b) WHERE e.w = 3 RETURN count(DISTINCT b) AS c',
+    'MATCH (a)-[e:E]->(b) WHERE e.w = 0 RETURN count(DISTINCT b) AS c',
+    'MATCH (a:Q)-[e:E]->(b) WHERE e.w <> 3 RETURN count(DISTINCT b) AS c',
+    "MATCH (a)-[e:E]->(b) WHERE e.w = '3' RETURN count(DISTINCT b) AS c",
+    'MATCH (a)<-[e:E]-(b) WHERE e.w = true RETURN count(DISTINCT b) AS c',
+  ]) {
+    test(text, () => {
+      const slot = linear(text).chainFoldLevels;
+      const want = query(h, oracleOf(text));
+
+      expect(slot).not.toBeNull();
+      expect(slot?.(h, {})).toEqual(want);
+      expect(query(h, text)).toEqual(want);
+    });
+  }
+
+  test('the hand counts: `= 0` takes the numeric zeros (-0 included), `= 3` the number 3 only', () => {
+    const edges = [...h.edges];
+    const zeros = edges.filter((e) => e.properties.w === 0).length;
+    const threes = edges.filter((e) => e.properties.w === 3).length;
+
+    expect(zeros).toBeGreaterThan(1);
+    expect(threes).toBeGreaterThan(0);
+    expect(query(h, 'MATCH (a)-[e:E]->(b) WHERE e.w = 0 RETURN count(*) AS c')[0].c).toBe(zeros);
+    expect(query(h, 'MATCH (a)-[e:E]->(b) WHERE e.w = 3 RETURN count(*) AS c')[0].c).toBe(threes);
+  });
+
+  test('the ROUTE: equality is specialized (a route choice is answer-equivalent, so it is pinned directly)', () => {
+    const pred = (op: string, right: unknown) =>
+      ({ kind: 'compare', op, left: { kind: 'prop', variable: 'e', key: 'w' }, right }) as never;
+
+    expect(numericEdgeTest(pred('=', { kind: 'lit', value: 3 }), 'e', {})).toBeDefined();
+    expect(numericEdgeTest(pred('<>', { kind: 'lit', value: 'x' }), 'e', {})).toBeDefined();
+    expect(numericEdgeTest(pred('<', { kind: 'lit', value: 'x' }), 'e', {})).toBeUndefined();
+    expect(numericEdgeTest(pred('=', { kind: 'param', name: 'missing' }), 'e', {})).toBeUndefined();
   });
 });
