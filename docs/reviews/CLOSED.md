@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3501: SHIPPED (~15x, TS GQL; an EQUIVALENT-SPELLING gap) — item 3500's raw star count splits every pattern into its single-hop LEGS first (`legsOf`, `rewrites.ts`), so a star written with a multi-segment pattern is the star itself. Census D14 `MATCH (b)<-[:E]-(a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*)` 2,210-2,248 ms -> 141-145, now level with its comma twin (134) on a fixture with 3,966,631 stars; identical counts. Batch D's last fork row
+
+### WHY A PATH IS ITS LEGS
+
+The engine counts WALKS on a fixed-length pattern (item 3298: no edge-distinctness), so `(b)<-[:E]-(a)-[:F]->(c)` binds
+exactly what `(b)<-[:E]-(a), (a)-[:F]->(c)` binds: the same node objects join the legs. A node shared by two legs
+repeats its label or inline test on the same vertex, which changes nothing. A chain split into legs is not a star
+(its pairs share different variables), so `keyedCountOf` declines it, and a test pins that it keeps its answer.
+
+**This leans on the walk reading, and the owner's open TRAIL decision bears on it.** The parser marks the default and
+an explicit `MATCH TRAIL` alike (`mode: 'trail'`, `selector: 'walk'`, probed). The engine counts walks for both, as every
+fixed-length count rung does (items 2730, 3033, 3494, 3499). If TRAIL is ever enforced within a pattern, a TRAIL pattern
+must stay whole here, beside those rungs. The note is in the code.
+
+A `pathVar` guard SURVIVED its mutant and came out (item 1016): every leg keeps the variable, and `keyedCountOf`
+declines a pattern carrying one.
+
+### TEETH (`keyed-count-orientation.test.ts`, 17 tests; 3 new)
+
+D14, and two two-segment patterns through the centre (with a far label), are each compared with the `WHERE true`
+oracle, with the plain comma star and with a route pin. A three-hop chain split into legs keeps its answer.
+
+| Mutant                                    | Failures |
+| ----------------------------------------- | -------- |
+| no split                                  | 2        |
+| every leg starting at the pattern's start | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 3 after 2 warm-ups, two rounds, load average ~2-2.5, item 3500's star fixture; the arm asserted by `grep -c legsOf rewrites.ts`)
+
+`ctl` is a two-segment fork alone, item 1864's spliced chain.
+
+```text
+                                      PRE                 POST
+    D14 chain + fork                2247.7 / 2209.5      145.3 / 141.3
+    comma star (item 3500)           133.8 /  136.1      134.8 / 133.7
+    ctl (2 legs)                       0.5 /    0.5        0.5 /   0.5
+```
+
+Answers: 3,966,631 in both arms; the control 833,327.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10820 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3500: SHIPPED (~17x / ~41x on real stars, ~10x on the census fixture, TS GQL) — item 1863's `keyedCountOf` (Σ over the shared vertex of the product of each side's count) takes a STAR of three or more one-hop patterns, read off the RAW clauses (`countShortcutOf`, `rewrites.ts`), because item 1864's splice turns a fork's first leg into a reversed chain and leaves three legs as a chain plus a fork no count rung reads. Census D3 `MATCH (a:Q)-[:E]->(b), (a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*)` 457-480 ms -> 45-48; on a fixture with real stars a three-leg star 2,246 -> 133 and a four-leg 10,176 -> 249, at 200,000 nodes; identical counts. Batch D's D3 OPEN line is this
 
 ### WHY IT IS THE SAME COUNT
@@ -134209,8 +134252,8 @@ Two declines: pairs sharing different variables, and a disjoint third pattern.
       four legs = 14,457,000                               10175.7              249.3
 ```
 
-STILL OPEN from batch D: D12 (two closing hops); D14 (a fork of three written as chain + fork: it reaches the same
-spliced list, but its RAW form has a two-segment pattern, so this rung does not read it).
+STILL OPEN from batch D: D12 (two closing hops); ~~D14 (a fork of three written as chain + fork: it reaches the same
+spliced list, but its RAW form has a two-segment pattern, so this rung does not read it)~~ TAKEN item 3501.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10817 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.

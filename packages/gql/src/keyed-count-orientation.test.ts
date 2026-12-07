@@ -306,3 +306,33 @@ describe('item 3500: a STAR of three or more patterns sharing one variable', () 
     }
   });
 });
+
+describe('item 3501: a star WRITTEN with a multi-segment pattern is split into its legs', () => {
+  for (const [name, q, star] of [
+    [
+      'census D14: a chain plus a fork',
+      'MATCH (b)<-[:E]-(a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+      'MATCH (a)-[:E]->(b), (a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*) AS c',
+    ],
+    [
+      'two two-segment patterns through the centre',
+      'MATCH (b)<-[:E]-(a)-[:E]->(c), (d)-[:E]->(a)-[:F]->(e:U) RETURN count(*) AS c',
+      'MATCH (a)-[:E]->(b), (a)-[:E]->(c), (d)-[:E]->(a), (a)-[:F]->(e:U) RETURN count(*) AS c',
+    ],
+  ] as const) {
+    test(name, () => {
+      const g = build();
+
+      expect(takesTheRung(q)).toBe(true);
+      expect(countOf(g, q)).toBe(viaGeneral(g, q));
+      expect(countOf(g, q)).toBe(countOf(g, star));
+    });
+  }
+
+  test('a chain split into legs is not a star: it keeps its own answer', () => {
+    const g = build();
+    const q = 'MATCH (a)-[:E]->(b)-[:E]->(c), (c)-[:E]->(d) RETURN count(*) AS c';
+
+    expect(countOf(g, q)).toBe(viaGeneral(g, q));
+  });
+});

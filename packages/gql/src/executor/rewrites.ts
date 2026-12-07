@@ -4585,12 +4585,47 @@ const countShortcutOf = (
   raw: readonly Clause[],
 ): ReturnType<typeof detectCountShortcut> => {
   const spliced = detectCountShortcut(fast, clauses);
-  const patterns = raw.reduce((n, c) => n + (c.kind === 'match' ? c.patterns.length : 0), 0);
 
-  return spliced !== null || patterns < 3 || repeatsNodeVariable(raw)
-    ? spliced
-    : detectCountShortcut(raw);
+  if (spliced !== null || repeatsNodeVariable(raw)) {
+    return spliced;
+  }
+
+  // Item 3501: every pattern split into its single-hop LEGS, so a star written as a chain plus a fork
+  // (`(b)<-[:E]-(a:Q)-[:F]->(c), (a)-[:E]->(d)`, census D14) is the star item 3500 counts.
+  const legs = legsOf(raw);
+  const patterns = legs.reduce((n, c) => n + (c.kind === 'match' ? c.patterns.length : 0), 0);
+
+  return patterns < 3 ? null : detectCountShortcut(legs);
 };
+
+/**
+ * Item 3501: each MATCH pattern as its single-hop legs, joined by the same node objects: `(b)<-[:E]-(a)-[:F]->(c)` is
+ * `(b)<-[:E]-(a), (a)-[:F]->(c)`. The engine counts WALKS on a fixed-length pattern (item 3298: no edge-distinctness),
+ * so a path IS its legs joined at their shared nodes. A node object reused by two legs repeats its label and inline
+ * test on the same vertex, which changes nothing. A path variable needs no guard here: every leg keeps it (`...p`) and
+ * `keyedCountOf` declines a pattern carrying one (a `pathVar` guard survived its mutant, item 1016).
+ *
+ * THIS LEANS ON THE WALK READING. The parser marks the default and an explicit `MATCH TRAIL` alike (`mode: 'trail'`),
+ * and the engine counts walks for both, as every fixed-length count rung does. If the owner's open TRAIL decision ever
+ * enforces distinct edges within a pattern, a TRAIL pattern must stay whole here, beside those rungs.
+ */
+const legsOf = (raw: readonly Clause[]): readonly Clause[] =>
+  raw.map((c) =>
+    c.kind !== 'match'
+      ? c
+      : {
+          ...c,
+          patterns: c.patterns.flatMap((p) =>
+            p.segments.length < 2
+              ? [p]
+              : p.segments.map((seg, i) => ({
+                  ...p,
+                  start: i === 0 ? p.start : p.segments[i - 1].node,
+                  segments: [seg],
+                })),
+          ),
+        },
+  );
 
 export const compileLinear = (linear: LinearQuery): CLinear => {
   const source = PASSES.reduce<readonly Clause[]>((cs, pass) => pass(cs), linear.clauses);
