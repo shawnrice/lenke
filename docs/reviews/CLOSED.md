@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3517: SHIPPED (MEMORY 0.6M-2.35M -> ~700 objects, ~1.2-1.3x faster, TS Gremlin) — item 2996 / 3132's edge-histogram rung (`edgeKeyGroupCount`) tallies each edge's key STRAIGHT into a new accumulator, `groupCountTally` (`projection.ts`, the same `tallyGroupCount` / `groupCountResult` rules), not through a generator yielding a `[key, 1]` pair per edge; and its start loop is two monomorphic loops. Census BA5 `outE().values(w).groupCount()` 2.33M -> 701 objects (136-138 ms -> 107); `hasLabel(Q).outE().values(w).groupCount()` 0.6-1.1M -> 751 (80 -> 64); `inE().groupCount().by(w)` 2.32M -> 668 (247-250 -> 209), at 1.6M edges; identical maps, keys in the same first-seen order
+
+### TWO ALLOCATION SOURCES
+
+1. **A pair array per edge.** `tallyWeightedGroupCount` takes an iterable of `[key, weight]` pairs, so the rung's
+   generator built one per edge. That was BA5's 1.6M `Array`s. `groupCountTally()` returns `{ add(key), result() }`
+   over one bucket map.
+   - It has NO weight. Its one caller counts each edge once, and a weight-dropping mutant survived every test, because
+     no caller passes anything else (item 1016's rule: an unobservable parameter comes out).
+2. **The start loop.** `starts` held either a label's `Set` or the `graph.vertices` wrapper, the item 3511 trap. A
+   `hasLabel(Q)` start then allocated ~2 objects per start (134k, measured once the pairs were gone). There are now two
+   loops over `verticesById.values()` / the label's Set, calling one `visit`. `graph.vertices` iterates
+   `verticesById.values()`, so the walk order, and with it the pinned first-seen key order, is unchanged.
+
+### TEETH (item 3132's `edge-values-group-count.test.ts`, 9 tests, map entries compared IN ORDER)
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| an absent key tallied as null          | 8        |
+| the label start ignored                | 4        |
+| each edge counted twice (in the tally) | 8        |
+| the direction ignored                  | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.9-2.4; two files swapped per arm, asserted by `grep -c groupCountTally edge-key-group-count.ts`)
+
+`ctl` is item 3171's vertex `out().values(k).groupCount()`, another rung.
+
+```text
+              BA5 (ms / objects)     QOUT (hasLabel(Q))    BYIN (inE by(w))       ctl
+    PRE     138.4 / 2,326,188      79.8 / 1,106,684      246.6 / 2,319,073      33.1 / 844
+    POST    107.1 /       701      63.5 /       751      209.5 /       668      34.2 / 844
+    PRE     135.6 / 2,350,297      80.1 /   600,763      249.6 / 2,327,031      35.3 / 843
+    POST    107.5 /       701      63.9 /       751      208.6 /       668      31.6 / 844
+```
+
+OPEN: `inE` reads ~2x `outE` here (209 against 107). That is item 3513's layout floor: a vertex's in-edges sit far
+apart in insertion order, so the edge-property reads go random.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3516: SHIPPED (~2-2.6x, MEMORY 1.9M-4.8M -> ~550 objects, TS Gremlin) — `E()[.hasLabel(L…)].<edge tests>+.count()` counts in one pass over `edgesById` (`edgeSourceTestCount`, `edge-step-reduce.ts`, after item 3511's `edgeSourceReduce`). `E().has(w, eq(0)).count()` 68-69 ms -> 33 (1,920,595 -> 533 objects); the unlabelled `V().outE().has(w, gt(2)).count()`, which item 3515 sends here, 72-79 -> 33-34; and `E().hasLabel(E, F).hasKey(w).count()` 86 -> 33-34 (4.80M -> 554), at 1.6M edges; identical counts. Item 3515's OPEN line, taken
 
 ### WHAT IT WAS
@@ -134312,16 +134353,16 @@ Each mutant was run against the whole gremlin suite.
 
 ### CENSUS BATCH BA (`ONLY=BA`, first read after this item; warm ms, objects)
 
-| Row                                               | ms       | objects               |                                     |
-| ------------------------------------------------- | -------- | --------------------- | ----------------------------------- |
-| BA5 `outE().values(w).groupCount()`               | 147-154  | 1.82M (`Array` ×1.6M) | OPEN: an array per edge             |
-| BA16 `inE().has(w, eq(0)).count()`                | 117      | 987                   | ~~OPEN~~ TAKEN item 3515 (75 -> 35) |
-| BA14 `hasLabel(Q).out().out().groupCount().by(k)` | 41-50    | 67k                   |                                     |
-| BA3 `out().label().groupCount()`                  | 37       | 724                   |                                     |
-| BA7 `out().out().has(k, lt(5)).count()`           | 28       | 27k                   |                                     |
-| BA19 `out().has(k, gt(90)).in().count()`          | 20       | 200k `Object`         | OPEN (memory)                       |
-| BA8 vertex-source two-key page                    | 13       | 349k                  |                                     |
-| the rest                                          | under 25 | under 1k              |                                     |
+| Row                                               | ms       | objects               |                                                           |
+| ------------------------------------------------- | -------- | --------------------- | --------------------------------------------------------- |
+| BA5 `outE().values(w).groupCount()`               | 147-154  | 1.82M (`Array` ×1.6M) | ~~OPEN: an array per edge~~ TAKEN item 3517 (701 objects) |
+| BA16 `inE().has(w, eq(0)).count()`                | 117      | 987                   | ~~OPEN~~ TAKEN item 3515 (75 -> 35)                       |
+| BA14 `hasLabel(Q).out().out().groupCount().by(k)` | 41-50    | 67k                   |                                                           |
+| BA3 `out().label().groupCount()`                  | 37       | 724                   |                                                           |
+| BA7 `out().out().has(k, lt(5)).count()`           | 28       | 27k                   |                                                           |
+| BA19 `out().has(k, gt(90)).in().count()`          | 20       | 200k `Object`         | OPEN (memory)                                             |
+| BA8 vertex-source two-key page                    | 13       | 349k                  |                                                           |
+| the rest                                          | under 25 | under 1k              |                                                           |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10775 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.

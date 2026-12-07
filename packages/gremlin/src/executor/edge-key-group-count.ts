@@ -2,7 +2,7 @@
  * Item 2996: `V()[.hasLabel(L)].outE(T)|inE(T).groupCount().by('<k>')` — an EDGE-property histogram — tallied straight
  * off each start's adjacency bucket for the ONE type, in the generic walk's own order (starts in candidate order, each
  * start's bucket in insertion order), so first-seen key order is the generic pipeline's. Each edge is one `[key, 1]`
- * pair for `tallyWeightedGroupCount`, which applies the general rules (an absent key drops, `groupKey` equality, the
+ * pair for `groupCountTally`, which applies the general rules (an absent key drops, `groupKey` equality, the
  * original key in the output). The generic pipeline built a traverser per edge (34 ms for 200,000 edges).
  *
  * Item 3132: the OTHER spelling of the same histogram, `outE(T)|inE(T).values(k).groupCount()` (one key, a bare
@@ -14,7 +14,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
-import { tallyWeightedGroupCount } from './projection.js';
+import { groupCountTally } from './projection.js';
 import { NO_VALUE } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -67,18 +67,33 @@ export const edgeKeyGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
 
   const [type] = hop.labels;
   const out = hop.kind === 'outE';
-  const starts: Iterable<Vertex> =
-    head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
 
-  const pairs = function* (): Iterable<readonly [unknown, number]> {
-    for (const v of starts) {
-      for (const edge of (out ? v.adjFrom : v.adjTo)?.get(type) ?? []) {
+  // Item 3517: straight into the tally, in the same walk order; a generator yielding a `[key, 1]` pair per edge
+  // allocated 1.6M arrays at 1.6M edges.
+  const tally = groupCountTally();
+  const visit = (v: Vertex): void => {
+    const bucket = (out ? v.adjFrom : v.adjTo)?.get(type);
+
+    if (bucket !== undefined) {
+      for (const edge of bucket) {
         const bag = edge.properties;
 
-        yield [Object.hasOwn(bag, key) ? bag[key] : NO_VALUE, 1];
+        tally.add(Object.hasOwn(bag, key) ? bag[key] : NO_VALUE);
       }
     }
   };
 
-  return [tallyWeightedGroupCount(pairs())];
+  // TWO monomorphic start loops (item 3511: a `for…of` over a variable holding either a label's `Set` or
+  // `graph.vertices` allocated per start: 134k objects for a `hasLabel(Q)` start, measured).
+  if (head.label === undefined) {
+    for (const v of graph.verticesById.values()) {
+      visit(v);
+    }
+  } else {
+    for (const v of graph.verticesByLabel.get(head.label) ?? []) {
+      visit(v);
+    }
+  }
+
+  return [tally.result()];
 };
