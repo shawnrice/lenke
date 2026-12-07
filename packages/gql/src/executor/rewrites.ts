@@ -68,6 +68,7 @@ import {
   detectChainProjection,
 } from './chain-projection.js';
 import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
+import { detectClosedChainSum } from './closed-chain-sum.js';
 import { collectUnwindCount } from './collect-unwind-count.js';
 import { constantSumAsCount } from './constant-sum-count.js';
 import type {
@@ -4235,6 +4236,9 @@ const extraStarCount = (
 
   return (
     (opened === null ? null : detectChainStarCount(opened, clauses)) ??
+    // Item 3494: `sum` / `count` / `avg` of one chain node's property over the closed chain, opened or written.
+    (opened === null ? null : detectClosedChainSum(opened, clauses)) ??
+    detectClosedChainSum(fast, clauses) ??
     detectHopCompareCount(fast, clauses) ??
     // Item 3473: a WHERE reading each end through one property only, memoized per value pair.
     detectHopPairMemoCount(fast, clauses) ??

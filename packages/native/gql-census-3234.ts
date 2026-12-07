@@ -4,6 +4,8 @@
 // census never covered: var-length paths, EXISTS / COUNT subqueries, OPTIONAL aggregates, UNWIND, collect, CASE keys,
 // multi-type hops, ORDER BY on an aggregate, WITH chains. One warm-up and the median of 3 timed runs per row;
 // ONLY=<substring> selects rows.
+import { heapStats } from 'bun:jsc';
+
 import { Graph } from '@lenke/core';
 import { query } from '@lenke/gql';
 
@@ -1348,6 +1350,34 @@ const rows: [string, string][] = [
   ['ctl hop sum', 'MATCH (a:P)-[:E]->(b) RETURN sum(b.n) AS s'],
 ];
 const only = process.env.ONLY;
+// Item 3494: OBJS=1 adds the objects one WARM run creates (a forced GC before, none after; item 3040's method, item 3489's
+// census) and the largest object type. A heap-SIZE delta reads 0: a minor GC runs inside the query.
+const objectsOf = (f: () => void): string => {
+  Bun.gc(true);
+  const before = heapStats().objectTypeCounts;
+
+  f();
+
+  const after = heapStats().objectTypeCounts;
+  let total = 0;
+  let top = '';
+  let topN = 0;
+
+  for (const [k, v] of Object.entries(after)) {
+    const d = v - (before[k] ?? 0);
+
+    if (d > 0) {
+      total += d;
+    }
+
+    if (d > topN) {
+      topN = d;
+      top = k;
+    }
+  }
+
+  return `${String(total).padStart(9)} ${`${top}:${topN}`.padEnd(32)}`;
+};
 
 for (const [name, text] of rows) {
   if (only !== undefined && !name.includes(only)) {
@@ -1372,6 +1402,11 @@ for (const [name, text] of rows) {
       ts[1].toFixed(1).padStart(9),
       process.env.COLD === '1' ? `cold ${cold.toFixed(1).padStart(7)}` : '',
       String(out.length).padStart(7),
+      process.env.OBJS === '1'
+        ? objectsOf(() => {
+            void [...query(g, text)];
+          })
+        : '',
       name,
     );
   } catch (error) {

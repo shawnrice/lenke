@@ -134151,6 +134151,131 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3494: SHIPPED (~60x, TS GQL) + a WHOLE-CENSUS ALLOCATION READ (`OBJS=1`) — `sum` / `count` / `avg` of ONE chain node's property over a chain CLOSED on its start is item 3033's meet-in-the-middle closed walk with that node's weight multiplied in (`detectClosedChainSum`, new `closed-chain-sum.ts`, in `extraStarCount` for the opened list and the written `WHERE a = z`). Census D9 `MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c) RETURN sum(b.n)` 2,125-2,221 ms -> 36; the one-pattern `avg(c.n)` 2,136-2,180 -> 68-72; the written `<-[:F]-(z) WHERE a = z` sum 2,154-2,174 -> 35.5, at 200,000 nodes / fanout 8. Item 3274's "closing comma then sum(b.n)" OPEN line is this
+
+### HOW IT WAS FOUND: `OBJS=1` ON BOTH CENSUS FILES
+
+`gql-census-3234.ts` and `gremlin-census-3214.ts` take `OBJS=1`, which prints the objects one warm run creates (item
+3040's method, a forced GC before and none after) and the largest type. The first full read, ranked by objects:
+
+| Row                                                            | Time     | Objects | Largest type |
+| -------------------------------------------------------------- | -------- | ------- | ------------ |
+| GQL D9 / D12 / D13 (closing hops)                              | 2.3 s    | 28.9M   | 8.6M scopes  |
+| GQL D11 (closing hop on a middle node)                         | 1.8 s    | 24.7M   | —            |
+| GQL B2 (OPTIONAL far-keyed sum)                                | 362 ms   | 7.8M    | —            |
+| GQL L3 (collect head grouped)                                  | 303 ms   | 6.8M    | —            |
+| Gremlin U15 `out().choose(has(k), out(), constant(0)).count()` | 3,244 ms | 35.1M   | —            |
+| Gremlin Z9 `out().out().tail(5).values(n)`                     | 3,363 ms | 30.8M   | —            |
+| Gremlin AX9 / AP7 / V5 / Z2 (`simplePath` / `cyclicPath`)      | —        | 8-24M   | —            |
+
+The `simplePath` / `cyclicPath` rows fall under the owner's item 1466 decision. U15 and Z9 are the next things to
+price.
+
+D9's objects are the general matcher's per-partial-binding cost: one `Map` (`withBinding`'s copy), `Generator`,
+`Function` and `Set Iterator` each, plus three scopes, about 287k of each at 20,000 nodes. The `Map` copy is
+[[binding-allocation-is-closed]]'s refused design. So the lever is a rung that never enumerates the bindings, not a
+leaner binding.
+
+### THE PRICING
+
+The census fixture closes NO triangle: the closed `count(*)` is 0. Its answers (0, null) therefore validate nothing,
+so the A/B was repeated on a fixture with 66,689 closed rows:
+
+- E edges: `i -> i+1` plus five scattered;
+- F edges: `i -> i+2` plus one scattered.
+
+The opened twin `… <-[:F]-(z) WHERE a = z` was as slow as the closed form (2.3 s), so neither spelling had a rung.
+The closed `count(*)` read 45 ms (items 2730 / 2735 / 3033 / 3137).
+
+### THE CHANGE
+
+`closedWeighted` mirrors `closedWalkCounts`:
+
+1. Per start, mark the last hop's far side with its multiplicity.
+2. Walk the first `L - 1` levels forward under the label masks.
+3. Multiply in `weight[w]` where the aggregated variable's position lands.
+
+The start and far variables (one vertex) take the start's weight times its closed count. A weight is multiplied in only
+where the walk total is NON-ZERO, so a non-number on a walk that never closes cannot make the rung decline.
+
+The weights are item 3462 / 3469's:
+
+| Aggregate  | Weight                                                             | Result                                           |
+| ---------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| `sum`      | a number weighs itself, null or absent weighs 0, anything else NaN | a NaN total DECLINES, so the general path raises |
+| `count(x)` | 1 per non-null value                                               | the total                                        |
+| `avg`      | the sum total over the count total                                 | null at 0                                        |
+
+Over no rows `sum` and `count` answer 0 and `avg` null, matching the general path (probed).
+
+What declines:
+
+- a start or middle gate;
+- `DISTINCT`;
+- an expression argument;
+- a grouping or a page;
+- a READ path variable;
+- an open chain.
+
+Float totals re-associate (item 2401's precision contract).
+
+### TEETH (`closed-chain-sum.test.ts`, 15 tests)
+
+Each shape is compared to an oracle with a READ path variable, and its detection is pinned directly. The shapes:
+
+- the closed form over the start, middle and far variables;
+- `count` and `avg`;
+- the written `WHERE a = z`, including `sum(z.n)` and a far label on `z` with an unlabelled `a`;
+- a three-hop closed triangle.
+
+The fixture has a parallel edge, a self-loop, missing `n` and a string `n` on a closed row's `c` (it raises through the
+general path). There is also a `Q` start and a middle holding strings on walks that never close, and the closure is
+called directly to assert it ANSWERS there. Separately pinned:
+
+- the empty-match answers (an absent edge type);
+- a non-vacuity row (closing changes the sum);
+- the census comma spelling;
+- five declines.
+
+| Mutant                                                                       | Failures |
+| ---------------------------------------------------------------------------- | -------- |
+| the weight one position early                                                | 2        |
+| the inner non-zero guard dropped                                             | 1        |
+| the start non-zero guard dropped                                             | 1        |
+| the start weight ignored                                                     | 2        |
+| marks not cleared between starts                                             | 10       |
+| the far mask ignored (after the non-Q triangle and far-label row were added) | 1        |
+| a NaN total not declined                                                     | 2        |
+| an empty `avg` answering 0                                                   | 1        |
+| `count` reading values                                                       | 1        |
+| a start gate admitted                                                        | 1        |
+| a middle variable mapped one position low                                    | 9        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 3 after 2 warm-ups, load average ~1.2-2.3; the arm asserted by `grep -c detectClosedChainSum rewrites.ts`)
+
+```text
+    census fixture (no closed rows), two rounds          PRE                POST
+      D9 comma sum(b.n)                            2220.6 / 2124.8      36.3 / 36.6
+      closed avg(c.n)                              2180.1 / 2135.9      72.4 / 68.1
+      written WHERE a = z sum(b.n)                 2173.6 / 2154.4      35.5 / 35.5
+      closed count(*) (ctl)                          44.1 /   41.6      43.9 / 42.4
+
+    closed-row fixture (66,689 closed rows), answers bit-identical
+      closed count(*) (ctl)                          44.9                43.3
+      comma sum(b.n) = 30283377                    2295.1                35.9
+      closed avg(c.n) = 499.4880410398522          2339.6                69.3
+      closed count(b.n) = 60627                    2292.8                34.7
+```
+
+STILL OPEN from batch D:
+
+- D11, the closing hop on a MIDDLE node (closes onto `b`, not the start);
+- D12, two closing hops;
+- D3 / D14, the fork of three.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10789 / 0; gremlin 10368 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3493: SHIPPED (MEMORY ~125x fewer objects, and ~1.3x faster, TS Gremlin) — every `labels.some((l) => x.labelSet.has(l))` in the Gremlin executor (20 sites, 9 files) is a call to one module-level `hasAnyLabel(set, labels)` (a new leaf module, `label-any.ts`). The arrow captured the element, so JSC gave every loop iteration that CONTAINED it its own scope, even when it never ran. `hasLabel(Q).out(E).count()` 67,207 -> 538 objects per query and 7.3-7.9 ms -> 5.5-5.8; `hasLabel(Q).has(k, lt(50)).out(E).count()` 67,245 -> 577 and 5.5-5.9 -> 3.8-4.8, at 200,000 vertices / fanout 8, answers identical
 
 ### WHAT THE CENSUS FOUND
@@ -145892,7 +146017,7 @@ the same answer (4), with a pointer here. The pinned pass list grows to 34.
 
 ```text
    2179.7 / 2127.9  closed triangle GROUPED by a.k, comma AND one-pattern   TAKEN item 3277 (56-58)
-   2162.2  closing comma then sum(b.n)                                       OPEN (same: closed chain, non-count)
+   2162.2  closing comma then sum(b.n)                                       ~~OPEN~~ TAKEN item 3494 (36)
    1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        OPEN (closes onto b, not the start)
    2132.2  two closing hops                                                  OPEN
    1753.2  closing MATCH … MATCH                                             TAKEN here (46-48)

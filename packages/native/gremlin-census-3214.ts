@@ -2,6 +2,8 @@
 // values().is() filters, three-hop and repeat-3 counts, constant().sum(), per-vertex local sums, grouped counts by
 // label and by a sub-traversal, E() starts. Item 3199 census (rows replaced; fixture and harness are 3130's). One
 // warm-up and the median of 3 timed runs per row; ONLY=<substring> selects rows.
+import { heapStats } from 'bun:jsc';
+
 import { Graph } from '@lenke/core';
 import {
   eq,
@@ -1519,6 +1521,34 @@ const rows: [string, () => unknown][] = [
   ['out().values(n).sum() (ctl)', () => t(V(), out('E'), values('n'), sum())],
 ];
 const only = process.env.ONLY;
+// Item 3494: OBJS=1 adds the objects one WARM run creates (a forced GC before, none after; item 3040's method, item 3489's
+// census) and the largest object type. A heap-SIZE delta reads 0: a minor GC runs inside the query.
+const objectsOf = (f: () => void): string => {
+  Bun.gc(true);
+  const before = heapStats().objectTypeCounts;
+
+  f();
+
+  const after = heapStats().objectTypeCounts;
+  let total = 0;
+  let top = '';
+  let topN = 0;
+
+  for (const [k, v] of Object.entries(after)) {
+    const d = v - (before[k] ?? 0);
+
+    if (d > 0) {
+      total += d;
+    }
+
+    if (d > topN) {
+      topN = d;
+      top = k;
+    }
+  }
+
+  return `${String(total).padStart(9)} ${`${top}:${topN}`.padEnd(32)}`;
+};
 
 for (const [name, mk] of rows) {
   if (only !== undefined && !name.includes(only)) {
@@ -1544,6 +1574,11 @@ for (const [name, mk] of rows) {
       ts[1].toFixed(1).padStart(9),
       process.env.COLD === '1' ? `cold ${cold.toFixed(1).padStart(7)}` : '',
       String(out0.length).padStart(7),
+      process.env.OBJS === '1'
+        ? objectsOf(() => {
+            void [...run(tr as never, g)];
+          })
+        : '',
       name,
     );
   } catch (error) {
