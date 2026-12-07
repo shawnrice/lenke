@@ -134151,6 +134151,73 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3550: SHIPPED (~5-6x, MEMORY 3.4-3.8M -> 436-7,169 objects, TS GQL; census cB19) — a node scan GROUPED BY TWO OR MORE KEYS gets a rung (`detectMultiKeyNodeGroup`, new `multi-key-node-group.ts`, in the `groupedNodeAggregate` slot after item 474's one-key rung, behind `groupedSortedOrPaged`). Every grouped node rung keyed on ONE item, so `MATCH (n:P) RETURN n.k AS a, n.s AS b, count(*)` took the general path, a binding per vertex. One reused binding, a nested `Map` per key position over `objectKeyInterner` ids, and the general path's own folds (`foldFor`) plus `count(*)`. cB19 `coalesce(n.k, -1) % 3 AS a, n.n % 2 AS b, count(*)` 103-105 ms -> 20-22 (3.8M -> 437 objects); plain `n.k, n.s, count(*)` 107-119 -> 17-18; `n.k % 3, n.s, max(n.n)` 115-118 -> 24-26; a filtered `ORDER BY c DESC LIMIT 5` page 108-110 -> 20-24; at 200,000 vertices; the same groups
+
+### WHAT IT ADMITS, AND WHY THE FOLD SET
+
+- Keys: any expression reading only the node, two or more.
+- Aggregates: `count(*)` and exactly `foldFor`'s set (`count`, `min`, `max`, `count(DISTINCT)`), with nulls skipped as
+  `stepFolded` skips them.
+- Declined: `sum` and `avg`, because their last ulp depends on the fold order and `foldFor` refuses them for that
+  reason.
+- A clause `WHERE` reading only the node is the clause's own compiled expression, tested per vertex before the keys
+  are read.
+- An expression AROUND an aggregate is item 3549's split.
+
+The slot's function may not decline at run time, so the wiring is a helper (`groupedNodeRung`) that documents why it
+cannot. `detectMultiKeyNodeGroup`'s closure always returns rows.
+
+### ITEM 2617's PIN MOVED, deliberately
+
+`grouped-node-aggregate-shape.test.ts`' "a second non-aggregate item must decline" asserted the SLOT declined, because
+the one-key rung would mishandle a second key. The slot now fires through this rung. The pin asserts that, and uses
+the run counter to show this rung answered and the one-key rung did not. Its answer assertions are unchanged (five
+rows, the key column `g` present and named).
+
+### TEETH (`multi-key-node-group.test.ts`, 10 tests)
+
+Six shapes are compared as multisets against a `WITH n, abs(1) AS one` general-path oracle, each with the run counter
+(`multiKeyNodeGroupRunsForTest`):
+
+- two plain keys, with the items reordered;
+- computed keys with `count(x)` and a string `min`;
+- `max` / `min` on `:Q`;
+- three keys with `count(DISTINCT)` unlabelled;
+- a filtered scan.
+
+The fixture has null and missing keys, a LIST key `[1, 2]` beside the STRING it prints as (`'1,2'`), an integer and an
+equal float, and nulls in aggregated values. Also covered:
+
+- the list and string staying two groups;
+- a sorted page checked by `validPage`;
+- a raising `WHERE`;
+- four declines, each answering like its oracle.
+
+| Mutant                         | Failures                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------ |
+| keys compared by `String(key)` | 4 (0 until the fixture's string was made to print-collide with the list) |
+| nulls folded                   | 3                                                                        |
+| the `WHERE` ignored            | 3                                                                        |
+| only the first key             | 7                                                                        |
+| `count(*)` off by one          | 4                                                                        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 7 after 2 warm-ups, two rounds, load ~1.1-3.3; the arm asserted by `grep -c groupedNodeRung`)
+
+`ctl` is a one-key grouping on item 474's rung.
+
+```text
+            cB19 (ms / objects)    PLAIN                MAX                  PAGE                 ctl
+    PRE   103.3 / 3,800,661      106.7 / 3,797,526    114.7 / 3,773,411    107.5 / 3,397,276    10.1 / 391
+    POST   21.7 /       436       16.9 /     7,153     23.5 /       669     23.5 /     7,169    10.8 / 393
+    PRE   105.2 / 3,800,660      119.1 / 3,797,527    117.5 / 3,773,408    109.7 / 3,397,276    10.1 / 389
+    POST   19.7 /       437       17.5 /     7,152     25.7 /       669     20.2 /     7,169    10.0 / 391
+```
+
+OPEN: `sum` / `avg` over two or more keys still take the general path.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11049 / 0 (after the moved pin); gremlin 10890 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3549: SHIPPED (~5-8x, MEMORY 1-3M -> ~1,600 objects, TS GQL; census cB7) — item 3210's aggregate-expression split (`splitAggregateExpressions`) takes ONE wrapped aggregate when the RETURN has a GROUP KEY. It refused a lone wrapped aggregate as "item 1197's route", and item 1197 is UNGROUPED, so a grouped `round(avg(…))` took the general path. Split, it is `groupedNodeAggregate` plus a per-group finish through item 2977's aggregating-WITH prefix. `MATCH (n:P) RETURN n.k AS k, round(avg(n.n)) AS a` 57-59 ms -> 8-12 (3.0M -> 1,645 objects); `round(max(n.n))` 51-54 -> 10-11; `(n:Q) … sum(n.n) * 2` 28 -> 3.4 (1.07M -> 1,649); at 200,000 vertices; the same rows. The ungrouped `round(avg(n.n))` keeps item 1197's route (6.5 ms)
 
 ### HOW IT WAS FOUND
@@ -134243,7 +134310,7 @@ list literals), as the repo's CLAUDE.md asks.
 | ------------------------------------------------------------------ | -------- | ---------------------------------- | ------------------------ |
 | cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here               |
 | cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                     |
-| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | OPEN                     |
+| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | ~~OPEN~~ TAKEN item 3550 |
 | cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | ~~OPEN~~ TAKEN item 3549 |
 | cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)  |
 | cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)`              | 148      | 1.8M (`JSLexicalEnvironment` 467k) | OPEN                     |

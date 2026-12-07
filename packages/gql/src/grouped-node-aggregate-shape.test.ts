@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { multiKeyNodeGroupRunsForTest } from './executor/multi-key-node-group.js';
 import { compileLinear } from './executor/rewrites.js';
 import { query } from './index.js';
 import { parse } from './parser.js';
@@ -124,12 +125,18 @@ describe('item 2617: detectGroupedNodeAggregate', () => {
     expect(query(fixture(), `${M}max(n.age) AS m GROUP BY n.age ORDER BY g`)).toHaveLength(5);
   });
 
-  test('A SECOND NON-AGGREGATE ITEM must decline, and the key column keeps its NAME', () => {
+  test('A SECOND NON-AGGREGATE ITEM: the one-key rung declines, item 3550 answers, and the key keeps its NAME', () => {
     const q = `${M}n.age AS a, max(n.age) AS m ORDER BY g`;
 
-    expect(fires(q)).toBe(false);
+    // ITEM 3550 MOVED THIS PIN. It asserted the SLOT declined, because the one-key rung would mishandle a second key.
+    // The slot now fires through item 3550's multi-key grouping; the one-key rung still declines, which the run
+    // counter shows (the multi-key rung, not it, answered). The answer assertions below are unchanged.
+    expect(fires(q)).toBe(true);
 
+    const before = multiKeyNodeGroupRunsForTest();
     const rows = query(fixture(), q) as Record<string, unknown>[];
+
+    expect(multiKeyNodeGroupRunsForTest()).toBe(before + 1);
 
     expect(rows).toHaveLength(5);
     // Routed, `g` vanishes and a column named '' appears — assert the KEY is present and named.

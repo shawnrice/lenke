@@ -176,6 +176,7 @@ import { detectMiddleAggregateGrouped } from './middle-aggregate-grouped.js';
 import { detectMiddleClosedCount } from './middle-closed-count.js';
 import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
 import { detectMiddleDistinctProjection } from './middle-distinct-projection.js';
+import { detectMultiKeyNodeGroup } from './multi-key-node-group.js';
 import {
   detectGroupedNodeAggregate,
   detectGroupedNodeCount,
@@ -3930,6 +3931,27 @@ export const REWRITE_PASS_NAMES: readonly string[] = PASSES.map((p) => p.name);
  * projection evaluates every group before it can rank them. A window WITHOUT an `ORDER BY` declines (no plan
  * means `sortedRows` would not page), and so does a sort key that is not an output column.
  */
+/**
+ * The `groupedNodeAggregate` slot: item 474's one-key rung, then item 3550's two-or-more-key grouping through the
+ * sort / page wrapper. The slot's function may not decline at run time, and neither does this one:
+ * `detectMultiKeyNodeGroup`'s closure always returns rows, and `groupedSortedOrPaged` only ever passes its inner
+ * function's result through a sort.
+ */
+const groupedNodeRung = (
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+): ((graph: Graph, params: Params) => Row[]) | null => {
+  const oneKey = detectGroupedNodeAggregate(fast, clauses);
+
+  if (oneKey !== null) {
+    return oneKey;
+  }
+
+  const multi = groupedSortedOrPaged(detectMultiKeyNodeGroup, fast, clauses);
+
+  return multi === null ? null : (graph, params) => multi(graph, params)!;
+};
+
 const groupedSortedOrPaged = (
   detect: (clauses: readonly Clause[], compiled: readonly CClause[]) => RowsFn | null,
   fast: readonly Clause[],
@@ -5021,7 +5043,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     nodeProjection: detectNodeProjection(fast, clauses),
     nodeAggregate: detectNodeAggregate(fast, clauses),
     multiNodeAggregate: detectMultiNodeAggregate(fast, clauses),
-    groupedNodeAggregate: detectGroupedNodeAggregate(fast, clauses),
+    groupedNodeAggregate: groupedNodeRung(fast, clauses),
     groupedHopAggregate,
     writes: clauses.some((clause) => WRITE_CLAUSES.has(clause.kind)),
     withPrefix: withPrefixOf(linear, source),
