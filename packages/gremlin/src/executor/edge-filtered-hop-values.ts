@@ -60,6 +60,11 @@ import { CURSOR_CHUNK } from './walk-cursor.js';
  * rather than four — a separate item with its own numbers. A declined shape simply stays where it
  * already is.
  */
+let unfilteredEdgeWalks = 0;
+
+/** How many UNFILTERED edge-valued walks were admitted: a test's evidence of the route (item 3554). */
+export const unfilteredEdgeWalksForTest = (): number => unfilteredEdgeWalks;
+
 export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | undefined => {
   const { steps } = plan;
 
@@ -90,11 +95,23 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
     at += 1;
   }
 
-  if (at === 2) {
+  const move = steps[at];
+
+  // Item 3554: with NO `has`, only an EDGE-valued projection is this walk's (`outE(T).values(k)`, the edge itself, its
+  // id): an unfiltered `outE inV …` is `hopValuesShortcut`'s plan and keeps it. The edge-valued spelling had no walk,
+  // so `V().outE(E).values(w).order().by(desc).limit(5)` ran the traverser pipeline: 309 ms and 3.6M objects at
+  // 1.6M edges, against 53 for its `sum()`, which `edgeSourceReduce` (item 3511) answers.
+  // The `inV` / `outV` decline is a SURVIVOR by item 1016's rule: `hopValuesShortcut` sits earlier in the chain and
+  // answers that shape first, so dropping the decline moved no answer. It stays as one comparison per plan that keeps
+  // the precedence true if the chain is ever reordered.
+  if (at === 2 && move?.kind === (hop.kind === 'outE' ? 'inV' : 'outV')) {
     return undefined;
   }
 
-  const move = steps[at];
+  if (at === 2) {
+    unfilteredEdgeWalks += 1;
+  }
+
   // `outE` pairs with `inV` and `inE` with `outV`: the far end of the edge, which is what the
   // vertex-moving `out`/`in` reach in one step. The OTHER pairing (`outE().outV()`) walks back to
   // the vertex the traversal came from — a different question, and not this walk.

@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3554: SHIPPED (~6-7x, MEMORY 3.6M -> ~945 objects, TS Gremlin; from census BC9) — the edge-predicate walk (`edgeFilteredHopValues`) also takes an UNFILTERED edge-valued projection, `V().outE(T).values(k)` / `inE` / `id()`, so a trailing `order` / `limit` / `range` / `fold` / `dedupe` rides `fusedProjectedResidual`. It required at least one `has`, and the edge-valued spelling with none had no walk: `V().outE(E).values(w).order().by(desc).limit(5)` 287 ms -> 42-48 (3.6M -> ~945 objects) at 1.6M edges; the same ordered stream. Its `sum()` keeps `edgeSourceReduce` (item 3511), and `outE().inV().values()` keeps `hopValuesShortcut`
+
+### WHAT IS STILL OPEN FROM BC9
+
+Census BC9 as written, `V().hasLabel(Q).outE(E).order().by(w, desc).limit(5).values(w)` (157 ms, 1.7M objects), is
+NOT taken, nor its `hasLabel(Q)…values(w).order()…` twin (`VALS`, 156 ms). This walk needs an unlabelled `V()` source,
+and the `order().by(w)` over EDGES (before `values`) is a different shape. Both directions measured the same
+(157 / 156 ms): there is no heap-direction gap here, unlike item 3534's.
+
+### PRECEDENCE
+
+The new admission declines when the step after the edge hop is the vertex move (`inV` / `outV`): the unfiltered
+`outE inV …` is `hopValuesShortcut`'s plan. That decline is a SURVIVOR by item 1016's rule, documented in the code:
+`hopValuesShortcut` sits earlier in the chain and answers first, so dropping the decline moved no answer. It stays to
+keep the precedence true if the chain is reordered.
+
+### TEETH (`edge-valued-unfiltered.test.ts`, 9 tests)
+
+Eight spellings are compared ORDERED (as JSON, a `Map` written as its entries) against an `identity()`-broken oracle:
+
+- `values(w)` pages, descending and ascending, which tie on `w`;
+- an `inE` `range(2, 6)` page;
+- `fold`, an `id()` page and `dedupe().count()`;
+- the `sum` and `inV` controls.
+
+The fixture has ties, a self-loop, a second type, edges missing `w`, and edges added out of target order. A route
+pin (`unfilteredEdgeWalksForTest`) asserts the edge-valued pages take the walk and the two controls do not.
+
+| Mutant (with `edge-filtered-flat-cursor.test.ts`) | Failures                |
+| ------------------------------------------------- | ----------------------- |
+| the admission reverted                            | 1 (the route pin)       |
+| the bucket walk dropping each bucket's last edge  | 1                       |
+| the `inV` decline dropped                         | 0, SURVIVOR: documented |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 3 after 2 warm-ups, two rounds, load ~3.3-6.9; the arm asserted by `grep -c "Item 3554"`)
+
+`QSUM` and `HOP` are controls on their own routes.
+
+```text
+            NOLAB (ms / objects)    QSUM          HOP
+    PRE   286.8 / 3,600,989       53.9 / 665    17.0 / 350,911
+    POST   48.0 /       943       52.6 / 657    16.7 / 350,910
+    PRE   287.3 / 3,600,989       53.1 / 665    16.3 / 350,911
+    POST   41.9 /       945       51.5 / 657    17.2 / 350,910
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10902 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3553: SHIPPED (~2x, MEMORY 526k -> ~1k objects, TS Gremlin) + Gremlin census batch BC — the edge-filtered hop walk (`edge-filtered-hop-values.ts`) offers a CURSOR (item 2900's protocol) over item 2016's flat edge array when the second-ask policy has chosen the flat arm (`spec.flat`). `tallyProjectedGroupCount` prefers a cursor, and finding none it iterated the lazy BUCKET walk: one `Set` iterator per vertex on every repeated run. Census BC20 `V().outE(E).has(w, 4).inV().values(k).groupCount()` 174-175 ms -> 83-88 (526k -> 1,034 objects) at 200,000 vertices / 1.6M edges; the same map, in the same key order. A first run (no flat array yet) is unchanged: the second-ask policy stands
 
 ### WHY THE ORDER IS THE SAME
