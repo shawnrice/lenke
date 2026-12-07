@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3513: REFUTED (TS Gremlin) — a dedicated route for census AZ9 `V().outE(E).has(w, gt(2)).inV().values(n).sum()`. Today's path reads ~100 ms and allocates 956 objects; two one-pass routes read 84-88 (~15%, inside this row's noise). The floor is MEMORY LAYOUT, not dispatch. Do not re-attempt without an edge-to-far-slot array
+
+### WHAT WAS TRIED
+
+Item 3121's walk-count reducer takes `outE().inV().values(n).sum()` (5.5 ms), but an edge `has` between the steps keeps
+it off. AZ9 is not on the generic pipeline: its `identity()` oracle reads 255 ms. Some fused path already answers it in
+~100, allocating 956 objects.
+
+1. **Bucket pass** (`edgesByLabel.get(E)`, insertion order). Each passing edge adds its far end's `n` through `folder`,
+   which is order-free under its exactness rules. 88 ms.
+2. **CSR-weighted pass.** Each start's bucket Set is walked alongside its `chainCsrFor` row. `appendBucket` fills `flat`
+   in Set order, so the j-th edge's far slot is `flat[off[v] + j]` with no lookup. Each passing edge adds 1 to `c[slot]`,
+   then item 3121's `fold` reads each far vertex once. 84-86 ms, 419 objects.
+
+### WHY BOTH STOP NEAR 85: THE TWO READS ARE RANDOM IN OPPOSITE LAYOUTS
+
+Measured on the AZ9 fixture (200,000 vertices / fanout 8, edge `e` inserted as `from = e % N`), as the median of 5:
+
+| Probe                                                           | ms   |
+| --------------------------------------------------------------- | ---- |
+| iterating the `E` bucket                                        | 1.2  |
+| plus `e.properties.w > 2` per edge, in BUCKET (insertion) order | 23.6 |
+| plus the far end's `properties.n` on the 640k passing edges     | 56.7 |
+| the CSR pass with the edge tests removed                        | 34.7 |
+| the CSR pass with the test inlined                              | 73.8 |
+| the CSR pass in full                                            | 84.4 |
+| the CSR pass in full, fold removed                              | 83.2 |
+
+- **Bucket order** reads the edges sequentially, but the far vertices at random (33 ms for 640k).
+- **Adjacency order** (the CSR pass) reads each far vertex once, but a vertex's edges sit `N` apart in insertion order,
+  so the edge-property reads go random: about 50 ms for 1.6M.
+
+The fold is free and the dispatch is small. A route that is sequential on BOTH sides needs an edge-to-far-slot array
+in bucket order, which no CSR holds today. Even that would only reach the ~57 floor, ~1.75x.
+
+Nothing shipped; the code was reverted. AZ9's census line is updated.
+
 ## Item 3512: SHIPPED (~17x one hop / ~220x two hops, TS Gremlin) — item 3073 / 3079's weighted element page admits a single-key `values(k)` TAIL (`tailOf` in `weighted-element-top-k.ts`, beside item 3379's `id()` / `label()`). The page is cut first, then each page vertex yields `k` if it has it. Item 3508's open two-key page `out().order().by(k, desc).by(n, desc).limit(10).values(n)` 360-378 ms -> 21, and two hops `out().out().order().by(k).by(n).limit(10).values(n)` 4,887-4,916 -> 22-24 (30.8M -> 573k objects), at 200,000 vertices / fanout 8; the same rows
 
 ### WHAT THE PRICING FOUND
@@ -134395,14 +134432,14 @@ Direct pins:
 
 ### CENSUS BATCH AZ (first read, warm ms; objects from one warm run)
 
-| Row                                              | ms       | objects |                                    |
-| ------------------------------------------------ | -------- | ------- | ---------------------------------- |
-| AZ10 `order({desc}).by(n).limit(10)`             | 371      | 1.90M   | TAKEN here (18.6)                  |
-| AZ14 `hasLabel(Q).both().both().count()`         | 205      | 400k    | OPEN                               |
-| AZ9 `outE().has(w, gt(2)).inV().values(n).sum()` | 129      | —       | OPEN                               |
-| AZ13 `inE().values(w).sum()`                     | 60       | 1.60M   | OPEN (memory: one object per edge) |
-| AZ7 / AZ20 / AZ1 / AZ8 / AZ15                    | 37-49    | —       |                                    |
-| the rest                                         | under 30 | —       |                                    |
+| Row                                              | ms       | objects |                                           |
+| ------------------------------------------------ | -------- | ------- | ----------------------------------------- |
+| AZ10 `order({desc}).by(n).limit(10)`             | 371      | 1.90M   | TAKEN here (18.6)                         |
+| AZ14 `hasLabel(Q).both().both().count()`         | 205      | 400k    | OPEN                                      |
+| AZ9 `outE().has(w, gt(2)).inV().values(n).sum()` | 129      | —       | ~~OPEN~~ REFUTED item 3513 (layout floor) |
+| AZ13 `inE().values(w).sum()`                     | 60       | 1.60M   | OPEN (memory: one object per edge)        |
+| AZ7 / AZ20 / AZ1 / AZ8 / AZ15                    | 37-49    | —       |                                           |
+| the rest                                         | under 30 | —       |                                           |
 
 AZ18 `hasLabel(Q).repeat(both()).times(2).dedup().count()` exceeded `repeat()`'s traversal budget: an engine guard,
 and a spelling to replace.
