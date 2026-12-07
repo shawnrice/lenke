@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3549: SHIPPED (~5-8x, MEMORY 1-3M -> ~1,600 objects, TS GQL; census cB7) — item 3210's aggregate-expression split (`splitAggregateExpressions`) takes ONE wrapped aggregate when the RETURN has a GROUP KEY. It refused a lone wrapped aggregate as "item 1197's route", and item 1197 is UNGROUPED, so a grouped `round(avg(…))` took the general path. Split, it is `groupedNodeAggregate` plus a per-group finish through item 2977's aggregating-WITH prefix. `MATCH (n:P) RETURN n.k AS k, round(avg(n.n)) AS a` 57-59 ms -> 8-12 (3.0M -> 1,645 objects); `round(max(n.n))` 51-54 -> 10-11; `(n:Q) … sum(n.n) * 2` 28 -> 3.4 (1.07M -> 1,649); at 200,000 vertices; the same rows. The ungrouped `round(avg(n.n))` keeps item 1197's route (6.5 ms)
+
+### HOW IT WAS FOUND
+
+`max(n.n) - min(n.n)` (two aggregates) was already fast and `round(max(n.n))` (one) was not, though `compileProjection`
+gave both a `foldedAggs`. A stack print at `buildGroups`' fold showed only the slow spelling reaching the general
+projection. The fast one had been split by item 3210, whose two-aggregate floor was the whole difference.
+
+### TEETH (`aggregate-expression-split.test.ts`, one new test, 21 / 0 in the file)
+
+Four grouped spellings are each split, and each answers like its `+ [0][0]`-padded twin, which leaves the whitelist
+and is left unsplit: `round(avg)`, `round(max)` with the key second, a filtered `sum * 2` on `:Q`, and an un-aliased
+`avg + 0`.
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| `keys.length > 0` removed (grouped single declined again) | 1        |
+
+No existing pin moved: the gql suite was 11,038 / 0 with the change before the test was added.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 9 after 3 warm-ups, two rounds, load 2.0, falling from ~20; the arm asserted by `grep -c "Item 3549"`)
+
+`ctl` is the bare grouped `avg`, which the rung already answered.
+
+```text
+            cB7 (ms / objects)    RMAX                 PLUS                 ctl
+    PRE   59.3 / 3,003,756      53.6 / 3,003,563     27.9 / 1,070,328     9.7 / 954
+    POST  11.6 /     1,645      10.8 /     1,454      3.3 /     1,649     9.6 / 954
+    PRE   57.5 / 3,003,755      50.5 / 3,003,562     27.6 / 1,070,328    10.5 / 954
+    POST   8.4 /     1,644       9.5 /     1,454      3.5 /     1,649    11.2 / 954
+```
+
+FUZZ NOTE. `bun run fuzz` passed 57 / 0, and logged ONE retried divergence: seed 2294896340, an OPTIONAL far-node
+`WHERE (true = sign(zoned_time(…))) AND (false < {…}.a)` (TS answered, native raised). It has no aggregate, so this
+change cannot reach it. It is the AND-evaluation-order class awaiting the owner, and its 14th seed.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11039 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3548: SHIPPED (~5-20x, MEMORY 18.8M / 6.3M / 800k -> ~410 objects, TS GQL) + GQL census batch cB — both edge-key rungs (`detectEdgeKeyGroupedCount`, `detectEndKeyedEdgeAggregate`, `edge-key-grouped.ts`) admit an UNTYPED hop, every edge once through `edgesById` (`edgesOf`; item 3520's reason: walking each label bucket would visit a multi-label edge once per label). Under a load average of 28-52 (another process on the box; arms alternated, controls flat): `MATCH ()-[e]->() RETURN e.w AS t, count(*)` 456-461 ms -> 23-24 (18.8M -> 413 objects); `… e.w AS t, avg(e.w)` 507-523 -> 50-51 (800k -> 415); `(a:Q)-[e]->() … e.w, count(*)` 196-199 -> 36-40 (6.3M -> 413); census cB12 `labels(e)[0] AS t, avg(e.w)` 594-612 -> 77-98; at 800k edges; the same groups
 
 ### THE CHANGE
@@ -134200,19 +134239,19 @@ and missing properties. Also covered:
 Five first-draft rows were Cypher, not ISO GQL: list comprehensions, `reduce`, `UNWIND`. They were respelled (`FOR`,
 list literals), as the repo's CLAUDE.md asks.
 
-| Row                                                                | ms       | objects                            |                                    |
-| ------------------------------------------------------------------ | -------- | ---------------------------------- | ---------------------------------- |
-| cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here                         |
-| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                               |
-| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | OPEN                               |
-| cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | OPEN (the plain `avg` twin ~10 ms) |
-| cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)            |
-| cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)`              | 148      | 1.8M (`JSLexicalEnvironment` 467k) | OPEN                               |
-| cB10 `count(DISTINCT b)` over a hop                                | 121      | 410                                |                                    |
-| cB11 `DISTINCT b.n … ORDER BY n DESC LIMIT 5`                      | 113      | 164k                               |                                    |
-| cB16 `WITH collect(n.k) AS ks FOR k IN ks RETURN k, count(*)`      | 89       | 346k                               |                                    |
-| cB3 `size(keys(n)), count(*)`                                      | 76       | 200k (an `Array` per vertex)       |                                    |
-| the rest                                                           | under 85 | under 1k                           |                                    |
+| Row                                                                | ms       | objects                            |                          |
+| ------------------------------------------------------------------ | -------- | ---------------------------------- | ------------------------ |
+| cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here               |
+| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                     |
+| cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | OPEN                     |
+| cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | ~~OPEN~~ TAKEN item 3549 |
+| cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)  |
+| cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)`              | 148      | 1.8M (`JSLexicalEnvironment` 467k) | OPEN                     |
+| cB10 `count(DISTINCT b)` over a hop                                | 121      | 410                                |                          |
+| cB11 `DISTINCT b.n … ORDER BY n DESC LIMIT 5`                      | 113      | 164k                               |                          |
+| cB16 `WITH collect(n.k) AS ks FOR k IN ks RETURN k, count(*)`      | 89       | 346k                               |                          |
+| cB3 `size(keys(n)), count(*)`                                      | 76       | 200k (an `Array` per vertex)       |                          |
+| the rest                                                           | under 85 | under 1k                           |                          |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11038 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change.

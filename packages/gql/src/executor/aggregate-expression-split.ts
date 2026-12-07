@@ -200,9 +200,13 @@ export const splitAggregateExpressions = (clauses: readonly Clause[]): readonly 
   // `MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN avg(c.n) + 1` read 1672 ms against `avg(c.n)`'s fold.
   const walksAnEdge = m.patterns.some((p) => p.segments.length > 0);
 
+  // Item 3549: ONE wrapped aggregate is item 1197's route only UNGROUPED. With a group key nothing took it:
+  // `MATCH (n:P) RETURN n.k AS k, round(avg(n.n)) AS a` read 56-60 ms and 3.0M objects on the general path, against
+  // 12.7 for the bare `avg` on `groupedNodeAggregate`. Split, it is that rung plus a per-group `round`.
   if (
     !wrapped ||
-    (aggs.length < 2 && !(aggs.length === 1 && (loneCountStar(aggs[0]) || walksAnEdge)))
+    (aggs.length < 2 &&
+      !(aggs.length === 1 && (loneCountStar(aggs[0]) || walksAnEdge || keys.length > 0)))
   ) {
     return clauses;
   }

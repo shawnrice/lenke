@@ -313,4 +313,37 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
 
     expect(splitAggregateExpressions(clauses)).toBe(clauses);
   });
+
+  test('item 3549: a LONE wrapped aggregate UNDER A GROUP KEY on a node scan is split, and answers the same', () => {
+    const bag = (text: string): string[] =>
+      [...query(g, text)].map((r) => JSON.stringify(r)).sort();
+
+    for (const [text, oracle] of [
+      [
+        'MATCH (a:P) RETURN a.k AS k, round(avg(a.n)) AS m',
+        `MATCH (a:P) RETURN a.k AS k, round(avg(a.n))${PAD} AS m`,
+      ],
+      [
+        'MATCH (a:P) RETURN round(max(a.n)) AS m, a.k AS k',
+        `MATCH (a:P) RETURN round(max(a.n))${PAD} AS m, a.k AS k`,
+      ],
+      [
+        'MATCH (a:Q) WHERE a.n > 4 RETURN a.k AS k, sum(a.n) * 2 AS d',
+        `MATCH (a:Q) WHERE a.n > 4 RETURN a.k AS k, sum(a.n) * 2${PAD} AS d`,
+      ],
+      [
+        'MATCH (a:P) RETURN a.k AS k, avg(a.n) + 0',
+        `MATCH (a:P) RETURN a.k AS k, avg(a.n) + 0${PAD}`,
+      ],
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(splitAggregateExpressions(clauses)).not.toBe(clauses);
+      const oracleClauses = clausesOf(oracle);
+
+      // The padded spelling leaves the whitelist, so the general path answers the oracle.
+      expect(splitAggregateExpressions(oracleClauses)).toBe(oracleClauses);
+      expect(bag(text)).toStrictEqual(bag(oracle));
+    }
+  });
 });
