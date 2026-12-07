@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { validPage } from './fixtures/validPage.js';
 import { query } from './index.js';
 
 // Item 1039: the REL-BOUND hop projection dropped its `ORDER BY` and any following `LIMIT`.
@@ -153,14 +154,20 @@ describe('TIE ORDER under a sort stays the engines-agree order (item 1039)', () 
     expect(inline).toEqual(clause);
   });
 
-  test('a LIMIT over tied rows takes the arrival-order prefix', () => {
-    expect(vals(g, 'MATCH ()-[e:T]->() RETURN e.t AS a ORDER BY e.w DESC LIMIT 5')).toEqual([
-      'x1',
-      'x21',
-      'x41',
-      'x61',
-      'x81',
-    ]);
+  // Item 3581: WHICH tied rows a `LIMIT` keeps is no longer contracted (CLAUDE.md, 2026-11-22: an equal-key group under
+  // a sort is a multiset). This pinned the general path's vertex-driven prefix (`x1, x21, x41, x61, x81`); the edge page
+  // now answers this spelling and walks the type's bucket (`x1, x3, x5, …`). Both are valid pages, which is what is
+  // asserted. The unwindowed orders above are untouched, and the index guard below is not reached by this spelling.
+  test('a LIMIT over tied rows takes a valid page of the top tie group', () => {
+    const text = 'MATCH ()-[e:T]->() RETURN e.t AS a ORDER BY e.w DESC LIMIT 5';
+
+    expect(
+      validPage(
+        (q) => [...query(g, q)],
+        text,
+        text.replace(' RETURN ', ' WITH e, abs(1) AS one RETURN '),
+      ),
+    ).toBe('ok');
   });
 });
 

@@ -631,6 +631,8 @@ export const elementColumn = (variable: string): string => `\u0000element:${vari
 export const elementPropSorts = (
   ret: Extract<Clause, { kind: 'return' }>,
   cols: readonly string[],
+  /** Item 3581: `outputColumnSorts`' own `everyRowEvaluated`, passed to the twin (a caller's can-raise proof). */
+  everyRowEvaluated = false,
 ): SortPlan | null => {
   const keys = ret.projection.orderBy;
   const { items } = ret.projection;
@@ -648,6 +650,7 @@ export const elementPropSorts = (
       },
     },
     cols,
+    everyRowEvaluated,
   );
 
   if (twin === null || twin === undefined) {

@@ -8,7 +8,13 @@ import { cannotFault, freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { rankKeysOf, topPositions } from './indexed-page.js';
-import { elementColumn, outputColumnSorts, sortableColumn, sortedRows } from './ordered-rows.js';
+import {
+  elementColumn,
+  elementPropSorts,
+  outputColumnSorts,
+  sortableColumn,
+  sortedRows,
+} from './ordered-rows.js';
 import { projectRow } from './rows.js';
 import { compareSort } from './values.js';
 
@@ -164,11 +170,19 @@ export const detectEdgePage = (
 
   // Item 3580: `outputColumnSorts` repeats the can-raise check through `cannotFault` alone; its third argument hands
   // it this rung's proof (`safeItems`) instead, so the two gates read one definition.
-  const plan = outputColumnSorts(ret, projection.items.map(sortableColumn), safeItems);
+  const names = projection.items.map(sortableColumn);
+  // Item 3581: a sort key over an UNPROJECTED property of the relationship (`RETURN element_id(e) ORDER BY e.w`) is
+  // `elementPropSorts`' HIDDEN key (item 3111), read off the walked edge; asked only when the output-column plan declines.
+  const columnPlan = outputColumnSorts(ret, names, safeItems);
+  const plan = columnPlan === null ? elementPropSorts(ret, names, safeItems) : columnPlan;
 
   if (plan === null || plan?.limit === undefined || plan.page !== undefined) {
     return null;
   }
+
+  // A hidden key is absent from the projected rows, so `sortedRows` cannot re-sort on it: the ranked winners are sliced
+  // here instead, as `hiddenKeyPage` does (`topPositions` returns them best first).
+  const hidden = plan.sorts.some((sort) => sort.from !== undefined);
 
   const keyFns = rankKeysOf(proj, plan.sorts, elementColumn(hop.relVar));
 
@@ -179,7 +193,7 @@ export const detectEdgePage = (
   const cap = plan.skip + plan.limit;
   const { sorts } = plan;
 
-  return sortedRows((graph: Graph, params: Params): Row[] => {
+  const page = (graph: Graph, params: Params): Row[] => {
     edgePageRuns += 1;
 
     const binding = new Map<string, unknown>();
@@ -215,5 +229,9 @@ export const detectEdgePage = (
 
       return projectRow(proj, binding, params, graph);
     });
-  }, plan);
+  };
+
+  return hidden
+    ? (graph: Graph, params: Params) => page(graph, params).slice(plan.skip)
+    : sortedRows(page, plan);
 };

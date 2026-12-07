@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3581: SHIPPED (~2.2-2.9x, MEMORY 1.2-2.4M -> ~390 objects, TS GQL; census cC8 as written) — the edge page (`detectEdgePage`) sorts by an UNPROJECTED property of its relationship. When `outputColumnSorts` declines, it asks `elementPropSorts` (item 3111) for a HIDDEN key read off the walked edge, and slices its ranked winners itself, as `hiddenKeyPage` does (`sortedRows` cannot re-sort on a key the rows do not carry). Census cC8 `MATCH ()-[e:E]->() RETURN element_id(e) AS i ORDER BY e.w DESC LIMIT 5` 232.7-233.7 ms -> 79.5-86.5 (2,400,410 -> 396 objects); cCz2 `RETURN e.w ORDER BY e.x LIMIT 5` 182.8-190.3 -> 81.6 (1,200,398 -> 389)
+
+### THE CHANGE
+
+- `elementPropSorts` gains an optional `everyRowEvaluated`, passed to its twin `outputColumnSorts` call (default
+  `false`, so `hiddenKeyPage` is unchanged). That carries item 3580's `element_id(e)` proof into the hidden-key plan.
+- The output-column plan is asked FIRST, unchanged. The hidden-key plan is asked only when it declines.
+
+### THE PIN THAT MOVED (a POSITIONAL tie pin, retired by the 2026-11-22 contract)
+
+`rel-hop-order.test.ts` (item 1039) pinned `MATCH ()-[e:T]->() RETURN e.t AS a ORDER BY e.w DESC LIMIT 5` to the
+general path's vertex-driven prefix of the top tie group (`x1, x21, x41, x61, x81`). The edge page now answers that
+spelling and walks the type's bucket (`x1, x3, x5, x7, x9`), another valid page of the same group.
+
+CLAUDE.md's 2026-11-22 ruling makes an equal-key group under a sort a multiset, and says tests pinning walk order
+through a tie pin IMPLEMENTATION behaviour. That one test now asserts a valid page through `validPage`.
+
+The file's other tests are UNTOUCHED: the no-`LIMIT` orders, and the `sortedQuery` index guard, which this spelling
+(no `WHERE`) does not reach.
+
+### TEETH (`edge-page-hidden-key.test.ts`, 6 tests)
+
+Six pages are judged by `validPage` against the `WITH a, e, b, abs(1) AS one` oracle, each with the route:
+
+- an `element_id` item with a hidden DESC key;
+- a property item with a hidden key;
+- two hidden keys with `SKIP`;
+- a hidden key then a column key;
+- a start label;
+- an incoming hop with `SKIP`.
+
+| Mutant                                                             | Failures |
+| ------------------------------------------------------------------ | -------- |
+| skip ignored on the hidden path                                    | 2        |
+| hidden plans re-sorted through `sortedRows`                        | 1        |
+| the fallback disabled                                              | 6        |
+| the `everyRowEvaluated` pass-through dropped in `elementPropSorts` | 3        |
+
+MEASURED one census row per process, two rounds alternated, load ~3-4.4. The arm was asserted in Python. The cA4
+control was flat: 91.4-98.4 / 98.6-99.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11101 / 0 (after the pin update); gremlin 10969 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3580: SHIPPED (~2x, MEMORY 2.4M -> 404 objects, TS GQL; census cC8's half) — the edge page (`detectEdgePage`, item 3538) admits `element_id(<the relationship variable>)` among its projected items. Census cCz1 `MATCH ()-[e:E]->() RETURN element_id(e) AS i, e.w AS w ORDER BY w DESC LIMIT 5` 225.3-240.6 ms -> 101.3-120.6 (2,400,410 -> 404 objects); a valid page under the tie contract
 
 ### WHY IT DECLINED, TWICE OVER
@@ -134195,7 +134239,7 @@ its own.
 MEASURED one census row per process, two rounds alternated, load ~4.9-7.2 (the gain is ~2x, far outside noise). The
 arm was asserted in Python. The cA4 control was flat: 100.2-103.2 / 99.5-105.6.
 
-OPEN: cC8 as WRITTEN, `… RETURN element_id(e) AS i ORDER BY e.w DESC LIMIT 5`, still declines: 213-275 ms both arms.
+~~OPEN~~ TAKEN item 3581: cC8 as WRITTEN, `… RETURN element_id(e) AS i ORDER BY e.w DESC LIMIT 5`, still declines: 213-275 ms both arms.
 Its sort key `e.w` is not a projected column, and `outputColumnSorts` keys sorts by output column. A sort key
 over an unprojected property of the relationship is the next gate.
 
