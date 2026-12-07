@@ -1,0 +1,155 @@
+import type { Edge, Graph } from '@lenke/core';
+
+import type { Clause } from '../ast.js';
+import { twoClauseReturn } from './clause-shape.js';
+import type { CClause, Params, Row } from './core.js';
+import { freePredicateVars } from './expr-analysis.js';
+import type { RowsFn } from './hop-projection.js';
+import { plainNode } from './hop-sides.js';
+import { rankKeysOf, topPositions } from './indexed-page.js';
+import { elementColumn, outputColumnSorts, sortableColumn, sortedRows } from './ordered-rows.js';
+import { projectRow } from './rows.js';
+import { compareSort } from './values.js';
+
+let edgePageRuns = 0;
+
+/** How many times the edge page ran: a test's machine-independent evidence of the route (item 3538). */
+export const edgePageRunsForTest = (): number => edgePageRuns;
+
+/**
+ * `(a)-[e:T]->(b)` (or `<-`) with free, unlabelled, distinct ends: each `T` edge is exactly one match. The
+ * same-variable test is a SURVIVOR by item 1016's rule: a rewrite pass already turns `(a)-[e]->(a)` into an equality
+ * `WHERE`, which `m.where` declines, so removing it changes no answer today. It stays because it costs one comparison
+ * at compile and guards against that pass moving.
+ */
+const typedEdgeOf = (m: Clause): { type: string; relVar: string } | null => {
+  if (m.kind !== 'match' || m.optional || m.where !== undefined || m.patterns.length !== 1) {
+    return null;
+  }
+
+  const [pattern] = m.patterns;
+  const { start } = pattern;
+  const [segment] = pattern.segments;
+
+  if (
+    pattern.segments.length !== 1 ||
+    pattern.pathVar !== undefined ||
+    (pattern.selector ?? 'walk') !== 'walk' ||
+    (pattern.mode !== undefined && pattern.mode !== 'trail' && pattern.mode !== 'walk')
+  ) {
+    return null;
+  }
+
+  const { rel, node: far, unitRest, hopFrom, hopTo } = segment;
+
+  if (
+    (unitRest?.length ?? 0) !== 0 ||
+    hopFrom !== undefined ||
+    hopTo !== undefined ||
+    rel.quantifier !== undefined ||
+    rel.variable === undefined ||
+    (rel.properties?.length ?? 0) !== 0 ||
+    rel.where !== undefined ||
+    (rel.direction !== 'out' && rel.direction !== 'in') ||
+    rel.label?.kind !== 'label' ||
+    !plainNode(start) ||
+    !plainNode(far) ||
+    start.label !== undefined ||
+    far.label !== undefined ||
+    (start.variable !== undefined && start.variable === far.variable)
+  ) {
+    return null;
+  }
+
+  return { type: rel.label.name, relVar: rel.variable };
+};
+
+/**
+ * Item 3538: `MATCH (a)-[e:T]->(b) RETURN <e only> ORDER BY … LIMIT n`, an edge-only PAGE over one type's edge
+ * bucket. Each sort key is read once per edge into one array per key, item 3526's `topPositions` ranks the positions,
+ * and only the winners are projected; `sortedRows` applies the window. The general hop projection built a row per
+ * edge: census cA4 `MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 5` read 175 ms and 2.4M objects at
+ * 1.2M edges, in EITHER direction. Declines unless the projection cannot fault (so skipping a loser's projection is
+ * unobservable), every item reads only `e`, and every sort key is an output column or a property of `e`.
+ */
+export const detectEdgePage = (
+  clauses: readonly Clause[],
+  compiled: readonly CClause[],
+): RowsFn | null => {
+  const twoClause = twoClauseReturn(clauses, compiled);
+
+  if (twoClause === null) {
+    return null;
+  }
+
+  const { first: m, ret, cret } = twoClause;
+  const hop = typedEdgeOf(m);
+  const { projection } = ret;
+  const proj = cret.projection;
+
+  if (
+    hop === null ||
+    projection.distinct ||
+    projection.star ||
+    proj.aggregating ||
+    !proj.cannotFault ||
+    projection.groupBy !== undefined ||
+    (projection.orderBy?.length ?? 0) === 0 ||
+    projection.items.some(({ expr }) => [...freePredicateVars(expr)].some((v) => v !== hop.relVar))
+  ) {
+    return null;
+  }
+
+  const plan = outputColumnSorts(ret, projection.items.map(sortableColumn));
+
+  if (plan === null || plan?.limit === undefined || plan.page !== undefined) {
+    return null;
+  }
+
+  const keyFns = rankKeysOf(proj, plan.sorts, elementColumn(hop.relVar));
+
+  if (keyFns === null) {
+    return null;
+  }
+
+  const cap = plan.skip + plan.limit;
+  const { sorts } = plan;
+
+  return sortedRows((graph: Graph, params: Params): Row[] => {
+    edgePageRuns += 1;
+
+    const binding = new Map<string, unknown>();
+    const env = { binding, params, graph };
+    const cols: unknown[][] = keyFns.map(() => []);
+    const at: Edge[] = [];
+
+    for (const edge of graph.edgesByLabel.get(hop.type) ?? []) {
+      binding.set(hop.relVar, edge);
+
+      for (let c = 0; c < keyFns.length; c += 1) {
+        cols[c].push(keyFns[c](env, edge as never));
+      }
+
+      at.push(edge);
+    }
+
+    const less = (x: number, y: number): boolean => {
+      for (let c = 0; c < sorts.length; c += 1) {
+        const s = sorts[c];
+        const d = compareSort(cols[c][x], cols[c][y], s.descending, s.nullsFirst);
+
+        if (d !== 0) {
+          return d < 0;
+        }
+      }
+
+      return x < y;
+    };
+
+    return topPositions(at.length, cap, less).map((p) => {
+      binding.set(hop.relVar, at[p]);
+
+      return projectRow(proj, binding, params, graph);
+    });
+  }, plan);
+};

@@ -134151,6 +134151,84 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3538: FIXED A TS-ONLY WRONG ANSWER + SHIPPED (edge page ~1.6-2.9x, MEMORY 2.4M -> ~395 objects, TS GQL) — (1) an undirected one-hop that READ its edge returned a NULL per row: `MATCH ()-[e:E]-() RETURN e.n` (sorted or not, paged or not) went to `undirectedHopWalk`, which never binds the edge, because the `both` branch of `detectHopProjection` declined only a carried rel predicate (`relPred`) and not a projected item or a carried `WHERE` that reads the edge. Native answered; the untyped `-[e]-` spelling answered. It now declines on `readsEdge` (`hop-sides.ts`) and takes the general path. (2) Census cA4, an edge-only PAGE over one type (`detectEdgePage`, new `edge-page.ts`, in the `hopProjection` slot ahead of the general hop projection): `MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 5` 156-163 ms -> 98-103 (2,400,373 -> 394 objects) and its ascending twin 169-174 -> 102-104, at 1.2M edges; the `F` type (400k edges) 76 -> 26-27 (850k -> 395); the same pages
+
+### THE WRONG ANSWER, AND WHY NOTHING SAW IT
+
+Found by this item's own decline test: an undirected edge page was meant to show that the rung declines and the
+general path still answers like its `WITH e, abs(1) AS one` oracle. It did not. The answer was seven nulls against
+159, 159, 158, …, and the same on the arm without this item's rung.
+
+It shipped with item 480 (`f447d349`, the undirected walk). Item 1431's single-pass edge loop and the two-pass walk
+both bind only the start and the far end. `relPred` was declined (`4fe7bdef`); `itemsReadRel` and `carried.needsRel`
+were not.
+
+Neither differential fuzzer generates a TYPED undirected hop with a rel-reading projection, which is the
+`where-the-cross-engine-bugs-live` pattern again. `undirected-edge-read-parity.test.ts` (native, 5 cases, multiset)
+now compares the two engines on it:
+
+- on the old guard, TS gave a null per row where native gave 10, 10, 20, 20, 30, 40, 40;
+- on the new guard, 5 / 0.
+
+### THE COST OF THE FIX (OPEN, the next target)
+
+The fixed shape now runs on the general path. `MATCH ()-[e:F]-() RETURN e.w AS w ORDER BY w DESC LIMIT 5` went from
+44 ms (WRONG) to 528 ms (right, 15.4M objects). OPEN: a REL-BOUND undirected walk. In item 1431's edge pass the edge
+is in hand, so binding it is one `set` per row.
+
+### THE EDGE PAGE
+
+Each sort key is read once per edge of the type's bucket into one array per key. Item 3526's `topPositions` ranks the
+positions, only the winners are projected, and `sortedRows` applies the window.
+
+It declines:
+
+- labelled or constrained ends, and an end variable repeated;
+- an undirected or quantified hop, a non-walk/trail mode, a selector, a path variable, a `WHERE`;
+- an item reading anything but `e`;
+- a projection that can fault, a non-output sort key, and a parameterized page.
+
+A multi-label edge sits in each of its label buckets once, so a page over one type sees it once.
+
+Time is 1.6x, not more: the per-edge key read and two pushes remain (`max(e.w)`, which needs no rank, reads 47 ms).
+
+### TEETH
+
+`edge-page.test.ts` (10 tests): eight pages are checked by `validPage` against a `WITH e, abs(1) AS one` oracle.
+They cover both directions, two keys, `<-`, `NULLS FIRST`, a string key with `SKIP`, an over-large limit, and an
+absent type. The fixture has self-loops, a multi-label edge, nulls and missing keys. Also covered: a route pin
+(`edgePageRunsForTest`) with five declines, and the declined shapes answering like their oracles.
+
+`undirected-edge-read.test.ts` (8 tests): five unsorted spellings as multisets with no null, and three pages by
+`validPage`.
+
+| Mutant                                 | Failures     |
+| -------------------------------------- | ------------ |
+| the fix reverted (`relPred` only)      | 7 of 8       |
+| edge page: undirected admitted         | 2            |
+| edge page: labelled start admitted     | 1            |
+| edge page: the cap ignoring `SKIP`     | 1            |
+| edge page: `descending` ignored        | 3            |
+| edge page: same-variable ends admitted | 0 (SURVIVOR) |
+
+The survivor is item 1016's rule, documented in the code: a rewrite pass already turns `(a)-[e]->(a)` into an
+equality `WHERE`, which `m.where` declines. The guard stays as one compile-time comparison.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~3.0; arms asserted by `grep -c detectEdgePage` / `readsEdge`)
+
+`UND` is the fixed shape, and `ctl` is a vertex page.
+
+```text
+            cA4 (ms / objects)    ASC                 F                  UND                       ctl
+    PRE   155.9 / 2,400,373     169.1 / 2,400,375   76.0 / 850,378     44.2 / 1,600,370 (NULLS)  12.3 / 421
+    POST  102.8 /       394     102.0 /       395   26.7 /     395    528.0 / 15,400,470         14.6 / 421
+    PRE   162.9 / 2,400,373     174.4 / 2,400,376   76.1 / 850,379     44.8 / 1,600,369 (NULLS)  14.1 / 421
+    POST   97.9 /       394     103.9 /       395   26.1 /     395    527.5 / 15,400,470         12.7 / 418
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10965 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0, plus the new parity file 5 / 0. No Rust change.
+
 ## Item 3537: SHIPPED (~65-80x, MEMORY 18M -> ~400 objects, TS GQL) + GQL census batch cA — a far-only PAGE over a quantified hop of depth <= 3 (`detectVarLengthFarPage`, `var-length-grouped.ts`, in the `hopProjection` slot ahead of the general hop projection) ranks item 2984's exact per-far-vertex path multiplicities (`endCounts`, TRAIL corrections included) with item 3526's `indexedPage`, projecting only the winners. Census cA13 `MATCH (a:Q)-[:E]->{1,2}(b) RETURN b.n AS x ORDER BY x DESC LIMIT 5` 1,609-1,640 ms -> 24-25 (~18M -> ~400 objects), and its ascending twin 1,637-1,660 -> 20-21, at 200,000 vertices / fanout 8; the same pages. Also: census bZ7 respelled (`AS x`, item 3528's alias-shadowing artifact)
 
 ### WHAT IT WAS
@@ -134204,17 +134282,17 @@ it returns, so skipping a loser's projection is unobservable. The gate stays as 
 
 ### CENSUS BATCH cA (`ONLY=cA`, first read; pages in BOTH directions, item 3534's lesson)
 
-| Row                                                   | ms       | objects                                    |                        |
-| ----------------------------------------------------- | -------- | ------------------------------------------ | ---------------------- |
-| cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here             |
-| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                   |
-| cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | OPEN                   |
-| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | OPEN                   |
-| cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | OPEN                   |
-| cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                        |
-| cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                        |
-| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | OPEN (closure capture) |
-| the rest                                              | under 47 | under 2k                                   |                        |
+| Row                                                   | ms       | objects                                    |                          |
+| ----------------------------------------------------- | -------- | ------------------------------------------ | ------------------------ |
+| cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here               |
+| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                     |
+| cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | ~~OPEN~~ TAKEN item 3538 |
+| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | OPEN                     |
+| cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | OPEN                     |
+| cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                          |
+| cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                          |
+| cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | OPEN (closure capture)   |
+| the rest                                              | under 47 | under 2k                                   |                          |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10947 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.

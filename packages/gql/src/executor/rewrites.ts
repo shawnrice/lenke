@@ -118,6 +118,7 @@ import {
 } from './edge-filtered-grouped-count.js';
 import { detectEdgeHopAggregate } from './edge-hop-aggregate.js';
 import { detectEdgeKeyGroupedCount, detectEndKeyedEdgeAggregate } from './edge-key-grouped.js';
+import { detectEdgePage } from './edge-page.js';
 import { detectEdgePairCompareCount } from './edge-pair-compare.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
@@ -4845,7 +4846,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     hopProjection: orRows(
       detectHop1LevelPage(fast, clauses),
       // Item 3537: a page over a quantified hop, ahead of the general hop projection.
-      orRows(detectVarLengthFarPage(fast, clauses), detectHopProjection(fast, clauses)),
+      orRows(
+        detectVarLengthFarPage(fast, clauses),
+        // Item 3538: an edge-only page over one type's edge bucket.
+        orRows(detectEdgePage(fast, clauses), detectHopProjection(fast, clauses)),
+      ),
     ),
     // Item 3049: a two-hop `RETURN DISTINCT <start key>, <far key>` takes the per-middle pair rung, not the per-walk
     // projection (3.8 s -> see CLOSED.md); `hop2Projection` keeps every other shape.

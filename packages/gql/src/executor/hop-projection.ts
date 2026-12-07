@@ -38,7 +38,7 @@ import {
   truthCannotRaise,
 } from './expr-analysis.js';
 import { primedEndpointExtremum, withPrimedEndpointExtremum } from './hop-endpoint-extremum.js';
-import { plainNode, plainRel } from './hop-sides.js';
+import { plainNode, plainRel, readsEdge } from './hop-sides.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { farEndSeeksNarrower, reversePath, reverseRawPath } from './matching.js';
 import { indexCandidates, seekedSeeds } from './matching.js';
@@ -2821,7 +2821,10 @@ export const detectHopProjection = (
   if (rel.direction === 'both') {
     // `undirectedHopWalk` has no rel-bound form, so a carried rel constraint must decline here
     // rather than be dropped — a dropped predicate is a wrong answer, not a slow one.
-    if (relPred !== undefined) {
+    // ITEM 3538: and so must a projected item or a carried `WHERE` that READS the edge. Only
+    // `relPred` declined, so `MATCH ()-[e:E]-() RETURN e.n` read an UNBOUND `e` and returned a null
+    // per row (sorted or not), while the untyped spelling and native answered.
+    if (readsEdge({ relPred, itemsReadRel, needsRel: carried.needsRel })) {
       return null;
     }
 
