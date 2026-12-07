@@ -134151,6 +134151,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3509: SHIPPED (MEMORY ~33% / ~63% fewer objects, time flat, TS Gremlin) + REFUTED a two-hop arm — item 1091's `bothChainCount` iterates its per-level frontier `Map` by KEYS, not `[v, m]` entries. Census AZ14 `hasLabel(Q).both().both().count()` 400,606 -> 267,281 objects per query (202-209 ms either way), and three `both` hops 1.43M -> 534k (628-639 ms either way), at 200,000 vertices / fanout 8; identical counts
+
+### WHAT THE PRICING FOUND
+
+A labelled start with `both` hops reads 203 ms at two hops and 643 at three. `out().out()` reads 7.5, and an
+UNLABELLED `both().both()` has item 1091's closed form (0 ms). The profile put the time in `bothChainCount`'s map
+walk, the arm every filtered source takes.
+
+### THE REFUTED ARM (do not re-attempt without a per-vertex degree memo)
+
+The first cut gave a FILTERED two-hop chain an arm with no frontier map: each passing start adding, per first-hop
+traversal, the second hop's departure degree at the far end. It cut AZ14's objects 3x and made it SLOWER, 205 ->
+360-375 ms. It recomputes a far vertex's degree (two box lookups in `chainDegree`) once per EDGE reaching it, where
+the map walk computes it once per distinct vertex.
+
+It came out. The note is in the code. The asymmetric test written for it stays: a start whose `both` hop reaches a
+vertex with out-degree 3 and in-degree 1, and one reached through the in box, checked by hand (4 and 1) and against
+the forced decline for `both().out()` and `both().in()`.
+
+### THE CHANGE KEPT
+
+The walk's two `for (const [v, m] of cur)` loops read `cur.keys()` with a `get`. That is item 3040 / 3490's finding: an
+entry array per element. `passesRest` is the start-filter test, moved out of the loop.
+
+### TEETH (`both-chain-count.test.ts`, 11 tests; 1 new)
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the walk weight dropped in the keys loop | 5        |
+
+The asymmetric two-hop test was added in this item.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.9-7; the arm asserted by `grep -c "Item 3509"`)
+
+```text
+              AZ14 (ms / objects)    THREE (both x3)          ctl (out().out())
+    PRE     208.5 / 400,606        638.8 / 1,426,271        7.5 / 67,283
+    POST    201.8 / 267,281        633.7 /   533,982        7.9 / 67,283
+    PRE     202.8 / 400,606        633.0 / 1,430,491        7.6 / 67,282
+    POST    208.8 / 267,281        628.6 /   533,982        7.6 / 67,282
+
+    the refuted arm, for the record:  AZ14 POST 359.8 / 375.4 with 133,920 objects
+```
+
+OPEN: AZ14's time. A labelled both-chain is a dense weighted walk, as `out` chains already are (item 3347's
+`denseWeights` takes `both`). Routing `bothChainCount`'s filtered source through it is the lever to price next.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10432 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3508: SHIPPED (~18x, TS Gremlin; an EQUIVALENT-SPELLING gap) + Gremlin census batch AZ — a step-level `desc` (`order({ desc: true }).by(k)`) is written into each `by` WITHOUT its own direction and dropped (`normalizeOrderDescIntoBys`, innermost in `normalizePlanForRun`). Census AZ10 `out().order({ desc: true }).by(n).limit(10).values(n)` 329-344 ms -> 18.6, level with `order().by(n, Order.desc)` (18-19), at 200,000 vertices / fanout 8; the same rows in the same order. Census batch AZ opened (`ONLY=AZ`)
 
 ### WHY IT IS THE SAME SORT

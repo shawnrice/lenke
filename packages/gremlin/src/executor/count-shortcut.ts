@@ -2255,21 +2255,14 @@ const bothChainCount = (
   // finish with a degree sum. ONE implementation for every remaining depth: a `both` chain was
   // 6.2 s and 48 s before this, so there is nothing to gain from the extra two-hop arm
   // `hopChainCount` keeps, and a second copy of the walk is a second thing to get wrong.
+  // Item 3509 TRIED a two-hop arm here with no frontier map (each passing start adding, per first-hop traversal, the
+  // second hop's departure degree at the far end). It cut AZ14 `hasLabel(Q).both().both().count()`'s objects 3x and
+  // made it SLOWER, 205 -> 360-375 ms: it recomputes a far vertex's degree (two box lookups) once per EDGE reaching it,
+  // where the map walk below computes it once per distinct vertex. Do not re-attempt without a per-vertex degree memo.
   let cur = new Map<Vertex, number>();
 
   for (const v of source) {
-    let ok = true;
-
-    for (let i = 0; i < rest.length && ok; i += 1) {
-      const step = rest[i];
-
-      ok =
-        step.kind === 'hasLabel'
-          ? hasAnyLabel(v.labelSet, step.labels)
-          : matches(step.pred, v.properties[step.key]);
-    }
-
-    if (ok) {
+    if (passesRest(v, rest)) {
       cur.set(v, 1);
     }
   }
@@ -2278,7 +2271,9 @@ const bothChainCount = (
     const hop = hops[h];
     const next = new Map<Vertex, number>();
 
-    for (const [v, m] of cur) {
+    // Item 3509: by KEYS, not `[v, m]` entries (an array per element, item 3040).
+    for (const v of cur.keys()) {
+      const m = cur.get(v)!;
       // `undefined` for a direction this hop does not take, so `out` and `in` walk one box and
       // `both` walks two — and a self-loop, sitting in both, is pushed twice.
       const from = hop.kind === 'in' ? undefined : v.adjFrom;
@@ -2307,11 +2302,27 @@ const bothChainCount = (
   const lastHop = hops[hops.length - 1];
   let total = 0;
 
-  for (const [v, m] of cur) {
-    total += m * chainDegree(v, lastHop, false);
+  for (const v of cur.keys()) {
+    total += cur.get(v)! * chainDegree(v, lastHop, false);
   }
 
   return total;
+};
+
+/** Item 3509: does `v` pass every filter after the seeded label (the walk's own start test)? */
+const passesRest = (v: Vertex, rest: readonly VertexFilter[]): boolean => {
+  for (const step of rest) {
+    const ok =
+      step.kind === 'hasLabel'
+        ? hasAnyLabel(v.labelSet, step.labels)
+        : matches(step.pred, v.properties[step.key]);
+
+    if (!ok) {
+      return false;
+    }
+  }
+
+  return true;
 };
 
 /**

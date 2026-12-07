@@ -238,3 +238,48 @@ describe('what the both chain must still decline', () => {
     }
   });
 });
+
+describe('item 3509: a FILTERED two-hop both chain, from per-start departure degrees', () => {
+  // `q` (Q) -> x; x -> y1, y2, y3 (x: out-degree 3, in-degree 1); z -> q (so q's IN box is walked too); z has one
+  // out-edge and no in-edge. A second hop's DEPARTURE degree differs from its ARRIVAL degree at both x and z.
+  const asym = (): Graph => {
+    const g = new Graph();
+    const v = (id: string, label: string) => g.addVertex({ id, labels: [label], properties: {} });
+    const [q, x, y1, y2, y3, z] = [
+      v('q', 'Q'),
+      v('x', 'P'),
+      v('y1', 'P'),
+      v('y2', 'P'),
+      v('y3', 'P'),
+      v('z', 'P'),
+    ];
+    let e = 0;
+    const edge = (from: typeof q, to: typeof q) => {
+      e += 1;
+      g.addEdge({ id: `e${e}`, labels: ['T'], from, to, properties: {} });
+    };
+
+    edge(q, x);
+    edge(x, y1);
+    edge(x, y2);
+    edge(x, y3);
+    edge(z, q);
+
+    return g;
+  };
+
+  test('hasLabel(Q).both().out() is 3 + 1 and both().in() is 1 + 0, as the forced decline counts them', () => {
+    const g = asym();
+
+    // From q, `both` reaches x (out box) and z (in box); `out` departs x 3 ways and z 1 way; `in` departs x 1 way
+    // (from q) and z 0 ways.
+    expect(n(g, V(), hasLabel('Q'), both('T'), out('T'), count())).toBe(4);
+    expect(n(g, V(), hasLabel('Q'), both('T'), in_('T'), count())).toBe(1);
+    expect(n(g, V(), hasLabel('Q'), both('T'), out('T'), count())).toBe(
+      n(g, V(), hasLabel('Q'), both('T'), out('T'), identity(), count()),
+    );
+    expect(n(g, V(), hasLabel('Q'), both('T'), in_('T'), count())).toBe(
+      n(g, V(), hasLabel('Q'), both('T'), in_('T'), identity(), count()),
+    );
+  });
+});
