@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3553: SHIPPED (~2x, MEMORY 526k -> ~1k objects, TS Gremlin) + Gremlin census batch BC — the edge-filtered hop walk (`edge-filtered-hop-values.ts`) offers a CURSOR (item 2900's protocol) over item 2016's flat edge array when the second-ask policy has chosen the flat arm (`spec.flat`). `tallyProjectedGroupCount` prefers a cursor, and finding none it iterated the lazy BUCKET walk: one `Set` iterator per vertex on every repeated run. Census BC20 `V().outE(E).has(w, 4).inV().values(k).groupCount()` 174-175 ms -> 83-88 (526k -> 1,034 objects) at 200,000 vertices / 1.6M edges; the same map, in the same key order. A first run (no flat array yet) is unchanged: the second-ask policy stands
+
+### WHY THE ORDER IS THE SAME
+
+`edgeFlatFor` builds the array bucket by bucket in `graph.vertices` order, which is that module's whole correctness
+argument, so a linear pass over it reproduces the bucket walk's value sequence. `groupCount`'s first-seen key order is
+observable (the Rust engine is compared ORDERED), and the tests check it.
+
+`next` returns 0 only when the array is exhausted: it keeps scanning past filtered edges until `buf` holds a value. A
+filter that rejects whole chunks therefore cannot end the walk early.
+
+### A TEST THAT CHECKED NOTHING, CAUGHT BY ITS MUTANTS
+
+The first draft compared `JSON.stringify(toArray(...))`. A `Map` serializes as `{}`, so every `groupCount` comparison
+was `[{}]` against `[{}]`, and all four mutants passed. A trace showed the cursor driving the tally, which ruled out a
+dead route. The replacer now writes a Map as its entry list, and the same four mutants each fail 2.
+
+The `fold` test does not reach the cursor: `fold` consumes `drain`, which already took the flat arm (the A/B shows
+`FOLD` flat). It stays as `drain` coverage, not cursor coverage.
+
+### TEETH (`edge-filtered-flat-cursor.test.ts`, 3 tests)
+
+Each is checked against an `identity()`-broken oracle on the bucket run and the flat runs, with `edgeFlatIsBuilt`
+confirming the arm. The fixture has 12,000 edges added out of target order, an interleaved second type, and vertices
+missing `k`. The first groupCount yields ~8,000 values, crossing `CURSOR_CHUNK`.
+
+| Mutant                                      | Failures |
+| ------------------------------------------- | -------- |
+| an edge skipped                             | 2        |
+| the edge filter ignored                     | 2        |
+| the walk ending at the first chunk boundary | 2        |
+| the drop rule ignored                       | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 7 after 3 warm-ups, two rounds, load ~2.5-2.8; the arm asserted by `grep -c flatCursor`)
+
+`SUM` and `FOLD` consume `drain` (already flat), and `ctl` is the walk's own `count`.
+
+```text
+            BC20 (ms / objects)    SUM              FOLD             ctl
+    PRE   173.8 / 526,065        108.2 / 968      81.7 / 891       36.8 / 996
+    POST   88.4 /   1,034        109.6 / 976      86.7 / 893       29.4 / 999
+    PRE   175.2 / 526,764        104.3 / 967      83.2 / 891       35.7 / 996
+    POST   83.1 /   1,034        104.7 / 977      78.6 / 895       37.3 / 999
+```
+
+### CENSUS BATCH BC (`ONLY=BC`, first read, 200,000 vertices / 1.6M edges)
+
+| Row                                                             | ms       | objects                    |            |
+| --------------------------------------------------------------- | -------- | -------------------------- | ---------- |
+| BC14 `hasLabel(Q).map(out().values(n).max()).sum()`             | 218      | 2.7M                       | OPEN       |
+| BC20 `outE().has(w, 4).inV().values(k).groupCount()`            | 165      | 256k (`Set Iterator` 200k) | TAKEN here |
+| BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | OPEN       |
+| BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | OPEN       |
+| BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | OPEN       |
+| BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |            |
+| BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | OPEN       |
+| BC16 `order().by(out().count(), desc).limit(5)`                 | 15       | 134k                       |            |
+| the rest                                                        | under 20 | under 2k                   |            |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10893 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3552: SHIPPED (~1.9-2.9x, MEMORY 6.4M / 7.4M -> 51k / 400k objects, TS GQL; census cB8) — item 3546's start-keyed `collect` rung (`start-keyed-collect.ts`) also takes `percentile_cont` / `percentile_disc` of the far end (a literal fraction, as `percentileFraction` requires), finished through the general path's own `aggregateOverValues` over the same non-null values. A percentile SORTS its values, so the walk order the rung keeps for `collect` does not matter here. Census cB8 `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, percentile_cont(b.n, 0.5)` 256-265 ms -> 87-139 (6.4M -> 51k objects); `percentile_disc(b.n, 0.9)` 254-255 -> 136; a start-NODE key `a.n`, `percentile_cont(b.n, 0.25)` 240-251 -> 98-102 (7.4M -> 400k); at 200,000 vertices / fanout 8; the same groups
 
 ### NOTES

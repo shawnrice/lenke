@@ -5,6 +5,7 @@ import { matches, specializePredicate } from '../predicates.js';
 import { edgeFlatFor } from './edge-flat.js';
 import type { HopValues, HopWalk } from './hop-values.js';
 import { seenBefore } from './second-ask.js';
+import { CURSOR_CHUNK } from './walk-cursor.js';
 
 /**
  * `V().outE(T).has(k, pred).inV().values(j)` — a hop with a predicate on the EDGE, which every
@@ -443,6 +444,43 @@ const walkCount = (graph: Graph, spec: WalkSpec): number => {
   return n;
 };
 
+/**
+ * Item 3553: a CURSOR over the flat edge array (item 2900's protocol), offered only when the second-ask policy already
+ * chose the flat arm (`spec.flat`). A fused consumer that prefers a cursor (`tallyProjectedGroupCount`) took the lazy
+ * BUCKET walk instead, one `Set` iterator per vertex on every repeated run: census BC20
+ * `V().outE(E).has(w, 4).inV().values(k).groupCount()` made 200,000 of them. The flat array is built in the bucket walk's
+ * exact order (`edge-flat.ts`), so the values arrive in the same sequence. `next` returns 0 only when exhausted: it keeps
+ * scanning past filtered edges until `buf` holds a value or the array ends.
+ */
+const flatCursor = (graph: Graph, spec: WalkSpec): ((buf: unknown[]) => number) => {
+  const { type, outward, edgeTest, pick, drops } = spec;
+  const flat = edgeFlatFor(graph, outward, type);
+  let at = 0;
+
+  return (buf) => {
+    let m = 0;
+
+    while (at < flat.length && m < CURSOR_CHUNK) {
+      const edge = flat[at];
+
+      at += 1;
+
+      if (!edgeTest(edge)) {
+        continue;
+      }
+
+      const value = pick(edge);
+
+      if (!drops || value !== undefined) {
+        buf[m] = value;
+        m += 1;
+      }
+    }
+
+    return m;
+  };
+};
+
 const walk = (graph: Graph, spec: WalkSpec): HopWalk => ({
   *[Symbol.iterator]() {
     const { type, outward, edgeTest, pick, drops } = spec;
@@ -487,6 +525,7 @@ const walk = (graph: Graph, spec: WalkSpec): HopWalk => ({
   // THE COUNTING FAST PATH (item 2063), read by `countProjectedWalk` when a residual is only a
   // `count()`. It never replaces the iterable or the drain — `hop-values.ts`'s rule.
   count: () => walkCount(graph, spec),
+  cursor: spec.flat ? () => flatCursor(graph, spec) : undefined,
   drain() {
     /*
      * THE ROUTE CHOICE IS MADE ONCE, HERE, OUTSIDE THE LOOP — not per vertex and not per edge.

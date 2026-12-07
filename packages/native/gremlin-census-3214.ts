@@ -111,6 +111,113 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3553: census batch BC (pages in BOTH directions, project / group / local shapes, degree-gated filters).
+  [
+    'BC1 hasLabel(Q).order().by(n, desc).limit(5).values(n)',
+    () => t(V(), hasLabel('Q'), order().by('n', Order.desc), limit(5), values('n')),
+  ],
+  [
+    'BC2 hasLabel(Q).order().by(n).limit(5).values(n)',
+    () => t(V(), hasLabel('Q'), order().by('n'), limit(5), values('n')),
+  ],
+  [
+    'BC3 out().order().by(n, desc).limit(5).values(n)',
+    () => t(V(), out('E'), order().by('n', Order.desc), limit(5), values('n')),
+  ],
+  [
+    'BC4 hasLabel(Q).project(n,d).by(n).by(out().count())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('n', 'd')
+          .by('n')
+          .by(t(out('E'), count())),
+      ),
+  ],
+  [
+    'BC5 project(n,d) ordered by d desc limit 5',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('n', 'd')
+          .by('n')
+          .by(t(out('E'), count())),
+        order().by(t(select('d')), Order.desc),
+        limit(5),
+      ),
+  ],
+  [
+    'BC6 group().by(k).by(values(n).sum())',
+    () =>
+      t(
+        V(),
+        group()
+          .by('k')
+          .by(t(values('n'), sum())),
+      ),
+  ],
+  ['BC7 group().by(k).by(count())', () => t(V(), group().by('k').by(t(count())))],
+  [
+    'BC8 hasLabel(Q).out().dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), dedupe(), count()),
+  ],
+  [
+    'BC9 hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)',
+    () => t(V(), hasLabel('Q'), outE('E'), order().by('w', Order.desc), limit(5), values('w')),
+  ],
+  ['BC10 hasLabel(Q).elementMap().limit(10)', () => t(V(), hasLabel('Q'), elementMap(), limit(10))],
+  [
+    'BC11 where(outE().count().is(gt(8))).count()',
+    () => t(V(), where(t(outE('E'), count(), is(gt(8)))), count()),
+  ],
+  [
+    'BC12 hasLabel(Q).out().values(k).dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), values('k'), dedupe(), count()),
+  ],
+  [
+    'BC13 has(k, within(1,2,3)).out().values(n).sum()',
+    () => t(V(), has('k', within(1, 2, 3)), out('E'), values('n'), sum()),
+  ],
+  [
+    'BC14 hasLabel(Q).map(out().values(n).max()).sum()',
+    () => t(V(), hasLabel('Q'), map(t(out('E'), values('n'), max())), sum()),
+  ],
+  [
+    'BC15 hasLabel(Q).out().has(k, lt(10)).values(n).mean()',
+    () => t(V(), hasLabel('Q'), out('E'), has('k', lt(10)), values('n'), mean()),
+  ],
+  [
+    'BC16 hasLabel(Q).order().by(out().count(), desc).limit(5).values(n)',
+    () =>
+      t(V(), hasLabel('Q'), order().by(t(out('E'), count()), Order.desc), limit(5), values('n')),
+  ],
+  [
+    'BC17 values(n).order().by(desc).limit(5)',
+    () => t(V(), values('n'), order().by(Order.desc), limit(5)),
+  ],
+  [
+    'BC18 hasLabel(Q).out().groupCount().by(k).unfold().order().by(values, desc).limit(5)',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        out('E'),
+        groupCount().by('k'),
+        unfold(),
+        order().by(Column.values, Order.desc),
+        limit(5),
+      ),
+  ],
+  [
+    'BC19 hasLabel(Q).local(out().values(n).fold()).limit(5)',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), fold())), limit(5)),
+  ],
+  [
+    'BC20 outE().has(w, 4).inV().values(k).groupCount()',
+    () => t(V(), outE('E'), has('w', 4), inV(), values('k'), groupCount()),
+  ],
   // Item 3508: census batch AZ (group by count / max, out-in dedups, value filters, degree-gated sums, local max sums,
   // edge filters into values, ordered pages, three-hop dedups, both-both counts, within seeds, repeat-both dedups).
   ['AZ1 out().out().groupCount().by(k)', () => t(V(), out('E'), out('E'), groupCount().by('k'))],
