@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3534: SHIPPED (MEMORY 67k-200k -> ~600 objects, ~1.1-1.5x faster, TS Gremlin; an ASC / DESC spelling gap) — the four bounded top-k heaps overwrite their ROOT in place when a candidate beats it (`topKProjectedWalk`, `streamTopByKey`, `streamTopByBys` with the keys copied into the root's own array, and `weightedProjectedTopK`), instead of allocating a fresh entry per replacement. Census BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` 67,299 -> 635-637 objects (1.8-2.6 ms -> 1.47); `V().values(n).order(desc).limit(5)` 200,567 -> 572 (8.0-8.4 -> 7.1); the ascending twin (`ctl`) flat at 633. A first lever, `orderStep` routing a one-`by`-with-direction to `streamTopByKey`, was REFUTED on the way
+
+### WHAT IT WAS: THE INPUT ORDER DECIDED THE ALLOCATIONS
+
+A replacement happens only when a candidate beats the root, the worst entry kept. Over values that ASCEND with arrival:
+
+- an ascending page replaces almost never (633 objects);
+- a DESCENDING page replaces on nearly every element, and each replacement built `{ key, at }`.
+
+So the two directions of one question cost 1 object against 1 per vertex. A heap entry is referenced only by the heap,
+so overwriting the root's fields is the same state.
+
+### THE REFUTED FIRST LEVER
+
+`orderStep` sent a capped one-`by` order WITH its own direction to `streamTopByKey` (the direction folded into its
+sign, as item 3131 does for `tail`). BB16 does not reach `orderStep`: item 3533's label-bucket scan answers it through
+`topKProjectedWalk`. On an unlabelled element page the change was faster (8.6 -> 7.0 ms) but ALLOCATED MORE (335k ->
+530k). It was reverted; the profile of the two directions then found the root replacement.
+
+### TEETH (`heap-root-in-place.test.ts`, 21 tests)
+
+Five pages are checked against an `identity()`-before-window oracle at limits 1, 3, 7 and 40, IN ORDER:
+
+- the value page;
+- a one directionless `by` (`neg` DESCENDS with arrival, so `streamTopByKey`'s root is replaced);
+- a one `by` with a direction;
+- two `by`s;
+- the weighted hop page.
+
+Keys repeat four times, so the arrival tiebreak decides which tied rows make each page (non-vacuity is checked).
+
+| Mutant                                           | Failures                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------ |
+| value page: key not updated                      | 4                                                                  |
+| value page: `at` not updated                     | 0: EQUIVALENT (it emits values; tied entries carry the same value) |
+| one-by: item not updated (after the `neg` shape) | 4                                                                  |
+| one-by: `at` not updated (after the `neg` shape) | 3                                                                  |
+| two-by: keys not copied                          | 8                                                                  |
+| two-by: item not updated                         | 8                                                                  |
+| weighted: value not updated                      | 4                                                                  |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 9 after 3 warm-ups, two rounds, load average ~1.4-2.3; the arm asserted by `grep -c "Item 3534"`)
+
+```text
+              BB16 (ms / objects)    VDESC (values desc page)   ctl (ascending BB16)
+    PRE     1.79 / 67,299          8.43 / 200,567             0.96 / 633
+    POST    1.47 /    637          7.16 /     572             1.01 / 633
+    PRE     2.61 / 67,299          8.00 / 200,567             1.05 / 633
+    POST    1.47 /    635          7.06 /     572             1.07 / 635
+```
+
+OPEN: a two-key ELEMENT page (`V().order().by(k, desc).by(n, desc).limit(5)`, 332k objects) and a hop value page
+(`out().values(n).order(desc).limit(5)`, 351k) still allocate per element elsewhere: the traverser stream, and the
+hop walk.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10921 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3533: SHIPPED (~1.4-5x on a selective label, MEMORY ~200k -> ~575 objects, TS Gremlin) — `V().hasLabel(L).values(k)` with ONE plain label scans the label's own BUCKET (`labelBucketValues`: a generator, `drain` and item 3532's cursor), and `scanValuesResidual` admits the three-step prefix. Its residuals ride the scan instead of the label-seeded traverser pipeline. This REVERSES item 1870's refusal for one label, re-measured by 1870's own selectivity sweep; a multi-label `hasLabel` stays refused. The labelled half of item 3531's priced lever
 
 ### WHY ITEM 1870'S REFUSAL NO LONGER APPLIES

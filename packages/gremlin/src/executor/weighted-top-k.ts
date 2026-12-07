@@ -173,7 +173,9 @@ export const weightedProjectedTopK = (
         i = parent;
       }
     } else if (cap > 0 && worse(heap[0].value, value)) {
-      heap[0] = { value, ways };
+      // Item 3534: the root overwritten in place.
+      heap[0].value = value;
+      heap[0].ways = ways;
       siftDown();
     }
   };

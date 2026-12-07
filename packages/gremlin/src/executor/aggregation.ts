@@ -1607,7 +1607,10 @@ export const topKProjectedWalk = (
 
     // A later arrival beats an EQUAL root only when ties go to the latest.
     if (cap > 0 && (vsRoot > 0 || (late && vsRoot === 0))) {
-      heap[0] = { key, at };
+      // Item 3534: the root is overwritten IN PLACE (nothing else holds an entry): a fresh object per replacement was
+      // one per element on a page whose input runs against the order (a DESC page over ascending values).
+      heap[0].key = key;
+      heap[0].at = at;
       down();
     }
   };
@@ -2122,7 +2125,10 @@ const streamTopByKey = <T>(
     }
 
     if (cap > 0 && beatsRoot(heap[0], key, at)) {
-      heap[0] = { item, key, at };
+      // Item 3534: in place, as `topKProjectedWalk`'s root.
+      heap[0].item = item;
+      heap[0].key = key;
+      heap[0].at = at;
       down();
     }
   }
@@ -2256,7 +2262,16 @@ const streamTopByBys = <T>(
     }
 
     if (cap > 0 && cmpKeys(heap[0], keys, at) > 0) {
-      heap[0] = { item, keys: keys.slice(), at };
+      // Item 3534: in place, the keys copied into the root's own array (the same length: one per `by`).
+      const [root] = heap;
+
+      root.item = item;
+      root.at = at;
+
+      for (let j = 0; j < keys.length; j += 1) {
+        root.keys[j] = keys[j];
+      }
+
       down();
     }
   }
