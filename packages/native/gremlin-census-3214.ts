@@ -179,6 +179,18 @@ const rows: [string, () => unknown][] = [
     'BDx5 out().outE().has(w, 3).inV().count()',
     () => t(V(), out('E'), outE('E'), has('w', 3), inV(), count()),
   ],
+  [
+    'BDy1 outE().order().by(w, desc).limit(5).id()',
+    () => t(V(), outE('E'), order().by('w', Order.desc), limit(5), id()),
+  ],
+  [
+    'BDy2 hasLabel(Q).inE().order().by(w).limit(3).values(w)',
+    () => t(V(), hasLabel('Q'), inE('E'), order().by('w'), limit(3), values('w')),
+  ],
+  [
+    'BDy3 outE().has(w, 2).inV().order().by(n).limit(4).id()',
+    () => t(V(), outE('E'), has('w', 2), inV(), order().by('n'), limit(4), id()),
+  ],
   ['BD18 hasLabel(Q).outE().count()', () => t(V(), hasLabel('Q'), outE('E'), count())],
   // Item 3553: census batch BC (pages in BOTH directions, project / group / local shapes, degree-gated filters).
   [

@@ -48,6 +48,8 @@ import {
   fusableProjectedOrder,
   fusableProjectedOrderTail,
   fusableProjectedTail,
+  elementTopKProjectedWalk,
+  fusableProjectedElementTopK,
   fusableProjectedTopK,
   fusableValuesAggregate,
   fusableValuesTopK,
@@ -4602,6 +4604,8 @@ const fusedProjectedResidual = (
    * it. Threading one parameter was the cost of not weakening that.
    */
   ctx: RunContext,
+  /** Item 3568: the element top-k arm needs it; a caller without one (the label-seeded fusion) skips that arm. */
+  graph?: Graph,
 ): Iterable<unknown> | undefined => {
   /**
    * ONE ORDER-INVARIANT AGGREGATE, FOLDED IN PLACE — item 1857. Measured at 50,000 vertices x
@@ -4643,7 +4647,9 @@ const fusedProjectedResidual = (
     const values = filteredProjectedWalk(projected.values, lead.pred);
     const rest = projected.rest.slice(1);
 
-    return rest.length === 0 ? values : fusedProjectedResidual({ values, rest }, effective, ctx);
+    return rest.length === 0
+      ? values
+      : fusedProjectedResidual({ values, rest }, effective, ctx, graph);
   }
 
   const folded = fusableProjectedAggregate(projected.rest);
@@ -4784,6 +4790,16 @@ const fusedProjectedResidual = (
 
     // Item 2970: a `range(a, b)` page is the top `b` less its first `a`.
     return topK.skip === undefined ? top : top.slice(topK.skip);
+  }
+
+  // Item 3568: a capped `order().by(k)` over an ELEMENT stream (the step before the residual moves to or filters
+  // elements), with an optional `id()` / `values(j)` page projection.
+  const elementTopK = ELEMENT_STEPS.has(effective.steps[consumed - 1]?.kind ?? '')
+    ? fusableProjectedElementTopK(projected.rest)
+    : undefined;
+
+  if (elementTopK !== undefined && graph !== undefined) {
+    return elementTopKProjectedWalk(projected.values, elementTopK, graph, ctx);
   }
 
   const sortable = fusableProjectedOrder(projected.rest, effective.steps[consumed - 1]);
@@ -4996,7 +5012,7 @@ const scanResidualWalk = (
     // (item 2061). It is gated to a `count` residual alone, so it cannot shadow either sibling.
     scanWhereHasKeyCountResidual(effective, graph);
 
-  return scanned === undefined ? undefined : fusedProjectedResidual(scanned, effective, ctx);
+  return scanned === undefined ? undefined : fusedProjectedResidual(scanned, effective, ctx, graph);
 };
 
 /**
@@ -5348,7 +5364,7 @@ export const run = (plan: Plan, graph: Graph): Iterable<unknown> => {
   // BEFORE the `seedFromIndex` / residual path below, and the ordering matters: the generic
   // residual route is what this replaces, so a later placement would never be reached.
   const residual =
-    projected === undefined ? undefined : fusedProjectedResidual(projected, effective, ctx);
+    projected === undefined ? undefined : fusedProjectedResidual(projected, effective, ctx, graph);
 
   // If the plan opens `V()`/`E()` + a seedable `has` on an indexed key, seed
   // from the index and apply only the residual steps; otherwise scan as usual.

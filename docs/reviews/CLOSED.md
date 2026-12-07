@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3568: SHIPPED (2.6-4.6x, MEMORY 3.6-5.2M -> 2-7k objects, TS Gremlin; census BD7) — a capped `order().by(k)` page over an EDGE-walk ELEMENT stream is a fused residual. Census BD7 `V().inE(E).order().by(w).limit(5).id()` 415.7-419.9 ms -> 160.7-163.5 (3.61-3.68M -> 7,203 objects); `outE(E).order().by(w, desc).limit(5).id()` 311-339 -> 73-79 (3.6-5.2M -> 7.2k); `outE(E).has(w, 2).inV().order().by(n).limit(4).id()` 405-410 -> 82-88 (~4.0M -> 2.1k)
+
+### THREE PARTS, EACH MEASURED ON ITS OWN
+
+1. **Admission.** `edgeFilteredHopValues` admits an `order` the way it admits `count()`: NOT consumed, with the element
+   stream handed on. The residual's own gate, `fusableProjectedElementTopK`, is the admission, so nothing it would
+   decline leaves the pipeline. A first cut admitted every `order`, which broke item 1957's pin that a bare `order()`
+   declines; the narrowed form restores it. Alone, this took BD7 only to 360 ms and 1.9M objects, because the residual
+   had no arm for an element stream and re-wrapped every edge as a traverser.
+2. **The arm.** In `aggregation.ts`, `fusableProjectedElementTopK` matches `[order{by(k), cap}, take?(n), id() |
+values(j)?]`, and `elementTopKProjectedWalk` answers it. It is wired into `fusedProjectedResidual` behind
+   `ELEMENT_STEPS` (the step before the residual yields elements), with a new optional `graph` parameter. Callers that
+   have a graph pass it; the label-seeded fusion skips the arm. The heap is `orderStep`'s own capped single-`by` path
+   (`streamTopByKey`), so ties break on arrival, a missing key drops the element, and an element-valued key raises as
+   the step does. A `by`'s own direction overrides the step's. Alone, this still left 1.6M objects (360 ms), because it
+   drove `streamTopByKey` over the walk's lazy generator and `for…of` materialized a `{value, done}` per edge.
+3. **The cursor feed (`topElementsByKey`).** The heap is fed from the walk's CURSOR in 4,096-element chunks. Each round
+   re-ranks the previous winners, in sorted order, followed by the chunk. Every kept element arrived before the chunk,
+   and equal keys among them are already in arrival order, so the tie-break, and the page, are one pass's. A walk
+   without a cursor uses its eager `drain`. The 2,824 `Function`s left are `streamTopByKey`'s per-call closures, about
+   seven per chunk.
+
+### TEETH (`element-top-k-residual.test.ts`, 8 tests)
+
+Seven pages are compared ORDERED against an `identity()` after the walk's last step, each run three times so the bucket
+walk and the flat cursor are both checked. Each also asserts the route, through `elementTopKRunsForTest`. The fixture
+has 12,000 edges, so cursor chunks are crossed, keys with heavy ties, and edges missing the projected key. The pages:
+
+- `inE` with `id()`;
+- `outE` with `by(w, desc)` and `id()`;
+- a `values(u)` tail;
+- the edges themselves;
+- a 3,000-row page;
+- a start label with an edge `has`, a move to `inV`, and `by(n)`;
+- a `values(w)` tail over a 5,000-row page that reaches the edges lacking `w`.
+
+A value-stream test pins the `ELEMENT_STEPS` gate by its route. A tail-less value page answers the same either way, and
+`id()` after `values()` is rejected statically, so the route is the only observable.
+
+| Mutant                            | Failures |
+| --------------------------------- | -------- |
+| winners not carried across chunks | 6        |
+| winners ranked after the chunk    | 6        |
+| `by` direction ignored            | 2        |
+| `id` tail reads a property        | 4        |
+| `values` tail keeps a missing key | 1        |
+| element gate dropped              | 1        |
+| admission off                     | 7        |
+
+The `cap + 1` mutant SURVIVES, as an EQUIVALENT: `fuseOrderTake` always leaves the global `take(n)` after the folded
+`cap`, carrying the same bound, and the arm takes the minimum.
+
+### MEASURED (ONE census ROW PER PROCESS, `OBJS=1`, two rounds alternated, load 2.4-4.9; the arm asserted by `grep -c elementTopKProjectedWalk`)
+
+Controls, flat in both arms:
+
+- BC3 `out().order().by(n, desc).limit(5).values(n)`, a vertex values page: 14.2-15.6 / 13.7-15.6 ms.
+- BDx1: 47.4-52.3 / 49.5-56.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10954 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3567: SHIPPED (1.2-1.3x, MEMORY 1.13M -> ~1,000 objects, TS Gremlin; census BD opened) — `startEdgeCount`'s per-edge `tests.every((t) => t(e))` made an arrow and its scope per EDGE; it is `allPass(tests, e)` now (item 3514's loop helper, `all-pass.ts`). Census BD2 `hasLabel(Q).outE(E).has(w, 3).count()` 58.9-61.0 ms -> 45.6-46.2 (1,134,274 -> 935 objects; 600,168 `JSLexicalEnvironment` were one per edge plus one per start); BD17 `hasLabel(Q).outE(E).values(w).is(gt(2)).count()` 63.5-66.3 -> 52.6-53.3 (1,134,354 -> 1,015); the unfiltered control `outE(E).has(w, 3).count()` flat (50.5-51.4 / 51.0-53.7, 1,002 objects both arms)
 
 ### THE SIBLINGS (audit-the-siblings rule)
@@ -134183,7 +134245,7 @@ by the `allPass(` count (0 against 6).
 
 Census BD (18 rows, `gremlin-census-3214.ts`, 200,000 vertices / 1.6M edges). OPEN rows:
 
-- BD7 `inE().order().by(w).limit(5).id()`: 413 ms, 3.68M objects, an edge-element page.
+- ~~BD7 `inE().order().by(w).limit(5).id()`: 413 ms, 3.68M objects, an edge-element page.~~ TAKEN item 3568 (162 ms, 7k).
 - BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`: 98 ms; its 67k objects are `Set` iterators, one per start.
 - BD15 `E().values(w).groupCount()`: 72 ms, 1.6M objects, one per edge.
 

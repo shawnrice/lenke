@@ -2,6 +2,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { fusableProjectedElementTopK } from './aggregation.js';
 import { collectVertexFilters } from './count-shortcut.js';
 import { edgeFlatFor } from './edge-flat.js';
 import type { HopValues, HopWalk } from './hop-values.js';
@@ -191,7 +192,13 @@ export const edgeFilteredHopValues = (plan: Plan, graph: Graph): HopValues | und
   // and `values(a, b)` fans out per key.
   const valueKey = proj?.kind === 'values' && proj.keys.length === 1 ? proj.keys[0] : undefined;
   const outward = hop.kind === 'outE';
-  const picked = pickFor(proj, valueKey, moved, outward);
+  // Item 3568: a capped `order().by(k)` page is admitted the way `count()` is — NOT consumed, the element stream handed
+  // to the fused residual (`fusableProjectedElementTopK`, whose own gate is the admission, so nothing it would decline is
+  // taken off the pipeline). Census BD7 `V().inE(E).order().by(w).limit(5).id()` read 413 ms and 3.68M objects.
+  const picked =
+    proj?.kind === 'order' && fusableProjectedElementTopK(steps.slice(projAt)) !== undefined
+      ? { pick: elementPick(moved, outward), drops: false, consumed: false }
+      : pickFor(proj, valueKey, moved, outward);
 
   if (picked === undefined) {
     return undefined;

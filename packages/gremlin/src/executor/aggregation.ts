@@ -2418,3 +2418,150 @@ export const orderLocalStep = function* (
     }
   }
 };
+
+/**
+ * Item 3568: `[order{by(k), cap}, take?(n), id() | values(j)?]` over a walk's ELEMENT stream — the walk admits an
+ * unconsumed `order` (`edgeFilteredHopValues`), and this keeps the page off the traverser pipeline, where every element
+ * was wrapped for `orderStep`: census BD7 `V().inE(E).order().by(w).limit(5).id()` 413 ms and 3.68M objects at 1.6M
+ * edges. ONE `by(k)`, global, capped; the heap is `orderStep`'s own capped single-`by` path (`streamTopByKey`), so ties
+ * break on arrival, a missing key drops the element, and an element-valued key raises exactly as the step does. A
+ * `by`'s own direction overrides the step's, as `sortByBys`' `dirs` does.
+ */
+export type ElementTopK = {
+  readonly by: By;
+  readonly desc: boolean;
+  readonly cap: number;
+  /** What the page projects off each kept element: itself, its id, or one property (dropped when absent). */
+  readonly tail:
+    | { readonly kind: 'none' }
+    | { readonly kind: 'id' }
+    | { readonly kind: 'values'; readonly key: string };
+};
+
+export const fusableProjectedElementTopK = (rest: readonly Step[]): ElementTopK | undefined => {
+  const [next, ...more] = rest;
+
+  if (
+    next?.kind !== 'order' ||
+    next.scope === 'local' ||
+    next.key !== undefined ||
+    next.cap === undefined ||
+    next.tailCap !== undefined ||
+    next.bys?.length !== 1 ||
+    next.bys[0].kind !== 'key'
+  ) {
+    return undefined;
+  }
+
+  // The bound is the order's folded `cap` (`fuseOrderTake`, which keeps the global `take(n)` after it); the take can
+  // only shorten it, and is consumed here.
+  let { cap } = next;
+  let tailSteps = more;
+  const [take] = more;
+
+  if (take?.kind === 'take' && take.scope !== 'local') {
+    cap = Math.min(cap, take.n);
+    tailSteps = more.slice(1);
+  }
+
+  const [proj, ...extra] = tailSteps;
+
+  if (extra.length > 0) {
+    return undefined;
+  }
+
+  const [by] = next.bys;
+  const desc = by.direction === undefined ? next.desc === true : by.direction === 'desc';
+
+  if (proj === undefined) {
+    return { by, desc, cap, tail: { kind: 'none' } };
+  }
+
+  if (proj.kind === 'id' && Object.keys(proj).length === 1) {
+    return { by, desc, cap, tail: { kind: 'id' } };
+  }
+
+  if (proj.kind === 'values' && proj.keys.length === 1 && Object.keys(proj).length === 2) {
+    return { by, desc, cap, tail: { kind: 'values', key: proj.keys[0] } };
+  }
+
+  return undefined;
+};
+
+/**
+ * The page's heap fed WITHOUT the walk's lazy iterator, whose `{ value, done }` result materialized once per element
+ * under `streamTopByKey`'s calling body (1.6M objects on BD7). From the walk's CURSOR, a chunk at a time: each round
+ * re-ranks the previous winners (in sorted order) followed by the chunk. Every kept element arrived before the chunk,
+ * and equal keys among them are already in arrival order, so the arrival tie-break — and the result — is one pass's.
+ * Without a cursor the walk's eager `drain` is one array; a plain iterable is read as before.
+ */
+const topElementsByKey = (
+  values: HopWalk | Iterable<unknown>,
+  spec: ElementTopK,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] => {
+  const opts = { desc: spec.desc, cap: spec.cap };
+  const walk = values as HopWalk;
+
+  if (walk.cursor === undefined) {
+    return streamTopByKey(walk.drain?.() ?? values, (x) => x, spec.by, opts, graph, ctx);
+  }
+
+  const next = walk.cursor();
+  const buf = cursorBuffer();
+  let kept: unknown[] = [];
+
+  for (let m = next(buf); m > 0; m = next(buf)) {
+    const round = kept.slice();
+
+    for (let i = 0; i < m; i += 1) {
+      round.push(buf[i]);
+    }
+
+    kept = streamTopByKey(round, (x) => x, spec.by, opts, graph, ctx);
+  }
+
+  return kept;
+};
+
+let elementTopKRuns = 0;
+
+/** How many pages the element top-k residual answered: a test's evidence of the route (item 3568). */
+export const elementTopKRunsForTest = (): number => elementTopKRuns;
+
+export const elementTopKProjectedWalk = (
+  values: Iterable<unknown>,
+  spec: ElementTopK,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] => {
+  elementTopKRuns += 1;
+  const top = topElementsByKey(values, spec, graph, ctx);
+  const { tail } = spec;
+
+  if (tail.kind === 'none') {
+    return top;
+  }
+
+  const out: unknown[] = [];
+
+  for (const el of top) {
+    const element = el as {
+      readonly id: unknown;
+      readonly properties: Readonly<Record<string, unknown>>;
+    };
+
+    if (tail.kind === 'id') {
+      out.push(element.id);
+    } else {
+      const props = element.properties;
+
+      if (tail.key in props) {
+        out.push(props[tail.key]);
+      }
+    }
+  }
+
+  return out;
+};
