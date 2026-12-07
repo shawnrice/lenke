@@ -1573,6 +1573,77 @@ const EDGE_TO_VERTEX = { outE: 'out', inE: 'in', bothE: 'both' } as const;
  */
 const EDGE_SCAN_REDUCERS = new Set(['sum', 'mean']);
 
+/** Item 3515: an edge-filter step `edgeTestCountAsOutE` keeps (`edgeTestOf`'s three kinds, bare). */
+const isEdgeTest = (step: Step): boolean =>
+  (step.kind === 'has' && bareStep(step, ['key', 'pred'])) ||
+  ((step.kind === 'hasKey' || step.kind === 'hasNot') && bareStep(step, ['keys']));
+
+/**
+ * Item 3515: an edge-filtered count over EVERY edge of the step's labels has one number however it is spelled. Over a
+ * bare `V()` each edge has exactly one tail and one head, and `E()` lists each edge once, so `V().outE(L)`, `V().inE(L)`
+ * and `E()[.hasLabel(L)]` followed by `has` / `hasKey` / `hasNot` edge tests and a bare `count()` all count the same
+ * edges (`outE` / `inE` / `hasLabel` with several labels each take an edge carrying two of them once).
+ *
+ * THE TARGET IS WHICHEVER SPELLING HAS A FAST RUNG, measured at 200,000 vertices / fanout 8 with `has(w, eq(0))`:
+ *
+ *   ONE label: `V().outE(L)` 45 ms (the start-adjacency rung); `inE(L)` 73; `E().hasLabel(L)` 64.
+ *   NO label:  `E()` 65; `V().outE()` 353; `V().inE()` 442.
+ *
+ * So one label becomes `V().outE(L)`, and none or several become `E()[.hasLabel(…)]`. Census BA16
+ * `inE().has(w, eq(0)).count()` read 73-108.
+ */
+export const edgeTestCountAsOutE = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const [source, second] = steps;
+  const last = steps.at(-1);
+
+  if (
+    (source?.kind !== 'V' && source?.kind !== 'E') ||
+    !bareStep(source) ||
+    last?.kind !== 'count' ||
+    !bareStep(last)
+  ) {
+    return plan;
+  }
+
+  let labels: readonly string[];
+  let at: number;
+
+  if (source.kind === 'V') {
+    if ((second?.kind !== 'inE' && second?.kind !== 'outE') || !bareStep(second, ['labels'])) {
+      return plan;
+    }
+
+    ({ labels } = second);
+    at = 2;
+  } else if (second?.kind === 'hasLabel' && bareStep(second, ['labels'])) {
+    ({ labels } = second);
+    at = 2;
+  } else {
+    labels = [];
+    at = 1;
+  }
+
+  const tests = steps.slice(at, -1);
+
+  if (tests.length === 0 || !tests.every(isEdgeTest)) {
+    return plan;
+  }
+
+  const outOne = labels.length === 1;
+
+  // Already in the target spelling: return the plan itself, so a rewrite never churns.
+  if (outOne ? source.kind === 'V' && second?.kind === 'outE' : source.kind === 'E') {
+    return plan;
+  }
+
+  const head: Step[] = outOne
+    ? [{ kind: 'V' }, { kind: 'outE', labels }]
+    : [{ kind: 'E' }, ...(labels.length === 0 ? [] : [{ kind: 'hasLabel', labels } as Step])];
+
+  return rewritten(plan, [...head, ...tests, last]);
+};
+
 export const vertexEdgeScanAsEdgeScan = (plan: Plan): Plan => {
   if ((plan.kinds & (KIND_BITS.outE | KIND_BITS.inE)) === 0) {
     return plan;
@@ -1982,9 +2053,11 @@ const graphFreePrefix = (plan: Plan): Plan => {
 
   const prefix = fuseUnionBoth(
     fuseEdgeHop(
-      flattenFilterWrappers(
-        vertexEdgeScanAsEdgeScan(
-          fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(markLocalMemo(fuseLocal(plan))))),
+      edgeTestCountAsOutE(
+        flattenFilterWrappers(
+          vertexEdgeScanAsEdgeScan(
+            fuseEdgeTailCount(fuseValuesIsCount(seedSingleHasId(markLocalMemo(fuseLocal(plan))))),
+          ),
         ),
       ),
     ),

@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3515: SHIPPED (~2.1x / ~4.6x, TS Gremlin; an EQUIVALENT-SPELLING gap) — an edge-filtered count over every edge of the step's labels is normalized to the spelling with a fast rung (`edgeTestCountAsOutE`, in `graphFreePrefix` after `flattenFilterWrappers`). `V().outE|inE(L)` and `E()[.hasLabel(L)]`, then `has` / `hasKey` / `hasNot` edge tests and a bare `count()`, become `V().outE(L)` for ONE label and `E()[.hasLabel(…)]` for none or several. Census BA16 `inE().has(w, eq(0)).count()` 75 ms -> 35-36, and the unlabelled `V().outE().has(w, eq(0)).count()` 352-360 -> 68-84 (4.72M -> 1.92M objects), at 200,000 vertices / fanout 8; identical counts
+
+### WHY THE SPELLINGS ARE ONE NUMBER
+
+Over a bare `V()`, each edge has exactly one tail and one head. `E()` lists each edge once. So `outE(L)`, `inE(L)` and
+`E().hasLabel(L)` each produce every `L` edge exactly once. With several labels, an edge carrying two of them is taken
+once by each spelling. With only edge tests before the `count()`, the counts are equal.
+
+### THE TARGET WAS MEASURED, NOT ASSUMED
+
+The first cut sent everything to `V().outE(L)`. That made `E().has(w, eq(0)).count()` 5x SLOWER, 66 -> 350, because
+the unlabelled `V().outE()` has no fast rung. Measured on the PRE build (`has(w, eq(0))`):
+
+```text
+    ONE label:  V().outE(L) 45   V().inE(L) 73    E().hasLabel(L) 64
+    NO label:   E()         65   V().outE() 353   V().inE()       442
+```
+
+So the target depends on the label count. A plan already in its target spelling is returned unchanged.
+
+### TEETH (`edge-test-count-as-oute.test.ts`, 44 tests)
+
+Eight spellings × five edge-test tails, each against an `identity()` oracle, with the expected target source asserted:
+
+- `inE(E)`, `inE()` and `inE(E, F)`;
+- `outE()` and `outE(E, F)`;
+- `E()`, `E().hasLabel(F)` and `E().hasLabel(E, F)`.
+
+The fixture has three edge labels, edges carrying two of them, self-loops, a missing and a null `w`, and edgeless
+vertices. Also covered:
+
+- the rewrite's exact steps and labels;
+- a planner pin through `effectivePlan`;
+- declines: `bothE`, a move step, no test, `V(ids)`, a non-count end, and the target spellings;
+- non-vacuity, after the first fixture's two labels made `hasLabel(E, F)` equal to `E()`.
+
+| Mutant                                                        | Failures |
+| ------------------------------------------------------------- | -------- |
+| the `hasLabel` labels dropped (after the `G` label was added) | 7        |
+| the `outE` labels dropped                                     | 12       |
+| the tests dropped                                             | 31       |
+| always `outE`                                                 | 33       |
+| `bothE` admitted                                              | 1        |
+| any tail admitted                                             | 1        |
+| no test admitted                                              | 1        |
+| `V(ids)` admitted                                             | 1        |
+| the churn guard removed                                       | 1        |
+| the pass not wired (after the planner pin)                    | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2-2.5; the arm asserted by `grep -c edgeTestCountAsOutE index.ts`)
+
+`ctl` is `V().outE(E).has(w, eq(0)).count()`, already the target spelling.
+
+```text
+              BA16 (ms / objects)   ESRC (E())            OUTU (V().outE())       ctl
+    PRE     74.8 / 993            73.5 / 1,920,595      360.3 / 4,721,026       37.8 / 994
+    POST    34.8 / 961            65.3 / 1,920,595       84.1 / 1,920,616       31.0 / 994
+    PRE     75.2 / 994            66.2 / 1,920,595      352.0 / 4,721,026       32.7 / 993
+    POST    36.1 / 962            64.3 / 1,920,595       68.1 / 1,920,616       33.4 / 992
+```
+
+OPEN: the unlabelled `E().has(…).count()` itself allocates 1.92M objects (~1.2 per edge) at ~65 ms. The labelled
+`outE` rung does the same count in 33 with ~1k objects. An unlabelled edge-filter count rung over `edgesById` is the
+next lever.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10819 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3514: SHIPPED (MEMORY 200k-800k -> ~650 objects a query, and ~1.1-1.7x faster, TS Gremlin) + Gremlin census batch BA. Gate arrays that captured each element are now plain loops: `allPass` and `hasSomeKey` (new leaf module `all-pass.ts`) replace `X.every((g) => g(v))` at 13 sites in 9 files, and `keys.some((k) => k in props)` in `vertexGateOf` / `edgeTestOf`; item 3121's `math` map reads one lookup over a cell. Census BA2 `hasLabel(Q).out().out().values(n).sum()` 200,696 -> 696 objects (15.1-15.8 -> 13.6-13.9 ms), BA11 `out().values(n).math(_ * 2).sum()` 600,670 -> 670 (10.1-10.3 -> 7.0-7.5), BA13 `has(k).out().values(k).min()` 800,641 -> 644 (14.1-14.3 -> 8.0-9.3), at 200,000 vertices / fanout 8; identical answers
 
 ### WHAT IT WAS
@@ -134202,16 +134270,16 @@ Each mutant was run against the whole gremlin suite.
 
 ### CENSUS BATCH BA (`ONLY=BA`, first read after this item; warm ms, objects)
 
-| Row                                               | ms       | objects               |                                               |
-| ------------------------------------------------- | -------- | --------------------- | --------------------------------------------- |
-| BA5 `outE().values(w).groupCount()`               | 147-154  | 1.82M (`Array` ×1.6M) | OPEN: an array per edge                       |
-| BA16 `inE().has(w, eq(0)).count()`                | 117      | 987                   | OPEN: `outE().has(w, gt(2)).count()` reads 30 |
-| BA14 `hasLabel(Q).out().out().groupCount().by(k)` | 41-50    | 67k                   |                                               |
-| BA3 `out().label().groupCount()`                  | 37       | 724                   |                                               |
-| BA7 `out().out().has(k, lt(5)).count()`           | 28       | 27k                   |                                               |
-| BA19 `out().has(k, gt(90)).in().count()`          | 20       | 200k `Object`         | OPEN (memory)                                 |
-| BA8 vertex-source two-key page                    | 13       | 349k                  |                                               |
-| the rest                                          | under 25 | under 1k              |                                               |
+| Row                                               | ms       | objects               |                                     |
+| ------------------------------------------------- | -------- | --------------------- | ----------------------------------- |
+| BA5 `outE().values(w).groupCount()`               | 147-154  | 1.82M (`Array` ×1.6M) | OPEN: an array per edge             |
+| BA16 `inE().has(w, eq(0)).count()`                | 117      | 987                   | ~~OPEN~~ TAKEN item 3515 (75 -> 35) |
+| BA14 `hasLabel(Q).out().out().groupCount().by(k)` | 41-50    | 67k                   |                                     |
+| BA3 `out().label().groupCount()`                  | 37       | 724                   |                                     |
+| BA7 `out().out().has(k, lt(5)).count()`           | 28       | 27k                   |                                     |
+| BA19 `out().has(k, gt(90)).in().count()`          | 20       | 200k `Object`         | OPEN (memory)                       |
+| BA8 vertex-source two-key page                    | 13       | 349k                  |                                     |
+| the rest                                          | under 25 | under 1k              |                                     |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10775 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
