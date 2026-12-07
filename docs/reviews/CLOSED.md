@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3536: SHIPPED (MEMORY ~200k -> ~400 objects, time flat, TS GQL) — the node scan's deferred-key sort (`keyRowSortedNodeWalk`, item 1961's keyed arm), for a LITERAL window whose every sort column is one of its own keys (mapped by NAME), ranks vertex POSITIONS on one array per key (`rankedWindow`, item 3526's `topPositions`) instead of building a `{ [HELD_VERTEX]: v }` key row per scanned vertex. `MATCH (n:P) RETURN n.n AS x ORDER BY n.k DESC, x DESC LIMIT 5`, `ORDER BY n.k LIMIT 5` and `ORDER BY n.k + 1 DESC LIMIT 5` 200,399 -> ~400 objects each, at 200,000 vertices; the same pages. Also: the sweep for item 3534 / 3535's patterns found no other site
+
+### WHAT IS THE SAME, AND WHAT IS NOT REACHED
+
+Every key is still evaluated per vertex, in order, as the key-row arm does, so a key that faults still raises
+(`ORDER BY 1 / (n.n - 150)` is pinned). The tiebreak is the POSITION: the order of `sortRowsByColumns`, whose heap and
+whose stable full sort both break ties by arrival. A parameterized `LIMIT $n` (a `page`) and a sort column that is not
+one of the walk's keys keep the key-row arm.
+
+Time is flat (`ONE` 9.6-12.7 -> 10.7; `TWO` 13.1-15.1 either way, at load 2.6-4.8): the per-vertex key evaluation and
+the gate are the cost, not the wrapper.
+
+### THE SWEEP (no change)
+
+- No other heap rebuilds its root.
+- The remaining `.entries()` loops run at compile time or per group.
+- `clauses.ts`' statement-position comparator still uses `.entries()` per comparison, but no measured shape reaches it
+  (a foldable statement `ORDER BY` is folded into the `RETURN`, item 969), so it is left.
+
+### TEETH (`ranked-key-window.test.ts`, 10 tests)
+
+Seven pages are checked by `validPage` against a `WITH n, abs(1) AS one` general-path oracle: two keys, one key, a
+large and an over-large limit, `NULLS FIRST`, a computed key on a label, and `SKIP 3 LIMIT 5`. The fixture has null and
+missing keys and ties. Also covered:
+
+- an EXACT page cut inside a tie;
+- a faulting key raising;
+- a route pin (`rankedWindowRunsForTest`: taken for a literal window, not for `LIMIT $n`).
+
+| Mutant                                    | Failures             |
+| ----------------------------------------- | -------------------- |
+| the tiebreak reversed                     | 1                    |
+| `descending` ignored                      | 5                    |
+| the skip ignored                          | 1                    |
+| only the first key evaluated              | 1 (the faulting key) |
+| the arm never taken (after the route pin) | 1                    |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 9 after 3 warm-ups, two rounds, load average 2.6-4.8, HIGH)
+
+`ctl` projects the key, so it takes another arm.
+
+```text
+              TWO (ms / objects)     ONE                   EXPR                  ctl
+    PRE     15.06 / 200,399        12.69 / 200,399       11.82 / 200,399       5.86 / 418
+    POST    15.10 /     398        10.66 /     398       11.22 /     402       6.54 / 417
+    PRE     13.13 / 200,399         9.63 / 200,399       15.69 / 200,399       5.71 / 420
+    POST    13.11 /     401        10.65 /     398       11.09 /     395       6.26 / 421
+```
+
+FUZZ NOTE. `bun run fuzz` passed 57 / 0, and logged ONE retried divergence: seed 1745571608, `WHERE ((0.5 / n.x) IS NOT
+NULL) AND (n.m.k <= 1)` (TS answered, native raised). That is the AND-evaluation-order class awaiting the owner, and
+does not touch this change (its `ORDER BY` key is a projected column). The seed joins that list.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10937 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3535: SHIPPED (~1.3-2.6x, MEMORY up to 1.5M -> ~420 objects, TS GQL; the GQL twin of item 3534's ASC / DESC gap) — `boundedTopKeyed` (`ordered-rows.ts`) overwrites its root IN PLACE when a candidate beats it (item, arrival and its own keys array refilled), and its `cmp` is an index loop rather than `sorts.entries()`. `MATCH (n:P) RETURN n.n AS x ORDER BY x DESC LIMIT 5` 19.0-19.8 ms -> 9.9-10.7 (1,500,390 -> 417 objects); the labelled `(n:Q) … ORDER BY n.n DESC LIMIT 5` 8.7-8.9 -> 3.3 (500,394 -> 419); a two-key page 7.5-7.9 -> 5.6-6.0 (26.6k -> 420); the ascending page (`ctl`) flat, at 200,000 vertices; the same pages
 
 ### TWO ALLOCATIONS, BOTH SCALING WITH REPLACEMENTS
@@ -134186,7 +134242,7 @@ survive (395-399, then 390-392) is the arrival rule.
     POST    10.69 /       417      3.28 /     419        5.97 /    420        5.32 / 420
 ```
 
-OPEN: a page keyed on an UNPROJECTED property (`ORDER BY n.k DESC, x DESC`) takes item 1961's keyed-row path, at ~200k
+~~OPEN~~ TAKEN item 3536 (memory): a page keyed on an UNPROJECTED property (`ORDER BY n.k DESC, x DESC`) takes item 1961's keyed-row path, at ~200k
 objects: one wrapper per row.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10927 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0

@@ -39,6 +39,7 @@ import {
 import type { AggFold, CClause, CNode, CompiledExpr, EvalEnv, Params, Row } from './core.js';
 import { freePredicateVars, hasSubquery, SUBQUERY_KINDS } from './expr-analysis.js';
 import { plainNode } from './hop-sides.js';
+import { topPositions } from './indexed-page.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
 import { labelExprSource, requiredLabels } from './label-expr-count.js';
@@ -712,6 +713,43 @@ const permutedSortedNodeWalk = (spec: {
   };
 };
 
+/**
+ * Item 3536: the window of `kept` by `plan`'s sorts, read off the per-key columns (`ranked[c]` is sort `c`'s key): the
+ * best `skip + limit` positions under `compareSort` with the POSITION as the tiebreak (`sortRowsByColumns`' order, its
+ * heap's and its stable sort's alike), less the first `skip`.
+ */
+let rankedWindowRuns = 0;
+
+/** How many times the ranked window ran: a test's machine-independent evidence of the route (item 3536). */
+export const rankedWindowRunsForTest = (): number => rankedWindowRuns;
+
+const rankedWindow = (
+  kept: readonly Vertex[],
+  keyCols: readonly (readonly unknown[])[],
+  ranked: readonly number[],
+  plan: SortPlan,
+): Vertex[] => {
+  rankedWindowRuns += 1;
+
+  const less = (x: number, y: number): boolean => {
+    for (let c = 0; c < ranked.length; c += 1) {
+      const s = plan.sorts[c];
+      const col = keyCols[ranked[c]];
+      const d = compareSort(col[x], col[y], s.descending, s.nullsFirst);
+
+      if (d !== 0) {
+        return d < 0;
+      }
+    }
+
+    return x < y;
+  };
+
+  return topPositions(kept.length, plan.skip + (plan.limit ?? 0), less)
+    .slice(plan.skip)
+    .map((p) => kept[p]);
+};
+
 const keyRowSortedNodeWalk = (spec: {
   cstart: CNode | undefined;
   label: LabelExpr | undefined;
@@ -742,9 +780,20 @@ const keyRowSortedNodeWalk = (spec: {
     postSkip,
   } = spec;
   const width = cols.length;
+  // Item 3536: a LITERAL window (no parameterized `page`, a `limit`) whose every sort column is one of this walk's own
+  // keys, mapped by NAME, ranks vertex POSITIONS on one array per key and projects only the winners; anything else
+  // builds a key row per vertex (`{ [HELD_VERTEX]: v }`) for `sortRowsByColumns`.
+  const axes =
+    plan.page === undefined && plan.limit !== undefined
+      ? plan.sorts.map((s) => keys.findIndex((k) => k.col === s.col))
+      : undefined;
+  const ranked = axes?.includes(-1) === false ? axes : undefined;
 
   return (graph, params) => {
     const keyed: KeyRow[] = [];
+    // Item 3536: the ranked arm's per-key columns and kept vertices (left empty on the key-row arm).
+    const keyCols: unknown[][] = ranked === undefined ? [] : keys.map(() => []);
+    const kept: Vertex[] = [];
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const { vertices, seeded, eqKey } = scanCandidates(graph, cstart, label, labelName, env);
@@ -775,6 +824,17 @@ const keyRowSortedNodeWalk = (spec: {
 
       binding.set(nodeVar, v);
 
+      // Item 3536: EVERY key is still evaluated per vertex, in order, as the key-row arm does, so a faulting key
+      // raises exactly where it did.
+      if (ranked !== undefined) {
+        for (let c = 0; c < keys.length; c += 1) {
+          keyCols[c].push(keys[c].fn(env));
+        }
+
+        kept.push(v);
+        continue;
+      }
+
       const kr = { [HELD_VERTEX]: v } as KeyRow;
 
       for (const k of keys) {
@@ -786,12 +846,13 @@ const keyRowSortedNodeWalk = (spec: {
 
     // The ONE sorter, so the comparator, the bounded heap and the window all stay shared with the
     // plain arm — the key rows carry fewer columns, and nothing in there reads any other.
-    const picked = sortRowsByColumns(keyed, plan, params) as KeyRow[];
+    const picked: readonly Vertex[] =
+      ranked === undefined
+        ? (sortRowsByColumns(keyed, plan, params) as KeyRow[]).map((kr) => kr[HELD_VERTEX])
+        : rankedWindow(kept, keyCols, ranked, plan);
     const out: Row[] = [];
 
-    for (const kr of picked) {
-      const v = kr[HELD_VERTEX];
-
+    for (const v of picked) {
       binding.set(nodeVar, v);
 
       // REJECTED, item 1477: building this row by cloning a PRE-SHAPED template

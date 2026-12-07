@@ -143,7 +143,7 @@ export const indexedPage = (q: {
  * The best `cap` of positions `0..n-1` under `less`, best first: a max-heap of the worst kept, as `boundedTopRows`. Swaps
  * through a temporary (item 3527): a destructuring swap built a two-element array per swap, ~5,000 a page.
  */
-const topPositions = (
+export const topPositions = (
   n: number,
   cap: number,
   less: (x: number, y: number) => boolean,
