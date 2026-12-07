@@ -144,6 +144,7 @@ import { detectHopCompareCount } from './hop-compare-count.js';
 import { detectHopDistinctEndCount } from './hop-distinct-end-count.js';
 import { detectHopGroupPage } from './hop-group-page.js';
 import { detectHopPageTopK } from './hop-page-topk.js';
+import { detectHopPairMemoCount } from './hop-pair-memo-count.js';
 import { detectHopProductSum } from './hop-product-sum.js';
 import {
   detectDistinctCount,
@@ -4235,6 +4236,8 @@ const extraStarCount = (
   return (
     (opened === null ? null : detectChainStarCount(opened, clauses)) ??
     detectHopCompareCount(fast, clauses) ??
+    // Item 3473: a WHERE reading each end through one property only, memoized per value pair.
+    detectHopPairMemoCount(fast, clauses) ??
     // Item 3461: a comparison between the two hops' EDGES, as sorted per-middle pair counts; a non-number declines.
     detectEdgePairCompareCount(fast, clauses) ??
     // Item 3299: `sum(a.p * b.q)` over one hop, distributed per start (safe integers, else a run-time decline).

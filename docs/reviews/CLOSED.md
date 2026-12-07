@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3473: SHIPPED (~1.6-2x, TS GQL) — a one-hop `count(*)` whose WHERE reads each end only through ONE property is evaluated once per distinct VALUE PAIR and memoized (`detectHopPairMemoCount`, new `hop-pair-memo-count.ts`, in `extraStarCount` after item 3138's column compare). Census bX19 `MATCH (a:Q)-[:E]->(b) WHERE abs(a.k - b.k) < 5 RETURN count(*)` 121-125 ms -> 61-66; `a.k - b.k < 5` 108-121 -> 65-75, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+`readsOnlyEndProps` (item 3301's `hop-value-pair-distinct.ts`) proves the WHERE reads nothing but `a.k1`, `b.k2`,
+literals and parameters. A bare end variable, a subquery or an aggregate declines, and the function table has no
+nondeterministic function. So the predicate's truth is a function of the value pair, and each pair is evaluated once,
+with the real vertices bound, at its first edge. A pair that RAISES therefore raises exactly as the general path does.
+
+### SETTLED ON THE WAY: `-0` IS UNOBSERVABLE
+
+The rung keys its memo on raw values under `Map`'s SameValueZero, which equates `0` and `-0`. The first build guarded
+`-0` on both sides. Both guards SURVIVED their mutants, because no expression here observes the difference:
+
+| Expression      | Result for `-0`           |
+| --------------- | ------------------------- |
+| `1 / x`         | raises `division by zero` |
+| `atan2(-0, -1)` | `π`, like `atan2(0, -1)`  |
+| `toString(-0)`  | `"0"`                     |
+| `sign(-0)`      | `0`                       |
+| `-0 * -1`       | `0`                       |
+
+The guards came out (item 1016). The test's first `-0` case (`1 / a.k < 1 / b.k`) had been comparing two identical
+errors, not exercising the memo. It is replaced.
+
+### OPEN
+
+The remaining ~63 ms is per edge: a `Set` iteration, two property reads and two `Map` probes. Item 3138's column route
+reads typed arrays over a CSR at ~14. Interning each end's value to a small integer id per vertex once, then reading a
+dense pair table, would close most of that gap.
+
+### TEETH (`hop-pair-memo-count.test.ts`, 10 tests)
+
+Eight shapes are compared against a READ-path-variable oracle (outcome strings, so a raise compares too):
+
+- `abs`, a parameterised difference, a `CASE`, a product;
+- string concatenation against a parameter;
+- `<>` over a second type;
+- `count(a)`, which is `count(*)` over a non-optional MATCH.
+
+The fixture has a self-loop, parallel edges, a 2-cycle, null / absent / `-0` / list / string values, and starts
+sharing far values. A raising pair (string or list arithmetic) must raise identically, and six shapes must decline.
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| the memo keyed on the start value only                    | 2        |
+| the memo not keyed by start                               | 3        |
+| the far label ignored (needed `b:Q`; `P` was vacuous)     | 1        |
+| the direction ignored (needed an asymmetric inbound case) | 1        |
+| a null truth counted                                      | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.6-2.1; the arm asserted by `grep -c detectHopPairMemoCount`)
+
+`ctl` is item 3138's plain cross compare.
+
+```text
+              X19      SUB      ctl
+    PRE      125.3    121.1    14.7
+    POST      66.1     75.2    14.0
+    PRE      121.3    107.5    15.0
+    POST      60.8     65.3    14.4
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3472: SHIPPED (~6x / ~1.2x, TS GQL) — item 3268's OPTIONAL start-keyed fold admits a WHERE on the ANCHOR clause, as the fold's key gate. Census bX15 `MATCH (a:Q WHERE a.k < 20) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN a.k, sum(c.n)` 290-303 ms -> 49-50 (the ungated form's level); one-hop clause-WHERE `max` 63.5-64.5 -> 51.7-52.1, at 200,000 vertices / fanout 8. Census batch X opened (`ONLY=bX`)
 
 ### THE CHANGE
