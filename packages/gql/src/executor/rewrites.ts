@@ -203,6 +203,7 @@ import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { hopSeek } from './shortcuts.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
+import { detectStartKeyedCollect } from './start-keyed-collect.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
 import { detectTriangleCount } from './triangle-count.js';
@@ -4957,6 +4958,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
               // Item 3162: a one-hop count(DISTINCT <the other end>) by an end key answers first, from the adjacency boxes.
               (c, cc) =>
                 detectHopDistinctEndCount(c, cc) ??
+                // Item 3546: a one-hop start-keyed `collect` of the far end, which the fold cannot build.
+                detectStartKeyedCollect(c, cc) ??
                 detectChainStartGroupedFold(
                   c,
                   cc,

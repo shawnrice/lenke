@@ -134151,6 +134151,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3546: SHIPPED (~2.5-2.8x, MEMORY 4.5M / 10.8M -> 350k / 151k objects, TS GQL; takes item 3545's priced OPEN) — a one-hop START-keyed `collect` of the far end (`detectStartKeyedCollect`, new `start-keyed-collect.ts`, first in the `chainStartGroupedFold` chain, so `groupedSortedOrPaged` gives it sorted and paged spellings) walks each start's typed adjacency and pushes the far values into the group's lists. Census cA17's unpaged shape `MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, collect(b.n) AS f` 150-158 ms -> 60 (4.5M -> 350k objects); `MATCH (a)-[:E]->(b) RETURN a.k AS k, collect(b.n)` (97 groups merging ~2,000 starts each) 395-402 -> 141-157 (10.8M -> 151k), at 200,000 vertices / 600k `E` edges; the same rows, each list in the same ORDER
+
+### THE ORDER IS THE GENERAL PATH'S, ON PURPOSE
+
+Item 2404 made a `collect` list's element order unspecified, but the differential fuzzers compare lists positionally
+(`canonValue`). The rung therefore reproduces the general path's own order: starts in their label bucket's order (all
+vertices with no label), and each start's typed adjacency in insertion order.
+
+- The far end must be UNLABELLED, so the general path has no far label to drive from.
+- A mutant walking the adjacency in reverse fails 7 of 9 tests, so the claim has teeth.
+- `start-keyed-collect-parity.test.ts` (native, 4 cases) checks it against Rust directly. Rows compare as a multiset
+  and each list positionally, over a self-loop, a parallel pair, a group merging two starts, and a null.
+
+### TEETH (`start-keyed-collect.test.ts`, 9 tests)
+
+Six shapes are compared against a `WITH a, b, abs(1) AS one` oracle (rows as a multiset, lists POSITIONALLY), each
+with the route counter (`startKeyedCollectRunsForTest`):
+
+- a labelled start;
+- an unlabelled start whose groups merge starts;
+- `<-`;
+- two `collect`s around a computed key on a named relationship;
+- whole elements;
+- WALK mode.
+
+Also covered:
+
+- a sorted and paged spelling through `groupedSortedOrPaged`;
+- six declines, each answering like its oracle: a far label, a `WHERE`, ACYCLIC (a self-loop), DISTINCT, a
+  start-reading argument, a mixed aggregate;
+- a raising argument raising alike.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the adjacency walked in reverse | 7        |
+| a null kept                     | 6        |
+| the key read on a far vertex    | 6        |
+| a far label admitted            | 1        |
+| ACYCLIC admitted                | 1        |
+
+A first cut declined EVERY anonymous-relationship spelling: a distinctness test `new Set([start, far, rel]).size`
+counted `undefined` as a third name. The route counter caught it (0 runs where 1 was expected) before any number was
+read.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load ~1.4-2.7; the arm asserted by `grep -c detectStartKeyedCollect rewrites.ts`)
+
+`ctl` is the `max` twin on item 2928's fold.
+
+```text
+            cA17 (ms / objects)    KEYK                   PAGE                   ctl
+    PRE   158.3 / 4,500,488      401.8 / 10,802,517     160.4 / 4,450,532      46.9 / 200,469
+    POST   60.4 /   350,378      140.8 /    150,958     160.6 / 4,450,532      46.9 / 200,470
+    PRE   150.1 / 4,500,487      395.2 / 10,802,519     158.3 / 4,450,531      46.7 / 200,469
+    POST   60.5 /   350,378      157.0 /    150,958     158.0 / 4,450,532      47.1 / 200,470
+```
+
+OPEN: census cA17 AS WRITTEN, `collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5` (`PAGE`), is not taken. The item is an
+EXPRESSION over the aggregate, which `itemsOf` declines. A post-aggregate projection over the rung's rows would take it.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11022 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0 (with the 4 new parity cases). No Rust change.
+
 ## Item 3545: SHIPPED (MEMORY 550k -> 200k objects on census cA10's shape, time flat to ~1.1x, TS GQL) — `detectChainStartGroupedFold`'s grouping loop stops allocating per GROUP: a new group's `starts` (read only by `count(DISTINCT …)`'s `distinctCounts`) is one shared empty array unless a DISTINCT key is present, and the group-open and row-building loops are indexed instead of `aggs.entries()` (an iterator and an entry array per aggregate per group, item 3040 / 3523's pattern). `MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, max(b.n)` 550,471 -> 200,469 objects, `sum` 550,464 -> 200,463, a two-hop `sum` + `min` 700,485 -> 250,485, and `count(DISTINCT b.k)` 940,015 -> 640,011, at 66,667 groups; the same rows. Also: census cA17's `collect` priced and DEFERRED (below)
 
 ### cA17, PRICED
@@ -134160,7 +134222,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 list. `groupedHopAggregate` admits `collect` (item 553's `unfiltered` flag) but needs the argument to read the KEYED end.
 
 A rung for it is a one-hop start-keyed walk pushing far values into a per-group list. Item 2404 made the element order
-free, so walk order is admissible. OPEN, priced at ~3x / 4.5M objects; not built here.
+free, so walk order is admissible. ~~OPEN, priced at ~3x / 4.5M objects; not built here.~~ TAKEN item 3546 (2.6x).
 
 ### TEETH (the rung's five suites, 394 tests: `chain-start-grouped-fold`, `distinct-sum-avg-folds`, `grouped-fold-ordered`, `one-hop-reversed-start-fold`, `one-hop-start-grouped-fold`)
 
