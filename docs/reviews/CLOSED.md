@@ -134151,6 +134151,62 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3478: SHIPPED (~2.2x, TS Gremlin) — after a hop prefix (item 3477), an INTEGER `sum` / `mean` group fold merges per-MEMBER partials, each member's neighbourhood folded once (`memoizedSums`, `group-edge-values.ts`). Census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` 1,066-1,114 ms -> 459-479; the `sum` twin 997-1,031 -> 476-507, answers BIT-identical, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+~400,000 reaches stand on ~180,000 distinct members, so each member's partial (Σx and the non-null count) is computed
+once and added to its bucket per reach. Bucket first-seen order is unchanged, since members arrive in the generic order.
+
+### THE EXACTNESS ARGUMENT, AND HOW IT WAS CORRECTED
+
+Adding partials re-associates the sum, and this file asserts float sums BIT for bit against the sequential fold. The
+two agree when both are EXACT. That holds when:
+
+- every value is an integer;
+- every running sum, in EITHER order, is a safe integer.
+
+The first build checked only END totals (each member's, then each bucket's). The partial-total mutant SURVIVED, and
+working out why showed the hole: a member `[2^52, 2^52 + 1, -2^52]` rounds MID-sum, yet ends safe. So the bound is
+Σ|x| per bucket. Every partial sum in any order is bounded by it, and the fold declines past 2^53 - 1.
+
+A non-integer or a non-number declines too, and the caller runs the sequential fold, so a string still raises from the
+generic fold, in the generic place. A member-level Σ|x| bound survived its mutant, because the bucket bound includes
+the member's, so it came out (item 1016), as did tracking `emitted`, which only `count` reads.
+
+### TEETH (`group-edge-values.test.ts`, now 468 tests)
+
+- **18 shapes on the main fixture:** prefixes `out` / `both` / `out.in` × `sum` / `mean` × `k` (integers with nulls and
+  absent keys, MEMO TAKEN), `w` (1e15 floats) and `h` (small values with fractions, both MEMO DECLINED). Each is pinned
+  through `memoizedSums` and compared in order, bit for bit, with the `identity()` oracle.
+- **A string in `h`**, which must raise identically.
+- **Tiny graphs, one per check:** halves that cancel to an integer, a string beside an integer, a bucket reaching 2^53,
+  a mid-sum rounding, and |values| past 2^53 with a small signed total. Integers are the control.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| non-integers accepted           | 13       |
+| a string skipped                | 1        |
+| the bucket Σ\|x\| bound dropped | 1        |
+| Σ\|x\| accumulated signed       | 2        |
+| the count not merged            | 6        |
+| the memo keyed wrong            | 28       |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~2.0-2.3; the arm asserted by `grep -c memoizedSums`)
+
+`ctl` is the start-sourced group (no prefix, so no memo).
+
+```text
+              AW4 (mean)   SUM      ctl
+    PRE      1065.7       1031.2   112.1
+    POST      479.4        506.8   101.8
+    PRE      1114.2        997.3   108.6
+    POST      458.8        476.4   106.8
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10290 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3477: SHIPPED (~3.6x on the count; NEUTRAL on sum / mean, TS Gremlin) — items 3015 / 3062 / 3080's grouped folds (`groupEdgeValues`, `groupChainCount`) take a PREFIX of vertex hops (`out().group().by(k).by(…)`), with the members being the vertices the prefix reaches. `hasLabel(Q).out().group().by(k).by(out().count())` 708 ms -> 198; census AW4 `….by(out().values(n).mean())` ~1,010 -> ~1,010 (unchanged), at 200,000 vertices / fanout 8
 
 ### THE CHANGE (`group-edge-values.ts`)
@@ -134169,7 +134225,7 @@ pipeline's own work, and both arms read ~1,000 ms.
 
 The count needs no read. `groupChainCount` adds each member's suffix walk count from the slot tables, hence 3.6x.
 
-### OPEN
+### ~~OPEN~~ the integer sum / mean half CLOSED item 3478 (~2.2x)
 
 A per-MEMBER memo of the fold. ~180,000 distinct members stand behind the 400,000 reaches, so the memo would read each
 neighbourhood once. It is exact for `count` / `min` / `max`, and for a `sum` / `mean` whose values are all safe integers

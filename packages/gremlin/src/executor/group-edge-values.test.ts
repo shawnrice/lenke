@@ -31,7 +31,7 @@ import {
   traversal,
   values,
 } from '../index.js';
-import { groupChainCount, groupEdgeValues } from './group-edge-values.js';
+import { groupChainCount, groupEdgeValues, memoizedSums } from './group-edge-values.js';
 import { newContext } from './runtime.js';
 
 // `twoLabel` (item 3080): without the two-label edge, the slot-table count routes take every hop shape.
@@ -53,6 +53,15 @@ const build = (stringWeight: boolean, twoLabel = true): Graph => {
 
     if (stringWeight && i === 13) {
       properties.w = 'x';
+    }
+
+    // Item 3478: `h`, small values that are integers except every fifth (a fraction, still far inside 2^53), with a
+    // string at v13 in the second build: the memo must decline a fraction and a string on their OWN, not because a
+    // 1e15-scale total left the safe range.
+    properties.h = i % 5 === 3 ? i + 0.25 : i;
+
+    if (stringWeight && i === 13) {
+      properties.h = 'x';
     }
 
     g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties });
@@ -492,5 +501,156 @@ describe('a group after a prefix of vertex hops (item 3477)', () => {
         newContext(),
       ),
     ).toBeUndefined();
+  });
+});
+
+/**
+ * Item 3478: an INTEGER `sum` / `mean` after a hop prefix merges per-member partials (`memoizedSums`). The integer
+ * property here is `k` (0..2, a stored null, an absent key); the float `w` rows above all FALL BACK, so the memo must be
+ * seen answering these and declining those. Same oracle and in-order comparison as item 3477's block.
+ */
+describe('a memoized integer fold after a hop prefix (item 3478)', () => {
+  const g = build(false);
+  const entries = (rows: unknown[]): string =>
+    JSON.stringify(rows.map((m) => [...(m as Map<unknown, unknown>).entries()]));
+  const gap = (o: boolean): never[] => (o ? [identity()] : []) as never[];
+  const prefixes: [string, () => Step[]][] = [
+    ['out(E)', () => [out('E')]],
+    ['both(E)', () => [both('E')]],
+    ['out(E).in(E)', () => [out('E'), in_('E')]],
+  ];
+  const memoOf = (plan: ReturnType<typeof traversal>): boolean => {
+    const last = plan.steps.at(-1) as unknown as { bys: { plan: { steps: never[] } }[] };
+    const steps = plan.steps.slice(1, -1) as never[];
+    const [, valueBy] = last.bys;
+    const [hop, read, reduce] = valueBy.plan.steps as {
+      kind: string;
+      labels?: string[];
+      keys?: string[];
+    }[];
+    const fold = {
+      hop: { kind: hop.kind, labels: hop.labels ?? [] },
+      valueKey: read.keys?.[0],
+      reducer: reduce.kind,
+    } as never;
+
+    return (
+      memoizedSums(fold, g, { label: undefined, prefix: steps }, (v) => v.properties.n) !==
+      undefined
+    );
+  };
+
+  for (const [pName, prefix] of prefixes) {
+    for (const reducer of [sum, mean]) {
+      for (const [key, exact] of [
+        ['k', true],
+        ['w', false],
+        ['h', false],
+      ] as const) {
+        test(`${pName}.group().by(k).by(out(E).values(${key}).${reducer.name}()) memo ${exact}`, () => {
+          const fast = traversal(
+            V(),
+            ...prefix(),
+            group()
+              .by('k')
+              .by(traversal(out('E'), values(key), reducer())),
+          );
+          const slow = traversal(
+            V(),
+            ...prefix(),
+            group()
+              .by('k')
+              .by(traversal(out('E'), ...gap(true), values(key), reducer())),
+          );
+
+          expect(memoOf(fast)).toBe(exact);
+          expect(entries(toArray(fast, g))).toBe(entries(toArray(slow, g)));
+        });
+      }
+    }
+  }
+
+  test('a string value falls back, and raises as the generic fold does (h: small values beside it)', () => {
+    const odd = build(true);
+    const run = (o: boolean): string => {
+      try {
+        return entries(
+          toArray(
+            traversal(
+              V(),
+              out('E'),
+              group()
+                .by('k')
+                .by(traversal(out('E'), ...gap(o), values('h'), sum())),
+            ),
+            odd,
+          ),
+        );
+      } catch (error) {
+        return `throws ${String(error)}`;
+      }
+    };
+
+    expect(run(true)).toStartWith('throws');
+    expect(run(false)).toBe(run(true));
+  });
+});
+
+/**
+ * Item 3478: each exactness check ALONE. The fixture above cannot tell them apart (a fraction usually also makes a
+ * non-integer total), so these tiny graphs each defeat exactly one: two halves that cancel inside one member (only the
+ * per-value check sees them), a string beside an integer, and a bucket reaching 2^53 from two reaches of a member worth
+ * 2^52 (only the bucket check sees that).
+ */
+describe('the memoized fold declines each inexact case on its own (item 3478)', () => {
+  const tiny = (values: unknown[], starts = 1): Graph => {
+    const g = new Graph();
+    const m = g.addVertex({ id: 'm', labels: ['P'], properties: { k: 1 } });
+
+    for (let s = 0; s < starts; s += 1) {
+      const a = g.addVertex({ id: `s${s}`, labels: ['P'], properties: {} });
+
+      g.addEdge({ id: `sm${s}`, from: a, to: m, labels: ['E'], properties: {} });
+    }
+
+    values.forEach((h, i) => {
+      const z = g.addVertex({ id: `z${i}`, labels: ['P'], properties: { h } });
+
+      g.addEdge({ id: `mz${i}`, from: m, to: z, labels: ['E'], properties: {} });
+    });
+
+    return g;
+  };
+  const memo = (g: Graph): boolean =>
+    memoizedSums(
+      { hop: { kind: 'out', labels: ['E'] }, valueKey: 'h', reducer: 'sum' } as never,
+      g,
+      { label: undefined, prefix: [{ kind: 'out', labels: ['E'] }] },
+      (v) => v.properties.k ?? NO_KEY,
+    ) !== undefined;
+  const NO_KEY = Symbol('absent');
+
+  test('integers are taken (the control)', () => {
+    expect(memo(tiny([1, 2, 3], 2))).toBe(true);
+  });
+
+  test('two halves summing to an integer decline', () => {
+    expect(memo(tiny([0.5, 0.5]))).toBe(false);
+  });
+
+  test('a string beside an integer declines', () => {
+    expect(memo(tiny(['x', 2]))).toBe(false);
+  });
+
+  test('a bucket reaching 2^53 declines', () => {
+    expect(memo(tiny([2 ** 52], 2))).toBe(false);
+  });
+
+  test('a member rounding MID-SUM declines, though its end total is safe', () => {
+    expect(memo(tiny([2 ** 52, 2 ** 52 + 1, -(2 ** 52)]))).toBe(false);
+  });
+
+  test('a bucket whose |values| pass 2^53 declines, though its signed total is small', () => {
+    expect(memo(tiny([2 ** 52, -(2 ** 52)], 3))).toBe(false);
   });
 });

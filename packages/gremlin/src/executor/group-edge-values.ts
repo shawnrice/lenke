@@ -249,6 +249,104 @@ export const groupChainCount = (
   return [result];
 };
 
+type Buckets = Map<unknown, { key: unknown; acc: GroupReducerAcc }>;
+
+/**
+ * Item 3478: after a hop PREFIX the same member recurs (~400,000 reaches of ~180,000 vertices in census AW4,
+ * `hasLabel(Q).out().group().by(k).by(out().values(n).mean())`, ~1,010 ms), so each member's `sum` / `mean` partial is
+ * folded ONCE and merged per reach. Merging partials re-associates the sum, which is bit-identical to the sequential
+ * fold only when every value is an integer and every running sum, in EITHER order, is a safe integer. Both hold when a
+ * bucket's Σ|x| is at most 2^53 - 1, which bounds every partial sum in any order. A non-integer, a non-number (whose
+ * raise must come from the generic fold) or a Σ|x| past that bound returns `undefined`, and the caller runs the
+ * sequential fold instead. Null and absent values are skipped, as `stepGroupReducer` skips them for `sum` / `mean`.
+ */
+export const memoizedSums = (
+  fold: NonNullable<ReturnType<typeof valueFoldOf>>,
+  graph: Graph,
+  members: { readonly label: string | undefined; readonly prefix: readonly VertexHop[] },
+  keyOf: (v: Vertex) => unknown,
+): Buckets | undefined => {
+  const { hop, valueKey, reducer } = fold;
+  const { kind, labels } = hop;
+
+  if (
+    members.prefix.length === 0 ||
+    valueKey === undefined ||
+    (reducer !== 'sum' && reducer !== 'mean') ||
+    (kind !== 'out' && kind !== 'in' && kind !== 'both')
+  ) {
+    return undefined;
+  }
+
+  type Partial = { sum: number; folded: number; abs: number };
+  const memo = new Map<Vertex, Partial | null>();
+  const partialOf = (v: Vertex): Partial | null => {
+    const acc: Partial = { sum: 0, folded: 0, abs: 0 };
+
+    for (const edge of adjacentEdges(kind, graph, v, labels)) {
+      const x = otherEndpoint(kind, edge, v).properties[valueKey];
+
+      // `emitted` is not tracked: only `count` reads it, and this fold admits `sum` / `mean` alone (a tracked count
+      // survived its mutant, item 1016).
+      if (x === undefined || x === null) {
+        continue;
+      }
+
+      if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
+        return null;
+      }
+
+      acc.sum += x;
+      acc.abs += Math.abs(x);
+      acc.folded += 1;
+    }
+
+    // No bound here: the BUCKET's Σ|x| below includes this member's, so it catches every member a bound here would (a
+    // member-level check survived its mutant, item 1016). An end-total check alone missed a member that rounds in the
+    // middle (`[2^52, 2^52 + 1, -2^52]`), which is why the bound is on Σ|x|.
+    return acc;
+  };
+  const buckets: Buckets = new Map();
+  const absOf = new Map<unknown, number>();
+  const exact = eachMember(graph, members.label, members.prefix, (v) => {
+    const k = keyOf(v);
+
+    if (k === NO_VALUE) {
+      return true;
+    }
+
+    let part = memo.get(v);
+
+    if (part === undefined) {
+      part = partialOf(v);
+      memo.set(v, part);
+    }
+
+    if (part === null) {
+      return false;
+    }
+
+    const gk = groupKey(k);
+    let bucket = buckets.get(gk);
+
+    if (bucket === undefined) {
+      bucket = { key: k, acc: newGroupReducerAcc() };
+      buckets.set(gk, bucket);
+    }
+
+    bucket.acc.folded += part.folded;
+    bucket.acc.sum += part.sum;
+
+    const abs = (absOf.get(gk) ?? 0) + part.abs;
+
+    absOf.set(gk, abs);
+
+    return abs <= Number.MAX_SAFE_INTEGER;
+  });
+
+  return exact ? buckets : undefined;
+};
+
 export const groupEdgeValues = (
   plan: Plan,
   graph: Graph,
@@ -292,7 +390,8 @@ export const groupEdgeValues = (
   }
 
   const { reducer } = fold;
-  const buckets = new Map<unknown, { key: unknown; acc: GroupReducerAcc }>();
+  const memoized = memoizedSums(fold, graph, members, (v) => evalBy(keyBy, v, graph, ctx));
+  const buckets: Buckets = memoized ?? new Map();
   const { kind, labels } = fold.hop;
   const dense: NeighbourExtremum | undefined =
     (reducer === 'min' || reducer === 'max') &&
@@ -304,7 +403,7 @@ export const groupEdgeValues = (
   // instead cost the `sum` row (which never takes it) 329 -> 375 ms, measured.
   const folded = dense === undefined ? fold : { ...fold, dense };
 
-  eachMember(graph, members.label, members.prefix, (v) => {
+  const sequential = (v: Vertex): boolean => {
     const k = evalBy(keyBy, v, graph, ctx);
 
     if (k === NO_VALUE) {
@@ -322,7 +421,12 @@ export const groupEdgeValues = (
     foldAdjacent(folded, graph, v, bucket.acc);
 
     return true;
-  });
+  };
+
+  // The sequential fold, unless the memoized integer fold answered (item 3478).
+  if (memoized === undefined) {
+    eachMember(graph, members.label, members.prefix, sequential);
+  }
 
   const result = new Map<unknown, unknown>();
 
