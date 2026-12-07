@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3476: SHIPPED (~52x, TS Gremlin) — item 3253's `groupCountTailSplit` admits a SORT and SLICE tail (`order`, `take` (= `limit`), `range`, `tail`, global or `Scope.local`). Census AW10 `hasLabel(Q).out().out().groupCount().by(k).order(local).by(values, desc).limit(local, 10)` 1,603-1,618 ms -> 30.5-31.3; `….limit(local, 10)` alone 1,571-1,624 -> 31.4-31.6, level with the bare groupCount (30.5-30.9), at 200,000 vertices / fanout 8. Census batch AW opened (`gremlin-census-3214.ts`, `ONLY=AW`)
+
+### THE CHANGE
+
+Item 3253 runs the prefix's `groupCount` through `run` (its own rungs answer it) and then the tail over that ONE Map,
+injected as a fresh start. A `groupCount` is a barrier emitting one Map on a fresh traverser, so the tail sees the same
+single value either way.
+
+The tail whitelist held only order-free stream steps, so ANY sort or slice after a `groupCount` sent the whole plan to
+the generic pipeline, 50x slower. Admitting `order` / `take` / `range` / `tail` with only their own fields (`bare`)
+runs each through its own implementation on the identical Map.
+
+### WHAT THE TESTS ARE CAREFUL ABOUT
+
+A sort's tie-break depends on the Map's insertion order. The shortcut and the generic `groupCount` need not share that
+order, and it is not contracted. So the new cases sort by KEYS, which are unique and give a fully determined answer:
+
+- `order(local).by(keys, desc).limit(local, 2)`;
+- `order(local).by(keys).range(local, 1, 3)`;
+- `order(local).by(keys).tail(local, 3)`;
+- `unfold().order().by(keys).limit(2)`.
+
+Each is checked against item 3253's oracle (an `identity()` after the `groupCount`, which the split declines), and is
+asserted to be taken.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| `order` refused                 | 3        |
+| `take` refused                  | 2        |
+| `range` refused                 | 1        |
+| `tail` refused                  | 1        |
+| `order`'s `scope` field refused | 2        |
+
+`limit()` builds `take`, not `range`, and `range()` builds `range`. The first build admitted only `range` and missed
+every `limit`.
+
+### CENSUS BATCH AW (first read; the GQL batch W / X shapes in Gremlin)
+
+| Row      | Shape                                                  | ms                |
+| -------- | ------------------------------------------------------ | ----------------- |
+| AW10     | groupCount then local sort and slice                   | 1,515 (this item) |
+| AW4      | `out().group().by(k).by(out().values(n).mean())`       | 1,010             |
+| AW7      | `has(k, lt(20)).optional(out().out()).values(n).sum()` | 236               |
+| AW13     | `where(out().has(k, 3)).out().out().count()`           | 148               |
+| AW3      | `group().by(k).by(out().values(n).sum())`              | 109               |
+| AW16     | `group().by(k).by(outE().values(w).sum())`             | 87                |
+| AW15     | `outE().values(w).sum()`                               | 60                |
+| the rest | —                                                      | 12-35             |
+
+AW1 / AW2 (`repeat(out()).emit().times(3)` over every `Q` start) exceed the traversal budget.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.7-2.1; the arm asserted by `grep -c "'take',"`)
+
+`ctl` is the bare groupCount.
+
+```text
+              AW10      LIM      ctl
+    PRE     1617.6    1571.0    30.7
+    POST      30.5      31.6    30.5
+    PRE     1603.2    1623.9    30.7
+    POST      31.3      31.4    30.9
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10224 / 0; `bun run fuzz` 57 / 0;
+native `bun test` 3051 / 0. No Rust change.
+
+The fuzz run LOGGED one retried divergence, GQL seed 431444364. It is an OPTIONAL MATCH whose inline WHERE ANDs
+`('0x10' / 'nan') < date(…)` with node conjuncts: TS returns rows, native raises. That is the open AND-evaluation-order
+owner question, and it is untouched by this Gremlin change.
+
 ## Item 3475: PRICED, NOT BUILT (TS GQL) — census batch X's remaining rows are level with their own twins; batch X is CLOSED
 
 ### MEASURED (one process, median of 5 after 2 warm-ups, 200,000 vertices / fanout 8)

@@ -109,6 +109,124 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3476: census batch AW (GQL batches W / X shapes in Gremlin: gated range sums, start- and middle-keyed groups,
+  // undirected groups, optional chains, edge-value pairs, arithmetic filters).
+  [
+    'AW1 hasLabel(Q).has(k, lt(5)).repeat(out()).emit().times(3).values(n).sum()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        has('k', lt(5)),
+        repeat(t(out('E')))
+          .emit()
+          .times(3),
+        values('n'),
+        sum(),
+      ),
+  ],
+  [
+    'AW2 hasLabel(Q).repeat(out()).emit().times(2).values(k).mean()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        repeat(t(out('E')))
+          .emit()
+          .times(2),
+        values('k'),
+        mean(),
+      ),
+  ],
+  [
+    'AW3 hasLabel(Q).group().by(k).by(out().values(n).sum())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(out('E'), values('n'), sum())),
+      ),
+  ],
+  [
+    'AW4 hasLabel(Q).out().group().by(k).by(out().values(n).mean())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(out('E'), values('n'), mean())),
+      ),
+  ],
+  [
+    'AW5 hasLabel(Q).has(k, lt(10)).both().groupCount().by(k)',
+    () => t(V(), hasLabel('Q'), has('k', lt(10)), both('E'), groupCount().by('k')),
+  ],
+  [
+    'AW6 hasLabel(Q).both().groupCount().by(k)',
+    () => t(V(), hasLabel('Q'), both('E'), groupCount().by('k')),
+  ],
+  [
+    'AW7 hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()',
+    () =>
+      t(V(), hasLabel('Q'), has('k', lt(20)), optional(t(out('E'), out('E'))), values('n'), sum()),
+  ],
+  [
+    'AW10 hasLabel(Q).out().out().groupCount().by(k).order(local).by(values, desc).limit(local, 10)',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        out('E'),
+        out('E'),
+        groupCount().by('k'),
+        order(Scope.local).by(Column.values, Order.desc),
+        limit(Scope.local, 10),
+      ),
+  ],
+  [
+    'AW11 hasLabel(Q).in().in().dedup().count()',
+    () => t(V(), hasLabel('Q'), in_('E'), in_('E'), dedupe(), count()),
+  ],
+  [
+    'AW12 hasLabel(Q).out().out().hasLabel(Q).values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), hasLabel('Q'), values('n'), sum()),
+  ],
+  [
+    'AW13 hasLabel(Q).where(out().has(k, 3)).out().out().count()',
+    () => t(V(), hasLabel('Q'), where(t(out('E'), has('k', 3))), out('E'), out('E'), count()),
+  ],
+  [
+    'AW14 hasLabel(Q).out().where(out().count().is(gt(8))).values(n).sum()',
+    () =>
+      t(V(), hasLabel('Q'), out('E'), where(t(out('E'), count(), is(gt(8)))), values('n'), sum()),
+  ],
+  [
+    'AW15 hasLabel(Q).outE().values(w).sum()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), sum()),
+  ],
+  [
+    'AW16 hasLabel(Q).group().by(k).by(outE().values(w).sum())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(outE('E'), values('w'), sum())),
+      ),
+  ],
+  [
+    'AW17 hasLabel(Q).out().out().dedup().values(n).max()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), dedupe(), values('n'), max()),
+  ],
+  [
+    'AW18 hasLabel(Q).has(k, 1).repeat(out()).times(3).values(n).sum()',
+    () => t(V(), hasLabel('Q'), has('k', 1), repeat(t(out('E'))).times(3), values('n'), sum()),
+  ],
   // Item 3378: census batch AV (ordering, unions, edge filters, projections, paths, side effects).
   [
     'AV1 hasLabel(Q).order().by(n, desc).limit(10).values(n)',

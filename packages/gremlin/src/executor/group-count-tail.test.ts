@@ -9,6 +9,7 @@ import { Graph } from '@lenke/core';
 
 import {
   Column,
+  Order,
   Scope,
   V,
   count,
@@ -18,11 +19,15 @@ import {
   hasLabel,
   identity,
   is,
+  limit,
   max,
+  order,
   out,
+  range,
   path,
   select,
   sum,
+  tail,
   toArray,
   traversal,
   unfold,
@@ -118,6 +123,57 @@ const SHAPES: [string, Mk][] = [
         unfold(),
         is(gt(3)),
         count(),
+      ),
+  ],
+  // Item 3476: a LOCAL / global sort and slice of the one Map. Sorted by KEYS (unique), so the answer does not depend on
+  // the Map's insertion order, which the two routes need not share.
+  [
+    'out().groupCount().by(k).order(local).by(keys, desc).limit(local, 2)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        groupCount().by('k'),
+        ...id(o),
+        order(Scope.local).by(Column.keys, Order.desc),
+        limit(Scope.local, 2),
+      ),
+  ],
+  [
+    'out().groupCount().by(k).order(local).by(keys).range(local, 1, 3)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        groupCount().by('k'),
+        ...id(o),
+        order(Scope.local).by(Column.keys),
+        range(Scope.local, 1, 3),
+      ),
+  ],
+  [
+    'values(n).groupCount().order(local).by(keys).tail(local, 3)',
+    (o) =>
+      traversal(
+        V(),
+        values('n'),
+        groupCount(),
+        ...id(o),
+        order(Scope.local).by(Column.keys),
+        tail(Scope.local, 3),
+      ),
+  ],
+  [
+    'out().groupCount().by(k).unfold().order().by(keys).limit(2)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        groupCount().by('k'),
+        ...id(o),
+        unfold(),
+        order().by(Column.keys),
+        limit(2),
       ),
   ],
 ];

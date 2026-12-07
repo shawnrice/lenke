@@ -231,12 +231,23 @@ const TAIL_OK = new Set([
   'mean',
   'is',
   'dedupe',
+  // Item 3476: a LOCAL or global sort / slice of the one Map (`order(local).by(values, desc).limit(local, 10)`), each by
+  // its own implementation. `out().out().groupCount().by(k).order(local).by(values, desc).limit(local, 10)` read 1,515
+  // ms against the groupCount's 32: any trailing step outside this set ran the whole plan generically.
+  'order',
+  'take',
+  'range',
+  'tail',
 ]);
 
 /** The fields each tail step may carry (any other field, a scope or a modulator, declines). */
 const TAIL_FIELDS: Readonly<Record<string, readonly string[]>> = {
   selectColumn: ['column'],
   is: ['pred'],
+  order: ['key', 'desc', 'bys', 'scope', 'cap', 'tailCap'],
+  take: ['n', 'scope'],
+  range: ['start', 'end', 'scope'],
+  tail: ['n', 'scope'],
 };
 
 /**
