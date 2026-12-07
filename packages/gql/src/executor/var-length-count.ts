@@ -616,7 +616,11 @@ const perSourceWalkCount = (
     for (let len = 1; len <= max; len += 1) {
       const next = new Map<number, number>();
 
-      for (const [v, c] of frontier) {
+      // Item 3490: KEYS then `get`, not `for (const [v, c] of frontier)`: the entry form builds a `[key, value]` array per
+      // element (item 3040's finding), 799k arrays for one gated `WALK {1,3}` sum. Same insertion order, so the
+      // weighted total adds in the same sequence and keeps its bits.
+      for (const v of frontier.keys()) {
+        const c = frontier.get(v)!;
         const end = off[v + 1];
 
         work += end - off[v];
@@ -635,7 +639,9 @@ const perSourceWalkCount = (
       frontier = next;
 
       if (len >= min) {
-        for (const [v, c] of frontier) {
+        for (const v of frontier.keys()) {
+          const c = frontier.get(v)!;
+
           if (holds(v)) {
             total += (weighed ? c * len : c) * (weigh === undefined ? 1 : weigh(v));
             below += divide === undefined ? 0 : c * divide(v);

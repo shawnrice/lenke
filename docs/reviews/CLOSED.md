@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3490: SHIPPED (MEMORY ~20x fewer objects, and ~1.25x faster, TS GQL) — the bounded-WALK per-source frontier (`perSourceWalkCount`, items 1978 / 3462) iterates its `Map` by KEYS with a `get`, not by `[key, value]` entries. A gated `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN sum(b.n)` 834,316 -> 41,653 objects per query and 95-97 ms -> 76-78; the gated `count(*)` the same objects, 46-49 -> 42, at 200,000 vertices / fanout 8, answers identical
+
+### THE CHANGE
+
+Item 3489's allocation census put this row second, at 834k objects (799k `Array`). It is item 3040's finding in another
+file: `for (const [v, c] of frontier)` over a `Map` builds a `[key, value]` array per element. Both of the frontier's
+loops (the expansion and the endpoint tally) now read `frontier.keys()` and `get(v)`. That is one iterator per loop,
+with no per-element allocation.
+
+Insertion order is unchanged, so the weighted total adds in the same sequence and keeps its bits. The remaining ~41k
+objects are the per-level `Map`s and their growth.
+
+### TEETH
+
+A pure iteration change: the same values in the same order by construction, so no new mutant applies. The answers are
+pinned by the existing per-source cases (items 3462 / 3469 / 3470's `var-length-far-sum.test.ts`, which assert the
+per-source arm runs). Those pass, and the gql suite is 10774 / 0.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.3; the arm asserted by `grep -c "Item 3490"`)
+
+`ctl` is the ungated recurrence, which has no frontier.
+
+```text
+              SUM (ms / objects)    CNT                  ctl
+    PRE      96.6 / 834,316        48.7 / 834,314       8.4 / 377
+    POST     78.3 /  41,653        42.5 /  41,651       8.4 / 379
+    PRE      95.2 / 834,317        46.3 / 834,314       8.3 / 379
+    POST     75.8 /  41,653        42.1 /  41,651       8.5 / 379
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10368 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3489: SHIPPED (MEMORY ~5.7x / ~8.9x fewer objects, and ~1.6x faster, TS Gremlin) + an ALLOCATION CENSUS — items 3477 / 3478's hop-prefix group folds read a ONE-label hop's buckets directly, not through `adjacentEdges`' generator chain (`eachMember` and `memoizedSums`' `partialOf`). Census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` 2,039,611 -> 355,349 objects per query and 463-471 ms -> 288-298; the `count` twin 600,848 -> 67,512 objects and 192 -> 121-130 ms, at 200,000 vertices / fanout 8
 
 ### THE ALLOCATION CENSUS (new method note)
