@@ -10,13 +10,15 @@
  */
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Segment } from '../ast.js';
+import type { Clause, Expr, Segment } from '../ast.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CClause, Params, Row } from './core.js';
 import { aggregateOverValues, compileExpr } from './core.js';
+import { pinsEdges } from './edge-filtered-grouped-count.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
+import { optionalEdgeFilterOf } from './optional-hop.js';
 import { objectKeyInterner } from './rows.js';
 import { numArg } from './scalars.js';
 import { isNullish, propOf } from './values.js';
@@ -29,6 +31,8 @@ type EdgeHop = {
   readonly farVar: string | undefined;
   readonly startLabel: string | undefined;
   readonly farLabel: string | undefined;
+  /** Item 3542: the clause `WHERE`, admitted only when it reads the relationship alone; each rung applies or declines it. */
+  readonly where: Expr | undefined;
 };
 
 /** One directed, unquantified edge with no properties or inline `WHERE`. */
@@ -48,11 +52,18 @@ const plainDirectedRel = (segment: Segment): boolean => {
 
 /** The admitted one-hop pattern, or `null`. */
 const edgeHopOf = (m: Clause): EdgeHop | null => {
-  if (m.kind !== 'match' || m.optional || m.where !== undefined || m.patterns.length !== 1) {
+  if (m.kind !== 'match' || m.optional || m.patterns.length !== 1) {
     return null;
   }
 
   const [pattern] = m.patterns;
+
+  // Item 3542: a `WHERE` is CARRIED for each rung to apply or decline. One naming an edge id keeps the general path's
+  // id seek (item 3285's `pinsEdges`). That it reads only the relationship is `optionalEdgeFilterOf`'s check, not
+  // repeated here: a copy of it survived its mutant (item 1016).
+  if (m.where !== undefined && pinsEdges(m.where)) {
+    return null;
+  }
 
   if (
     pattern.segments.length !== 1 ||
@@ -93,7 +104,23 @@ const edgeHopOf = (m: Clause): EdgeHop | null => {
     farVar: far.variable,
     startLabel: startLabel?.name,
     farLabel: farLabel?.name,
+    where: m.where,
   };
+};
+
+/** The property keys an expression reads off `relVar` (`relVar.k`), for the index check. */
+const relPropKeys = (e: unknown, relVar: string): string[] => {
+  if (e === null || typeof e !== 'object') {
+    return [];
+  }
+
+  const node = e as { kind?: unknown; variable?: unknown; key?: unknown };
+
+  if (node.kind === 'prop' && node.variable === relVar && typeof node.key === 'string') {
+    return [node.key];
+  }
+
+  return Object.values(e).flatMap((v) => relPropKeys(v, relVar));
 };
 
 /** A label name, or `undefined` when every vertex carries it (the same test as `vacuousLabel`, on a plain name). */
@@ -101,6 +128,11 @@ const liveLabel = (graph: Graph, label: string | undefined): string | undefined 
   label === undefined || (graph.verticesByLabel.get(label)?.size ?? 0) === graph.vertexCount
     ? undefined
     : label;
+
+let edgeKeyCountRuns = 0;
+
+/** How many times the relationship-keyed count ran: the index guard's own evidence, since it moves no answer (item 3542). */
+export const edgeKeyCountRunsForTest = (): number => edgeKeyCountRuns;
 
 export const detectEdgeKeyGroupedCount = (
   clauses: readonly Clause[],
@@ -144,6 +176,16 @@ export const detectEdgeKeyGroupedCount = (
     return null;
   }
 
+  const edgeOk = optionalEdgeFilterOf(hop.where, hop.where === undefined ? undefined : hop.relVar, [
+    hop.startVar,
+    hop.farVar,
+  ]);
+
+  if (edgeOk === null) {
+    return null;
+  }
+
+  const indexedKeys = relPropKeys(hop.where, hop.relVar);
   const keyFn = compileExpr(projection.items[keyAt].expr);
   const keyExpr = projection.items[keyAt].expr;
   // Item 3212: a plain `r.p` key is read straight off the edge (`propOf`, the compiled `prop` node's own read).
@@ -152,6 +194,13 @@ export const detectEdgeKeyGroupedCount = (
   const names = cret.projection.items.map((it) => it.name);
 
   return (graph: Graph, params: Params) => {
+    // Item 3542: an INDEXED edge key in the `WHERE` leaves the query to the general path, which can seek it.
+    if (indexedKeys.some((k) => graph.edgePropertyIndex.isIndexed(k))) {
+      return null;
+    }
+
+    edgeKeyCountRuns += 1;
+
     const binding = new Map<string, unknown>();
     const env = { binding, params, graph };
     const groupId = objectKeyInterner();
@@ -170,6 +219,10 @@ export const detectEdgeKeyGroupedCount = (
         (testStart && startLabel !== undefined && !a.labelSet.has(startLabel)) ||
         (farLabel !== undefined && !b.labelSet.has(farLabel))
       ) {
+        return;
+      }
+
+      if (edgeOk !== undefined && !edgeOk(edge, binding, params, graph)) {
         return;
       }
 
@@ -271,6 +324,8 @@ export const detectEndKeyedEdgeAggregate = (
 
   if (
     hop === null ||
+    // Item 3542: this rung does not apply the carried `WHERE`.
+    hop.where !== undefined ||
     projection.distinct ||
     projection.star ||
     projection.groupBy !== undefined ||

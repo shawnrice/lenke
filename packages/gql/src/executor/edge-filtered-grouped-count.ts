@@ -430,7 +430,7 @@ export const finishRow = (
  * Does the edge test name an edge's id (`element_id(r)` / `id(r)`)? Then the general path PINS those edges by id
  * (item 621's edge-id seed) instead of scanning, and both rungs here decline rather than walk every edge.
  */
-const pinsEdges = (e: unknown): boolean => {
+export const pinsEdges = (e: unknown): boolean => {
   if (e === null || typeof e !== 'object') {
     return false;
   }

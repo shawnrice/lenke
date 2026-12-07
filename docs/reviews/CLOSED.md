@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3542: SHIPPED (~3.7-10x, MEMORY 3.7-11.6M -> ~460 objects, TS GQL) — item 2992's relationship-keyed `count(*)` (`detectEdgeKeyGroupedCount`, `edge-key-grouped.ts`) CARRIES a clause `WHERE` that reads only the relationship, through item 3285's `optionalEdgeFilterOf` (the lifted test for one that cannot raise, the compiled one otherwise). `MATCH (a)-[e:E]->(b) WHERE e.w > 1 RETURN e.x AS w, count(*) AS c` 320-331 ms -> 33 (11.0M -> 460 objects); its labelled-start twin 141-144 -> 38-39 (3.7M -> 461); a RAISING `WHERE 10 / (e.w + 1) > 3` 334-339 -> 52.5 (11.6M -> 600k: the compiled test's env per edge); at 600k `E` edges; the same groups. Takes item 3541's OPEN
+
+### THE CHANGE
+
+`edgeHopOf` declined any `WHERE`. It now carries the clause `WHERE` on the hop for each rung to apply or decline. It
+still declines one naming an edge id (`pinsEdges`, exported from item 3285's module), which keeps the general path's
+id seek.
+
+- The count rung builds `optionalEdgeFilterOf(where, relVar, ends)`, the OPTIONAL and REQUIRED edge-filter rungs' own
+  test. It declines (`null`) a `WHERE` reading anything but the relationship, and the test runs per edge after the
+  label checks, where the general path applies it.
+- At run time, an INDEXED edge key in the `WHERE` returns `null`, leaving the general path to seek it.
+- Item 3136's aggregate rung does not apply a `WHERE`, so it now declines one explicitly (`hop.where !== undefined`).
+
+### TEETH (`edge-key-where.test.ts`, 10 tests)
+
+Six spellings are compared as multisets against a `WITH a, e, b, abs(1) AS one` general-path oracle: `>`, `IS NULL`,
+string equality (items swapped), an `AND` on a labelled start, `<>` on `<-` with a labelled far end on `F`, and `NOT`
+with a computed key. The fixture has null and missing properties, a self-loop and a multi-label edge. Also covered:
+
+- a WHERE that RAISES (`10 / e.x`, checked to raise `division by zero` on its own) raising alike;
+- a route pin: taken, and declined for an end read, an id pin and the aggregate rung;
+- the declined shapes answering like their oracles;
+- an indexed edge key answering alike, with a run counter (`edgeKeyCountRunsForTest`) showing the rung did not run.
+
+| Mutant (with `edge-key-grouped` / `edge-key-rel-arg` tests) | Failures             |
+| ----------------------------------------------------------- | -------------------- |
+| the filter skipped                                          | 8                    |
+| the aggregate rung ignoring the `WHERE`                     | 2                    |
+| an id-pinning `WHERE` admitted                              | 1                    |
+| the index guard dropped (after adding the counter)          | 1                    |
+| `edgeHopOf`'s own reads-only-the-relationship check removed | 0, SURVIVOR: removed |
+
+The survivor duplicated `optionalEdgeFilterOf`'s check (item 1016), so it was taken out and the comment says where the
+check lives.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load ~3.2-3.5; the arm asserted by `grep -c edgeKeyCountRuns`)
+
+`ctl` is the unfiltered `count(*)`.
+
+```text
+            W (ms / objects)      WQ                   WDIV                  ctl
+    PRE   320.3 / 11,040,817    143.7 / 3,680,817    334.2 / 11,640,812    23.9 / 408
+    POST   33.5 /        460     38.7 /       461     52.7 /    600,460    25.0 / 410
+    PRE   330.5 / 11,040,816    141.0 / 3,680,818    338.5 / 11,640,812    21.5 / 409
+    POST   33.1 /        460     37.9 /       461     52.5 /    600,460    23.2 / 411
+```
+
+OPEN, small:
+
+- `WDIV`'s compiled test builds an env object per edge (600k). `optionalEdgeFilterOf`'s raising arm could reuse one
+  env, as item 3528's `envFor` does.
+- Item 3136's aggregate rung could carry the same filter.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11001 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3541: SHIPPED (~3-10x, MEMORY 4-12.6M -> ~470 objects, TS GQL) — item 3136's relationship-keyed aggregate (`detectEndKeyedEdgeAggregate`, `edge-key-grouped.ts`) admits an ARGUMENT that reads the relationship too: `MATCH ()-[e:E]->() RETURN e.x AS w, sum(e.w) AS c` 346-356 ms -> 34-41 (12.6M -> 470 objects), `max(e.w)` 344-349 -> 46, and the labelled `(a:Q)-[e:E]->(b) … avg(e.w)` 141-150 -> 52-54 (4.2M -> 469), at 600k `E` edges; the same groups. Also: the census of item 3540's "window-refusal family" found NO paging cliff, and the reason is recorded below
 
 ### WHAT THE FAMILY CENSUS FOUND
@@ -134164,7 +134221,7 @@ line is corrected.
 The census found two shapes slow in BOTH spellings, 14x their siblings:
 
 - `RETURN e.x AS w, sum(e.w)`, taken here;
-- a `WHERE` on the edge, `(a)-[e:E]->(b) WHERE e.w > 1 RETURN e.x AS w, count(*)` at 341 ms and 11M objects. OPEN:
+- a `WHERE` on the edge, `(a)-[e:E]->(b) WHERE e.w > 1 RETURN e.x AS w, count(*)` at 341 ms and 11M objects. ~~OPEN~~ TAKEN item 3542:
   `edgeHopOf` declines any `WHERE`.
 
 ### THE CHANGE
