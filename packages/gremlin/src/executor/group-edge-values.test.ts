@@ -540,32 +540,39 @@ describe('a memoized integer fold after a hop prefix (item 3478)', () => {
     );
   };
 
-  for (const [pName, prefix] of prefixes) {
-    for (const reducer of [sum, mean]) {
-      for (const [key, exact] of [
-        ['k', true],
-        ['w', false],
-        ['h', false],
-      ] as const) {
-        test(`${pName}.group().by(k).by(out(E).values(${key}).${reducer.name}()) memo ${exact}`, () => {
-          const fast = traversal(
-            V(),
-            ...prefix(),
-            group()
-              .by('k')
-              .by(traversal(out('E'), values(key), reducer())),
-          );
-          const slow = traversal(
-            V(),
-            ...prefix(),
-            group()
-              .by('k')
-              .by(traversal(out('E'), ...gap(true), values(key), reducer())),
-          );
+  // Item 3489: the VALUE hop too (`out` / `in` / `both`), so each side of the memo's bucket read runs.
+  for (const [vName, vhop] of [
+    ['out', () => out('E')],
+    ['in', () => in_('E')],
+    ['both', () => both('E')],
+  ] as const) {
+    for (const [pName, prefix] of prefixes) {
+      for (const reducer of [sum, mean]) {
+        for (const [key, exact] of [
+          ['k', true],
+          ['w', false],
+          ['h', false],
+        ] as const) {
+          test(`${pName}.group().by(k).by(${vName}(E).values(${key}).${reducer.name}()) memo ${exact}`, () => {
+            const fast = traversal(
+              V(),
+              ...prefix(),
+              group()
+                .by('k')
+                .by(traversal(vhop(), values(key), reducer())),
+            );
+            const slow = traversal(
+              V(),
+              ...prefix(),
+              group()
+                .by('k')
+                .by(traversal(vhop(), ...gap(true), values(key), reducer())),
+            );
 
-          expect(memoOf(fast)).toBe(exact);
-          expect(entries(toArray(fast, g))).toBe(entries(toArray(slow, g)));
-        });
+            expect(memoOf(fast)).toBe(exact);
+            expect(entries(toArray(fast, g))).toBe(entries(toArray(slow, g)));
+          });
+        }
       }
     }
   }

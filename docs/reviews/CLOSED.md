@@ -134151,6 +134151,65 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3489: SHIPPED (MEMORY ~5.7x / ~8.9x fewer objects, and ~1.6x faster, TS Gremlin) + an ALLOCATION CENSUS — items 3477 / 3478's hop-prefix group folds read a ONE-label hop's buckets directly, not through `adjacentEdges`' generator chain (`eachMember` and `memoizedSums`' `partialOf`). Census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` 2,039,611 -> 355,349 objects per query and 463-471 ms -> 288-298; the `count` twin 600,848 -> 67,512 objects and 192 -> 121-130 ms, at 200,000 vertices / fanout 8
+
+### THE ALLOCATION CENSUS (new method note)
+
+A heap-SIZE delta reads 0.0 MiB for every row: a minor GC runs inside the query. Item 3040's method works: diff
+`heapStats().objectTypeCounts` (`bun:jsc`) across one warm query, with a forced GC before and none after. Sixteen
+representative rows from batches W / X / AW / AX / AY:
+
+| Row                                                                           | Objects per query | Largest types                                                              |
+| ----------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------- |
+| Gremlin `out().group().by(k).by(out().values(n).mean())`                      | 3.49M             | 1.58M `Object`, 824k scopes, 412k `Function`, 412k `Generator` (this item) |
+| GQL `WALK {1,3}` gated sum (item 3462's per-source frontier)                  | 834k              | 799k `Array`                                                               |
+| Gremlin `choose(has, out, in)` sum (item 3486)                                | 401k              | 200k scopes, 200k `Function`                                               |
+| Gremlin gated `repeat().times(3).count()` (item 3487)                         | 334k              | 200k `Object`                                                              |
+| Gremlin `group().by(k).by(out().values(n).sum())` (item 3483)                 | 172k              | 114k scopes, 57k `Function`                                                |
+| Gremlin edge-label `groupCount` (item 3485)                                   | 134k              | 133k `Function`: a closure made per start                                  |
+| GQL edge-pair compare (item 3461)                                             | 123k              | 123k `Float64Array`                                                        |
+| GQL abs pair memo (item 3473)                                                 | 51k               | 50k `Set Iterator`                                                         |
+| GQL fold rows (start / middle / far-keyed, undirected, OPTIONAL), 2-hop count | under 2k          | none                                                                       |
+
+The GQL WALK row is item 3040's finding again: `for (const [v, c] of frontier)` over a `Map` builds an entry array per
+element. It is the next memory target, and it is recorded here.
+
+### THE CHANGE
+
+`adjacentEdges` is a generator chain (`outEdgesOf` → `iterByLabel` → `iterLabeled`). Each call allocates generators,
+their scopes and a result object per edge. For ONE label it yields exactly the label's bucket, and `both` yields out
+then in. `v.adjFrom` / `v.adjTo` ARE the graph's `edgesFromByLabel` / `edgesToByLabel` maps, cached (`Vertex.ts`). So
+both loops read the buckets directly in the same order. `partialOf` writes through ONE value-taking closure per query,
+not one per member. Multi-label and untyped hops keep `adjacentEdges`.
+
+### TEETH
+
+Item 3478's memo cases are parametrized over the VALUE hop (`out` / `in` / `both`). Before that, a mutant skipping the
+in side of `partialOf` survived, because every memo case used an `out` value hop. `group-edge-values.test.ts` now has
+514 tests.
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| `eachMember`'s in side skipped for `both`                 | 32       |
+| `eachMember`'s in side reading the near end               | 32       |
+| `partialOf`'s in side skipped (after the value-hop cases) | 24       |
+| `partialOf`'s out side reading the near end               | 11       |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.4-2.8; the arm asserted by `grep -c "Item 3489"`)
+
+`ctl` is the start-sourced group (no prefix, so no `eachMember` hop).
+
+```text
+              AW4 (ms / objects)     CNT                   ctl
+    PRE      462.9 / 2,039,611      191.8 / 600,848       29.2 / 172,329
+    POST     298.3 /   355,349      120.9 /  67,512       32.3 / 172,329
+    PRE      471.3 / 2,039,611      191.8 / 600,848       28.5 / 172,329
+    POST     287.9 /   355,349      130.2 /  67,511       29.2 / 172,328
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10368 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3488: SHIPPED (~240x / ~170x, TS Gremlin) + Gremlin census batch AY — `V()[.hasLabel(L)].<vertex hops>.path()[.by(<key | token>)…].count(local).sum()` is `(hops + 1) · <chain>.count()` (`pathCountSumSplit`, `skip-count.ts`, in the split chain after item 3214's `constantSumSplit`). Census AY1 `hasLabel(Q).out().out().path().by(n).count(local).sum()` 1,960-1,981 ms -> 7.6-8.5; without the `by` 1,371-1,423 -> 8.4, at 200,000 vertices / fanout 8. Census batch AY opened (`ONLY=AY`); batch AX re-run and confirmed
 
 ### WHY IT IS EXACT

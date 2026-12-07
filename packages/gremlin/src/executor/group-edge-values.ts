@@ -150,6 +150,27 @@ const eachMember = (
 
     const { kind, labels } = prefix[i];
 
+    // Item 3489: ONE label reads the vertex's own buckets (`adjFrom` / `adjTo` ARE `edgesFrom/ToByLabel`'s, cached), out
+    // then in for `both`: the sequence `adjacentEdges` yields for one label, without its generator chain. That chain
+    // cost item 3478's memoized group ~1.6M iterator results, 412k generators and 824k scopes per query.
+    if (labels.length === 1) {
+      const [only] = labels;
+
+      for (const e of kind === 'in' ? [] : (v.adjFrom?.get(only) ?? [])) {
+        if (!walk(e.to, i + 1)) {
+          return false;
+        }
+      }
+
+      for (const e of kind === 'out' ? [] : (v.adjTo?.get(only) ?? [])) {
+        if (!walk(e.from, i + 1)) {
+          return false;
+        }
+      }
+
+      return true;
+    }
+
     for (const edge of adjacentEdges(kind, graph, v, labels)) {
       if (!walk(otherEndpoint(kind, edge, v), i + 1)) {
         return false;
@@ -293,25 +314,53 @@ export const memoizedSums = (
 
   type Partial = { sum: number; folded: number; abs: number };
   const memo = new Map<Vertex, Partial | null>();
+  // ONE value-taking closure per query, writing into the member being folded (`acc`): `false` is a non-safe-integer.
+  // `emitted` is not tracked: only `count` reads it, and this fold admits `sum` / `mean` alone (a tracked count survived
+  // its mutant, item 1016).
+  let acc: Partial = { sum: 0, folded: 0, abs: 0 };
+  const take = (w: Vertex): boolean => {
+    const x = w.properties[valueKey];
+
+    if (x === undefined || x === null) {
+      return true;
+    }
+
+    if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
+      return false;
+    }
+
+    acc.sum += x;
+    acc.abs += Math.abs(x);
+    acc.folded += 1;
+
+    return true;
+  };
   const partialOf = (v: Vertex): Partial | null => {
-    const acc: Partial = { sum: 0, folded: 0, abs: 0 };
+    acc = { sum: 0, folded: 0, abs: 0 };
+
+    // Item 3489: one label reads the buckets directly, as `eachMember` does (no `adjacentEdges` generator chain).
+    if (labels.length === 1) {
+      const [label] = labels;
+
+      for (const e of kind === 'in' ? [] : (v.adjFrom?.get(label) ?? [])) {
+        if (!take(e.to)) {
+          return null;
+        }
+      }
+
+      for (const e of kind === 'out' ? [] : (v.adjTo?.get(label) ?? [])) {
+        if (!take(e.from)) {
+          return null;
+        }
+      }
+
+      return acc;
+    }
 
     for (const edge of adjacentEdges(kind, graph, v, labels)) {
-      const x = otherEndpoint(kind, edge, v).properties[valueKey];
-
-      // `emitted` is not tracked: only `count` reads it, and this fold admits `sum` / `mean` alone (a tracked count
-      // survived its mutant, item 1016).
-      if (x === undefined || x === null) {
-        continue;
-      }
-
-      if (typeof x !== 'number' || !Number.isSafeInteger(x)) {
+      if (!take(otherEndpoint(kind, edge, v))) {
         return null;
       }
-
-      acc.sum += x;
-      acc.abs += Math.abs(x);
-      acc.folded += 1;
     }
 
     // No bound here: the BUCKET's Σ|x| below includes this member's, so it catches every member a bound here would (a
