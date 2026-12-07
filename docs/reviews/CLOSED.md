@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3529: REFUTED, NOT SHIPPED (TS GQL) — reading item 3136's relationship-keyed end aggregate (census bZ6 `MATCH (a)-[e:E]->(b) RETURN e.w, max(b.n)`) at LOCAL property sites, instead of through the compiled `prop`'s engine-wide `propOf`. It removes PRE's bimodal SLOW mode but costs ~10% in PRE's fast mode: an ambiguous trade on a shared rung, so it was reverted. Kept: an ABSENT-key edge in item 3136's fixture
+
+### THE MEASUREMENT THAT DECIDED IT
+
+The per-row instrument: 14 reps, the first three dropped, the median of the rest, three order-alternated rounds,
+one shape per process.
+
+PRE is BIMODAL. bZ6 runs in a ~145 ms mode, or in a ~225 ms mode for whole processes: 2 of 6 bZ6 runs, and 1 of 3 for
+the `sum` twin. POST is flat, at ~155-165 for bZ6 and ~145-151 for `sum`.
+
+```text
+              bZ6 (median ms)             SUM (median ms)
+    PRE     149.9  146.9  223.1         136.8  201.6  130.2
+    POST    160.0  162.9  161.1         150.4  145.5  150.9
+```
+
+So the change is a better average (~7%, but only as good as the slow mode is frequent) and a worse best case (~8-10%).
+An earlier two-round median-of-5 A/B read 230 / 146 PRE against 167 / 151 POST, and is unreadable for the same reason.
+
+The bimodality is a real finding about the CURRENT rung: whole processes settle into a ~1.5x slower mode. It is the
+`propOf` site's polymorphism by the profile's account (`propOf` and the two `properties` getters were most of the
+query), but the local-site fix did not remove the cost, only its variance.
+
+### KEPT
+
+`rel-keyed-end-aggregate.test.ts`' fixture leaves `w` OFF every 13th edge, so an ABSENT key must group with the stored
+nulls (`propOf`: absent is null). It passes on the current rung. The `?? null` mutant of the refuted version failed
+20 of 25 tests against it; nothing had covered an absent relationship key before.
+
+No code change. GATES (for the kept fixture): the three edge-key test files pass, 88 / 0.
+
 ## Item 3528: SHIPPED (MEMORY 200k-1.2M -> ~400 objects, TS GQL) — `satisfies` caches its `EvalEnv` ON the binding (a symbol key, `envFor` in `predicates.ts`), rebuilt when the params or the graph differ, instead of building `{ binding, params, graph }` per call. Census bZ19 `MATCH (n:P) WHERE n.s STARTS WITH 'a' RETURN count(*)` 200,376 -> 377 objects; `WHERE n.k + 1 > 5` 200,377 -> 378; an edge-filtered hop count `WHERE e.w + 0 > 2` 1,200,399 -> 403 (82-85 ms -> 70-71), at 200,000 vertices / 1.6M edges; identical counts. Also: bZ7 is a CENSUS ARTIFACT (below)
 
 ### WHAT IT WAS

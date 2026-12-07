@@ -37,7 +37,9 @@ const build = (): Graph => {
     for (let j = 0; j < 3; j += 1) {
       const properties: Record<string, unknown> = {};
 
-      if (e % 11 === 5) {
+      if (e % 13 === 7) {
+        // Item 3529: an ABSENT key groups with the stored nulls (`propOf`: absent is null).
+      } else if (e % 11 === 5) {
         properties.w = null;
       } else {
         properties.w = e % 4;
