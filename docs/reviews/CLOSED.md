@@ -134151,6 +134151,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3514: SHIPPED (MEMORY 200k-800k -> ~650 objects a query, and ~1.1-1.7x faster, TS Gremlin) + Gremlin census batch BA. Gate arrays that captured each element are now plain loops: `allPass` and `hasSomeKey` (new leaf module `all-pass.ts`) replace `X.every((g) => g(v))` at 13 sites in 9 files, and `keys.some((k) => k in props)` in `vertexGateOf` / `edgeTestOf`; item 3121's `math` map reads one lookup over a cell. Census BA2 `hasLabel(Q).out().out().values(n).sum()` 200,696 -> 696 objects (15.1-15.8 -> 13.6-13.9 ms), BA11 `out().values(n).math(_ * 2).sum()` 600,670 -> 670 (10.1-10.3 -> 7.0-7.5), BA13 `has(k).out().values(k).min()` 800,641 -> 644 (14.1-14.3 -> 8.0-9.3), at 200,000 vertices / fanout 8; identical answers
+
+### WHAT IT WAS
+
+This is item 3493's finding for `labels.some`, at the sites it did not reach. An arrow capturing the element makes JSC give
+the enclosing per-element iteration its own `JSLexicalEnvironment`, even when the arrow does not run. `walkCountReduce`
+seeds its weights with `startGates.every((gate) => gate(vtx[v]))` over EVERY vertex of the graph, and filters with
+`gates.every(...)` over every reached vertex. That is one scope per vertex per query: 200,000 for each start or reached
+gate. A `has(k)` gate's test was `keys.some((k) => k in v.properties)`, one more per test. A `math` map built
+`(name) => … x …` per value.
+
+The census showed it on seven BA rows: BA2, BA4, BA6, BA11, BA13, BA18 and BA20. Every one now reads 650-700 objects.
+
+### THE SITES
+
+- `allPass(tests, x)`, a module-level loop:
+  - `walk-count-reduce.ts` ×3;
+  - `multi-hop-existence.ts` ×2;
+  - `vertex-gate.ts` ×2;
+  - `coalesce-hop-reduce.ts`, `edge-filtered-chain-count.ts`, `reachable-dedup-count.ts`, `element-group-count.ts`,
+    `gated-walk-count.ts` and `dispatch.ts`.
+- `hasSomeKey(props, keys)`: the `hasKey` / `hasNot` tests in `vertexGateOf` and `edgeTestOf`.
+- `math`: one `lookup` reading `current`, set before each synchronous `evalMath`.
+
+`far-mask-drain.ts` already had its own local `allPass` (loop form, other argument order) and is untouched.
+`degree-where-count.ts:569`'s nested `checks.every(...)` was left alone: it is not on a measured row.
+
+### TEETH (a refactor: the existing suite, mutated)
+
+Each mutant was run against the whole gremlin suite.
+
+| Mutant                                        | Failures |
+| --------------------------------------------- | -------- |
+| `allPass` returns after the first test        | 129      |
+| `hasSomeKey` reads only the first key         | 3        |
+| the `math` cell keeps the first value (`??=`) | 14       |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.7-3.4; 10 files swapped per arm, asserted by `grep -c allPass walk-count-reduce.ts`)
+
+`ctl` is `both().dedup().count()`, which none of these sites reach.
+
+```text
+              BA2 (ms / objects)    BA11                BA13                ctl
+    PRE     15.8 / 200,696        10.3 / 600,670      14.3 / 800,641      3.5 / 633
+    POST    13.6 /     696         7.5 /     670       8.0 /     644      3.2 / 632
+    PRE     15.1 / 200,697        10.1 / 600,670      14.1 / 800,640      3.5 / 633
+    POST    13.9 /     696         7.0 /     670       9.3 /     643      3.2 / 632
+```
+
+### CENSUS BATCH BA (`ONLY=BA`, first read after this item; warm ms, objects)
+
+| Row                                               | ms       | objects               |                                               |
+| ------------------------------------------------- | -------- | --------------------- | --------------------------------------------- |
+| BA5 `outE().values(w).groupCount()`               | 147-154  | 1.82M (`Array` ×1.6M) | OPEN: an array per edge                       |
+| BA16 `inE().has(w, eq(0)).count()`                | 117      | 987                   | OPEN: `outE().has(w, gt(2)).count()` reads 30 |
+| BA14 `hasLabel(Q).out().out().groupCount().by(k)` | 41-50    | 67k                   |                                               |
+| BA3 `out().label().groupCount()`                  | 37       | 724                   |                                               |
+| BA7 `out().out().has(k, lt(5)).count()`           | 28       | 27k                   |                                               |
+| BA19 `out().has(k, gt(90)).in().count()`          | 20       | 200k `Object`         | OPEN (memory)                                 |
+| BA8 vertex-source two-key page                    | 13       | 349k                  |                                               |
+| the rest                                          | under 25 | under 1k              |                                               |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10775 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3513: REFUTED (TS Gremlin) — a dedicated route for census AZ9 `V().outE(E).has(w, gt(2)).inV().values(n).sum()`. Today's path reads ~100 ms and allocates 956 objects; two one-pass routes read 84-88 (~15%, inside this row's noise). The floor is MEMORY LAYOUT, not dispatch. Do not re-attempt without an edge-to-far-slot array
 
 ### WHAT WAS TRIED

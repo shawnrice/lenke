@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { valueMapRow } from './element-rows.js';
 import { seekWorthTaking } from './index-seed.js';
@@ -261,7 +262,7 @@ const maskByGates = (next: Uint8Array, vtx: readonly Vertex[], gates: readonly G
   }
 
   for (let w = 0; w < next.length; w += 1) {
-    if (next[w] === 1 && !gates.every((g) => g(vtx[w]))) {
+    if (next[w] === 1 && !allPass(gates, vtx[w])) {
       next[w] = 0;
     }
   }

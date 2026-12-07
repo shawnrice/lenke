@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { compareTotal, matches, specializePredicate } from '../predicates.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { seekWorthTaking } from './index-seed.js';
 import { evalMath, mathVars } from './misc.js';
@@ -65,10 +66,18 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     return undefined;
   }
 
+  // Item 3514: ONE lookup reading a cell, not an arrow per value capturing it (census BA11 `out().values(n).math(_ * 2)
+  // .sum()` made 200,000 scopes a query). `evalMath` is synchronous, so the cell holds the value being mapped.
+  let current: unknown;
+  const lookup = (name: string): number | undefined => (name === '_' ? Number(current) : undefined);
   const map =
     math === undefined
       ? undefined
-      : (x: unknown): number => evalMath(math, (name) => (name === '_' ? Number(x) : undefined));
+      : (x: unknown): number => {
+          current = x;
+
+          return evalMath(math, lookup);
+        };
 
   // THE MULTI-TYPE GUARD (`hopChainShape`'s): a hop naming other than one label reads several buckets, and an edge
   // carrying two of them would be walked twice where the generic pipeline walks it once.
@@ -85,9 +94,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
     const starts =
       label === undefined
         ? []
-        : [...(graph.verticesByLabel.get(label) ?? [])].filter((v) =>
-            startGates.every((gate) => gate(v)),
-          );
+        : [...(graph.verticesByLabel.get(label) ?? [])].filter((v) => allPass(startGates, v));
 
     return edgeHop === undefined
       ? undefined
@@ -101,10 +108,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
 
   for (let v = 0; v < n; v += 1) {
     c[v] =
-      (label === undefined || vtx[v].labelSet.has(label)) &&
-      startGates.every((gate) => gate(vtx[v]))
-        ? 1
-        : 0;
+      (label === undefined || vtx[v].labelSet.has(label)) && allPass(startGates, vtx[v]) ? 1 : 0;
   }
 
   for (const hop of hops) {
@@ -144,7 +148,7 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   // Item 3155: a reached vertex failing a gate carries no walks into the fold.
   if (gates !== undefined) {
     for (let v = 0; v < n; v += 1) {
-      if (c[v] !== 0 && !gates.every((gate) => gate(vtx[v]))) {
+      if (c[v] !== 0 && !allPass(gates, vtx[v])) {
         c[v] = 0;
       }
     }

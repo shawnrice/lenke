@@ -13,6 +13,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { hasSomeKey } from './all-pass.js';
 import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { hasAnyLabel } from './label-any.js';
 import { adjacentEdges } from './movement.js';
@@ -45,13 +46,13 @@ export const edgeTestOf = (step: Step): ((e: Edge) => boolean) | undefined => {
   if (step.kind === 'hasKey' && bare(step, ['keys'])) {
     const { keys } = step;
 
-    return (e) => keys.some((k) => k in e.properties);
+    return (e) => hasSomeKey(e.properties, keys);
   }
 
   if (step.kind === 'hasNot' && bare(step, ['keys'])) {
     const { keys } = step;
 
-    return (e) => keys.every((k) => !(k in e.properties));
+    return (e) => !hasSomeKey(e.properties, keys);
   }
 
   return undefined;

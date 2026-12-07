@@ -2,6 +2,8 @@ import type { Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { allPass } from './all-pass.js';
+import { hasSomeKey } from './all-pass.js';
 import { hasAnyLabel } from './label-any.js';
 
 /*
@@ -58,7 +60,7 @@ const hopGateOf = (plan: Plan): ((v: Vertex) => boolean) | undefined => {
 
   const tests = gates as ((v: Vertex) => boolean)[];
   const { kind, labels } = hop;
-  const passes = (w: Vertex): boolean => tests.every((g) => g(w));
+  const passes = (w: Vertex): boolean => allPass(tests, w);
 
   // Item 3482: ONE label, the common shape, without the per-call bucket array and with a lone gate called directly.
   // Census AW13's `where(out().has(k, 3))` start gate cost ~1.4 us a start through the general form below.
@@ -125,13 +127,13 @@ export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) |
   if (step?.kind === 'hasKey' && bare(step, ['keys'])) {
     const { keys } = step;
 
-    return (v) => keys.some((k) => k in v.properties);
+    return (v) => hasSomeKey(v.properties, keys);
   }
 
   if (step?.kind === 'hasNot' && bare(step, ['keys'])) {
     const { keys } = step;
 
-    return (v) => keys.every((k) => !(k in v.properties));
+    return (v) => !hasSomeKey(v.properties, keys);
   }
 
   // Item 3372: `not(<gate chain>)` is a gate too — on a vertex the chain yields exactly when every gate passes, so `not`
@@ -141,7 +143,7 @@ export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) |
     const inner = gateChainOf(step.plan);
 
     if (inner !== undefined) {
-      return (v) => !inner.every((gate) => gate(v));
+      return (v) => !allPass(inner, v);
     }
 
     // Item 3481: `not(<hop>.<gates>)` keeps a vertex with NO such neighbour.

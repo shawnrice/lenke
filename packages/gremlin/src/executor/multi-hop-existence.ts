@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { bare, vertexGateOf } from './walk-count-reduce.js';
 
@@ -86,7 +87,7 @@ export const multiHopExistenceSlots = (
   const last = levels[levels.length - 1];
 
   for (let u = 0; u < n; u += 1) {
-    next[u] = last.gates.every((gate) => gate(vtx[u])) ? 1 : 0;
+    next[u] = allPass(last.gates, vtx[u]) ? 1 : 0;
   }
 
   for (let i = levels.length - 1; i >= 0; i -= 1) {
@@ -100,7 +101,7 @@ export const multiHopExistenceSlots = (
     const prev = new Uint8Array(n);
 
     for (let v = 0; v < n; v += 1) {
-      if (gates.length > 0 && !gates.every((gate) => gate(vtx[v]))) {
+      if (gates.length > 0 && !allPass(gates, vtx[v])) {
         continue;
       }
 

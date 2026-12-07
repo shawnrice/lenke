@@ -14,6 +14,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { startGatesOf, type hopsOf } from './element-group-count.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
@@ -32,7 +33,7 @@ const andGates = (gs: readonly Gate[]): Gate | undefined => {
     return undefined;
   }
 
-  return gs.length === 1 ? gs[0] : (v) => gs.every((g) => g(v));
+  return gs.length === 1 ? gs[0] : (v) => allPass(gs, v);
 };
 
 export const gatedWalkCount = (

@@ -1,6 +1,7 @@
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { compileEdgeTests } from './edge-filtered-hop-values.js';
 import { startGatesOf } from './element-group-count.js';
@@ -279,7 +280,7 @@ const stepUnfiltered = (
 
   if (mask !== undefined && farGates !== undefined) {
     for (let u = 0; u < n; u += 1) {
-      mask[u] = farGates.every((gate) => gate(vtx[u])) ? 1 : 0;
+      mask[u] = allPass(farGates, vtx[u]) ? 1 : 0;
     }
   }
 

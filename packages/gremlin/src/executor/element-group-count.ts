@@ -18,6 +18,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { seekWorthTaking } from './index-seed.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
@@ -224,7 +225,7 @@ export const startGatesOf = (
 
   return {
     from,
-    startTest: gates.length === 0 ? undefined : (v: Vertex) => gates.every((g) => g(v)),
+    startTest: gates.length === 0 ? undefined : (v: Vertex) => allPass(gates, v),
   };
 };
 

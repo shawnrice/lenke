@@ -9,7 +9,7 @@
 // neither side dereferences the other at module-init — `applyStep` and
 // `applyPlanToStream` are only called inside generator bodies.
 
-import type { Graph, Vertex } from '@lenke/core';
+import type { Graph } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { Plan, Step } from '../ast.js';
@@ -28,6 +28,7 @@ import {
   sumLocal,
 } from './aggregation.js';
 import { connectedComponentStep, pageRankStep, peerPressureStep } from './algorithms.js';
+import { allPass } from './all-pass.js';
 import {
   sampleStep,
   skipTraversers,
@@ -417,7 +418,7 @@ export const applyStep = (
         ? filterTraverser(stream, (t) => !hasAny(applyPlanToStream(step.plan, [t], graph, ctx)))
         : filterTraverser(stream, (t) =>
             isVertex(t.value)
-              ? !gates.every((gate) => gate(t.value as Vertex))
+              ? !allPass(gates, t.value)
               : !hasAny(applyPlanToStream(step.plan, [t], graph, ctx)),
           );
     }

@@ -192,6 +192,69 @@ const rows: [string, () => unknown][] = [
           .by(t(values('n'), max())),
       ),
   ],
+  // Batch BA (item 3514).
+  ['BA1 out().values(k).dedup().count()', () => t(V(), out('E'), values('k'), dedupe(), count())],
+  [
+    'BA2 hasLabel(Q).out().out().values(n).sum()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), values('n'), sum()),
+  ],
+  ['BA3 out().label().groupCount()', () => t(V(), out('E'), label(), groupCount())],
+  [
+    'BA4 has(k, 5).out().out().dedup().values(n).max()',
+    () => t(V(), has('k', 5), out('E'), out('E'), dedupe(), values('n'), max()),
+  ],
+  ['BA5 outE().values(w).groupCount()', () => t(V(), outE('E'), values('w'), groupCount())],
+  [
+    'BA6 hasLabel(Q).in().values(k).mean()',
+    () => t(V(), hasLabel('Q'), in_('E'), values('k'), mean()),
+  ],
+  [
+    'BA7 out().out().has(k, lt(5)).count()',
+    () => t(V(), out('E'), out('E'), has('k', lt(5)), count()),
+  ],
+  [
+    'BA8 order().by(k).by(n, desc).limit(5).values(n)',
+    () => t(V(), order().by('k').by('n', Order.desc), limit(5), values('n')),
+  ],
+  ['BA9 both().dedup().count()', () => t(V(), both('E'), dedupe(), count())],
+  [
+    'BA10 hasLabel(Q).outE().inV().dedup().count()',
+    () => t(V(), hasLabel('Q'), outE('E'), inV(), dedupe(), count()),
+  ],
+  [
+    'BA11 out().values(n).math(_ * 2).sum()',
+    () => t(V(), out('E'), values('n'), math('_ * 2'), sum()),
+  ],
+  [
+    'BA12 where(in().count().is(0)).count()',
+    () => t(V(), where(t(in_('E'), count(), is(eq(0)))), count()),
+  ],
+  ['BA13 has(k).out().values(k).min()', () => t(V(), has('k'), out('E'), values('k'), min())],
+  [
+    'BA14 hasLabel(Q).out().out().groupCount().by(k)',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), groupCount().by('k')),
+  ],
+  [
+    'BA15 out().values(k).order(desc).limit(5)',
+    () => t(V(), out('E'), values('k'), order().by(Order.desc), limit(5)),
+  ],
+  ['BA16 inE().has(w, 0).count()', () => t(V(), inE('E'), has('w', eq(0)), count())],
+  [
+    'BA17 hasLabel(Q).out().fold().unfold().count()',
+    () => t(V(), hasLabel('Q'), out('E'), fold(), unfold(), count()),
+  ],
+  [
+    'BA18 hasLabel(Q).both().dedup().values(n).sum()',
+    () => t(V(), hasLabel('Q'), both('E'), dedupe(), values('n'), sum()),
+  ],
+  [
+    'BA19 out().has(k, gt(90)).in().count()',
+    () => t(V(), out('E'), has('k', gt(90)), in_('E'), count()),
+  ],
+  [
+    'BA20 out().values(n).is(lt(1000)).values-sum',
+    () => t(V(), out('E'), values('n'), is(lt(1000)), sum()),
+  ],
   // Item 3488: census batch AY (paths and selects, projections, tag compares, coalesce over chains, pages, otherV walks,
   // aggregate / cap, fold / unfold round trips).
   [

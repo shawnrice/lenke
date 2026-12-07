@@ -10,6 +10,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { allPass } from './all-pass.js';
 import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import type { SlotMemo } from './count-shortcut.js';
 import { startGatesOf } from './element-group-count.js';
@@ -188,7 +189,7 @@ export const coalesceHopReduce = (plan: Plan, graph: Graph): unknown[] | undefin
     const pass = new Uint8Array(vtx.length);
 
     for (let slot = 0; slot < vtx.length; slot += 1) {
-      pass[slot] = gates.every((g) => g(vtx[slot])) ? 1 : 0;
+      pass[slot] = allPass(gates, vtx[slot]) ? 1 : 0;
     }
 
     return pass;
