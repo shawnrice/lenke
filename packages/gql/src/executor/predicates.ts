@@ -341,6 +341,31 @@ export const pathOf = (element: unknown, path: readonly string[]): unknown => {
 export const predicateCannotRaise = (pred: CPredicate): boolean =>
   pred.where === undefined && pred.truthProps === undefined && pred.notTruthProps === undefined;
 
+/**
+ * Item 3528: the `EvalEnv` a binding was last evaluated under, cached ON the binding (a symbol key), so `satisfies`
+ * builds one env per binding rather than one per call. The literal escaped into a WHERE's compiled closure, so it was a
+ * real allocation per scanned element: census bZ19 `MATCH (n:P) WHERE n.s STARTS WITH 'a' RETURN count(*)` made
+ * 200,000 a query (any non-lifted predicate did; a lifted comparison's env was scalar-replaced). On the binding, not in
+ * a module variable, so it lives exactly as long as the binding and pins no graph. Rebuilt when the params or the graph
+ * differ. Nothing writes into an env or keys anything on its identity (checked when this was added).
+ */
+const ENV_OF: unique symbol = Symbol('envOf');
+
+const envFor = (binding: Binding, params: Params, graph: Graph): EvalEnv => {
+  const holder = binding as Binding & { [ENV_OF]?: EvalEnv };
+  const cached = holder[ENV_OF];
+
+  if (cached?.params === params && cached.graph === graph) {
+    return cached;
+  }
+
+  const env: EvalEnv = { binding, params, graph };
+
+  holder[ENV_OF] = env;
+
+  return env;
+};
+
 export const satisfies = (
   element: Bound,
   pred: CPredicate,
@@ -348,7 +373,7 @@ export const satisfies = (
   params: Params,
   graph: Graph,
 ): boolean => {
-  const env: EvalEnv = { binding, params, graph };
+  const env = envFor(binding, params, graph);
 
   for (const { key, value } of pred.props) {
     // Structural equality — the SAME notion `=` uses (`structuralEq`), so an

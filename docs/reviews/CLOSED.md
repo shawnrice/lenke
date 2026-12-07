@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3528: SHIPPED (MEMORY 200k-1.2M -> ~400 objects, TS GQL) — `satisfies` caches its `EvalEnv` ON the binding (a symbol key, `envFor` in `predicates.ts`), rebuilt when the params or the graph differ, instead of building `{ binding, params, graph }` per call. Census bZ19 `MATCH (n:P) WHERE n.s STARTS WITH 'a' RETURN count(*)` 200,376 -> 377 objects; `WHERE n.k + 1 > 5` 200,377 -> 378; an edge-filtered hop count `WHERE e.w + 0 > 2` 1,200,399 -> 403 (82-85 ms -> 70-71), at 200,000 vertices / 1.6M edges; identical counts. Also: bZ7 is a CENSUS ARTIFACT (below)
+
+### WHAT IT WAS
+
+For a lifted comparison (`n.s > 'b'`) the env literal never escaped, and JSC removed it. A non-lifted `WHERE`
+(`STARTS WITH`, arithmetic, any function) hands the env to its compiled closure. There it escapes and is a real
+allocation per element scanned, in every rung that tests through `satisfies` / `inlineHolds`: 27 call sites.
+
+The env is cached ON the binding, not in a module variable. A module-level "last env" would pin a discarded `Graph`
+until the next call, the hazard [[graph-pinned-until-microtask-drain]] describes; on the binding, the env lives exactly
+as long as the binding. No code writes into an env or keys a cache on its identity (both searched when this was added).
+
+### bZ7 WAS A SPELLING ARTIFACT, NOT A GAP
+
+`MATCH (n:P) RETURN n.n AS n ORDER BY n.k DESC, n.n LIMIT 10` read 113-129 ms on the general path. Its output alias
+`n` SHADOWS the node variable. In the `ORDER BY` scope `n` is the output column, a number, so `n.k` is null for every
+row. `deferredSortKeys` declines it on purpose (item 213's divergence).
+
+The same question spelled `RETURN n.n AS x ORDER BY n.k DESC LIMIT 10` takes `nodeProjection`, and the projected-key
+spelling reads 7.4 ms. The census row should be respelled; it is not a lever.
+
+### TEETH (`satisfies-env.test.ts`, 3 tests)
+
+- One binding reused with params `{want: 3}`, then `{4}`, then `{3}` answers true, false, true.
+- One binding reused across two graphs.
+- Non-lifted `WHERE` counts across parameter values, through queries.
+
+| Mutant                   | Failures     |
+| ------------------------ | ------------ |
+| the params check dropped | 1            |
+| the graph check dropped  | 0 (SURVIVOR) |
+
+The graph-check survivor: no code reuses one binding across two graphs, and no `WHERE` the test can write reads
+`env.graph` for a vertex of another graph. It stays as a one-comparison guard for a future caller that does.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average 2.2-4.8, HIGH)
+
+Times on the node counts are inside noise at this load; the objects are exact. `ctl` is a lifted comparison, `ctl2` a
+grouped hop count.
+
+```text
+              bZ19 (ms / objects)   ARITH               HOPW (edge WHERE)      ctl               ctl2
+    PRE     12.4 / 200,376        11.7 / 200,378      81.7 / 1,200,399       7.9 / 377         17.7 / 787
+    POST    13.3 /     377        15.9 /     378      70.3 /       403      11.0 / 377         16.5 / 787
+    PRE     13.1 / 200,376        18.1 / 200,377      84.6 / 1,200,399      13.9 / 377         17.1 / 787
+    POST    13.6 /     377        13.5 /     378      71.3 /       403       8.3 / 378         16.5 / 787
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10921 / 0; gremlin 10838 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3527: SHIPPED (MEMORY 5,352 -> 400 objects, time flat, TS GQL) + GQL census batch bZ — item 3526's `topPositions` heap swaps through a temporary, not a destructuring `[a, b] = [b, a]`, which built a two-element array per swap. Census bY13 5,350-5,352 -> 400 objects (13-15 ms either way, inside noise). Batch bY re-read clean; batch bZ opened
 
 ### TEETH (`indexed-page.test.ts`, the swap mutated)
