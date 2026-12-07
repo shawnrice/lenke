@@ -121,6 +121,64 @@ const SHAPES: [string, Mk][] = [
         sum(),
       ),
   ],
+  // Item 3498: a ONE-HOP arm, summed over the reached vertex's neighbours.
+  [
+    'out().choose(has(k), out().values(n), constant(1)).sum() (a hop arm)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        choose(t(o, has('k')), traversal(out('E'), values('n')), traversal(constant(1))),
+        sum(),
+      ),
+  ],
+  [
+    'V().choose(hasLabel(Q), in().values(n), both().values(k)).sum() (two hop arms, no head hop)',
+    (o) =>
+      traversal(
+        V(),
+        choose(
+          t(o, hasLabel('Q')),
+          traversal(in_('E'), values('n')),
+          traversal(both('E'), values('k')),
+        ),
+        sum(),
+      ),
+  ],
+  [
+    'out().choose(has(k, 1), constant(5), out().values(nope)).sum() (a hop arm with no term)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        choose(t(o, has('k', 1)), traversal(constant(5)), traversal(out('E'), values('nope'))),
+        sum(),
+      ),
+  ],
+  [
+    'out().choose(has(k), out().values(n), both().values(k)).sum() (UNTYPED hop arms: the adjacentEdges path)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        choose(t(o, has('k')), traversal(out(), values('n')), traversal(both(), values('k'))),
+        sum(),
+      ),
+  ],
+  [
+    'out().choose(has(k), out().values(nope), in().values(nope)).sum() (hop arms, no term at all: null)',
+    (o) =>
+      traversal(
+        V(),
+        out('E'),
+        choose(
+          t(o, has('k')),
+          traversal(out('E'), values('nope')),
+          traversal(in_('E'), values('nope')),
+        ),
+        sum(),
+      ),
+  ],
 ];
 
 describe('choose(<vertex filters>, A, B).sum() as a weighted sum (item 3225)', () => {
@@ -155,6 +213,18 @@ describe('choose(<vertex filters>, A, B).sum() as a weighted sum (item 3225)', (
       });
     }
   }
+
+  test('item 3498: a two-step arm is only `<hop>.values(k)`; a second hop declines', () => {
+    const g = build(false);
+    const plan = traversal(
+      V(),
+      out('E'),
+      choose(traversal(has('k')), traversal(out('E'), out('E')), traversal(constant(1))),
+      sum(),
+    );
+
+    expect(chooseArmSum(plan, g)).toBeUndefined();
+  });
 
   test('the no-term case answers [null]', () => {
     const g = build(false);

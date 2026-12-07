@@ -1,4 +1,5 @@
 import { withSteps, type Plan, type Step } from '../ast.js';
+import { armsSummable } from './choose-arm-sum.js';
 import { bare, vertexGateOf } from './walk-count-reduce.js';
 
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max', 'count']);
@@ -34,6 +35,10 @@ export const normalizeChooseGateAsUnion = (plan: Plan): Plan => {
     // A HOP in an arm: constant / `values` arms are item 3225's `chooseArmSum`, which this must not take (it is faster).
     ![choose.thenPlan, choose.elsePlan].some((p) => HOPS.has(p?.steps[0]?.kind ?? '')) ||
     starvesArmCount(choose, steps.slice(at + 1)) ||
+    // Item 3498: and under a bare `sum()`, arms `chooseArmSum` reads (a constant, a `values(k)`, a one-hop
+    // `<hop>.values(k)`): `out().choose(has(k), out().values(n), constant(1)).sum()` became a union whose branches ran
+    // generically (~3 s at 200,000 vertices / fanout 8).
+    (steps.length === at + 2 && steps[at + 1].kind === 'sum' && armsSummable(choose)) ||
     choose.thenPlan.readsPath ||
     choose.elsePlan?.readsPath === true ||
     !reducerTail(steps.slice(at + 1))

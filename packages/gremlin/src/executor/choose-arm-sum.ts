@@ -23,12 +23,49 @@ import type { Plan, Step } from '../ast.js';
 import { testAsGates } from './choose-arm-count.js';
 import { denseWeights } from './dense-weights.js';
 import { hopsOf, orderedWalkWeights, startGatesOf } from './element-group-count.js';
+import { adjacentEdges, otherEndpoint } from './movement.js';
+import type { VertexHop } from './suffix-walk-counts.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
-type Arm = { readonly constant: number } | { readonly key: string };
+type Arm =
+  | { readonly constant: number }
+  | { readonly key: string }
+  | { readonly hop: VertexHop; readonly key: string };
+
+/** A safe-integer property value, `undefined` when the key is absent, or `null` (the DECLINE) for anything else. */
+const valueOf = (
+  props: Readonly<Record<string, unknown>>,
+  key: string,
+): number | undefined | null => {
+  if (!(key in props)) {
+    return undefined;
+  }
+
+  const x = props[key];
+
+  return typeof x === 'number' && Number.isSafeInteger(x) && !Object.is(x, -0) ? x : null;
+};
+
+/** Item 3498: a ONE-HOP arm `<out|in|both>(…).values(k)`, or `undefined`. */
+const hopArmOf = (steps: readonly Step[]): Arm | undefined => {
+  const [hop, read] = steps;
+
+  return steps.length === 2 &&
+    (hop.kind === 'out' || hop.kind === 'in' || hop.kind === 'both') &&
+    bare(hop, ['labels']) &&
+    read.kind === 'values' &&
+    read.keys.length === 1 &&
+    bare(read, ['keys'])
+    ? { hop, key: read.keys[0] }
+    : undefined;
+};
 
 const armOf = (plan: Plan | undefined): Arm | undefined => {
   const [only] = plan?.steps ?? [];
+
+  if (plan?.steps.length === 2) {
+    return hopArmOf(plan.steps);
+  }
 
   if (plan?.steps.length !== 1) {
     return undefined;
@@ -64,21 +101,114 @@ const gatesOf = (test: Plan): ((v: Vertex) => boolean)[] | undefined => {
   return gates.length === 0 ? undefined : gates;
 };
 
-/** The arm's value for `v`: a number, `undefined` for no term, or `null` to DECLINE (not a safe integer). */
-const termOf = (arm: Arm, v: Vertex): number | undefined | null => {
+/**
+ * The arm's contribution for `v` as `{ value, some }` (`some`: at least one term, summing to `value`), or `null` to
+ * DECLINE (a non-safe-integer value or partial sum). Only "any term at all" is read (an empty sum is `[null]`), so a
+ * term COUNT is unobservable: one survived its mutant (item 1016).
+ *
+ * Item 3498: a one-hop arm emits `props[k]` of each neighbour `adjacentEdges` reaches (the iterator the hop itself
+ * walks), skipping a neighbour without `k`. `out().choose(has(k), out().values(n), constant(1)).sum()` ran the arm's
+ * sub-plan per traverser (~3 s at 200,000 vertices / fanout 8).
+ */
+const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boolean } | null => {
   if ('constant' in arm) {
-    return arm.constant;
+    return { value: arm.constant, some: true };
   }
 
-  const props = v.properties;
+  if (!('hop' in arm)) {
+    const x = valueOf(v.properties, arm.key);
 
-  if (!(arm.key in props)) {
-    return undefined;
+    if (x === null) {
+      return null;
+    }
+
+    return x === undefined ? { value: 0, some: false } : { value: x, some: true };
   }
 
-  const x = props[arm.key];
+  const { kind, labels } = arm.hop;
+  let value = 0;
+  let some = false;
 
-  return typeof x === 'number' && Number.isSafeInteger(x) && !Object.is(x, -0) ? x : null;
+  // ONE label reads the vertex's own buckets, out then in for `both` (item 3489's move: the sequence `adjacentEdges`
+  // yields, without its generator chain per reached vertex).
+  if (labels.length === 1) {
+    const [only] = labels;
+    const outs = kind === 'in' ? undefined : v.adjFrom?.get(only);
+    const ins = kind === 'out' ? undefined : v.adjTo?.get(only);
+
+    for (const e of outs ?? []) {
+      const x = valueOf(e.to.properties, arm.key);
+
+      if (x === null) {
+        return null;
+      }
+
+      if (x !== undefined) {
+        value += x;
+        some = true;
+
+        if (!Number.isSafeInteger(value)) {
+          return null;
+        }
+      }
+    }
+
+    for (const e of ins ?? []) {
+      const x = valueOf(e.from.properties, arm.key);
+
+      if (x === null) {
+        return null;
+      }
+
+      if (x !== undefined) {
+        value += x;
+        some = true;
+
+        if (!Number.isSafeInteger(value)) {
+          return null;
+        }
+      }
+    }
+
+    return { value, some };
+  }
+
+  for (const edge of adjacentEdges(kind, graph, v, labels)) {
+    const x = valueOf(otherEndpoint(kind, edge, v).properties, arm.key);
+
+    if (x === null) {
+      return null;
+    }
+
+    if (x !== undefined) {
+      value += x;
+      some = true;
+
+      if (!Number.isSafeInteger(value)) {
+        return null;
+      }
+    }
+  }
+
+  return { value, some };
+};
+
+/**
+ * Item 3498: does this rung read BOTH of the choose's arms? `normalizeChooseGateAsUnion` (item 3371) asks, so that it
+ * does not rewrite a choose this rung answers into a union whose arm branches run generically.
+ */
+export const armsSummable = (choose: Extract<Step, { kind: 'choose' }>): boolean =>
+  armOf(choose.thenPlan) !== undefined && armOf(choose.elsePlan) !== undefined;
+
+/** Item 3498: every gate holds — a loop, not `gates.every((g) => g(v))`, an arrow made per reached vertex. */
+const passesAll = (gates: readonly ((v: Vertex) => boolean)[], v: Vertex): boolean => {
+  for (const gate of gates) {
+    if (!gate(v)) {
+      return false;
+    }
+  }
+
+  return true;
 };
 
 export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined => {
@@ -120,14 +250,14 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
   const acc = { total: 0, terms: 0 };
   // `false` once a term declines (a non-safe-integer value, product or running total).
   const add = (v: Vertex, ways: number): boolean => {
-    const term = termOf(gates.every((g) => g(v)) ? yes : no, v);
+    const term = termOf(passesAll(gates, v) ? yes : no, v, graph);
 
     if (term === null) {
       return false;
     }
 
-    if (term !== undefined && ways > 0) {
-      const product = term * ways;
+    if (term.some && ways > 0) {
+      const product = term.value * ways;
 
       acc.total += product;
       acc.terms += ways;

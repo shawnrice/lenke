@@ -134151,6 +134151,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3498: SHIPPED (~24x / ~5.8x, TS Gremlin) — item 3225's `chooseArmSum` reads a ONE-HOP arm (`<out|in|both>(…).values(k)`, summed over the reached vertex's neighbours, one label straight from its buckets), and item 3371's `choose`-to-`union` normalization leaves a bare-`sum()` choose whose arms that rung reads (`armsSummable`). `out().choose(has(k), out().values(n), constant(1)).sum()` (VALS, item 3495's OPEN row) 2,995-3,009 ms -> 125-127; two hop arms `… out().values(n), in().values(n)).sum()` 866-883 -> 149-151, at 200,000 vertices / fanout 8; identical sums
+
+### TWO HALVES, AND WHY BOTH
+
+A one-hop arm is a weighted sum like the others: a reached vertex `v` taking it contributes Σ `props[k]` over the
+neighbours the hop reaches. It skips a neighbour without `k`, and a non-safe-integer DECLINES as every term does.
+
+But extending `armOf` alone changed nothing through `run`. Under `sum()`, item 3371's normalization rewrites any
+key-gated `choose` with a hop-led arm into a `union`, so `chooseArmSum` never sees the plan, and the union's branches
+(`hasKey(k).out().values(n)`, `hasNot(k).constant(1)`) ran generically. The first test round showed it: a direct
+`chooseArmSum(plan)` call answered while `toArray` took the union, so a mutant SURVIVED (item 3495's lesson, met again
+in this item's own tests). The normalizer now asks `armsSummable` and keeps the `choose` for a bare `sum()` tail.
+
+### WHAT ELSE CAME OUT
+
+- **`gates.every((g) => g(v))` per reached vertex** became a loop (`passesAll`). That is item 3493's mechanism: an arrow
+  capturing the vertex.
+- **The per-term COUNT became a boolean `some`.** `acc.terms` is only compared with 0 (an empty sum is `[null]`), so
+  "count += 1" against "count = 1" and "terms += count · ways" against "terms += ways" were equivalent mutants. The
+  unobservable precision came out (item 1016).
+- **The one-label bucket read** is item 3489's move. It took VALS from 257-267 to 125-127 over the generator version;
+  multi-label and untyped hops keep `adjacentEdges`.
+
+### TEETH (`choose-arm-sum.test.ts`, 24 tests; 10 new across its two fixtures)
+
+New shapes, each compared IN ORDER with the `identity()`-in-test oracle on both fixtures (the second has nulls,
+floats and strings, where it must decline):
+
+- a hop arm beside a constant;
+- `in()` / `both()` hop arms with no head hop;
+- a hop arm with no term beside a constant;
+- UNTYPED hop arms (the `adjacentEdges` path);
+- two hop arms over an absent key (`[null]`).
+
+A direct pin: a two-step arm that is a second hop declines.
+
+| Mutant                                                      | Failures |
+| ----------------------------------------------------------- | -------- |
+| the hop arm reading the near end                            | 1        |
+| a hop-arm string not declined                               | 1        |
+| `some` always true (after the all-absent shape)             | 2        |
+| `some` never set                                            | 1        |
+| the bucket's in side skipped                                | 2        |
+| the bucket's out side reading the near end                  | 2        |
+| the bucket's string not declined                            | 1        |
+| the generic path reading the near end                       | 1        |
+| a non-`values` second step admitted (after the decline pin) | 1        |
+| `passesAll` passing everything                              | 10       |
+
+The normalizer's existing tests (`choose-gate-union.test.ts`) pass unchanged.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~4.9-5.5; both files swapped per arm, asserted by `grep -c armsSummable choose-gate-union.ts`)
+
+`ctl` is item 3225's own `choose(has(k), values(n), constant(0)).sum()`.
+
+```text
+              VALS       HV2 (two hop arms)   AU7 (3371's row)   ctl
+    PRE     2994.7       883.3                30.5               17.3
+    POST     127.3       148.9                30.8               17.2
+    PRE     3009.0       866.4                31.5               16.5
+    POST     125.3       151.2                30.3               14.8
+```
+
+ALSO PRICED, NOT TAKEN: item 3497's B2 residual (50.7k objects) is exactly one `Set Iterator` per anchor with an edge
+(50,001 against 50,000 anchors), the cost of `for…of` over a `Set`. Item 3491 measured the `forEach` alternative
+flat on time.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10801 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3497: SHIPPED (~3.7x, and ~150x fewer objects, TS GQL) — a FAR-keyed grouping of a START value over an optional hop, `MATCH (a[:L]) OPTIONAL MATCH (a)-[:T]->(b[:F]) RETURN b.k, sum|count|avg(a.p)`, walks each anchor's edges into its far end's group plus one null-key row per unmatched anchor (`detectOptionalFarStartFold`, new `optional-far-start-fold.ts`, in `extraStarCount`). Census B2 `… RETURN b.k AS k, sum(a.n) AS s` 325-326 ms -> 86, `avg` 326-329 -> 89-93, and 7.7M -> 50.7k objects per query, at 200,000 nodes / fanout 8; identical rows (multiset hashes). Batch B's "OPTIONAL far-keyed sum" OPEN line is this
 
 ### WHY IT IS THE SAME ROWS
@@ -140849,7 +140919,7 @@ scalar stream reaches this branch. The check stays as defence, and the scalar ro
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10234 / 0; gremlin 9577 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3371: SHIPPED (~1.75x, TS Gremlin) — `choose(<key gate>, A[, B])` before a global reducer is normalized to `union(<gate>.A, <complement>.B)` (**NOT under a bare `count()` with a non-hop arm, item 3495: that starved item 3258's `chooseArmCount`, 34 ms -> 3.2 s**), where the test is one `hasKey` / `hasNot` gate whose complement is the other and an arm starts with a hop (`normalizeChooseGateAsUnion`, new `choose-gate-union.ts`, OUTERMOST in `normalizePlanForRun`): `hasLabel(Q).choose(has(k), out(E), in(E)).values(n).sum()` 207-212 ms -> 119-121 (cold 225-227 -> 156-171), at 200,000 vertices / fanout 8. Census row AU7. AND A LEVER PRICED FOR LATER: `not(<gates>)`
+## Item 3371: SHIPPED (~1.75x, TS Gremlin) — `choose(<key gate>, A[, B])` before a global reducer is normalized to `union(<gate>.A, <complement>.B)` (**NOT under a bare `count()` with a non-hop arm, item 3495: that starved item 3258's `chooseArmCount`, 34 ms -> 3.2 s; nor under a bare `sum()` whose arms `chooseArmSum` reads, item 3498**), where the test is one `hasKey` / `hasNot` gate whose complement is the other and an arm starts with a hop (`normalizeChooseGateAsUnion`, new `choose-gate-union.ts`, OUTERMOST in `normalizePlanForRun`): `hasLabel(Q).choose(has(k), out(E), in(E)).values(n).sum()` 207-212 ms -> 119-121 (cold 225-227 -> 156-171), at 200,000 vertices / fanout 8. Census row AU7. AND A LEVER PRICED FOR LATER: `not(<gates>)`
 
 ### WHY IT IS THE SAME MULTISET
 
