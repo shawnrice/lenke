@@ -204,6 +204,7 @@ import { hopSeek } from './shortcuts.js';
 import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
 import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
 import { laterChainFolds } from './trail-sum.js';
+import { detectTriangleCount } from './triangle-count.js';
 import { detectTwoKeyGroupedHop } from './two-key-grouped-hop.js';
 import { detectTypeGroupCount } from './type-group-count.js';
 import {
@@ -4595,7 +4596,8 @@ const countShortcutOf = (
   const legs = legsOf(raw);
   const patterns = legs.reduce((n, c) => n + (c.kind === 'match' ? c.patterns.length : 0), 0);
 
-  return patterns < 3 ? null : detectCountShortcut(legs);
+  // Item 3502: and a TRIANGLE of legs (three variables joined pairwise), which no star or chain rung reads.
+  return patterns < 3 ? null : (detectCountShortcut(legs) ?? detectTriangleCount(legs));
 };
 
 /**

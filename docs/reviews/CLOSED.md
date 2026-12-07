@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3502: SHIPPED (~8.5x on real triangles, ~20x on the census fixture, TS GQL) — `count(*)` of three node variables joined PAIRWISE by single-hop legs (any number of legs per pair) is Σ_x Σ_y M_xy · Σ_z M_yz · M_xz, the per-pair products of edge multiplicities tallied from each vertex's buckets (`detectTriangleCount`, new `triangle-count.ts`, on item 3501's split legs after item 3500's star count declines). Census D12 `MATCH (a:Q)-[:E]->(b)-[:E]->(c), (a)-[:F]->(c), (a)-[:F]->(b) RETURN count(*)` ~2.1 s -> 105 ms; on a fixture with 66,674 such rows 2,173-2,193 -> 256-258, identical counts. Batch D's last OPEN row: BATCH D IS CLOSED
+
+### WHY IT IS THE SAME COUNT
+
+The engine counts walks (item 3298), and the variables may bind one vertex. A binding of `x`, `y`, `z` therefore counts
+the product, over every leg, of that leg's edges between its two bound vertices. For each pair, `tallyInto` seeds a
+`Map` from the first leg's bucket and multiplies in each further leg, dropping a vertex any leg misses. The three pair
+products then multiply. Self-loops and parallel edges are counted as the general join counts them.
+
+Accepted: labels on all three variables. Declined:
+
+- a fourth variable;
+- a pair with no leg (a path, item 3499's shape);
+- an undirected leg;
+- a type set;
+- a relationship variable;
+- a `WHERE`;
+- a page.
+
+The closed-chain rungs answer first (`chainStarCount` precedes `countShortcut`), so this rung only sees triangles they
+decline. A one-closing triangle stays at their 41 ms.
+
+### TEETH (`triangle-count.test.ts`, 9 tests)
+
+Six shapes are compared with a `WHERE true` oracle (the rung reads the RAW clauses, where the `WHERE` is still
+written), with direct route pins; each is non-vacuous. D12 as written answers as its oracle and as its split form. A
+far label narrows the count. Five declines.
+
+A LOGGED probe showed which shapes `query()` routes here. One (`(a)->(b), (c)->(b), (c)-[:F]->(a)`) goes to a
+closed-chain rung after the splice and checks answers only.
+
+| Mutant                                                                                   | Failures |
+| ---------------------------------------------------------------------------------------- | -------- |
+| a missing side kept                                                                      | 4        |
+| the `y` label ignored                                                                    | 1        |
+| the `x` label ignored                                                                    | 2        |
+| a missing pair admitted                                                                  | 1        |
+| later sides not multiplied (after PARALLEL legs were added)                              | 3        |
+| the `x–z` product dropped (after PARALLEL legs were added)                               | 3        |
+| an inbound leg read as outbound (after a reversed-leg shape reaching the rung was added) | 1        |
+| the `z` label ignored (after a third-variable label shape was added)                     | 2        |
+
+Four of the eight survived the first fixture: every multiplicity was 1, and no shape reaching the rung had a reversed
+leg or a third-variable label.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 3 after 2 warm-ups, two rounds, load average ~0.9-1.1, triangle fixture; the arm asserted by `grep -c detectTriangleCount rewrites.ts`)
+
+```text
+                                                    PRE              POST
+    D12 two closing hops = 66,674                 2172.7 / 2193.4   255.8 / 257.5
+    one closing hop (ctl, closed-chain rung)        40.7 /   43.5    41.5 /  40.9
+```
+
+The census row read 104.6 ms after the change.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10829 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3501: SHIPPED (~15x, TS GQL; an EQUIVALENT-SPELLING gap) — item 3500's raw star count splits every pattern into its single-hop LEGS first (`legsOf`, `rewrites.ts`), so a star written with a multi-segment pattern is the star itself. Census D14 `MATCH (b)<-[:E]-(a)-[:F]->(c), (a)-[:E]->(d) RETURN count(*)` 2,210-2,248 ms -> 141-145, now level with its comma twin (134) on a fixture with 3,966,631 stars; identical counts. Batch D's last fork row
 
 ### WHY A PATH IS ITS LEGS
@@ -134252,7 +134310,7 @@ Two declines: pairs sharing different variables, and a disjoint third pattern.
       four legs = 14,457,000                               10175.7              249.3
 ```
 
-STILL OPEN from batch D: D12 (two closing hops); ~~D14 (a fork of three written as chain + fork: it reaches the same
+STILL OPEN from batch D: ~~D12 (two closing hops)~~ TAKEN item 3502; ~~D14 (a fork of three written as chain + fork: it reaches the same
 spliced list, but its RAW form has a two-segment pattern, so this rung does not read it)~~ TAKEN item 3501.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10817 / 0; gremlin 10388 / 0; `bun run fuzz` 57 / 0
@@ -146497,7 +146555,7 @@ the same answer (4), with a pointer here. The pinned pass list grows to 34.
    2179.7 / 2127.9  closed triangle GROUPED by a.k, comma AND one-pattern   TAKEN item 3277 (56-58)
    2162.2  closing comma then sum(b.n)                                       ~~OPEN~~ TAKEN item 3494 (36)
    1754.4  closing hop on a MIDDLE node  (a)->(b)->(c), (b)-[:F]->(c)        ~~OPEN~~ TAKEN item 3499 (148)
-   2132.2  two closing hops                                                  OPEN
+   2132.2  two closing hops                                                  ~~OPEN~~ TAKEN item 3502 (105)
    1753.2  closing MATCH … MATCH                                             TAKEN here (46-48)
     467.7  fork of three comma                                               ~~OPEN~~ TAKEN item 3500 (46)
     329.7  chain with a REVERSED second comma pattern (c)<-[:E]-(b)          TAKEN item 3275 (9.3-9.5)
