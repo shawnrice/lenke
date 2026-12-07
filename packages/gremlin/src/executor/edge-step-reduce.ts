@@ -12,6 +12,8 @@
 import type { Edge, Graph } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
+import { edgeTestOf } from './edge-filter-walk-count.js';
+import { hasAnyLabel } from './label-any.js';
 import type { Reducer } from './walk-count-reduce.js';
 import { bare, fold, folder, headOf } from './walk-count-reduce.js';
 
@@ -108,4 +110,62 @@ export const edgeSourceReduce = (plan: Plan, graph: Graph): unknown[] | undefine
   }
 
   return f.result();
+};
+
+/**
+ * Item 3516: `E()[.hasLabel(L…)].<edge tests>+.count()` as one pass over `edgesById`: each edge whose labels meet the
+ * `hasLabel` (any of them, as the step) and which passes every test (`edgeTestOf`, item 3265's rules) counts once, as
+ * the source lists it once. Item 3515 sends a ONE-label spelling to `V().outE(L)`'s rung, so this takes the unlabelled
+ * and several-label ones. `E().has(w, eq(0)).count()` read 65 ms and 1.92M objects (a traverser per edge) at 1.6M
+ * edges.
+ */
+export const edgeSourceTestCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
+  const { steps } = plan;
+  const [source, maybeLabel] = steps;
+  const last = steps.at(-1);
+
+  if (source?.kind !== 'E' || !bare(source) || last?.kind !== 'count' || !bare(last)) {
+    return undefined;
+  }
+
+  const labelled = maybeLabel?.kind === 'hasLabel' && bare(maybeLabel, ['labels']);
+  const labels = labelled ? maybeLabel.labels : undefined;
+  const tests: ((e: Edge) => boolean)[] = [];
+
+  for (const step of steps.slice(labelled ? 2 : 1, -1)) {
+    const test = edgeTestOf(step);
+
+    if (test === undefined) {
+      return undefined;
+    }
+
+    tests.push(test);
+  }
+
+  if (tests.length === 0) {
+    return undefined;
+  }
+
+  let total = 0;
+
+  for (const e of graph.edgesById.values()) {
+    if (labels !== undefined && !hasAnyLabel(e.labelSet, labels)) {
+      continue;
+    }
+
+    let passes = true;
+
+    for (const test of tests) {
+      if (!test(e)) {
+        passes = false;
+        break;
+      }
+    }
+
+    if (passes) {
+      total += 1;
+    }
+  }
+
+  return [total];
 };

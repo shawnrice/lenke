@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3516: SHIPPED (~2-2.6x, MEMORY 1.9M-4.8M -> ~550 objects, TS Gremlin) — `E()[.hasLabel(L…)].<edge tests>+.count()` counts in one pass over `edgesById` (`edgeSourceTestCount`, `edge-step-reduce.ts`, after item 3511's `edgeSourceReduce`). `E().has(w, eq(0)).count()` 68-69 ms -> 33 (1,920,595 -> 533 objects); the unlabelled `V().outE().has(w, gt(2)).count()`, which item 3515 sends here, 72-79 -> 33-34; and `E().hasLabel(E, F).hasKey(w).count()` 86 -> 33-34 (4.80M -> 554), at 1.6M edges; identical counts. Item 3515's OPEN line, taken
+
+### WHAT IT WAS
+
+Item 3515 sends a ONE-label edge-filtered count to `V().outE(L)`'s rung (~33 ms), and the unlabelled and several-label
+ones to `E()`. That `E()` count ran per traverser, about 1.2 objects per edge. The rung walks `edgesById` once. For each
+edge, it checks `hasLabel`'s any-of over `labelSet` (`hasAnyLabel`) and every `edgeTestOf` test (item 3265's rules, the
+`has` step's own predicate), as a plain loop, and counts what passes. `E()` lists each edge once. The count is an
+integer.
+
+### TEETH (`edge-source-test-count.test.ts`, 18 tests)
+
+Three heads (`E()`, `E().hasLabel(F)` and `E().hasLabel(E, F)`) × five tails, against an `identity()`-after-source
+oracle. Each checks the direct answer, the oracle's decline, and `run`. The fixture is item 3515's: three labels,
+two-label edges, self-loops, missing and null `w`. Also covered: a `run` route pin, declines (no test, a `values`
+step, no `count`) and non-vacuity.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| the `hasLabel` ignored                       | 9        |
+| only the first test applied                  | 3        |
+| no test admitted                             | 1        |
+| a non-test step skipped rather than declined | 15       |
+
+The first-test mutant survived the first fixture: its two-test tail `has(w, gt(0)).hasKey(w)` was vacuous, because
+`gt(0)` implies the key. It is now `hasKey(w).has(w, eq(0))`.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~1.4-2.2; two files swapped per arm, asserted by `grep -c edgeSourceTestCount index.ts`)
+
+`ctl` is `V().outE(E).has(w, eq(0)).count()`, item 3515's one-label target, which this rung does not see.
+
+```text
+              ESRC (ms / objects)   OUTU (V().outE())     TWOL (two labels)     ctl
+    PRE     67.7 / 1,920,595      78.9 / 2,240,620      86.5 / 4,800,613      33.3 / 992
+    POST    32.8 /       533      32.6 /       550      34.0 /       554      36.7 / 993
+    PRE     68.7 / 1,920,595      71.5 / 2,240,620      86.1 / 4,800,613      32.8 / 993
+    POST    33.2 /       533      34.3 /       550      32.9 /       554      31.6 / 992
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10837 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3515: SHIPPED (~2.1x / ~4.6x, TS Gremlin; an EQUIVALENT-SPELLING gap) — an edge-filtered count over every edge of the step's labels is normalized to the spelling with a fast rung (`edgeTestCountAsOutE`, in `graphFreePrefix` after `flattenFilterWrappers`). `V().outE|inE(L)` and `E()[.hasLabel(L)]`, then `has` / `hasKey` / `hasNot` edge tests and a bare `count()`, become `V().outE(L)` for ONE label and `E()[.hasLabel(…)]` for none or several. Census BA16 `inE().has(w, eq(0)).count()` 75 ms -> 35-36, and the unlabelled `V().outE().has(w, eq(0)).count()` 352-360 -> 68-84 (4.72M -> 1.92M objects), at 200,000 vertices / fanout 8; identical counts
 
 ### WHY THE SPELLINGS ARE ONE NUMBER
@@ -134212,7 +134254,7 @@ vertices. Also covered:
     POST    36.1 / 962            64.3 / 1,920,595       68.1 / 1,920,616       33.4 / 992
 ```
 
-OPEN: the unlabelled `E().has(…).count()` itself allocates 1.92M objects (~1.2 per edge) at ~65 ms. The labelled
+~~OPEN~~ TAKEN item 3516 (68 -> 33 ms, 533 objects): the unlabelled `E().has(…).count()` itself allocates 1.92M objects (~1.2 per edge) at ~65 ms. The labelled
 `outE` rung does the same count in 33 with ~1k objects. An unlabelled edge-filter count rung over `edgesById` is the
 next lever.
 
