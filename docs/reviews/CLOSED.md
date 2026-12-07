@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3552: SHIPPED (~1.9-2.9x, MEMORY 6.4M / 7.4M -> 51k / 400k objects, TS GQL; census cB8) — item 3546's start-keyed `collect` rung (`start-keyed-collect.ts`) also takes `percentile_cont` / `percentile_disc` of the far end (a literal fraction, as `percentileFraction` requires), finished through the general path's own `aggregateOverValues` over the same non-null values. A percentile SORTS its values, so the walk order the rung keeps for `collect` does not matter here. Census cB8 `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, percentile_cont(b.n, 0.5)` 256-265 ms -> 87-139 (6.4M -> 51k objects); `percentile_disc(b.n, 0.9)` 254-255 -> 136; a start-NODE key `a.n`, `percentile_cont(b.n, 0.25)` 240-251 -> 98-102 (7.4M -> 400k); at 200,000 vertices / fanout 8; the same groups
+
+### NOTES
+
+- cB8's POST read 87 in one round and 139 in the other, while DISC read 136 in both. The 87 is a fast mode of the
+  same code, so the claim is ~1.9x, not 3x.
+- The literal fraction is not a decline: a non-literal fraction is a COMPILE error on every route
+  (`compileAggregate`), so the test's first draft of that "decline" was invalid GQL and was respelled as a
+  start-reading percentile.
+- `stddev_*` and `sum` / `avg` are not admitted: their last ulp depends on the fold order (item 2401's precision
+  contract would allow it, but no shape here needed it).
+
+### TEETH (`start-keyed-collect.test.ts`, now 12 tests)
+
+Three percentile shapes were added to the oracle cases (rows as a multiset, against `WITH a, b, abs(1) AS one`), each
+with the route counter:
+
+- a `percentile_cont` on `:Q`;
+- a `percentile_disc` beside a `collect`;
+- two `percentile_cont`s around a start-node key on `<-`.
+
+A start-reading percentile was added to the declines.
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| the fraction ignored (always 0.5)               | 2        |
+| a percentile returning its value list           | 3        |
+| `percentile_cont` finished as `percentile_disc` | 2        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 3 after 2 warm-ups, two rounds, load ~1.8-2.0; the arm asserted by `grep -c VALUE_AGGS`)
+
+`ctl` is the `collect` twin, item 3546's route.
+
+```text
+            cB8 (ms / objects)     DISC                  START                 ctl
+    PRE   264.6 / 6,402,642      254.3 / 6,402,642     240.1 / 7,350,489     123.1 / 50,961
+    POST   87.2 /    51,064      135.7 /    51,064     101.8 /   400,379     125.1 / 50,964
+    PRE   256.4 / 6,402,642      255.3 / 6,402,642     251.4 / 7,350,490     126.5 / 50,961
+    POST  139.3 /    51,064      135.7 /    51,064      97.5 /   400,379     123.0 / 50,964
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3551: SHIPPED, MODEST (~5-12% faster, ~13-15% fewer objects, TS GQL; census cB4) — the general path's `FOR` (`runFor`, `clauses.ts`) is ONE generator over the input rows that yields each element's binding directly (`forBindings`). It was `flatMap((binding) => elems.map((elem, i) => …))`, which made a mapping closure (a function and its scope) and an output array per INPUT row, on top of the binding `Map` per element it needs. cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)` 43.0-45.8 ms -> 39.9-41.6 (1.80M -> 1.53M objects); `… RETURN x` 43.7-45.1 -> 39.4-42.0; a stored-list `FOR x IN n.l RETURN x, count(*)` 53.1-53.2 -> 47.1-48.9 (2.15M -> 1.88M); at 66,667 rows; the same rows in the same order
 
 ### WHAT IS LEFT, AND WHY IT IS NOT THIS ITEM
@@ -134345,7 +134389,7 @@ list literals), as the repo's CLAUDE.md asks.
 | Row                                                                | ms       | objects                            |                                                                                    |
 | ------------------------------------------------------------------ | -------- | ---------------------------------- | ---------------------------------------------------------------------------------- |
 | cB12 `()-[e]->() RETURN labels(e)[0], avg(e.w)`                    | 2,659    | 3.9M                               | TAKEN here                                                                         |
-| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | OPEN                                                                               |
+| cB8 `a.k, percentile_cont(b.n, 0.5)` over a hop                    | 788      | 5.6M                               | ~~OPEN~~ TAKEN item 3552                                                           |
 | cB19 `coalesce(n.k,-1) % 3, n.n % 2, count(*)` (two computed keys) | 357      | 4.0M                               | ~~OPEN~~ TAKEN item 3550                                                           |
 | cB7 `n.k, round(avg(n.n))` (an expression over an aggregate)       | 230      | 2.6M                               | ~~OPEN~~ TAKEN item 3549                                                           |
 | cB18 `CASE WHEN e.w > 2 … END, count(*)` on a hop                  | 193      | 386                                | OPEN (time, not memory)                                                            |

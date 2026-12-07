@@ -68,6 +68,10 @@ const CASES = [
   'MATCH (a)-[r:F]->(b) RETURN collect(b.k) AS ks, a.k % 2 AS k, collect(b.n + 1) AS ns',
   'MATCH (a:P)-[:E]->(b) RETURN a AS a, collect(b) AS bs',
   'MATCH WALK (a)-[:E]->(b) RETURN a.k AS k, collect(b.n) AS f',
+  // Item 3552: the percentiles, finished by the general path's own `aggregateOverValues`.
+  'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, percentile_cont(b.n, 0.5) AS p',
+  'MATCH (a)-[:E]->(b) RETURN a.k AS k, percentile_disc(b.n, 0.9) AS p, collect(b.k) AS ks',
+  'MATCH (a)<-[:E]-(b) RETURN percentile_cont(b.n, 0.25) AS lo, a.n AS n, percentile_cont(b.n, 1) AS hi',
 ];
 
 describe('a one-hop start-keyed collect (item 3546)', () => {
@@ -93,6 +97,8 @@ describe('a one-hop start-keyed collect (item 3546)', () => {
       'MATCH (a)-[:E]->(b) RETURN a.k AS k, collect(DISTINCT b.n) AS f',
       'MATCH (a)-[:E]->(b) RETURN a.k AS k, collect(a.n) AS f',
       'MATCH (a)-[:E]->(b) RETURN a.k AS k, collect(b.n) AS f, count(*) AS c',
+      // Item 3552: a percentile of the START end stays the general path's.
+      'MATCH (a)-[:E]->(b) RETURN a.k AS k, percentile_cont(a.n, 0.5) AS p',
     ]) {
       expect(runs(text)).toBe(0);
       expect(bag(text)).toStrictEqual(bag(oracleOf(text)));

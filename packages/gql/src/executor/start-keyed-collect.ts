@@ -1,9 +1,9 @@
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { Clause, Projection } from '../ast.js';
+import type { Clause, Expr, Projection } from '../ast.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CClause, CompiledExpr, Params, Row } from './core.js';
-import { compileExpr } from './core.js';
+import { aggregateOverValues, compileExpr, percentileFraction } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
 import { plainNode, plainRel } from './hop-sides.js';
@@ -84,27 +84,52 @@ const windowless = (p: Projection): boolean =>
   p.skip === undefined &&
   p.limit === undefined;
 
-/** The key item (reading only the start) and one compiled argument per non-DISTINCT `collect` of the far end. */
+/** A value aggregate of the far end: `collect`, or a percentile with its literal fraction (item 3552). */
+type ValueAgg = { readonly fn: CompiledExpr; readonly name: string; readonly frac: number };
+
+/** `collect` takes one argument (fraction 0); a percentile its literal fraction (`null` refuses). */
+const fractionOf = (expr: Extract<Expr, { kind: 'func' }>): number | null => {
+  if (expr.name !== 'collect') {
+    return percentileFraction(expr);
+  }
+
+  return expr.args.length === 1 ? 0 : null;
+};
+
+/** `collect` IS its list; a percentile finishes through the general path's own `aggregateOverValues`. */
+const finish = (agg: ValueAgg, values: unknown[]): unknown =>
+  agg.name === 'collect' ? values : aggregateOverValues(agg.name, values, agg.frac);
+
+const VALUE_AGGS: ReadonlySet<string> = new Set(['collect', 'percentile_cont', 'percentile_disc']);
+
+/** The key item (reading only the start) and one value aggregate per non-DISTINCT `collect` / percentile of the far end. */
 const itemsOf = (
   items: Projection['items'],
   isAgg: readonly boolean[],
   hop: Hop,
-): { keyAt: number; argFns: (CompiledExpr | undefined)[] } | null => {
+): { keyAt: number; argFns: (ValueAgg | undefined)[] } | null => {
   let keyAt = -1;
-  const argFns: (CompiledExpr | undefined)[] = [];
+  const argFns: (ValueAgg | undefined)[] = [];
 
   for (let i = 0; i < items.length; i += 1) {
     const { expr } = items[i];
 
-    if (expr.kind === 'func' && expr.name === 'collect') {
+    if (expr.kind === 'func' && VALUE_AGGS.has(expr.name)) {
       const [arg] = expr.args;
       const reads = arg === undefined ? undefined : freePredicateVars(arg);
+      const frac = fractionOf(expr);
 
-      if (Boolean(expr.distinct) || expr.star || reads?.size !== 1 || !reads.has(hop.farVar)) {
+      if (
+        frac === null ||
+        Boolean(expr.distinct) ||
+        expr.star ||
+        reads?.size !== 1 ||
+        !reads.has(hop.farVar)
+      ) {
         return null;
       }
 
-      argFns.push(compileExpr(arg));
+      argFns.push({ fn: compileExpr(arg), name: expr.name, frac });
       continue;
     }
 
@@ -205,8 +230,8 @@ export const detectStartKeyedCollect = (
         binding.set(hop.farVar, hop.out ? edge.to : edge.from);
 
         for (let i = 0; i < argFns.length; i += 1) {
-          const fn = argFns[i];
-          const value = fn === undefined ? undefined : fn(env);
+          const agg = argFns[i];
+          const value = agg === undefined ? undefined : agg.fn(env);
 
           if (value !== null && value !== undefined) {
             lists[i].push(value);
@@ -221,7 +246,11 @@ export const detectStartKeyedCollect = (
       const row: Row = {};
 
       for (let i = 0; i < names.length; i += 1) {
-        row[names[i]] = i === keyAt ? key : lists[i];
+        const agg = argFns[i];
+
+        // Item 3552: a percentile finishes through the general path's own `aggregateOverValues` over the same
+        // non-null values; `collect` IS its list.
+        row[names[i]] = agg === undefined ? key : finish(agg, lists[i]);
       }
 
       rows.push(row);
