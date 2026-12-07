@@ -40,6 +40,39 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3518: census batch bY (GQL twins of Gremlin batches AZ / BA: edge filters, edge histograms, two-key pages).
+  ['bY1 edge-filter count', 'MATCH (a)-[e:E]->(b) WHERE e.w = 0 RETURN count(*) AS c'],
+  ['bY2 edge-filter count reversed', 'MATCH (a)<-[e:E]-(b) WHERE e.w = 0 RETURN count(*) AS c'],
+  ['bY3 any-type edge filter count', 'MATCH ()-[e]->() WHERE e.w > 2 RETURN count(e) AS c'],
+  ['bY4 edge-value histogram', 'MATCH (a)-[e:E]->() RETURN e.w AS w, count(*) AS c'],
+  ['bY5 labelled edge-value histogram', 'MATCH (a:Q)-[e:E]->() RETURN e.w AS w, count(*) AS c'],
+  ['bY6 edge value sum', 'MATCH ()-[e:E]->() RETURN sum(e.w) AS s'],
+  ['bY7 edge-filtered far sum', 'MATCH (a)-[e:E]->(b) WHERE e.w > 2 RETURN sum(b.n) AS s'],
+  ['bY8 far key count DISTINCT far', 'MATCH (a)-[:E]->(b) RETURN b.k AS k, count(DISTINCT b) AS c'],
+  ['bY9 labelled 2-hop far sum', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN sum(c.n) AS s'],
+  ['bY10 WITH expression sum', 'MATCH (a)-[:E]->(b) WITH b.n * 2 AS x RETURN sum(x) AS s'],
+  ['bY11 IS NOT NULL min', 'MATCH (a)-[:E]->(b) WHERE b.k IS NOT NULL RETURN min(b.k) AS m'],
+  ['bY12 undirected DISTINCT count', 'MATCH (a:Q)-[:E]-(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'bY13 two-key page 1 hop',
+    'MATCH (a)-[:E]->(b) RETURN b.n AS n ORDER BY b.k DESC, b.n DESC LIMIT 10',
+  ],
+  [
+    'bY14 two-key page 2 hops',
+    'MATCH (a)-[:E]->(b)-[:E]->(c) RETURN c.n AS n ORDER BY c.k, c.n LIMIT 10',
+  ],
+  ['bY15 count DISTINCT far value', 'MATCH (a)-[:E]->(b) RETURN count(DISTINCT b.k) AS c'],
+  ['bY16 labelled reverse avg', 'MATCH (a:Q)<-[:E]-(b) RETURN avg(b.k) AS m'],
+  [
+    'bY17 filter then reverse hop count',
+    'MATCH (a)-[:E]->(b) WHERE b.k > 90 MATCH (b)<-[:E]-(c) RETURN count(*) AS c',
+  ],
+  ['bY18 far range sum', 'MATCH (a)-[:E]->(b) WHERE b.n < 1000 RETURN sum(b.n) AS s'],
+  [
+    'bY19 NOT EXISTS in-edge count',
+    'MATCH (a) WHERE NOT EXISTS { MATCH (a)<-[:E]-() } RETURN count(*) AS c',
+  ],
+  ['bY20 collect size', 'MATCH (a:Q)-[:E]->(b) WITH collect(b) AS bs RETURN size(bs) AS c'],
   [
     'bX1 OPTIONAL hop count by start',
     'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.k AS k, count(b) AS c',
