@@ -134151,7 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3531: PRICED, NOT SHIPPED (TS Gremlin) — census BB8 `hasLabel(Q).values(n).order().limit(5)` (134k objects, ~2 per `Q` vertex) and BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` (201k) re-read warm: the objects are REAL, the time small (4-7 ms). A first attempt was UNREACHABLE and was reverted; the lever is located and priced below
+## Item 3532: SHIPPED (MEMORY 200k-332k -> ~550 objects, ~1.3-1.6x faster, TS Gremlin) — `nodeValuesShortcut`'s value scan offers a CURSOR (item 2900's protocol): the vertices are snapshotted into ONE array of references and the consumer's buffer is filled by index, so the cursor-first residuals stop pulling one generator result per value. `V().values(n).order().limit(5)` 330,756-332,020 -> 574 objects (6.8-7.1 ms -> 4.9-5.4); `V().values(n).sum()` 200,544 -> 546 (6.9-7.5 -> 4.1-4.9), at 200,000 vertices; the same answers. The unlabelled half of item 3531's priced lever
+
+### WHY A CURSOR, AND WHAT IT COSTS
+
+Every residual over the value scan already prefers a cursor when the walk has one: `topKProjectedWalk`, the numeric
+and min/max folds, and `tallyProjectedGroupCount`. The scan offered only `[Symbol.iterator]`, a generator, and
+`drain`, so they iterated the generator.
+
+The cursor's snapshot is one transient array of vertex references (~1.6 MB at 200,000 vertices), not one object per
+value. It visits `verticesById.values()` in the generator's own order (`graph.vertices` iterates exactly that), with
+`values(k)`'s rule: `key in props`, so a stored null is kept and an absent key skipped.
+
+The LABELLED half, a label-bucket scan replacing item 1870's refusal, is NOT in this item. It reroutes every residual
+shape over `V().hasLabel(L).values(k)` and needs item 1870's selectivity sweep first.
+
+### TEETH (`node-values-cursor.test.ts`, 7 tests)
+
+The fixture has 10,000 vertices, MORE than two cursor buffers (`CURSOR_CHUNK` 4,096), so the cursor must resume, plus
+missing and stored-null values. Checked:
+
+- the cursor's drain equals the iterator's, in order, null included;
+- `order().limit`, `order(desc).limit`, `sum`, `max`, `fold` and `groupCount` (entries in order), each against an
+  `identity()` oracle.
+
+| Mutant                       | Failures                                            |
+| ---------------------------- | --------------------------------------------------- |
+| a missing key emitted        | 1                                                   |
+| a stored null dropped        | 2                                                   |
+| no resume (restart per call) | killed (137): non-termination under the cap, caught |
+| the buffer bound one short   | 0: EQUIVALENT (smaller chunks, same values)         |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 7 after 3 warm-ups, two rounds, load average ~2.4-3.2; the arm asserted by `grep -c "Item 3532"`)
+
+`GC` (`values(k).groupCount()`) was already allocation-free by its own route and is flat. `ctl` is a hop walk's sum,
+which has its own cursor.
+
+```text
+              TOPK (ms / objects)   SUM                 GC                 ctl
+    PRE     6.8 / 332,020         6.9 / 200,544       3.1 / 618          6.7 / 626
+    POST    5.4 /     574         4.1 /     546       3.3 / 618          6.3 / 626
+    PRE     7.1 / 330,756         7.5 / 200,544       3.5 / 618          6.6 / 625
+    POST    4.9 /     574         4.9 /     546       3.4 / 618          6.3 / 626
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10921 / 0; gremlin 10845 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
+## Item 3531: PRICED, NOT SHIPPED (TS Gremlin; the UNLABELLED half TAKEN item 3532) — census BB8 `hasLabel(Q).values(n).order().limit(5)` (134k objects, ~2 per `Q` vertex) and BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` (201k) re-read warm: the objects are REAL, the time small (4-7 ms). A first attempt was UNREACHABLE and was reverted; the lever is located and priced below
 
 ### WHAT WAS TRIED, AND WHY IT NEVER RAN
 

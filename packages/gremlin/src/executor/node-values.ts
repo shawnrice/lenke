@@ -42,6 +42,8 @@ import { hasAdjacency, singleHopExistence } from './sub-plan-existence.js';
 /** The same shape `hopValuesShortcut` returns, so `run` can treat both identically. */
 export type NodeValues = Iterable<unknown> & {
   drain?: () => unknown[];
+  /** Item 3532: the value scan's resumable cursor (item 2900's protocol, `walk-cursor.ts`). */
+  cursor?: () => (buf: unknown[]) => number;
   /**
    * The row count WITHOUT materializing the rows (item 2062). Present only on walks where a tight
    * loop beats both `drain().length` and `countIterable` — see {@link nodeValuesWhereCount} for the
@@ -269,6 +271,40 @@ export const nodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
       }
 
       return out;
+    };
+  }
+
+  // Item 3532: a CURSOR for the value scan (item 2900's protocol): the vertices are snapshotted into ONE array of
+  // references, then the consumer's buffer is filled by index. The generator walk yields an iterator result per value,
+  // which the cursor-first consumers (top-k, the folds, `groupCount`) then paid per vertex: census
+  // `V().values(n).order().limit(5)` made ~200,000 objects for five values.
+  if (proj.kind === 'values') {
+    const { key } = proj;
+
+    return {
+      [Symbol.iterator]: walk,
+      drain,
+      cursor: () => {
+        const vs = [...graph.verticesById.values()];
+        let at = 0;
+
+        return (buf: unknown[]): number => {
+          let m = 0;
+
+          while (at < vs.length && m < buf.length) {
+            const props = vs[at].properties;
+
+            at += 1;
+
+            if (key in props) {
+              buf[m] = props[key];
+              m += 1;
+            }
+          }
+
+          return m;
+        };
+      },
     };
   }
 
