@@ -18,10 +18,26 @@ import type { Plan, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { bare } from './walk-count-reduce.js';
 
+/**
+ * Item 3555: the bare global `sum` / `max` / `min` / `mean` emit exactly one value per input as well, NULL for an empty
+ * group, as `count` (0) and `fold` (`[]`) do. Probed on this engine before widening: for a vertex whose sub-plan
+ * yields nothing, `map(…max())` and `local(…max())` both emit `null`, and likewise for the other three. The `map`
+ * spelling took the traverser pipeline: census BC14 `V().hasLabel(Q).map(out().values(n).max()).sum()` read 216 ms
+ * and 2.7M objects, against `local(…)`'s 40.
+ */
+const ONE_VALUE_REDUCERS: ReadonlySet<string> = new Set([
+  'count',
+  'fold',
+  'sum',
+  'max',
+  'min',
+  'mean',
+]);
+
 const exactlyOne = (plan: Plan): boolean => {
   const last = plan.steps.at(-1);
 
-  return (last?.kind === 'count' || last?.kind === 'fold') && bare(last);
+  return last !== undefined && ONE_VALUE_REDUCERS.has(last.kind) && bare(last);
 };
 
 const atMostOne = (plan: Plan): boolean => {

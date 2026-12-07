@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3555: SHIPPED (~5-5.7x, MEMORY 2.7M -> 543k objects, TS Gremlin; census BC14, an EQUIVALENT-SPELLING gap) — item 3169's `normalizeMapOneToLocal` (`map(P)` -> `local(P)` when `P` emits exactly one value per input) also takes a `P` ending in a bare global `sum` / `max` / `min` / `mean`, as it took `count` / `fold`. Census BC14 `V().hasLabel(Q).map(out().values(n).max()).sum()` 208-209 ms -> 40-41 (2.7M -> 543k objects), the `local` spelling's cost; `map(…sum()).sum()` 211-212 -> 37-38; at 200,000 vertices / fanout 8; the same answers
+
+### WHY IT IS THE SAME STREAM, PROBED NOT ASSUMED
+
+`mapStep` keeps the FIRST result of `P` and `localStep` keeps ALL of them, so the rewrite is sound exactly when `P`
+emits one value per input. Before widening, all five reducers were run as `map(...)` and as `local(...)` over a
+vertex with no out-edges and one whose neighbour lacks `n`. Both spellings emitted `[2, null, null]` for `sum` /
+`max` / `min` / `mean` and `[1, 0, 0]` for `count`. So in this engine a bare global reducer emits one value (null when
+empty), and "first" and "all" agree.
+
+A SCOPED reducer (`sum(local)`) is not `bare` and is not taken.
+
+### A PIN MOVED, AND WHAT IS LEFT OPEN
+
+`map-one-to-local.test.ts` listed `map(out().values(n).sum())` among the shapes that "can emit zero or several values".
+Under the probe it emits exactly one, so the pin moved; a scoped `sum(Scope.local)` took its place in the NOT list.
+
+OPEN: `map(…sum()).sum()` now reads 37-38 ms, but its hand-written `local(…sum()).sum()` twin reads 15. Item 3169's
+pass runs AFTER `normalizeLocalSumSum` in `normalizePlanForRun`, so the `local` it produces misses that pass.
+Reordering the chain is its own item (chain order decides routes: `rung-precedence-decides-speed`).
+
+### TEETH (`map-one-to-local.test.ts`, now 10 tests)
+
+Four shapes were added, each normalized and answering like its `identity()`-broken twin: `sum` then `sum`, a labelled
+`max`, `min`, `mean`. The fixture now has vertices without `n` beside the existing edgeless ones.
+
+| Mutant                                       | Failures |
+| -------------------------------------------- | -------- |
+| the reducer set reverted to `count` / `fold` | 4        |
+| `bare` dropped (a scoped reducer admitted)   | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 3 after 2 warm-ups, two rounds, load ~1.4-2.6; the arm asserted by `grep -c ONE_VALUE_REDUCERS`)
+
+`LOCAL` is the hand-written `local` spelling, unchanged.
+
+```text
+            MAP (ms / objects)    MAPSUM               LOCAL
+    PRE   208.6 / 2,734,262     211.1 / 2,667,593    41.0 / 543,270
+    POST   40.7 /   543,278      37.1 /   609,945    38.2 / 543,267
+    PRE   207.6 / 2,734,262     212.0 / 2,667,594    38.3 / 543,267
+    POST   40.3 /   543,278      37.5 /   609,942    47.2 / 543,270
+```
+
+GATES. `bun run fmt:check` / `lint` 0. `bun run check` exited 1 ONCE, with no error line, immediately after the A/B
+loop had rebuilt the gremlin dist, and 0 on an immediate rerun; it is recorded as that, not as a clean first run.
+gql `bun test` 11052 / 0; gremlin 10906 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test`
+3060 / 0. No Rust change.
+
 ## Item 3554: SHIPPED (~6-7x, MEMORY 3.6M -> ~945 objects, TS Gremlin; from census BC9) — the edge-predicate walk (`edgeFilteredHopValues`) also takes an UNFILTERED edge-valued projection, `V().outE(T).values(k)` / `inE` / `id()`, so a trailing `order` / `limit` / `range` / `fold` / `dedupe` rides `fusedProjectedResidual`. It required at least one `has`, and the edge-valued spelling with none had no walk: `V().outE(E).values(w).order().by(desc).limit(5)` 287 ms -> 42-48 (3.6M -> ~945 objects) at 1.6M edges; the same ordered stream. Its `sum()` keeps `edgeSourceReduce` (item 3511), and `outE().inV().values()` keeps `hopValuesShortcut`
 
 ### WHAT IS STILL OPEN FROM BC9
@@ -134247,17 +134295,17 @@ missing `k`. The first groupCount yields ~8,000 values, crossing `CURSOR_CHUNK`.
 
 ### CENSUS BATCH BC (`ONLY=BC`, first read, 200,000 vertices / 1.6M edges)
 
-| Row                                                             | ms       | objects                    |            |
-| --------------------------------------------------------------- | -------- | -------------------------- | ---------- |
-| BC14 `hasLabel(Q).map(out().values(n).max()).sum()`             | 218      | 2.7M                       | OPEN       |
-| BC20 `outE().has(w, 4).inV().values(k).groupCount()`            | 165      | 256k (`Set Iterator` 200k) | TAKEN here |
-| BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | OPEN       |
-| BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | OPEN       |
-| BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | OPEN       |
-| BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |            |
-| BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | OPEN       |
-| BC16 `order().by(out().count(), desc).limit(5)`                 | 15       | 134k                       |            |
-| the rest                                                        | under 20 | under 2k                   |            |
+| Row                                                             | ms       | objects                    |                          |
+| --------------------------------------------------------------- | -------- | -------------------------- | ------------------------ |
+| BC14 `hasLabel(Q).map(out().values(n).max()).sum()`             | 218      | 2.7M                       | ~~OPEN~~ TAKEN item 3555 |
+| BC20 `outE().has(w, 4).inV().values(k).groupCount()`            | 165      | 256k (`Set Iterator` 200k) | TAKEN here               |
+| BC9 `hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)` | 145      | 1.2M                       | OPEN                     |
+| BC6 `group().by(k).by(values(n).sum())`                         | 33       | 688k                       | OPEN                     |
+| BC5 `project(n, d)` ordered by `d` desc, limit 5                | 28       | 1.0M                       | OPEN                     |
+| BC11 `where(outE().count().is(gt(8))).count()`                  | 21       | 201k                       |                          |
+| BC3 `out().order().by(n, desc).limit(5).values(n)`              | 17       | 351k (`Array`)             | OPEN                     |
+| BC16 `order().by(out().count(), desc).limit(5)`                 | 15       | 134k                       |                          |
+| the rest                                                        | under 20 | under 2k                   |                          |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10893 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change.

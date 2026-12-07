@@ -15,7 +15,10 @@ import {
   identity,
   map,
   max,
+  mean,
+  min,
   normalizePlanForRun,
+  Scope,
   out,
   sum,
   toArray,
@@ -28,7 +31,12 @@ const build = (): Graph => {
   const g = new Graph();
 
   for (let i = 0; i < 24; i += 1) {
-    g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { n: i } });
+    // Item 3555: some vertices lack `n`, so a reducer over an existing but valueless sub-stream is exercised too.
+    g.addVertex({
+      id: `v${i}`,
+      labels: i % 3 === 0 ? ['P', 'Q'] : ['P'],
+      properties: i % 5 === 2 ? {} : { n: i },
+    });
   }
 
   for (let i = 0; i < 24; i += 1) {
@@ -68,13 +76,36 @@ const SHAPES: [string, Mk][] = [
     (o) =>
       traversal(V(), hasLabel('Q'), map(traversal(out(), out(), count(), ...(id(o) as never[])))),
   ],
+  // Item 3555: the bare global sum / max / min / mean emit exactly one value per input too (null when empty).
+  [
+    'map(out().values(n).sum()).sum()',
+    (o) =>
+      traversal(V(), map(traversal(out('E'), values('n'), sum(), ...(id(o) as never[]))), sum()),
+  ],
+  [
+    'hasLabel(Q).map(out().values(n).max())',
+    (o) =>
+      traversal(
+        V(),
+        hasLabel('Q'),
+        map(traversal(out(), values('n'), max(), ...(id(o) as never[]))),
+      ),
+  ],
+  [
+    'map(out().values(n).min())',
+    (o) => traversal(V(), map(traversal(out('E'), values('n'), min(), ...(id(o) as never[])))),
+  ],
+  [
+    'map(out().values(n).mean())',
+    (o) => traversal(V(), map(traversal(out(), values('n'), mean(), ...(id(o) as never[])))),
+  ],
   [
     'map(out().values(n).fold())',
     (o) => traversal(V(), map(traversal(out('E'), values('n'), fold(), ...(id(o) as never[])))),
   ],
 ];
 
-describe('map(P) is local(P) when P ends in count() / fold() (item 3169)', () => {
+describe('map(P) is local(P) when P ends in count() / fold() / sum / max / min / mean (items 3169, 3555)', () => {
   const g = build();
 
   for (const [name, mk] of SHAPES) {
@@ -91,7 +122,9 @@ describe('map(P) is local(P) when P ends in count() / fold() (item 3169)', () =>
   test('NOT normalized: a sub-plan that can emit zero or several values', () => {
     for (const plan of [
       traversal(V(), map(traversal(out('E')))),
-      traversal(V(), map(traversal(out('E'), values('n'), sum()))),
+      // ITEM 3555 MOVED A PIN: `map(out().values(n).sum())` was listed here; a bare `sum()` emits exactly one value
+      // (null when empty), so it is now normalized. A SCOPED reducer is not bare and stays.
+      traversal(V(), map(traversal(out('E'), values('n'), fold(), sum(Scope.local)))),
       traversal(V(), map(traversal(out('E'), count(), identity()))),
     ]) {
       expect(normalizeMapOneToLocal(plan)).toBe(plan);
