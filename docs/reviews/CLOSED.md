@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3467: REFUTED, NOT BUILT (TS GQL) — compiling a bare one-hop `EXISTS { (b)-[:T]->() }` as a degree test (item 3466's named next lever) would save ~4 ms of bW16's ~47: the subquery is ALREADY a degree probe (item 492's `oneHopExistsShape` / `oneHopExists`), and the cost is item 2928's START-keyed fold itself at one hop
+
+### MEASURED (one process, median of 5 after 2 warm-ups, 200,000 vertices / fanout 8)
+
+| Query                                                                | ms   | Route                   |
+| -------------------------------------------------------------------- | ---- | ----------------------- |
+| `(a:Q)-[:E]->(b) WHERE EXISTS { (b)-[:F]->() } RETURN a.k, count(*)` | 47.3 | `chainStartGroupedFold` |
+| `… WHERE b.n > 0 RETURN a.k, sum(b.n)`                               | 53.8 | `chainStartGroupedFold` |
+| `… RETURN a.k, sum(b.n)`, no gate                                    | 43.4 | `chainStartGroupedFold` |
+| `MATCH (b) WHERE EXISTS {…} RETURN count(*)`                         | 1.6  | `countShortcut`         |
+| `MATCH (b) WHERE b.n > 0 RETURN count(*)`                            | 4.9  | `countShortcut`         |
+| `MATCH (b) WHERE EXISTS {…} RETURN b.k, count(*)`                    | 28.9 | `groupCountShortcut`    |
+| `MATCH (b) RETURN b.k, count(*)`                                     | 4.5  | `groupCountShortcut`    |
+
+The fold costs ~43 ms with no gate at all, and the `EXISTS` gate adds ~4. A degree test cannot buy more than that, and
+`compileExists` already answers a free one-hop endpoint from the bucket size (item 492).
+
+### WHAT IS OPEN INSTEAD
+
+- **The start-keyed fold at ONE hop: ~43 ms.** That is several O(V + E) passes (a forward `levelWalk`, then seeded
+  backward recurrences over the CSR) for what is per-start edge counting. The ungated one-hop group reads ~2 ms on
+  `groupedHopAggregate`. A dedicated one-hop arm, with per start its passing out-edges and the far gate memoized per
+  vertex, is priced at the ~2-10 ms level. It would take item 3466's shapes and every other one-hop shape that reaches
+  the fold through item 3019's gate.
+- **A node scan grouped under a per-row `EXISTS`: 28.9 ms against 4.5 ungated**, ~120 ns per evaluation on
+  `groupCountShortcut`'s per-vertex predicate. The ungrouped scan answers the same gate in 1.6 (`countShortcut`'s
+  bucket reading).
+
+GATES. Not run: nothing changed (pricing only).
+
 ## Item 3466: SHIPPED (~1.7x warm, TS GQL; the first ask ~1.6x SLOWER) — a one-hop START-keyed group whose clause WHERE holds a subquery takes item 2928's start-keyed fold (`subqueryStartFold`, `startFoldMinHops` in `rewrites.ts`) instead of `groupHopShortcut`. Census bW16 `MATCH (a:Q)-[:E]->(b) WHERE EXISTS { (b)-[:F]->() } RETURN a.k, count(*)` 84-86 ms -> 50 warm; `NOT EXISTS` 83-84 -> 49-50; the first ask 179-185 -> 279-295, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
@@ -134167,7 +134197,7 @@ aside, so the fold answers.
 The fold walks a CSR, and the FIRST ask builds it: ~100 ms one-off, the same profile as item 3465. Break-even is the
 third run of the query.
 
-### THE REAL COST, AND THE NEXT LEVER (OPEN)
+### ~~THE REAL COST, AND THE NEXT LEVER (OPEN)~~ REFUTED item 3467 (the gate is ~4 ms; the one-hop fold is the cost)
 
 The warm 50 ms is still mostly the compiled subquery, now ~200,000 evaluations instead of ~400,000. Evaluating a bare
 one-hop `EXISTS { (b)-[:T]->() }` (no WHERE, no labels on the far end) as a DEGREE test, `b`'s `T` bucket being
