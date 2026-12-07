@@ -419,7 +419,7 @@ describe('item 3080: group().by(key).by(<two or more vertex hops>.count()) from 
                 groupChainCount(
                   traversal(...chain(), count()).steps,
                   { kind: 'key', key: 'k' },
-                  undefined,
+                  { label: undefined, prefix: [] },
                   g,
                   newContext(),
                 ),
@@ -430,4 +430,67 @@ describe('item 3080: group().by(key).by(<two or more vertex hops>.count()) from 
       }
     }
   }
+});
+
+/**
+ * Item 3477: the same folds after a PREFIX of vertex hops (`out().group()…`): the members are the vertices the prefix
+ * reaches, with multiplicity, in generic emit order. The oracle is the file's own (`identity()` inside the value
+ * traversal, which every rung refuses), compared entry by entry IN ORDER and bit for bit (the fixture's 1e15-scale
+ * floats would show a reordered `sum`).
+ */
+describe('a group after a prefix of vertex hops (item 3477)', () => {
+  type Mk = (o: boolean) => ReturnType<typeof traversal>;
+  const gap = (o: boolean): never[] => (o ? [identity()] : []) as never[];
+  const prefixes: [string, () => Step[], string | undefined][] = [
+    ['out(E)', () => [out('E')], undefined],
+    ['hasLabel(Q).in(E)', () => [in_('E')], 'Q'],
+    ['both(E)', () => [both('E')], undefined],
+    ['out(E).out(E)', () => [out('E'), out('E')], undefined],
+  ];
+  const values_: [string, Mk][] = [
+    ['outE(E).values(w).sum()', (o) => traversal(outE('E'), ...gap(o), values('w'), sum())],
+    ['out(E).values(w).mean()', (o) => traversal(out('E'), ...gap(o), values('w'), mean())],
+    ['both(E).values(w).max()', (o) => traversal(both('E'), ...gap(o), values('w'), max())],
+    ['out(E).count()', (o) => traversal(out('E'), ...gap(o), count())],
+    ['out(E).out(E).count()', (o) => traversal(out('E'), out('E'), ...gap(o), count())],
+  ];
+  const entries = (rows: unknown[]): string =>
+    JSON.stringify(rows.map((m) => [...(m as Map<unknown, unknown>).entries()]));
+
+  for (const twoLabel of [true, false]) {
+    const g = build(false, twoLabel);
+
+    for (const [pName, prefix, label] of prefixes) {
+      for (const [vName, value] of values_) {
+        test(`${twoLabel ? '' : 'one-label '}${label === undefined ? '' : `hasLabel(${label}).`}${pName}.group().by(k).by(${vName})`, () => {
+          const head = label === undefined ? [V()] : [V(), hasLabel(label)];
+          const fast = traversal(...head, ...prefix(), group().by('k').by(value(false)));
+          const slow = traversal(...head, ...prefix(), group().by('k').by(value(true)));
+
+          expect(groupEdgeValues(fast, g, newContext())).toBeDefined();
+          expect(groupEdgeValues(slow, g, newContext())).toBeUndefined();
+          expect(entries(toArray(fast, g))).toBe(entries(toArray(slow, g)));
+        });
+      }
+    }
+  }
+
+  test('declines: a non-hop step in the prefix', () => {
+    const g = build(false);
+
+    expect(
+      groupEdgeValues(
+        traversal(
+          V(),
+          out('E'),
+          identity(),
+          group()
+            .by('k')
+            .by(traversal(out('E'), count())),
+        ),
+        g,
+        newContext(),
+      ),
+    ).toBeUndefined();
+  });
 });

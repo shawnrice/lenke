@@ -129,6 +129,53 @@ const foldAdjacent = (
 };
 
 /**
+ * Item 3477: the group's MEMBERS — every start (`V()[.hasLabel(L)]`), or, after a prefix of VERTEX hops
+ * (`out().group()…`), each vertex the hops reach, with multiplicity, in the order the generic pipeline emits them: per
+ * start, then per hop `adjacentEdges` / `otherEndpoint` (the iterator `traverseToVertex` walks, item 3061's argument).
+ * So bucket first-seen order and a float `sum`'s bits stay the generic ones. `visit` returning `false` stops the walk.
+ * Census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` read 1,010 ms against the start-sourced
+ * form's 105.
+ */
+const eachMember = (
+  graph: Graph,
+  label: string | undefined,
+  prefix: readonly VertexHop[],
+  visit: (v: Vertex) => boolean,
+): boolean => {
+  const walk = (v: Vertex, i: number): boolean => {
+    if (i === prefix.length) {
+      return visit(v);
+    }
+
+    const { kind, labels } = prefix[i];
+
+    for (const edge of adjacentEdges(kind, graph, v, labels)) {
+      if (!walk(otherEndpoint(kind, edge, v), i + 1)) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
+    if (!walk(v, 0)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/** Item 3477: the steps between the head and the `group`, when every one is a bare vertex hop (else `undefined`). */
+const memberHops = (steps: Plan['steps']): readonly VertexHop[] | undefined =>
+  steps.every(
+    (h) => (h.kind === 'out' || h.kind === 'in' || h.kind === 'both') && bare(h, ['labels']),
+  )
+    ? (steps as readonly VertexHop[])
+    : undefined;
+
+/**
  * Item 3080: `group().by(<key>).by(<vertex hops>.count())` (two or more; item 3081: one too) — each member's count is its suffix walk count
  * (`suffixWalkCounts`), summed per bucket. Keys, buckets and their order are `groupEdgeValues`' own; a member with no
  * slot, or a graph the counts decline, falls back to the generic pipeline (`undefined`). Exact integers, so the sum is
@@ -137,7 +184,7 @@ const foldAdjacent = (
 export const groupChainCount = (
   steps: Plan['steps'],
   keyBy: By,
-  label: string | undefined,
+  members: { readonly label: string | undefined; readonly prefix: readonly VertexHop[] },
   graph: Graph,
   ctx: RunContext,
 ): unknown[] | undefined => {
@@ -164,17 +211,17 @@ export const groupChainCount = (
   const { slotOf, walks } = counts;
   const buckets = new Map<unknown, { key: unknown; n: number }>();
 
-  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
+  const complete = eachMember(graph, members.label, members.prefix, (v) => {
     const k = evalBy(keyBy, v, graph, ctx);
 
     if (k === NO_VALUE) {
-      continue;
+      return true;
     }
 
     const slot = slotOf.get(v);
 
     if (slot === undefined) {
-      return undefined;
+      return false;
     }
 
     const gk = groupKey(k);
@@ -185,6 +232,12 @@ export const groupChainCount = (
     } else {
       bucket.n += walks[slot];
     }
+
+    return true;
+  });
+
+  if (!complete) {
+    return undefined;
   }
 
   const result = new Map<unknown, unknown>();
@@ -204,9 +257,13 @@ export const groupEdgeValues = (
   const head = headOf(plan.steps);
   const last = plan.steps.at(-1);
 
-  if (head === undefined || plan.steps.length !== head.next + 1 || last?.kind !== 'group') {
+  const prefix = head === undefined ? undefined : memberHops(plan.steps.slice(head.next, -1));
+
+  if (head === undefined || prefix === undefined || last?.kind !== 'group') {
     return undefined;
   }
+
+  const members = { label: head.label, prefix };
 
   const bys = last.bys ?? [];
 
@@ -222,7 +279,7 @@ export const groupEdgeValues = (
 
   // Item 3081: the suffix walk count FIRST, for one hop too: it measured 21 ms where item 3062's per-member fold read
   // ~93 for `out().count()`. Where it declines (a multi-type graph, a member without a slot), the fold answers.
-  const chained = groupChainCount(valueBy.plan.steps, keyBy, head.label, graph, ctx);
+  const chained = groupChainCount(valueBy.plan.steps, keyBy, members, graph, ctx);
 
   if (chained !== undefined) {
     return chained;
@@ -247,13 +304,11 @@ export const groupEdgeValues = (
   // instead cost the `sum` row (which never takes it) 329 -> 375 ms, measured.
   const folded = dense === undefined ? fold : { ...fold, dense };
 
-  for (const v of head.label === undefined
-    ? graph.vertices
-    : (graph.verticesByLabel.get(head.label) ?? [])) {
+  eachMember(graph, members.label, members.prefix, (v) => {
     const k = evalBy(keyBy, v, graph, ctx);
 
     if (k === NO_VALUE) {
-      continue;
+      return true;
     }
 
     const gk = groupKey(k);
@@ -265,7 +320,9 @@ export const groupEdgeValues = (
     }
 
     foldAdjacent(folded, graph, v, bucket.acc);
-  }
+
+    return true;
+  });
 
   const result = new Map<unknown, unknown>();
 

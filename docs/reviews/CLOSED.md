@@ -134151,6 +134151,72 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3477: SHIPPED (~3.6x on the count; NEUTRAL on sum / mean, TS Gremlin) — items 3015 / 3062 / 3080's grouped folds (`groupEdgeValues`, `groupChainCount`) take a PREFIX of vertex hops (`out().group().by(k).by(…)`), with the members being the vertices the prefix reaches. `hasLabel(Q).out().group().by(k).by(out().count())` 708 ms -> 198; census AW4 `….by(out().values(n).mean())` ~1,010 -> ~1,010 (unchanged), at 200,000 vertices / fanout 8
+
+### THE CHANGE (`group-edge-values.ts`)
+
+`eachMember` walks each start, then each prefix hop through `adjacentEdges` / `otherEndpoint`, the iterator
+`traverseToVertex` walks (item 3061's argument). So members arrive with their multiplicity and in the generic emit
+order. Bucket first-seen order and a float `sum`'s bits are the generic ones, and both folds run unchanged over that
+member stream.
+
+`memberHops` admits only bare `out` / `in` / `both` (labels allowed) between the head and the `group`.
+
+### WHY sum / mean DID NOT MOVE
+
+After `out()` there are ~400,000 members, each folding ~6 neighbours' `n`: ~2.4M property reads. That is the generic
+pipeline's own work, and both arms read ~1,000 ms.
+
+The count needs no read. `groupChainCount` adds each member's suffix walk count from the slot tables, hence 3.6x.
+
+### OPEN
+
+A per-MEMBER memo of the fold. ~180,000 distinct members stand behind the 400,000 reaches, so the memo would read each
+neighbourhood once. It is exact for `count` / `min` / `max`, and for a `sum` / `mean` whose values are all safe integers
+(re-association is exact below 2^53). A float `sum` must keep the member-then-edge order, which this file asserts bit
+for bit, so the memo would need a run-time integer check with a fallback.
+
+### TEETH (`group-edge-values.test.ts`, +41 tests)
+
+40 combinations (prefixes × value traversals × two fixtures) are each asserted taken by `groupEdgeValues`, declined by
+the file's own `identity()` oracle, and equal to it entry by entry IN ORDER and bit for bit. The fixture's 1e15-scale
+floats make a reordered `sum` visible.
+
+- **Prefixes:** `out(E)`, `hasLabel(Q).in(E)`, `both(E)`, `out(E).out(E)`.
+- **Value traversals:** edge `w` `sum`, neighbour `w` `mean` / `max`, `out().count()`, `out().out().count()`.
+- **Fixtures:** with and without a two-label edge, so the slot-table count route is reached.
+
+A non-hop prefix step must decline.
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| the prefix ignored                 | 38       |
+| members deduplicated               | 30       |
+| the count path ignoring the prefix | 16       |
+| the hop direction ignored          | 20       |
+| the walk's stop signal ignored     | 0        |
+
+The stop-signal mutant survives because `visit` returns `false` only for a member with no CSR slot, and
+`suffixWalkCounts` gives every vertex one. That decline is item 3080's pre-existing contract (it was `return undefined`
+before), which the walker propagates. It is kept, and recorded here as not observable.
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.2-2.2; the arm asserted by `grep -c eachMember`)
+
+`ctl` is the start-sourced `group().by(k).by(out().values(n).sum())`.
+
+```text
+              AW4 (mean)   SUM      ctl
+    PRE      1027.5       1016.9   111.0
+    POST     1080.5        979.6   105.0
+    PRE      1007.1       1011.0   112.1
+    POST     1008.1       1011.1   102.6
+```
+
+`out().group().by(k).by(out().count())`, one process per arm: 707.6 -> 198.2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10265 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3476: SHIPPED (~52x, TS Gremlin) — item 3253's `groupCountTailSplit` admits a SORT and SLICE tail (`order`, `take` (= `limit`), `range`, `tail`, global or `Scope.local`). Census AW10 `hasLabel(Q).out().out().groupCount().by(k).order(local).by(values, desc).limit(local, 10)` 1,603-1,618 ms -> 30.5-31.3; `….limit(local, 10)` alone 1,571-1,624 -> 31.4-31.6, level with the bare groupCount (30.5-30.9), at 200,000 vertices / fanout 8. Census batch AW opened (`gremlin-census-3214.ts`, `ONLY=AW`)
 
 ### THE CHANGE
