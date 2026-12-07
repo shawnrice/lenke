@@ -207,7 +207,9 @@ describe('detectChainFoldLevels — one hop IS admitted (item 2420)', () => {
    * variable, both, or neither — has no per-level weight to fold.
    */
   it('DECLINES an aggregate over the NEAR variable', () => {
-    const text = `${C3} RETURN sum(a.k) AS s`;
+    // The clause WHERE on the start keeps item 3460's `orientAggregateFar` from reversing the chain, which would put
+    // `a` at the FAR end and make this a claim about a different shape.
+    const text = `${C3} WHERE a.k IS NOT NULL RETURN sum(a.k) AS s`;
 
     expect(routes(text).chainFoldLevels).toBeNull();
     expect(query(gMixed, text, {})).toHaveLength(1);

@@ -37,6 +37,66 @@ for (let e = 0; e < N * 8; e++) {
 g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
+  // Item 3460: census batch W (reversed writing, comma joins, inline far props, NOT labels, IN / OR starts, WALK ranges).
+  ['bW1 reversed hop far sum', 'MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n) AS s'],
+  ['bW2 reversed 2-hop DISTINCT', 'MATCH (c)<-[:E]-(b)<-[:E]-(a:Q) RETURN count(DISTINCT c) AS c'],
+  [
+    'bW3 comma 2-hop gated count',
+    'MATCH (a:Q)-[:E]->(b), (b)-[:E]->(c) WHERE a.k = 1 RETURN count(*) AS c',
+  ],
+  [
+    'bW4 inline far prop 2-hop start sum',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c {k: 3}) RETURN sum(a.n) AS s',
+  ],
+  ['bW5 NOT label far count', 'MATCH (a:Q)-[:E]->(b) WHERE NOT b:Q RETURN count(*) AS c'],
+  [
+    'bW6 IS NOT NULL far grouped',
+    'MATCH (a:Q)-[:E]->(b) WHERE b.k IS NOT NULL RETURN b.k AS k, count(*) AS c',
+  ],
+  [
+    'bW7 start IN list 2-hop',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) WHERE a.k IN [1, 2, 3] RETURN count(*) AS c',
+  ],
+  ['bW8 start OR far sum', 'MATCH (a:Q)-[:E]->(b) WHERE a.k = 1 OR a.k = 2 RETURN sum(b.n) AS s'],
+  ['bW9 WALK {1,2} count', 'MATCH WALK (a:Q)-[:E]->{1,2}(b) RETURN count(*) AS c'],
+  [
+    'bW10 WALK {1,3} gated far sum',
+    'MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN sum(b.n) AS s',
+  ],
+  [
+    'bW11 union types 2-hop DISTINCT',
+    'MATCH (a:Q)-[:E|F]->(b)-[:E|F]->(c) RETURN count(DISTINCT c) AS c',
+  ],
+  [
+    'bW12 undirected gated grouped',
+    'MATCH (a:Q WHERE a.k < 10)-[:E]-(b) RETURN b.k AS k, count(*) AS c',
+  ],
+  [
+    'bW13 middle label 3-hop count',
+    'MATCH (a:Q)-[:E]->(b:Q)-[:E]->(c)-[:E]->(d) RETURN count(*) AS c',
+  ],
+  ['bW14 avg far by middle key', 'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN b.k AS k, avg(c.n) AS m'],
+  [
+    'bW15 WALK {1,3} path_length sum',
+    'MATCH p = WALK (a:Q WHERE a.k = 1)-[:E]->{1,3}(b) RETURN sum(path_length(p)) AS s',
+  ],
+  [
+    'bW16 EXISTS far grouped by start',
+    'MATCH (a:Q)-[:E]->(b) WHERE EXISTS { (b)-[:F]->() } RETURN a.k AS k, count(*) AS c',
+  ],
+  [
+    'bW17 DISTINCT start 2-hop far label',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c:Q) RETURN count(DISTINCT a) AS c',
+  ],
+  [
+    'bW18 OPTIONAL 2-hop count',
+    'MATCH (a:Q WHERE a.k < 5) OPTIONAL MATCH (a)-[:E]->(b)-[:E]->(c) RETURN count(c) AS c',
+  ],
+  ['bW19 undirected 2-hop min far', 'MATCH (a:Q)-[:F]-(b)-[:F]-(c) RETURN min(c.n) AS m'],
+  [
+    'bW20 cross-edge compare 2-hop',
+    'MATCH (a:Q)-[r:E]->(b)-[s:E]->(c) WHERE r.w < s.w RETURN count(*) AS c',
+  ],
   // Item 3456: census batch V (quantifier ranges, ANY SHORTEST, gated OPTIONAL, UNWIND starts, aggregate expressions, cycles).
   ['bV1 trail range DISTINCT far', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN count(DISTINCT b) AS c'],
   [

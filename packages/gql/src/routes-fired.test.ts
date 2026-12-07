@@ -262,8 +262,12 @@ describe('every fast-path detector fires for its own shape', () => {
        * shape of the fix: the level fold declines what it cannot bind, and a rung that can takes it.
        * So the `[]` rows below are narrower claims than this one: `sum` has no such twin yet
        * because `ORDER_INVARIANT_AGGREGATES` still refuses it there.
+       *
+       * ITEM 3460: `orientAggregateFar` now reverses this chain (the aggregate reads only the START), so the level fold
+       * sees `count(…)` over its FAR variable and fires correctly. Item 2410's rule is unchanged: the fold still
+       * declines a non-far read (`chain-level-detectors.test.ts` pins that with a start the pass will not reverse).
        */
-      ['chainFoldedAggregate'],
+      ['chainFoldLevels', 'chainFoldedAggregate'],
     ],
     [
       'sum over a MIDDLE variable: the FAR-level fold stays off it (item 2410); the middle fold takes it (2997)',

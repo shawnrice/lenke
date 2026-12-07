@@ -190,6 +190,7 @@ import {
   sortRowsByColumns,
   withoutSortOrWindow,
 } from './ordered-rows.js';
+import { orientAggregateFar } from './orient-aggregate-far.js';
 import { predicateCannotRaise } from './predicate-raise.js';
 import { detectReachableShortcut } from './reachability.js';
 import { columnName } from './rows.js';
@@ -3733,6 +3734,8 @@ const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
   // Item 3274: adjacent bare non-optional MATCH clauses become one comma MATCH, just before the splice reads it.
   mergeAdjacentMatches,
   spliceChainedPatterns,
+  // Item 3460: an aggregate reading only a plain chain's START reads the FAR end of the reversed chain.
+  orientAggregateFar,
   // `foldLabelTestsIntoPatterns` runs FIRST of the three (item 1303): it can empty a clause's
   // `WHERE` entirely, and the rungs it is aiming at are selected on `pred.fn === alwaysTrue`, so a
   // later pass must see the clause already folded.

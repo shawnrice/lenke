@@ -134151,6 +134151,85 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3460: SHIPPED (~45-355x, TS GQL) — an ungrouped, order-free aggregate reading only a plain chain's START is answered over the REVERSED chain (`orientAggregateFar`, PASSES 46). Census bW2 `MATCH (c)<-[:E]-(b)<-[:E]-(a:Q) RETURN count(DISTINCT c)` 2,277-2,289 ms -> 6.3-6.5; bW17 `… (c:Q) RETURN count(DISTINCT a)` 721-734 -> 9.4-10.0; bW4 `… (c {k: 3}) RETURN sum(a.n)` 756-782 -> 16.6-17.0, at 200,000 vertices / fanout 8. Census batch W opened (`ONLY=bW`)
+
+### THE CHANGE
+
+`packages/gql/src/executor/orient-aggregate-far.ts`. A fixed chain and its reversal have the same walks, so an
+aggregate reading only the start sees the same multiset when the start becomes the far end. The far end is the one
+every chain fold is built around. All of these are required:
+
+- one non-optional MATCH, with one pattern of TWO or more plain segments;
+- a RETURN of aggregates only, with no grouping, HAVING or GROUP BY;
+- every item one of `count` / `sum` / `avg` / `min` / `max`, reading only the start, and at least one reading it;
+- no inline property or WHERE on the start, and no clause WHERE conjunct reading it. A gated start may be an index
+  seek, which a far gate would lose (item 3415).
+
+### WHAT THE GATES CAUGHT IN THE FIRST BUILD (all aggregates, one hop and up)
+
+- **The differential fuzzer: six seeds, all `collect(a.n)`.** Reversal changes WALK order, and the cross-engine harness
+  compares lists positionally (items 551 / 552 keep order-sensitive aggregates on the start-driven walk for this
+  reason). The fix is the order-free allowlist. `sum` / `avg` are under item 2401's precision contract.
+- **Item 2107's `reversedHopClauses` pins, and the one-hop route pins.** One hop already has its own seed-side choice,
+  so the pass now needs two hops.
+
+**Still OPEN: one-hop bW1** `MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n)` reads 253-271 ms against 15 for the forward
+spelling. It is a seed-side question for item 2107's machinery, not this pass.
+
+### ROUTE PINS MOVED
+
+- `routes-fired.test.ts`, item 2410's `count(a.k)` over four hops now also fires `chainFoldLevels`, because after
+  reversal the fold reads its far variable. Item 2410's rule (the fold declines a non-far read) is unchanged.
+- `chain-level-detectors.test.ts`'s near-variable decline now carries a clause WHERE on the start, so the pass leaves
+  it alone and the claim stays about the fold.
+
+### TEETH (`orient-aggregate-far.test.ts`, 7 tests)
+
+Six reversed shapes are compared against a READ-path-variable oracle on a fixture with a self-loop, a parallel pair
+and a two-label edge. The shapes cover out, in, mixed directions, undirected, a far inline property, a clause WHERE
+on the far end, and two items. The pin asserts the new start is the old far variable, and nine shapes must decline.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| order-sensitive aggregates admitted | 1        |
+| one hop admitted                    | 2        |
+| start inline property admitted      | 1        |
+| start inline WHERE admitted         | 1        |
+| start clause WHERE admitted         | 1        |
+| not reversed (identity)             | 7        |
+| count(*)-only reversed              | 1        |
+
+A separate far-variable check (`mentionsName(item, farVar)`) survived its mutant, because the reads-only-start test
+already refuses it, so it came out (item 1016).
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~3-5; the arm asserted by `grep -c orientAggregateFar`)
+
+`ctl` is a forward far-node sum, which the pass does not touch.
+
+```text
+              W2       W17     W4      W1 (one hop, declined)   ctl
+    PRE     2289.1    720.9   756.3   271.2                    16.6
+    PRE     2277.5    734.0   781.8   267.5                    14.0
+    POST       6.5     10.0    17.0   256.4                    15.4
+    POST       6.3      9.7    16.6   253.4                    13.8
+```
+
+### CENSUS BATCH W (first read, in-sweep median of 3; `gql-census-3234.ts`, `ONLY=bW`)
+
+| Row              | Shape                                | ms                |
+| ---------------- | ------------------------------------ | ----------------- |
+| bW2 / bW17 / bW4 | start-read aggregates                | this item         |
+| bW20             | cross-edge `r.w < s.w` two-hop count | 1,740             |
+| bW10             | gated WALK `{1,3}` far sum           | 528               |
+| bW1              | one-hop reversed sum                 | 267 (open, above) |
+| bW12             | undirected gated grouped             | 166               |
+| bW16             | EXISTS-filtered grouped by start     | 86                |
+| bW14             | `avg` far by middle key              | 63                |
+| the rest         | —                                    | 9-39              |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10717 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3459: AUDITED, NOTHING ELSE FOUND (TS GQL + Gremlin) — item 3454's defect class (state cached inside a compiled plan, shared across graphs by the per-text plan cache, keyed on a per-graph counter without graph identity) has no other instance
 
 ### WHAT WAS SEARCHED
