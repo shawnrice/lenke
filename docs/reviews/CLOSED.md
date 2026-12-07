@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3524: SHIPPED (MEMORY 117k / 134k -> ~408 objects, ~1.1x faster, TS GQL) — item 2992 / 3212's relationship-keyed grouped count walks a labelled start's type bucket with `get(type)?.forEach(visitEdge)` (one callback made before the loop). Before, `edgesOfTypes(…, [hop.type])` built a one-element array per start and a `for…of` a Set iterator per start. Census bY5 `MATCH (a:Q)-[e:E]->() RETURN e.w, count(*)` 117,074 -> 409 objects (58-60 ms -> 51-52); the reversed `(a:Q)<-[e:E]-(b)` 133,741 -> 408 (70-71, flat), at 200,000 vertices / fanout 8; the same groups
+
+### WHAT IT WAS
+
+There were two allocations per start vertex:
+
+- **The type array.** `[hop.type]` was a fresh array passed to `edgesOfTypes` for every one of the 66,685 `Q` starts.
+  For one type, `edgesOfTypes` returns exactly `byType.get(type) ?? NO_EDGES`, so reading the bucket directly is the
+  same edges in the same order.
+- **The Set iterator.** The first cut removed only the arrays (117k -> 50k). The rest was a `for…of`'s Set iterator, one
+  per start with a bucket. Item 3491's remedy, `forEach` with a callback hoisted out of the loop, allocates nothing per
+  start.
+
+### TEETH (`edge-key-grouped.test.ts`, 20 tests; 1 new)
+
+The new test reaches a labelled start whose FIRST adjacency bucket is another type: each start gets an `F` self-loop
+before its `E` edges. It covers both directions, against the vacuous-`WHERE` oracle. No existing fixture could tell the
+type's bucket from the first one.
+
+| Mutant                                                           | Failures |
+| ---------------------------------------------------------------- | -------- |
+| the first bucket read instead of the type's (after the new test) | 1        |
+| the direction ignored                                            | 3        |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.9-3.4; the forEach arm)
+
+`ctl` is the UNLABELLED `(a)-[e:E]->(b)`, which takes the edge-bucket loop this item does not touch.
+
+```text
+              bY5 (ms / objects)    REV (reversed)        ctl
+    PRE     57.6 / 117,074        71.1 / 133,741        46.3 / 408
+    POST    52.4 /     409        71.3 /     408        49.2 / 408
+    PRE     59.0 / 117,074        69.9 / 133,741        47.7 / 408
+    POST    51.2 /     408        70.4 /     408        48.2 / 408
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10906 / 0; gremlin 10838 / 0 (no gremlin change since
+the previous green run); `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3523: SHIPPED (MEMORY ~70x / ~85x fewer objects, time flat, TS GQL) — `detectChainGroupedFoldLevels`' grouped fold copies each group's reached vertices with an index loop, not `for (const [j, v] of at.entries())`: one `[j, v]` array per reached vertex. The two other per-element `.entries()` loops in `chain-fold-levels.ts`, the multi-column DISTINCT key and row, are converted too. Census bY8 `MATCH (a)-[:E]->(b) RETURN b.k, count(DISTINCT b)` 203,037 -> 2,939 objects (52-53 ms either way); `MATCH (a:Q)-[:E]->(b) RETURN b.k, max(b.n), count(*)` 166,279 -> 1,865-2,257 (35-38 either way), at 200,000 vertices / fanout 8; the same rows
 
 ### WHAT IT WAS

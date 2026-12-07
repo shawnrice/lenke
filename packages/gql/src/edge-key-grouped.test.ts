@@ -81,6 +81,40 @@ describe('a one-hop count grouped by the relationship (item 2992)', () => {
   }
 
   // Item 488's collision: a relationship named like an end matches nothing.
+  test('item 3524: a labelled start reads ITS type bucket, not its first one', () => {
+    // Every start's FIRST adjacency bucket is F (inserted before its E edges), so reading the first bucket answers F.
+    const h = new Graph();
+
+    for (let i = 0; i < 6; i += 1) {
+      h.addVertex({ id: `s${i}`, labels: i % 2 === 0 ? ['Q'] : ['P'], properties: { n: i } });
+    }
+
+    for (let i = 0; i < 6; i += 1) {
+      const from = h.getVertexById(`s${i}`)!;
+
+      h.addEdge({ id: `f${i}`, from, to: from, labels: ['F'], properties: { w: 100 + i } });
+
+      for (let j = 0; j < 2; j += 1) {
+        h.addEdge({
+          id: `e${i}-${j}`,
+          from,
+          to: h.getVertexById(`s${(i + j + 1) % 6}`)!,
+          labels: ['E'],
+          properties: { w: (i + j) % 3 },
+        });
+      }
+    }
+
+    for (const text of [
+      'MATCH (a:Q)-[r:E]->(b) RETURN r.w AS w, count(*) AS c',
+      'MATCH (a:Q)<-[r:E]-(b) RETURN r.w AS w, count(*) AS c',
+    ]) {
+      expect(bag([...query(h, text)])).toEqual(
+        bag([...query(h, text.replace(' RETURN', ` WHERE ${VACUOUS} RETURN`))]),
+      );
+    }
+  });
+
   test('a relationship named like an end matches nothing', () => {
     expect([...query(g, 'MATCH (:P)-[y:E]->(y) RETURN y.w AS w, count(*) AS c')]).toEqual([]);
     expect([...query(g, 'MATCH (x:P)-[x:E]->(b) RETURN x.w AS w, count(*) AS c')]).toEqual([]);

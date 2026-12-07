@@ -11,7 +11,6 @@
 import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Segment } from '../ast.js';
-import { edgesOfTypes } from './adjacency.js';
 import { twoClauseReturn } from './clause-shape.js';
 import type { CClause, Params, Row } from './core.js';
 import { aggregateOverValues, compileExpr } from './core.js';
@@ -200,10 +199,15 @@ export const detectEdgeKeyGroupedCount = (
     } else {
       // Item 3212: a live start label walks ITS bucket's typed edges (each edge once: a two-label edge sits in the type's
       // bucket once), not every edge of the type with a label test per edge.
+      // Item 3524: the type's bucket read directly. `edgesOfTypes(…, [hop.type])` built a one-element array per START
+      // (66,685 for census bY5 `MATCH (a:Q)-[e:E]->() RETURN e.w, count(*)`), and a `for…of` a Set iterator per start
+      // (50,000): `forEach` with ONE callback made before the loop allocates neither.
+      const visitEdge = (edge: Edge): void => {
+        visit(edge, false);
+      };
+
       for (const v of graph.verticesByLabel.get(startLabel) ?? []) {
-        for (const edge of edgesOfTypes(hop.out ? v.adjFrom : v.adjTo, [hop.type])) {
-          visit(edge, false);
-        }
+        (hop.out ? v.adjFrom : v.adjTo)?.get(hop.type)?.forEach(visitEdge);
       }
     }
 
