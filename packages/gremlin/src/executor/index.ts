@@ -3346,15 +3346,20 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
                                                 normalizeLocalLimitOneBeforeCount(
                                                   normalizeOptionalAtMostOneBeforeCount(
                                                     normalizeLocalSumSum(
-                                                      // Item 3363: INSIDE `normalizeLocalSumSum`, so a selected traversal
-                                                      // column it turns into `local(…)` reaches that pass.
-                                                      normalizeProjectSelectValues(
-                                                        normalizeOrderByKeyThenValues(
-                                                          normalizeSelectByKeyCount(
-                                                            normalizePathByKeyCount(
-                                                              normalizeDedupeBeforeValueMap(
-                                                                normalizeSelectStartReversed(
-                                                                  normalizeOrderDescIntoBys(plan),
+                                                      // Item 3556: `map(P)` -> `local(P)` ALSO here, so a `map(…sum()).sum()` reaches
+                                                      // `normalizeLocalSumSum` as the `local` it already folds (37 -> ~15 ms). The
+                                                      // outer application stays: idempotent, it keeps every later pass's view.
+                                                      normalizeMapOneToLocal(
+                                                        // Item 3363: INSIDE `normalizeLocalSumSum`, so a selected traversal
+                                                        // column it turns into `local(…)` reaches that pass.
+                                                        normalizeProjectSelectValues(
+                                                          normalizeOrderByKeyThenValues(
+                                                            normalizeSelectByKeyCount(
+                                                              normalizePathByKeyCount(
+                                                                normalizeDedupeBeforeValueMap(
+                                                                  normalizeSelectStartReversed(
+                                                                    normalizeOrderDescIntoBys(plan),
+                                                                  ),
                                                                 ),
                                                               ),
                                                             ),

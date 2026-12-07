@@ -13,6 +13,7 @@ import {
   fold,
   hasLabel,
   identity,
+  local,
   map,
   max,
   mean,
@@ -129,5 +130,27 @@ describe('map(P) is local(P) when P ends in count() / fold() / sum / max / min /
     ]) {
       expect(normalizeMapOneToLocal(plan)).toBe(plan);
     }
+  });
+
+  test('item 3556: map(…sum()).sum() normalizes to the SAME plan as its local(…sum()).sum() twin', () => {
+    const viaMap = traversal(
+      V(),
+      hasLabel('Q'),
+      map(traversal(out('E'), values('n'), sum())),
+      sum(),
+    );
+    const viaLocal = traversal(
+      V(),
+      hasLabel('Q'),
+      local(traversal(out('E'), values('n'), sum())),
+      sum(),
+    );
+
+    // Item 3556 applies `normalizeMapOneToLocal` inside `normalizeLocalSumSum` too, so the `map` spelling reaches that
+    // pass. Before it, the two plans differed and the `map` one read 37 ms against 14.
+    expect(JSON.stringify(normalizePlanForRun(viaMap))).toBe(
+      JSON.stringify(normalizePlanForRun(viaLocal)),
+    );
+    expect(toArray(viaMap, build())).toEqual(toArray(viaLocal, build()));
   });
 });

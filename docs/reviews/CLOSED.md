@@ -134151,6 +134151,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3556: SHIPPED (~2.6x, MEMORY 610k -> ~726 objects, TS Gremlin; takes item 3555's OPEN) — `normalizePlanForRun` also applies `normalizeMapOneToLocal` INSIDE `normalizeLocalSumSum`, so a `map(…sum()).sum()` reaches that pass as the `local(…sum()).sum()` it already folds. `V().hasLabel(Q).map(out().values(n).sum()).sum()` 35.1-37.6 ms -> 13.5-13.9 (609,945 -> 726 objects), equal to its `local` twin (13.7-14.3); at 200,000 vertices / fanout 8; the same answer
+
+### WHY A SECOND APPLICATION, NOT A MOVE
+
+Chain order decides routes (`rung-precedence-decides-speed`, item 1535). MOVING the pass inward would change what
+every pass between the two positions sees. So the outer application stays, and an inner one is added before
+`normalizeLocalSumSum`. The pass is idempotent (it returns the same plan when there is no `map` left), so every plan
+that reached the outer one before reaches it unchanged. `map(…max()).sum()` (37 ms, no `LocalSumSum` form) is
+unchanged.
+
+### TEETH (`map-one-to-local.test.ts`, now 11 tests)
+
+The new test asserts `normalizePlanForRun` turns the `map` spelling into the SAME plan (as JSON) as the hand-written
+`local` spelling, and that the two answer the same. On the PRE chain it fails (10 / 1); on POST it passes.
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load ~1.1-2.3; the arm asserted by `grep -c "Item 3556"`)
+
+```text
+            MAPSUM (ms / objects)   LOCALSUM          MAPMAX (control)
+    PRE   37.6 / 609,945          14.0 / 707        37.3 / 543,275
+    POST  13.9 /     726          14.3 / 710        37.1 / 543,300
+    PRE   35.1 / 609,942          13.7 / 707        37.1 / 543,278
+    POST  13.5 /     728          13.7 / 710        37.2 / 543,303
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10907 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3555: SHIPPED (~5-5.7x, MEMORY 2.7M -> 543k objects, TS Gremlin; census BC14, an EQUIVALENT-SPELLING gap) — item 3169's `normalizeMapOneToLocal` (`map(P)` -> `local(P)` when `P` emits exactly one value per input) also takes a `P` ending in a bare global `sum` / `max` / `min` / `mean`, as it took `count` / `fold`. Census BC14 `V().hasLabel(Q).map(out().values(n).max()).sum()` 208-209 ms -> 40-41 (2.7M -> 543k objects), the `local` spelling's cost; `map(…sum()).sum()` 211-212 -> 37-38; at 200,000 vertices / fanout 8; the same answers
 
 ### WHY IT IS THE SAME STREAM, PROBED NOT ASSUMED
@@ -134168,7 +134196,7 @@ A SCOPED reducer (`sum(local)`) is not `bare` and is not taken.
 `map-one-to-local.test.ts` listed `map(out().values(n).sum())` among the shapes that "can emit zero or several values".
 Under the probe it emits exactly one, so the pin moved; a scoped `sum(Scope.local)` took its place in the NOT list.
 
-OPEN: `map(…sum()).sum()` now reads 37-38 ms, but its hand-written `local(…sum()).sum()` twin reads 15. Item 3169's
+~~OPEN~~ TAKEN item 3556 (37 -> 14 ms): `map(…sum()).sum()` now reads 37-38 ms, but its hand-written `local(…sum()).sum()` twin reads 15. Item 3169's
 pass runs AFTER `normalizeLocalSumSum` in `normalizePlanForRun`, so the `local` it produces misses that pass.
 Reordering the chain is its own item (chain order decides routes: `rung-precedence-decides-speed`).
 
