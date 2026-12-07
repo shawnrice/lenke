@@ -158,7 +158,7 @@ describe('item 2617: detectGroupedNodeAggregate', () => {
     ]);
   });
 
-  test('a DISTINCT aggregate and a LIMIT each decline', () => {
+  test('a DISTINCT aggregate declines; a LIMIT is admitted (item 3540)', () => {
     // `foldFor` has had a DISTINCT arm since item 1049; `groupedAccs` refuses it anyway.
     expect(fires(`${M}count(DISTINCT n.age) AS c ORDER BY g`)).toBe(false);
     expect(query(fixture(), `${M}count(DISTINCT n.age) AS c ORDER BY g`)).toEqual([
@@ -166,8 +166,11 @@ describe('item 2617: detectGroupedNodeAggregate', () => {
       { g: 'y', c: 2 },
     ]);
 
-    // Paging is the tally's business (items 190, 199).
-    expect(fires(`${M}max(n.age) AS m ORDER BY g LIMIT 1`)).toBe(false);
+    // ITEM 3540 MOVED THIS PIN: a window is applied to the finished group rows, so a LIMIT fires.
+    // It read "paging is the tally's business (items 190, 199)" and sent the page to the general
+    // path at 6x. `grouped-node-aggregate-window.test.ts` checks the answers.
+    expect(fires(`${M}max(n.age) AS m ORDER BY g LIMIT 1`)).toBe(true);
+    expect(query(fixture(), `${M}max(n.age) AS m ORDER BY g LIMIT 1`)).toHaveLength(1);
   });
 });
 

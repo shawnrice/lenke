@@ -54,7 +54,7 @@ import {
 } from './ordered-rows.js';
 import type { SortPlan } from './ordered-rows.js';
 import { foldFor } from './projection.js';
-import { columnName, objectKeyInterner } from './rows.js';
+import { columnName, objectKeyInterner, resolveCount } from './rows.js';
 import { AGGREGATES, collectAggregates, hasAggregate } from './scalars.js';
 import type { ReachFn } from './shortcuts.js';
 import {
@@ -2663,16 +2663,13 @@ export const detectGroupedNodeAggregate = (
 
   const proj = cret.projection;
 
-  // Paging and ordering are the tally's business (items 190, 199); this rung answers the plain
-  // shape and leaves the rest to the general path rather than re-deriving a window.
-  if (
-    proj.star ||
-    proj.distinct ||
-    proj.items.length < 2 ||
-    proj.having !== undefined ||
-    proj.skip !== undefined ||
-    proj.limit !== undefined
-  ) {
+  // ITEM 3540: a SKIP / LIMIT is ADMITTED, applied to the finished group rows after the sort. This
+  // comment used to say paging was "the tally's business" and declined it, which sent
+  // `n.k AS k, min(n.n) AS m ORDER BY m DESC LIMIT 5` to the general path: 58.7 ms and 3.1M objects
+  // against the unwindowed 8.8 ms and 781. An aggregate consumes its whole scan either way, so a
+  // window has no laziness to lose here. A `$param` count is validated before any route runs
+  // (`compile.ts`).
+  if (proj.star || proj.distinct || proj.items.length < 2 || proj.having !== undefined) {
     return null;
   }
 
@@ -2865,7 +2862,13 @@ export const detectGroupedNodeAggregate = (
     // One row per GROUP, so this sorts at most what the query returns — the tally's own argument
     // (`sortGroupRows`), and it uses `compareSort` so DESC and NULLS placement match the engine
     // rather than being re-derived here.
-    return applySort(rows);
+    const sortedRows = applySort(rows);
+    const skip = resolveCount(proj.skip, params) ?? 0;
+    const limit = resolveCount(proj.limit, params);
+
+    return skip === 0 && limit === undefined
+      ? sortedRows
+      : sortedRows.slice(skip, limit === undefined ? undefined : skip + limit);
   };
 };
 

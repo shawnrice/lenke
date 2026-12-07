@@ -134151,6 +134151,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3540: SHIPPED (~4.5-9x, MEMORY 1-3M -> under 1k objects, TS GQL) — `detectGroupedNodeAggregate` (`node-scan.ts`) ADMITS a `SKIP` / `LIMIT` (literal, or a `$param` `LIMIT`), applied to the finished group rows after its sort. It declined any window ("paging is the tally's business", items 190 / 199), so census cA16 `MATCH (n:P) RETURN n.k AS k, min(n.n) AS m ORDER BY m DESC LIMIT 5` ran the general path: 52-54 ms -> 8.7-12.6 (3.0M -> 780 objects); `ORDER BY k LIMIT 5` 53 -> 9.2 (3.0M -> 781); `n.k, sum(n.n), count(*) ORDER BY s DESC SKIP 2 LIMIT 5` on `:Q` 36-42 -> 4.1-5.4 (1.0M -> 972), at 200,000 vertices; the same rows. The unwindowed sort (`ctl`) flat. Item 2617's pin MOVED (see below)
+
+### WHY A WINDOW COSTS NOTHING HERE
+
+An aggregate consumes its whole scan whatever the window, so the general path's laziness argument for a `LIMIT`
+(`projectionIsStreamable`, item 1776) does not apply. The page is the ~98 sorted group rows, sliced. A `$param` count
+is validated in `compile.ts` before any route runs, so a negative `LIMIT $l` still raises (pinned).
+
+### ITEM 2617's PIN MOVED, deliberately
+
+`grouped-node-aggregate-shape.test.ts` pinned `… max(n.age) AS m ORDER BY g LIMIT 1` as DECLINING. It now pins it as
+firing, with one row. The DISTINCT-aggregate half of that pin is unchanged.
+
+### TEETH (`grouped-node-aggregate-window.test.ts`, 12 tests)
+
+Eight pages are checked by `validPage` against a `WITH n, abs(1) AS one` general-path oracle:
+
+- aggregate-sorted and key-sorted;
+- three aggregates with `SKIP 2 LIMIT 3`, and a `SKIP`-only page on a label;
+- a filtered `avg`;
+- an over-large `LIMIT`, an over-large `SKIP`, and `LIMIT 0`.
+
+The fixture has a null group, a missing key and tied aggregates. Also covered:
+
+- an EXACT key-sorted cut;
+- a `$param` `LIMIT` matching its literal twin;
+- a bad `$param` raising;
+- a slot pin.
+
+(`SKIP` takes no `$param` in this grammar, and `validPage` rewrites a numeric `LIMIT` only, so the `$param` case is
+compared directly.)
+
+| Mutant (with the shape suite)      | Failures          |
+| ---------------------------------- | ----------------- |
+| the skip ignored                   | 4                 |
+| the limit ignored                  | 6                 |
+| the window applied before the sort | 6                 |
+| the old refusal restored           | 1 (the moved pin) |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 9 after 3 warm-ups, two rounds, load ~2.3; the arm asserted by `grep -c "ITEM 3540"`)
+
+`ctl` is the unwindowed sort.
+
+```text
+            cA16 (ms / objects)    KEY                  SUM                  ctl
+    PRE   53.9 / 3,004,821       53.4 / 3,003,154     41.7 / 1,004,436     11.5 / 779
+    POST   8.7 /       780        9.3 /       781      4.1 /       972     10.2 / 780
+    PRE   52.0 / 3,004,820       53.1 / 3,003,153     36.4 / 1,004,436      9.6 / 778
+    POST  12.6 /       782        9.2 /       780      5.4 /       972      9.2 / 779
+```
+
+OPEN, A FAMILY: about twenty other aggregate rungs refuse `proj.limit !== undefined` the same way. Among them are
+`edge-hop-aggregate`, `edge-key-grouped` ×2, `edge-sum-distributed`, `closed-chain-sum`, `chain-multi-far-fold`,
+`edge-filtered-grouped-count` and eight sites in `chain-fold-levels`. Each one that groups is the same 5-6x cliff on a
+paged spelling. The candidate is one wrapper: strip the window and its sort, run the rung, then sort and slice its
+group rows. Census each before building; the rungs that return ONE row gain nothing.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10981 / 0 (after the moved pin); gremlin 10890 / 0;
+`bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3539: SHIPPED (~4.5-8x, MEMORY 15.4M -> 1.6M / 800k objects, TS GQL; takes item 3538's OPEN) — an undirected one-hop whose projection READS the edge gets a rel-bound edge pass (`relBoundUndirectedPass`, new `undirected-rel-pass.ts`): item 1431's single pass over the type's edge bucket, binding the edge per row, a row from each end and one per self-loop. Item 3538's correctness fix had sent the shape to the general path: `MATCH ()-[e:F]-() RETURN e.w AS w ORDER BY w DESC LIMIT 5` 515-534 ms -> 66 (15.4M -> 1.6M objects), and `MATCH (a)-[e:F]-(b) RETURN a.n AS a, e.w AS w` (800k rows) 551-561 -> 113-126 (15M -> 800k), at 400k edges; the same rows. The non-rel undirected walk is unchanged (control flat)
 
 ### THE SHAPE OF THE CHANGE
@@ -134345,7 +134405,7 @@ it returns, so skipping a loser's projection is unobservable. The gate stays as 
 | cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here               |
 | cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                     |
 | cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | ~~OPEN~~ TAKEN item 3538 |
-| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | OPEN                     |
+| cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | ~~OPEN~~ TAKEN item 3540 |
 | cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | OPEN                     |
 | cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                          |
 | cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                          |
