@@ -531,10 +531,3 @@ export const claimedByEarlierType = (edge: Edge, types: readonly string[], at: n
 
   return false;
 };
-
-/** Does anything a hop carries READ its edge: a rel predicate, a projected item, or a carried `WHERE`? (item 3538) */
-export const readsEdge = (w: {
-  relPred: unknown;
-  itemsReadRel: boolean;
-  needsRel: boolean;
-}): boolean => w.relPred !== undefined || w.itemsReadRel || w.needsRel;

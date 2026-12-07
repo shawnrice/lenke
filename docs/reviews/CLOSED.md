@@ -134151,6 +134151,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3539: SHIPPED (~4.5-8x, MEMORY 15.4M -> 1.6M / 800k objects, TS GQL; takes item 3538's OPEN) — an undirected one-hop whose projection READS the edge gets a rel-bound edge pass (`relBoundUndirectedPass`, new `undirected-rel-pass.ts`): item 1431's single pass over the type's edge bucket, binding the edge per row, a row from each end and one per self-loop. Item 3538's correctness fix had sent the shape to the general path: `MATCH ()-[e:F]-() RETURN e.w AS w ORDER BY w DESC LIMIT 5` 515-534 ms -> 66 (15.4M -> 1.6M objects), and `MATCH (a)-[e:F]-(b) RETURN a.n AS a, e.w AS w` (800k rows) 551-561 -> 113-126 (15M -> 800k), at 400k edges; the same rows. The non-rel undirected walk is unchanged (control flat)
+
+### THE SHAPE OF THE CHANGE
+
+The whole undirected decision moved out of `detectHopProjection` into `undirectedRoute`. That function takes the
+walk as an argument and applies the caller's `sorted` itself, keeping `hop-projection.ts` under its code-line cap.
+
+- A carried rel constraint or a carried `WHERE` reading the edge still declines (item 3538).
+- A rel-reading projection takes the new pass only with no far predicate and no gate. At call time it also needs
+  both end labels absent or vacuous; otherwise it returns `null` and the general path answers.
+- Everything else is `undirectedHopWalk`, untouched: item 159 priced one branch in its loop at 1.6x, so the rel
+  case is its own `RowsFn`, not a branch there.
+
+`hop-sides.ts`' `readsEdge` (item 3538) is gone, folded into `undirectedRoute`.
+
+### TEETH (`undirected-edge-read.test.ts`, now 12 tests)
+
+Item 3538's eight tests, plus:
+
+- three more spellings: a labelled far end, an inline far predicate, a vacuous start label (each as a multiset
+  against the `WITH` oracle, with no null);
+- a route pin (`relBoundRunsForTest`): free ends and a vacuous start label run the pass; a filtering far label, a
+  far predicate and a carried `WHERE` on the edge do not.
+
+The native parity file (item 3538) passes 5 / 0.
+
+| Mutant                                  | Failures (with `edge-page.test.ts`) |
+| --------------------------------------- | ----------------------------------- |
+| the edge not bound                      | 8                                   |
+| the self-loop guard dropped             | 6                                   |
+| the far-label decline dropped           | 2                                   |
+| the start not swapped on the second row | 2                                   |
+| the far-predicate decline dropped       | 2                                   |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average 2.7-3.7; arms asserted by `grep -c undirectedRoute`)
+
+`ctl` is a non-rel undirected hop, `MATCH (a)-[:F]-(b) RETURN b.n AS b`.
+
+```text
+            UND (ms / objects)     UNDROWS                ctl
+    PRE   534.3 / 15,400,472     560.8 / 15,400,419     103.1 / 800,359
+    POST   66.4 /  1,600,377     126.0 /    800,363     109.1 / 800,359
+    PRE   515.4 / 15,400,471     551.5 / 14,600,420     102.2 / 800,359
+    POST   66.5 /  1,600,377     112.7 /    800,364     114.5 / 800,359
+```
+
+`ctl` read 6-12% slower in the sweep, so it was re-measured on its own: 14 reps, first three dropped, median, two
+processes per arm, three order-alternated rounds, load ~1.6. PRE read 67.1 60.7 / 72.3 55.0 / 65.2 60.0 and POST
+61.6 66.7 / 77.3 56.0 / 65.0 80.1. The minima are 55.0 and 56.0 and the ranges overlap: flat within this row's noise.
+(The first attempt at this re-measure ran POST in every arm: zsh does not word-split `$order`. Its own `grep -c`
+column said so, and it was discarded; `zsh-no-word-split`.)
+
+`UND` still builds 1.6M objects: a row per path for a five-row page. An undirected edge PAGE could rank each edge
+once, as item 3538's directed `detectEdgePage` does (each edge is two rows with the same edge values). OPEN, small.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10969 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3056 / 0. No Rust change.
+
 ## Item 3538: FIXED A TS-ONLY WRONG ANSWER + SHIPPED (edge page ~1.6-2.9x, MEMORY 2.4M -> ~395 objects, TS GQL) — (1) an undirected one-hop that READ its edge returned a NULL per row: `MATCH ()-[e:E]-() RETURN e.n` (sorted or not, paged or not) went to `undirectedHopWalk`, which never binds the edge, because the `both` branch of `detectHopProjection` declined only a carried rel predicate (`relPred`) and not a projected item or a carried `WHERE` that reads the edge. Native answered; the untyped `-[e]-` spelling answered. It now declines on `readsEdge` (`hop-sides.ts`) and takes the general path. (2) Census cA4, an edge-only PAGE over one type (`detectEdgePage`, new `edge-page.ts`, in the `hopProjection` slot ahead of the general hop projection): `MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY w DESC LIMIT 5` 156-163 ms -> 98-103 (2,400,373 -> 394 objects) and its ascending twin 169-174 -> 102-104, at 1.2M edges; the `F` type (400k edges) 76 -> 26-27 (850k -> 395); the same pages
 
 ### THE WRONG ANSWER, AND WHY NOTHING SAW IT
@@ -134170,7 +134228,7 @@ now compares the two engines on it:
 - on the old guard, TS gave a null per row where native gave 10, 10, 20, 20, 30, 40, 40;
 - on the new guard, 5 / 0.
 
-### THE COST OF THE FIX (OPEN, the next target)
+### THE COST OF THE FIX (~~OPEN, the next target~~ TAKEN item 3539: 528 -> 66 ms)
 
 The fixed shape now runs on the general path. `MATCH ()-[e:F]-() RETURN e.w AS w ORDER BY w DESC LIMIT 5` went from
 44 ms (WRONG) to 528 ms (right, 15.4M objects). OPEN: a REL-BOUND undirected walk. In item 1431's edge pass the edge

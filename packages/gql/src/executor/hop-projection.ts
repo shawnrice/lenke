@@ -38,7 +38,7 @@ import {
   truthCannotRaise,
 } from './expr-analysis.js';
 import { primedEndpointExtremum, withPrimedEndpointExtremum } from './hop-endpoint-extremum.js';
-import { plainNode, plainRel, readsEdge } from './hop-sides.js';
+import { plainNode, plainRel } from './hop-sides.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { farEndSeeksNarrower, reversePath, reverseRawPath } from './matching.js';
 import { indexCandidates, seekedSeeds } from './matching.js';
@@ -67,6 +67,7 @@ import {
   sameGroupingExpr,
   valueSet,
 } from './shortcuts.js';
+import { undirectedRoute } from './undirected-rel-pass.js';
 import { propOf } from './values.js';
 import { compareSort } from './values.js';
 import { isNullish } from './values.js';
@@ -2819,28 +2820,25 @@ export const detectHopProjection = (
   }
 
   if (rel.direction === 'both') {
-    // `undirectedHopWalk` has no rel-bound form, so a carried rel constraint must decline here
-    // rather than be dropped — a dropped predicate is a wrong answer, not a slow one.
-    // ITEM 3538: and so must a projected item or a carried `WHERE` that READS the edge. Only
-    // `relPred` declined, so `MATCH ()-[e:E]-() RETURN e.n` read an UNBOUND `e` and returned a null
-    // per row (sorted or not), while the untyped spelling and native answered.
-    if (readsEdge({ relPred, itemsReadRel, needsRel: carried.needsRel })) {
-      return null;
-    }
-
-    return sorted(
-      undirectedHopWalk({
-        startLabel,
-        typeName,
-        farVar,
+    // ITEMS 3538 / 3539: the whole undirected decision, including the rel-reading pass, lives in
+    // `undirectedRoute`. `undirectedHopWalk` has no rel-bound form, so a rel constraint declines
+    // there rather than being dropped, and a rel READ takes its own edge pass.
+    return undirectedRoute(
+      {
+        ...ends,
+        ...carried,
         farLabel,
-        proj: walkProj,
         farPred,
         gate,
         needsStart,
         startVar,
-        startOnly: carried.startOnly,
-      }),
+        proj: walkProj,
+        relPred,
+        readsRel: itemsReadRel,
+        relVar: rel.variable,
+      },
+      undirectedHopWalk,
+      sorted,
     );
   }
 

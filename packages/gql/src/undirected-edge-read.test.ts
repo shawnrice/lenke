@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { relBoundRunsForTest } from './executor/undirected-rel-pass.js';
 import { validPage } from './fixtures/validPage.js';
 import { query } from './index.js';
 
@@ -49,6 +50,10 @@ describe('an undirected hop that reads its edge binds it (item 3538)', () => {
     'MATCH (a:Q)-[e:E]-(b) RETURN e.n AS n, b.n AS b',
     'MATCH ()-[e:F]-() RETURN e.w AS w, e.n AS n',
     'MATCH (a)-[e:E]-(b) WHERE a.n < b.n RETURN e.n AS n',
+    // Item 3539: a labelled far end, a far predicate, and a vacuous start label.
+    'MATCH (a)-[e:E]-(b:Q) RETURN e.n AS n, b.n AS b',
+    'MATCH (a)-[e:E]-(b {n: 3}) RETURN e.n AS n',
+    'MATCH (a:P)-[e:E]-(b) RETURN a.n AS a, e.w AS w',
   ]) {
     test(text, () => {
       const got = bag(text);
@@ -67,4 +72,20 @@ describe('an undirected hop that reads its edge binds it (item 3538)', () => {
       expect(validPage((q) => query(g, q), text, oracleOf(text))).toBe('ok');
     });
   }
+
+  test('THE ROUTE (item 3539): free ends take the rel-bound pass; a filtering label or a predicate does not', () => {
+    const runs = (text: string): number => {
+      const before = relBoundRunsForTest();
+
+      expect([...query(g, text)].length).toBeGreaterThan(0);
+
+      return relBoundRunsForTest() - before;
+    };
+
+    expect(runs('MATCH ()-[e:E]-() RETURN e.n AS n')).toBe(1);
+    expect(runs('MATCH (a:P)-[e:E]-(b) RETURN a.n AS a, e.w AS w')).toBe(1);
+    expect(runs('MATCH (a)-[e:E]-(b:Q) RETURN e.n AS n')).toBe(0);
+    expect(runs('MATCH (a)-[e:E]-(b {n: 3}) RETURN e.n AS n')).toBe(0);
+    expect(runs('MATCH ()-[e:E]-() WHERE e.w > 0 RETURN e.n AS n')).toBe(0);
+  });
 });
