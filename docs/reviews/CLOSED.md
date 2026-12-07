@@ -134151,6 +134151,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3580: SHIPPED (~2x, MEMORY 2.4M -> 404 objects, TS GQL; census cC8's half) — the edge page (`detectEdgePage`, item 3538) admits `element_id(<the relationship variable>)` among its projected items. Census cCz1 `MATCH ()-[e:E]->() RETURN element_id(e) AS i, e.w AS w ORDER BY w DESC LIMIT 5` 225.3-240.6 ms -> 101.3-120.6 (2,400,410 -> 404 objects); a valid page under the tie contract
+
+### WHY IT DECLINED, TWICE OVER
+
+The page projects only its WINNERS, so an item that could RAISE must decline: the general path would raise evaluating
+it on a row the page never projects (item 610). Two gates enforce that, both through `cannotFault`'s global whitelist
+(a literal, a variable, a property read):
+
+- the rung's own `!proj.cannotFault`;
+- `outputColumnSorts`' window check.
+
+`element_id(e)` is outside the whitelist, but the pattern always binds `e` to an edge, so it cannot raise. The proof is
+added LOCALLY (`projectionCannotFault`) and handed to `outputColumnSorts` through its existing `everyRowEvaluated`
+parameter, so both gates read one definition. It is not widened globally, because a `WITH`-bound variable can hold a
+non-element.
+
+The first attempt fixed only the rung's gate and measured NO change. A probe showed `outputColumnSorts` returning
+`null` on the same check.
+
+### TIES
+
+This page walks the type's bucket where the general path walks starts, so a `LIMIT` over tied keys keeps different
+rows. That is legal under the 2026-11-22 contract, and it is exactly item 3538's behaviour. The tests therefore judge
+the pages with `validPage`, as item 3538's do. An exact ORDERED comparison failed on tie membership only.
+
+### TEETH (`edge-page-element-id.test.ts`, 4 tests)
+
+Three pages (`element_id` first and second, a two-key sort, an incoming hop with `SKIP`) are judged by `validPage`
+with the route. Also covered: declines for `element_id(a)` and for a raising `e.w + 1` over a string edge value, which
+still raises as the general path does.
+
+| Mutant                                      | Failures                                |
+| ------------------------------------------- | --------------------------------------- |
+| the proof accepts anything                  | 1 (the raising item no longer declines) |
+| the proof not passed to `outputColumnSorts` | 3                                       |
+| the relationship-variable check dropped     | survives, 0                             |
+
+The survivor is a SURVIVOR by item 1016's rule. `detectEdgePage` already declines an item reading anything but the
+relationship, so `element_id(a)` never reaches the proof. It is kept, and commented, as what makes the proof true on
+its own.
+
+MEASURED one census row per process, two rounds alternated, load ~4.9-7.2 (the gain is ~2x, far outside noise). The
+arm was asserted in Python. The cA4 control was flat: 100.2-103.2 / 99.5-105.6.
+
+OPEN: cC8 as WRITTEN, `… RETURN element_id(e) AS i ORDER BY e.w DESC LIMIT 5`, still declines: 213-275 ms both arms.
+Its sort key `e.w` is not a projected column, and `outputColumnSorts` keys sorts by output column. A sort key
+over an unprojected property of the relationship is the next gate.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11095 / 0; gremlin 10969 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3579: SHIPPED (~1.07-1.10x, MEMORY 400k -> 200k objects, TS GQL; census cC10) — `edge-exists-distinct.ts` walks its starts with `forEach` (`startsOf` hands back `verticesById` itself, the label's `Set`, or the filtered array, all `forEach`-able, same order) through one `countStarts`, and builds the per-edge test `passes` once per run. Census cC10 `MATCH ()-[e:E]->(b) WHERE e.w = 4 RETURN count(DISTINCT b)` 139.0-150.2 ms -> 127.3-132.7 (400,394 -> 200,389 objects) over five PRE and five MID/POST readings; the same counts
 
 ### THE REFUTED HALF (recorded so it is not retried)

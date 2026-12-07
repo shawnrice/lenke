@@ -85,6 +85,11 @@ const rows: [string, string][] = [
   ['cCy2 undirected edge count', 'MATCH ()-[e:E]-() RETURN count(*) AS c'],
   ['cCy3 undirected edge avg', 'MATCH ()-[e:E]-() RETURN avg(e.w) AS a'],
   ['cCy4 undirected edge group', 'MATCH ()-[e:E]-() RETURN e.w AS w, count(*) AS c'],
+  [
+    'cCz1 edge page id + w column',
+    'MATCH ()-[e:E]->() RETURN element_id(e) AS i, e.w AS w ORDER BY w DESC LIMIT 5',
+  ],
+  ['cCz2 edge page w by x', 'MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY e.x DESC LIMIT 5'],
   ['cC18 start-label out-degree', 'MATCH (a:Q)-[e:E]->() RETURN count(e) AS c'],
   // Item 3548: census batch cB (string functions, keys(), list comprehension / reduce, percentiles, DISTINCT nodes, UNWIND, CASE / two-key groups).
   ['cB1 lower in WHERE count', "MATCH (n:P) WHERE lower(n.s) STARTS WITH 'a' RETURN count(*) AS c"],
