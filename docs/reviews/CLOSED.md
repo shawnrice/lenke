@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3479: REFUTED, NOT SHIPPED (TS Gremlin) — fusing `optional(<vertex chain>)` into one per-traverser walk (`optionalHopStep`'s idea, item 1480, widened from one vertex step to a chain) moves census AW7 by noise: `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()` 263-275 ms -> 258-262, the ungated twin 1,485-1,510 -> 1,399-1,418
+
+### WHAT WAS BUILT, AND WHY IT WAS REVERTED
+
+`optionalChainStep` walked each traverser through two or more bare vertex steps depth-first. It used `adjacentEdges` /
+`otherEndpoint` order, extended the traverser per hop (so `path()` matched), passed a non-vertex through, and kept a
+dead-end traverser. It was answer-correct: a 5-test suite against an `identity()` oracle, compared in order with
+`path()` rows, caught all four mutants (dead end dropped, path lost, one hop short, direction ignored). It was reverted
+anyway: ~3-6% sits under the noise floor, and code bought for no measured gain is cost.
+
+### WHERE THE COST IS INSTEAD (OPEN)
+
+The generic `optionalStep` dispatch is NOT the cost. The one-hop `optional(out()).values(n).sum()` reads 14-15 ms,
+because a fused rung answers the whole plan, not because the step is fused. The two-hop chain misses that rung and runs
+the generic pipeline over ~750,000 results (`out().out().values(n).sum()` without `optional`: 20 ms, on its own fused
+route).
+
+The lever is to find the rung that serves `optional(out()).values(…).<reducer>` and widen it to a chain. Per start, the
+sum is `walks > 0 ? Σ n over its walks : n(start)`, which a per-start walk count gives directly. It is NOT
+`hop-chain-values.ts`'s `optional` projection, which is `optional(values(key))` (item 2917).
+
+GATES. Not run: nothing shipped (reverted; the tree is the pre code).
+
 ## Item 3478: SHIPPED (~2.2x, TS Gremlin) — after a hop prefix (item 3477), an INTEGER `sum` / `mean` group fold merges per-MEMBER partials, each member's neighbourhood folded once (`memoizedSums`, `group-edge-values.ts`). Census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` 1,066-1,114 ms -> 459-479; the `sum` twin 997-1,031 -> 476-507, answers BIT-identical, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
