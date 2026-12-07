@@ -209,10 +209,11 @@ describe('scanValuesResidual: the gate itself', () => {
     expect(routed(traversal(V(), values('n')))).toBe(false);
   });
 
-  test('DECLINES a leading hasLabel, which the scan rung refuses for its own reasons', () => {
-    // Item 1870: a full scan loses to `seedFromIndex` for every selective label, up to 678x. The
-    // refusal lives in `nodeValuesShortcut`, and this must inherit it rather than route around it.
-    expect(routed(traversal(V(), hasLabel('P'), values('n'), order()))).toBe(false);
+  test('ROUTES a leading ONE-label hasLabel (item 3533), and declines a multi-label one', () => {
+    // Item 1870 refused a FULL scan with a label test (up to 678x behind `seedFromIndex`). Item 3533's scan walks the
+    // label's own bucket instead and was re-swept by 1870's method; the multi-label union stays refused.
+    expect(routed(traversal(V(), hasLabel('P'), values('n'), order()))).toBe(true);
+    expect(routed(traversal(V(), hasLabel('P', 'Q'), values('n'), order()))).toBe(false);
   });
 
   test('DECLINES a narrowed source and a multi-key values', () => {

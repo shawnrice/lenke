@@ -27,7 +27,7 @@
 // the query. They are disjoint by shape (one requires a `has`, the other requires ids on the source)
 // and neither can take the other's plans. The same ambiguity exists in `count-shortcut.ts`, where
 // `seededNodeCountShortcut` is index-seeded and `idSeededCount` is id-seeded (item 1649).
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 
 import type { ID, Plan, Predicate, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
@@ -120,6 +120,62 @@ const matchShape = (
   return undefined;
 };
 
+/**
+ * Item 3533: `V().hasLabel(L).values(k)` from the label's own bucket (`verticesByLabel`, the order `seedFromIndex`
+ * visits), with the same three faces as the unlabelled scan: a generator, `drain`, and item 3532's cursor. Before it,
+ * the shape rode the label-seeded TRAVERSER pipeline: census BB8 `hasLabel(Q).values(n).order().limit(5)` built ~2
+ * objects per `Q` vertex. Each face reads the bucket fresh, so a write between pulls is seen as the scan would see it.
+ */
+const labelBucketValues = (graph: Graph, label: string, key: string): NodeValues => {
+  const snapshot = (): Vertex[] => [...(graph.verticesByLabel.get(label) ?? [])];
+
+  return {
+    [Symbol.iterator]: function* (): Generator<unknown> {
+      for (const v of graph.verticesByLabel.get(label) ?? []) {
+        const props = v.properties;
+
+        if (key in props) {
+          yield props[key];
+        }
+      }
+    },
+    drain: (): unknown[] => {
+      const out: unknown[] = [];
+
+      for (const v of graph.verticesByLabel.get(label) ?? []) {
+        const props = v.properties;
+
+        if (key in props) {
+          out.push(props[key]);
+        }
+      }
+
+      return out;
+    },
+    cursor: () => {
+      const vs = snapshot();
+      let at = 0;
+
+      return (buf: unknown[]): number => {
+        let m = 0;
+
+        while (at < vs.length && m < buf.length) {
+          const props = vs[at].properties;
+
+          at += 1;
+
+          if (key in props) {
+            buf[m] = props[key];
+            m += 1;
+          }
+        }
+
+        return m;
+      };
+    },
+  };
+};
+
 export const nodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undefined => {
   const shape = matchShape(plan.steps);
 
@@ -158,6 +214,12 @@ export const nodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
    * otherwise have run into (the public `v.labels = [...]` setter leaves that index stale).
    * Refusing simply lets `seedFromIndex`, which already reads it, do the work.
    */
+  // Item 3533: ONE plain label walks that label's BUCKET, the vertices the pipeline's label seeding visits, so item
+  // 1870's refusal (below), which was about scanning EVERY vertex with a label test, no longer applies to it.
+  if (shape.label?.labels.length === 1 && shape.proj.kind === 'values') {
+    return labelBucketValues(graph, shape.label.labels[0], shape.proj.key);
+  }
+
   if (shape.label !== undefined) {
     return undefined;
   }
@@ -357,13 +419,16 @@ export const scanValuesResidual = (
   const { steps } = plan;
 
   // `V()` + `values(k)` is two steps; with nothing after them the rung above owns the plan.
-  if (steps.length <= 2) {
+  // Item 3533: a `hasLabel` between the source and the `values` makes the prefix THREE steps (the label-bucket scan).
+  const prefix = steps[1]?.kind === 'hasLabel' ? 3 : 2;
+
+  if (steps.length <= prefix) {
     return undefined;
   }
 
-  const values = nodeValuesShortcut(withSteps(plan, steps.slice(0, 2)), graph);
+  const values = nodeValuesShortcut(withSteps(plan, steps.slice(0, prefix)), graph);
 
-  return values === undefined ? undefined : { values, rest: steps.slice(2) };
+  return values === undefined ? undefined : { values, rest: steps.slice(prefix) };
 };
 
 /**

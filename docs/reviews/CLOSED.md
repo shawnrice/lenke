@@ -134151,6 +134151,74 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3533: SHIPPED (~1.4-5x on a selective label, MEMORY ~200k -> ~575 objects, TS Gremlin) — `V().hasLabel(L).values(k)` with ONE plain label scans the label's own BUCKET (`labelBucketValues`: a generator, `drain` and item 3532's cursor), and `scanValuesResidual` admits the three-step prefix. Its residuals ride the scan instead of the label-seeded traverser pipeline. This REVERSES item 1870's refusal for one label, re-measured by 1870's own selectivity sweep; a multi-label `hasLabel` stays refused. The labelled half of item 3531's priced lever
+
+### WHY ITEM 1870'S REFUSAL NO LONGER APPLIES
+
+Item 1870 refused a `hasLabel` because that rung scanned EVERY vertex and tested `labels.some(...)` on each, losing up
+to 678x to `seedFromIndex`, which visits only the label's vertices. The new scan walks `verticesByLabel.get(L)`,
+exactly the vertices and the order the seed visits, but builds no traverser. A two-label `hasLabel` is a union of
+buckets, and stays the pipeline's job.
+
+### 1870'S SWEEP, RE-RUN (200,000 vertices, label on 1 in D; median of 9 after 3 warm-ups, one shape per process; ms / objects)
+
+```text
+                 sum                    topk (order().limit(5))   fold
+    D=2    PRE   5.48 / 200,930          4.88 / 200,948            5.12 / 200,887
+           POST  1.77 /     576          1.54 /     614            1.85 /     555
+    D=3    PRE   4.50 / 134,264          4.79 / 134,282            3.77 / 134,221
+           POST  0.88 /     575          0.97 /     613            0.70 /     553
+    D=10   PRE   1.14 /  40,930          1.20 /  60,952            1.08 /  40,888
+           POST  0.47 /     574          0.58 /     612            0.47 /     554
+    D=100  PRE   0.32 / 4,923            0.35 / 6,948              0.42 / 4,881
+           POST  0.16 /   577            0.20 /   611              0.13 /   552
+    D=1000 PRE   0.12 / 1,324            0.15 / 1,549              0.11 / 1,282
+           POST  0.10 /   578            0.12 /   616              0.06 /   556
+```
+
+At D=1 the label is vacuous and dropped first: both arms take the unlabelled scan (`sum` 4.36 / 4.05).
+
+The plain ITERATION (`hasLabel(L).values(n)`) is bimodal in PRE. Three order-alternated rounds (14 reps, drop 3,
+median):
+
+| D   | PRE (ms)            | POST (ms)          |
+| --- | ------------------- | ------------------ |
+| 2   | 15.06 / 4.69 / 9.22 | 3.60 / 3.36 / 3.45 |
+| 3   | 3.09 / 3.21 / 2.86  | 3.81 / 2.33 / 2.03 |
+| 10  | 0.93 / 0.93 / 0.95  | 0.62 / 0.63 / 0.65 |
+
+It never loses at any selectivity, which is 1870's condition.
+
+### TWO ROUTE PINS MOVED, DELIBERATELY
+
+- `node-values-label-refusal.test.ts` (item 1870) asserted that a labelled scan is REFUSED. It now asserts that a
+  ONE-label scan is claimed and a two-label one refused.
+- `scan-values-residual.test.ts` (item 2021) asserted that a leading `hasLabel` DECLINES. It now asserts that one label
+  routes and two do not.
+
+Each carries the reason in a comment.
+
+### TEETH (`label-bucket-values.test.ts`, 24 tests)
+
+Three labels (`A` on 1 in 2, `B` on 1 in 3, and `P` on every vertex), each × six residuals plus `groupCount` (entries
+in order), against an `identity()` oracle. The fixture has multi-label vertices, missing and null values, and 12,288
+vertices, so the `A` bucket exceeds one cursor buffer and the cursor resumes. Also covered:
+
+- route pins: the cursor, `drain` and the iterator agree, and `scanValuesResidual` splits the four-step plan;
+- a two-label decline;
+- non-vacuity.
+
+| Mutant                                    | Failures               |
+| ----------------------------------------- | ---------------------- |
+| the bucket read as every vertex           | 13 (the gremlin suite) |
+| several labels admitted                   | 5 (the gremlin suite)  |
+| the prefix kept at two steps              | 2 (the gremlin suite)  |
+| the bucket `drain` keeping missing keys   | 5                      |
+| the bucket generator keeping missing keys | 1                      |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10921 / 0; gremlin 10869 / 0 (after the two pins
+moved); `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3532: SHIPPED (MEMORY 200k-332k -> ~550 objects, ~1.3-1.6x faster, TS Gremlin) — `nodeValuesShortcut`'s value scan offers a CURSOR (item 2900's protocol): the vertices are snapshotted into ONE array of references and the consumer's buffer is filled by index, so the cursor-first residuals stop pulling one generator result per value. `V().values(n).order().limit(5)` 330,756-332,020 -> 574 objects (6.8-7.1 ms -> 4.9-5.4); `V().values(n).sum()` 200,544 -> 546 (6.9-7.5 -> 4.1-4.9), at 200,000 vertices; the same answers. The unlabelled half of item 3531's priced lever
 
 ### WHY A CURSOR, AND WHAT IT COSTS
@@ -134198,7 +134266,7 @@ which has its own cursor.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10921 / 0; gremlin 10845 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3531: PRICED, NOT SHIPPED (TS Gremlin; the UNLABELLED half TAKEN item 3532) — census BB8 `hasLabel(Q).values(n).order().limit(5)` (134k objects, ~2 per `Q` vertex) and BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` (201k) re-read warm: the objects are REAL, the time small (4-7 ms). A first attempt was UNREACHABLE and was reverted; the lever is located and priced below
+## Item 3531: PRICED, NOT SHIPPED (TS Gremlin; the UNLABELLED half TAKEN item 3532, the LABELLED half item 3533) — census BB8 `hasLabel(Q).values(n).order().limit(5)` (134k objects, ~2 per `Q` vertex) and BB16 `hasLabel(Q).order().by(n, desc).limit(3).values(n)` (201k) re-read warm: the objects are REAL, the time small (4-7 ms). A first attempt was UNREACHABLE and was reverted; the lever is located and priced below
 
 ### WHAT WAS TRIED, AND WHY IT NEVER RAN
 

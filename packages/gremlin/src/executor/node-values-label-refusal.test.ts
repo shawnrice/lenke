@@ -57,12 +57,15 @@ describe('the no-hop values rung and the label', () => {
    * THE REGRESSION ASSERTION. A labelled scan must NOT be claimed: the pipeline seeds from the
    * label index and the rung cannot. If this ever reads `true` again, the 3.35x-678x above is back.
    */
-  test('a LABELLED scan is REFUSED, so the index seed can run', () => {
+  // ITEM 3533 MOVED THIS PIN, DELIBERATELY. The refusal was about a FULL scan with a label test; a ONE-label scan now
+  // walks the label's own BUCKET (`labelBucketValues`), visiting exactly the vertices the index seed does, and item
+  // 1870's own sweep (1 in 1 to 1 in 1000) measured it level or faster at every selectivity. A multi-label `hasLabel`
+  // is a union of buckets and stays the pipeline's job.
+  test('a ONE-label scan walks its bucket (item 3533); a multi-label one is still REFUSED', () => {
     const g = build();
 
-    expect(claimed(traversal(V(), hasLabel('S'), values('k')), g)).toBe(false);
-    expect(claimed(traversal(V(), hasLabel('T'), values('k')), g)).toBe(false);
-    // Multi-label too — `hasLabel(A, B)` is a union of buckets, still the pipeline's job.
+    expect(claimed(traversal(V(), hasLabel('S'), values('k')), g)).toBe(true);
+    expect(claimed(traversal(V(), hasLabel('T'), values('k')), g)).toBe(true);
     expect(claimed(traversal(V(), hasLabel('S', 'T'), values('k')), g)).toBe(false);
   });
 
