@@ -18,8 +18,7 @@ import { hasAggregate } from './scalars.js';
 
 const plainChain = (p: PathPattern): boolean =>
   p.pathVar === undefined &&
-  // TWO hops or more: one hop has its own seed-side choice (item 2107's `reversedHopClauses`), pinned by route.
-  p.segments.length > 1 &&
+  p.segments.length > 0 &&
   (p.selector === undefined || p.selector === 'walk') &&
   p.segments.every(
     (seg) =>
@@ -38,6 +37,15 @@ const plainChain = (p: PathPattern): boolean =>
  * start-driven walk for the same reason. `sum` / `avg` are under item 2401's precision contract.
  */
 const ORDER_FREE: ReadonlySet<string> = new Set(['count', 'sum', 'avg', 'min', 'max']);
+
+/**
+ * TWO hops or more; ONE hop only from an UNLABELLED start to a LABELLED far node (item 3463). One hop otherwise has its
+ * own seed-side choice (item 2107's `reversedHopClauses`), pinned by route, and every such pin has a labelled start. An
+ * unlabelled start is a scan of every vertex, so reversing onto the labelled end cannot read more: census bW1 `MATCH
+ * (b)<-[:E]-(a:Q) RETURN sum(b.n)` read 255 ms against 15 for the forward spelling.
+ */
+const depthAdmits = (p: PathPattern): boolean =>
+  p.segments.length > 1 || (p.start.label === undefined && p.segments[0].node.label !== undefined);
 
 const isAggregate = (e: Expr): boolean =>
   e.kind === 'func' && ORDER_FREE.has(e.name.toLowerCase()) && hasAggregate(e);
@@ -66,6 +74,7 @@ export const orientAggregateFar = (clauses: readonly Clause[]): readonly Clause[
 
   if (
     !plainChain(pattern) ||
+    !depthAdmits(pattern) ||
     startVar === undefined ||
     startVar === farVar ||
     (start.properties?.length ?? 0) > 0 ||

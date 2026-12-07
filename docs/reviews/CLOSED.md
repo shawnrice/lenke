@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3463: SHIPPED (~17x / ~33x, TS GQL) — item 3460's `orientAggregateFar` admits ONE hop when the start is UNLABELLED and the far node LABELLED. Census bW1 `MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n)` 260-287 ms -> 16 (the forward spelling's level); undirected `MATCH (b)-[:E]-(a:Q) RETURN max(b.n)` 487-509 -> 15, at 200,000 vertices / fanout 8
+
+### THE RULE
+
+`depthAdmits`: two hops or more as before, or one hop from an unlabelled start to a labelled far node.
+
+The one-hop shape had landed on `hopAggregate`'s near-argument route. Item 3460 refused one hop outright because item
+2107's seed-side pins and items 2410 / 2420's route pins broke. Every one of those pins has a LABELLED start, and an
+unlabelled start is a scan of every vertex, so reversing onto the labelled end cannot read more.
+
+All of item 3460's other conditions still apply:
+
+- order-free aggregates only;
+- no gate on the start;
+- no item reading the far end.
+
+### OPEN
+
+The same shape with a start label EVERY vertex carries reads ~250 ms, unchanged: the control `(b:P)<-[:E]-(a:Q)` on
+this fixture, where every vertex is `P`. Whether a label is vacuous is a GRAPH fact (`vacuousLabel`), and this pass
+runs at compile time over the query text. Taking it needs a run-time choice in the hop rung, not this pass.
+
+### TEETH
+
+Two one-hop cases are added to `orient-aggregate-far.test.ts`, each checked against the READ-path-variable oracle:
+
+- `sum(b.n)` over `<-`;
+- `count(DISTINCT b)` with `max(b.n)` undirected.
+
+Two one-hop declines are added: a labelled start, and an unlabelled far node. The mutants were run against that file
+plus the one-hop pin files (`hop-aggregate-seed-side`, `routes-fired`, `chain-level-detectors`):
+
+| Mutant              | Failures |
+| ------------------- | -------- |
+| one hop never       | 2        |
+| one hop always      | 7        |
+| start label ignored | 7        |
+| far label ignored   | 1        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.4-2.5; the arm asserted by `grep -c depthAdmits`)
+
+`ctl` is the vacuous-start-label twin, which the pass declines.
+
+```text
+              W1       UND (undirected max)   ctl
+    PRE      260.1    486.8                  260.7
+    POST      15.8     15.2                  238.6
+    PRE      287.4    508.9                  246.3
+    POST      16.1     14.9                  260.6
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10745 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3462: SHIPPED (~5.5x gated / ~1,430x ungated, TS GQL) — `sum(<far>.k)` over a bounded WALK is item 588's level count seeded with each endpoint's VALUE (`detectVarLengthCount`'s new `weight`, `var-length-count.ts`). Census bW10 `MATCH WALK (a:Q WHERE a.k < 5)-[:E]->{1,3}(b) RETURN sum(b.n)` 490-512 ms -> 90; ungated `MATCH WALK (a:Q)-[:E]->{1,3}(b) RETURN sum(b.n)` 12,002-12,077 -> 8.2-8.6, at 200,000 vertices / fanout 8
 
 ### THE CHANGE
@@ -134317,7 +134371,7 @@ every chain fold is built around. All of these are required:
 - **Item 2107's `reversedHopClauses` pins, and the one-hop route pins.** One hop already has its own seed-side choice,
   so the pass now needs two hops.
 
-**Still OPEN: one-hop bW1** `MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n)` reads 253-271 ms against 15 for the forward
+~~**Still OPEN: one-hop bW1**~~ CLOSED item 3463 (an unlabelled start reverses); `MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n)` reads 253-271 ms against 15 for the forward
 spelling. It is a seed-side question for item 2107's machinery, not this pass.
 
 ### ROUTE PINS MOVED

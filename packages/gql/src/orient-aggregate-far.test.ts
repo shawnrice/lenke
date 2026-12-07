@@ -61,6 +61,9 @@ const oracleOf = (text: string): string =>
     );
 
 const CASES = [
+  // Item 3463: one hop, an unlabelled start to a labelled far node.
+  'MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n) AS s',
+  'MATCH (b)-[:E]-(a:Q) RETURN count(DISTINCT b) AS d, max(b.n) AS m',
   'MATCH (c)<-[:E]-(b)<-[:E]-(a:Q) RETURN count(DISTINCT c) AS d',
   'MATCH (a:Q)-[:E]->(b)-[:E]->(c:Q) RETURN count(DISTINCT a) AS d',
   'MATCH (a:P)-[:E]->(b)-[:E]->(c {k: 3}) RETURN sum(a.n) AS s',
@@ -101,7 +104,8 @@ describe('an aggregate over a chain start, read over the reversed chain (item 34
       'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN a.k AS k, sum(a.n) AS s',
       'MATCH (a:Q)-[:E]->{1,2}(b) RETURN sum(a.n) AS s',
       'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN count(*) AS c',
-      'MATCH (b)<-[:E]-(a:Q) RETURN sum(b.n) AS s',
+      'MATCH (b:P)<-[:E]-(a:Q) RETURN sum(b.n) AS s',
+      'MATCH (b)<-[:E]-(a) RETURN sum(b.n) AS s',
       'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN collect(a.n) AS x',
       'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN sum(a.n) AS s, collect(a.k) AS x',
     ]) {
