@@ -134151,6 +134151,77 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3480: SHIPPED (~7x / ~40x / ~32x, TS Gremlin) — `optional(<two or more vertex hops>)` under a values reducer or a `count()`, as a weighted fold (`optionalMultiHopReduce`, new `optional-multi-hop-reduce.ts`, beside item 3122's `coalesceHopReduce`). Census AW7 `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()` 268-270 ms -> 38-39; ungated 1,453-1,509 -> 36-38; bare `V()` 1,107-1,172 -> 35, answers identical, at 200,000 vertices / fanout 8
+
+### THE CHANGE
+
+`optional` emits the chain's results when there are any, else the traverser itself. So each vertex weighs the number
+of times it is emitted:
+
+- **a start with chain walks:** its 1, propagated FORWARD through the hops onto the walk endpoints;
+- **a start with none:** itself.
+
+The walk count per start is a BACKWARD recurrence over the same slot tables (`chainCsrFor`, item 3141's second-ask
+policy). `walkCountReduce`'s exact `fold` answers, or declines what it cannot answer exactly, and a `count()` tail is
+Σw.
+
+Each hop is `out` / `in` / `both` with one label; `both` reads both tables, so a self-loop counts twice, as `both()`
+emits it. Start gates follow item 3377's `startGatesOf`.
+
+### WHAT ITEM 3479 MISSED, AND WHY THIS IS THE LEVER
+
+Item 3479 fused the `optional` STEP and measured nothing, because the cost is the ~12.8M EMITTED rows (item 1887's chain
+walk emits each and the reducer sums them), not the dispatch. A whole-plan reducer emits none.
+
+### DISJOINT FROM AN EXISTING `optionalChainReduce`
+
+Items 3133 / 3344's `optionalChainReduce` (`edge-filtered-chain-count.ts`) folds hop chains containing an
+`optional(<ONE hop>)` and refuses a two-step body; its test's oracle relies on that refusal. This item takes exactly
+that refused body.
+
+The first build reused the name and the TEST FILE NAME, and overwrote that file's 66 tests. The gate run read 10231 / 0
+against an expected 10297, and that count is what exposed it. The file was restored from HEAD, and this module,
+function and test were renamed (`optional-multi-hop-reduce`). The suite then read 10297 / 0.
+
+### TEETH (`optional-multi-hop-reduce.test.ts`, 7 tests)
+
+Five shapes are each asked twice (the second-ask policy), asserted ANSWERED by the rung, and equal to the generic
+answer of the same chain with an `identity()` inside it, which the rung refuses:
+
+- `sum` over `out.out`;
+- `mean` over `hasLabel(Q).out.in`;
+- `max` over `has(k, lt(3)).both.both`;
+- `min` over `out(F).out.out`;
+- a gated `count`.
+
+The fixture has dead ends, a `both` self-loop, parallel edges, a second label and null / absent values. A float key
+must leave the rung (the fold declines) and agree, and a dead end must emit itself.
+
+| Mutant                                          | Failures |
+| ----------------------------------------------- | -------- |
+| a dead end not weighing itself                  | 4        |
+| every start propagating (the walk test skipped) | 4        |
+| `both`'s in table ignored                       | 1        |
+| the start label ignored                         | 2        |
+| the start gates ignored                         | 2        |
+| the forward pass one hop short                  | 3        |
+| the backward pass one hop short                 | 4        |
+
+### MEASURED (ONE SHAPE PER PROCESS, median of 5 after 2 warm-ups, two rounds, load average ~1.7-1.8; the arm asserted by `grep -c optionalChainReduce`, the pre-rename name)
+
+`ctl` is the non-optional two-hop sum, on its own fused route.
+
+```text
+              AW7      UNG       ALL       ctl
+    PRE      269.7    1508.8    1106.9    15.9
+    POST      39.4      35.6      35.5    17.5
+    PRE      268.0    1453.4    1171.9    16.2
+    POST      38.4      37.9      35.0    19.5
+```
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10297 / 0 (after the restore);
+`bun run fuzz` 57 / 0 (no divergence logged, re-run after the rename); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3479: REFUTED, NOT SHIPPED (TS Gremlin) — fusing `optional(<vertex chain>)` into one per-traverser walk (`optionalHopStep`'s idea, item 1480, widened from one vertex step to a chain) moves census AW7 by noise: `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()` 263-275 ms -> 258-262, the ungated twin 1,485-1,510 -> 1,399-1,418
 
 ### WHAT WAS BUILT, AND WHY IT WAS REVERTED
@@ -134161,7 +134232,7 @@ dead-end traverser. It was answer-correct: a 5-test suite against an `identity()
 `path()` rows, caught all four mutants (dead end dropped, path lost, one hop short, direction ignored). It was reverted
 anyway: ~3-6% sits under the noise floor, and code bought for no measured gain is cost.
 
-### WHERE THE COST IS INSTEAD (OPEN)
+### ~~WHERE THE COST IS INSTEAD (OPEN)~~ CLOSED item 3480 (a whole-plan weighted fold: 269 -> 39 ms)
 
 The generic `optionalStep` dispatch is NOT the cost. The one-hop `optional(out()).values(n).sum()` reads 14-15 ms,
 because a fused rung answers the whole plan, not because the step is fused. The two-hop chain misses that rung and runs

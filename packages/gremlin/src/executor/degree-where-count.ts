@@ -24,6 +24,7 @@ import { seekWorthTaking } from './index-seed.js';
 import { localLimitCountWalk } from './local-limit-count-walk.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { multiHopExistenceSlots } from './multi-hop-existence.js';
+import { optionalMultiHopReduce } from './optional-multi-hop-reduce.js';
 import { propertyCountWalk } from './property-count-walk.js';
 import { vertexDegreeTestOf } from './runtime.js';
 import {
@@ -737,6 +738,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     degreeWhereReduce(plan, graph) ??
     // Item 3122: a `coalesce` of single vertex hops under a values reducer, as a weighted fold.
     coalesceHopReduce(plan, graph) ??
+    // Item 3480: `optional(<two or more vertex hops>)` under a values reducer or a count, as a weighted fold.
+    optionalMultiHopReduce(plan, graph) ??
     // Item 3186: `choose(<per-vertex test>, constant(a), constant(b)).sum()` from the passing count.
     chooseConstantSum(plan, graph, vertexTestOf) ??
     // Item 3225: hops and a `values(k)` arm too, with a vertex-filter test, as a weighted sum.
