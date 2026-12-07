@@ -5,6 +5,7 @@ import { matches, specializePredicate } from '../predicates.js';
 import { type VertexFilter, collectVertexFilters } from './count-shortcut.js';
 import { bothSeedNeighbours, farMaskDrain } from './far-mask-drain.js';
 import type { HopValues } from './hop-values.js';
+import { hasAnyLabel } from './label-any.js';
 
 /**
  * `V().hasLabel(L).out(T).values(k)` — a hop whose START IS FILTERED, which `hopValuesShortcut`
@@ -533,7 +534,7 @@ export const compileGates = (filters: readonly VertexFilter[]): Gate[] =>
 
       const { labels } = step;
 
-      return (v) => labels.some((l) => v.labelSet.has(l));
+      return (v) => hasAnyLabel(v.labelSet, labels);
     }
 
     const { key, pred } = step;

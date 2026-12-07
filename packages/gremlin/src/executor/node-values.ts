@@ -33,6 +33,7 @@ import type { ID, Plan, Predicate, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { seedForStep } from './index-seed.js';
+import { hasAnyLabel } from './label-any.js';
 import type { RunContext } from './runtime.js';
 import { labelOf, valueDedupeFilter } from './runtime.js';
 import { asStringId } from './sources.js';
@@ -1124,7 +1125,7 @@ export const seededIdWalk = function* (
       continue;
     }
 
-    if (labels !== undefined && !labels.some((l) => v.labelSet.has(l))) {
+    if (labels !== undefined && !hasAnyLabel(v.labelSet, labels)) {
       continue;
     }
 
@@ -1292,7 +1293,7 @@ export const idSeededValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
       return [];
     }
 
-    if (labels !== undefined && !labels.some((l) => v.labelSet.has(l))) {
+    if (labels !== undefined && !hasAnyLabel(v.labelSet, labels)) {
       return [];
     }
 
@@ -1406,8 +1407,7 @@ export const seededNodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues |
   const emit = (v: {
     labelSet: ReadonlySet<string>;
     properties: Record<string, unknown>;
-  }): boolean =>
-    (labels === undefined || labels.some((l) => v.labelSet.has(l))) && key in v.properties;
+  }): boolean => (labels === undefined || hasAnyLabel(v.labelSet, labels)) && key in v.properties;
 
   const walk = function* (): Generator<unknown> {
     for (const v of bucket) {
@@ -1830,7 +1830,7 @@ export const seededNodeCountShortcut = (plan: Plan, graph: Graph): number | unde
 
   for (const v of bucket) {
     // `hasLabel`'s own rule: ANY of the named labels is a pass, not all of them.
-    if (labels.some((l) => v.labelSet.has(l))) {
+    if (hasAnyLabel(v.labelSet, labels)) {
       n += 1;
     }
   }
@@ -1861,7 +1861,7 @@ export const edgeValuesWalk = function* (
   graph: Graph,
 ): Generator<unknown> {
   for (const e of graph.edges) {
-    if (labels !== undefined && !labels.some((l) => e.labelSet.has(l))) {
+    if (labels !== undefined && !hasAnyLabel(e.labelSet, labels)) {
       continue;
     }
 
@@ -1933,8 +1933,7 @@ export const edgeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
   const emit = (e: {
     labelSet: ReadonlySet<string>;
     properties: Record<string, unknown>;
-  }): boolean =>
-    (labels === undefined || labels.some((l) => e.labelSet.has(l))) && key in e.properties;
+  }): boolean => (labels === undefined || hasAnyLabel(e.labelSet, labels)) && key in e.properties;
 
   return {
     [Symbol.iterator]: () => edgeValuesWalk(labels, key, graph),

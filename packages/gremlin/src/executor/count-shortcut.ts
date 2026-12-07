@@ -4,6 +4,7 @@ import type { ID, Plan, Predicate, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { seedForStep, seekWorthTaking } from './index-seed.js';
+import { hasAnyLabel } from './label-any.js';
 import { valueDedupeFilter } from './runtime.js';
 import { seenBefore } from './second-ask.js';
 import { asStringId } from './sources.js';
@@ -1932,7 +1933,7 @@ const filterChainCount = (mid: readonly Step[], graph: Graph): number | undefine
     let ok = true;
 
     for (let i = 0; i < labelTests.length && ok; i += 1) {
-      ok = i === seedAt || labelTests[i].some((l) => v.labelSet.has(l));
+      ok = i === seedAt || hasAnyLabel(v.labelSet, labelTests[i]);
     }
 
     for (let i = 0; i < propTests.length && ok; i += 1) {
@@ -2264,7 +2265,7 @@ const bothChainCount = (
 
       ok =
         step.kind === 'hasLabel'
-          ? step.labels.some((l) => v.labelSet.has(l))
+          ? hasAnyLabel(v.labelSet, step.labels)
           : matches(step.pred, v.properties[step.key]);
     }
 
@@ -2730,7 +2731,7 @@ const vertexFiltersHold = (filters: readonly VertexFilter[], v: Vertex): boolean
     const f = filters[i];
     const ok =
       f.kind === 'hasLabel'
-        ? f.labels.some((l) => v.labelSet.has(l))
+        ? hasAnyLabel(v.labelSet, f.labels)
         : matches(f.pred, v.properties[f.key]);
 
     if (!ok) {
@@ -3006,7 +3007,7 @@ const hopChainCountUncached = (
 
         ok =
           step.kind === 'hasLabel'
-            ? step.labels.some((l) => v.labelSet.has(l))
+            ? hasAnyLabel(v.labelSet, step.labels)
             : matches(step.pred, v.properties[step.key]);
       }
 
@@ -3658,7 +3659,7 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
 
       ok =
         step.kind === 'hasLabel'
-          ? step.labels.some((l) => v.labelSet.has(l))
+          ? hasAnyLabel(v.labelSet, step.labels)
           : matches(step.pred, v.properties[step.key]);
     }
 
@@ -3867,7 +3868,7 @@ const passesStart = (v: Vertex, rest: readonly Step[]): boolean => {
   for (const step of rest) {
     const ok =
       step.kind === 'hasLabel'
-        ? step.labels.some((l) => v.labelSet.has(l))
+        ? hasAnyLabel(v.labelSet, step.labels)
         : step.kind === 'has' && matches(step.pred, v.properties[step.key]);
 
     if (!ok) {
@@ -4021,7 +4022,7 @@ const bothFilteredHopCount = (mid: readonly Step[], graph: Graph): number | unde
 
       ok =
         step.kind === 'hasLabel'
-          ? step.labels.some((l) => v.labelSet.has(l))
+          ? hasAnyLabel(v.labelSet, step.labels)
           : matches(step.pred, v.properties[step.key]);
     }
 

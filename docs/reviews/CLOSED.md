@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3493: SHIPPED (MEMORY ~125x fewer objects, and ~1.3x faster, TS Gremlin) — every `labels.some((l) => x.labelSet.has(l))` in the Gremlin executor (20 sites, 9 files) is a call to one module-level `hasAnyLabel(set, labels)` (a new leaf module, `label-any.ts`). The arrow captured the element, so JSC gave every loop iteration that CONTAINED it its own scope, even when it never ran. `hasLabel(Q).out(E).count()` 67,207 -> 538 objects per query and 7.3-7.9 ms -> 5.5-5.8; `hasLabel(Q).has(k, lt(50)).out(E).count()` 67,245 -> 577 and 5.5-5.9 -> 3.8-4.8, at 200,000 vertices / fanout 8, answers identical
+
+### WHAT THE CENSUS FOUND
+
+Item 3492 measured the plain labelled one-hop count at ~67k objects. A per-type breakdown of one warm query made them ALL
+`JSLexicalEnvironment`: 66,710 of them, one per `Q` start, with no `Function` alongside. The unlabelled `out(E).count()`
+made none.
+
+The rung is `startFilteredHopCount` (`count-shortcut.ts`). Its per-start loop holds
+`step.labels.some((l) => v.labelSet.has(l))` for the filters after the label seed. The seeded shape has NO such filter,
+so the arrow never runs. But `v` is captured by a closure declared in the loop body, so each iteration still gets its
+own heap scope for `v`.
+
+This is item 3492's mechanism without the `Function`. It generalizes: **an arrow that captures a per-iteration binding
+taxes every iteration of that loop, run or not.**
+
+### THE CHANGE
+
+One regex rewrite of all 20 sites. The forms are all `<labels>.some((l) => <x>.labelSet.has(l))`, rewritten to
+`hasAnyLabel(<x>.labelSet, <labels>)`; afterwards a grep finds 0 left. The new module has NO imports: `runtime.ts`
+imports `dispatch.ts`, so putting the helper there would have pulled four new files into an import cycle. Two sites
+keep their outer arrow (a gate RETURNS `(v) => hasAnyLabel(…)`), and that arrow is made once per plan.
+
+### TEETH (the whole gremlin suite, 10368 tests, under the cap)
+
+| Mutant                         | Failures |
+| ------------------------------ | -------- |
+| no label matching still passes | 148      |
+| only the first label tested    | 28       |
+
+### MEASURED (ONE SHAPE PER PROCESS, objects from one warm query after a forced GC, time the median of 5 after 2 warm-ups, two rounds, load average ~2.5-3.5; all nine files swapped per arm, each arm asserted by `grep -c hasAnyLabel count-shortcut.ts`, restoration checked with `cmp` per file)
+
+`ctl` is the unlabelled count, which has no label test.
+
+```text
+              QOUT (ms / objects)   QHAS                 ctl
+    PRE      7.9 / 67,207          5.5 / 67,245         0.0 / 500
+    POST     5.8 /    538          3.8 /    577         0.0 / 500
+    PRE      7.3 / 67,207          5.9 / 67,245         0.0 / 500
+    POST     5.5 /    538          4.8 /    577         0.0 / 500
+```
+
+Only these rows were measured. The other 18 sites' rows were not, so their benefit is expected (the same mechanism) but
+not measured here.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10774 / 0; gremlin 10368 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3051 / 0. No Rust change.
+
 ## Item 3492: SHIPPED (MEMORY ~420x fewer objects, and ~1.16x faster, TS Gremlin) — item 3486's start-label test (`startPasses`, `choose-hop-values.ts`) is a plain loop, not `labels.some((l) => …)`, which made a closure and its scope per VERTEX. `hasLabel(Q).choose(has(k, lt(50)), out(E), in(E)).values(n).sum()` 400,966 -> 962 objects per query and 46.4-46.5 ms -> 39.6-40.0, at 200,000 vertices / fanout 8, answers identical
 
 ### THE CHANGE

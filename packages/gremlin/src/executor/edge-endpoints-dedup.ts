@@ -18,6 +18,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { edgeTestOf } from './edge-filter-walk-count.js';
+import { hasAnyLabel } from './label-any.js';
 import { planOf, pure } from './union-count-split.js';
 import { bare } from './walk-count-reduce.js';
 
@@ -55,7 +56,7 @@ const scanEndpoints = (
   const ends = new Set<Vertex>();
 
   for (const e of graph.edges) {
-    if (labels.length > 0 && !labels.some((l) => e.labelSet.has(l))) {
+    if (labels.length > 0 && !hasAnyLabel(e.labelSet, labels)) {
       continue;
     }
 

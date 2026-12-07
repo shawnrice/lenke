@@ -69,6 +69,7 @@ import type { Edge, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { hasAnyLabel } from './label-any.js';
 import type { Traverser } from './runtime.js';
 
 /**
@@ -317,7 +318,7 @@ export const vertexPasses = (v: Vertex, check: HopHasExistence): boolean => {
     }
   }
 
-  return labelSets === undefined || labelSets.every((ls) => ls.some((l) => v.labelSet.has(l)));
+  return labelSets === undefined || labelSets.every((ls) => hasAnyLabel(v.labelSet, ls));
 };
 
 export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => {

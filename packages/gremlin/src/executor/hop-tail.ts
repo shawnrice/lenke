@@ -16,6 +16,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { applyPlanToStream } from './dispatch.js';
+import { hasAnyLabel } from './label-any.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import type { RunContext, Traverser } from './runtime.js';
 import { extend, startTraverser, unwrap } from './runtime.js';
@@ -64,7 +65,7 @@ export const hopTail = (
   for (let i = starts.length - 1; i >= 0 && picked.length < tail.n; i -= 1) {
     const v = starts[i];
 
-    if (filter !== undefined && !filter.labels.some((l) => v.labelSet.has(l))) {
+    if (filter !== undefined && !hasAnyLabel(v.labelSet, filter.labels)) {
       continue;
     }
 

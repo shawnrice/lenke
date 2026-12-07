@@ -14,6 +14,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
+import { hasAnyLabel } from './label-any.js';
 import { adjacentEdges } from './movement.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -220,7 +221,7 @@ export const edgeFilterWalkCount = (
   };
 
   for (const e of graph.edges) {
-    if (labels.length > 0 && !labels.some((l) => e.labelSet.has(l))) {
+    if (labels.length > 0 && !hasAnyLabel(e.labelSet, labels)) {
       continue;
     }
 

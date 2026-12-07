@@ -52,6 +52,7 @@ import {
   repeatStep,
   unionStep,
 } from './iteration.js';
+import { hasAnyLabel } from './label-any.js';
 import { matchStep } from './match.js';
 import { evalMath, mathStep } from './misc.js';
 import { edgeToVertex, traverseToEdge, traverseToVertex } from './movement.js';
@@ -185,7 +186,7 @@ export const applyStep = (
           return false;
         }
 
-        return step.labels.some((l) => v.labelSet.has(l));
+        return hasAnyLabel(v.labelSet, step.labels);
       });
 
     case 'hasId':

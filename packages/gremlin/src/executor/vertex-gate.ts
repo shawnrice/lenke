@@ -2,6 +2,7 @@ import type { Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { hasAnyLabel } from './label-any.js';
 
 /*
  * Item 3372: a LEAF module for the vertex-gate helpers, so `dispatch.ts` can read them without closing an import cycle
@@ -144,7 +145,7 @@ export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) |
   if (step?.kind === 'hasLabel' && bare(step, ['labels']) && step.labels.length > 0) {
     const { labels } = step;
 
-    return (v) => labels.some((l) => v.labelSet.has(l));
+    return (v) => hasAnyLabel(v.labelSet, labels);
   }
 
   return undefined;
