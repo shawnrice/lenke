@@ -139,7 +139,10 @@ export const indexedPage = (q: {
   return out;
 };
 
-/** The best `cap` of positions `0..n-1` under `less`, best first: a max-heap of the worst kept, as `boundedTopRows`. */
+/**
+ * The best `cap` of positions `0..n-1` under `less`, best first: a max-heap of the worst kept, as `boundedTopRows`. Swaps
+ * through a temporary (item 3527): a destructuring swap built a two-element array per swap, ~5,000 a page.
+ */
 const topPositions = (
   n: number,
   cap: number,
@@ -171,7 +174,10 @@ const topPositions = (
         return;
       }
 
-      [h[m], h[i]] = [h[i], h[m]];
+      const t = h[m];
+
+      h[m] = h[i];
+      h[i] = t;
       i = m;
     }
   };
@@ -187,7 +193,10 @@ const topPositions = (
           break;
         }
 
-        [h[parent], h[i]] = [h[i], h[parent]];
+        const t = h[parent];
+
+        h[parent] = h[i];
+        h[i] = t;
         i = parent;
       }
     } else if (less(x, h[0])) {

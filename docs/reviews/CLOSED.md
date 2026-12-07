@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3527: SHIPPED (MEMORY 5,352 -> 400 objects, time flat, TS GQL) + GQL census batch bZ — item 3526's `topPositions` heap swaps through a temporary, not a destructuring `[a, b] = [b, a]`, which built a two-element array per swap. Census bY13 5,350-5,352 -> 400 objects (13-15 ms either way, inside noise). Batch bY re-read clean; batch bZ opened
+
+### TEETH (`indexed-page.test.ts`, the swap mutated)
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| the sift-down swap drops the parent | 7        |
+| the sift-up swap drops the child    | 3        |
+
+### BATCH bY RE-READ (`ONLY=bY`, after items 3518-3526)
+
+Every bY row reads under ~410 objects, except bY8 (2,921, item 3523). Remaining time rows:
+
+- bY7 `WHERE e.w > 2 RETURN sum(b.n)`: 225 ms. The layout floor, as item 3513's Gremlin twin.
+- bY8: 62 ms. Item 3523's open bitmap lever.
+
+### CENSUS BATCH bZ (`ONLY=bZ`, first read; warm ms, objects)
+
+| Row                                                          | ms       | objects             |                            |
+| ------------------------------------------------------------ | -------- | ------------------- | -------------------------- |
+| bZ6 `MATCH (a)-[e:E]->(b) RETURN e.w, max(b.n)`              | 280      | 439                 | OPEN                       |
+| bZ7 `MATCH (n:P) RETURN n.n ORDER BY n.k DESC, n.n LIMIT 10` | 129      | 6.0M (`Array` 1.4M) | OPEN: ~30 objects per node |
+| bZ18 `(a:Q)-[e:E]->(b) WHERE e.w >= 3 RETURN sum(b.n)`       | 92       | 377                 | OPEN                       |
+| bZ16 `a.k, size(collect(b.n))`                               | 40       | 1.5k                |                            |
+| bZ4 `a.k, sum(b.n)`                                          | 34       | 1.5k                |                            |
+| bZ2 `count(DISTINCT b)` from `Q`                             | 29       | 403                 |                            |
+| bZ15 `b.n ORDER BY n DESC LIMIT 5` from `Q`                  | 25       | 287k (`Array`)      | OPEN (memory)              |
+| bZ19 `n.s STARTS WITH 'a'` count                             | 25       | 200k                | OPEN (memory)              |
+| the rest                                                     | under 17 | under 600           |                            |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10918 / 0; `bun run fuzz` 57 / 0 (no divergence
+logged); native `bun test` 3051 / 0. No gremlin or Rust change.
+
 ## Item 3526: SHIPPED (~2-2.7x, MEMORY 400k -> 454-5,352 objects, TS GQL) — item 2920's level-walk page (`orderedLevelRows`) ranks vertex POSITIONS on one array per sort column and projects only the winners (`indexed-page.ts`: `rankKeysOf`, `indexedPage`, `topPositions`), when the projection `cannotFault` and every sort key is an output item or a hidden element property. Census bY13 `MATCH (a)-[:E]->(b) RETURN b.n ORDER BY b.k DESC, b.n DESC LIMIT 10` 30.6-31.3 ms -> 12.8-13.2 (400,410 -> 5,352 objects), the one-key twin 29.3-29.8 -> 10.7-11.2 (-> 640), and bY14's two-hop page 30.7-31.2 -> 16.5-17.3 (-> 454), at 200,000 vertices / fanout 8; the same pages under the ordering contract. Item 3525's priced lever, taken
 
 ### HOW

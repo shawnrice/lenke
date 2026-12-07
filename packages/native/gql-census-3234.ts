@@ -40,6 +40,39 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3527: census batch bZ (GQL: subqueries, DISTINCT, OPTIONAL, var-length, node pages and string filters).
+  [
+    'bZ1 two-hop far key histogram labelled',
+    'MATCH (a:Q)-[:E]->(b)-[:E]->(c) RETURN c.k AS k, count(*) AS c',
+  ],
+  ['bZ2 hop count DISTINCT far', 'MATCH (a:Q)-[:E]->(b) RETURN count(DISTINCT b) AS c'],
+  [
+    'bZ3 two-hop DISTINCT far count',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c) AS c',
+  ],
+  ['bZ4 start key with far sum', 'MATCH (a)-[:E]->(b) RETURN a.k AS k, sum(b.n) AS s'],
+  ['bZ5 far avg by start label', 'MATCH (a:Q)-[:F]->(b) RETURN avg(b.n) AS m'],
+  ['bZ6 edge-prop group max far', 'MATCH (a)-[e:E]->(b) RETURN e.w AS w, max(b.n) AS m'],
+  ['bZ7 node page by two keys', 'MATCH (n:P) RETURN n.n AS n ORDER BY n.k DESC, n.n LIMIT 10'],
+  ['bZ8 node count by key IN list', 'MATCH (n:P) WHERE n.k IN [1, 2, 3] RETURN count(*) AS c'],
+  ['bZ9 node DISTINCT key count', 'MATCH (n:P) RETURN count(DISTINCT n.k) AS c'],
+  ['bZ10 hop exists count', 'MATCH (a:Q) WHERE EXISTS { (a)-[:F]->() } RETURN count(*) AS c'],
+  [
+    'bZ11 hop NOT exists count',
+    'MATCH (a:Q) WHERE NOT EXISTS { (a)-[:F]->() } RETURN count(*) AS c',
+  ],
+  ['bZ12 COUNT subquery sum', 'MATCH (a:Q) RETURN sum(COUNT { (a)-[:E]->() }) AS s'],
+  ['bZ13 OPTIONAL far count', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN count(b) AS c'],
+  ['bZ14 two-hop far min', 'MATCH (a)-[:E]->()-[:E]->(c) RETURN min(c.n) AS m'],
+  ['bZ15 hop page far n desc', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS n ORDER BY n DESC LIMIT 5'],
+  [
+    'bZ16 hop collect size per start',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, size(collect(b.n)) AS c',
+  ],
+  ['bZ17 var-length 1..2 count', 'MATCH (a:Q)-[:E]->{1,2}(b) RETURN count(*) AS c'],
+  ['bZ18 edge filter sum far typed', 'MATCH (a:Q)-[e:E]->(b) WHERE e.w >= 3 RETURN sum(b.n) AS s'],
+  ['bZ19 string prefix count', "MATCH (n:P) WHERE n.s STARTS WITH 'a' RETURN count(*) AS c"],
+  ['bZ20 key stddev', 'MATCH (n:P) RETURN stddev_pop(n.k) AS s'],
   // Item 3518: census batch bY (GQL twins of Gremlin batches AZ / BA: edge filters, edge histograms, two-key pages).
   ['bY1 edge-filter count', 'MATCH (a)-[e:E]->(b) WHERE e.w = 0 RETURN count(*) AS c'],
   ['bY2 edge-filter count reversed', 'MATCH (a)<-[e:E]-(b) WHERE e.w = 0 RETURN count(*) AS c'],
