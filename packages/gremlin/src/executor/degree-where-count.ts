@@ -22,7 +22,7 @@ import { denseWeights } from './dense-weights.js';
 import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
 import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { seekWorthTaking } from './index-seed.js';
-import { localLimitCountWalk } from './local-limit-count-walk.js';
+import { localDegreeRungs } from './local-degree-reduce.js';
 import { adjacentEdges, otherEndpoint } from './movement.js';
 import { multiHopExistenceSlots } from './multi-hop-existence.js';
 import { optionalMultiHopReduce } from './optional-multi-hop-reduce.js';
@@ -858,7 +858,8 @@ export const degreeWhereCount = (plan: Plan, graph: Graph): unknown[] | undefine
     // Item 3284: `<hops>.properties|values([k…]).count()`, each reached vertex's owned-property count, walk-weighted.
     propertyCountWalk(plan, graph, denseWeights) ??
     // Item 3290: `<hops>.local(<hop>.limit(n)).count()`, walks times min(n, degree).
-    localLimitCountWalk(plan, graph, denseWeights) ??
+    // Item 3625: and `<hops>.local(<hop>.count()).max|min|sum()`, the reached vertices' degrees folded directly.
+    localDegreeRungs(plan, graph, denseWeights) ??
     hopFilterWalk(plan, graph);
 
   if (zeroHop !== undefined) {

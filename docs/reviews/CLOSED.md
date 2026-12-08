@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3625: SHIPPED (~1.6-2x, MEMORY 600k / 268k -> ~850 objects, TS Gremlin; census M3 / BFv2) — `V()[.hasLabel(L)][<start gates>]<vertex hops>.local(<one vertex hop>.count()).max|min()` is a new walk rung (`local-degree-reduce.ts`, in `degreeWhereCount`'s chain beside item 3290's `local(<hop>.limit(n)).count()`, the two joined as `localDegreeRungs` for the complexity gate). `localStep` already read each DEGREE from the buckets (item 2989) but still built a traverser per vertex, plus the reducer's. The rung folds the reached vertices' degrees directly:
+
+- zero hops: `forEach` over the start views (item 3615's visitor);
+- with hops: the dense walk's reached slots, or `walkWeights`' keys.
+
+`max` / `min` over integers depend only on WHICH vertices are reached, since a degree is never `-0` and the first-seen tie is unobservable. `sum` is NOT taken: the test showed an earlier rung already answers all 27 `sum` shapes. Nothing reached declines. In the M family process, two rounds:
+
+| Row                                            | PRE                             | POST             |
+| ---------------------------------------------- | ------------------------------- | ---------------- |
+| M3 `V().local(out(E).count()).max()`           | 26.4 / 26.2 ms, 600,894 objects | 15.6 / 17.3, 825 |
+| BFv2 `hasLabel(Q).local(out(E).count()).max()` | 13.9 / 13.8, 267,619            | 7.1 / 6.4, 873   |
+
+The same maxima. The controls M1 (`local(…sum()).count()`) and M2 (`local(…max()).max()`), which take other routes, were flat:
+55.5 / 55.3 -> 55.0 / 55.8 and 63.8 / 63.1 -> 64.0 / 65.0. M1's object count is bimodal (810k or 1.01M) in BOTH arms.
+
+### TEETH (`local-degree-reduce.test.ts`, 82 tests)
+
+The cases cover three starts (`V()`, `hasLabel(Q)`, a `has(k, 1)` gate), three prefixes (none, `out(E)`, `both(E).in(F)`),
+three bodies (`out(E)`, `in(F)`, `both(E)`) and three reducers. Each is checked against an `identity()`-before-`local`
+oracle, with the route counter asserted (1 for `max` / `min`, 0 for `sum`). The fixture has isolated vertices
+(degree 0), self-loops, parallel edges and two edge types. A label with no vertices declines.
+
+| Mutant (gremlin suite)        | Failures                |
+| ----------------------------- | ----------------------- |
+| `max` / `min` swapped         | 53                      |
+| zero-weight dense slots taken | 17                      |
+| `min` not reset               | 12                      |
+| the start test ignored        | 2                       |
+| the empty decline removed     | 0: SURVIVES, EQUIVALENT |
+
+The empty decline is equivalent because nothing reached leaves `±Infinity`, which the safe-integer check declines.
+
+MEASURED in the M family process, two rounds alternated, load ~1.7-2.6. The arm was asserted in Python on
+`localDegreeRungs(plan` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11233 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3624: SHIPPED (~4x, MEMORY 200k -> ~640 objects, TS Gremlin; census U18 from the refreshed sweep) — `taggedStartGroupCount`'s `dedupeCount` reduce (`select(a).dedup().count()` after a start or middle tag, item 2949) counted the `[key, weight]` pairs that `startPairs` / `middlePairs` yield: one array and one generator result per tagged vertex, plus `middlePairs`' depth-first first-seen order, which a count never reads. It now counts the distinct tagged vertices straight from the walk counts (`distinctTagged`). A middle `b` is yielded once iff some start reaches it in exactly `pre` hops (`P(b) > 0`, since walk counts only add positive terms) and a complete walk leaves it (`S(b) > 0`). A start tag needs `isStart(b)` and `S(b) > 0`. The forward sweep is now one helper (`prefixWalks`) shared with `middlePairs`, and the pairs are built lazily. In the U family process, two rounds:
 
 | Row                                               | PRE                             | POST             |
