@@ -458,6 +458,12 @@ export const localEdgeReduceOf = (
   plan: Plan,
   graph: Graph,
   ctx?: RunContext,
+  /*
+   * Item 3672: a caller that reads `.value` at once and keeps nothing (item 3626's visitor) gets ONE result box,
+   * rewritten per vertex, instead of a fresh `{ value }` per vertex (census BFv1: ~1 object per start, 205k a run).
+   * `localStep` keeps the default: its memo map RETAINS each result.
+   */
+  reuse = false,
 ): ((value: unknown) => { value: unknown } | undefined) | undefined => {
   const shape = localEdgeShapeOf(plan);
 
@@ -467,6 +473,14 @@ export const localEdgeReduceOf = (
 
   const { kind, labels, key, reducer } = shape;
   const factory = ctx?.neighbourExtremum;
+  const box: { value: unknown } = { value: null };
+  const result = reuse
+    ? (x: unknown): { value: unknown } => {
+        box.value = x;
+
+        return box;
+      }
+    : (x: unknown): { value: unknown } => ({ value: x });
   /*
    * Item 3075's dense read for a vertex-hop min / max (see `dense-neighbour-extremum.ts` for why the order is free and
    * when it declines a vertex), as a SEPARATE closure: every other shape keeps the exact closure it had, since a
@@ -486,7 +500,7 @@ export const localEdgeReduceOf = (
       }
     }
 
-    return { value: finishGroupReducer(reducer, acc) };
+    return result(finishGroupReducer(reducer, acc));
   };
 
   // Item 3172: a `sum` takes the dense read too, over exactly ONE named label. The tables list an edge carrying two
@@ -553,7 +567,7 @@ export const localEdgeReduceOf = (
       const answered = dense?.(value, takeSum);
 
       return answered === true && integral && magnitude <= Number.MAX_SAFE_INTEGER
-        ? { value: n === 0 ? null : total }
+        ? result(n === 0 ? null : total)
         : exact(value, newGroupReducerAcc());
     }
 
@@ -564,7 +578,7 @@ export const localEdgeReduceOf = (
 
     // The fallback reads the SAME accumulator, as before: whatever `dense` stepped before declining stays stepped.
     return dense?.(value, takeShared) === true
-      ? { value: finishGroupReducer(reducer, shared) }
+      ? result(finishGroupReducer(reducer, shared))
       : exact(value, shared);
   };
 };

@@ -84,7 +84,8 @@ export const localValueExtremum = (
     return undefined;
   }
 
-  const reduce = localEdgeReduceOf(local.plan, graph, ctx);
+  // Item 3672: `visitStart` reads `.value` at once, so the reducer may hand back one rewritten box.
+  const reduce = localEdgeReduceOf(local.plan, graph, ctx, true);
 
   if (reduce === undefined) {
     return undefined;

@@ -134151,6 +134151,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3672: SHIPPED, MEMORY (~205k -> ~3-7k objects per 200,000 starts; ~1.1x; TS Gremlin; census BFv1 / BF11, item 3607's residual) — item 3607 left `localEdgeReduceOf` returning a FRESH `{ value }` per vertex, because `localStep`'s memo map retains each result. Item 3626's `localValueExtremum` (`V()[.hasLabel(L)].local(<hop>.values(k).<reducer>()).max|min|sum|mean|count()`) reads `.value` at once in its visitor and keeps nothing, so that box was its last per-start object: BFv1 `V().local(out(E).values(n).sum()).max()` made ~205k objects a run, warm and in isolation. `localEdgeReduceOf` now takes `reuse = false`. With `true`, its three result sites (the exact iterator, the dense integer `sum`, the dense shared accumulator) write ONE box, rewritten per vertex. Only `localValueExtremum` passes `true`. `localStep` and item 3671's `projectOrderPage` keep the fresh result: the latter is synchronous too, but its cost there is one box per start beside a heap entry, and nothing was measured.
+
+| Row (census fixture, one process per arm and round, dist rebuilt per arm; 4 reps)          | PRE                                    | POST                          |
+| ------------------------------------------------------------------------------------------ | -------------------------------------- | ----------------------------- |
+| BFv1 `V().local(out(E).values(n).sum()).max()`                                             | 47.4-52.4 ms, 202,784-207,392 objects  | 42.4-50.0, 2,784-7,392        |
+| BF11 `V().hasLabel(Q).local(…).max()`                                                      | 32.7-34.9, 69,452-71,756               | 31.5-33.1, 2,786-5,090        |
+| `V().local(out(E).values(n).sum()).min()`                                                  | 46.3-49.8, 202,784                     | 43.4-45.9, 2,784              |
+| `V().local(out(E).values(n).sum())` drained (the `localStep` CONTROL, keeps the fresh box) | 62.5 / 71.1 / 62.8, 693k / 603k / 603k | 61.4-69.5, 890k / 803k / 603k |
+
+The same answers. The control converges to the same steady state, 602,793 against 602,794 objects by the third rep in both rounds. Its first two POST reps read ~200k more, in both rounds: JIT warm-up of the `result` indirection in the bigger closure ([[ts-closure-size-is-load-bearing]]'s mechanism). It is recorded rather than claimed flat at every rep. The control's times overlap.
+
+TEETH: the existing gremlin suite (items 3021 / 3061 / 3076 / 3172 / 3607 / 3626's tests).
+
+| Mutant (full gremlin suite)                                           | Failures |
+| --------------------------------------------------------------------- | -------- |
+| `localStep` given the reused box (its memo then aliases every result) | 92       |
+| the box never rewritten (`box.value ??= x`)                           | 80       |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.4-4.7. The arm was asserted with `grep -c` on `localEdgeReduceOf(local.plan, graph, ctx, true)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11849 / 0; native `bun test` 3060 / 0. `bun run fuzz` 57 / 0, but the differential fuzzer logged GQL seed 140480174 (inner 140480595455228) on attempt 1 of 3: an `AND` inside an `OPTIONAL MATCH` node `WHERE`, where TS answers rows and native raises `E_INVALID_VALUE`. That is the open evaluation-order class already with the owner (the `AND`-order seeds), the same shape as seed 3181152543, and this item touched no GQL code. It is the newest seed in that class.
+
 ## Item 3671: SHIPPED (~1.5x, MEMORY 267k / 200k -> under 1k objects, TS Gremlin; census BC5, and its `by(d)` spelling) — `V().hasLabel(Q).project(n, d).by(n).by(out().count()).order().by(select(d), desc).limit(5)` built a row object and a traverser for EVERY start (66,667) to keep five. Item 3563 had normalized `by(select(d))` to `by(d)`, but even that spelling built 200k objects warm and in isolation (the census reading was not mixed-process). The `by(out().count())` traversal makes the project unfusable for item 2910's row walk, so the generic `projectStep` ran per start. `projectOrderPage` (`project-order-page.ts`) sits in item 3632's chain, after item 3670's `edgeOrderPage`. It takes a vertex source (`V()` with an optional one-label `hasLabel`), then a `project` with unique keys, then a capped `order().by(<one of its keys>)` with an optional `limit`. It offers each start to item 3632's top-k collector under its SORT key alone. That key is computed exactly as `projectStep` computes it: item 3072's adjacency reduction first, then `evalBy`. The rung then runs the real `projectStep` over the kept starts only. So the rows are built by the code that built them before, in the same order. A row without the sort key is skipped by the collector, as the generic keyed `order` skips it. WHY EVERY OTHER `by` MUST BE A KEY, IDENTITY OR TOKEN: those `by`s now run for the kept starts only, so a fallible one (a traversal, a `math`) would no longer raise for a cut start. The sort key's own `by` still runs for every start and may be anything.
 
 | Row (census fixture, one process per arm and round, dist rebuilt per arm) | PRE                             | POST                       |
@@ -134202,7 +134224,7 @@ THE REFRESHED GREMLIN CENSUS (`census-full-3670.log` in the scratchpad; timings 
 - the BEo18 oracle (1.73M);
 - BG5a / BG5b (held, item 2916);
 - ~~BC5~~ / BC4 `project` pages (~268k); (BC5 taken by item 3671; BC4's rows ARE its output, 3 objects per row)
-- BFv1 `local(out().values(n).sum()).max()` (210k);
+- ~~BFv1 `local(out().values(n).sum()).max()` (210k);~~ (taken by item 3672: 3-7k objects)
 - BC17 `values(n).order().by(desc).limit(5)` and BDz1 `V().values(n).groupCount()` (~200k, the latter under the `groupCount` order decision).
 
 GATES. `bun run typecheck` / `lint` 0; `fmt:check` 0 over this change (a foreign edit to `packages/gremlin/GAPS.md` landed mid-run and is not part of it); gql `bun test` 11787 / 0; gremlin 11840 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
