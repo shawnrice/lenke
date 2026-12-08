@@ -55,17 +55,24 @@ export const chooseConstantSum = (
     return undefined;
   }
 
-  const starts =
-    head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
   let n = 0;
   let passing = 0;
-
-  for (const v of starts) {
+  // Item 3614: `forEach` with one visitor. `for (const v of graph.vertices)` with a CALLING body materialized an
+  // iterator result per vertex (census BI9 `choose(out().has(k, 1), constant(1), constant(0)).sum()`: 200,000 objects a
+  // run, even isolated). Located by elimination: `vertexPasses` alone allocates nothing over the same 200,000 vertices,
+  // and ablating the call removed the allocation by removing the CALL from the loop body.
+  const visit = (v: Vertex): void => {
     n += 1;
 
     if (test(v) === true) {
       passing += 1;
     }
+  };
+
+  if (head.label === undefined) {
+    graph.verticesById.forEach(visit);
+  } else {
+    graph.verticesByLabel.get(head.label)?.forEach(visit);
   }
 
   if (n === 0) {

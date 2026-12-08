@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3614: SHIPPED, MEMORY (200k -> ~770 objects; speed within noise; TS Gremlin; census BI9) — `chooseConstantSum` (`choose(<test>, constant(a), constant(b)).sum()` over the starts) iterated `for (const v of graph.vertices)` with a CALLING body (`test(v)`). `graph.vertices` is a getter returning a fresh iterator object, not an array, so that loop materialized an iterator result per vertex, even in an isolated run. It now walks `verticesById` / the label bucket with `forEach` and one visitor. Census BI9 `V().choose(out().has(k, 1), constant(1), constant(0)).sum()`, in the BI family process: 200,779 objects -> 767; 33.0 / 41.8 ms -> 43.9 / 37.2 (noise). The same sum (integer arithmetic on two counts, so visit order is irrelevant)
+
+### HOW THE SOURCE WAS LOCATED (item 3613's lesson, applied)
+
+Three experiments, two of them misleading:
+
+1. Ablating `test(v)` removed all 200k: the allocation is "in the test", apparently.
+2. Ablating `vertexPasses` inside the test (forcing `true`) also removed them, but it changed control flow: every
+   neighbour then passed, so the slot test returned at the first edge.
+3. A micro-probe called `vertexPasses` directly over the same 200,000 vertices and measured ZERO objects. So the test
+   never allocated. Experiment 1 had removed the CALL from the `for…of` body, which is exactly what makes the iterator
+   result materialize (memory: for-of-iterator-result-materializes).
+
+An index loop in the slot test (`for (const { memo } of tables)`) was tried on the way and changed nothing; it was
+reverted. LESSON: an ablation that changes the loop's shape (removing a call, short-circuiting) can attribute an
+allocation to the wrong code. Confirm with a direct probe of the suspect.
+
+### SIBLINGS
+
+44 more `for (… of graph.vertices)` loops in the gremlin executor. Many are generators (where `forEach` cannot yield)
+or have bodies that make no call. Each is worth taking only where a census row shows the allocation. OPEN as a sweep.
+
+### TEETH
+
+The gremlin suite.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the start count not incremented | 3        |
+| the start label ignored         | 3        |
+| the labelled path skipped       | 1        |
+
+MEASURED in the BI family process, two rounds alternated, load ~1.7-3.5. The arm was asserted in Python on
+`graph.verticesById.forEach(visit);`. The controls were flat: BI10 11.5 / 11.1 -> 11.1 / 10.8; BI13 16.2 / 16.2 ->
+15.7 / 15.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11109 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3613: REFUTED, NOT SHIPPED (TS Gremlin; census BI opened, row BI17) — the edge-filter existence scan (`hasPassingEdge` / `boxHasPassingEdge` / `anyEdgePasses`, `sub-plan-existence.ts`) through module-level `forEach` visitors with a `found` flag instead of `for…of`. Census BI17 `E().has(w, 1).outV().dedup().count()`, which item 3380 rewrites to `V().where(outE().has(w, 1)).count()`, read 96 ms with 200,830 objects in the BI family process, and the `for…of` over the box's buckets and each bucket looked like the source. It was not:
 
 | Where                         | PRE                             | POST                              |
@@ -134171,7 +134210,7 @@ COMES FROM (remove it and see the count move) before changing code to remove it.
 OPEN:
 
 - BI17: 96 ms, 200k objects in the family process only, source unknown.
-- BI9 `choose(out().has(k,1), constant(1), constant(0)).sum()`: 200k.
+- ~~BI9 `choose(out().has(k,1), constant(1), constant(0)).sum()`: 200k.~~ Item 3614: 767 objects.
 - BI4 `order().by(out().count(), desc).limit(3)`: 134k.
 - BI12 `values(n).order().range(10,20).sum()`: 134k, the sorted values.
 - BI6 `hasLabel(Q).inE().values(w).sum()`: 71 ms, the in-edge read floor (item 3591).
