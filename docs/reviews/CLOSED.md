@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3687: SHIPPED (~3.5-4.3x, TS Gremlin; the drained mid-chain tag read item 3679 found) — `V().out(E).as(a).out(E).select(a).values(n)` (12.8M rows at 200,000 vertices / fanout 8) ran the generic pipeline: ~4,150-4,270 ms and ~14M objects, a tag map and a traverser per walk. It is item 1912's kind of shape with the tag on the MIDDLE vertex, which no rung took. Each walk `v -T-> a -U-> w` emits `a`, so the generic pipeline emits every first-hop vertex `a` once per `U`-edge out of `a`, CONSECUTIVELY: `a` repeated `deg_U(a)` times, in the first hop's walk order. A hand loop of exactly that reproduced the engine's 12.8M-value sequence element for element, at ~640 ms. `midTagSelect` (`mid-tag-select.ts`) emits it directly, with a lazy iterator and an eager `drain`. The drain uses module-level visitors, item 3683's pattern. It rides despite path tracking for item 1912's reason: it claims the WHOLE plan, and the one tag is read only by the `select`. It sits beside `taggedHopValues` in `taggedOrWeightedValues`.
+
+ADMITTED NARROWLY:
+
+- a bare `V()`. A label-seeded start may walk a label bucket's order, which this does not reproduce, so `hasLabel` declines.
+- two `out` / `in` hops of exactly ONE label each, so a hop's edges are its bucket in its own order and `deg_U(a)` is that bucket's size. A two-type edge sits once in each bucket, as the generic hop reads it.
+- one `as(a)` read by a bare `select(a)`;
+- an optional `values(k)`, which drops an `a` without `k`.
+
+| Row (warm probe, one process per arm and round; dist rebuilt per arm; 4 reps) | PRE                                                             | POST                                               |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
+| `toArray` (the rung's `drain`)                                                | 4,271 / 4,160 / 4,183 / 4,173; 4,229 / 4,115 / 4,132 / 4,225 ms | 1,051 / 981 / 986 / 985; 1,033 / 948 / 1,063 / 925 |
+| a spread of `run` (its lazy iterator)                                         | 4,152-4,192; 4,125-4,176                                        | 1,109-1,275; 1,141-1,184                           |
+| the hand floor (control)                                                      | 636-712                                                         | 629-706                                            |
+
+Every arm and round matched the floor's sequence exactly (`same sequence: true`). The drain sits ~1.5x above the floor.
+
+TEETH (`mid-tag-select.test.ts`, 25 tests). Twenty-four shapes are compared against an `identity()`-before-the-second-hop oracle, IN ORDER, through BOTH faces (`toArray` and a spread of `run`), with the route count asserted:
+
+- hops: `out`/`in` × `out`/`in`;
+- edge types: E/E, E/F, F/E;
+- reads: a bare `select(a)`, or one followed by `values(n)`;
+- the fixture: a two-type edge, self-loops, first-hop targets with no second-hop edges, and vertices without `n`.
+
+The oracle itself is asserted NOT to take the rung, so the comparison is not vacuous. A decline case covers a `hasLabel` start, a two-label hop, `both()`, `select(a).by(n)`, and a second tag.
+
+| Mutant (full gremlin suite)                 | Failures |
+| ------------------------------------------- | -------- |
+| the drain repeats one time too few          | 24       |
+| the iterator repeats one time too few       | 24       |
+| the drain keeps an `a` without the key      | 12       |
+| the drain ignores the first hop's direction | 12       |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.1-2.5. The arm was asserted with `grep -cF` on `midTagSelect(effective, graph)` (0 / 1).
+
+GATES. `bun run typecheck` / `lint` 0; `fmt:check` 0 over this change (the outside `packages/gremlin/GAPS.md` indent edit is back and is not part of it); gql `bun test` 11787 / 0; gremlin 12198 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3686: SHIPPED (~9-14x, MEMORY 534k / 1.6M -> under 3k objects, TS Gremlin; the hop-prefixed page with a reducer, item 3682's OPEN lever) — item 3682 made item 3263's weighted page (`weightedProjectedTopK`, `<hops>.values(k).order(){cap}.range|limit`) DECLINE a page carrying a reducer `tail`, because it emitted the page and would have dropped the reducer (the wrong answer that item caught before commit). So `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()` and its kin ran the generic pipeline over every walk. The weighted page now takes the tail: it pages exactly as before, then runs the reducer as the GENERIC step over the page's values (`reducePage`, the same device as item 3682's `topKPage`). So an empty page, a non-number's raise and the result type are the generic fold's own. The five admitted reducers read no side-effect bag, so the default context serves.
 
 | Row (warm probe, one process per arm and round; dist rebuilt per arm)                    | PRE                             | POST                  |
@@ -134342,7 +134379,7 @@ MEASURED: the A/B above, two rounds alternated, load ~2.1-2.6. The arm was asser
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
 
-OPEN, FOUND HERE: the DRAINED form `V().out().as(a).out().select(a).values(n)` (12.8M rows, no reducer) runs the generic pipeline: 4,137 ms and ~14M objects in a warm probe (generators, scopes and a `Map` per traverser). No fused walk emits a mid-chain tag's values. It is not a census row; price it against a hand floor before building.
+~~OPEN, FOUND HERE~~ TAKEN item 3687 (~4x): the DRAINED form `V().out().as(a).out().select(a).values(n)` (12.8M rows, no reducer) runs the generic pipeline: 4,137 ms and ~14M objects in a warm probe (generators, scopes and a `Map` per traverser). No fused walk emits a mid-chain tag's values. It is not a census row; price it against a hand floor before building.
 
 ## Item 3678: SHIPPED, MEMORY ONLY (200,981 -> ~981 objects; speed FLAT, not claimed; TS Gremlin; census Y7) — item 3284's `propertyCountWalk` (`<vertex hops>.properties([k…]).count()` / `.values([k…]).count()`, walk weights times each reached vertex's owned-property count) counted a bare `properties()` as `Object.keys(props).length`, which built an array per REACHED vertex: ~200k a run for census Y7 `out().properties().count()`. It now counts own enumerable string keys in place, with `for…in` and `Object.hasOwn`. That is the set `Object.keys` returns; `for…in` also visits inherited enumerable keys, which `hasOwn` drops. The keyed form (`properties(k…)`) was already allocation-free.
 

@@ -107,6 +107,7 @@ import { localValueExtremum } from './local-value-extremum.js';
 import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
 import { mathValuesReduce } from './math-values-reduce.js';
+import { midTagSelect } from './mid-tag-select.js';
 import type { NodeValues } from './node-values.js';
 import {
   edgeValuesShortcut,
@@ -4710,6 +4711,8 @@ const taggedOrWeightedValues = (
   tracksPath: boolean,
 ): Iterable<unknown> | undefined =>
   taggedHopValues(effective, graph)?.values ??
+  // Item 3687: a tag on the MIDDLE vertex read back after one more hop, `a` repeated by its second-hop degree.
+  midTagSelect(effective, graph) ??
   weightedProjectedTopK(effective, graph, tracksPath) ??
   // Item 3073: the same page over the far VERTICES ordered by a key.
   weightedElementTopK(effective, graph, tracksPath, run);
