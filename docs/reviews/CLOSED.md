@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3590: SHIPPED, MEMORY (511k -> 341k objects; speed ~1.05x, at the noise edge; TS Gremlin; census BE18) — `weightedElementTopK`'s `pageVertices` (item 3073) drove its loop with `reached()`, which built a `[vertex, ways]` pair per reached vertex off the dense arrays. Now `forEachReached` feeds the loop body, as a `(v, ways)` callback, by index over the dense arrays, or through the sparse walk's own pairs when there are none: item 3588's fix in its sibling. Census BE18 `V().hasLabel(Q).out(E).order().by(n).limit(3).values(k)`, in the BE family process: 22.8-23.3 ms -> 21.6-21.8 (511,139 -> 341,097 objects); the same page
+
+### WHAT IS LEFT, AND WHY IT IS NOT TAKEN HERE
+
+Each reached vertex (~170k) still costs a key ARRAY (`keysOf`) and an `Entry`, retained in `all` because `tieMembers`
+reads every entry tied with the page's last key. Removing them needs a different tie strategy: a second pass for the
+tied key only, or parallel arrays. That reworks the page's tie logic, so it is OPEN, not folded into this item.
+
+### TEETH
+
+The existing `weighted-element-top-k.test.ts` and `top-k-projection-tail.test.ts` (1,095 tests).
+
+| Mutant                      | Failures |
+| --------------------------- | -------- |
+| the dense weight ignored    | 373      |
+| the dense last slot skipped | 195      |
+| zero-way slots visited      | 29       |
+
+MEASURED in the BE family process, two rounds alternated, load ~3.6-3.9. The arm was asserted in Python. The control
+BE9 was flat: 14.1-14.9 / 14.8-15.2. BE18's allocation reproduced in both families before the change (511,138 /
+511,140) and in both PRE rounds.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 11003 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3589: SHIPPED (1.1-4x, MEMORY 200k-705k -> ~800 objects, TS Gremlin; census BEy1-3, item 3588's sibling check) — `chooseArmSum` (item 3225) had two per-vertex allocations, both removed:
 
 1. `termOf` returned a fresh `{ value, some }` per reached vertex. It is now `fillTerm(arm, v, graph, out)`, writing one scratch `Term` per query (`false` = decline).
@@ -134414,7 +134439,7 @@ OPEN rows:
 - ~~BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.~~ TAKEN item 3584 (12 ms, 834).
 - ~~BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.~~ TAKEN item 3587 (1,018 objects).
 - ~~BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.~~ TAKEN item 3585 (684 in the family process).
-- BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s.
+- BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s. PARTLY TAKEN item 3590 (341k; keys + entries OPEN).
 - BE12 `hasLabel(Q).inE().values(w).groupCount()`: 91 ms.
 
 MEASURED one census row per process, two rounds alternated, load ~3.8-4.1. The arm was asserted in Python.

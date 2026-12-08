@@ -148,26 +148,34 @@ const keysOf = (v: Vertex, keys: readonly string[]): unknown[] | undefined => {
 };
 
 /** Every reached vertex with its walk count, from the dense tables where they are exact, else the walk map. */
-const reached = (
+/**
+ * Item 3590: the reached vertices with their walk counts, WITHOUT a `[vertex, ways]` pair each: the dense arrays when
+ * they exist (fed by index), else the sparse walk's own pairs. Census BE18 `hasLabel(Q).out().order().by(n).limit(3)`
+ * built ~170k pairs here.
+ */
+const forEachReached = (
   graph: Graph,
   label: string | undefined,
   hops: NonNullable<ReturnType<typeof hopsOf>>,
-): Iterable<readonly [Vertex, number]> => {
+  visit: (v: Vertex, ways: number) => void,
+): void => {
   const dense = denseWeights(graph, label, hops);
 
   if (dense === undefined) {
-    return walkWeights(graph, label, hops);
+    for (const [v, ways] of walkWeights(graph, label, hops)) {
+      visit(v, ways);
+    }
+
+    return;
   }
 
-  const out: (readonly [Vertex, number])[] = [];
+  const { vtx, ways } = dense;
 
-  for (let slot = 0; slot < dense.vtx.length; slot += 1) {
-    if (dense.ways[slot] !== 0) {
-      out.push([dense.vtx[slot], dense.ways[slot]]);
+  for (let slot = 0; slot < vtx.length; slot += 1) {
+    if (ways[slot] !== 0) {
+      visit(vtx[slot], ways[slot]);
     }
   }
-
-  return out;
 };
 
 export const weightedElementTopK = (
@@ -240,11 +248,11 @@ const pageVertices = (
     }
   };
 
-  for (const [v, ways] of reached(graph, head.label, hops)) {
+  forEachReached(graph, head.label, hops, (v, ways) => {
     const k = keysOf(v, keys);
 
     if (k === undefined) {
-      continue;
+      return;
     }
 
     const entry = { v, k, ways };
@@ -271,7 +279,7 @@ const pageVertices = (
       heap[0] = entry;
       down();
     }
-  }
+  });
 
   heap.sort((a, b) => cmp(a.k, b.k));
 
