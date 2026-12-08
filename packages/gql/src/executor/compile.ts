@@ -23,6 +23,7 @@ import { bumpExecEpoch, withCompileScope } from './compile-state.js';
 import type { CLinear, Params, Plan, Row } from './core.js';
 import { checkLinearScope } from './core.js';
 import { compileLinear } from './rewrites.js';
+import { isWithColumnParam } from './with-column-param.js';
 
 // --- compile & execute -------------------------------------------------------
 
@@ -301,6 +302,11 @@ export const compile = <R extends Row = Row>(query: Query): Plan<R> => {
     // didn't bind is a programming error — throw before running, not a silent
     // empty result. (The Rust engine does the same in `positional`.)
     for (const name of names) {
+      // Item 3604: an internal `WITH`-column parameter is the engine's to supply, at run time.
+      if (isWithColumnParam(name)) {
+        continue;
+      }
+
       const present = Object.hasOwn(params, name);
       const value = present ? params[name] : undefined;
 

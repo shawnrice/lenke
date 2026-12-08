@@ -134151,6 +134151,77 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3604: SHIPPED (~2.2-4x, MEMORY 500k -> ~400 objects, TS GQL; census cE opened, rows cE13 / cEz3 / cEz4) — `MATCH … WITH <global aggregates> [WHERE …] MATCH … WHERE <reads the columns> RETURN …`. A `WITH` whose every item is an aggregate, with no group key, yields EXACTLY ONE row, so its columns are constants for the rest of the query. `withSuffixOf` (`rewrites.ts`) compiles the suffix with each column read as an internal parameter (`withColumnParam`, NUL-led, `with-column-param.ts`), and `runLinearClauses` runs it on the fast paths with the prefix row (item 2977's `withPrefix`) merged into the params (`withSuffixRows`). Before, the suffix ran on the general clause loop, one binding at a time. The query's eager parameter validation skips the internal names (`compile.ts`); the engine supplies them. In the cE family process:
+
+| Row                                                                             | PRE                         | POST            |
+| ------------------------------------------------------------------------------- | --------------------------- | --------------- |
+| cE13 `MATCH (n:P) WITH avg(n.n) AS m MATCH (x:Q) WHERE x.n > m RETURN count(*)` | 42.1-43.3 ms (500k objects) | 19.5 (~400)     |
+| cEz3 `… WITH sum(n.n) AS m … WHERE x.n * 100000 > m …`                          | 38.3-41.4 (267k)            | 21.2-22.8 (406) |
+| cEz4 `… WITH count(*) AS m … WHERE x.n > m …`                                   | 20.9-24.2 (200k)            | 5.3-5.8 (383)   |
+
+The new cost is the prefix's aggregate plus the fused suffix count.
+
+DECLINED:
+
+- a `WITH` with a group key, a non-aggregate item, DISTINCT, a sort or a page;
+- a suffix other than one `MATCH` and a `RETURN`;
+- a column bound by the suffix pattern;
+- a column read anywhere but the `MATCH`'s clause `WHERE` (a `RETURN` naming it names its output by it);
+- a read `substituteVarsDeep` cannot reach.
+
+A `WITH … WHERE` that rejects the row (zero rows) falls back to the general loop at run time.
+
+### THE FIRST ORACLE WAS VACUOUS, AND HOW THAT SHOWED
+
+The first draft inserted `WITH x` before the `RETURN` as the declining oracle. A rewrite pass FOLDS that trivial `WITH`
+away, so the oracle compiled to the same shape and took THE SAME ROUTE. All 14 tests were green, and every mutant
+survived, including the runtime row-count guard, whose mutant RAISED a `TypeError` on both sides of the comparison. A
+by-hand mutant plus a print of both sides found it. The oracle now shares nothing with the route: it runs the prefix
+alone, substitutes its row's values into the suffix as LITERALS, and uses `WHERE false` when the row is rejected. The
+lesson matches item 3592's: an oracle that is a SPELLING may be normalized into the thing it checks, so verify that it
+takes a different route.
+
+### TEETH (`with-suffix-params.test.ts`, 14 tests)
+
+Nine routed shapes, each against the literal oracle with the route (`withSuffixRunsForTest`):
+
+- `avg` / `sum` / `count` / two columns;
+- rows with a page;
+- a passing `WITH … WHERE`;
+- `collect` + `IN`;
+- an EMPTY label (`avg` -> null, `count` -> 0).
+
+Four declines: a rejected row, a `RETURN` reading the column, a pattern read, a grouped `WITH`. Plus a not-vacuous test.
+
+| Mutant                                                                                                                                         | Failures               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| the runtime row-count check removed                                                                                                            | 1                      |
+| a wrong column value passed                                                                                                                    | 2                      |
+| a compile-time guard removed (non-aggregate items / pattern reads / RETURN reads / WHERE-must-read / post-substitution re-check / bound names) | 0: SURVIVE, documented |
+
+WHY THE COMPILE-TIME SURVIVORS STAND (item 1016's rule): removing any of them compiles a suffix that still names an
+unbound column. Every rung declines such a plan today, so the route counter does not move and the general loop answers.
+They stay as defence against a future rung that would read an unbound name as null. "The WHERE must read a column" is
+scope only: a suffix ignoring the one row is exact anyway.
+
+### CENSUS cE (18 rows, `gql-census-3234.ts`)
+
+- cE4 was MIS-SPECIFIED, and is corrected here. `RETURN n.n AS n ORDER BY n.n % 1000 …` lets the output alias shadow
+  the node variable, so the sort reads a property of a NUMBER, and the answer differs from the `AS x` spelling. The
+  143 ms measured a different question. Respelled `AS x` (cEy1-3), the pages read 19-32 ms on the fast route.
+- Whether a property read on a number should be a quiet null or an error is a conformance question, noted for a later
+  check.
+- OPEN: cE15 in-degree top-k, 48 ms / 267k objects.
+- The rest are fused.
+
+MEASURED in the cE family process, two rounds alternated, load ~3.3-3.9. The arm was asserted in Python on
+`withSuffixRows(linear, prefixed`. The PRE arm restored all four files and removed the new module. The controls were
+flat: cE3 13.0-13.2 -> 12.8-13.6; cEz1 (`RETURN avg`) 16.3-16.8 -> 16.8-17.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0 (`routes-fired.test.ts` lists `withSuffix`
+as a non-detector beside `withPrefix`); gremlin 11103 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native
+`bun test` 3060 / 0. No Rust change.
+
 ## Item 3603: SHIPPED (~1.45x and MEMORY 486k -> 670 objects on the target; TS Gremlin; census BHx2) — `V().<vertex gates>.values(k)`, where the gates include an existence filter (`where` / `and` / `not`), is ONE gated scan (`gatedNodeValues`, a new file `gated-node-values.ts`). Rows go through the values chain (last), and a residual (`sum`, `max`, `fold`, …) goes through `gatedValuesResidual`, last in the scan-residual chain, into `fusedProjectedResidual`. Before, only a lone `where(<one hop>)` had a scan (item 2025), so two gates or an `and` ran the traverser pipeline. Also, the bare one-type hop gate (`hopGateOf`, no gates) now tests the bucket SIZE instead of opening a `Set` iterator per vertex.
 
 REFUSED:

@@ -40,6 +40,69 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3604: census batch cE (WITH-piped aggregates, computed ORDER BY, CASE / string projections, NOT IN, IS NULL
+  // counts, two-hop grouping, OPTIONAL + coalesce, DISTINCT rows, hop pages, numeric functions).
+  ['cE1 IS NULL count', 'MATCH (n:P) WHERE n.k IS NULL RETURN count(*) AS c'],
+  ['cE2 NOT IN count', 'MATCH (n:P) WHERE NOT n.k IN [1, 2, 3] RETURN count(*) AS c'],
+  [
+    'cE3 WITH count then filter',
+    'MATCH (a:Q)-[:E]->(b) WITH a, count(b) AS d WHERE d > 7 RETURN count(*) AS c',
+  ],
+  [
+    'cE4 computed ORDER BY page',
+    'MATCH (n:P) RETURN n.n AS x ORDER BY n.n % 1000 DESC, n.n LIMIT 5',
+  ],
+  [
+    'cEy1 computed key DESC, alias x',
+    'MATCH (n:P) RETURN n.n AS x ORDER BY n.n % 1000 DESC LIMIT 5',
+  ],
+  ['cEy2 two prop keys, alias x', 'MATCH (n:P) RETURN n.n AS x ORDER BY n.k DESC, n.n LIMIT 5'],
+  [
+    'cEy3 computed then prop, alias x',
+    'MATCH (n:P) RETURN n.n AS x ORDER BY n.n % 1000 DESC, n.n LIMIT 5',
+  ],
+  [
+    'cE5 CASE projection grouped',
+    'MATCH (n:P) RETURN CASE WHEN n.k > 50 THEN 1 ELSE 0 END AS b, count(*) AS c',
+  ],
+  ['cE6 string prefix count', "MATCH (n:P) WHERE n.s STARTS WITH 'a' RETURN count(*) AS c"],
+  ['cE7 two-hop grouped count', 'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN c.k AS k, count(*) AS c'],
+  [
+    'cE8 OPTIONAL coalesce sum',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN sum(coalesce(b.n, 0)) AS s',
+  ],
+  ['cE9 DISTINCT rows count', 'MATCH (a:Q)-[:E]->(b) RETURN DISTINCT b.k AS k'],
+  ['cE10 hop LIMIT rows', 'MATCH (a:Q)-[:E]->(b) RETURN b.n AS n LIMIT 10'],
+  ['cE11 abs sum', 'MATCH (n:P) RETURN sum(abs(n.n - 100000)) AS s'],
+  ['cE12 grouped max', 'MATCH (n:P) RETURN n.k AS k, max(n.n) AS m'],
+  ['cEz1 label avg', 'MATCH (n:P) RETURN avg(n.n) AS m'],
+  ['cEz2 label sum', 'MATCH (n:P) RETURN sum(n.n) AS m'],
+  [
+    'cEz3 WITH sum then compare',
+    'MATCH (n:P) WITH sum(n.n) AS m MATCH (x:Q) WHERE x.n * 100000 > m RETURN count(*) AS c',
+  ],
+  [
+    'cEz4 WITH count then compare',
+    'MATCH (n:P) WITH count(*) AS m MATCH (x:Q) WHERE x.n > m RETURN count(*) AS c',
+  ],
+  [
+    'cE13 WITH avg then compare',
+    'MATCH (n:P) WITH avg(n.n) AS m MATCH (x:Q) WHERE x.n > m RETURN count(*) AS c',
+  ],
+  [
+    'cE14 hop sum by start',
+    'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, sum(b.n) AS s ORDER BY s DESC LIMIT 3',
+  ],
+  [
+    'cE15 in-degree top',
+    'MATCH (a)-[:E]->(b:Q) RETURN b.n AS n, count(a) AS d ORDER BY d DESC, n LIMIT 3',
+  ],
+  ['cE16 range filter count', 'MATCH (n:P) WHERE n.n >= 1000 AND n.n < 2000 RETURN count(*) AS c'],
+  [
+    'cE17 hop exists count',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:E]->(b) WHERE b.k = 3 } RETURN count(*) AS c',
+  ],
+  ['cE18 size of collect', 'MATCH (a:Q)-[:E]->(b) RETURN size(collect(b.n)) AS c'],
   // Item 3592: census batch cD (OPTIONAL / EXISTS / NOT EXISTS, joined MATCHes, labelled var-length, CASE in WHERE,
   // IN lists, UNION, two-hop count(DISTINCT), collect(DISTINCT), label grouping, WITH pipelines).
   ['cD1 OPTIONAL far count', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN count(b) AS c'],

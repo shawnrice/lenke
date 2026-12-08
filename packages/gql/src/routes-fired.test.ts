@@ -864,8 +864,9 @@ describe('every fast-path detector fires for its own shape', () => {
    * one query shape. So a new non-detector field has to be added here by hand — and the guard
    * failing is how you find out, which is what happened to item 1510's `writes`.
    */
-  // `withPrefix` (item 2977) is not a rung: it is a compiled PREFIX query whose own ladder is these detectors.
-  const NON_DETECTORS = new Set(['clauses', 'writes', 'withPrefix']);
+  // `withPrefix` (item 2977) is not a rung: it is a compiled PREFIX query whose own ladder is these detectors. Nor is
+  // `withSuffix` (item 3604): the compiled SUFFIX query, the same ladder again.
+  const NON_DETECTORS = new Set(['clauses', 'writes', 'withPrefix', 'withSuffix']);
 
   // Every one is covered by the table above. Asserted rather than claimed, so a
   // detector added later without a route case fails HERE instead of going unguarded.

@@ -37,6 +37,7 @@ import { applyProjection, projectedRows } from './projection.js';
 import { mapToArray, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, isEdge, isElement, isVertex } from './values.js';
+import { withColumnParam } from './with-column-param.js';
 
 export const evalProps = (
   props: readonly CProp[],
@@ -2290,6 +2291,42 @@ const withPrefixBindings = (
     : bindings.filter((b) => asTruth(where({ binding: b, params, graph })) === true);
 };
 
+let withSuffixRuns = 0;
+
+/** How many queries ran their `WITH` suffix on a fast path with the `WITH` row as parameters (item 3604). */
+export const withSuffixRunsForTest = (): number => withSuffixRuns;
+
+/**
+ * Item 3604: the suffix `withSuffixOf` compiled, run on the fast paths with the ONE `WITH` row's columns as parameters
+ * (`withColumnParam`). `undefined` when there is no compiled suffix, the `WITH … WHERE` rejected the row (zero rows: the
+ * general loop answers), or no rung answers the suffix.
+ */
+const withSuffixRows = (
+  linear: CLinear,
+  prefixed: Iterable<Binding>,
+  graph: Graph,
+  params: Params,
+): Row[] | undefined => {
+  const suffix = linear.withSuffix;
+  const rows = suffix === null ? [] : [...prefixed];
+
+  if (suffix === null || rows.length !== 1) {
+    return undefined;
+  }
+
+  const withParams: Record<string, unknown> = { ...params };
+
+  for (const [name, value] of rows[0]) {
+    withParams[withColumnParam(name)] = value;
+  }
+
+  const answered = fastPath(suffix, graph, withParams);
+
+  withSuffixRuns += answered === undefined ? 0 : 1;
+
+  return answered;
+};
+
 export const runLinearClauses = (
   linear: CLinear,
   graph: Graph,
@@ -2308,6 +2345,14 @@ export const runLinearClauses = (
     }
 
     prefixed = withPrefixBindings(linear, graph, params);
+
+    // Item 3604: an all-aggregate `WITH` row as parameters for the compiled suffix's fast paths.
+    const suffixed =
+      prefixed === undefined ? undefined : withSuffixRows(linear, prefixed, graph, params);
+
+    if (suffixed !== undefined) {
+      return suffixed;
+    }
   }
 
   // Bindings flow as a lazy stream; only barriers (mutations, aggregation,

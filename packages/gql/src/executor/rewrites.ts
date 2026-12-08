@@ -137,6 +137,7 @@ import {
   conjoin,
   flattenConjuncts,
   freePredicateVars,
+  patternBoundVars,
   substituteVarsDeep,
   hasSubquery,
 } from './expr-analysis.js';
@@ -225,6 +226,7 @@ import { propOf } from './values.js';
 import { detectVarLengthCount } from './var-length-count.js';
 import { detectVarLengthGroupedCount, detectVarLengthFarPage } from './var-length-grouped.js';
 import { detectVarLengthProjection } from './var-length-projection.js';
+import { withColumnParam } from './with-column-param.js';
 import { detectWithCount } from './with-count-histogram.js';
 import { withDistinctVarCount } from './with-distinct-var-count.js';
 import { inlineWithFilterCount } from './with-filter-count.js';
@@ -5066,6 +5068,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     groupedHopAggregate,
     writes: clauses.some((clause) => WRITE_CLAUSES.has(clause.kind)),
     withPrefix: withPrefixOf(linear, source),
+    withSuffix: withSuffixOf(linear, source),
   };
 };
 
@@ -5129,6 +5132,107 @@ const withPrefixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear |
   const [, ret] = prefix.clauses;
 
   return ret?.kind === 'return' && (ret.projection.aggregating || distinctValues) ? prefix : null;
+};
+
+/**
+ * Item 3604: `MATCH … WITH <global aggregates> MATCH … [WHERE …] RETURN …`. A `WITH` whose every item is an aggregate,
+ * with no group key, yields EXACTLY ONE row, so its columns are constants for the rest of the query: the suffix is
+ * compiled with each column read as a PARAMETER (`withColumnParam`), and `runLinearClauses` runs it on the fast
+ * paths with the prefix row merged into the params. The general loop ran the suffix once per binding: census cE13
+ * `MATCH (n:P) WITH avg(n.n) AS m MATCH (x:Q) WHERE x.n > m RETURN count(*)` read 49 ms / 500k objects.
+ *
+ * Declined, each because the substitution would no longer be the same query:
+ * - a `WITH` with a group key, a non-aggregate item, DISTINCT, a sort or a page (not exactly one row);
+ * - a suffix other than one `MATCH` then a `RETURN`;
+ * - a column name BOUND by the suffix's pattern (it would be shadowed);
+ * - a column read anywhere but the `MATCH`'s clause `WHERE`: a `RETURN` naming it names its OUTPUT column by it, and a
+ *   pattern-level read is left to the general path;
+ * - a read `substituteVarsDeep` does not reach (it leaves the name in place, and the re-check declines).
+ * A `WITH … WHERE` is honoured at run time: a rejected row falls back to the general loop.
+ */
+const withSuffixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear | null => {
+  const [, w, m2, r, ...more] = source;
+
+  if (
+    w?.kind !== 'with' ||
+    m2?.kind !== 'match' ||
+    m2.optional ||
+    r?.kind !== 'return' ||
+    more.length > 0
+  ) {
+    return null;
+  }
+
+  const { projection } = w;
+
+  if (
+    projection.star ||
+    projection.distinct ||
+    projection.groupBy !== undefined ||
+    projection.having !== undefined ||
+    (projection.orderBy?.length ?? 0) > 0 ||
+    projection.skip !== undefined ||
+    projection.limit !== undefined ||
+    !projection.items.every((item) => hasAggregate(item.expr))
+  ) {
+    return null;
+  }
+
+  const names = projection.items.map(
+    (item) => item.alias ?? (item.expr.kind === 'var' ? item.expr.name : undefined),
+  );
+
+  if (names.some((n) => n === undefined)) {
+    return null;
+  }
+
+  const columns = new Set(names as string[]);
+  const bound = new Set<string>();
+
+  for (const p of m2.patterns) {
+    patternBoundVars(p, bound);
+  }
+
+  const reads = (e: Expr | undefined): boolean =>
+    e !== undefined && [...freePredicateVars(e)].some((n) => columns.has(n));
+  const ret = r.projection;
+  const patternReads = m2.patterns.some(
+    (p) =>
+      (p.start.properties ?? []).some((q) => reads(q.value)) ||
+      reads(p.start.where) ||
+      p.segments.some(
+        (seg) =>
+          [...(seg.rel.properties ?? []), ...(seg.node.properties ?? [])].some((q) =>
+            reads(q.value),
+          ) ||
+          reads(seg.rel.where) ||
+          reads(seg.node.where),
+      ),
+  );
+
+  if (
+    [...columns].some((n) => bound.has(n)) ||
+    patternReads ||
+    ret.items.some((item) => reads(item.expr)) ||
+    (ret.orderBy ?? []).some((sort) => reads(sort.expr)) ||
+    (ret.groupBy ?? []).some((g) => reads(g)) ||
+    reads(ret.having) ||
+    m2.where === undefined ||
+    !reads(m2.where)
+  ) {
+    return null;
+  }
+
+  const substitution = new Map<string, Expr>(
+    [...columns].map((n) => [n, { kind: 'param', name: withColumnParam(n) }]),
+  );
+  const { expr: where } = substituteVarsDeep(m2.where, substitution);
+
+  if (reads(where)) {
+    return null;
+  }
+
+  return compileLinear({ ...linear, clauses: [{ ...m2, where }, r] });
 };
 
 // --- write clauses -----------------------------------------------------------

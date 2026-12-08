@@ -6012,6 +6012,11 @@ export type CLinear = {
    * when a rung answers, carries the rows into the clauses after the `WITH` as bindings.
    */
   withPrefix: CLinear | null;
+  /**
+   * Item 3604: after a `withPrefix` whose `WITH` is all global aggregates (exactly one row), the `MATCH … RETURN` suffix
+   * compiled with the `WITH` columns read as parameters (`withColumnParam`), or null.
+   */
+  withSuffix: CLinear | null;
 };
 /**
  * The names a trailing binder introduces and the CHEAP, TOTAL expressions behind them, or `null`
