@@ -340,6 +340,34 @@ const hopExistences = (step: Step): { hops: HopExistence[]; want: boolean } | un
 };
 
 /**
+ * Item 3598's fix in a sibling (item 3599): every existence check holds at `slot` (some table has a neighbour there, or
+ * none does, as `want` says), by index loops. The `checks.every(({ tables, want }) => tables.some((len) => …))` form it
+ * replaces captured the slot, so it built TWO closures per vertex: `not(out()).count()` allocated 400k `Function`s per
+ * run at 200,000 vertices, from the cached CSR, in a 4 ms query.
+ */
+const slotPassesChecks = (
+  checks: readonly { tables: readonly (readonly number[])[]; want: boolean }[],
+  slot: number,
+): boolean => {
+  // eslint-disable-next-line prefer-for-of -- a calling body: `for…of` would materialize `{ value, done }` per check
+  for (let c = 0; c < checks.length; c += 1) {
+    const { tables, want } = checks[c];
+    let any = false;
+
+    // eslint-disable-next-line prefer-for-of -- per slot, as above
+    for (let t = 0; t < tables.length && !any; t += 1) {
+      any = tables[t][slot] > 0;
+    }
+
+    if (any !== want) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
  * Item 3177: a chain of PLAIN hop existences over the cached CSR — one pass over the slots, a vertex passing when each
  * hop's slot in its table(s) is non-empty. The per-vertex closure path read each vertex's adjacency boxes per test
  * (`and(out(), in()).count()` 67-89 ms at 200,000 vertices). EXISTENCE is order- and duplicate-blind, so the tables'
@@ -395,10 +423,7 @@ const denseExistenceCount = (
   let total = 0;
 
   for (let v = 0; v < vtx.length; v += 1) {
-    if (
-      (label === undefined || vtx[v].labelSet.has(label)) &&
-      checks.every(({ tables, want }) => tables.some((len) => len[v] > 0) === want)
-    ) {
+    if ((label === undefined || vtx[v].labelSet.has(label)) && slotPassesChecks(checks, v)) {
       total += 1;
     }
   }

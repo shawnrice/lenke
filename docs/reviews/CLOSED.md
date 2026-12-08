@@ -134151,6 +134151,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3599: SHIPPED (~4.6x, MEMORY 600k -> 827 objects, TS Gremlin; census BFw2) — item 3598's fix in a sibling. `denseExistenceCount` (the zero-hop `not(<hop>)` / `where(<hop>)` count over the cached CSR degree tables) tested each slot with `checks.every(({ tables, want }) => tables.some((len) => len[v] > 0) === want)`. Both callbacks capture the slot, so every vertex built TWO closures, from the CACHED tables, on every run. `slotPassesChecks` does the same test with index loops. Census BFw2 `V().not(out(E)).count()`, in the BF family process: 4.7-4.9 ms -> 0.9-1.1 (600,829 -> 827 objects); the same count
+
+A standalone per-run probe separated garbage from retained objects (a forced GC before each snapshot). It showed
+400,095 `Function`s of GARBAGE per run from the second ask on, and none retained. That is what located this site rather
+than the CSR build, which the profile's frames pointed at.
+
+### TEETH
+
+The existing gremlin suite. The mutants ran over the WHOLE suite (11,049 tests), because the site is reached from
+several rungs.
+
+| Mutant                                          | Failures                                   |
+| ----------------------------------------------- | ------------------------------------------ |
+| `want` ignored (existence only)                 | 13 (items 3016 / 3177 / `not(<sub-plan>)`) |
+| only the first table (`both` loses its in-side) | 10 (items 3177 / 3380 / local)             |
+| only the first check                            | 6 (item 3177)                              |
+
+MEASURED in the BF family process, two rounds alternated, load ~2.7-2.9. The arm was asserted in Python on the new call
+`slotPassesChecks(checks, v)` (0 / 1), a string the comment does not quote: item 3598's lesson. The controls were flat:
+
+- BF9 38.8 / 39.9 -> 39.2 / 38.9;
+- BFw1 37.4 / 36.0 -> 36.3 / 38.4;
+- BFw3 32.3 / 32.3 -> 32.6 / 31.1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11049 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3598: SHIPPED, MEMORY (400k -> ~850 objects; ~1.3x; TS Gremlin; census BF9 and its `where` twin) — `vertexPasses` (item 3334's far-vertex test for existence checks) evaluated the `hasLabel` filters with `labelSets.every((ls) => hasAnyLabel(v.labelSet, ls))`. The callback captures `v`, so every vertex tested built a fresh closure and its context: 400k objects at 200,000 vertices. It is now an index loop, with the same all-of-any-of rule. In the BF family process:
 
 | Row                                      | PRE                            | POST            |
@@ -134160,8 +134187,8 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
 ### WHAT IS LEFT
 
-The ~35-39 ms is the CSR build and the slot walk. BFw2 `not(out()).count()` still allocates 600k objects, 400k of
-them `Function`s: a different site, the bare-existence form, not this test. OPEN.
+The ~35-39 ms is the CSR build and the slot walk. ~~BFw2 `not(out()).count()` still allocates 600k objects, 400k of
+them `Function`s: a different site, the bare-existence form, not this test. OPEN.~~ Item 3599: 827 objects.
 
 ### TEETH
 
