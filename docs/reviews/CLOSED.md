@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3653: SHIPPED (~1.3x, MEMORY 800k -> ~375 objects, TS GQL; census Q15, which item 3411 priced as "near the floor" on TIME without counting its objects) — a single-aggregate one-hop query whose argument reads the EDGE and is not a bare property (`sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END)`, `sum(e.w + b.n)`, `max(CASE …)`) rides `relBoundHopWalk`'s new values-only loop (`relBoundHopValues`, `rel-bound-values.ts`). `hopAggregate`'s `walkRows` reads only `row[VALUE_COL]` (item 3577's `shareRows`), and the unfiltered rel-bound walk built a row AND an env per edge through `projectRow` (2 objects an edge). Now one env serves the walk, the bare values go into the array, and the array is marked in `rawValueRows`; both `walkRows` consumers check the mark. A plain projection still gets rows. `relBoundHopWalk` moved to the new module whole (`hop-projection.ts`' code-line cap); a diff against the pristine function shows only the new branch.
+
+| Row                                                                            | PRE                               | POST                |
+| ------------------------------------------------------------------------------ | --------------------------------- | ------------------- |
+| Q15 `MATCH (a:Q)-[e:E]->(b) RETURN sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END)` | 131.3 / 129.9 ms, 800,369 objects | 101.4 / 100.8, ~375 |
+
+The same sum. PRICED ALONGSIDE (one warm source probe, census fixture), every non-bare edge argument paid the same 800,177 objects: `sum(e.w + 0)` 77.8 ms, `sum(e.w + b.n)` 144.1, `sum(CASE … THEN 1 …)` 98.4, `max(CASE …)` 129.9. A bare `sum(e.w)` (43.5 ms) and `count(*)` already allocated nothing.
+
+### TEETH (`hop-aggregate-values-only.test.ts`, 78 tests)
+
+The cases cover five aggregates (`sum` / `max` / `min` / `avg` / `count`) × five edge-reading arguments (a `CASE`, `e.w + b.n`, `e.w * 2`, `coalesce`, a null-yielding `CASE`) × three heads (`(a:Q)-[e:E]->`, `(a:P)<-[e:F]-`, a far label). Each is checked against a `WITH a, e, b, abs(1) AS one` oracle, with the route pinned by a spy on `rawValueRows.add`. The fixture has edges missing `w` and spread sources. Also covered: non-vacuity, a raising argument (`e.w + 'x'`) raising identically, and a plain projection still returning rows.
+
+| Mutant (full gql suite)                       | Failures      |
+| --------------------------------------------- | ------------- |
+| the array not marked                          | 78            |
+| the edge not re-bound per edge                | 59            |
+| the far label test dropped in the values loop | 17            |
+| `valuesOnly` admitted under a sort            | 0: EQUIVALENT |
+
+The fourth is equivalent today: the only `shareRows` caller (`hopAggregate`) builds a synthetic projection with no `ORDER BY`, so `sortedQuery` is false there. The guard stays because the mark would not survive `sorted(…)`'s reordering contract.
+
+MEASURED: Q15 / Q12 / ctl hop sum, each row in its own process, two rounds alternated, load ~1.3. The arm was asserted with `grep -c` on the `rel-bound-values.js` import (0 / 1). Controls: Q12 (the edge-FILTERED walk, untouched) 113.6 / 97.4 -> 101.5 / 102.1, noise; ctl hop sum 16.4 / 16.0 -> 15.4 / 16.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11429 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3652: PRICED, NOT TAKEN (TS GQL; census B11 `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.s) AS m`, 63 ms, 200,385 objects) — B11's census object count is NOT its cost, and its slot object is not a lever. On item 3271's ranked-string extremum fold (`string-extrema.ts`, `seedAggs` from `chain-fold-levels.ts`), one warm run in a source probe at the census fixture:
 
 | Query (warm, mean of 5)          | ms   | objects          |
@@ -145482,7 +145508,7 @@ An index on an unrelated key does not trigger the decline. Q11 read 20.9 ms with
     POST     17.1     17.5          14.7
 ```
 
-Also priced this tick and NOT taken: Q15 (`sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END)`, 131 ms). It is 1.25x its
+Also priced this tick and NOT taken: ~~Q15 (`sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END)`, 131 ms)~~ TAKEN at item 3653 (101 ms, 800k -> 375 objects: the time floor held, the objects were never counted). It is 1.25x its
 `WHERE` twin (105), and the edge property read alone (`sum(e.w)`) is 77. That is near the floor.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10377 / 0; gremlin 10220 / 0; `bun run fuzz` 57 / 0
