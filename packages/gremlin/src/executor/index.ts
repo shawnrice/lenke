@@ -69,6 +69,7 @@ import { edgeFilteredChainCount, optionalChainReduce } from './edge-filtered-cha
 import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
 import { edgeKeyGroupCount } from './edge-key-group-count.js';
 import { edgeLabelGroupCount } from './edge-label-group-count.js';
+import { edgeOrderPage } from './edge-order-page.js';
 import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
 import { edgeSourceReduce, edgeSourceTestCount, edgeStepReduce } from './edge-step-reduce.js';
 import {
@@ -4576,6 +4577,8 @@ const fusedHopChainGroupCount = (
     pickedCoalesceReduce(plan, graph) ??
     // Item 3632: a capped multi-key `order()` page over the vertex source, then `values(j)`.
     vertexOrderPage(plan, graph, ctx) ??
+    // Item 3670: its edge twin, a capped `order().by(k)` page over a bare `E()` with an optional far-end tail.
+    edgeOrderPage(plan, graph, ctx) ??
     // Item 3637: `values(k).math(expr).sum|mean|min|max()` over the starts, evaluated per value.
     mathValuesReduce(plan, graph) ??
     // Item 3638: `<one-label hop>.range(a, b)|limit(n).dedup().count()` over the starts, in walk order.
