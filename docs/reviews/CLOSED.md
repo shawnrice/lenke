@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3636: SHIPPED (~1.3x, MEMORY ~400-512k -> ~500 objects, TS Gremlin; census G2, from the refreshed sweep) — `groupCountShortcut` (`projection.ts`, the two-step `V()` / `E()` `.groupCount()` tally) took only a key `by`. `V().groupCount().by(label)`, which item 2968 normalizes to `by(T.label)`, ran the generic step: a traverser and a token evaluation per vertex. The shortcut now also takes a lone `by(T.label)` with no direction. It tallies `projectToken`'s label (`firstLabel(labels) ?? null`, never NO_VALUE) through the same `tallyGroupCount` / `groupCountResult` as the key arm, over `verticesById` / `edgesById` with `forEach`, in insertion order. A zero-hop `elementGroupCount` branch was tried first and never ran: the two-step plan stops at `fusedHopChainGroupCount`'s three-step floor. It was reverted. In the G family process, two rounds:
+
+| Row                               | PRE                             | POST             |
+| --------------------------------- | ------------------------------- | ---------------- |
+| G2 `V().groupCount().by(label())` | 27.9 / 34.0 ms, 400,894 objects | 22.7 / 24.6, 493 |
+
+Isolated: 15.4 ms / 511,211 -> 9.5 / 508. The same map: keys, order and counts.
+
+### TEETH (`group-count-by-label.test.ts`, 4 tests)
+
+The test covers `V()` with `by(T.label)` and `by(label())`, and `E()` with `by(T.label)`, against an `identity()`-after-source
+oracle (generic `groupCount`), compared as entry lists. The fixture has multi-label vertices, an unlabelled vertex (null
+key), two labels replaced after creation, and edges of two labels.
+
+| Mutant (full gremlin suite)         | Failures |
+| ----------------------------------- | -------- |
+| an unlabelled element dropped       | 6        |
+| the LAST label instead of the first | 2        |
+| `E()` reading the vertices          | 1        |
+
+MEASURED in the G family process, two rounds alternated, load ~4.7-5.1. The arm was asserted in Python on the item marker
+(0 / 1). The controls were flat: G1 53.4 / 57.6 -> 54.5 / 52.4; G3 28.8 / 28.5 -> 29.7 / 28.6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11585 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3635: SHIPPED, MEMORY (355k -> 145k objects; time NEUTRAL; TS Gremlin; census AW4) — item 3489's one-label bucket reads in `eachMember` and `memoizedSums`' `partialOf` (`group-edge-values.ts`) were written `for (const e of kind === 'in' ? [] : (v.adjFrom?.get(l) ?? []))`, and likewise for the in side. A one-sided hop evaluated a fresh `[]` literal for the ABSENT side on every call: ~210k arrays a run on AW4, one per walk step and per member partial. The absent side is now skipped (`undefined`, guarded). The present side reads the same bucket in the same order. No other file has the idiom: a search for `for (… of … ? [] :` finds none.
 
 | Row                                                              | PRE             | POST    |
