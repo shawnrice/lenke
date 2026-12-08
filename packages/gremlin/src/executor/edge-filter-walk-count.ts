@@ -116,6 +116,21 @@ const startEdgeCount = (
   const only = edge.kind !== 'bothE' && edge.labels.length === 1 ? edge.labels[0] : undefined;
   const direct = only !== undefined;
 
+  // Item 3608: the typed bucket is walked with `forEach` and ONE visitor, not `for…of`: an iterator per start vertex
+  // (census BF1 `outE(E).has(w, 2).inV().dedup().count()`: 200,000 `Set Iterator`s a run).
+  let from: Vertex | undefined;
+  const visit = (e: Edge): void => {
+    if (!allPass(tests, e)) {
+      return;
+    }
+
+    if (seen === undefined || distinctBy === undefined) {
+      total += 1;
+    } else {
+      seen.add(endpointOf(distinctBy, e, from!));
+    }
+  };
+
   for (const v of starts) {
     if (startTest !== undefined && !startTest(v)) {
       continue;
@@ -124,7 +139,13 @@ const startEdgeCount = (
     const bucket =
       only === undefined ? undefined : (edge.kind === 'outE' ? v.adjFrom : v.adjTo)?.get(only);
 
-    for (const e of bucket ?? (direct ? [] : adjacentEdges(edge.kind, graph, v, edge.labels))) {
+    if (direct) {
+      from = v;
+      bucket?.forEach(visit);
+      continue;
+    }
+
+    for (const e of adjacentEdges(edge.kind, graph, v, edge.labels)) {
       // Item 3567: a loop, not `tests.every((t) => t(e))`, which made an arrow and its scope per EDGE (BD2: 1.13M objects).
       if (!allPass(tests, e)) {
         continue;

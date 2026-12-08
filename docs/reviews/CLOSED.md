@@ -134151,6 +134151,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3608: SHIPPED, MEMORY (200k -> ~1k objects; speed flat; TS Gremlin; census BF1) — `startEdgeCount` (item 3265's edge-filter count, with item 3333's `dedup` over the endpoint) walked each start vertex's typed bucket with `for (const e of bucket)`, one `Set` iterator per start. The direct one-label case now walks it with `forEach` and ONE visitor, which reads the current start from a variable set per vertex (only `otherV` reads it). The multi-label / `bothE` case keeps the step's own iterator. Census BF1 `V().outE(E).has(w, 2).inV().dedup().count()`, in the BF family process: 200,987 objects -> 989; 162.8-165.6 ms -> 156.8-161.2; the same count
+
+### WHAT IS LEFT
+
+The time is the per-edge work: 1.6M edge tests and ~320k `Set.add`s for the distinct endpoints. Item 2016's flat edge
+array behind the second-ask policy (as items 3553 / 3591 used) is the next lever for an unlabelled, ungated start.
+OPEN.
+
+### TEETH
+
+The gremlin suite.
+
+| Mutant                                         | Failures |
+| ---------------------------------------------- | -------- |
+| the start vertex not updated per start (`??=`) | 3        |
+| the edge tests skipped                         | 58       |
+| the direct path skipped                        | 60       |
+
+MEASURED in the BF family process, two rounds alternated, load ~1.7-5.1. The arm was asserted in Python on
+`bucket?.forEach(visit);`. The controls were flat: BF13 51.8 / 52.1 -> 49.1 / 53.2; BF18 18.1 / 18.1 -> 17.9 / 18.0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11103 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3607: SHIPPED, MEMORY (~0.8M objects per 200,000 starts removed; speed NOT claimed; TS Gremlin; census BF11 / BFv1 and item 3217's M1-M2) — `localEdgeReduceOf`'s dense read (items 3076 / 3172) built, PER START VERTEX, an accumulator, a `take` callback closure and its scope. The per-vertex state now lives in the outer closure and is reset per vertex, and the two callbacks (`takeSum`, `takeShared`) are built ONCE. `dense` calls `take` synchronously and returns before the next vertex, so nothing outlives the call. The `{ value }` result stays fresh, because `localStep`'s memo map retains it. The min / max fallback still reads the SAME accumulator the dense call stepped, as before; the sum fallback gets a fresh one, as before.
 
 Objects per run, identical in both rounds:
@@ -134772,7 +134796,7 @@ OPEN, by objects:
 - ~~BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.~~ Item 3596: 12 ms, 564 objects.
 - ~~BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.~~ Item 3607: ~273k objects; time at item 3217's floor.
 - ~~BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.~~ Item 3598: 853 objects, ~38 ms.
-- BF1 `outE().has(w,2).inV().dedup().count()`: 180 ms, 200k `Set Iterator`s.
+- BF1 `outE().has(w,2).inV().dedup().count()`: 180 ms, ~~200k `Set Iterator`s~~ (item 3608: 989 objects; the time is open).
 
 The rest are fused.
 
