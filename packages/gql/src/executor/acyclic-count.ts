@@ -94,8 +94,8 @@ const budgetFor = (max: number, vertices: number, edges: number): number =>
  * adjacency hash at item 172). A `Set` per source would allocate |sources| of them for a walk that
  * is already the cheap arm.
  *
- * AND IT IS A `Set<number>` OF CSR SLOTS, not of `Vertex` objects: slots are small integers so
- * the set is monomorphic, and `order[slot]` recovers the vertex only where a predicate needs it.
+ * AND IT IS KEYED BY CSR SLOTS, not by `Vertex` objects: slots are small integers (a `Uint8Array` mark since
+ * item 3669), and `order[slot]` recovers the vertex only where a predicate needs it.
  */
 export const acyclicPerSourceCount = (graph: Graph, spec: AcyclicCountSpec): number | undefined => {
   const { types, min, max, inward, startName, passes, seedPasses } = spec;
@@ -105,7 +105,9 @@ export const acyclicPerSourceCount = (graph: Graph, spec: AcyclicCountSpec): num
     seeked ?? (startName === undefined ? order : [...(graph.verticesByLabel.get(startName) ?? [])]);
   const src = seedPasses === undefined ? unfiltered : unfiltered.filter((v) => seedPasses(v));
   const budget = budgetFor(max, order.length, nbr.length);
-  const seen = new Set<number>();
+  // Item 3669: the path's vertices as a MARK over the CSR slots, not a `Set<number>` (item 3668's finding in the TRAIL
+  // twin: a Set with an add and a delete per step rebuilds its backing store again and again).
+  const seen = new Uint8Array(order.length);
   let work = 0;
   let total = 0;
   let blown = false;
@@ -137,13 +139,13 @@ export const acyclicPerSourceCount = (graph: Graph, spec: AcyclicCountSpec): num
 
       // THE WHOLE RESTRICTION, and the reason no correction term is needed: a far end already on
       // the current path is not a candidate. A self-loop fails this against the vertex itself.
-      if (seen.has(w)) {
+      if (seen[w] === 1) {
         continue;
       }
 
-      seen.add(w);
+      seen[w] = 1;
       extend(w, len + 1);
-      seen.delete(w);
+      seen[w] = 0;
 
       if (blown) {
         return;
@@ -188,9 +190,10 @@ export const acyclicPerSourceCount = (graph: Graph, spec: AcyclicCountSpec): num
      */
     const slot = idx.get(s)!;
 
-    seen.clear();
-    seen.add(slot);
+    // A completed walk unmarks everything it marked, so only the source is set here (and a blown walk returns below).
+    seen[slot] = 1;
     extend(slot, 0);
+    seen[slot] = 0;
 
     if (blown) {
       return undefined;

@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3669: SHIPPED (~2.7-4.3x, MEMORY 351k / 636k -> ~390 objects, TS GQL; the ACYCLIC per-source count) — item 3668's finding, swept: the ACYCLIC per-source count (`acyclicPerSourceCount`, `acyclic-count.ts`, item 2002) kept the current path's vertices in a `Set<number>` of CSR slots, with an add and a delete for EVERY step. It is now a `Uint8Array` mark over `order.length`. Per source, a COMPLETED walk unmarks everything it marked, so `seen.clear(); seen.add(slot)` becomes marking the source, walking, and unmarking it. A blown walk returns the decline at once, exactly as before. A sweep for add-then-delete Sets across gql/src/executor and gremlin/src found only this one and the TRAIL twin item 3668 already took.
+
+| Row (source probe, one process per arm and round)                   | PRE                             | POST             |
+| ------------------------------------------------------------------- | ------------------------------- | ---------------- |
+| `MATCH ACYCLIC (a:Q WHERE a.k < 10)-[:E]->{1,3}(b) RETURN count(*)` | 64.5 / 68.1 ms, 350,881 objects | 24.6 / 24.8, 390 |
+| `MATCH ACYCLIC (a:Q WHERE a.k < 3)-[:E]->{1,4}(b) RETURN count(*)`  | 110.6 / 115.5, 635,946          | 40.1 / 26.8, 391 |
+| the TRAIL twin (item 3668's route, unchanged: the control)          | 28.1 / 26.8, 397                | 27.9 / 19.2, 397 |
+
+The same counts (1,519,770 and 2,747,306). There is no census row with ACYCLIC; the probe used the census fixture.
+
+TEETH: the existing suite. ACYCLIC var-length counts are pinned against the general path, including item 2005's zero-length case:
+
+| Mutant (full gql suite)         | Failures |
+| ------------------------------- | -------- |
+| a step's mark never cleared     | 7        |
+| the source never marked         | 5        |
+| the source's mark never cleared | 4        |
+
+MEASURED: the probe above, two rounds alternated, load ~2.9-3.3. The arm was asserted with `grep -c` on `const seen = new Uint8Array(order.length);` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3668: SHIPPED (~2.6-3x, MEMORY 688k -> 410 objects, TS GQL; census S8, picked from a fresh quiet-machine census) — the per-source TRAIL count (`perSourceTrailCount`, `var-length-count.ts`, item 1978's route for a seeded, selective var-length count) kept the trail's used edges in a `Set<number>`. The walk adds and deletes a slot for EVERY edge it steps over. That churn made the Set rebuild its backing store again and again: 688k `Cell Butterfly` stores over S8's 5,891 seeded sources. The used set is now a `Uint8Array` mark over the CSR's edge slots (`nbr.length`, allocated once per run). Membership is the same (a slot is an edge's position in `nbr`), with nothing allocated per step.
 
 | Row                                                                           | PRE                             | POST             |
