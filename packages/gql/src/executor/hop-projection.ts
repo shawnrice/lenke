@@ -42,6 +42,7 @@ import { plainNode, plainRel } from './hop-sides.js';
 import { EDGE_DRIVEN_MIN_COVERAGE, labelCoverage, vacuousLabel } from './labels.js';
 import { farEndSeeksNarrower, reversePath, reverseRawPath } from './matching.js';
 import { indexCandidates, seekedSeeds } from './matching.js';
+import { optionalStartPage } from './optional-start-page.js';
 import type { SortPlan } from './ordered-rows.js';
 import {
   outputColumnSorts,
@@ -2343,13 +2344,20 @@ export const detectOptionalOrderedProjection = (
     return null;
   }
 
-  return sortedRows(
-    detectOptionalHopProjection(
-      clauses.map((c, i) => (i === 2 ? withoutSortOrWindow(c) : c)),
-      compiled.map((c, i) => (i === 2 ? withoutSortOrWindow(c) : c)),
-    ),
-    plan,
+  const strippedC = compiled.map((c, i) => (i === 2 ? withoutSortOrWindow(c) : c));
+  const base = detectOptionalHopProjection(
+    clauses.map((c, i) => (i === 2 ? withoutSortOrWindow(c) : c)),
+    strippedC,
   );
+  const [m, om] = clauses;
+  const [, , cret] = strippedC;
+  // Item 3656: a page keyed on START properties ranks the starts first (`optionalStartPage`), once the base gate held.
+  const paged =
+    base === null || cret.kind !== 'return'
+      ? null
+      : optionalStartPage(optionalHopShape(m, om, ret), m, ret, cret.projection, plan);
+
+  return paged ?? sortedRows(base, plan);
 };
 
 export const detectHopProjection = (

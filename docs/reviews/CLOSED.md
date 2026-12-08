@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3656: SHIPPED (~5-7x, MEMORY 200k -> ~400 objects, TS GQL; census cA14, item 3535's open "OPTIONAL page DESC" row) — an OPTIONAL-hop page whose every sort key is a START property (`MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.n AS n, b.n AS m ORDER BY n DESC LIMIT 5`) ranks the starts first and expands only the winners (`optionalStartPage`, new module `optional-start-page.ts`, asked from `detectOptionalOrderedProjection` once the base detector's gate held). Item 1849's rung built all 183,336 rows, sorted them, and kept five.
+
+WHY RANKING STARTS IS ENOUGH: every start yields at least one row (an unmatched OPTIONAL emits its null-filled row), one start's rows are contiguous in the walk, and they share the start's key. So under the stable column sort, the first `SKIP + LIMIT` rows come from the first `SKIP + LIMIT` starts ranked by (key, scan order). They are expanded in rank order and handed to the same `sortRowsByColumns`, so the rows, their order and the tie break are the full walk's. `outputColumnSorts` already refuses a window over a faulting item (item 610), so not projecting losers is unobservable. Declined to the full walk: a filtered or inline-constrained anchor, a hidden sort column, a parameterised page, a page over 64, and a key that reads anything but the start.
+
+| Row                              | PRE                             | POST             |
+| -------------------------------- | ------------------------------- | ---------------- |
+| cA14 `… ORDER BY n DESC LIMIT 5` | 71.0 / 71.5 ms, 200,384 objects | 10.0 / 14.4, 407 |
+| the ASC twin (warm source probe) | 58.8, 200,375                   | 2.1, 410         |
+
+The same rows.
+
+### TEETH (`optional-start-page.test.ts`, 14 tests)
+
+The cases are pages DESC / ASC / `SKIP` / `NULLS FIRST` / `NULLS LAST` / two keys / `LIMIT 40`, a deep `SKIP 14 LIMIT 3`, and the declined far-key and `LIMIT 70` shapes. Each is checked POSITIONALLY against a `WITH a, b, abs(1) AS one` oracle on a fixture with heavy key ties, NULL keys, starts with several F edges and starts with none. Three more pages run over an edge type with NO edges, so every start has exactly one row and the last ranked start's row is always inside the page. Non-vacuity covers a page cutting a tie group by distinct starts, null and matched rows in one page, and a start with two rows.
+
+| Mutant (full gql suite unless noted)                        | Failures                                                 |
+| ----------------------------------------------------------- | -------------------------------------------------------- |
+| an unmatched start emits no row                             | 8                                                        |
+| insertion passes an EQUAL start (scan-order tie break lost) | 6                                                        |
+| a far-reading key admitted                                  | 1                                                        |
+| the second sort key ignored                                 | 1                                                        |
+| a later TIE displaces the kept start                        | 0 at first; 2 after the one-row-a-start pages (new file) |
+| the cap ignores `SKIP`                                      | 0 at first; 1 after the deep-`SKIP` page (new file)      |
+
+Both late catches were test GAPS, closed in this item. A start with several rows filled the page before the last ranked start's row was reached, so the tie mutant was invisible. No page had a `SKIP` deep enough for the starts to run out of rows.
+
+MEASURED: cA14 / cA12 / G7, each row in its own process, two rounds alternated, load ~1.9-2.1. The arm was asserted with `grep -c` on `optionalStartPage(optionalHopShape` (0 / 1). G7 (OPTIONAL count) was flat at 10.1 / 10.9 -> 10.1 / 10.6.
+
+THE cA12 CONTROL IS NOT RESOLVED, AND IS RECORDED AS SUCH. cA12 (`b.n, count(*) ORDER BY c DESC, n LIMIT 5`, a non-OPTIONAL grouped page) never reaches this code. It read 39.4 / 35.3 -> 63.3 / 43.1 in the sweep. Re-run isolated, three rounds of three per arm, alternated, load rising 2.2 -> 3.2:
+
+```text
+    PRE   36.6 39.3 38.8 | 39.9 35.8 36.1 | 40.0 42.2 45.4
+    POST  40.8 38.3 42.9 | 44.7 36.1 49.9 | 45.1 48.3 49.2
+```
+
+The minimums overlap (35.8 against 36.1), and both arms rise with the load. The medians lean ~10% against POST. That is inside this row's noise and the shape of item 2959's executor-edit perturbation (`executor-edits-perturb`); it is not shown to be a regression, and not shown not to be.
+
+ALSO SWEPT (item 3655's follow-up): the compiled-expression arms in core.ts for per-call `map` / `filter` / `every` / `some`
+closures. None worth taking: a list literal allocates its result array anyway, `graphPred` (IS DIRECTED, ALL_DIFFERENT, ...)
+is rare, and the aggregate arms run per GROUP, not per row.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11698 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3655: SHIPPED (~1.1-1.3x, MEMORY ~495k -> ~71k objects, TS GQL; census S11, and every `||`) — the compiled `||` (`compileConcat`, new module `concat-expr.ts`; core.ts' line cap) checks its operands with plain loops, and the two-operand form uses no array at all. The closure did `parts.map(p => p(env))`, `vals.filter(…)` and two `every(…)` PER CALL: two arrays, three functions and a lexical scope per evaluation. Every operand is still evaluated, in order, before the homogeneity check, so a raising operand raises first. The check reads every non-null operand, as the old `filter` + `every` pair did: all strings or all lists, else a data exception even beside a NULL; then a NULL makes the result NULL (`concatStep`).
 
 | Row                                                                           | PRE                                                             | POST                                     |
@@ -138988,7 +139032,7 @@ it returns, so skipping a loser's projection is unobservable. The gate stays as 
 | cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | ~~OPEN~~ TAKEN item 3538                |
 | cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | ~~OPEN~~ TAKEN item 3540                |
 | cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | ~~OPEN~~ TAKEN item 3545 (550k -> 200k) |
-| cA14 OPTIONAL page DESC                               | 64       | 200k                                       |                                         |
+| cA14 OPTIONAL page DESC                               | 64       | 200k                                       | TAKEN item 3656 (200k -> 407)           |
 | cA12 `b.n, count(*) ORDER BY c DESC, n LIMIT 5`       | 42       | 492k                                       |                                         |
 | cA18 / cA19 EXISTS / COUNT pages                      | 15       | 134k (`JSLexicalEnvironment` ×2 per start) | ~~OPEN~~ TAKEN item 3547                |
 | the rest                                              | under 47 | under 2k                                   |                                         |
