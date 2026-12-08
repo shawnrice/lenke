@@ -134151,6 +134151,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3662: SHIPPED (~1.25x, MEMORY 334k -> 67k objects on census G4; 334k -> 415 with a filtered start, TS GQL) — item 3661's `seedsPassing` moves to a shared module (`seed-filter.ts`, seed gate optional) and replaces the two other seed filters of the same `[...seedVertices(…)].filter((v) => matchNode(new Map(), cstart, v, …) !== null)` shape. A grep for `matchNode(new Map()` found exactly these two:
+
+- `trail-sum.ts`' `levelSum` (item 3190's `MATCH (a…)-[:T]->{lo,hi}(b[:L]) RETURN sum(b.k)`);
+- `edge-exists-distinct.ts`' `startsOf`, its non-plain arm, which also ran `matchesLabel` before `matchNode`: the same test twice, now once.
+
+| Row                                                                              | PRE (item 3661's state)         | POST                |
+| -------------------------------------------------------------------------------- | ------------------------------- | ------------------- |
+| G4 `MATCH (a:Q)-[:E]->{1,2}(b) RETURN sum(b.n)`                                  | 38.5 / 40.3 ms, 333,740 objects | 31.1 / 32.6, 67,069 |
+| `MATCH (a:Q WHERE a.n < 600)-[:F]->{1,2}(z) RETURN sum(z.n)` (warm source probe) | 26.3, 333,753                   | 19.4, 415           |
+
+The same sums. G4 keeps 67k objects outside the seed filter, the same residue as item 3661's bU10. The edge-exists-distinct arm is reached only by a non-plain start under its own shape, and was not priced separately. Its answers are pinned below.
+
+### TEETH (`reach-seed-binding.test.ts`, +13 tests, 29 in all)
+
+Item 3661's seven start spellings (including the arithmetic inline `WHERE` that reads the binding) under the level sum (`-[:F]->{1,2}(b) RETURN sum(b.n)`) and the edge-exists DISTINCT (`-[r:E]->(b) WHERE r.w > 2 RETURN count(DISTINCT a)`, skipped for the anonymous start). Each is checked against a `WITH …, abs(1) AS one` oracle. The fixture's edges gained a `w` so the edge filter discriminates.
+
+| Mutant (full gql suite)                         | Failures |
+| ----------------------------------------------- | -------- |
+| the inline predicate dropped                    | 19       |
+| the start variable never written to the binding | 3        |
+| the seed gate dropped                           | 3        |
+
+MEASURED: G4 / N1 / ctl hop count, each row in its own process, two rounds alternated, load ~1.7-1.9. The arm was asserted with `grep -c` on `seedsPassing(graph, cstart, params)` in trail-sum.ts (0 / 1). Controls flat: N1 (item 3661's route, the same code in both arms) 13.6 / 13.3 -> 14.3 / 15.1; ctl hop count 11.0 / 10.7 -> 10.1 / 10.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11765 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3661: SHIPPED (~1.4x, MEMORY 333k -> ~420 objects, TS GQL; census N1 / M15 / bU10, the var-length DISTINCT family) — the reach rung (`runReach`, `reachability.ts`) filters its seeds through ONE reused binding (`seedsPassing`). It called `matchNode(new Map(), cstart, v, …)` per candidate seed, allocating an empty binding to pass in, then `withBinding`'s copy of it, plus the env inside `satisfies`. That was ~133k `Map`s and ~133k objects at 66,667 `Q` candidates, whether 600 starts passed (N1) or 6. With an EMPTY incoming binding, `matchNode` is:
 
 - the label test;

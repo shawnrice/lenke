@@ -25,7 +25,6 @@ import type { Graph, Vertex } from '@lenke/core';
 import type { Clause } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { relTypeNames } from './adjacency.js';
-import { matchNode } from './bindings.js';
 import { detectChainMultiFarFold } from './chain-multi-far-fold.js';
 import { onePatternMatchReturn } from './clause-shape.js';
 import type { CClause } from './core.js';
@@ -33,8 +32,8 @@ import { csrFor } from './csr-cache.js';
 import { detectEdgeExistsDistinct } from './edge-exists-distinct.js';
 import { detectEdgePairEqualCount } from './edge-pair-equal-count.js';
 import type { RowsFn } from './hop-projection.js';
-import { seedVertices } from './matching.js';
 import { isAcyclicMode, needsGeneralMatcher } from './reachability.js';
+import { seedsPassing } from './seed-filter.js';
 import { propOf } from './values.js';
 
 const LIMIT = Number.MAX_SAFE_INTEGER;
@@ -157,9 +156,7 @@ type Spec = {
 
 const levelSum = (graph: Graph, params: Parameters<RowsFn>[1], spec: Spec): ReturnType<RowsFn> => {
   const { cstart, types, out, lo, hi, bLabel, key, name } = spec;
-  const seeds = [...seedVertices(graph, cstart, new Map(), params)].filter(
-    (v) => matchNode(new Map(), cstart, v, params, graph) !== null,
-  );
+  const seeds = seedsPassing(graph, cstart, params);
   const { order, idx, off, nbr } = csrFor(graph, !out, types);
   const n = order.length;
   const val = new Float64Array(n);

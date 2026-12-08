@@ -15,17 +15,16 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Clause, Expr } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
-import { matchNode } from './bindings.js';
 import { onePatternMatchReturn } from './clause-shape.js';
 import type { CClause, EvalEnv, Params } from './core.js';
 import { compileExpr } from './core.js';
 import { csrIfWarm } from './csr-cache.js';
 import { freePredicateVars, truthCannotRaise } from './expr-analysis.js';
 import type { RowsFn } from './hop-projection.js';
-import { seedVertices } from './matching.js';
 import { compareTruth } from './predicates.js';
 import { needsGeneralMatcher } from './reachability.js';
 import { COMPARE } from './scalars.js';
+import { seedsPassing } from './seed-filter.js';
 import { propOf } from './values.js';
 
 type Shape = NonNullable<ReturnType<typeof onePatternMatchReturn>>;
@@ -282,9 +281,8 @@ const startsOf = (
     return graph.verticesByLabel.get(label.name) ?? [];
   }
 
-  return [...seedVertices(graph, cstart, new Map(), params)].filter(
-    (v) => matchesLabel(v, label) && matchNode(new Map(), cstart, v, params, graph) !== null,
-  );
+  // Item 3662: `matchNode` tests the label itself, so the extra `matchesLabel` here was the same test twice.
+  return seedsPassing(graph, cstart, params);
 };
 
 type Segmented = NonNullable<ReturnType<typeof segmentOf>>;

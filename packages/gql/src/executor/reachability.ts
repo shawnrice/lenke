@@ -34,11 +34,10 @@ import type { CClause, CNode, CReturnItem, CompiledExpr, EvalEnv, Params, Row } 
 import type { CsrTables } from './csr-cache.js';
 import { csrAskedBefore, csrFor, csrIsBuilt } from './csr-cache.js';
 import { freePredicateVars, hasSubquery } from './expr-analysis.js';
-import { seedVertices } from './matching.js';
 import { sortRowsByColumns } from './ordered-rows.js';
 import type { ColSort } from './ordered-rows.js';
-import { satisfies } from './predicates.js';
 import { resolveCount, valueInterner, valueKey } from './rows.js';
+import { seedsPassing } from './seed-filter.js';
 import type { ReachFn } from './shortcuts.js';
 import { refsOnlyVar, sameGroupingExpr } from './shortcuts.js';
 import { isNullish, propOf } from './values.js';
@@ -512,36 +511,6 @@ const trailReached = (
   }
 
   return minZero ? withZeroLength(reached, seeds, answer, idx) : reached;
-};
-
-/**
- * Item 3661: the seeds `matchNode` admits, through ONE reused binding. Per candidate it allocated an empty binding to
- * pass in and `withBinding`'s copy of it, both thrown away: census N1 `MATCH (a:Q WHERE a.n < 600)-[:E]->{1,3}(b) RETURN
- * count(DISTINCT b)` built 133k `Map`s whether 600 starts passed or 6. With an EMPTY incoming binding, `matchNode` is the
- * label test, a `consistent` check that always passes, and `satisfies` over a binding holding only the start variable,
- * which is what this writes into the reused map before the same `satisfies` call. Nothing retains the binding past it.
- */
-const seedsPassing = (
-  graph: Graph,
-  cstart: CNode,
-  params: Params,
-  seedGate: (v: Vertex) => boolean,
-): Vertex[] => {
-  const binding = new Map<string, unknown>();
-  const { variable, label, pred } = cstart;
-  const seeds: Vertex[] = [];
-
-  for (const v of seedVertices(graph, cstart, new Map(), params)) {
-    if (variable !== undefined) {
-      binding.set(variable, v);
-    }
-
-    if (matchesLabel(v, label) && satisfies(v, pred, binding, params, graph) && seedGate(v)) {
-      seeds.push(v);
-    }
-  }
-
-  return seeds;
 };
 
 /** `->*` also admits the zero-length path — the seeds themselves, if not already reached. */

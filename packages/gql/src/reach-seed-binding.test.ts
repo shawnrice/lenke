@@ -31,7 +31,7 @@ for (let e = 0; e < 150; e += 1) {
     from: g.getVertexById(`v${e % 60}`)!,
     to: g.getVertexById(`v${(e * 7 + Math.floor(e / 60) * 13 + 1) % 60}`)!,
     labels: [e % 5 === 0 ? 'F' : 'E'],
-    properties: {},
+    properties: { w: e % 6 },
   });
 }
 
@@ -69,6 +69,33 @@ describe('reach seeds through one reused binding (item 3661)', () => {
           query(
             g,
             `MATCH ${start}-[:E]->{1,3}(b) WITH b, abs(1) AS one RETURN ${ret} AS c`,
+            params,
+          ),
+        );
+      });
+    }
+  }
+
+  // Item 3662: the same seed filter, shared by the level-sum (`trail-sum.ts`) and the edge-exists DISTINCT
+  // (`edge-exists-distinct.ts`) rungs.
+  for (const start of STARTS) {
+    for (const [body, ret] of [
+      ['-[:F]->{1,2}(b)', 'sum(b.n)'],
+      ['-[r:E]->(b) WHERE r.w > 2', 'count(DISTINCT a)'],
+    ] as const) {
+      if (start === '(:Q)' && ret.includes('a)')) {
+        continue;
+      }
+
+      const text = `MATCH ${start}${body} RETURN ${ret} AS c`;
+
+      test(text, () => {
+        const params = { p: 30 };
+
+        expect(query(g, text, params)).toEqual(
+          query(
+            g,
+            `MATCH ${start}${body} WITH ${ret.includes('(b') ? 'b' : 'a'}, abs(1) AS one RETURN ${ret} AS c`,
             params,
           ),
         );
