@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3668: SHIPPED (~2.6-3x, MEMORY 688k -> 410 objects, TS GQL; census S8, picked from a fresh quiet-machine census) — the per-source TRAIL count (`perSourceTrailCount`, `var-length-count.ts`, item 1978's route for a seeded, selective var-length count) kept the trail's used edges in a `Set<number>`. The walk adds and deletes a slot for EVERY edge it steps over. That churn made the Set rebuild its backing store again and again: 688k `Cell Butterfly` stores over S8's 5,891 seeded sources. The used set is now a `Uint8Array` mark over the CSR's edge slots (`nbr.length`, allocated once per run). Membership is the same (a slot is an edge's position in `nbr`), with nothing allocated per step.
+
+| Row                                                                           | PRE                             | POST             |
+| ----------------------------------------------------------------------------- | ------------------------------- | ---------------- |
+| S8 `MATCH p = (a:Q WHERE a.k < 10)-[:E]->{1,3}(b) RETURN sum(path_length(p))` | 81.1 / 67.9 ms, 688,293 objects | 26.5 / 24.9, 410 |
+| its `count(*)` twin (warm source probe; the same route)                       | 688k                            | 24.1 ms, 409     |
+
+The same sum (4,276,621). The route was found by instrumenting `src.length`: 5,891 of 66,667 `Q` starts passed `a.k < 10`, admitting the per-source arm, and the unfiltered twin (`MATCH p = (a:Q)-…`) allocated nothing.
+
+FROM THE FRESH CENSUS (`gql-census-full-3668.log`, 642 rows, load ~2-3.5), the slowest rows were all already CLOSED:
+
+- R11 (linearity refuted, item 3423);
+- bZ6 (item 3529, bimodal);
+- bW20 (item 3461's level);
+- I10 (item 3655's addendum);
+- G9 / Q7 (items 3295 / 3317);
+- bY7 (the layout floor).
+
+That set is the edge-property-read floor.
+
+TEETH: the existing suite. TRAIL var-length counts are pinned against the general path across many fixtures:
+
+| Mutant (full gql suite)                     | Failures |
+| ------------------------------------------- | -------- |
+| the mark never cleared on backtrack         | 18       |
+| the mark never tested (a walk, not a trail) | 15       |
+
+MEASURED: S8 / N1 / G4, each row in its own process, two rounds alternated, load ~2.0-2.6. The arm was asserted with `grep -c` on `const used = new Uint8Array(nbr.length);` (0 / 1). Controls flat: N1 12.0 / 11.5 -> 12.6 / 11.8; G4 32.4 / 33.0 -> 31.0 / 30.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3667: SHIPPED (MEMORY -200k objects on census cEg2, time within noise, TS GQL) — the grouping path's streaming fold (`stepFolded`, `projection.ts`; the `min` / `max` / `count` folds of item 377, buffered `sum` / `avg` per item 2888) built ONE env per binding (item 3606 had already cut it from one per aggregate). It now takes the caller's run-level env, `buildGroups`' `keyEnv` (item 3665), which is already pointed at the binding before the key is read. `stepFolded` has that one caller.
 
 | Row                                                                                    | PRE (item 3666's state)           | POST                   |

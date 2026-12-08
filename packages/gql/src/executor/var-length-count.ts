@@ -692,7 +692,11 @@ const perSourceTrailCount = (
   const { min, max, passes } = spec;
   const weighed = spec.byLength === true;
   const holds = slotPasses(order, spec);
-  const used = new Set<number>();
+  // Item 3668: the trail's used edges as a MARK over the CSR slots, not a `Set<number>`. The walk adds and deletes a slot
+  // per edge it steps over, and that churn made the Set rebuild its backing store again and again: census S8
+  // `MATCH p = (a:Q WHERE a.k < 10)-[:E]->{1,3}(b) RETURN sum(path_length(p))` built ~688k stores over 5,891 sources.
+  // A slot is an edge position in `nbr`, so the mark is the same membership test with nothing allocated per step.
+  const used = new Uint8Array(nbr.length);
   let work = 0;
   let total = 0;
   let blown = false;
@@ -721,13 +725,13 @@ const perSourceTrailCount = (
     }
 
     for (let k = off[v]; k < end; k += 1) {
-      if (used.has(k)) {
+      if (used[k] === 1) {
         continue;
       }
 
-      used.add(k);
+      used[k] = 1;
       extend(nbr[k], len + 1);
-      used.delete(k);
+      used[k] = 0;
 
       if (blown) {
         return;
