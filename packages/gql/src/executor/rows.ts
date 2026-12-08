@@ -400,10 +400,61 @@ export const objectKeyInterner = (): ((v: unknown) => unknown) => {
   // and no `valueKey` string nor `Symbol` is built per distinct element. Grouping by the far VERTEX
   // (`RETURN b, count(*)`, 164k groups) spent 57% of its 93 ms building those.
   const byId = new Map<string, object>();
+  // Item 3647: a ONE-element list holding a STRING (a single-label `labels(b)`) keyed by that string, so its
+  // `valueKey` (`[s<x>,]`, built from three intermediate strings) is computed once per distinct label, not per row.
+  // The symbol is the structural one (`objectKeys`), so every spelling of the same key still meets the same group.
+  const singleStrings = new Map<string, symbol>();
+  // And a TWO-string list (a two-label `labels(b)`, already sorted by `labels`) through a nested map: no string built.
+  const pairStrings = new Map<string, Map<string, symbol>>();
+  const structural = (v: readonly unknown[]): symbol => {
+    const k = valueKey(v);
+    let sym = objectKeys.get(k);
+
+    if (sym === undefined) {
+      sym = Symbol(k);
+      objectKeys.set(k, sym);
+    }
+
+    return sym;
+  };
 
   return (v) => {
     if (v === null || typeof v !== 'object') {
       return v;
+    }
+
+    if (Array.isArray(v) && v.length === 1 && typeof v[0] === 'string') {
+      let sym = singleStrings.get(v[0]);
+
+      if (sym === undefined) {
+        sym = structural(v);
+        singleStrings.set(v[0], sym);
+      }
+
+      return sym;
+    }
+
+    if (
+      Array.isArray(v) &&
+      v.length === 2 &&
+      typeof v[0] === 'string' &&
+      typeof v[1] === 'string'
+    ) {
+      let inner = pairStrings.get(v[0]);
+
+      if (inner === undefined) {
+        inner = new Map();
+        pairStrings.set(v[0], inner);
+      }
+
+      let sym = inner.get(v[1]);
+
+      if (sym === undefined) {
+        sym = structural(v);
+        inner.set(v[1], sym);
+      }
+
+      return sym;
     }
 
     if ('id' in v) {

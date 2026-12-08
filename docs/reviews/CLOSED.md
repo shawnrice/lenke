@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3647: SHIPPED (~1.3-1.6x, MEMORY 1.15-1.4M -> 330-400k objects, TS GQL; census G4 / G10 / R6, whose item 3429 priced the time "near floor" and left the strings) — `objectKeyInterner` (`rows.ts`) keyed a list group key through `valueKey`, which builds intermediate strings per row (`labels(b)` = `['P']` -> `sP`, `[sP,`, `[sP,]`). It now keys a ONE-string list through a string-keyed map, and a TWO-string list through a nested map (no string built at all). On a miss each path still computes `valueKey` and registers the STRUCTURAL symbol (`objectKeys`), so every spelling of the same key meets the same group.
+
+| Row                                                                | PRE                                               | POST                                  |
+| ------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------- |
+| G4 / G10 (`count(DISTINCT labels(b))`, `labels(b), count(*)`)      | 59.6 / 60.1 and 47.3 / 51.1 ms, 1,400,380 objects | 36.6 / 36.0 and 36.8 / 32.4, ~400,400 |
+| R6 `MATCH (a:Q)-[:E]->(b) RETURN labels(b) AS l, count(*)` (alone) | 40.4 / 41.1, 1,150,787                            | 33.1 / 29.1, 328,270                  |
+
+The same groups and counts. The remaining objects are `labels`' own per-call list (`[...labelSet].sort()`).
+
+### TEETH (`string-list-key-interner.test.ts`, 3 tests)
+
+The contract tested is the interner's own: two values share a key EXACTLY when their `valueKey`s are equal. It is
+checked over every ordered pair of a 23-value pool, each pair in a fresh interner, and over the whole pool in two arrival
+orders. The pool has one- and two-string lists, `['1']` against `[1]`, `['a', 'b']` against `['b', 'a']`, two DISTINCT
+`[['a']]` objects, the string `'[sa,]'`, an element, null and `[]`. A query groups `labels(b)` over one-, two- and
+three-label vertices: `labels` sorts, so `['P','Q']` and `['Q','P']` are one group.
+
+| Mutant (full gql suite)                      | Failures      |
+| -------------------------------------------- | ------------- |
+| the pair keyed by its first string only      | 2             |
+| the single path admitting non-strings        | 0: EQUIVALENT |
+| a fresh symbol instead of the structural one | 0: EQUIVALENT |
+
+- Admitting non-strings is equivalent because a miss falls through to `structural`, which finds the same `objectKeys`
+  symbol, so two distinct `[['a']]` objects still meet: only speed differs.
+- The fresh symbol is equivalent because the key `[s<x>,]` can only come from a one-element list of the string `x`,
+  and every such list takes the single path.
+
+AN EXISTING TEST FILE WAS OVERWRITTEN, AND RESTORED. The first draft was written to `object-key-interner.test.ts`, which
+item 3338 already owned. `git checkout` restored it, and this item's tests are in their own file. The Write tool's
+"updated" (not "created") is what showed it.
+
+MEASURED in the G family process plus R6 alone, two rounds alternated, load ~2.0-3.2. The arm was asserted in Python on
+`const pairStrings` (0 / 1). The control G5 (`size(collect(…))`) was flat: 171.9 / 172.4 -> 173.2 / 175.2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11294 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3646: SHIPPED (~1.7x, MEMORY 3.2M -> ~390 objects, TS GQL; census cB12, the cost item 3548 recorded: "its key `labels(e)[0]` builds a list per edge") — the compiled subscript `labels(x)[i]` (a literal integer `i >= 0`, `labels-index.ts`) reads a SINGLE-label element's cached `soleLabel` (`Vertex` / `Edge`): the label at `i = 0`, null past it. Before, `labels`' `[...labelSet].sort()` ran per call. Anything else runs the general closure: several labels (the SORTED list's order), none, a non-element argument, the function's own per-row checks. `labels(x)` is still compiled first, so the name and arity are validated as before. The call site in `core.ts` is the only edit there (the file is at its 3,000-line gate).
 
 | Row                                                             | PRE                                 | POST               |
