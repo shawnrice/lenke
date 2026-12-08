@@ -134151,6 +134151,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3655: SHIPPED (~1.1-1.3x, MEMORY ~495k -> ~71k objects, TS GQL; census S11, and every `||`) — the compiled `||` (`compileConcat`, new module `concat-expr.ts`; core.ts' line cap) checks its operands with plain loops, and the two-operand form uses no array at all. The closure did `parts.map(p => p(env))`, `vals.filter(…)` and two `every(…)` PER CALL: two arrays, three functions and a lexical scope per evaluation. Every operand is still evaluated, in order, before the homogeneity check, so a raising operand raises first. The check reads every non-null operand, as the old `filter` + `every` pair did: all strings or all lists, else a data exception even beside a NULL; then a NULL makes the result NULL (`concatStep`).
+
+| Row                                                                           | PRE                                                             | POST                                     |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
+| S11 `MATCH (a:Q)-[:E]->(b) WHERE a.k < 20 RETURN b.s \|\| '-' AS k, count(*)` | 33.4 / 33.7 ms, 495,509 objects (212k `Function`, 141k `Array`) | 30.5 / 27.7, 71,240 (the result strings) |
+
+The same groups. In a warm source probe, the unfiltered twin `RETURN b.s || '-' AS k, count(*)` went 40.1 -> 30.0 ms, with 491,775 functions -> only its 163,926 result strings. `upper(b.s)` on the same rung reads 32.1-33.2: `||` now costs what a scalar function does.
+
+### TEETH (`concat-operands.test.ts`, 246 tests)
+
+Every two-operand combination of seven operand kinds (two strings, two lists including empty, `null`, a number, a boolean) is covered, and every three-operand combination with a third of four kinds. All go through `query()` with parameters and are compared against the PRE-3655 algorithm restated in the test (`'raise'` for a data exception). Also covered: non-vacuity, with each outcome kind (string, list, null, raise on a number beside a null, raise on a string/list mix).
+
+| Mutant (full gql suite)                    | Failures |
+| ------------------------------------------ | -------- |
+| n-operand: a number admitted               | 97       |
+| n-operand: a string/list mix admitted      | 40       |
+| two-operand: a string + list pair admitted | 9        |
+| two-operand: a NULL skips the check        | 5        |
+
+MEASURED: S11 / S10 / ctl hop count, each row in its own process, two rounds alternated, load ~1.7-1.9. The arm was asserted with `grep -c` on `compileConcat(expr.items` (0 / 1). Controls flat: S10 17.7 / 15.7 -> 16.6 / 16.5; ctl hop count 11.1 / 10.5 -> 10.7 / 10.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11684 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3654: SHIPPED (~1.7x, MEMORY 412k -> 13.6k objects, TS GQL; census S3, item 3474's "a general-path `WITH … ORDER BY … LIMIT` over ~66k starts, unpriced") — `withPrefixOf` (item 2977's rung-answered `WITH` prefix) admits a SORTED PAGE of bare variables and property reads (`sortedPageOf`): `MATCH (a:Q) WITH a ORDER BY a.n DESC LIMIT 100 MATCH …`. Its rows are `MATCH … RETURN a ORDER BY a.n DESC LIMIT 100`'s rows in the same order, and the sorted-page rungs answer that from a bounded heap: 10.9 ms / 491 objects, against the general loop's binding per scanned vertex. A LIMIT is required, and a computed item declines. `sortReadsOnlyColumns` (item 3004) already ensured the sort reads only output columns.
 
 | Row                                                                                     | PRE                             | POST                |
