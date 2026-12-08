@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3598: SHIPPED, MEMORY (400k -> ~850 objects; ~1.3x; TS Gremlin; census BF9 and its `where` twin) — `vertexPasses` (item 3334's far-vertex test for existence checks) evaluated the `hasLabel` filters with `labelSets.every((ls) => hasAnyLabel(v.labelSet, ls))`. The callback captures `v`, so every vertex tested built a fresh closure and its context: 400k objects at 200,000 vertices. It is now an index loop, with the same all-of-any-of rule. In the BF family process:
+
+| Row                                      | PRE                            | POST            |
+| ---------------------------------------- | ------------------------------ | --------------- |
+| BF9 `not(out(E).hasLabel(Q)).count()`    | 49.7-51.4 ms (400,853 objects) | 38.0-39.1 (853) |
+| BFw1 `where(out(E).hasLabel(Q)).count()` | 50.5-51.4 (400,835)            | 35.2-35.9 (835) |
+
+### WHAT IS LEFT
+
+The ~35-39 ms is the CSR build and the slot walk. BFw2 `not(out()).count()` still allocates 600k objects, 400k of
+them `Function`s: a different site, the bare-existence form, not this test. OPEN.
+
+### TEETH
+
+The existing `existence-has-label.test.ts` (item 3334, 25 tests).
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the label sets ignored                   | 15       |
+| only the first label set                 | 3        |
+| any-of across the sets instead of all-of | 3        |
+
+MEASURED in the BF family process, two rounds alternated, load ~3.2-3.7. THE ARM ASSERTION WAS BLIND: it counted
+`labelSets.every(` and read 1 in both arms, because the new comment quotes the old code. The object counts (400,853
+against 853) are what show that the arms differed. Controls:
+
+- BFw2 `not(out())`: flat, 4.9 / 8.5 -> 4.8 / 4.9.
+- BFw3 `not(out().has(k,1))`, which never reaches the label loop: 28.9 / 29.0 -> 33.2 / 32.1. That is +12%, at this
+  machine's noise floor for one row in a family process, and recorded rather than explained.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11049 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3597: SHIPPED (~54x on the target, MEMORY 5.05M -> 621 objects, TS Gremlin; the `hasNot` SIBLING AUDIT after item 3596) — `VertexFilter` now includes `hasNot(k…)` as itself, and one `asVertexFilter` replaces the four inline `hasLabel ? step : asHasFilter(step)` conversions. `collectVertexFilters`, `hopChainShape` and the other start-filter collectors use it. One `passesVertexFilter` replaces the five inline filter tests, and `compileGates` gains the branch. A vertex passes `hasNot` when NONE of the keys is in its bag (`!hasSomeKey`), the generic step's own rule.
 
 The audit paired eight `has(k)` / `hasNot(k)` spellings (census BG1-BG8). Seven were already within noise of each other. BG1 was the cliff. In the BG family process:
@@ -134326,7 +134359,7 @@ OPEN, by objects:
 - ~~BF5 `coalesce(values(k), constant(-1)).groupCount()`: 35 ms, 2.7M objects.~~ Item 3595: 601k objects, ~16 ms.
 - ~~BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.~~ Item 3596: 12 ms, 564 objects.
 - BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.
-- BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.
+- ~~BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.~~ Item 3598: 853 objects, ~38 ms.
 - BF1 `outE().has(w,2).inV().dedup().count()`: 180 ms, 200k `Set Iterator`s.
 
 The rest are fused.

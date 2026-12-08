@@ -180,6 +180,12 @@ const rows: [string, () => unknown][] = [
     () => t(V(), hasLabel('Q'), values('n'), fold(), unfold(), count()),
   ],
   ['BF8 out().has(k,5).count()', () => t(V(), out('E'), has('k', 5), count())],
+  [
+    'BFw1 where(out().hasLabel(Q)).count()',
+    () => t(V(), where(t(out('E'), hasLabel('Q'))), count()),
+  ],
+  ['BFw2 not(out()).count()', () => t(V(), not(t(out('E'))), count())],
+  ['BFw3 not(out().has(k,1)).count()', () => t(V(), not(t(out('E'), has('k', 1))), count())],
   ['BF9 not(out().hasLabel(Q)).count()', () => t(V(), not(t(out('E'), hasLabel('Q'))), count())],
   ['BFx1 E().has(w,within(1,2)).count()', () => t(E(), has('w', within(1, 2)), count())],
   ['BFx2 E().inV().count()', () => t(E(), inV(), count())],

@@ -318,7 +318,20 @@ export const vertexPasses = (v: Vertex, check: HopHasExistence): boolean => {
     }
   }
 
-  return labelSets === undefined || labelSets.every((ls) => hasAnyLabel(v.labelSet, ls));
+  if (labelSets === undefined) {
+    return true;
+  }
+
+  // Item 3598: an index loop, not `labelSets.every((ls) => …)`, whose callback captured `v` and so was a fresh closure
+  // per vertex tested (`not(out().hasLabel(Q)).count()`: 400k objects at 200,000 vertices).
+  // eslint-disable-next-line prefer-for-of -- a calling body: `for…of` would materialize `{ value, done }` per set
+  for (let i = 0; i < labelSets.length; i += 1) {
+    if (!hasAnyLabel(v.labelSet, labelSets[i])) {
+      return false;
+    }
+  }
+
+  return true;
 };
 
 export const hopThenHasExistence = (plan: Plan): HopHasExistence | undefined => {
