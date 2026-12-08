@@ -11,6 +11,11 @@
  * `stepGroupReducer`'s `sum` / `mean` are `aggregateNumber`'s rules: a null skipped, `asNumber` (a non-number RAISES at
  * the same value), a left fold in arrival order (so a float sum keeps its bits), and no value answers null.
  *
+ * Item 3630: an outer `count()` too (census M1 `V().local(out(E).values(n).sum()).count()`, ~1M objects). The inner
+ * reduction emits exactly ONE value per start (null for an empty neighbourhood), so the count is the starts', and
+ * `stepGroupReducer('count')` counts every emitted value, a null included. Each start's reduction still RUNS, because an
+ * inner `sum` / `mean` raises on a non-number, and the pipeline would too.
+ *
  * ZERO HOPS ONLY, and the starts in the pipeline's order: the first-seen tie is observable (`-0` against `0`), and a
  * walk's arrival order is not a slot order. A `hasLabel(L)` start is seeded from the LABEL INDEX, as the pipeline seeds
  * it (this item's tie test failed on `verticesById` order when a vertex joined `L` after creation); gates are tested
@@ -38,7 +43,7 @@ export const localValueExtremumRunsForTest = (): number => localValueExtremumRun
 /* The visitor's state, set per call and read synchronously by `forEach` (item 3615's visitor). */
 let scanReduce: (value: unknown) => { value: unknown } | undefined = () => undefined;
 let scanTest: ((v: Vertex) => boolean) | undefined;
-let scanKind: 'min' | 'max' | 'sum' | 'mean' = 'max';
+let scanKind: 'min' | 'max' | 'sum' | 'mean' | 'count' = 'max';
 let scanAcc: GroupReducerAcc = newGroupReducerAcc();
 
 const visitStart = (v: Vertex): void => {
@@ -66,7 +71,8 @@ export const localValueExtremum = (
     (last?.kind !== 'max' &&
       last?.kind !== 'min' &&
       last?.kind !== 'sum' &&
-      last?.kind !== 'mean') ||
+      last?.kind !== 'mean' &&
+      last?.kind !== 'count') ||
     !bare(last)
   ) {
     return undefined;

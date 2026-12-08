@@ -134151,6 +134151,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3630: SHIPPED (~1.3x, MEMORY 810k -> 210k objects, TS Gremlin; census M1, whose TIME item 3217 priced at the read floor) — item 3626's `localValueExtremum` also takes an outer `count()`. The inner reduction emits exactly one value per start (null for an empty neighbourhood), and `stepGroupReducer('count')` counts every emitted value, a null included. Each start's reduction still RUNS, because an inner `sum` / `mean` raises on a non-number, as the pipeline does. In the M family process, two rounds:
+
+| Row                                            | PRE                             | POST                 |
+| ---------------------------------------------- | ------------------------------- | -------------------- |
+| M1 `V().local(out(E).values(n).sum()).count()` | 57.6 / 56.7 ms, 810,508 objects | 42.7 / 44.0, 210,429 |
+
+The same count. `local(<…>.count()).count()` is answered by an earlier rung, so the test asserts its route counter
+at 0.
+
+### TEETH
+
+`local-value-extremum.test.ts` runs an outer `count` for every case: 123 tests. One test checks that
+`local(out().values(n).sum()).count()` over a string value RAISES (asserted on the oracle) and that the rung raises
+identically.
+
+| Mutant (gremlin suite)            | Failures           |
+| --------------------------------- | ------------------ |
+| a count drops null results        | 21                 |
+| a count skips the inner reduction | 1 (the raise test) |
+
+MEASURED in the M family process, two rounds alternated, load ~2.6-2.9. The arm was asserted in Python on
+`last?.kind !== 'count'`. In-family, M2 read 52.7 / 52.3 -> 60.0 / 53.1 and M3 15.1 / 15.6 -> 18.8 / 28.7. Neither
+reaches this rung, since M3 takes `localDegreeRungs` earlier, so M3 was re-run ALONE, alternated three rounds: 13.1 /
+12.9 / 12.7 -> 13.8 / 13.8 / 12.9, inside its noise. The in-family 28.7 was a spike.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11478 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3629: SHIPPED (MEMORY 343k -> 77k objects, ~1.1x time, TS Gremlin; census AO6) — item 3626's `localValueExtremum` rung also takes an outer `sum` / `mean`. `stepGroupReducer`'s `sum` / `mean` follow `aggregateNumber`'s rules: a null is skipped, `asNumber` raises at the same non-number, the fold runs left in start order (so a float sum keeps its bits), and no value answers null. In the AO family process, two rounds:
 
 | Row                                                   | PRE                             | POST                |

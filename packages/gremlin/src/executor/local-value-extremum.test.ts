@@ -96,6 +96,8 @@ const OUTER: [string, () => Step][] = [
   // Item 3629: an outer sum / mean (a string inner result makes them RAISE, which must match).
   ['sum', () => sum()],
   ['mean', () => mean()],
+  // Item 3630: an outer count (one result per start, nulls included).
+  ['count', () => count()],
 ];
 
 const outcome = (run: () => unknown[]): unknown[] | string => {
@@ -135,13 +137,17 @@ describe('local(<hop>.values(k).<reducer>()).max|min|sum|mean() folded per start
     for (const [on, outer] of OUTER) {
       for (const [bn, body] of BODIES) {
         test(`${sn}.local(${bn}).${on}()`, () => {
-          // `local(<…>.count()).sum()` and `local(<…>.sum()).sum()` are item 3279's rewrite: answer-checked only.
+          // `local(<…>.count()).sum()` / `local(<…>.sum()).sum()` (item 3279's rewrite) and `local(<…>.count()).count()`
+          // are answered by earlier rungs: answer-checked only.
           check(
             mixed,
             start,
             body(),
             outer(),
-            on === 'sum' && /\.(count|sum)\(\)$/.test(bn) ? 0 : 1,
+            (on === 'sum' && /\.(count|sum)\(\)$/.test(bn)) ||
+              (on === 'count' && bn.endsWith('.count()'))
+              ? 0
+              : 1,
           );
         });
       }
@@ -153,7 +159,10 @@ describe('local(<hop>.values(k).<reducer>()).max|min|sum|mean() folded per start
             start,
             body(),
             outer(),
-            on === 'sum' && /\.(count|sum)\(\)$/.test(bn) ? 0 : 1,
+            (on === 'sum' && /\.(count|sum)\(\)$/.test(bn)) ||
+              (on === 'count' && bn.endsWith('.count()'))
+              ? 0
+              : 1,
           );
         });
       }
@@ -192,6 +201,23 @@ describe('local(<hop>.values(k).<reducer>()).max|min|sum|mean() folded per start
     for (const outer of [max, min]) {
       check(t, [hasLabel('Q')], [out('E'), values('n'), max()], outer());
     }
+  });
+
+  // Item 3630: the count must still run each start's reduction, because an inner sum over a string RAISES.
+  test('local(<…>.sum()).count() raises where the inner sum does', () => {
+    let raised = false;
+
+    try {
+      toArray(
+        traversal(V(), identity(), local(traversal(out(), values('n'), sum())), count()),
+        mixed,
+      );
+    } catch {
+      raised = true;
+    }
+
+    expect(raised).toBe(true);
+    check(mixed, [], [out(), values('n'), sum()], count(), 0);
   });
 
   test('an empty start set answers null, as the pipeline does', () => {
