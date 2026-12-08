@@ -134151,6 +134151,20 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3685: REFUTED, reverted (TS Gremlin; `valuesIsShortcut`'s `drain: () => [...walk()]`) — a sweep for item 3684's class (a GENERATOR spread into an array builds a `{ value, done }` result per element) found four `drain: () => [...walk()]` sites left in `node-values.ts`: `valuesTailShortcut`, `valuesIsShortcut`, `unindexedHasValuesShortcut` and `scanBagValuesResult`. Items 2319-2321 had turned their siblings into plain drain loops. A warm probe priced three of them, and only `V().values(n).is(gt(1000))` allocated (~132k objects for 199k rows). A sibling plain drain (`valuesIsDrain`) was written, with a parity test, and measured. It removes NOTHING:
+
+| Row (warm probe, one process per arm and round; dist rebuilt per arm)      | PRE                                       | POST                           |
+| -------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------ |
+| `values(n).is(gt(1000))`, the FIRST traversal of that shape in the process | 12.9 / 12.2 ms, 142,685 / 200,188 objects | 11.2 / 11.9, 140,129 / 200,188 |
+| the same shape again, a SECOND traversal object                            | 6.2 / 6.6, under 3k                       | 7.1 / 6.7, under 3k            |
+| `values(n).is(lt(150000))` (control)                                       | 5.6 / 5.7, under 3k                       | 6.0 / 5.6, under 3k            |
+
+The objects belong to the FIRST traversal of a shape in a process, in both arms: a one-time cost (plan building, JIT tier-up), not the drain's spread, which JSC evidently optimizes here. A second traversal of the identical shape allocates nothing either way. The census measures warm reruns of one traversal and never showed this row. The mutants agreed the change was inert where it mattered: an inverted drain test failed 3 tests, but dropping the general (`matches`) arm's predicate SURVIVED, because `within` is specialized too (item 3639) and never reaches it.
+
+So the remaining `[...walk()]` drains in `node-values.ts` are not a lever on this evidence. Price a site only with a per-row object count that survives a SECOND traversal of the shape. Items 2319-2321's wins were TIME (generator-protocol cost per row), which this row did not show either (6.2-6.6 against 6.7-7.1 ms).
+
+The change and its parity test were reverted. No code change ships. GATES (on the reverted tree): `bun run lint` 0; the run's gql 11787 / 0, gremlin 12175 / 0, `bun run fuzz` 57 / 0 and native 3060 / 0 were taken with the change in, and the revert restores `HEAD`'s code.
+
 ## Item 3684: SHIPPED, MEMORY (67,481 -> ~800 objects; ~1.25x read, ~1.1x of it shared by the control; TS Gremlin; census AY1, and `hasLabel(Q).out().out().count()` itself) — item 3488 rewrites census AY1 `hasLabel(Q).out().out().path().by(n).count(local).sum()` to `(hops + 1) · <the chain>.count()`. So its per-start object was the FILTERED chain count's (`hopChainCount`, `count-shortcut.ts`). Its starts were a generator, `survivors`, and both callers materialized it (`[...survivors()]`, `Array.from(survivors())`). Spreading a generator builds a `{ value, done }` result per element: one object per SURVIVING start (66,855 for the `Q` starts). `survivors` now fills an array with the same loop, in the same order. The unfiltered count (`V().out().out().count()`, 0.2 ms) never reached it.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm; AY1 measured twice per arm) | PRE                                        | POST                           |
