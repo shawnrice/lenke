@@ -14,10 +14,20 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { By, Plan } from '../ast.js';
 import { topByBysCollector } from './aggregation.js';
-import type { RunContext } from './runtime.js';
+import { type RunContext, vertexDegreeOf } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 let vertexOrderPageRuns = 0;
+
+/*
+ * Item 3680: a `by` the collector reads WITHOUT a sub-pipeline. A property key (item 3632), or a degree traversal
+ * `out|in|both(labels).count()` that item 2988 answers from the adjacency buckets inside `evalBy` (the same `evalBy`
+ * the generic `order` calls). `vertexDegreeOf` is item 2987's soundness gate: one named type, or no edge carrying two.
+ * Census BI4 / BC16 `hasLabel(Q).order().by(out().count(), desc).limit(k).values(n)` ran the generic `order` at ~2
+ * objects per start (134k a run).
+ */
+const orderableBy = (by: By, graph: Graph): boolean =>
+  by.kind === 'key' || (by.kind === 'traversal' && vertexDegreeOf(by.plan, graph) !== undefined);
 
 /** How many plans this rung answered: a test's evidence of the route. */
 export const vertexOrderPageRunsForTest = (): number => vertexOrderPageRuns;
@@ -55,7 +65,7 @@ export const vertexOrderPage = (
     order.tailCap !== undefined ||
     order.bys === undefined ||
     order.bys.length === 0 ||
-    !order.bys.every((by: By) => by.kind === 'key') ||
+    !order.bys.every((by: By) => orderableBy(by, graph)) ||
     (take !== undefined && (take.scope === 'local' || !bare(take, ['n', 'scope']))) ||
     read?.kind !== 'values' ||
     read.keys.length !== 1 ||

@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3680: SHIPPED (~1.1x, MEMORY 134k -> ~955 objects, TS Gremlin; census BI4 / BC16, OPEN since census BI) — item 3632's `vertexOrderPage` (`V()[.hasLabel(L)].order().by(<keys>){cap}[.limit(n)].values(j)`) admitted only property-key `by`s, so `hasLabel(Q).order().by(out().count(), desc).limit(k).values(n)` ran the generic capped `orderStep` at ~2 objects per start. The page now also admits a DEGREE `by`: `out|in|both(labels).count()`. The collector reads it through the same `evalBy` the generic `order` calls, and `evalBy` answers it from the adjacency buckets (item 2988) without a sub-pipeline. Admission goes through `vertexDegreeOf`, item 2987's soundness gate: one named type, or no edge carrying two. Summing buckets otherwise counts a two-type edge once per type, so that case keeps the generic path.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm) | PRE                             | POST               |
+| ------------------------------------------------------------------------------ | ------------------------------- | ------------------ |
+| BI4 `hasLabel(Q).order().by(out().count(), desc).limit(3).values(n)`           | 12.3 / 12.6 ms, 134,444 objects | 12.1 / 10.8, 955   |
+| BC16 `….limit(5).values(n)`                                                    | 14.6 / 12.7, 134,459            | 11.8 / 11.1, 959   |
+| AN13 `hasLabel(Q).order().by(n, desc).limit(5).out().values(n)` (control)      | 14.1 / 9.3, 134,865             | 9.0 / 8.8, 134,865 |
+
+The same answers.
+
+TEETH (`vertex-order-page-degree.test.ts`, 41 tests). Forty pages are compared against an `identity()`-before-`order` oracle, each run three times, with the route count asserted:
+
+- starts: `V()` / `hasLabel(Q)`;
+- degree `by`s: `out(E)` desc, `in(E)`, `both(E)` desc, unlabelled `out()` desc, and a multi-key `by(k).by(out(F).count(), desc)`;
+- pages: 0, 1, 5, 200;
+- the fixture: heavy degree ties, a self-loop, two edge types, missing `n`, and a late label.
+
+A second graph carries a TWO-type edge. There, the unlabelled degree must DECLINE (route count 0) and the one-type degree must still page; both are checked against the oracle.
+
+| Mutant (full gremlin suite)                                       | Failures                         |
+| ----------------------------------------------------------------- | -------------------------------- |
+| the degree soundness gate dropped (every traversal `by` admitted) | 1 (the two-type graph's decline) |
+| degree `by`s refused again                                        | 41                               |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.1-1.8. The arm was asserted with `grep -cF` on `orderableBy(by, graph)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11891 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
+CENSUS 3680 (fresh, quiet machine, 611 rows; `census-full-3680.log` in the scratchpad). Four rows that read worse than census 3670 in-sweep were isolated:
+
+- BG1a and BD13 matched their old figures.
+- AY1 (67,481) and BI4 (134,432) built IDENTICAL objects on the pre-session source (`d3c92e22` checked out, built, measured, restored). So the 3670 log's low readings were sweep artefacts, not regressions.
+
+The remaining isolated per-start rows: AN13 (134k), BI12 (134k), AY1 (67k), BD13 (67k `Set Iterator`) and BD11 (67k `Iterator`). The slowest rows (BD7, AW4, BEz2, V1, Z25) are CLOSED or held.
+
 ## Item 3679: SHIPPED, MEMORY ONLY (200,643 -> 644 objects; time FLAT-TO-~5%-WORSE, inside the noise floor, not claimed either way; TS Gremlin; census X13) — `taggedStartGroupCount` (`tagged-start-group-count.ts`, items 2943 / 2948 / 2949) yields `[key, weight]` pairs from three generators (`startPairs`, `startVertexPairs`, `middlePairs`) to its reducers. Each yield built a fresh two-element array per vertex: ~200k a run for census X13 `out().as(a).out().select(a).values(n).sum()` (found by a CPU profile, which put the query in `middlePairs` / `prefixWalks`). Every consumer destructures the pair in its `for…of` head and keeps neither the tuple nor a reference to it: `exactWeightedReduce`, `firstSeenExtreme`, `tallyWeightedGroupCount` and `groupOverWeighted` store the key or the element, never the pair. So each generator now yields ONE tuple, rewritten per vertex.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm; X13 measured twice per arm) | PRE                                           | POST                           |
@@ -136286,7 +136321,7 @@ OPEN:
 
 - BI17: 96 ms, ~~200k objects in the family process only, source unknown~~ (item 3615: 811 objects).
 - ~~BI9 `choose(out().has(k,1), constant(1), constant(0)).sum()`: 200k.~~ Item 3614: 767 objects.
-- BI4 `order().by(out().count(), desc).limit(3)`: 134k.
+- ~~BI4 `order().by(out().count(), desc).limit(3)`: 134k.~~ TAKEN item 3680 (955 objects).
 - BI12 `values(n).order().range(10,20).sum()`: 134k, the sorted values.
 - BI6 `hasLabel(Q).inE().values(w).sum()`: 71 ms, the in-edge read floor (item 3591).
 
