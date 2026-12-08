@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3640: PRICED, NOT BUILT (TS Gremlin; census BD7 / BEz2, from the refreshed sweep `census-full-3640.log`) — an `inE()` edge page or fold costs ~2x its `outE()` twin, and the gap is MEMORY LOCALITY, not a missing route.
+
+The sweep's top non-held rows by time put inE rows well above their outE twins on the same fused routes:
+
+| Row                                             | ms (mixed) | Isolated |
+| ----------------------------------------------- | ---------- | -------- |
+| BD7 `inE().order().by(w).limit(5).id()`         | 325        | 160      |
+| its `outE()` twin BDy1                          | 90         | 78       |
+| BEz2 `inE().values(w).groupCount()`             | 213        | 212      |
+| BE12 `hasLabel(Q).inE().values(w).groupCount()` | 81         | 88       |
+
+### THE MEASUREMENT
+
+A probe at 200,000 vertices / 1.6M edges (one type, `w` on every edge), median of 9, read `w` linearly over item 2016's
+flat edge array (`edgeFlatFor`) in each direction:
+
+| Arm                                               | ms                               |
+| ------------------------------------------------- | -------------------------------- |
+| outward flat array, linear `properties.w` read    | 20.8                             |
+| inward flat array, linear `properties.w` read     | 52.7 (2.5x, the same 1.6M edges) |
+| the `outE()` page (`order().by(w).limit(5).id()`) | 71.0                             |
+| the `inE()` page                                  | 159.0                            |
+
+The outward array's order is the edges' CREATION order, so the edge objects and their property bags sit contiguous. The
+inward array visits the same edges grouped by TARGET, scattered across the heap. Both the page and its overhead scale
+with that, so no change to the page's own code can close it. It is the edge-side twin of item 1392's far-vertex locality.
+
+### THE ONE LEVER, NOT BUILT
+
+The heap's ANSWER depends on visit order only through the arrival tie-break at the cap. A page could scan edges in
+CREATION order (contiguous) and break key ties by each edge's position in the INWARD walk, if that position were
+available. That needs an edge -> inward-position index cached beside the flat array (1.6M entries, rebuilt on
+topology change) and consulted only for candidates that tie the root. The estimate is ~159 -> ~80 ms on BD7.
+
+It is not built: it adds a second cached structure and a tie path that only ties exercise, for one direction's pages.
+It stays OPEN at this price.
+
+GATES. No engine change; the probe was removed.
+
 ## Item 3639: SHIPPED (~1.1x on census BD13; every `specializePredicate` caller; TS Gremlin) — `specializePredicate` (item 1492's monomorphic predicate closures) now specializes `within` / `without` over a list of PRIMITIVES (null, undefined, boolean, string, number, bigint). There, `valueEq` is exactly `===`: only two temporals compare otherwise, and no item is one. Up to eight items, the test is a loop of `===`, which is exact even for NaN (`NaN === NaN` is false, as `valueEq`'s is). Past eight, it is a `Set`, but only with no NaN in the list: `Set.has` is SameValueZero and would find NaN where `===` does not, while -0 and 0 are equal under both. A list holding an object (a temporal, a list) declines to `matches`. In the BD family process, two rounds:
 
 | Row                                                        | PRE            | POST        |
