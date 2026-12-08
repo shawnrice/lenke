@@ -19,7 +19,7 @@
  * a bare `<hop>.count()`, which counts one per adjacent edge with no property read and no neighbour lookup.
  * `group().by(k).by(out().count())` read 292 ms and `.by(out().values(n).max())` 566 at 200,000 vertices / fanout 8.
  */
-import type { Graph, Vertex } from '@lenke/core';
+import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { By, Plan } from '../ast.js';
 import {
@@ -81,6 +81,22 @@ const valueFoldOf = (
   };
 };
 
+/*
+ * Item 3623: the visitor's state, set per vertex by `foldAdjacent` and read synchronously by `bucket.forEach`. Nothing
+ * in a reducer step re-enters this fold.
+ */
+let scanAcc: GroupReducerAcc = newGroupReducerAcc();
+let scanReducer: GroupReducerKind = 'count';
+let scanKey = '';
+
+const stepEdgeValue = (edge: Edge): void => {
+  const x = edge.properties[scanKey];
+
+  if (x !== undefined) {
+    stepGroupReducer(scanReducer, scanAcc, x);
+  }
+};
+
 /**
  * Fold one member's adjacent values into its bucket. ONE LOOP PER MODE, chosen once per member: a per-edge branch or
  * helper call in item 3015's edge-property loop measured that row 210 -> 326 ms, so the edge mode keeps its loop as
@@ -99,6 +115,22 @@ const foldAdjacent = (
   if (valueKey === undefined) {
     for (const _edge of adjacentEdges(kind, graph, v, labels)) {
       stepGroupReducer(reducer, acc, true);
+    }
+
+    return;
+  }
+
+  // Item 3623: a DIRECTED edge hop over ONE named label reads the vertex's typed bucket with `forEach` and one
+  // module-level visitor: it holds exactly `adjacentEdges`' edges, in its order (item 3265), without a generator and
+  // its scope per START (census AW16 `hasLabel(Q).group().by(k).by(outE().values(w).sum())`: 515k objects a run).
+  if ((kind === 'outE' || kind === 'inE') && labels.length === 1) {
+    const bucket = (kind === 'outE' ? v.adjFrom : v.adjTo)?.get(labels[0]);
+
+    if (bucket !== undefined) {
+      scanAcc = acc;
+      scanReducer = reducer;
+      scanKey = valueKey;
+      bucket.forEach(stepEdgeValue);
     }
 
     return;

@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3623: SHIPPED (~1.7x, MEMORY 515k -> ~890 objects, TS Gremlin; census AW16, which item 3484 priced "~1.8x over the read floor") — `foldAdjacent` (`group-edge-values.ts`, the per-start fold behind `group().by(k).by(<edge hop>.values(w).<reducer>)`) walked each start's edges with `adjacentEdges(kind, graph, v, labels)`: a generator and its scope PER START. A DIRECTED edge hop over ONE named label now reads the vertex's typed bucket with `forEach` and one module-level visitor (`stepEdgeValue`, its state set per vertex). The bucket holds exactly `adjacentEdges`' edges in its order (item 3265), so the float folds keep their bits. `bothE` and several or no labels keep the iterator. In the AW family process, two rounds:
+
+| Row                                                          | PRE                             | POST             |
+| ------------------------------------------------------------ | ------------------------------- | ---------------- |
+| AW16 `hasLabel(Q).group().by(k).by(outE(E).values(w).sum())` | 91.0 / 91.5 ms, 515,179 objects | 53.4 / 55.0, 892 |
+
+The same groups. That is item 3484's read floor: a hand loop over the same buckets measured 48 ms there, and
+AW15's plain sum 57.8. So the "~1.8x over it" that item 3484 priced and left was this per-start generator, now taken.
+
+### TEETH
+
+The gremlin suite.
+
+| Mutant                                             | Failures |
+| -------------------------------------------------- | -------- |
+| the wrong direction's bucket                       | 64       |
+| a stale accumulator (the per-vertex reset dropped) | 60       |
+| an absent value stepped                            | 12       |
+
+MEASURED in the AW family process, two rounds alternated, load ~2.1. The arm was asserted in Python on
+`bucket.forEach(stepEdgeValue);`. The controls were flat: AW13 63.3-65.2 -> 63.5-63.8; AW15 51.5-52.9 -> 50.6-51.2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11145 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3622: SHIPPED (~2.2x, MEMORY 1.2M -> ~3.1k objects, TS Gremlin; census AQ12, a SPELLING gap, from the refreshed full-census sweep) — item 3568's element top-k page (`fusableProjectedElementTopK`) admits a FAR-END tail: `inV()` / `outV()`, optionally then one `values(j)` (dropped when the far vertex lacks `j`). A move on a vertex frontier is refused statically, so the kept elements are edges. `orderStep`'s capped heap picks the page and the far ends are read off the kept edges. The same page ending `values(w)` (census BJ3) already read 58 ms on a sibling arm, while ending `inV().values(n)` ran the traverser pipeline. In the AQ family process, two rounds:
 
 | Row                                                                     | PRE                                 | POST               |
@@ -140712,7 +140737,7 @@ The fuzz run LOGGED one retried divergence, GQL seed 3777876440. It is an OPTION
 raises, native returns rows. That is the open AND-evaluation-order owner question again, untouched by this Gremlin
 change.
 
-## Item 3484: PRICED, NOT BUILT (TS Gremlin) — census AW15 / AW16 (edge-property sums) sit at or near the per-edge property-read floor; Gremlin census batch AW is CLOSED
+## Item 3484: PRICED, NOT BUILT (TS Gremlin) — census AW15 / AW16 (edge-property sums) sit at or near the per-edge property-read floor (~~AW16 ~1.8x over it~~ TAKEN item 3623: the per-start generator, 91 -> 54 ms); Gremlin census batch AW is CLOSED
 
 ### MEASURED (one process, median of 5 after 1 warm-up, 200,000 vertices / fanout 8)
 
