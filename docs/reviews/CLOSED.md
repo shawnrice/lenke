@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3586: PRICED, NOT SHIPPED (docs + census rows only) — `with-count-fold.ts`'s `for (const w of walks)` (a V-length `Float64Array` sum), item 3585's typed-array sweep candidate. The allocation did NOT reproduce, and the index loop is not kept
+
+### WHAT WAS MEASURED
+
+Three census rows were added: cCw1 (far-keyed `WITH b, sum(a.n)`), cCw2 (start-keyed `WITH a, sum(b.n) … max(s)`),
+and cCw3 (`count(*)` only, which does not reach the sum).
+
+- **First family run (`ONLY='cC'`):** cCw2 read 22.5 ms and 200,386 objects. With the index loop it read 17.8 ms and
+  386 objects.
+- **The alternated A/B, two rounds, same family process:**
+
+```text
+        cCw1                  cCw2                  cCw3
+  PRE   19.1 / 388   17.2 / 389    19.0 / 382   17.5 / 382    4.7 / 364   3.4 / 364
+  POST  15.9 / 383   16.2 / 383    19.6 / 386   18.0 / 386    3.3 / 362   3.5 / 362
+```
+
+PRE cCw2 made 382 objects in BOTH rounds. The 200k was a one-off JIT state, not something the loop reliably does,
+and cCw2's speed is flat. cCw1 reads ~1.1x in POST's favour but sits inside this row's spread, and nothing allocates
+there in either arm. Kept as an unmeasured "obviously better" change it would be exactly what CLAUDE.md warns
+against, so it is reverted.
+
+### THE TEST THAT DID NOT TEST IT
+
+A bound test was written: eight vertices with `n = 2^50`, Σ walks 8, so `2^50 * 8` passes 2^53 and the rung must
+decline. It passed, but both loop mutants ("last slot skipped", "sum zeroed") ALSO passed it. The decline came from
+another guard, so the test did not pin this sum, and its header said it did. It is discarded rather than committed with
+a false claim.
+
+The sum's own correctness (it feeds only the exactness bound) stays untested at its point of use. That is the
+open fact this item leaves.
+
+### CONTRAST WITH ITEM 3585
+
+There the PRE arm's 200,690 objects reproduced in both alternated family rounds. A single reading, mixed process or
+not, is not a measurement.
+
+GATES (for the census-file change). `bun run fmt:check` 0. No engine code changed.
+
 ## Item 3585: SHIPPED (~1.4x, MEMORY 200k -> ~690 objects IN A MIXED PROCESS, TS Gremlin; census BE14) — `reachableDedupCount`'s `setSize` summed the reached mask with `for (const bit of frontier)` over a `Uint8Array`, item 3561's typed-array mechanism. It is an index loop now. Census BE14 `V().hasLabel(Q).outE(E).inV().dedup().count()`, in the BE FAMILY process: 10.7-12.2 ms -> 8.1 (200,690 -> 684 objects); same count
 
 ### THE MIXED-PROCESS SIGNATURE, AGAIN (item 3560's caveat)
@@ -134167,7 +134206,7 @@ The A/B that decides it is therefore the FAMILY run, two rounds alternated. Its 
 Each file's variables built as, or typed as, a typed array were collected, and every `for…of` over one was listed:
 
 - New: two-hop-order-pairs.ts `countBelow` (`for (const y of ys)`, `Float64Array`, call-free body).
-- New: with-count-fold.ts (`for (const w of walks)`, a V-length `Float64Array` sum, exactly item 3561's shape).
+- ~~New: with-count-fold.ts (`for (const w of walks)`, a V-length `Float64Array` sum, exactly item 3561's shape).~~ PRICED item 3586: did not reproduce, not changed.
 - Already cleared by item 3562: `count-shortcut.ts` (plain `number[]`), `chain-shape.ts`, and the `var-length-count.ts`
   loops (measured clean; line 948 is a comment).
 - False positive: `scalars.ts` (`Array.isArray` lists).

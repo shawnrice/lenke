@@ -90,6 +90,15 @@ const rows: [string, string][] = [
     'MATCH ()-[e:E]->() RETURN element_id(e) AS i, e.w AS w ORDER BY w DESC LIMIT 5',
   ],
   ['cCz2 edge page w by x', 'MATCH ()-[e:E]->() RETURN e.w AS w ORDER BY e.x DESC LIMIT 5'],
+  [
+    'cCw1 WITH far sum then count',
+    'MATCH (a)-[:E]->(b) WITH b, sum(a.n) AS s WHERE s > 100000 RETURN count(*) AS c',
+  ],
+  ['cCw2 WITH start sum then max', 'MATCH (a)-[:E]->(b) WITH a, sum(b.n) AS s RETURN max(s) AS m'],
+  [
+    'cCw3 WITH far count then count (no sum)',
+    'MATCH (a)-[:E]->(b) WITH b, count(*) AS c WHERE c > 8 RETURN count(*) AS n',
+  ],
   ['cC18 start-label out-degree', 'MATCH (a:Q)-[e:E]->() RETURN count(e) AS c'],
   // Item 3548: census batch cB (string functions, keys(), list comprehension / reduce, percentiles, DISTINCT nodes, UNWIND, CASE / two-key groups).
   ['cB1 lower in WHERE count', "MATCH (n:P) WHERE lower(n.s) STARTS WITH 'a' RETURN count(*) AS c"],
