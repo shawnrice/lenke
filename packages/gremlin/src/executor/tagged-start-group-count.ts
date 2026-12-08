@@ -326,7 +326,9 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
       }
     }
   };
-  const pairs = pre === 0 ? startPairs() : middlePairs(tables, n, pre, f, isStart, keyOf);
+  // Item 3624: built lazily, so `dedupeCount` (which never reads it) starts no generator.
+  const pairs = (): Iterable<readonly [unknown, number]> =>
+    pre === 0 ? startPairs() : middlePairs(tables, n, pre, f, isStart, keyOf);
 
   if (shape.grouped !== undefined) {
     // The pairs carry the VERTEX (not its key): the fold reads both the key and the value off it.
@@ -343,43 +345,25 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
   }
 
   if (reduce === undefined) {
-    return [tallyWeightedGroupCount(pairs)];
+    return [tallyWeightedGroupCount(pairs())];
   }
 
   if (reduce === 'dedupeCount') {
-    let distinct = 0;
-
-    for (const _ of pairs) {
-      distinct += 1;
-    }
-
-    return [distinct];
+    return [distinctTagged(tables, n, pre, f, isStart)];
   }
 
   return reduce === 'min' || reduce === 'max'
-    ? firstSeenExtreme(pairs, reduce)
-    : exactWeightedReduce(pairs, reduce);
+    ? firstSeenExtreme(pairs(), reduce)
+    : exactWeightedReduce(pairs(), reduce);
 };
 
-/**
- * A MIDDLE tag (item 2947): the tagged vertex `b`, `pre` hops from a start, is selected once per walk THROUGH it,
- * which is `P(b) · S(b)`: `P` the walks of length `pre` from the starts ending at `b` (a forward sweep), `S` the
- * walks of the rest of the run from `b` (the backward recurrence the caller already computed, item 2931's
- * `prefix · suffix` for GQL).
- *
- * KEY ORDER is the generic pipeline's first-seen order, the order `b` first ends a COMPLETE walk in the
- * lexicographic enumeration (starts by id, neighbours in adjacency order). A depth-first sweep yields it, and a
- * `(vertex, depth)` pair already expanded can be skipped: its first expansion was lexicographically earlier and
- * reached every `b` this one would. So the sweep is `O(pre · E)`, not the walk count.
- */
-const middlePairs = function* (
+/** `P`: the walks of length `pre` from the starts ending at each vertex (a forward sweep). */
+const prefixWalks = (
   tables: readonly Csr[],
   n: number,
   pre: number,
-  suffix: Float64Array,
   isStart: (v: number) => boolean,
-  keyOf: (v: number) => unknown,
-): Iterable<readonly [unknown, number]> {
+): Float64Array => {
   let p = new Float64Array(n);
 
   for (let v = 0; v < n; v += 1) {
@@ -404,6 +388,55 @@ const middlePairs = function* (
     p = next;
   }
 
+  return p;
+};
+
+/**
+ * Item 3624: `select(a).dedup().count()` — how many distinct tagged vertices complete a walk. That is the number of
+ * pairs the start / middle sweeps would yield, which needs neither the pairs nor `middlePairs`' depth-first order:
+ * a middle `b` is yielded once iff some start reaches it in exactly `pre` hops (`P(b) > 0`: walk counts only add
+ * positive terms) and a complete walk leaves it (`S(b) > 0`). Census U18 `out().as(a).out().select(a).dedup()
+ * .count()` built a `[key, weight]` pair per vertex (200k objects a run).
+ */
+const distinctTagged = (
+  tables: readonly Csr[],
+  n: number,
+  pre: number,
+  suffix: Float64Array,
+  isStart: (v: number) => boolean,
+): number => {
+  const p = pre === 0 ? undefined : prefixWalks(tables, n, pre, isStart);
+  let distinct = 0;
+
+  for (let v = 0; v < n; v += 1) {
+    if (suffix[v] !== 0 && (p === undefined ? isStart(v) : p[v] !== 0)) {
+      distinct += 1;
+    }
+  }
+
+  return distinct;
+};
+
+/**
+ * A MIDDLE tag (item 2947): the tagged vertex `b`, `pre` hops from a start, is selected once per walk THROUGH it,
+ * which is `P(b) · S(b)`: `P` the walks of length `pre` from the starts ending at `b` (a forward sweep), `S` the
+ * walks of the rest of the run from `b` (the backward recurrence the caller already computed, item 2931's
+ * `prefix · suffix` for GQL).
+ *
+ * KEY ORDER is the generic pipeline's first-seen order, the order `b` first ends a COMPLETE walk in the
+ * lexicographic enumeration (starts by id, neighbours in adjacency order). A depth-first sweep yields it, and a
+ * `(vertex, depth)` pair already expanded can be skipped: its first expansion was lexicographically earlier and
+ * reached every `b` this one would. So the sweep is `O(pre · E)`, not the walk count.
+ */
+const middlePairs = function* (
+  tables: readonly Csr[],
+  n: number,
+  pre: number,
+  suffix: Float64Array,
+  isStart: (v: number) => boolean,
+  keyOf: (v: number) => unknown,
+): Iterable<readonly [unknown, number]> {
+  const p = prefixWalks(tables, n, pre, isStart);
   const expanded = Array.from({ length: pre }, () => new Uint8Array(n));
   const recorded = new Uint8Array(n);
   const order: number[] = [];

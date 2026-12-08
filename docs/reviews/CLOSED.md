@@ -134151,6 +134151,34 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3624: SHIPPED (~4x, MEMORY 200k -> ~640 objects, TS Gremlin; census U18 from the refreshed sweep) — `taggedStartGroupCount`'s `dedupeCount` reduce (`select(a).dedup().count()` after a start or middle tag, item 2949) counted the `[key, weight]` pairs that `startPairs` / `middlePairs` yield: one array and one generator result per tagged vertex, plus `middlePairs`' depth-first first-seen order, which a count never reads. It now counts the distinct tagged vertices straight from the walk counts (`distinctTagged`). A middle `b` is yielded once iff some start reaches it in exactly `pre` hops (`P(b) > 0`, since walk counts only add positive terms) and a complete walk leaves it (`S(b) > 0`). A start tag needs `isStart(b)` and `S(b) > 0`. The forward sweep is now one helper (`prefixWalks`) shared with `middlePairs`, and the pairs are built lazily. In the U family process, two rounds:
+
+| Row                                               | PRE                             | POST             |
+| ------------------------------------------------- | ------------------------------- | ---------------- |
+| U18 `out().as(a).out().select(a).dedup().count()` | 51.7 / 65.5 ms, 200,656 objects | 13.6 / 13.8, 643 |
+
+The same count. The row's census LABEL read `where(neq(a))` while its query is `select(a).dedup()`. It is RELABELLED here: the
+previous cursor note priced it as a `tagNeqCount` row, which it never reaches.
+
+### TEETH
+
+| Mutant (full gremlin suite) | Failures    |
+| --------------------------- | ----------- |
+| suffix ignored              | 4           |
+| prefix ignored (middle)     | 2           |
+| start test ignored          | 0: SURVIVED |
+
+The start-test mutant survived because no test had a start tag under a label filter. Six tests now cover that
+(`tagged-start-group-count.test.ts`): `hasLabel(Q)` with 0 / 1 / 2 hops before the tag, over `out` and `both`, against
+an `identity()` oracle. Vertices outside `Q` have complete walks there, and the start-test mutant now fails 2.
+
+MEASURED in the U family process, two rounds alternated, load ~2.1. The arm was asserted in Python on
+`distinctTagged(tables` (0 / 1). The controls: U12 27.5 / 26.7 -> 27.5 / 26.9; U10 22.9 / 22.6 -> 24.6 / 24.3, inside
+this row's noise and on a route the change does not reach.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11151 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3623: SHIPPED (~1.7x, MEMORY 515k -> ~890 objects, TS Gremlin; census AW16, which item 3484 priced "~1.8x over the read floor") — `foldAdjacent` (`group-edge-values.ts`, the per-start fold behind `group().by(k).by(<edge hop>.values(w).<reducer>)`) walked each start's edges with `adjacentEdges(kind, graph, v, labels)`: a generator and its scope PER START. A DIRECTED edge hop over ONE named label now reads the vertex's typed bucket with `forEach` and one module-level visitor (`stepEdgeValue`, its state set per vertex). The bucket holds exactly `adjacentEdges`' edges in its order (item 3265), so the float folds keep their bits. `bothE` and several or no labels keep the iterator. In the AW family process, two rounds:
 
 | Row                                                          | PRE                             | POST             |

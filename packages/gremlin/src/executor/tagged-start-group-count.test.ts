@@ -342,6 +342,41 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     }
   }
 
+  // Item 3624: `dedup().count()` counts the distinct tagged vertices straight from the walk counts. Under a
+  // `hasLabel(Q)` start, vertices OUTSIDE `Q` also have complete walks, so the count must test the start label.
+  for (const pre of [0, 1, 2]) {
+    for (const hop of [out, both]) {
+      test(`dedup().count(): hasLabel(Q) ${pre} x ${hop.name}(E) as(t) ${hop.name}(E) select(t)`, () => {
+        const before = Array.from({ length: pre }, () => hop('E'));
+        const fused = traversal(
+          V(),
+          hasLabel('Q'),
+          ...before,
+          as_('t'),
+          hop('E'),
+          select('t'),
+          dedupe(),
+          count(),
+        );
+        const generic = traversal(
+          V(),
+          hasLabel('Q'),
+          identity(),
+          ...before,
+          as_('t'),
+          hop('E'),
+          select('t'),
+          dedupe(),
+          count(),
+        );
+        const got = taggedStartGroupCount(fused, g);
+
+        expect(got).not.toBeUndefined();
+        expect(got).toEqual(toArray(generic, g));
+      });
+    }
+  }
+
   test('min/max: strings under the total order, and a -0 / 0 tie keeps the first-seen value', () => {
     const t = new Graph();
 

@@ -2079,7 +2079,7 @@ const rows: [string, () => unknown][] = [
     () => t(V(), out('E'), values('n'), fold(), unfold(), sum()),
   ],
   [
-    'U18 out().as(a).out().where(neq(a)).count()',
+    'U18 out().as(a).out().select(a).dedup().count()',
     () => t(V(), out('E'), as_('a'), out('E'), select('a'), dedupe(), count()),
   ],
   [
