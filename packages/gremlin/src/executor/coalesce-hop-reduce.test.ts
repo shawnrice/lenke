@@ -12,6 +12,8 @@ import {
   V,
   both,
   coalesce,
+  count,
+  has,
   hasLabel,
   identity,
   in_,
@@ -110,6 +112,26 @@ describe('a coalesce of single hops under a values reducer (item 3122)', () => {
       }
     }
   }
+
+  // Item 3584: a GATED arm whose edges all FAIL the gate yields nothing, so `coalesce` falls through to the next arm.
+  // An arm with edges but no passing one must not count as yielding (`has(k, 99)` matches no vertex here).
+  test('a gated arm with edges but no passing far vertex falls through to the next arm', () => {
+    const fast = traversal(
+      V(),
+      coalesce(traversal(out('E'), has('k', 99)), traversal(in_('E'))),
+      count(),
+    );
+    const slow = traversal(
+      V(),
+      coalesce(traversal(out('E'), has('k', 99)), traversal(in_('E'))),
+      identity(),
+      count(),
+    );
+
+    void coalesceHopReduce(fast, g);
+    expect(coalesceHopReduce(fast as never, g)).not.toBeUndefined();
+    expect(answer(g, fast)).toBe(answer(g, slow));
+  });
 
   test('item 3141: on a FRESH graph the first ask declines (cold tables), the second answers', () => {
     const h = build();

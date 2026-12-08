@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3584: SHIPPED (~1.7x, MEMORY 1.16M -> 834 objects, TS Gremlin; census BE13) — `coalesceHopReduce`'s `scatter` iterated `[[t.out, nOut], [t.inn, nIn]]`, three fresh arrays per call, called per start and arm. It is two calls of a new `scatterSide` now. Census BE13 `V().coalesce(out().has(k, 1), in()).count()` 20.3-21.5 ms -> 12.2-12.4 (1,158,427 -> 834 objects); the same counts
+
+The two sides are evaluated into locals BEFORE they are combined. Written `scatterSide(out) || scatterSide(in)`, the
+in side would not be scattered whenever the out side passed, which is a wrong count; the mutant below pins it.
+
+A sibling sweep of both executors for `for (const [..] of [[..`, found no other instance.
+
+### TEETH (`coalesce-hop-reduce.test.ts`, now 35 tests)
+
+| Mutant                                                    | Failures |
+| --------------------------------------------------------- | -------- |
+| short-circuit the sides with `\|\|`                       | 4        |
+| the in side dropped                                       | 20       |
+| `added` set whether or not the far vertex passes the gate | 1        |
+
+The last mutant SURVIVED the existing 34 tests: an arm with edges but no PASSING edge must not count as yielding, so
+`coalesce` falls through to the next arm. That is pre-existing logic, preserved here, but its fall-through was
+untested. Added `coalesce(out().has(k, 99), in()).count()` against its `identity()` oracle, where every vertex's out
+edges fail the gate.
+
+MEASURED one census row per process, two rounds alternated, load ~3.4-3.6. The arm was asserted in Python. The
+control BE4 (`union` count) was flat: 0.1 / 0.1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 10978 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3583: SHIPPED (~6.6x, MEMORY 200k -> ~890 objects, TS Gremlin; census BE opened, row BE16) — `zeroHopWhereCount`'s slot test (item 3203) takes `not(<sub-plan>)` too, NEGATED: `not` keeps a vertex exactly when `where` drops it. Census BE16 `V().not(out().has(k, 1)).count()` 182.6-190.2 ms -> 27.9-28.8 (200,916 -> 888 objects), the cost of its `where` twin BE11 (28.4-30.4, unchanged); the same counts
 
 ### WHY IT WAS A GAP
@@ -134196,7 +134222,7 @@ BE18's 0 rows were checked against an `identity()` oracle, which also returns 0:
 
 OPEN rows:
 
-- BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.
+- ~~BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.~~ TAKEN item 3584 (12 ms, 834).
 - BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.
 - BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.
 - BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s.

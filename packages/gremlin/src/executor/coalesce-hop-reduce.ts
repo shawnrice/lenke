@@ -68,21 +68,34 @@ const scatter = (
     return false;
   }
 
+  // Item 3584: one call per side, not `for (const [m, n] of [[t.out, nOut], [t.inn, nIn]])`, which built three arrays
+  // per call (census BE13 `coalesce(out().has(k,1), in()).count()`: 1.16M per run). `||` would short-circuit the in side.
+  const fromOut = scatterSide(t.out, nOut, slot, w, pass);
+  const fromIn = scatterSide(t.inn, nIn, slot, w, pass);
+
+  return fromOut || fromIn;
+};
+
+/** One side of `scatter`: bump each passing far slot of `slot`'s run in `m`; did any pass? */
+const scatterSide = (
+  m: HopTables['out'],
+  n: number,
+  slot: number,
+  w: Float64Array,
+  pass: Uint8Array | undefined,
+): boolean => {
+  if (m === undefined) {
+    return false;
+  }
+
   let added = false;
 
-  for (const [m, n] of [
-    [t.out, nOut],
-    [t.inn, nIn],
-  ] as const) {
-    if (m !== undefined) {
-      for (let k = m.off[slot], end = m.off[slot] + n; k < end; k += 1) {
-        const far = m.flat[k];
+  for (let k = m.off[slot], end = m.off[slot] + n; k < end; k += 1) {
+    const far = m.flat[k];
 
-        if (pass === undefined || pass[far] === 1) {
-          w[far] += 1;
-          added = true;
-        }
-      }
+    if (pass === undefined || pass[far] === 1) {
+      w[far] += 1;
+      added = true;
     }
   }
 
