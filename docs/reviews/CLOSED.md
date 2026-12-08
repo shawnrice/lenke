@@ -134151,6 +134151,21 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3690: VERIFIED (docs only) — items 3678 / 3679 / 3683 / 3684's object reductions survive a DEEPER warm-up (item 3689's warning)
+
+Item 3689 found that a census `OBJS` reading, taken after ~4 warm runs, can count objects the optimizing JIT later scalar-replaces. This session's object-only items were measured that way, so four were re-measured. Item 3677's partials are RETAINED in a `Map` and cannot be sunk. The four files were swapped to their pre-item copies together (each confirmed equal to its item's POST copy first). Each shape ran in its own process at 4 and at 20 warm runs, PRE and POST, two rounds:
+
+| Item (row)                                                           | PRE, W=4 / W=20           | POST, W=4 / W=20  |
+| -------------------------------------------------------------------- | ------------------------- | ----------------- |
+| 3678 (Y7 `out().properties().count()`)                               | 200,986 / 200,980         | 986 / 980         |
+| 3679 (X13 `out().as(a).out().select(a).values(n).sum()`)             | 200,651-200,656 / 200,647 | 657-659 / 648-649 |
+| 3683 (BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`)      | 67,719 / 67,709           | 1,047 / 1,037     |
+| 3684 (AY1 `hasLabel(Q).out().out().path().by(n).count(local).sum()`) | 67,485 / 67,483           | 803-804 / 798     |
+
+Identical across both rounds. The PRE arms allocate the same at 20 warm runs as at 4, so none of these objects is JIT-sinkable, and each item's reduction is a steady-state one. No heading changes. Times sat inside each row's own spread, as each item recorded.
+
+So the method rule from item 3689 stands as a CHECK, not a verdict on the session: an object-only claim gets one W>=20 reading of the PRE arm before it ships.
+
 ## Item 3689: REFUTED, reverted (TS GQL; census B11 `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.s) AS m`, 200,990 objects) — and a METHOD WARNING for the census's object counts
 
 The 200k objects looked like `seedAggs`' per-call `{ store, i }` literal passed to `seedOrString` (`string-extrema.ts`, item 3271): one per seeded vertex per string aggregate. A version inlining the step (no literal) read 0 objects on a probe's LATER shapes, but still ~200k on the census row and on the probe's FIRST shape. Varying the warm-up settled it, with one shape alone per process:
