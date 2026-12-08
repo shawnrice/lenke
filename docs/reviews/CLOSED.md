@@ -134151,6 +134151,24 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3612: PRICED, NOT TAKEN (TS GQL; census cF16 / cFd2) — a multi-column node `DISTINCT` builds one row per vertex and dedupes after. `MATCH (n:Q) RETURN DISTINCT n.k AS k, n.k % 2 AS p` reads 12-14 ms with ~67k objects for 98 rows (cFd2, two property columns: 14.5 ms, 67,635 objects for 3,214 rows), against the one-column `RETURN DISTINCT n.k` (cFd1) at 3.7 ms / 476 objects.
+
+The route is `detectNodeDistinctProjection`, which deliberately reuses `detectNodeProjection`'s gate and then runs
+`distinctRows`, whose `\x01`-joined key is shared with `UNION` / `EXCEPT` and matched byte for byte by Rust.
+
+WHY NOT TAKEN:
+
+- Building rows only for NEW keys still needs a key per vertex. With `distinctRows`' definition that is a joined
+  string per vertex, so the 67k row objects become 67k strings: the allocation moves, it does not go.
+- Keying without strings (nested per-column maps, as `valueSet` does for one column) is a SECOND keyer for row
+  equality. The route's own header records that items 1561 and 1562 each shipped a silent answer change from exactly
+  that in this area.
+
+At 12-14 ms, neither is worth the hazard. Re-open only with a shared multi-column keyer that `distinctRows` itself
+uses.
+
+GATES. No engine change. Census rows cFd1 / cFd2 added to `gql-census-3234.ts`. `bun run fmt:check` 0.
+
 ## Item 3611: SHIPPED, MEMORY (~67k objects per label-wide gate removed; speed within noise; TS GQL; census cF11 / cFu) — `composeInlineGate`'s specialized conjunct (item 1600) passed `fast(v, { binding, params, graph })`, a fresh env PER ELEMENT TESTED. It now passes `envFor(binding, params, graph)`, the run's one env cached on the binding, which `satisfies` already uses. `fast` reads the env immediately and never keeps it. In the cF family process, two rounds:
 
 | Row                                                                | PRE             | POST  |
@@ -134209,7 +134227,7 @@ All fused except:
 - cF12 / cF14: the edge-property reads above, ~55-70 ms;
 - cF5 `upper(n.s) STARTS WITH`: 200k strings, the `upper` results themselves;
 - ~~cF11 `UNION ALL` rows: 135k objects for 1,178 rows;~~ item 3611: 1,569;
-- cF16 two-column DISTINCT: 67k objects.
+- cF16 two-column DISTINCT: 67k objects (item 3612: priced, not taken).
 
 No alias shadows a pattern variable (cE4's mistake).
 

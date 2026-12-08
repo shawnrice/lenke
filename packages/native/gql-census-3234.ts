@@ -80,6 +80,8 @@ const rows: [string, string][] = [
   ['cF14 edge prop grouped', 'MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*) AS c'],
   ['cF15 hop avg filtered', 'MATCH (a:Q)-[:E]->(b) WHERE b.k < 10 RETURN avg(b.n) AS m'],
   ['cF16 node DISTINCT two cols', 'MATCH (n:Q) RETURN DISTINCT n.k AS k, n.k % 2 AS p'],
+  ['cFd1 node DISTINCT one col', 'MATCH (n:Q) RETURN DISTINCT n.k AS k'],
+  ['cFd2 node DISTINCT two props', 'MATCH (n:Q) RETURN DISTINCT n.k AS k, n.s AS s'],
   ['cF17 hop collect size', 'MATCH (a:Q)-[:E]->(b:Q) RETURN size(collect(DISTINCT b.k)) AS c'],
   ['cF18 coalesce grouped count', 'MATCH (n:P) RETURN coalesce(n.k, -1) AS k, count(*) AS c'],
   // Item 3604: census batch cE (WITH-piped aggregates, computed ORDER BY, CASE / string projections, NOT IN, IS NULL
