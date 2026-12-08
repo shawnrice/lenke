@@ -26,6 +26,7 @@ import type {
   CRemove,
   CSet,
   CSetItem,
+  CompiledExpr,
   EvalEnv,
   Params,
   Row,
@@ -2268,6 +2269,24 @@ const deepWidthReductions = (linear: CLinear, graph: Graph, params: Params): Row
 };
 
 /**
+ * Item 3665: a WITH / FILTER predicate as a per-row test over ONE env, its binding re-pointed per row. `filter` calls it
+ * once per row and reads the truth before the next, so nothing retains the env; a literal per row cost one object each.
+ */
+const rowTest = (where: CompiledExpr, params: Params, graph: Graph): ((b: Binding) => boolean) => {
+  const env: { binding: Binding; params: Params; graph: Graph } = {
+    binding: new Map(),
+    params,
+    graph,
+  };
+
+  return (b) => {
+    env.binding = b;
+
+    return asTruth(where(env)) === true;
+  };
+};
+
+/**
  * Item 2977: the `MATCH … WITH <aggregate>` prefix answered by a rung (`CLinear.withPrefix`), as the bindings the
  * clauses after the `WITH` read, with the `WITH`'s own `WHERE` applied; `undefined` when no rung answers it.
  */
@@ -2403,18 +2422,12 @@ export const runLinearClauses = (
         bindings =
           clause.where === undefined
             ? projected
-            : filter(
-                (b: Binding) => asTruth(clause.where!({ binding: b, params, graph })) === true,
-                projected,
-              );
+            : filter(rowTest(clause.where, params, graph), projected);
         break;
       }
       case 'filter':
         // ISO §14.6: drop rows where the condition is not TRUE (three-valued).
-        bindings = filter(
-          (b: Binding) => asTruth(clause.where({ binding: b, params, graph })) === true,
-          bindings,
-        );
+        bindings = filter(rowTest(clause.where, params, graph), bindings);
         break;
       case 'page': {
         // ISO `<order by and page statement>` in statement position: sort and/or

@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3665: SHIPPED (MEMORY -200k to -400k objects per 200,000 bindings on the GENERAL path, ~1.05-1.1x, TS GQL; census cEg1-3, item 3645's per-binding probe) — item 3664's sweep, continued. Three more per-row env literals on the general path become one env each with its binding re-pointed:
+
+- `buildGroups`' group keys (`projection.ts`): every non-rung grouped query, `soleKey({ binding: b, … })` or one literal per key per row;
+- the general `WITH … WHERE` filter (`clauses.ts`), now `rowTest`;
+- the `FILTER` statement (`clauses.ts`), now `rowTest`.
+
+`filter` calls `rowTest`'s closure once per row and reads the truth before the next; the group keys are read synchronously into the string key. So nothing retains the env.
+
+| Row                                                                | PRE (item 3664's state)           | POST                   |
+| ------------------------------------------------------------------ | --------------------------------- | ---------------------- |
+| cEg1 `MATCH (n:P) WITH n, abs(1) AS one RETURN n.k AS k, sum(n.n)` | 67.8 / 73.1 ms, 1,803,506 objects | 63.1 / 61.9, 1,403,506 |
+| cEg2 (`sum`, `min`, `max`)                                         | 76.7 / 72.2, 1,804,486            | 70.9 / 72.2, 1,604,485 |
+| cEg3 `… RETURN avg(n.n)` (ungrouped)                               | 55.2 / 62.4, 1,600,491            | 52.8 / 70.0, 1,400,490 |
+
+The same answers. Item 3645 measured cEg1 at 3.20M objects. Items 3645, 3663, 3664 and this one take it to 1.40M.
+
+TEETH: the existing suite. These are the general path's most-travelled lines, and a mutant leaving either env un-re-pointed fails broadly:
+
+| Mutant (full gql suite)                         | Failures |
+| ----------------------------------------------- | -------- |
+| the group-key env never re-pointed              | 1,610    |
+| the WITH / FILTER row-test env never re-pointed | 78       |
+
+No new test file: what it would assert, the existing tests already catch at that count.
+
+MEASURED: cEg1 / cEg2 / cEg3, each row in its own process, two rounds alternated, load ~2.2-2.7. The arm was asserted with `grep -c` on `const rowTest = (` (0 / 1). The cEg3 POST 70.0 is one outlier against 52.8; the objects are exact.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3664: SHIPPED (MEMORY 783k -> 492k objects on census L11, time flat, TS GQL; the general path's single-key top-k) — two per-binding env literals become one env per scan with its binding re-pointed:
 
 - the general path's single-key top-k (`applyProjection`, `projection.ts`: `fn({ binding: b, params, graph })` per input binding);

@@ -557,14 +557,23 @@ export const buildGroups = (
     return sym;
   };
 
+  // Item 3665: ONE env for the group keys, its binding re-pointed per input (each key is read synchronously into the
+  // string key). An env literal per binding, twice over for a multi-key group, cost census cEg1 one object a row.
+  const keyEnv: { binding: Binding; params: Params; graph: Graph } = {
+    binding: new Map(),
+    params,
+    graph,
+  };
+
   for (const b of bindings) {
     assertGroupKeysBound(proj.groupKeyNames, b);
+    keyEnv.binding = b;
 
     const key =
       constKey ??
       (soleKey
-        ? soleGroupKey(soleKey({ binding: b, params, graph }))
-        : JSON.stringify(proj.groupKeys.map((fn) => valueKey(fn({ binding: b, params, graph })))));
+        ? soleGroupKey(soleKey(keyEnv))
+        : JSON.stringify(proj.groupKeys.map((fn) => valueKey(fn(keyEnv)))));
 
     if (folds && foldedAggs) {
       stepFolded(folds, key, b, foldedAggs, params, graph);
