@@ -9,6 +9,11 @@ import { Graph } from '@lenke/core';
 
 import {
   V,
+  gte,
+  eq,
+  gt,
+  is,
+  count,
   and,
   fold,
   has,
@@ -79,6 +84,14 @@ const GATES: [string, Step[], boolean][] = [
     false,
   ],
   ['has(k, 1) (no existence: declines)', [has('k', 1)], false],
+  // Item 3620: item 2989's degree test as a gate.
+  ['where(out().count().is(gt(2)))', [where(t(out('E'), count(), is(gt(2))))], true],
+  ['where(in().count().is(eq(0)))', [where(t(in_('E'), count(), is(eq(0))))], true],
+  [
+    'has(k, 1).where(out(F).count().is(gte(1)))',
+    [has('k', 1), where(t(out('F'), count(), is(gte(1))))],
+    true,
+  ],
 ];
 
 describe('a gate chain before values(k) as one scan (item 3603)', () => {

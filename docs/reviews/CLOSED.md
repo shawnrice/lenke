@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3620: SHIPPED (~1.15x, MEMORY 503k -> ~620 objects, TS Gremlin; census AZ4, from item 3616's sweep) — item 3603's gated value scan (`gated-node-values.ts`) admits a `where(<hop>.count().is(pred))` gate: item 2989's degree test (`vertexDegreeTestOf`), which the generic `where` step already applies per traverser (`whereSubPlanStep`: a vertex is kept exactly when the test is `true`). `vertexGateOf` cannot build that test because it needs the graph, so the scan builds it (`degreeGateOf`). Census AZ4 `V().where(out().count().is(gt(5))).values(n).sum()` ran the traverser pipeline. In the AZ family process: 26.5 / 26.8 ms -> 22.2 / 22.9 (505,195 objects -> 618). The same sums
+
+### A CONTROL MOVED IN THE FAMILY, AND DID NOT ALONE
+
+AZ14 `hasLabel(Q).both().both().count()` read 13.7 / 13.5 -> 16.4 / 16.5 in the AZ family process. It has no `values`
+step and cannot reach the scan. Measured ALONE, two rounds, it was flat or faster: 7.8 / 9.7 -> 7.2 / 7.8. So the
+family move is a mixed-process ordering effect, not this code.
+
+### TEETH (`gated-node-values.test.ts`, +3 gate chains x 4 tails: 41 / 0)
+
+Three degree gates, each over rows (in order), `sum`, `max` and `fold`, against the `identity()` oracle with the route
+asserted:
+
+- `where(out().count().is(gt(2)))`;
+- `where(in().count().is(eq(0)))`;
+- `has(k, 1).where(out(F).count().is(gte(1)))`.
+
+| Mutant (full gremlin suite)  | Failures                  |
+| ---------------------------- | ------------------------- |
+| the degree gate inverted     | 70                        |
+| the degree gate always true  | 67                        |
+| the degree gate not admitted | 12 (the route assertions) |
+
+MEASURED in the AZ family process, two rounds alternated, load ~2.2-2.8. The arm was asserted in Python on
+`degreeGateOf(step, graph)`. AZ1 was flat: 40.4 / 35.2 -> 35.8 / 35.6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11131 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3619: SHIPPED (MEMORY -200k objects per 66,667 values, ~1.15x; TS Gremlin; census AT5, from item 3616's sweep) — the generic `mathStep` (`misc.ts`) built a `resolve` closure PER TRAVERSER, capturing it (a function and its scope), and `byFor` built a fresh `{ kind: 'identity' }` per operand read when there are no `by` modulators. Now there is ONE `resolve`, reading the current traverser from a variable set per iteration, and one shared `IDENTITY_MATH_BY`. `evalMath` calls `resolve` synchronously before the `yield` and never keeps it; a nested `math()` inside a `by` traversal runs its own generator with its own variable. In the AT family process, two rounds:
 
 | Row                                           | PRE                           | POST               |

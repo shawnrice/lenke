@@ -18,7 +18,24 @@ import { withSteps } from '../ast.js';
 import { allPass } from './all-pass.js';
 import { seekWorthTaking } from './index-seed.js';
 import type { NodeValues } from './node-values.js';
+import { vertexDegreeTestOf } from './runtime.js';
 import { vertexGateOf } from './vertex-gate.js';
+
+/**
+ * Item 3620: `where(<hop>.count().is(pred))` as a gate: item 2989's degree test, which the generic `where` step already
+ * applies per traverser (`whereSubPlanStep`: a vertex is kept exactly when the test is `true`). `vertexGateOf` cannot
+ * build it because the test needs the graph. Census AZ4 `V().where(out().count().is(gt(5))).values(n).sum()` ran the
+ * traverser pipeline: 25 ms, ~500k objects at 200,000 vertices.
+ */
+const degreeGateOf = (step: Step, graph: Graph): ((v: Vertex) => boolean) | undefined => {
+  if (step.kind !== 'where' || !('plan' in step) || step.plan === undefined) {
+    return undefined;
+  }
+
+  const test = vertexDegreeTestOf(step.plan, graph);
+
+  return test === undefined ? undefined : (v) => test(v) === true;
+};
 
 let gatedScans = 0;
 
@@ -60,7 +77,7 @@ export const gatedNodeValues = (plan: Plan, graph: Graph): NodeValues | undefine
       return undefined;
     }
 
-    const gate = vertexGateOf(step);
+    const gate = vertexGateOf(step) ?? degreeGateOf(step, graph);
 
     if (gate === undefined) {
       return undefined;
