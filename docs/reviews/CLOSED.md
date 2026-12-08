@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3677: SHIPPED, MEMORY ONLY (144,839 -> ~975 objects; speed FLAT, not claimed; TS Gremlin; census AW4, priced at item 3676) — `memoizedSums` (`group-edge-values.ts`, item 3478) kept each DISTINCT member's partial as a `{ sum, folded, abs }` object in a `Map<Vertex, Partial | null>`: ~144k objects a run for census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())`. The partials now live in three parallel number arrays, and the memo maps a member to its INDEX (`-1`: a member that declined). The member being folded accumulates into three locals that `partialOf` resets per member. The merge, the Σ|x| bound and the declines are unchanged.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; AW4 measured twice per arm) | PRE                                               | POST                                   |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------- |
+| AW4                                                                                                        | 291.3 / 316.2 / 283.8 / 287.3 ms, 144,839 objects | 289.0 / 290.2 / 317.5 / 292.0, 974-976 |
+| AW3 (control: no prefix, the sequential fold)                                                              | 42.8 / 33.2, 902-906                              | 34.7 / 32.9, 902-906                   |
+
+The same answers. The time is flat inside AW4's own spread, so only the memory is claimed. AW4's time is the grouping walk, which the `groupCount` / group key-order decision governs.
+
+THE ARM ASSERTION WAS BROKEN, and the evidence that the arms differed is the objects instead. The script's `grep -c "abses[part]"` read the brackets as a character class, so it printed 0 for BOTH arms. The object counts (144,839 PRE, 974 POST, in every row of both rounds) show each arm ran the code it claimed. The next arm assertion uses `grep -cF`.
+
+TEETH: the existing gremlin suite (item 3478's fixture and its "each inexact case on its own" tests).
+
+| Mutant (full gremlin suite)                  | Failures                                                                                            |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| a member's folded count read from its sum    | 9                                                                                                   |
+| the member accumulators not reset per member | 18                                                                                                  |
+| a declined member admitted (`part < -1`)     | survives, REDUNDANT (item 1016). A declined index reads `undefined` from `abses`, so the bucket's Σ | x   | becomes `NaN` and `abs <= Number.MAX_SAFE_INTEGER` declines the memoized fold anyway. Item 3478's "two halves" and "a string" tests reach declined members; they cannot tell the two declines apart. |
+
+MEASURED: the A/B above, two rounds alternated, load ~0.9-4.3.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3676: SHIPPED, MEMORY (172,335 -> 906 objects; ~1.1x; TS Gremlin; census AW3) — `foldAdjacent` (`group-edge-values.ts`, the sequential start fold behind item 3062's `groupEdgeValues`) handed item 3075's dense read a `take` built per START: `fold.dense?.(v, (x) => stepGroupReducer(reducer, acc, x))`. That is a closure and its scope each, 114k `JSLexicalEnvironment`s among ~172k objects a run for census AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())`. The dense `take` is now ONE module-level function, `stepDenseValue`. It reads the same `scanAcc` / `scanReducer` that item 3623's `stepEdgeValue` reads, set per start right before the call. `dense` calls it synchronously and returns before the next start, so nothing outlives it. This is item 3607's pattern for `localEdgeReduceOf`, applied to its group twin.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm)             | PRE                             | POST                   |
@@ -134172,7 +134195,7 @@ MEASURED: the A/B above, two rounds alternated, load ~1.7-2.2. The arm was asser
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
 
-NEXT, PRICED HERE: AW4's 144,837 objects are `memoizedSums`' per-member `Partial` (`{ sum, folded, abs }`), one per DISTINCT member (~144k of ~180k vertices reached), held in a `Map<Vertex, Partial | null>`. Typed arrays keyed by a vertex slot would hold the same partials without an object each. AW4's 285 ms is also under the `groupCount` / group key-order decision.
+~~NEXT, PRICED HERE~~ TAKEN item 3677 (memory only): AW4's 144,837 objects are `memoizedSums`' per-member `Partial` (`{ sum, folded, abs }`), one per DISTINCT member (~144k of ~180k vertices reached), held in a `Map<Vertex, Partial | null>`. Typed arrays keyed by a vertex slot would hold the same partials without an object each. AW4's 285 ms is also under the `groupCount` / group key-order decision.
 
 ## Item 3675: SHIPPED (~2.4-5.5x, MEMORY 200k / 67k `Set Iterator`s -> 0, TS Gremlin; item 3362's `local(<hop>.limit(1))` reducer, the residual item 3674 named) — `localFirstReduce` (`V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<sum|mean|min|max>()`) read each start's first neighbour by breaking out of a `for…of` over its adjacency Set, which keeps a `Set Iterator` per start. Once item 3134's `chainCsrWarm` admits the shape (already built, or asked for once before in this topology generation), the first neighbour is now the HEAD of the start's run in the typed CSR (`chainCsrFor`): an array read. `appendBucket` copies each Set in its iteration order, so a run's head IS the Set's first edge's far end. Slots number `verticesById` in order, so the unlabelled walk over slots visits the starts in the order the id map's iterator does. A labelled walk keeps its Set and maps each start through `slotOf`. A cold shape keeps the iterator walk, so a one-off query never pays O(E) to build the tables. The walk moved into `firstNeighbours` (the lint complexity cap).
 

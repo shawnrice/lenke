@@ -373,12 +373,21 @@ export const memoizedSums = (
     return undefined;
   }
 
-  type Partial = { sum: number; folded: number; abs: number };
-  const memo = new Map<Vertex, Partial | null>();
-  // ONE value-taking closure per query, writing into the member being folded (`acc`): `false` is a non-safe-integer.
+  /*
+   * Item 3677: each member's partial lives in three parallel number arrays, and the memo maps a member to its
+   * index (`-1`: a member that declined). It held a `{ sum, folded, abs }` object per DISTINCT member, ~144k a run on
+   * census AW4. The member being folded accumulates into three locals.
+   */
+  const memo = new Map<Vertex, number>();
+  const sums: number[] = [];
+  const foldeds: number[] = [];
+  const abses: number[] = [];
+  // ONE value-taking closure per query, writing into the member being folded: `false` is a non-safe-integer.
   // `emitted` is not tracked: only `count` reads it, and this fold admits `sum` / `mean` alone (a tracked count survived
   // its mutant, item 1016).
-  let acc: Partial = { sum: 0, folded: 0, abs: 0 };
+  let accSum = 0;
+  let accFolded = 0;
+  let accAbs = 0;
   const take = (w: Vertex): boolean => {
     const x = w.properties[valueKey];
 
@@ -390,14 +399,23 @@ export const memoizedSums = (
       return false;
     }
 
-    acc.sum += x;
-    acc.abs += Math.abs(x);
-    acc.folded += 1;
+    accSum += x;
+    accAbs += Math.abs(x);
+    accFolded += 1;
 
     return true;
   };
-  const partialOf = (v: Vertex): Partial | null => {
-    acc = { sum: 0, folded: 0, abs: 0 };
+  const record = (): number => {
+    sums.push(accSum);
+    foldeds.push(accFolded);
+    abses.push(accAbs);
+
+    return sums.length - 1;
+  };
+  const partialOf = (v: Vertex): number => {
+    accSum = 0;
+    accFolded = 0;
+    accAbs = 0;
 
     // Item 3489: one label reads the buckets directly, as `eachMember` does (no `adjacentEdges` generator chain).
     if (labels.length === 1) {
@@ -410,7 +428,7 @@ export const memoizedSums = (
       if (outs !== undefined) {
         for (const e of outs) {
           if (!take(e.to)) {
-            return null;
+            return -1;
           }
         }
       }
@@ -418,24 +436,24 @@ export const memoizedSums = (
       if (ins !== undefined) {
         for (const e of ins) {
           if (!take(e.from)) {
-            return null;
+            return -1;
           }
         }
       }
 
-      return acc;
+      return record();
     }
 
     for (const edge of adjacentEdges(kind, graph, v, labels)) {
       if (!take(otherEndpoint(kind, edge, v))) {
-        return null;
+        return -1;
       }
     }
 
     // No bound here: the BUCKET's Σ|x| below includes this member's, so it catches every member a bound here would (a
     // member-level check survived its mutant, item 1016). An end-total check alone missed a member that rounds in the
     // middle (`[2^52, 2^52 + 1, -2^52]`), which is why the bound is on Σ|x|.
-    return acc;
+    return record();
   };
   const buckets: Buckets = new Map();
   const absOf = new Map<unknown, number>();
@@ -453,7 +471,7 @@ export const memoizedSums = (
       memo.set(v, part);
     }
 
-    if (part === null) {
+    if (part < 0) {
       return false;
     }
 
@@ -465,10 +483,10 @@ export const memoizedSums = (
       buckets.set(gk, bucket);
     }
 
-    bucket.acc.folded += part.folded;
-    bucket.acc.sum += part.sum;
+    bucket.acc.folded += foldeds[part];
+    bucket.acc.sum += sums[part];
 
-    const abs = (absOf.get(gk) ?? 0) + part.abs;
+    const abs = (absOf.get(gk) ?? 0) + abses[part];
 
     absOf.set(gk, abs);
 
