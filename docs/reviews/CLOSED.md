@@ -134151,6 +134151,26 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3678: SHIPPED, MEMORY ONLY (200,981 -> ~981 objects; speed FLAT, not claimed; TS Gremlin; census Y7) — item 3284's `propertyCountWalk` (`<vertex hops>.properties([k…]).count()` / `.values([k…]).count()`, walk weights times each reached vertex's owned-property count) counted a bare `properties()` as `Object.keys(props).length`, which built an array per REACHED vertex: ~200k a run for census Y7 `out().properties().count()`. It now counts own enumerable string keys in place, with `for…in` and `Object.hasOwn`. That is the set `Object.keys` returns; `for…in` also visits inherited enumerable keys, which `hasOwn` drops. The keyed form (`properties(k…)`) was already allocation-free.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; Y7 measured twice per arm) | PRE                                           | POST                               |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------- |
+| Y7 `out().properties().count()`                                                                           | 12.0 / 11.9 / 11.8 / 13.2 ms, 200,981 objects | 12.0 / 13.3 / 14.3 / 12.4, 980-981 |
+| AY7 `hasLabel(Q).coalesce(out().out(), out()).count()` (control)                                          | 11.7 / 12.1, 732                              | 11.4 / 11.9, 732                   |
+
+The same answer. The time is flat inside the row's spread, so only the memory is claimed.
+
+TEETH: the existing gremlin suite (item 3284's tests).
+
+| Mutant (full gremlin suite)                            | Failures                                                                                                                                                  |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a key never counted                                    | 19 (its first run's anchor missed the loop's closing brace and was re-run alone after the gates)                                                          |
+| inherited keys counted too (the `hasOwn` test dropped) | survives, EQUIVALENT on every bag the engine builds: property bags are plain objects, and `Object.prototype` has no enumerable keys for `for…in` to reach |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.0-2.7. The arm was asserted with `grep -cF` on `for (const k in props)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3677: SHIPPED, MEMORY ONLY (144,839 -> ~975 objects; speed FLAT, not claimed; TS Gremlin; census AW4, priced at item 3676) — `memoizedSums` (`group-edge-values.ts`, item 3478) kept each DISTINCT member's partial as a `{ sum, folded, abs }` object in a `Map<Vertex, Partial | null>`: ~144k objects a run for census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())`. The partials now live in three parallel number arrays, and the memo maps a member to its INDEX (`-1`: a member that declined). The member being folded accumulates into three locals that `partialOf` resets per member. The merge, the Σ|x| bound and the declines are unchanged.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm; AW4 measured twice per arm) | PRE                                               | POST                                   |

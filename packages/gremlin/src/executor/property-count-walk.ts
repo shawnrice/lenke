@@ -57,11 +57,20 @@ export const propertyCountWalk = (
   const per = (v: Vertex): number => {
     const props = v.properties;
 
-    if (keys.length === 0) {
-      return Object.keys(props).length;
-    }
-
     let n = 0;
+
+    // Item 3678: own enumerable string keys counted in place, as `Object.keys(props).length` counts them, without the
+    // array it built per reached vertex (census Y7 `out().properties().count()`: ~200k arrays a run). `for…in` also
+    // visits inherited enumerable keys, which `hasOwn` drops.
+    if (keys.length === 0) {
+      for (const k in props) {
+        if (Object.hasOwn(props, k)) {
+          n += 1;
+        }
+      }
+
+      return n;
+    }
 
     for (const k of keys) {
       if (Object.hasOwn(props, k)) {
