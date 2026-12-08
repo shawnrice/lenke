@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3616: SHIPPED (MEMORY 1.6M -> ~550 objects in the mixed process, ~1.1-1.4x; TS Gremlin; census BDz5, found by a FULL-census allocation sweep) — `edgeValuesShortcut` (the `E()[.hasLabel(L)].values(k)` scan, which item 3570 handed to the residual fusion) now offers item 3532's CURSOR. The edges are snapshotted into one array of references in `edgesById` order (the same order as `graph.edges`, verified after deletes), and the consumer's buffer is filled by index with the same `emit` test. The cursor-first consumers (top-k, the folds, `groupCount`) otherwise read the generator walk, which in a mixed process paid an iterator result per EDGE.
+
+| Where                                                         | PRE                               | POST             |
+| ------------------------------------------------------------- | --------------------------------- | ---------------- |
+| BD family, two rounds (BDz5 `E().values(w).order().limit(5)`) | 1,600,546 objects, 69.2 / 75.5 ms | 546, 53.4 / 63.4 |
+| Isolated                                                      | 213,708 objects, 57.8 ms          | 558, 51.7        |
+
+The same values, in the same order.
+
+### HOW IT WAS FOUND
+
+A full census with object counts (608 rows in ONE process, the most mixed setting there is) ranked rows by objects per
+run. BDz5 read 1.6M there and in the BD family, but 213k isolated and 563 in its own narrow family: a mixed-process
+materialization.
+
+The edge `drain` (a calling `for…of` over `graph.edges`, a getter returning a fresh iterable despite its comment's
+"MATERIALIZED") was tried first, changed nothing for this consumer, and was reverted. The consumer reads `cursor` →
+`[Symbol.iterator]`, not `drain`.
+
+The top of that sweep, for the record (full census, one process):
+
+- the `simplePath` / `cyclicPath` rows: 7-24M, held under owner decision 1466;
+- AW7 `optional(out().out())` sum: 1.8M;
+- BDz5: this item;
+- BG5a / BG5b gated `values(n).sum()`: 0.6-0.9M;
+- the `local(…)` rows of item 3607: 0.8-1.0M.
+
+### TEETH (`edge-values-cursor.test.ts`, 10 tests)
+
+Ten residuals are compared IN ORDER against an `identity()`-after-`E()` oracle:
+
+- `fold`;
+- top-k ascending and descending;
+- `dedup`;
+- `groupCount` (first-seen key order);
+- `count`, `max`, `sum`;
+- two labelled forms.
+
+The fixture has two types, missing keys, a stored null and REMOVED edges.
+
+| Mutant (full gremlin suite)          | Failures |
+| ------------------------------------ | -------- |
+| `emit` skipped (no label / key test) | 5        |
+| the last edge skipped                | 1        |
+| the snapshot reversed                | 5        |
+
+MEASURED in the BD family process, two rounds alternated, load ~2.8-3.2 (7.1 at the very end, during gates). The arm
+was asserted in Python on the snapshot line. The controls were flat: BDz4 59.2 / 59.0 -> 57.0 / 54.8; BDz6 46.2 / 43.8
+-> 45.7 / 46.4; BDx1 33.5-37.4 -> 36.6-37.9.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11119 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3615: SHIPPED, MEMORY (200k -> ~810 objects in the mixed process; speed flat; TS Gremlin; census BI17) — item 3614's fix in a sibling. `zeroHopWhereCount`'s per-vertex filter loop (both its one-test and its multi-check forms) iterated `for (const v of graph.vertices)` with a CALLING body. `graph.vertices` is a getter returning a fresh iterator, so in a mixed process the loop materialized an iterator result per vertex. Both forms now walk `verticesById` / the label bucket with `forEach` and one visitor. Census BI17 `E().has(w, 1).outV().dedup().count()` (item 3380 rewrites it to `V().where(outE().has(w, 1)).count()`), in the BI family process: 200,829 objects -> 811; 95.6 / 96.7 ms -> 96.4 / 97.1. The same count
 
 This is the source item 3613 failed to find: the existence scan's iterators were not it, and isolated runs showed nothing

@@ -2083,6 +2083,32 @@ export const edgeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
 
       return out;
     },
+    // Item 3616: item 3532's CURSOR for the EDGE scan. The edges are snapshotted into ONE array of references
+    // (`edgesById` order, which is `graph.edges`' order, deletes included), then the consumer's buffer is filled by
+    // index. The cursor-first consumers (top-k, the folds, `groupCount`) read the generator walk otherwise, which in a
+    // mixed process paid an iterator result per EDGE: census BDz5 `E().values(w).order().limit(5)`, 1.6M objects in the
+    // BD family (213k isolated) for five values.
+    cursor: () => {
+      const es = [...graph.edgesById.values()];
+      let at = 0;
+
+      return (buf: unknown[]): number => {
+        let m = 0;
+
+        while (at < es.length && m < buf.length) {
+          const e = es[at];
+
+          at += 1;
+
+          if (emit(e)) {
+            buf[m] = e.properties[key];
+            m += 1;
+          }
+        }
+
+        return m;
+      };
+    },
   };
 };
 
