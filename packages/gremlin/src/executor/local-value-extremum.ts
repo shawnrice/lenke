@@ -7,6 +7,10 @@
  * on a `compareTotal` tie, and an all-null stream answers null. Census M2 `V().local(out(E).values(n).max()).max()`
  * read 63-65 ms and 1.01M objects, ~5 per vertex.
  *
+ * Item 3629: an outer `sum` / `mean` too (census AO6 `hasLabel(Q).local(out(E).values(n).max()).sum()`, 343k objects).
+ * `stepGroupReducer`'s `sum` / `mean` are `aggregateNumber`'s rules: a null skipped, `asNumber` (a non-number RAISES at
+ * the same value), a left fold in arrival order (so a float sum keeps its bits), and no value answers null.
+ *
  * ZERO HOPS ONLY, and the starts in the pipeline's order: the first-seen tie is observable (`-0` against `0`), and a
  * walk's arrival order is not a slot order. A `hasLabel(L)` start is seeded from the LABEL INDEX, as the pipeline seeds
  * it (this item's tie test failed on `verticesById` order when a vertex joined `L` after creation); gates are tested
@@ -34,7 +38,7 @@ export const localValueExtremumRunsForTest = (): number => localValueExtremumRun
 /* The visitor's state, set per call and read synchronously by `forEach` (item 3615's visitor). */
 let scanReduce: (value: unknown) => { value: unknown } | undefined = () => undefined;
 let scanTest: ((v: Vertex) => boolean) | undefined;
-let scanKind: 'min' | 'max' = 'max';
+let scanKind: 'min' | 'max' | 'sum' | 'mean' = 'max';
 let scanAcc: GroupReducerAcc = newGroupReducerAcc();
 
 const visitStart = (v: Vertex): void => {
@@ -59,7 +63,10 @@ export const localValueExtremum = (
     plan.readsPath ||
     local?.kind !== 'local' ||
     !bare(local, ['plan', 'memo']) ||
-    (last?.kind !== 'max' && last?.kind !== 'min') ||
+    (last?.kind !== 'max' &&
+      last?.kind !== 'min' &&
+      last?.kind !== 'sum' &&
+      last?.kind !== 'mean') ||
     !bare(last)
   ) {
     return undefined;

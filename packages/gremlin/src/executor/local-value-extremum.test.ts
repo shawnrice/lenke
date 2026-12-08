@@ -93,25 +93,41 @@ const NUMERIC_BODIES: [string, () => Step[]][] = [
 const OUTER: [string, () => Step][] = [
   ['max', () => max()],
   ['min', () => min()],
+  // Item 3629: an outer sum / mean (a string inner result makes them RAISE, which must match).
+  ['sum', () => sum()],
+  ['mean', () => mean()],
 ];
 
-const check = (g: Graph, start: Step[], body: Step[], outer: Step): void => {
-  const expected = toArray(
-    traversal(V(), ...start, identity(), local(traversal(...body)), outer),
-    g,
+const outcome = (run: () => unknown[]): unknown[] | string => {
+  try {
+    return run();
+  } catch (e) {
+    return `raised: ${String(e)}`;
+  }
+};
+
+const check = (g: Graph, start: Step[], body: Step[], outer: Step, routed = 1): void => {
+  const expected = outcome(() =>
+    toArray(traversal(V(), ...start, identity(), local(traversal(...body)), outer), g),
   );
   const before = localValueExtremumRunsForTest();
-  const got = toArray(traversal(V(), ...start, local(traversal(...body)), outer), g);
+  const got = outcome(() => toArray(traversal(V(), ...start, local(traversal(...body)), outer), g));
+
+  if (typeof expected === 'string' || typeof got === 'string') {
+    expect(got).toEqual(expected);
+
+    return;
+  }
 
   // `Object.is` per element: -0 against 0 is the first-seen tie this must keep.
   expect(got.length).toBe(expected.length);
   got.forEach((x, i) => {
     expect(Object.is(x, expected[i])).toBe(true);
   });
-  expect(localValueExtremumRunsForTest() - before).toBe(1);
+  expect(localValueExtremumRunsForTest() - before).toBe(routed);
 };
 
-describe('local(<hop>.values(k).<reducer>()).max|min() folded per start (item 3626)', () => {
+describe('local(<hop>.values(k).<reducer>()).max|min|sum|mean() folded per start (items 3626 / 3629)', () => {
   const mixed = build(true);
   const numeric = build(false);
 
@@ -119,13 +135,26 @@ describe('local(<hop>.values(k).<reducer>()).max|min() folded per start (item 36
     for (const [on, outer] of OUTER) {
       for (const [bn, body] of BODIES) {
         test(`${sn}.local(${bn}).${on}()`, () => {
-          check(mixed, start, body(), outer());
+          // `local(<…>.count()).sum()` and `local(<…>.sum()).sum()` are item 3279's rewrite: answer-checked only.
+          check(
+            mixed,
+            start,
+            body(),
+            outer(),
+            on === 'sum' && /\.(count|sum)\(\)$/.test(bn) ? 0 : 1,
+          );
         });
       }
 
       for (const [bn, body] of NUMERIC_BODIES) {
         test(`${sn}.local(${bn}).${on}() (numeric values)`, () => {
-          check(numeric, start, body(), outer());
+          check(
+            numeric,
+            start,
+            body(),
+            outer(),
+            on === 'sum' && /\.(count|sum)\(\)$/.test(bn) ? 0 : 1,
+          );
         });
       }
     }

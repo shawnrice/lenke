@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3629: SHIPPED (MEMORY 343k -> 77k objects, ~1.1x time, TS Gremlin; census AO6) — item 3626's `localValueExtremum` rung also takes an outer `sum` / `mean`. `stepGroupReducer`'s `sum` / `mean` follow `aggregateNumber`'s rules: a null is skipped, `asNumber` raises at the same non-number, the fold runs left in start order (so a float sum keeps its bits), and no value answers null. In the AO family process, two rounds:
+
+| Row                                                   | PRE                             | POST                |
+| ----------------------------------------------------- | ------------------------------- | ------------------- |
+| AO6 `hasLabel(Q).local(out(E).values(n).max()).sum()` | 37.0 / 37.5 ms, 343,566 objects | 33.0 / 33.0, 76,816 |
+
+The same sum. `local(<…>.sum()).sum()` and `local(<…>.count()).sum()` never reach this rung: item 3279's
+`normalizeLocalSumSum` rewrites them first, and the test asserts their route counter at 0 (answer-checked only).
+
+### TEETH
+
+`local-value-extremum.test.ts` now covers outer `sum` / `mean` across every start and body: 98 tests. An error is compared as
+an outcome, because a string inner maximum makes the outer sum raise.
+
+| Mutant (gremlin suite)                 | Failures |
+| -------------------------------------- | -------- |
+| a null inner result read as 0          | 32       |
+| `mean` read as `sum`                   | 18       |
+| non-numbers skipped instead of raising | 14       |
+| `sum` read as `mean`                   | 11       |
+
+The non-number mutant failing shows the raise cases are reached.
+
+MEASURED in the AO family process, two rounds alternated, load ~1.7-2.6. The arm was asserted in Python on
+`last?.kind !== 'mean'` (0 / 1). The controls were flat: AO5 16.3 / 17.0 -> 16.9 / 17.3; AO7 25.9 / 26.7 -> 27.6 / 24.4.
+AV11, item 3626's own row, held 77k objects in both arms; its time ranged 28-35 ms, which is the row's noise.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11453 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3628: SHIPPED (~3.5x, MEMORY ~530k -> ~960 objects, TS Gremlin; census BF5, item 3627's groupCount twin) — `pickedCoalesceReduce` also takes a bare `groupCount()` terminal. Each start's picked value goes to `groupCountTally` (item 3517: `tallyGroupCount` / `groupCountResult`'s `groupKey` equality, first-seen order and original key) instead of `stepGroupReducer`. A picked null, or a stored `undefined`, is a KEY, as the step counts it. In the BF family process, two rounds:
 
 | Row                                                      | PRE                           | POST           |
