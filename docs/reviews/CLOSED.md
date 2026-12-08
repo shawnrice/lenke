@@ -134151,6 +134151,27 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3686: SHIPPED (~9-14x, MEMORY 534k / 1.6M -> under 3k objects, TS Gremlin; the hop-prefixed page with a reducer, item 3682's OPEN lever) — item 3682 made item 3263's weighted page (`weightedProjectedTopK`, `<hops>.values(k).order(){cap}.range|limit`) DECLINE a page carrying a reducer `tail`, because it emitted the page and would have dropped the reducer (the wrong answer that item caught before commit). So `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()` and its kin ran the generic pipeline over every walk. The weighted page now takes the tail: it pages exactly as before, then runs the reducer as the GENERIC step over the page's values (`reducePage`, the same device as item 3682's `topKPage`). So an empty page, a non-number's raise and the result type are the generic fold's own. The five admitted reducers read no side-effect bag, so the default context serves.
+
+| Row (warm probe, one process per arm and round; dist rebuilt per arm)                    | PRE                             | POST                  |
+| ---------------------------------------------------------------------------------------- | ------------------------------- | --------------------- |
+| `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()`                               | 79.1 / 79.8 ms, 533,615 objects | 8.4 / 9.0, under 3k   |
+| `out(E).values(n).order(desc).limit(5).max()`                                            | 226.5 / 224.1, 1,600,260        | 15.4 / 16.2, under 3k |
+| `hasLabel(Q).out(E).values(n).order().range(10, 20)` (control: the page with no reducer) | 8.8 / 8.6                       | 9.1 / 9.3             |
+
+The same answers (`37`, `199999`, the same ten values).
+
+TEETH: item 3682's `top-k-page-reducer.test.ts` already pins exactly these shapes against an `identity()` oracle: the `out(E)` and `hasLabel(Q).out(E)` prefixes, five pages (including an empty one and one past the end), five reducers, and a STRING value whose `sum` must raise. Its 201 tests and `weighted-top-k.test.ts` pass, 330 in all.
+
+| Mutant (full gremlin suite)                                                      | Failures |
+| -------------------------------------------------------------------------------- | -------- |
+| the reducer dropped (`return pageRows`: item 3682's wrong answer, re-introduced) | 101      |
+| the skip ignored before reducing                                                 | 117      |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.3-3.0. The arm was asserted with `grep -cF` on `reducePage(topK.tail, pageRows, graph)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 12173 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3685: REFUTED, reverted (TS Gremlin; `valuesIsShortcut`'s `drain: () => [...walk()]`) — a sweep for item 3684's class (a GENERATOR spread into an array builds a `{ value, done }` result per element) found four `drain: () => [...walk()]` sites left in `node-values.ts`: `valuesTailShortcut`, `valuesIsShortcut`, `unindexedHasValuesShortcut` and `scanBagValuesResult`. Items 2319-2321 had turned their siblings into plain drain loops. A warm probe priced three of them, and only `V().values(n).is(gt(1000))` allocated (~132k objects for 199k rows). A sibling plain drain (`valuesIsDrain`) was written, with a parity test, and measured. It removes NOTHING:
 
 | Row (warm probe, one process per arm and round; dist rebuilt per arm)      | PRE                                       | POST                           |
@@ -134217,7 +134238,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; greml
 
 ## Item 3682: SHIPPED (~2.3x, MEMORY 134,541 -> ~700 objects, TS Gremlin; census BI12, OPEN since census BI) — item 2970's projected top-k page (`fusableProjectedTopK`: `values(k).order(){cap}[.range(a, b)|.limit(n)]`) declined any third step, so census BI12 `hasLabel(Q).values(n).order().range(10,20).sum()` ran the generic sort over every value to sum ten. The gate now admits ONE bare reducer (`sum|mean|min|max|count`) after the page, carried as `tail`. `topKPage` (`index.ts`, extracted for the complexity cap) pages as before, then runs the reducer as the GENERIC step (`applyStep`) over the page's traversers. So an empty page, a page past the end, a non-number's raise and the result type are the generic fold's own, over at most `b` values. BARE means no key but `kind` holds a value: a normalized step carries `scope: undefined`, which a first cut's `Object.keys(step).length === 1` rejected, so it measured NOTHING until a trace showed the gate returning `undefined`.
 
-A WRONG ANSWER, CAUGHT BEFORE COMMIT by the change's own probe. Item 3263's `weighted-top-k.ts` also reads `fusableProjectedTopK` (for `<hops>.values(k).order()…`), and it emits the PAGE. With the widened gate it returned `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()` as the ten page values `[2,3,3,…]` instead of `[37]`. It now declines a tailed page, so those shapes keep the generic path (as before this item). Folding the reducer onto the weighted page is a separate lever.
+A WRONG ANSWER, CAUGHT BEFORE COMMIT by the change's own probe. Item 3263's `weighted-top-k.ts` also reads `fusableProjectedTopK` (for `<hops>.values(k).order()…`), and it emits the PAGE. With the widened gate it returned `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()` as the ten page values `[2,3,3,…]` instead of `[37]`. It now declines a tailed page, so those shapes keep the generic path (as before this item). ~~Folding the reducer onto the weighted page is a separate lever.~~ TAKEN item 3686 (~9-14x).
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm; BI12 measured twice per arm) | PRE                                       | POST                           |
 | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------ |

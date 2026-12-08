@@ -23,7 +23,9 @@ import { compareTotal } from '../predicates.js';
 import { fusableProjectedOrderTail, fusableProjectedTopK } from './aggregation.js';
 import { allPass } from './all-pass.js';
 import { denseWeights } from './degree-where-count.js';
+import { applyStep } from './dispatch.js';
 import { walkWeights } from './element-group-count.js';
+import { startTraverser } from './runtime.js';
 import { bare, headOf, vertexGateOf } from './walk-count-reduce.js';
 
 type Gate = (v: Vertex) => boolean;
@@ -106,10 +108,10 @@ export const weightedProjectedTopK = (
    * walk through item 2914's heap (126 ms at 200,000 vertices / fanout 8) against the `limit` spelling's 11 here.
    */
   const tail = fusableProjectedOrderTail(rest, read);
-  // Item 3682: a page with a trailing reducer is `fusedProjectedResidual`'s (`topKPage`); this weighted page emits the
-  // page itself, so it declines one rather than drop the reducer.
-  const paged = fusableProjectedTopK(rest, read);
-  const topK = paged?.tail === undefined ? paged : undefined;
+  // Item 3686: a page with ONE trailing reducer (item 3682's `tail`) is paged as before and then reduced by the GENERIC
+  // step over the page's values (`reducePage`), as `topKPage` does for the plain projected page. Item 3682 had this rung
+  // DECLINE such a page, because it emitted the page and dropped the reducer.
+  const topK = fusableProjectedTopK(rest, read);
   const page = topK ?? tail;
   const chain = gatedHopsOf(steps, head.next, at);
 
@@ -230,5 +232,26 @@ export const weightedProjectedTopK = (
     return out.toReversed();
   }
 
-  return topK.skip === undefined ? out : out.slice(topK.skip);
+  const pageRows = topK.skip === undefined ? out : out.slice(topK.skip);
+
+  return topK.tail === undefined ? pageRows : reducePage(topK.tail, pageRows, graph);
+};
+
+/**
+ * Item 3686: the reducer over a page, as the GENERIC step over the page's traversers (so an empty page, a
+ * non-number's raise and the result type are the generic fold's). The five admitted reducers read no side-effect bag,
+ * so the default context serves.
+ */
+const reducePage = (step: Step, page: readonly unknown[], graph: Graph): unknown[] => {
+  const reduced: unknown[] = [];
+
+  for (const t of applyStep(
+    step,
+    page.map((v) => startTraverser(v, false)),
+    graph,
+  )) {
+    reduced.push(t.value);
+  }
+
+  return reduced;
 };
