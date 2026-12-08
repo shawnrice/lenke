@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3611: SHIPPED, MEMORY (~67k objects per label-wide gate removed; speed within noise; TS GQL; census cF11 / cFu) — `composeInlineGate`'s specialized conjunct (item 1600) passed `fast(v, { binding, params, graph })`, a fresh env PER ELEMENT TESTED. It now passes `envFor(binding, params, graph)`, the run's one env cached on the binding, which `satisfies` already uses. `fast` reads the env immediately and never keeps it. In the cF family process, two rounds:
+
+| Row                                                                | PRE             | POST  |
+| ------------------------------------------------------------------ | --------------- | ----- |
+| cF11 `… WHERE n.k = 1 RETURN n.n AS x UNION ALL … WHERE n.k = 2 …` | 134,900 objects | 1,569 |
+| cFu3 `MATCH (n:Q) WHERE n.k IN [1, 2] RETURN n.n AS x`             | 68,210          | 1,544 |
+| cFu1, ONE branch                                                   | 67,628          | 962   |
+
+cFu1's PRE allocation shows only in the mixed process: an isolated run read 970. The same rows. The rows run in 2-7 ms
+and the times are within noise (cF11 4.3 / 5.6 -> 4.0 / 3.8), so speed is not claimed.
+
+### WHY THE ALLOCATION HAD BEEN KEPT
+
+The gate's comment recorded item 1512: removing 800,000 such allocations measured 1.01x on SPEED, because V8's
+young-generation allocation is near-free. That still holds, and this item does not dispute it. It takes the
+allocation for MEMORY, which this loop also targets. The comment now records both findings.
+
+### TEETH
+
+The gql suite.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the env built with empty params | 265      |
+| the specialized result ignored  | 285      |
+
+MEASURED in the cF family process, two rounds alternated, load ~1.6-4.4. The arm was asserted in Python on
+`fast(v, envFor(binding, params, graph))`. The controls were flat: cF3 4.8 / 5.1 -> 7.1 / 5.4 (a 1-row count, noise);
+cF16 (DISTINCT, 67k objects of its own) 12.0 / 11.1 -> 12.9 / 12.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11109 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3610: REFUTED, NOT SHIPPED (TS GQL; census cF opened, row cF12) — a START-LABEL walk in `tallyEdges` for the edge-predicate hop count. Census cF12 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 2 RETURN count(*)` (`relOnlyHopCount`) scans every `E` edge (1.6M) and re-tests the start label per edge to keep Q's ~533k, and reads ~60-70 ms against the unlabelled `MATCH ()-[e:E]->() WHERE e.w = 2`'s ~50. The lever: when the start is a single non-vacuous label under half the vertices, walk the label's vertices' typed edges (`edgesOfVertices`) instead, which is exact for both consumers (both are counts and both re-test the label). In the cF family process, two rounds alternated, load 1.6-2.6:
 
 | Row                                                   | PRE                          | POST                                                         |
@@ -134175,7 +134208,7 @@ All fused except:
 
 - cF12 / cF14: the edge-property reads above, ~55-70 ms;
 - cF5 `upper(n.s) STARTS WITH`: 200k strings, the `upper` results themselves;
-- cF11 `UNION ALL` rows: 135k objects for 1,178 rows;
+- ~~cF11 `UNION ALL` rows: 135k objects for 1,178 rows;~~ item 3611: 1,569;
 - cF16 two-column DISTINCT: 67k objects.
 
 No alias shadows a pattern variable (cE4's mistake).

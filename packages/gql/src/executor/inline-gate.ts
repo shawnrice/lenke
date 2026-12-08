@@ -28,7 +28,7 @@ import { compilePredicate, specializeNarrowPred } from './core.js';
 import type { CPredicate, EvalEnv, Params } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
 import { plainNode } from './hop-sides.js';
-import { satisfies } from './predicates.js';
+import { envFor, satisfies } from './predicates.js';
 
 /** 1-hop `(a)-[:T]->(b)` count: bucket sizes (unlabeled) or a filtered bucket
  * scan. `null` if the segment can't be bucket-counted (both/And/Not/wildcard). */
@@ -232,11 +232,11 @@ export const composeInlineGate = (preds: readonly InlinePred[]): InlineGate | un
      * arm added per site would cost more than it buys. Composed here the signature is unchanged,
      * every site benefits, and no loop body moves.
      *
-     * The `{ binding, params, graph }` is allocated per element, which looks like the wrong trade
-     * and is not: item 1512, in this same file, removed 800,000 such allocations per call from the
-     * projection loop and measured **1.01x** — "it allocates per row" is not by itself a cost in
-     * this engine, because V8's young-generation bump allocation is near-free. The dispatch it
-     * replaces is not.
+     * The env was allocated per element until item 3611: item 1512 had measured removing 800,000 such
+     * allocations at **1.01x** on SPEED, so it stayed. Item 3611 takes it for MEMORY: `envFor` caches the
+     * run's one env on the binding (`satisfies` already does the same), so a label-wide `IN` gate
+     * stops allocating one object per vertex tested (census cF11's merged `UNION ALL`: 135k objects
+     * for 1,178 rows).
      *
      * `bindVar === undefined` is REQUIRED, not an optimization: `inlineHolds` WRITES the binding
      * for a correlated conjunct before testing it, and the specialized closure never writes one.
@@ -249,7 +249,7 @@ export const composeInlineGate = (preds: readonly InlinePred[]): InlineGate | un
           inlineHolds(ip, v, binding, params, graph) &&
           (rest === undefined || rest(v, binding, params, graph))
       : (v, binding, params, graph) =>
-          fast(v, { binding, params, graph }) &&
+          fast(v, envFor(binding, params, graph)) &&
           (rest === undefined || rest(v, binding, params, graph));
   }, undefined);
 /**

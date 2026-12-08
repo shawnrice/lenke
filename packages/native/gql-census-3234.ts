@@ -63,6 +63,12 @@ const rows: [string, string][] = [
     'cF11 UNION ALL count rows',
     'MATCH (n:Q) WHERE n.k = 1 RETURN n.n AS x UNION ALL MATCH (n:Q) WHERE n.k = 2 RETURN n.n AS x',
   ],
+  ['cFu1 one branch rows', 'MATCH (n:Q) WHERE n.k = 1 RETURN n.n AS x'],
+  [
+    'cFu2 UNION (distinct) rows',
+    'MATCH (n:Q) WHERE n.k = 1 RETURN n.n AS x UNION MATCH (n:Q) WHERE n.k = 2 RETURN n.n AS x',
+  ],
+  ['cFu3 IN-list rows (one query)', 'MATCH (n:Q) WHERE n.k IN [1, 2] RETURN n.n AS x'],
   ['cF12 edge prop count', 'MATCH (a:Q)-[e:E]->(b) WHERE e.w = 2 RETURN count(*) AS c'],
   ['cFx1 edge prop inline count', 'MATCH (a:Q)-[e:E {w: 2}]->(b) RETURN count(*) AS c'],
   ['cFx2 edge prop unlabelled count', 'MATCH ()-[e:E]->() WHERE e.w = 2 RETURN count(*) AS c'],
