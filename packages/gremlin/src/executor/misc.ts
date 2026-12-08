@@ -111,6 +111,9 @@ const mathCall = (name: string, a: number, b: number | undefined): number | unde
 const mathFault = (msg: string): LenkeError =>
   new LenkeError(`math: ${msg}`, { code: ErrorCode.InvalidValue });
 
+/** Item 3619: the identity `by` a bare `math()` operand reads, shared rather than built per operand read. */
+const IDENTITY_MATH_BY: By = { kind: 'identity' };
+
 export const mathStep = function* (
   stream: Iterable<Traverser<unknown>>,
   step: Extract<Step, { kind: 'math' }>,
@@ -120,47 +123,53 @@ export const mathStep = function* (
   const bys = step.bys ?? [];
   const vars = mathVars(step.expr);
   const byFor = (name: string): By =>
-    bys.length > 0 ? bys[vars.indexOf(name) % bys.length] : { kind: 'identity' };
+    bys.length > 0 ? bys[vars.indexOf(name) % bys.length] : IDENTITY_MATH_BY;
+  // Item 3619: ONE `resolve`, reading the CURRENT traverser, not a closure built per traverser (census AT5
+  // `hasLabel(Q).values(n).math(_ * 2).sum()`: a function and its scope per value). `evalMath` calls it synchronously,
+  // before the `yield`, and never keeps it, so the traverser it reads is always the one being evaluated.
+  let t: Traverser<unknown> = undefined as unknown as Traverser<unknown>;
 
-  for (const t of stream) {
-    // Resolve an operand name to a number, or `undefined` when unbound (the
-    // parser may then fall back to a constant, else fault). `_` is the current
-    // value; any other name is an as_-bound tag.
-    const resolve = (name: string): number | undefined => {
-      let base: unknown;
+  // Resolve an operand name to a number, or `undefined` when unbound (the
+  // parser may then fall back to a constant, else fault). `_` is the current
+  // value; any other name is an as_-bound tag.
+  const resolve = (name: string): number | undefined => {
+    let base: unknown;
 
-      if (name === '_') {
-        base = t.value;
+    if (name === '_') {
+      base = t.value;
+    } else {
+      // A named variable resolves against a path tag first; failing that — TinkerPop's
+      // MathStep scoping — the current traverser's ENTRY at that key when it is a Map
+      // (`group()` row) or a plain object (`project()` row). So
+      // `project('a','b')…math('a + b')` reads the projected values. Elements are NOT
+      // scanned (an element property is read via `_` + `by`, not a bare name).
+      const r = recallTag(t.tags, name, 'last');
+
+      if (r.ok) {
+        base = r.value;
+      } else if (t.value instanceof Map && t.value.has(name)) {
+        base = t.value.get(name);
+      } else if (
+        t.value !== null &&
+        typeof t.value === 'object' &&
+        !Array.isArray(t.value) &&
+        !isVertex(t.value) &&
+        !isEdge(t.value) &&
+        Object.hasOwn(t.value, name)
+      ) {
+        base = (t.value as Record<string, unknown>)[name];
       } else {
-        // A named variable resolves against a path tag first; failing that — TinkerPop's
-        // MathStep scoping — the current traverser's ENTRY at that key when it is a Map
-        // (`group()` row) or a plain object (`project()` row). So
-        // `project('a','b')…math('a + b')` reads the projected values. Elements are NOT
-        // scanned (an element property is read via `_` + `by`, not a bare name).
-        const r = recallTag(t.tags, name, 'last');
-
-        if (r.ok) {
-          base = r.value;
-        } else if (t.value instanceof Map && t.value.has(name)) {
-          base = t.value.get(name);
-        } else if (
-          t.value !== null &&
-          typeof t.value === 'object' &&
-          !Array.isArray(t.value) &&
-          !isVertex(t.value) &&
-          !isEdge(t.value) &&
-          Object.hasOwn(t.value, name)
-        ) {
-          base = (t.value as Record<string, unknown>)[name];
-        } else {
-          return undefined;
-        }
+        return undefined;
       }
+    }
 
-      // A no-value by() coerces to `undefined` → NaN (unchanged from before NO_VALUE;
-      // `Number(NO_VALUE)` would otherwise throw on the symbol).
-      return Number(byOr(evalBy(byFor(name), base, graph, ctx)));
-    };
+    // A no-value by() coerces to `undefined` → NaN (unchanged from before NO_VALUE;
+    // `Number(NO_VALUE)` would otherwise throw on the symbol).
+    return Number(byOr(evalBy(byFor(name), base, graph, ctx)));
+  };
+
+  for (const current of stream) {
+    t = current;
 
     yield extend(t, evalMath(step.expr, resolve));
   }

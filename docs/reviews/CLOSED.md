@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3619: SHIPPED (MEMORY -200k objects per 66,667 values, ~1.15x; TS Gremlin; census AT5, from item 3616's sweep) — the generic `mathStep` (`misc.ts`) built a `resolve` closure PER TRAVERSER, capturing it (a function and its scope), and `byFor` built a fresh `{ kind: 'identity' }` per operand read when there are no `by` modulators. Now there is ONE `resolve`, reading the current traverser from a variable set per iteration, and one shared `IDENTITY_MATH_BY`. `evalMath` calls `resolve` synchronously before the `yield` and never keeps it; a nested `math()` inside a `by` traversal runs its own generator with its own variable. In the AT family process, two rounds:
+
+| Row                                           | PRE                           | POST               |
+| --------------------------------------------- | ----------------------------- | ------------------ |
+| AT5 `hasLabel(Q).values(n).math(_ * 2).sum()` | 9.3 / 9.3 ms, 467,662 objects | 7.8 / 8.1, 267,662 |
+
+The same sums. The remaining ~267k are the generic pipeline's traversers.
+
+### A CONTROL MOVED
+
+AT6 `fold().unfold().count()` read 11.8 / 11.1 -> 13.4 / 13.6, about +18%. It does not run `mathStep`. That fits the
+edit-perturbation the hub records (items 1413 / 1440) or noise at this row's scale. Recorded as a RISK, not explained
+away. AT1 was flat: 14.1 / 12.5 -> 13.1 / 12.8.
+
+### TEETH
+
+The gremlin suite (the `math()` tests).
+
+| Mutant                                              | Failures |
+| --------------------------------------------------- | -------- |
+| a stale traverser (`t ??= current`, the first only) | 11       |
+| the identity `by` replaced                          | 22       |
+
+MEASURED in the AT family process, two rounds alternated, load ~1.3-1.9. The arm was asserted in Python on
+`    t = current;`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11119 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3618: SHIPPED (~1.3x, MEMORY -0.4M objects per 200,000 elements filtered; TS Gremlin; census BG5a / BG5b, from item 3616's sweep) — the GENERIC `hasKey` and `hasNot` steps (`dispatch.ts`) tested each element with `step.keys.some((k) => k in bag)` / `step.keys.every((k) => !(k in bag))`. The callback captures the bag, so every element filtered built a fresh closure. Both now call `hasSomeKey` (`all-pass.ts`), the loop form of the same rule. In the BG family process, two rounds:
 
 | Row                                  | PRE                              | POST                  |
