@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3641: SHIPPED (~1.6x, MEMORY 1.6M -> ~1.1k objects, TS Gremlin; census V1, item 3264's row "237-260; floor 120") — `groupFoldOverWalk` (item 3264, `projection.ts`) read a walk WITHOUT a cursor through `for (const element of walk)` with a calling body (`add`). That built an iterator result per walk: 1.6M objects on `out().group().by(k).by(values(n).fold())`, whose fused `out()` element walk offers `drain` but no cursor. Such a walk is now read through its eager `drain` array with `forEach`: the same elements in the same walk order. The cursor path is first and unchanged, and a walk with neither keeps the `for…of`. In the V family process, two rounds:
+
+| Row                                           | PRE                                 | POST                 |
+| --------------------------------------------- | ----------------------------------- | -------------------- |
+| V1 `out().group().by(k).by(values(n).fold())` | 261.7 / 250.6 ms, 1,601,115 objects | 157.4 / 166.2, 1,104 |
+
+The same groups and lists. That is item 3264's ~120 ms hand-loop floor plus ~40 ms.
+
+### A CONTROL THAT MOVED, AND DID NOT REPRODUCE
+
+In-family, V2 `out().group().by(k).by(values(n).max())`, which takes a different fold, read 34.3 / 34.3 -> 42.6 / 39.1.
+Alone, three alternated rounds read 38.5 / 33.6 / 37.2 -> 34.1 / 34.0 / 37.1: inside its noise. So the in-family
+move was the executor-edit perturbation the method notes record (`executor-edits-perturb`), not a regression. V3 was
+flat in both instruments.
+
+### TEETH
+
+The existing item 3264 group-fold tests, which check the list order against the generic barrier.
+
+| Mutant (full gremlin suite)      | Failures |
+| -------------------------------- | -------- |
+| the drained walk read in reverse | 3        |
+| its last element dropped         | 3        |
+
+The arm was asserted in Python on `walk.drain().forEach(add)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11826 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change. `projection.ts`'s two NUL bytes were preserved.
+
 ## Item 3640: PRICED, NOT BUILT (TS Gremlin; census BD7 / BEz2, from the refreshed sweep `census-full-3640.log`) — an `inE()` edge page or fold costs ~2x its `outE()` twin, and the gap is MEMORY LOCALITY, not a missing route.
 
 The sweep's top non-held rows by time put inE rows well above their outE twins on the same fused routes:
