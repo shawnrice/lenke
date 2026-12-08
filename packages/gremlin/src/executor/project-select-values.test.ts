@@ -13,7 +13,12 @@ import {
   V,
   as_,
   count,
+  both,
+  dedupe,
+  gt,
+  is,
   identity,
+  in_,
   mean,
   inject,
   max,
@@ -180,6 +185,127 @@ describe('the selected column among several, and a reducing traversal column (it
   });
 });
 
+/** Item 3631: a DISCARDED `by(<vertex hop>.count())` over a vertex frontier cannot raise, so it may go. */
+const SHAPES_3631: [string, Mk][] = [
+  [
+    'V().project(a, b).by(out().count()).by(in().count()).select(a).sum()',
+    (o) =>
+      t(
+        V(),
+        ...pick(
+          o,
+          project('a', 'b')
+            .by(t(out('E'), count()))
+            .by(t(in_('E'), count())),
+          'a',
+        ),
+        sum(),
+      ),
+  ],
+  [
+    'V().out().project(a, b, c).by(both().count()).by(n).by(out(E).count()).select(b)',
+    (o) =>
+      t(
+        V(),
+        out('E'),
+        ...pick(
+          o,
+          project('a', 'b', 'c')
+            .by(t(both(), count()))
+            .by('n')
+            .by(t(out('E'), count())),
+          'b',
+        ),
+      ),
+  ],
+];
+
+describe('a discarded vertex-degree column (item 3631)', () => {
+  const g = build();
+
+  for (const [name, mk] of SHAPES_3631) {
+    test(name, () => {
+      const plan = mk(false);
+      const oracle = mk(true);
+      const folded = normalizeProjectSelectValues(plan);
+
+      expect(folded.steps.some((s) => s.kind === 'project')).toBe(false);
+      expect(normalizeProjectSelectValues(oracle)).toBe(oracle);
+      expect(settle(folded, g)).toBe(settle(oracle, g));
+      expect(settle(plan, g)).toBe(settle(oracle, g));
+    });
+  }
+
+  test('declines: an edge frontier, a non-count body, an edge hop body', () => {
+    for (const plan of [
+      // An EDGE frontier: `out()` on an edge is refused statically, which dropping the column would hide.
+      t(
+        E(),
+        project('a', 'b')
+          .by('w')
+          .by(t(out('E'), count())),
+        select('a'),
+      ),
+      t(
+        V(),
+        outE('E'),
+        project('a', 'b')
+          .by('w')
+          .by(t(out('E'), count())),
+        select('a'),
+      ),
+      // A discarded body that can RAISE (a sum over a non-number).
+      t(
+        V(),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), values('n'), sum())),
+        select('a'),
+      ),
+      // Not a bare vertex hop.
+      t(
+        V(),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), out('E'), count())),
+        select('a'),
+      ),
+      // Not a V() head (a scalar frontier).
+      t(
+        inject({ n: 1 }),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), count())),
+        select('a'),
+      ),
+      // An EDGE hop body, a third step, a non-count ending.
+      t(
+        V(),
+        project('a', 'b')
+          .by('n')
+          .by(t(outE('E'), count())),
+        select('a'),
+      ),
+      t(
+        V(),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), count(), is(gt(0)))),
+        select('a'),
+      ),
+      t(
+        V(),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), dedupe())),
+        select('a'),
+      ),
+    ]) {
+      expect(normalizeProjectSelectValues(plan)).toBe(plan);
+    }
+  });
+});
+
 describe('project(a).by(k).select(a) as values(k) (item 3262)', () => {
   const g = build();
 
@@ -200,11 +326,12 @@ describe('project(a).by(k).select(a) as values(k) (item 3262)', () => {
     for (const plan of [
       t(V(), project('a').by('toString'), select('a')),
       t(V(), as_('a'), out('E'), project('a').by('n'), select('a')),
-      // Item 3363: two keys are admitted when the OTHER column cannot raise; a traversal there declines.
+      // Item 3363: two keys are admitted when the OTHER column cannot raise; a traversal that CAN raise there
+      // declines (item 3631 admits a bare vertex-hop count, which cannot).
       t(
         V(),
         project('a', 'b')
-          .by(t(out('E'), count()))
+          .by(t(out('E'), values('n'), sum()))
           .by('n'),
         select('b'),
       ),

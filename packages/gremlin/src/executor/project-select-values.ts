@@ -48,7 +48,7 @@ export const normalizeProjectSelectValues = (plan: Plan): Plan => {
   if (
     chosen < 0 ||
     by === undefined ||
-    !project.bys.every((b, i) => i === chosen || cannotRaise(b)) ||
+    !project.bys.every((b, i) => i === chosen || cannotRaise(b) || vertexDegreeBy(b, prefix)) ||
     !pure(prefix) ||
     prefix.some((s) => s.kind === 'values')
   ) {
@@ -67,6 +67,35 @@ const cannotRaise = (by: By): boolean =>
   by.kind === 'identity' ||
   by.kind === 'key' ||
   (by.kind === 'token' && (by.token === 'id' || by.token === 'label'));
+
+const VERTEX_HOPS: ReadonlySet<string> = new Set(['out', 'in', 'both']);
+const EDGE_MOVES: ReadonlySet<string> = new Set(['E', 'outE', 'inE', 'bothE']);
+
+/**
+ * Item 3631: a DISCARDED `by(<out|in|both(labels)>.count())` over a VERTEX frontier cannot raise either: a vertex hop is
+ * valid on a vertex and `count()` emits exactly one number. VERTEX FRONTIER means a `V()` head and no edge-moving step
+ * in the (pure) prefix, so dropping the column can never hide a static frontier error it would have raised (a vertex
+ * hop on an edge). Census AV8 `hasLabel(Q).project(a, b).by(out().count()).by(in().count()).select(a).sum()` ran the
+ * projection per start (400k objects) because the other column was a traversal.
+ */
+const vertexDegreeBy = (by: By, prefix: readonly Step[]): boolean => {
+  if (by.kind !== 'traversal' || by.direction !== undefined || by.plan.readsPath) {
+    return false;
+  }
+
+  const [hop, count, ...extra] = by.plan.steps;
+
+  return (
+    extra.length === 0 &&
+    hop !== undefined &&
+    VERTEX_HOPS.has(hop.kind) &&
+    bare(hop, ['labels']) &&
+    count?.kind === 'count' &&
+    bare(count) &&
+    prefix[0]?.kind === 'V' &&
+    !prefix.some((s) => EDGE_MOVES.has(s.kind))
+  );
+};
 
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max', 'count']);
 

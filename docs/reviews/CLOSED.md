@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3631: SHIPPED (~5.5x, MEMORY 401k -> ~800 objects, TS Gremlin; census AV8, item 3484's batch "at or near its floor" at 35.3, which was not the floor) — item 3363's `normalizeProjectSelectValues` drops the DISCARDED columns of a `project(…).select(k)` only when they cannot raise, which was a plain key, identity or an id / label token. It now also drops a bare `by(<out|in|both(labels)>.count())` over a VERTEX frontier (`vertexDegreeBy`): a vertex hop is valid on a vertex, and `count()` emits exactly one number. A vertex frontier means a `V()` head and no edge-moving step (`E` / `outE` / `inE` / `bothE`) in the pure prefix, so dropping the column cannot hide a static frontier error, such as a vertex hop on an edge. In the AV family process, two rounds:
+
+| Row                                                                                | PRE                             | POST           |
+| ---------------------------------------------------------------------------------- | ------------------------------- | -------------- |
+| AV8 `hasLabel(Q).project(a, b).by(out().count()).by(in().count()).select(a).sum()` | 37.2 / 36.8 ms, 400,996 objects | 6.8 / 6.1, 802 |
+
+The same sum. The selected column becomes `local(out(E).count())`, and that `.sum()` folds further through item
+3279's pass.
+
+### TEETH (`project-select-values.test.ts`, 15 tests)
+
+Two new shapes are checked against an `identity()`-between oracle: the census shape, and a three-column `project` over
+`out()` with a discarded `both().count()` and `out(E).count()`. Six decline cases cover an `E()` frontier, an
+`outE()` prefix, a discarded `sum` (which can raise), a two-hop body, a scalar `inject` head, an `outE` body, a
+three-step body and a `dedup()` ending.
+
+Item 3363's own decline test pinned `by(out(E).count())` as declining, which this item admits. That case is now a
+discarded `out(E).values(n).sum()`, which CAN raise.
+
+| Mutant (the test file)      | Failures       |
+| --------------------------- | -------------- |
+| an edge frontier allowed    | 1 (full suite) |
+| any hop kind                | 1              |
+| extra body steps            | 1              |
+| any bare ending             | 1              |
+| the `V()` head not required | 0: REDUNDANT   |
+
+The `V()` head guard is redundant, because `pure` already refuses an `inject` head. It is kept per item 475's rule,
+since it rests on `pure`'s set.
+
+MEASURED in the AV family process, two rounds alternated, load ~3.3-4.7. The arm was asserted in Python on
+`vertexDegreeBy(b, prefix)` (0 / 1). Controls: AV6 19.7 / 18.9 -> 19.2 / 21.1; AV12 24.5 / 25.2 -> 26.3 / 26.8, both
+inside noise at that load.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11481 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3630: SHIPPED (~1.3x, MEMORY 810k -> 210k objects, TS Gremlin; census M1, whose TIME item 3217 priced at the read floor) — item 3626's `localValueExtremum` also takes an outer `count()`. The inner reduction emits exactly one value per start (null for an empty neighbourhood), and `stepGroupReducer('count')` counts every emitted value, a null included. Each start's reduction still RUNS, because an inner `sum` / `mean` raises on a non-number, as the pipeline does. In the M family process, two rounds:
 
 | Row                                            | PRE                             | POST                 |
