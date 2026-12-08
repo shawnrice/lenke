@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3613: REFUTED, NOT SHIPPED (TS Gremlin; census BI opened, row BI17) — the edge-filter existence scan (`hasPassingEdge` / `boxHasPassingEdge` / `anyEdgePasses`, `sub-plan-existence.ts`) through module-level `forEach` visitors with a `found` flag instead of `for…of`. Census BI17 `E().has(w, 1).outV().dedup().count()`, which item 3380 rewrites to `V().where(outE().has(w, 1)).count()`, read 96 ms with 200,830 objects in the BI family process, and the `for…of` over the box's buckets and each bucket looked like the source. It was not:
+
+| Where                         | PRE                             | POST                              |
+| ----------------------------- | ------------------------------- | --------------------------------- |
+| BI family process, two rounds | 96.1 / 98.1 ms, 200,830 objects | 137.8 / 127.4 ms, 200,829 objects |
+| Isolated                      | 97.0-97.4 ms, 841 objects       | 129.6-139.5 ms, 842 objects       |
+
+1. The 200k objects are NOT these iterators. POST leaves them in the family process, and isolated, PRE has none either.
+   They come from another site in the mixed process, not located here.
+2. `forEach` cannot break. The existence test used to stop at the first passing edge; with a flag it visits every edge
+   of every vertex (one in five passes here), about 35% SLOWER.
+
+So an existence scan keeps its early-exit `for…of`. The general lesson matches item 3586: price where an allocation
+COMES FROM (remove it and see the count move) before changing code to remove it.
+
+### CENSUS BI (18 rows, `gremlin-census-3214.ts`)
+
+OPEN:
+
+- BI17: 96 ms, 200k objects in the family process only, source unknown.
+- BI9 `choose(out().has(k,1), constant(1), constant(0)).sum()`: 200k.
+- BI4 `order().by(out().count(), desc).limit(3)`: 134k.
+- BI12 `values(n).order().range(10,20).sum()`: 134k, the sorted values.
+- BI6 `hasLabel(Q).inE().values(w).sum()`: 71 ms, the in-edge read floor (item 3591).
+
+The rest are fused.
+
+GATES. No engine change: the tree was restored to PRE and rebuilt. Census rows only. `bun run fmt:check` 0.
+
 ## Item 3612: PRICED, NOT TAKEN (TS GQL; census cF16 / cFd2) — a multi-column node `DISTINCT` builds one row per vertex and dedupes after. `MATCH (n:Q) RETURN DISTINCT n.k AS k, n.k % 2 AS p` reads 12-14 ms with ~67k objects for 98 rows (cFd2, two property columns: 14.5 ms, 67,635 objects for 3,214 rows), against the one-column `RETURN DISTINCT n.k` (cFd1) at 3.7 ms / 476 objects.
 
 The route is `detectNodeDistinctProjection`, which deliberately reuses `detectNodeProjection`'s gate and then runs

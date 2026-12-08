@@ -113,6 +113,88 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3613: census batch BI (emit repeats, path counts, project rows, order by count pages, label groups after a hop,
+  // inE sums, aggregate/cap, two-hop value dedups, choose over a hop, optional, mid-pipeline limit, order+range,
+  // where(neq) with as).
+  [
+    'BI1 hasLabel(Q).repeat(out()).emit().times(2).count()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        repeat(t(out('E')))
+          .emit()
+          .times(2),
+        count(),
+      ),
+  ],
+  ['BI2 hasLabel(Q).out().path().count()', () => t(V(), hasLabel('Q'), out('E'), path(), count())],
+  [
+    'BI3 hasLabel(Q).project(a,b).by(n).by(k).limit(5)',
+    () => t(V(), hasLabel('Q'), project('a', 'b').by('n').by('k'), limit(5)),
+  ],
+  [
+    'BI4 hasLabel(Q).order().by(out().count(), desc).limit(3).values(n)',
+    () =>
+      t(V(), hasLabel('Q'), order().by(t(out('E'), count()), Order.desc), limit(3), values('n')),
+  ],
+  ['BI5 out().label().groupCount()', () => t(V(), out('E'), label(), groupCount())],
+  [
+    'BI6 hasLabel(Q).inE().values(w).sum()',
+    () => t(V(), hasLabel('Q'), inE('E'), values('w'), sum()),
+  ],
+  [
+    'BI7 hasLabel(Q).aggregate(x).cap(x).count(local)',
+    () => t(V(), hasLabel('Q'), aggregate('x'), cap('x'), count(Scope.local)),
+  ],
+  [
+    'BI8 hasLabel(Q).out().out().values(k).dedup().count()',
+    () => t(V(), hasLabel('Q'), out('E'), out('E'), values('k'), dedupe(), count()),
+  ],
+  [
+    'BI9 choose(out().has(k,1), constant(1), constant(0)).sum()',
+    () => t(V(), choose(t(out('E'), has('k', 1)), t(constant(1)), t(constant(0))), sum()),
+  ],
+  [
+    'BI10 hasLabel(Q).optional(out()).count()',
+    () => t(V(), hasLabel('Q'), optional(t(out('E'))), count()),
+  ],
+  [
+    'BI11 out().limit(1000).values(n).sum()',
+    () => t(V(), out('E'), limit(1000), values('n'), sum()),
+  ],
+  [
+    'BI12 hasLabel(Q).values(n).order().range(10,20).sum()',
+    () => t(V(), hasLabel('Q'), values('n'), order(), range(10, 20), sum()),
+  ],
+  [
+    'BI13 hasLabel(Q).as(a).out().where(neq(a)).count()',
+    () => t(V(), hasLabel('Q'), as_('a'), out('E'), where(neq('a')), count()),
+  ],
+  ['BI14 has(k,1).out().out().count()', () => t(V(), has('k', 1), out('E'), out('E'), count())],
+  [
+    'BI15 hasLabel(Q).out().values(k).max()',
+    () => t(V(), hasLabel('Q'), out('E'), values('k'), max()),
+  ],
+  [
+    'BI16 hasLabel(Q).group().by(k).by(out().count())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(out('E'), count())),
+      ),
+  ],
+  [
+    'BI17 E().has(w,1).outV().dedup().count()',
+    () => t(E(), has('w', 1), outV(), dedupe(), count()),
+  ],
+  [
+    'BI18 hasLabel(Q).both().hasLabel(Q).count()',
+    () => t(V(), hasLabel('Q'), both('E'), hasLabel('Q'), count()),
+  ],
   // Item 3600: per-vertex every/some closures in degree-where-count.ts (each row reaches one site).
   [
     'BH1 where(out()).where(in()).count()',
