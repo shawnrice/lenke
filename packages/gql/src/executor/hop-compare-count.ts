@@ -95,7 +95,158 @@ export const holds = (op: Op, x: number, y: number): boolean => {
   }
 };
 
-type Cmp = { op: Op; startKey: string; farKey: string };
+type Cmp = {
+  op: Op;
+  startKey: string;
+  farKey: string;
+  /** Item 3650: an ARITHMETIC cross compare's whole test over the two column values (`arithCompareOf`). */
+  readonly test?: (x: number, y: number) => boolean;
+  /**
+   * Item 3650: binds the run's parameters for `test`; `false` DECLINES the run (a referenced parameter is not a finite
+   * number). A literal reaches the compiled WHERE as a `$param` (the plan cache lifts it), so a side reads it here.
+   */
+  readonly bind?: (params: Params) => boolean;
+};
+
+type Side = (x: number, y: number) => number;
+
+const ORDERING: ReadonlySet<string> = new Set(['<', '<=', '>', '>=']);
+
+const combine = (op: '+' | '-' | '*', l: Side, r: Side): Side => {
+  if (op === '+') {
+    return (x, y) => l(x, y) + r(x, y);
+  }
+
+  return op === '-' ? (x, y) => l(x, y) - r(x, y) : (x, y) => l(x, y) * r(x, y);
+};
+
+/**
+ * Item 3650: one side of an arithmetic cross compare as a function of the start column `x` and the far column `y`:
+ * `<startVar>.<k>`, `<farVar>.<k>`, a finite number literal, `+` / `-` / `*` chains, unary minus, `abs(…)`. Every end
+ * property read must name ONE key per end (`keys`), so a vertex's single column value stands for it. `null` otherwise.
+ */
+const sideOf = (
+  e: Expr,
+  startVar: string,
+  farVar: string,
+  keys: { start?: string; far?: string; params: string[]; bound: Record<string, number> },
+): Side | null => {
+  switch (e.kind) {
+    case 'param': {
+      const { name } = e;
+      const { bound } = keys;
+
+      keys.params.push(name);
+
+      return () => bound[name];
+    }
+    case 'prop': {
+      let end: 'start' | 'far' | null = null;
+
+      if (e.variable === startVar) {
+        end = 'start';
+      } else if (e.variable === farVar) {
+        end = 'far';
+      }
+
+      if (end === null || (keys[end] !== undefined && keys[end] !== e.key)) {
+        return null;
+      }
+
+      keys[end] = e.key;
+
+      return end === 'start' ? (x) => x : (_x, y) => y;
+    }
+    case 'lit': {
+      const c = e.value;
+
+      return typeof c === 'number' && Number.isFinite(c) ? () => c : null;
+    }
+    case 'neg': {
+      const inner = sideOf(e.expr, startVar, farVar, keys);
+
+      return inner === null ? null : (x, y) => -inner(x, y);
+    }
+    case 'func': {
+      const [arg] = e.args;
+      const inner =
+        e.name === 'abs' && e.args.length === 1 && !e.distinct && !e.star && arg !== undefined
+          ? sideOf(arg, startVar, farVar, keys)
+          : null;
+
+      return inner === null ? null : (x, y) => Math.abs(inner(x, y));
+    }
+    case 'arith': {
+      let acc = sideOf(e.head, startVar, farVar, keys);
+
+      for (const [op, operand] of e.tail) {
+        const next = sideOf(operand, startVar, farVar, keys);
+
+        if (acc === null || next === null || (op !== '+' && op !== '-' && op !== '*')) {
+          return null;
+        }
+
+        const l = acc;
+
+        acc = combine(op, l, next);
+      }
+
+      return acc;
+    }
+    default:
+      return null;
+  }
+};
+
+/**
+ * Item 3650: `<arithmetic over a.k1 and b.k2> <ordering op> <arithmetic>` — census I8 `WHERE abs(b.n - a.n) < 1000`,
+ * which item 3307 priced as "a cross-end ARITHMETIC test" `compareOf` cannot read. Both columns must be read (else it is
+ * a one-end gate). Over the run-time column contract (`column`: a null / absent value clears the vertex, any
+ * non-number or NaN DECLINES the query), the general `arithStep` is plain float arithmetic: null propagates to an
+ * UNKNOWN comparison (not counted), and no string or temporal operand can reach it. ORDERING ops only: `=` / `<>`
+ * against a NaN that `Infinity - Infinity` can make is a policy question this does not decide (both ordering
+ * comparisons with NaN are false on either path).
+ */
+const arithCompareOf = (where: Expr, startVar: string, farVar: string): Cmp | null => {
+  if (where.kind !== 'compare' || !ORDERING.has(where.op)) {
+    return null;
+  }
+
+  const keys: { start?: string; far?: string; params: string[]; bound: Record<string, number> } = {
+    params: [],
+    bound: {},
+  };
+  const lhs = sideOf(where.left, startVar, farVar, keys);
+  const rhs = lhs === null ? null : sideOf(where.right, startVar, farVar, keys);
+
+  if (lhs === null || rhs === null || keys.start === undefined || keys.far === undefined) {
+    return null;
+  }
+
+  const { op } = where;
+
+  const { params: names, bound } = keys;
+
+  return {
+    op,
+    startKey: keys.start,
+    farKey: keys.far,
+    test: (x, y) => holds(op, lhs(x, y), rhs(x, y)),
+    bind: (params) => {
+      for (const name of names) {
+        const v = params[name];
+
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          return false;
+        }
+
+        bound[name] = v;
+      }
+
+      return true;
+    },
+  };
+};
 
 /** `<startVar>.k1 op <farVar>.k2`, normalised to start-on-the-left, or `null`. */
 export const compareOf = (
@@ -147,7 +298,8 @@ const gatedCompareOf = (
   const farGates: CompiledExpr[] = [];
 
   for (const c of conjuncts) {
-    const asCompare: Cmp | null = cmp === null ? compareOf(c, startVar, farVar) : null;
+    const asCompare: Cmp | null =
+      cmp === null ? (compareOf(c, startVar, farVar) ?? arithCompareOf(c, startVar, farVar)) : null;
 
     if (asCompare !== null) {
       cmp = asCompare;
@@ -215,6 +367,12 @@ export const loneCountStar = (proj: CProjection): boolean =>
 export const detectHopCompareCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
+  /**
+   * Item 3650: only an ARITHMETIC cross compare. That entry sits AHEAD of `detectChainStarCount`, whose per-pair rung
+   * (item 2991) otherwise claims `abs(b.n - a.n) < c` and evaluates it per distinct value pair (census I8: 175 ms,
+   * ~533k distinct pairs) — this arm was starved there, never called. The plain compare keeps its old slot.
+   */
+  arithOnly = false,
 ): ((graph: Graph, params: Params) => Row[] | undefined) | null => {
   const twoClause = twoClauseReturn(clauses, compiled);
 
@@ -260,6 +418,10 @@ export const detectHopCompareCount = (
 
   const { cmp, startGates, farGates } = split;
 
+  if (arithOnly && cmp.test === undefined) {
+    return null;
+  }
+
   const { op, startKey, farKey } = cmp;
   const types = [segment.rel.label.name];
   // `csrFor(graph, inward, …)`: inward = false reads each vertex's OUT-edges (`walksFromStart`'s convention).
@@ -291,6 +453,32 @@ export const detectHopCompareCount = (
     applyGates(z.ok, order, farVar, farGates, graph, params);
 
     let n = 0;
+    const { test, bind } = cmp;
+
+    if (bind !== undefined && !bind(params)) {
+      return undefined;
+    }
+
+    // Item 3650: the arithmetic test in its OWN loop, so the plain compare's loop is unchanged.
+    if (test !== undefined) {
+      for (let v = 0; v < order.length; v += 1) {
+        if (a.ok[v] === 0) {
+          continue;
+        }
+
+        const x = a.val[v];
+
+        for (let k = off[v], end = off[v + 1]; k < end; k += 1) {
+          const u = nbr[k];
+
+          if (z.ok[u] === 1 && test(x, z.val[u])) {
+            n += 1;
+          }
+        }
+      }
+
+      return [{ [outName]: n }];
+    }
 
     for (let v = 0; v < order.length; v += 1) {
       if (a.ok[v] === 0) {

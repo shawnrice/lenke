@@ -4318,6 +4318,17 @@ const optionalChainPage = (
 };
 
 /**
+ * Item 3650: an ARITHMETIC one-hop cross compare over CSR columns (`detectHopCompareCount`'s `arithOnly`), AHEAD of
+ * `detectChainStarCount`, whose per-pair rung (item 2991) starved it. A module-scope helper for `compileLinear`'s
+ * complexity gate.
+ */
+const arithThenChainStarCount = (
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+): ReturnType<typeof detectChainStarCount> =>
+  detectHopCompareCount(fast, clauses, true) ?? detectChainStarCount(fast, clauses);
+
+/**
  * Two `chainStarCount` entries kept in one helper so `compileLinear`'s chain stays under its complexity cap:
  *
  * - Item 3137: the one exception to `compileLinear`'s empty list for a repeated node variable — a chain closed on its
@@ -4916,7 +4927,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     // Item 3137: a chain closed on its start (`(a)-…->(a)`) is offered here ALONE, opened to `… WHERE a = <far>`.
     // Item 3416: every level-walk slot declines to an index seek on a gated start (`seekDeclining`, item 3415).
     chainStarCount: seekDeclining(
-      detectChainStarCount(fast, clauses) ??
+      // Item 3650: an ARITHMETIC one-hop cross compare first (`arithThenChainStarCount`).
+      arithThenChainStarCount(fast, clauses) ??
         // Items 3137 / 3138: a closed chain opened to `WHERE a = z`, and a one-hop start-vs-far property comparison.
         extraStarCount(fast, source, clauses) ??
         // Item 3393: a hop chain then `[NOT] EXISTS { <chain from the far node> }` under `count(*)`, walk-weighted. HERE

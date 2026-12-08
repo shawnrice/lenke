@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3650: SHIPPED (~11x / ~3.7x, MEMORY 200k / 51k -> ~400 objects, TS GQL; census I8, the "cross-end ARITHMETIC test" item 3307 priced, and bX19 as a bonus) — item 3138's CSR column compare (`detectHopCompareCount`) reads an ARITHMETIC cross compare: `abs(b.n - a.n) < 1000`, `a.n + 5 > b.n`, `-a.n <= b.n * 2`, … Each side may be built from ONE property per end, finite number literals, `$params`, `+` / `-` / `*`, unary minus and `abs`, compiled to a function of the two column values (`arithCompareOf` / `sideOf`). Over the run-time column contract (a null / absent value clears the vertex; any non-number or NaN DECLINES the query), `arithStep` is plain float arithmetic: null propagates to an UNKNOWN comparison, and no string or temporal can reach it. ORDERING ops only: whether `=` / `<>` agree against a NaN (from `Infinity - Infinity`) is a policy question this does not decide.
+
+| Row                                                                    | PRE                               | POST              |
+| ---------------------------------------------------------------------- | --------------------------------- | ----------------- |
+| I8 `MATCH (a:Q)-[:E]->(b) WHERE abs(b.n - a.n) < 1000 RETURN count(*)` | 205.9 / 200.3 ms, 200,373 objects | 17.5 / 17.3, 369  |
+| bX19 `… WHERE abs(a.k - b.k) < 5 …` (item 3473's pair-memo row)        | 74.8 / 76.3, 50,784               | 20.5 / 20.3, ~395 |
+
+The same counts.
+
+### TWO REASONS IT WAS NEVER REACHED, FOUND BY COUNTING CALLS
+
+The first build parsed the arithmetic and measured NOTHING: I8 stayed at ~175 ms. A temporary call counter in the
+route showed 0 calls inside `query()`, while the route called directly answered in 13 ms.
+
+1. RUNG PRECEDENCE. `detectChainStarCount` runs first in the `chainStarCount` slot, and its per-pair rung (item 2991)
+   claims an arithmetic WHERE, evaluating it per distinct value pair (I8: ~533k distinct pairs). An `arithOnly`
+   entry now sits AHEAD of it (`arithThenChainStarCount`, a module-scope helper for `compileLinear`'s complexity
+   gate). The plain compare keeps its old slot.
+2. THE PLAN CACHE LIFTS LITERALS. `< 1000` reaches the compiled WHERE as `< $param`. A side reads a parameter from the
+   run's params (`bind`), and a non-finite-number parameter DECLINES the run.
+
+### TEETH (`hop-arith-compare-count.test.ts`, 22 tests)
+
+The cases cover six arithmetic forms × three heads (`(a:Q)->`, unlabelled, `(a:P)<-[:F]-`), each run three times (the
+CSR's second ask) against a `WITH a, b, abs(1) AS one WHERE …` oracle, with the `arithOnly` route pinned. Also covered:
+
+- a `$param` side and a one-end gate beside the compare;
+- a string value, where the columns decline and the general path raises alike;
+- non-vacuity;
+- declines for `=`, `<>`, `sqrt(…)` and two keys on one end.
+
+| Mutant (full gql suite)          | Failures |
+| -------------------------------- | -------- |
+| `-` evaluated as `+`             | 14       |
+| a parameter never bound          | 9        |
+| `abs` dropped                    | 8        |
+| unary minus dropped              | 3        |
+| `=` / `<>` admitted              | 1        |
+| a second key on one end admitted | 1        |
+
+MEASURED in the I-selected family process, two rounds alternated, load ~2.1-2.9. The `ONLY='I'` selector matches every
+row with a capital I, so the process was broad. The arm was asserted in Python on `arithThenChainStarCount(fast,
+clauses)` (0 / 1). The controls were flat: I7 50.7 / 48.2 -> 49.7 / 45.9; I9 17.2 / 18.0 -> 16.6 / 16.3; K11 (the plain
+compare, its own slot) 22.1 / 16.3 -> 15.0 / 14.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11335 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3649: SHIPPED (~3.4x, MEMORY 537k -> ~960 objects, TS GQL; census Z5) — the grouped node aggregate (`detectGroupedNodeAggregate`, `node-scan.ts`) admits an aggregate ARGUMENT holding a subquery (`sum(COUNT { (a)-[:E]->() })`), as `detectNodeProjection` already admits one in a projected item (`itemLocal`, which stops at a subquery and accepts it). `groupedAccs` takes the argument predicate as a parameter, defaulting to `rowLocal`; only this single-NODE rung passes `itemLocal`. That is sound there for the same reason as in the item path: the binding holds exactly the node, as the general path's does at that point, and the scan visits in the general path's order, so a raising subquery raises on the same vertex. The subquery itself already had a degree fast path (`degreeCountSubquery`); the cost was the general grouping around it. In the Z family process, two rounds:
 
 | Row                                                                | PRE                             | POST             |
