@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3626: SHIPPED (MEMORY ~4.5-4.8x, ~1.2x time, TS Gremlin; census M2 / AV11, whose TIME item 3217 priced at the property-read floor) — `V()[.hasLabel(L)][<start gates>].local(<hop>.values(k).<reducer>()).max|min()` is a new rung (`local-value-extremum.ts`, chained after `degreeWhereCount` in `index.ts`). `localStep` already reduced each start's neighbourhood off its adjacency (items 3021 / 3075 / 3172), but it wrapped every result in a traverser for the outer `aggregateComparable`. The rung folds each start's reduction into the outer `min` / `max` through `stepGroupReducer`, whose `min` / `max` rules are `aggregateComparable`'s: a null is skipped (an empty neighbourhood reduces to null), the first value wins a `compareTotal` tie, and an all-null stream answers null. In the M family process, two rounds:
+
+| Row                                                    | PRE                               | POST                 |
+| ------------------------------------------------------ | --------------------------------- | -------------------- |
+| M2 `V().local(out(E).values(n).max()).max()`           | 64.4 / 63.9 ms, 1,010,146 objects | 53.7 / 53.3, 210,090 |
+| AV11 `hasLabel(Q).local(out(E).values(n).sum()).max()` | 34.2 / 35.0, 343,795              | 33.8 / 31.5, 77,074  |
+
+The same answers. The residual ~1 object per start is `localEdgeReduceOf`'s fresh `{ value }` box. Reusing a box would grow
+that closure, which item 3075 measured as load-bearing (~3% on the `sum` row), so it was left.
+
+### START ORDER, AND A WRONG GUESS THE TEST CAUGHT
+
+Zero hops only, because a walk's arrival order is not a slot order and the first-seen tie is observable (`-0` against
+`0`). The first cut read `hasLabel(L)` starts in `verticesById` order with a per-vertex label test. A targeted tie test
+FAILED it: `a` comes first by id but joined `Q` after `b`, and reaches -0 where `b` reaches 0. The pipeline seeds a
+`hasLabel` start from the LABEL INDEX, so the rung now does too. The 49 broader cases had passed on the wrong order:
+no tie decided their answers.
+
+### TEETH (`local-value-extremum.test.ts`, 50 tests)
+
+The cases cover three starts × eight inner bodies (`out` / `in` / `both` / untyped `out` / `outE`; `max` / `min` / `count`,
+plus `sum` / `mean` on a numeric fixture) × outer `max` / `min`. Each is checked against an `identity()`-before-`local`
+oracle with `Object.is` per element and the route counter asserted. The fixture has 300 vertices, so the dense tables
+engage past `DENSE_AFTER`, along with nulls, strings among numbers, -0 / 0, self-loops, parallel edges, two edge types
+and a late label join. Also covered: the tie test, and an empty start set answering null.
+
+| Mutant (gremlin suite)                     | Failures |
+| ------------------------------------------ | -------- |
+| outer kind fixed to `max`                  | 23       |
+| a null inner result read as 0              | 17       |
+| the gate ignored                           | 12       |
+| the label ignored                          | 5        |
+| id order with a label test (the first cut) | 1        |
+
+MEASURED in the M family process, two rounds alternated, load ~1.7-2.4. The arm was asserted in Python on
+`localValueExtremum(plan, graph, ctx)` (0 / 1). The controls were flat: M1 54.6 / 54.1 -> 56.1 / 54.9; M3 16.1 / 15.6 -> 15.8 / 15.2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11283 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3625: SHIPPED (~1.6-2x, MEMORY 600k / 268k -> ~850 objects, TS Gremlin; census M3 / BFv2) — `V()[.hasLabel(L)][<start gates>]<vertex hops>.local(<one vertex hop>.count()).max|min()` is a new walk rung (`local-degree-reduce.ts`, in `degreeWhereCount`'s chain beside item 3290's `local(<hop>.limit(n)).count()`, the two joined as `localDegreeRungs` for the complexity gate). `localStep` already read each DEGREE from the buckets (item 2989) but still built a traverser per vertex, plus the reducer's. The rung folds the reached vertices' degrees directly:
 
 - zero hops: `forEach` over the start views (item 3615's visitor);

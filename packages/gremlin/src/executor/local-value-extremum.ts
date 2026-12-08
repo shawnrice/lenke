@@ -1,0 +1,95 @@
+/**
+ * Item 3626: `V()[.hasLabel(L)][<start gates>].local(<hop>.values(k).<reducer>()).max|min()` with no traverser per
+ * start. `localStep` already reduces each start's neighbourhood off its adjacency (item 3021's `localEdgeReduceOf`,
+ * item 3075's dense extremum), then wraps the result in a traverser for the outer `aggregateComparable`. Here each
+ * start's reduction is folded into the outer `min` / `max` directly, through `stepGroupReducer`, whose `min` / `max`
+ * rules ARE `aggregateComparable`'s: a null is skipped (an empty neighbourhood reduces to null), the first value is kept
+ * on a `compareTotal` tie, and an all-null stream answers null. Census M2 `V().local(out(E).values(n).max()).max()`
+ * read 63-65 ms and 1.01M objects, ~5 per vertex.
+ *
+ * ZERO HOPS ONLY, and the starts in the pipeline's order: the first-seen tie is observable (`-0` against `0`), and a
+ * walk's arrival order is not a slot order. A `hasLabel(L)` start is seeded from the LABEL INDEX, as the pipeline seeds
+ * it (this item's tie test failed on `verticesById` order when a vertex joined `L` after creation); gates are tested
+ * per vertex.
+ */
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { Plan } from '../ast.js';
+import {
+  finishGroupReducer,
+  newGroupReducerAcc,
+  stepGroupReducer,
+  type GroupReducerAcc,
+} from './aggregation.js';
+import { startGatesOf } from './element-group-count.js';
+import { localEdgeReduceOf } from './iteration.js';
+import type { RunContext } from './runtime.js';
+import { bare, headOf } from './walk-count-reduce.js';
+
+let localValueExtremumRuns = 0;
+
+/** How many plans this rung answered: a test's evidence of the route. */
+export const localValueExtremumRunsForTest = (): number => localValueExtremumRuns;
+
+/* The visitor's state, set per call and read synchronously by `forEach` (item 3615's visitor). */
+let scanReduce: (value: unknown) => { value: unknown } | undefined = () => undefined;
+let scanTest: ((v: Vertex) => boolean) | undefined;
+let scanKind: 'min' | 'max' = 'max';
+let scanAcc: GroupReducerAcc = newGroupReducerAcc();
+
+const visitStart = (v: Vertex): void => {
+  if (scanTest === undefined || scanTest(v)) {
+    // A vertex never declines (`localEdgeReduceOf` declines only a non-vertex).
+    stepGroupReducer(scanKind, scanAcc, scanReduce(v)?.value);
+  }
+};
+
+export const localValueExtremum = (
+  plan: Plan,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+  const local = steps.at(-2);
+  const last = steps.at(-1);
+
+  if (
+    head === undefined ||
+    plan.readsPath ||
+    local?.kind !== 'local' ||
+    !bare(local, ['plan', 'memo']) ||
+    (last?.kind !== 'max' && last?.kind !== 'min') ||
+    !bare(last)
+  ) {
+    return undefined;
+  }
+
+  const start = startGatesOf(plan, head.next, graph);
+
+  if (start === undefined || start.from !== steps.length - 2) {
+    return undefined;
+  }
+
+  const reduce = localEdgeReduceOf(local.plan, graph, ctx);
+
+  if (reduce === undefined) {
+    return undefined;
+  }
+
+  scanReduce = reduce;
+  scanTest = start.startTest;
+  scanKind = last.kind;
+  scanAcc = newGroupReducerAcc();
+
+  if (head.label === undefined) {
+    graph.verticesById.forEach(visitStart);
+  } else {
+    graph.verticesByLabel.get(head.label)?.forEach(visitStart);
+  }
+
+  scanTest = undefined;
+  localValueExtremumRuns += 1;
+
+  return [finishGroupReducer(scanKind, scanAcc)];
+};

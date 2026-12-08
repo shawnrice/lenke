@@ -1,13 +1,4 @@
 import type { Graph, Vertex } from '@lenke/core';
-// Public API of the gremlin executor.
-//
-// `run(plan, graph)` is the primary entry point — runs a plan and yields the
-// final traverser values. `toArray` and `toSet` are eager terminals.
-//
-// Implementation lives in sibling files: `runtime.ts` for shared types
-// and helpers, `dispatch.ts` for the kind-routing switch + recursive
-// `applyPlanToStream`, and per-category files (`movement.ts`, `filters.ts`,
-// `aggregation.ts`, etc.) for the step-impl generators.
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import {
@@ -102,6 +93,16 @@ import { localFirstReduce } from './local-first-reduce.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
 import { normalizeLocalSumSum } from './local-sum-sum.js';
+// Public API of the gremlin executor.
+//
+// `run(plan, graph)` is the primary entry point — runs a plan and yields the
+// final traverser values. `toArray` and `toSet` are eager terminals.
+//
+// Implementation lives in sibling files: `runtime.ts` for shared types
+// and helpers, `dispatch.ts` for the kind-routing switch + recursive
+// `applyPlanToStream`, and per-category files (`movement.ts`, `filters.ts`,
+// `aggregation.ts`, etc.) for the step-impl generators.
+import { localValueExtremum } from './local-value-extremum.js';
 import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
 import type { NodeValues } from './node-values.js';
@@ -4563,7 +4564,8 @@ const fusedHopChainGroupCount = (
   }
 
   // Item 3016: `<vertex hops>.where(<hop>.count().is(pred)).count()` from walk weights and a degree test.
-  const degreeFiltered = degreeWhereCount(plan, graph);
+  // Item 3626: and `local(<hop>.values(k).<reducer>()).max|min()` over the starts, folded without traversers.
+  const degreeFiltered = degreeWhereCount(plan, graph) ?? localValueExtremum(plan, graph, ctx);
 
   if (degreeFiltered !== undefined) {
     return degreeFiltered;
