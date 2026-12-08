@@ -188,15 +188,24 @@ const eachMember = (
     if (labels.length === 1) {
       const [only] = labels;
 
-      for (const e of kind === 'in' ? [] : (v.adjFrom?.get(only) ?? [])) {
-        if (!walk(e.to, i + 1)) {
-          return false;
+      // Item 3635: the absent side is SKIPPED, not iterated as a fresh `[]` literal (one array per call: ~210k a run on
+      // census AW4).
+      const outs = kind === 'in' ? undefined : v.adjFrom?.get(only);
+      const ins = kind === 'out' ? undefined : v.adjTo?.get(only);
+
+      if (outs !== undefined) {
+        for (const e of outs) {
+          if (!walk(e.to, i + 1)) {
+            return false;
+          }
         }
       }
 
-      for (const e of kind === 'out' ? [] : (v.adjTo?.get(only) ?? [])) {
-        if (!walk(e.from, i + 1)) {
-          return false;
+      if (ins !== undefined) {
+        for (const e of ins) {
+          if (!walk(e.from, i + 1)) {
+            return false;
+          }
         }
       }
 
@@ -374,15 +383,23 @@ export const memoizedSums = (
     if (labels.length === 1) {
       const [label] = labels;
 
-      for (const e of kind === 'in' ? [] : (v.adjFrom?.get(label) ?? [])) {
-        if (!take(e.to)) {
-          return null;
+      // Item 3635: the absent side skipped, as in `eachMember`.
+      const outs = kind === 'in' ? undefined : v.adjFrom?.get(label);
+      const ins = kind === 'out' ? undefined : v.adjTo?.get(label);
+
+      if (outs !== undefined) {
+        for (const e of outs) {
+          if (!take(e.to)) {
+            return null;
+          }
         }
       }
 
-      for (const e of kind === 'out' ? [] : (v.adjTo?.get(label) ?? [])) {
-        if (!take(e.from)) {
-          return null;
+      if (ins !== undefined) {
+        for (const e of ins) {
+          if (!take(e.from)) {
+            return null;
+          }
         }
       }
 

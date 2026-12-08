@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3635: SHIPPED, MEMORY (355k -> 145k objects; time NEUTRAL; TS Gremlin; census AW4) — item 3489's one-label bucket reads in `eachMember` and `memoizedSums`' `partialOf` (`group-edge-values.ts`) were written `for (const e of kind === 'in' ? [] : (v.adjFrom?.get(l) ?? []))`, and likewise for the in side. A one-sided hop evaluated a fresh `[]` literal for the ABSENT side on every call: ~210k arrays a run on AW4, one per walk step and per member partial. The absent side is now skipped (`undefined`, guarded). The present side reads the same bucket in the same order. No other file has the idiom: a search for `for (… of … ? [] :` finds none.
+
+| Row                                                              | PRE             | POST    |
+| ---------------------------------------------------------------- | --------------- | ------- |
+| AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` | 355,363 objects | 144,830 |
+
+The remaining ~145k are the per-member memo partials (`{ sum, folded, abs }`, one per distinct member, retained in the
+memo map) and the walk.
+
+TIME, two instruments:
+
+- In the AW family, alternated: 287.2 / 293.5 -> 304.5 / 308.7 ms.
+- AW4 ALONE, three alternated rounds: 292.2 / 313.3 / 295.2 -> 305.2 / 287.3 / 293.9.
+
+The isolated rounds overlap fully, so this is recorded as MEMORY only; the family's +5% is inside the row's own noise.
+
+### TEETH
+
+The existing `group-edge-values.test.ts` (514 tests, parametrized over the value hop since item 3489).
+
+| Mutant (full gremlin suite)                 | Failures |
+| ------------------------------------------- | -------- |
+| `eachMember`'s in side skipped              | 56       |
+| `eachMember`'s out side read on an `in` hop | 28       |
+| `partialOf`'s in side skipped               | 24       |
+| `partialOf`'s out side read on an `in` hop  | 6        |
+
+The arm was asserted in Python on the item's marker (0 / 2). The controls were flat: AW16 35.1 / 35.5 -> 34.9 / 35.1;
+AW3 61.9 / 61.5 -> 60.8 / 61.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11581 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3634: SHIPPED, MEMORY (200k -> ~570 objects; time NEUTRAL within ±6%; TS Gremlin; census BHy2 / BHy3, from the refreshed full sweep) — the existence-filtered scan (`nodeValuesWhereShortcut`, item 2025: `V().where(<one hop>).values(k)`) ran its `drain` and its `count` (item 2061) as `for (const v of graph.vertices)` with a CALLING body (`hasAdjacency`). That built an iterator result per vertex, in isolation as well as mixed. Both now go through `scanWhere`: `verticesById.forEach` with one module-level visitor (`visitWhere`, its state set per call). The predicate is unchanged: `hasAdjacency`, then `key in props`, as `values` drops. The lazy generator walk is untouched. In the BH family process, two rounds:
 
 | Row                                      | PRE                             | POST             |
