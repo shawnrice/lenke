@@ -112,6 +112,70 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3594: census batch BF (edge-filtered hops, hasNot starts, where-gated counts, coalesce groups, project counts,
+  // fold/unfold, in-hops from value filters, local reducers).
+  [
+    'BF1 outE().has(w,2).inV().dedup().count()',
+    () => t(V(), outE('E'), has('w', 2), inV(), dedupe(), count()),
+  ],
+  ['BF2 hasNot(k).out().count()', () => t(V(), hasNot('k'), out('E'), count())],
+  ['BF3 where(out().has(k,1)).count()', () => t(V(), where(t(out('E'), has('k', 1))), count())],
+  ['BF4 has(k,lt(10)).in().count()', () => t(V(), has('k', lt(10)), in_('E'), count())],
+  [
+    'BF5 coalesce(values(k), constant(-1)).groupCount()',
+    () => t(V(), coalesce(t(values('k')), t(constant(-1))), groupCount()),
+  ],
+  [
+    'BF6 hasLabel(Q).project(a,b).by(n).by(out().count()).count()',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        project('a', 'b')
+          .by('n')
+          .by(t(out('E'), count())),
+        count(),
+      ),
+  ],
+  [
+    'BF7 hasLabel(Q).values(n).fold().unfold().count()',
+    () => t(V(), hasLabel('Q'), values('n'), fold(), unfold(), count()),
+  ],
+  ['BF8 out().has(k,5).count()', () => t(V(), out('E'), has('k', 5), count())],
+  ['BF9 not(out().hasLabel(Q)).count()', () => t(V(), not(t(out('E'), hasLabel('Q'))), count())],
+  ['BFx1 E().has(w,within(1,2)).count()', () => t(E(), has('w', within(1, 2)), count())],
+  ['BFx2 E().inV().count()', () => t(E(), inV(), count())],
+  ['BFx3 E().has(w,2).inV().count()', () => t(E(), has('w', 2), inV(), count())],
+  [
+    'BF10 E().has(w,within(1,2)).inV().count()',
+    () => t(E(), has('w', within(1, 2)), inV(), count()),
+  ],
+  [
+    'BF11 hasLabel(Q).local(out().values(n).sum()).max()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), sum())), max()),
+  ],
+  [
+    'BF12 has(k,3).out().out().values(n).max()',
+    () => t(V(), has('k', 3), out('E'), out('E'), values('n'), max()),
+  ],
+  ['BF13 outE().has(w,gt(2)).count()', () => t(V(), outE('E'), has('w', gt(2)), count())],
+  [
+    'BF14 hasLabel(Q).out().values(k).groupCount()',
+    () => t(V(), hasLabel('Q'), out('E'), values('k'), groupCount()),
+  ],
+  [
+    'BF15 has(k,within(1,2)).both().dedup().count()',
+    () => t(V(), has('k', within(1, 2)), both('E'), dedupe(), count()),
+  ],
+  [
+    'BF16 hasLabel(Q).values(n).order().by(desc).range(100,105)',
+    () => t(V(), hasLabel('Q'), values('n'), order().by(Order.desc), range(100, 105)),
+  ],
+  ['BF17 out().id().dedup().count()', () => t(V(), out('E'), id(), dedupe(), count())],
+  [
+    'BF18 has(k,gt(90)).outE().values(w).mean()',
+    () => t(V(), has('k', gt(90)), outE('E'), values('w'), mean()),
+  ],
   // Item 3583: census batch BE (dedup over hops, union / local / coalesce / not / where, grouped reducers, both sums).
   [
     'BE1 hasLabel(Q).values(n).order().by(desc).limit(10)',

@@ -2735,6 +2735,35 @@ export const normalizeOneToOneLocalBeforeCount = (plan: Plan): Plan => {
 };
 
 /**
+ * Item 3594: `E()[.has*…].inV()|outV().count()` drops the move: every edge has exactly one source and one target, and
+ * `edgeToVertex` emits exactly one vertex per edge for `inV` / `outV`, so the count of the move's output is the count of
+ * its input. The frontier is the bare `E()` followed only by `has*` filters, so every traverser reaching the move IS an
+ * edge (a vertex there would be SKIPPED, which dropping the move would not). `bothV` (two per edge) and `otherV` (reads
+ * the path) are not admitted. `E().has(w, within(1, 2)).inV().count()` walked 1.6M traversers (105 ms, 2.2M objects at
+ * 200,000 vertices / 1.6M edges) where `E().has(w, within(1, 2)).count()` reads ~60 ms and allocates nothing per edge.
+ */
+export const normalizeEdgeMoveBeforeCount = (plan: Plan): Plan => {
+  const { steps } = plan;
+  const at = steps.findIndex((s, i) => {
+    const next = steps[i + 1];
+
+    return (
+      (s.kind === 'inV' || s.kind === 'outV') && next?.kind === 'count' && next.scope !== 'local'
+    );
+  });
+
+  if (at < 1 || steps[0].kind !== 'E' || !bareStep(steps[0]) || !bareStep(steps[at])) {
+    return plan;
+  }
+
+  if (!steps.slice(1, at).every((s) => FILTERS.has(s.kind))) {
+    return plan;
+  }
+
+  return rewritten(plan, [...steps.slice(0, at), ...steps.slice(at + 1)]);
+};
+
+/**
  * Item 3220: a bare `valueMap` / `elementMap` / `propertyMap` RIGHT BEFORE a global `count()` is removed when every
  * traverser reaching it is an ELEMENT: each of the three emits exactly one map per vertex or edge (`projection.ts`;
  * `copyProps` only reads), and skips anything else, so over an element frontier the count is unchanged. The frontier
@@ -3322,13 +3351,7 @@ export const normalizeRepeatUnderReducer = (plan: Plan): Plan => {
     : withSteps(plan, [...expanded, ...steps.slice(lastRepeat + 1)]);
 };
 
-/**
- * THE PLAN-NORMALIZATION CHAIN `run` APPLIES, in order, exported so a test can see what `run` will route on (item
- * 2945). Item 2942 first pinned its own pass's wiring with a WALL-CLOCK budget, which failed CI twice: the shared
- * runners took 545-1244 ms for what a workstation does in ~150. A route choice is answer-equivalent, so its wiring
- * needs evidence that does not depend on the machine; reading the plan `run` routes on is that evidence.
- */
-export const normalizePlanForRun = (plan: Plan): Plan =>
+const normalizePlanChain = (plan: Plan): Plan =>
   // Item 3371: OUTERMOST, so the union's two filtered branches are what every rung sees.
   normalizeChooseGateAsUnion(
     normalizeDepth1SimplePath(
@@ -3407,6 +3430,16 @@ export const normalizePlanForRun = (plan: Plan): Plan =>
       ),
     ),
   );
+
+/**
+ * THE PLAN-NORMALIZATION CHAIN `run` APPLIES, in order, exported so a test can see what `run` will route on (item
+ * 2945). Item 2942 first pinned its own pass's wiring with a WALL-CLOCK budget, which failed CI twice: the shared
+ * runners took 545-1244 ms for what a workstation does in ~150. A route choice is answer-equivalent, so its wiring
+ * needs evidence that does not depend on the machine; reading the plan `run` routes on is that evidence.
+ */
+export const normalizePlanForRun = (plan: Plan): Plan =>
+  // Item 3594: applied LAST, so it sees every pass's output; it reads only a top-level `E()` plan.
+  normalizeEdgeMoveBeforeCount(normalizePlanChain(plan));
 
 /**
  * Does `step` carry exactly these fields (and `kind`)? A scope, a legacy config or labels make it another step. A

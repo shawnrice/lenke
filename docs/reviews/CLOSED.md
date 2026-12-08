@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3594: SHIPPED (~1.8x, MEMORY 2.24M -> ~590 objects, TS Gremlin; census BF opened, row BF10) — `normalizeEdgeMoveBeforeCount` (new, applied LAST in `normalizePlanForRun`) drops a bare `inV()` / `outV()` right before a global `count()` when the plan is the bare `E()` followed only by `has*` filters. Every edge has exactly one source and one target, and `edgeToVertex` emits exactly one vertex per edge for those two moves, so the count is unchanged. The plan then reaches the `E()`-filter count every rung already serves. In the BF family process:
+
+| Row                                         | PRE                              | POST                   |
+| ------------------------------------------- | -------------------------------- | ---------------------- |
+| BF10 `E().has(w,within(1,2)).inV().count()` | 90.0-95.2 ms (2,240,635 objects) | 49.5-52.5 (587)        |
+| BFx3 `E().has(w,2).inV().count()`           | 83.3-87.3 (1,920,641)            | 44.5-46.2 (591)        |
+| BFx2 `E().inV().count()`                    | 49 ms, 3.45M objects             | 0.0 (the edge counter) |
+
+### WHAT IS NOT ADMITTED, AND WHY
+
+- `bothV`: two vertices per edge.
+- `otherV`: reads the path.
+- A `local` count.
+- Any non-`has*` step between `E()` and the move: a vertex frontier there would SKIP in the move, and dropping the move
+  would not skip.
+- A `V()` start: `V().inV()` raises "requires an edge" in `assertFrontierTypes`, and that raise must stay.
+
+### TEETH (`edge-move-before-count.test.ts`, 7 tests)
+
+Six shapes, each checked two ways:
+
+- the normalized plan's step kinds (the move is gone);
+- the answer, against an `identity()`-before-the-move oracle the pass refuses, and non-zero.
+
+The shapes: `inV`, `outV`, `has`, `hasLabel`, `hasNot`, and two filters. The fixture has a self-loop, two types, a
+missing key and a stored null. One test covers six declines, including the `V()` raise.
+
+| Mutant                 | Failures |
+| ---------------------- | -------- |
+| `bothV` admitted       | 1        |
+| a local count admitted | 1        |
+| a `V()` start admitted | 1        |
+| the frontier unchecked | 1        |
+| the pass unregistered  | 6        |
+
+### CENSUS BF (18 rows + 3 spellings, `gremlin-census-3214.ts`)
+
+OPEN, by objects:
+
+- BF5 `coalesce(values(k), constant(-1)).groupCount()`: 35 ms, 2.7M objects.
+- BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.
+- BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.
+- BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.
+- BF1 `outE().has(w,2).inV().dedup().count()`: 180 ms, 200k `Set Iterator`s.
+
+The rest are fused.
+
+MEASURED in the BF family process, two rounds alternated, load ~3.0-3.4. The arm was asserted in Python. The control
+BFx1 (`E().has(w,within(1,2)).count()`, no move) was flat: 50.1 / 53.1 -> 49.7 / 49.0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11015 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3593: SHIPPED (~22x, MEMORY 1.03M -> ~370 objects, TS GQL; census cD18, a SPELLING gap) — item 3211's `inlineForInCount` normalized `FOR x IN [distinct literals] MATCH (a… {k: x}) RETURN count(*)` to `a.k IN […]`, but only for the INLINE spelling. The clause-`WHERE` spelling of the same equality, `MATCH (a…) WHERE a.k = x` (or `x = a.k`, the whole `WHERE` or one item of its top-level `AND`), declined and ran the MATCH once per element. It now normalizes the same way. Census cD18 `FOR i IN [1, 2, 3, 4, 5] MATCH (n:Q) WHERE n.k = i RETURN count(*)`, in the cD family process: 107.4-118.1 ms -> 4.3-4.9 (1,030,047 -> 370 objects), against its inline twin cDx1 at 4.8-5.1. Same count
 
 ### WHY IT IS EXACT
