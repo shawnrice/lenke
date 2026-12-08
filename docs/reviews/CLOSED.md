@@ -134151,6 +134151,19 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3693: CLOSED AT THE FLOOR (docs only; TS Gremlin; census BDy1 / BDy2 / BDy3, the census-3680 time tier)
+
+Census 3680 read three edge-page rows at 100-139 ms with few objects. That is item 3689's method gap again, but for TIME: the census takes the median of 3 runs after ONE warm run. Re-measured warm (20 runs, then 5 timed, one shape per process), each against the shape-matched reduction over the SAME walk:
+
+| Row                                                       | Census 3680 | Warm (min-max of 5) | Its floor, warm                      |
+| --------------------------------------------------------- | ----------- | ------------------- | ------------------------------------ |
+| BDy2 `hasLabel(Q).inE().order().by(w).limit(3).values(w)` | 139.1       | 76.8-78.2           | `….inE().values(w).min()` 79.0-80.0  |
+| the `outE` twin                                           | —           | 54.2-56.3           | `….outE().values(w).min()` 63.0-65.1 |
+| BDy3 `outE().has(w, 2).inV().order().by(n).limit(4).id()` | 118.3       | 73.5-75.8           | `….inV().values(n).min()` 84.7-86.0  |
+| BDy1 `outE().order().by(w, desc).limit(5).id()`           | 100.2       | 62.9-63.5           | `outE().values(w).max()` 52.5-66.3   |
+
+Each page sits AT or BELOW the cost of reading its keys once: the top-k is already fused, and what remains is the edge-property read floor (items 3513 / 3591). Not a lever. The census's time column overstates rows whose route warms slowly. Price a time row warm before reading it as a target.
+
 ## Item 3692: SHIPPED (~4.4x, TS Gremlin; item 3687's mid-tag select, from a `hasLabel(L)` start) — item 3687 admitted only a bare `V()`. A label-seeded start might walk the label BUCKET's order, which it had not checked. `midTagSelect` now takes one optional ONE-label `hasLabel(L)` after `V()` and walks that label's bucket (`graph.verticesByLabel.get(L)`) in its own order; a bare `V()` still walks the id map. The question was settled by a test, not argued. The fixture gives `v1` its `Q` label LATE (after the other vertices exist), so the `Q` bucket's order is not the id order. Every `hasLabel(Q)` shape then matched the generic pipeline in order, through both faces. A mutant walking the label's vertices in ID order fails 6 tests, so the late label really does discriminate.
 
 | Row (warm probe, one process per arm and round; dist rebuilt per arm; 5 reps)            | PRE                         | POST               |
