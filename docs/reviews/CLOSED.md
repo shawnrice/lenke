@@ -134607,8 +134607,8 @@ MEASURED in the B family process, two rounds alternated, load ~2.5-3.1. The arm 
 THE GQL SWEEP, for the next items, by time (ms) and objects:
 
 - R11 398 (linearity REFUTED, item 3423);
-- ~~cA17~~ (TAKEN item 3657) / L3 ~300, a `collect(…)[0]` answer depending on collect order (item 2404: not a target);
-- I10 338 / 4M (a string-concat key page; item 3307 gained nothing);
+- ~~cA17 / L3 ~300~~ BOTH TAKEN by item 3657 (L3 `RETURN a.k, collect(b.n)[0]` re-priced at 112 ms / 1,368 objects, the same split), a `collect(…)[0]` answer depending on collect order (item 2404: not a target);
+- I10 338 / 4M (a string-concat key page; item 3307 gained nothing); RE-PRICED after item 3655's `||`: 290-301 ms / 2.05M. The objects halved, the time did not move: per-edge evaluation of a key reading BOTH ends, item 3307's finding. The one lever left is a prefix bound (`a.s` is a prefix of `a.s || '-' || b.s`, so a start whose `a.s` already sorts past the k-th key can be skipped), bespoke to concatenated sort keys. Not taken;
 - bW20 317;
 - bZ6 290;
 - G9 265;
