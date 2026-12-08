@@ -227,6 +227,12 @@ const rows: [string, () => unknown][] = [
     () => t(V(), out('E'), choose(t(has('k', 1)), t(values('n')), t(constant(0))), sum()),
   ],
   [
+    'BEz1 hasLabel(Q).outE().values(w).groupCount()',
+    () => t(V(), hasLabel('Q'), outE('E'), values('w'), groupCount()),
+  ],
+  ['BEz2 inE().values(w).groupCount()', () => t(V(), inE('E'), values('w'), groupCount())],
+  ['BEz3 outE().values(w).groupCount()', () => t(V(), outE('E'), values('w'), groupCount())],
+  [
     'BE18 hasLabel(Q).out().order().by(n).limit(3).values(k)',
     () => t(V(), hasLabel('Q'), out('E'), order().by('n'), limit(3), values('k')),
   ],

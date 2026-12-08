@@ -134151,6 +134151,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3591: SHIPPED (~2x steady state, TS Gremlin; census BE12's family, row BEz3) — `edgeKeyGroupCount` (item 3517) reads an unlabelled OUT-edge histogram from the type's cached FLAT edge array (`edge-flat.ts`, built in this walk's exact order), behind item 2016's second-ask policy in the shared `'e'` namespace. `V().outE(E).values(w).groupCount()` at 200,000 vertices / 1.6M edges, six consecutive runs in one process:
+
+```text
+        run 1   run 2   run 3   run 4   run 5   run 6
+  PRE   142.5   112.4   111.6   110.9   106.9   107.6
+  POST  136.9   108.1    68.4    62.4    50.3    50.7
+  PRE   141.2   110.0   105.0   105.2   105.2   107.2
+  POST  141.5   113.3    69.8    67.2    55.7    54.5
+```
+
+Runs 1-2 are unchanged by design: run 1 is the first ask, and run 2 builds the array, so a one-shot query never pays
+for it. From run 3 the read is ~2x.
+
+The census median-of-3 includes the build run, so BEz3 there reads 114.2-114.8 -> 96.7-100.2. Same Maps, in the same
+first-seen order.
+
+### NOT `inE`
+
+The in-direction flat array measured SLOWER than the bucket walk: 232-240 -> 268-271 ms in an unconditional
+experiment. So `inE` keeps the walk, and the restriction is pinned by its ROUTE, since it moves no answer
+(`flatHistogramsForTest`: `outE` takes the array from the second ask on a fresh topology, `inE` never does).
+
+BE12 itself (a `hasLabel(Q)` start, `inE`) is unchanged (85.3-88.8 both arms). Its cost is the in-direction walk over
+533k edges, and no lever was found for it here.
+
+### WHY THE GAP AGAINST `E()` REMAINS
+
+`E().values(w).groupCount()` reads ~50 ms (item 3569) by walking `edgesById` in INSERTION order. The out-walk visits the
+same edges grouped by source, and first-seen group order follows the walk. Switching the out-walk to insertion order
+would change the Map's key ORDER, which is not ruled on for `groupCount`, so it is not done.
+
+### TEETH (`edge-key-group-count-flat.test.ts`, 5 tests)
+
+Four spellings are compared as the Map's entries IN ORDER against an `identity()`-after-`outE` oracle, each run four
+times (the bucket ask, the build, and two cached reads):
+
+- `values(w).groupCount()`;
+- `groupCount().by(w)`;
+- a second type;
+- `inE`.
+
+The fixture has missing and null keys, out-of-order inserts and an isolated vertex. A fifth test checks the route.
+
+| Mutant                             | Failures           |
+| ---------------------------------- | ------------------ |
+| the flat loop skips the last edge  | 3                  |
+| an absent key tallied as undefined | 3                  |
+| the flat path taken for `inE` too  | 1 (the route test) |
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 11008 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3590: SHIPPED, MEMORY (511k -> 341k objects; speed ~1.05x, at the noise edge; TS Gremlin; census BE18) — `weightedElementTopK`'s `pageVertices` (item 3073) drove its loop with `reached()`, which built a `[vertex, ways]` pair per reached vertex off the dense arrays. Now `forEachReached` feeds the loop body, as a `(v, ways)` callback, by index over the dense arrays, or through the sparse walk's own pairs when there are none: item 3588's fix in its sibling. Census BE18 `V().hasLabel(Q).out(E).order().by(n).limit(3).values(k)`, in the BE family process: 22.8-23.3 ms -> 21.6-21.8 (511,139 -> 341,097 objects); the same page
 
 ### WHAT IS LEFT, AND WHY IT IS NOT TAKEN HERE

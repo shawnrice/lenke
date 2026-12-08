@@ -14,8 +14,10 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
+import { edgeFlatFor } from './edge-flat.js';
 import { groupCountTally } from './projection.js';
 import { NO_VALUE } from './runtime.js';
+import { seenBefore } from './second-ask.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 /** The tallied key of `groupCount().by(k)` or `values(k).groupCount()` as the plan's whole tail, else `undefined`. */
@@ -43,6 +45,11 @@ const histogramKey = (tail: readonly Step[]): string | undefined => {
     ? by.key
     : undefined;
 };
+
+let flatHistograms = 0;
+
+/** How many histograms read the flat edge array (item 3591): a test's evidence of the route, which moves no answer. */
+export const flatHistogramsForTest = (): number => flatHistograms;
 
 export const edgeKeyGroupCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
@@ -85,7 +92,22 @@ export const edgeKeyGroupCount = (plan: Plan, graph: Graph): unknown[] | undefin
 
   // TWO monomorphic start loops (item 3511: a `for…of` over a variable holding either a label's `Set` or
   // `graph.vertices` allocated per start: 134k objects for a `hasLabel(Q)` start, measured).
-  if (head.label === undefined) {
+  // Item 3591: an unlabelled OUT-edge histogram reads the type's cached flat edge array (`edge-flat.ts`, built in this
+  // walk's exact order), behind item 2016's second-ask policy in the shared `'e'` namespace, so a one-shot query never
+  // pays the build. Census BEz3 `V().outE(E).values(w).groupCount()` 118-124 ms -> 59-61. NOT `inE`: its flat array
+  // measured SLOWER than the bucket walk (232-240 -> 268-271 ms), so the in direction keeps the walk.
+  if (head.label === undefined && out && seenBefore(graph, true, type, 'e')) {
+    const flat = edgeFlatFor(graph, true, type);
+
+    flatHistograms += 1;
+
+    // eslint-disable-next-line prefer-for-of -- a calling body: `for…of` would materialize `{ value, done }` per edge
+    for (let i = 0; i < flat.length; i += 1) {
+      const bag = flat[i].properties;
+
+      tally.add(Object.hasOwn(bag, key) ? bag[key] : NO_VALUE);
+    }
+  } else if (head.label === undefined) {
     for (const v of graph.verticesById.values()) {
       visit(v);
     }
