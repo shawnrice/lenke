@@ -1866,6 +1866,13 @@ const compileFunc = (expr: FuncExpr): CompiledExpr => {
     return compileAggregate(expr);
   }
 
+  // Item 3688: `size(labels(x))` reads the element's label count, not a fresh sorted list.
+  const labelCount = sizeOfLabelsCall(expr, compileExpr);
+
+  if (labelCount !== undefined) {
+    return labelCount;
+  }
+
   const { name } = expr;
   const args = expr.args.map(compileExpr);
 
@@ -6561,5 +6568,6 @@ import { COUNT_FOLD, FOLDED, extremumFold, foldFor } from './projection.js';
 import { columnName, valueKey } from './rows.js';
 import { whereHopExists } from './scratch-hop-exists.js';
 import type { ReachFn } from './shortcuts.js';
+import { sizeOfLabelsCall } from './size-of-labels.js';
 import { propOf } from './values.js';
 import { isEdge, isElement, isVertex } from './values.js';

@@ -134151,6 +134151,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3688: SHIPPED (~1.95x, MEMORY 328k -> ~400 objects, TS GQL; census bX20, from a fresh quiet-machine GQL census) — `size(labels(x))` / `cardinality(labels(x))` built the label LIST only to read its length. `labels(x)` spreads the element's `labelSet` into a fresh array and SORTS it (`scalars.ts`), so census bX20 `MATCH (a:Q)-[:E]->(b) RETURN size(labels(b)) AS k, count(*) AS c` paid an array and a sort per row (~164k arrays a run). `compileFunc` now recognizes the nested call at compile time (`sizeOfLabelsCall`, new `size-of-labels.ts`). For a vertex or an edge it answers `x.labelSet.size`: the set and the sorted list have the same members. Any other value takes the compiled `labels(x)` call and `lengthOf` over it, which is the generic `size` / `cardinality` arithmetic (`labels` never returns a `Path`). So a null, a non-element and any raise are exactly the generic expression's.
+
+| Row (census fixture, one process per row, arm and round; gql dist rebuilt per arm; bX20 measured twice per arm) | PRE                                           | POST                               |
+| --------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------- |
+| bX20                                                                                                            | 31.8 / 30.8 / 31.2 / 31.6 ms, 328,251 objects | 16.0 / 16.2 / 15.8 / 15.9, 399-401 |
+| bX19 `… WHERE abs(a.k - b.k) < 5 RETURN count(*)` (control)                                                     | 20.3 / 20.2, 395                              | 21.1 / 21.0, 395                   |
+
+The same answers.
+
+TEETH (`size-of-labels.test.ts`, 11 tests). Both `size` and `cardinality` are checked on five shapes:
+
+- a grouping key;
+- a projection;
+- an edge (including a TWO-type edge, which counts 2);
+- an unbound OPTIONAL end (`labels(null)` is null, so the size is null);
+- a non-element argument.
+
+The oracle is `size(CASE WHEN true THEN labels(x) END)`: the same value with an argument that is not a `labels` call. A first oracle, `size(coalesce(labels(x), []))`, turned a null into `[]` and so disagreed with the CORRECT null; it was replaced. A non-vacuity test pins the counts 0-3 and the two-type edge's 2.
+
+| Mutant (full gql suite)                                                                                               | Failures |
+| --------------------------------------------------------------------------------------------------------------------- | -------- |
+| an element's count off by one (it also proves the oracle takes the generic path: a vacuous oracle would move with it) | 11       |
+| a non-element counted 0, not the generic answer                                                                       | 4        |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.5. The arm was asserted with `grep -cF` on `sizeOfLabelsCall(expr, compileExpr)` (0 / 1).
+
+THE FRESH GQL CENSUS (`gql-census-full-3688.log`, 642 rows, quiet) matches census 3668's objects row for row. Its slowest rows (R11, bZ6, G9, bW20, I10, bY7) are the CLOSED edge-property floor. Its top object rows are CLOSED or declined:
+
+- I10: item 3655's addendum;
+- cEg1-3: the general path, items 3663-3667;
+- D12: batch D;
+- Q9: `deferredHopOrder`'s design, item 3421.
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; gql `bun test` 11798 / 0; gremlin 12198 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3687: SHIPPED (~3.5-4.3x, TS Gremlin; the drained mid-chain tag read item 3679 found) — `V().out(E).as(a).out(E).select(a).values(n)` (12.8M rows at 200,000 vertices / fanout 8) ran the generic pipeline: ~4,150-4,270 ms and ~14M objects, a tag map and a traverser per walk. It is item 1912's kind of shape with the tag on the MIDDLE vertex, which no rung took. Each walk `v -T-> a -U-> w` emits `a`, so the generic pipeline emits every first-hop vertex `a` once per `U`-edge out of `a`, CONSECUTIVELY: `a` repeated `deg_U(a)` times, in the first hop's walk order. A hand loop of exactly that reproduced the engine's 12.8M-value sequence element for element, at ~640 ms. `midTagSelect` (`mid-tag-select.ts`) emits it directly, with a lazy iterator and an eager `drain`. The drain uses module-level visitors, item 3683's pattern. It rides despite path tracking for item 1912's reason: it claims the WHOLE plan, and the one tag is read only by the `select`. It sits beside `taggedHopValues` in `taggedOrWeightedValues`.
 
 ADMITTED NARROWLY:
