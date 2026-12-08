@@ -134151,6 +134151,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3617: SHIPPED (~1.5x, MEMORY 1.81M -> ~950 objects, TS Gremlin; census AW7, from item 3616's full-census sweep) — `optionalMultiHopReduce`'s weighted fold (item 3480) read far slots through `eachFar(t, slot, (far) => …)`. PER SLOT that built a callback capturing the slot's accumulator (a function and its scope) and a `[t.out, t.inn]` array iterated with `for…of`. Two closure-free helpers replace it: `sumFar` (Σ `walks[far]`) and `spreadFar` (`next[far] += c`). They read the same tables in the same order (out then in, `both`'s order). Walk counts are integers below 2^53, so summing the out and in sides separately re-associates nothing that can round. Census AW7 `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()`, in the AW family process: 38.3 / 38.4 ms -> 24.6 / 25.4 (1,813,052 objects, 800k of them scopes -> 947). The same sums
+
+It reproduced in isolation (1,813,051), so the source was on this route. Reading the per-slot code found it without
+an ablation.
+
+### TEETH
+
+The gremlin suite (item 3480's tests).
+
+| Mutant                                  | Failures |
+| --------------------------------------- | -------- |
+| the sum skips the in table              | 8        |
+| the spread skips the in table           | 8        |
+| the spread adds 1 instead of the weight | 4        |
+| the sum skips the last far slot         | 11       |
+
+MEASURED in the AW family process, two rounds alternated, load ~2.1-3.2. The arm was asserted in Python on the new
+`sumFar` call. The intended controls AW1 / AW2 (`repeat().emit()`) RAISE `repeat() exceeded…` in BOTH arms: the
+engine's traverser cap, unchanged by this item, and noted here as a census row that no longer measures. The full
+gremlin suite is the control instead.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11119 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3616: SHIPPED (MEMORY 1.6M -> ~550 objects in the mixed process, ~1.1-1.4x; TS Gremlin; census BDz5, found by a FULL-census allocation sweep) — `edgeValuesShortcut` (the `E()[.hasLabel(L)].values(k)` scan, which item 3570 handed to the residual fusion) now offers item 3532's CURSOR. The edges are snapshotted into one array of references in `edgesById` order (the same order as `graph.edges`, verified after deletes), and the consumer's buffer is filled by index with the same `emit` test. The cursor-first consumers (top-k, the folds, `groupCount`) otherwise read the generator walk, which in a mixed process paid an iterator result per EDGE.
 
 | Where                                                         | PRE                               | POST             |

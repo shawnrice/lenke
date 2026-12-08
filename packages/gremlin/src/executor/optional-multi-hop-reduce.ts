@@ -57,15 +57,48 @@ const chainOf = (plan: Plan): readonly Hop[] | undefined => {
   return hops;
 };
 
-/** Calls `visit(far)` for every far slot `slot` reaches through `t`, out table then in table (`both`'s order). */
-const eachFar = (t: Tables, slot: number, visit: (far: number) => void): void => {
-  for (const m of [t.out, t.inn]) {
-    if (m !== undefined) {
-      for (let k = m.off[slot], end = m.off[slot] + m.len[slot]; k < end; k += 1) {
-        visit(m.flat[k]);
-      }
-    }
+/*
+ * Item 3617: the far-slot reads as two closure-free helpers. `eachFar(t, slot, (far) => …)` built, PER SLOT, a callback
+ * capturing the slot's accumulator (a function and its scope) and a `[t.out, t.inn]` array iterated with `for…of`
+ * (census AW7 `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()`: 1.81M objects a run, 800k of them
+ * scopes). Same tables, same order (out then in, `both`'s order), so the same sums.
+ */
+type Memo = Tables['out'];
+
+/** The sum of `walks[far]` over a memo's far slots for `slot`. */
+const memoSum = (m: Memo, slot: number, walks: Float64Array): number => {
+  if (m === undefined) {
+    return 0;
   }
+
+  let c = 0;
+
+  for (let k = m.off[slot], end = m.off[slot] + m.len[slot]; k < end; k += 1) {
+    c += walks[m.flat[k]];
+  }
+
+  return c;
+};
+
+/** Adds `c` to `next[far]` over a memo's far slots for `slot`. */
+const memoSpread = (m: Memo, slot: number, c: number, next: Float64Array): void => {
+  if (m === undefined) {
+    return;
+  }
+
+  for (let k = m.off[slot], end = m.off[slot] + m.len[slot]; k < end; k += 1) {
+    next[m.flat[k]] += c;
+  }
+};
+
+/** Σ `walks[far]` over every far slot `slot` reaches through `t`, out table then in table (`both`'s order). */
+const sumFar = (t: Tables, slot: number, walks: Float64Array): number =>
+  memoSum(t.out, slot, walks) + memoSum(t.inn, slot, walks);
+
+/** `next[far] += c` for every far slot `slot` reaches through `t`, out table then in table. */
+const spreadFar = (t: Tables, slot: number, c: number, next: Float64Array): void => {
+  memoSpread(t.out, slot, c, next);
+  memoSpread(t.inn, slot, c, next);
 };
 
 /** The tables a set of hops reads, each asked once; `undefined` while any is cold (item 3141's second-ask policy). */
@@ -99,12 +132,7 @@ const emitted = (
     const next = new Float64Array(n);
 
     for (let slot = 0; slot < n; slot += 1) {
-      let c = 0;
-
-      eachFar(tables[i], slot, (far) => {
-        c += walks[far];
-      });
-      next[slot] = c;
+      next[slot] = sumFar(tables[i], slot, walks);
     }
 
     walks = next;
@@ -130,9 +158,7 @@ const emitted = (
       const c = wave[slot];
 
       if (c !== 0) {
-        eachFar(t, slot, (far) => {
-          next[far] += c;
-        });
+        spreadFar(t, slot, c, next);
       }
     }
 
