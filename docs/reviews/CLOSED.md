@@ -134151,6 +134151,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3679: SHIPPED, MEMORY ONLY (200,643 -> 644 objects; time FLAT-TO-~5%-WORSE, inside the noise floor, not claimed either way; TS Gremlin; census X13) — `taggedStartGroupCount` (`tagged-start-group-count.ts`, items 2943 / 2948 / 2949) yields `[key, weight]` pairs from three generators (`startPairs`, `startVertexPairs`, `middlePairs`) to its reducers. Each yield built a fresh two-element array per vertex: ~200k a run for census X13 `out().as(a).out().select(a).values(n).sum()` (found by a CPU profile, which put the query in `middlePairs` / `prefixWalks`). Every consumer destructures the pair in its `for…of` head and keeps neither the tuple nor a reference to it: `exactWeightedReduce`, `firstSeenExtreme`, `tallyWeightedGroupCount` and `groupOverWeighted` store the key or the element, never the pair. So each generator now yields ONE tuple, rewritten per vertex.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; X13 measured twice per arm) | PRE                                           | POST                           |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------ |
+| X13 `out().as(a).out().select(a).values(n).sum()`                                                          | 50.9 / 56.7 / 51.4 / 52.5 ms, 200,643 objects | 57.7 / 54.6 / 54.3 / 55.0, 644 |
+| AY7 (control)                                                                                              | 13.0 / 11.4, 731                              | 11.6 / 11.7, 731               |
+
+The same answers, including the `hasLabel(Q)`, `max()` and start-tag variants (a warm probe; each also lost its ~170-200k arrays). The medians read ~52 against ~55 ms, about 5% WORSE. That is under the ~10% floor this repo's methodology sets for a two-arm reading, so it is recorded as possible rather than refuted or claimed, and only the memory is shipped as the win.
+
+TEETH: the existing gremlin suite (items 2943 / 2948 / 2949 / 3588's tests).
+
+| Mutant (full gremlin suite)                    | Failures |
+| ---------------------------------------------- | -------- |
+| `middlePairs`' weight not rewritten per vertex | 41       |
+| `startPairs`' key not rewritten per vertex     | 38       |
+
+MEASURED: the A/B above, two rounds alternated, load ~2.1-2.6. The arm was asserted with `grep -cF` on `pair[0] = ` (0 / 3).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
+OPEN, FOUND HERE: the DRAINED form `V().out().as(a).out().select(a).values(n)` (12.8M rows, no reducer) runs the generic pipeline: 4,137 ms and ~14M objects in a warm probe (generators, scopes and a `Map` per traverser). No fused walk emits a mid-chain tag's values. It is not a census row; price it against a hand floor before building.
+
 ## Item 3678: SHIPPED, MEMORY ONLY (200,981 -> ~981 objects; speed FLAT, not claimed; TS Gremlin; census Y7) — item 3284's `propertyCountWalk` (`<vertex hops>.properties([k…]).count()` / `.values([k…]).count()`, walk weights times each reached vertex's owned-property count) counted a bare `properties()` as `Object.keys(props).length`, which built an array per REACHED vertex: ~200k a run for census Y7 `out().properties().count()`. It now counts own enumerable string keys in place, with `for…in` and `Object.hasOwn`. That is the set `Object.keys` returns; `for…in` also visits inherited enumerable keys, which `hasOwn` drops. The keyed form (`properties(k…)`) was already allocation-free.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm; Y7 measured twice per arm) | PRE                                           | POST                               |

@@ -312,17 +312,30 @@ export const taggedStartGroupCount = (plan: Plan, graph: Graph): unknown[] | und
     return Object.hasOwn(bag, key) ? bag[key] : NO_VALUE;
   };
 
+  // Item 3679: ONE tuple per generator, rewritten per yield. Every consumer destructures it in its `for…of` head
+  // (`exactWeightedReduce`, `firstSeenExtreme`, `tallyWeightedGroupCount`, `groupOverWeighted`) and keeps neither the
+  // tuple nor a reference to it, so a fresh `[key, weight]` per vertex (~200k arrays a run, census X13) bought nothing.
   const startPairs = function* (): Iterable<readonly [unknown, number]> {
+    const pair: [unknown, number] = [undefined, 0];
+
     for (let v = 0; v < n; v += 1) {
       if (f[v] !== 0 && isStart(v)) {
-        yield [keyOf(v), f[v]];
+        pair[0] = keyOf(v);
+        pair[1] = f[v];
+
+        yield pair;
       }
     }
   };
   const startVertexPairs = function* (): Iterable<readonly [unknown, number]> {
+    const pair: [unknown, number] = [undefined, 0];
+
     for (let v = 0; v < n; v += 1) {
       if (f[v] !== 0 && isStart(v)) {
-        yield [vtx[v], f[v]];
+        pair[0] = vtx[v];
+        pair[1] = f[v];
+
+        yield pair;
       }
     }
   };
@@ -470,8 +483,14 @@ const middlePairs = function* (
     }
   }
 
+  // Item 3679: one tuple, rewritten per yield (see `startPairs`).
+  const pair: [unknown, number] = [undefined, 0];
+
   for (const b of order) {
-    yield [keyOf(b), p[b] * suffix[b]];
+    pair[0] = keyOf(b);
+    pair[1] = p[b] * suffix[b];
+
+    yield pair;
   }
 };
 
