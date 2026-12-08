@@ -489,8 +489,8 @@ export const stepFolded = (
   key: unknown,
   b: Binding,
   foldedAggs: readonly FoldedAgg[],
-  params: Params,
-  graph: Graph,
+  /** Item 3667: the caller's run-level env, already pointed at `b` (`buildGroups`' `keyEnv`). */
+  env: EvalEnv,
 ): void => {
   let seen = folds.get(key);
 
@@ -503,7 +503,7 @@ export const stepFolded = (
 
   // Item 3606: ONE env per binding and an index loop. `foldedAggs.entries()` built an `[i, a]` pair, and the literal a
   // fresh env, per AGGREGATE per binding: `… RETURN n.k AS k, sum(n.n), min(n.n), max(n.n)` on the general path.
-  const env = { binding: b, params, graph };
+  // Item 3667: and not even that: the env is the caller's, re-pointed per binding (one per RUN).
 
   for (let i = 0; i < foldedAggs.length; i += 1) {
     const a = foldedAggs[i];
@@ -610,7 +610,7 @@ export const buildGroups = (
         : JSON.stringify(proj.groupKeys.map((fn) => valueKey(fn(keyEnv)))));
 
     if (folds && foldedAggs) {
-      stepFolded(folds, key, b, foldedAggs, params, graph);
+      stepFolded(folds, key, b, foldedAggs, keyEnv);
       continue;
     }
 

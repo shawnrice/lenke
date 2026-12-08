@@ -134151,6 +134151,21 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3667: SHIPPED (MEMORY -200k objects on census cEg2, time within noise, TS GQL) — the grouping path's streaming fold (`stepFolded`, `projection.ts`; the `min` / `max` / `count` folds of item 377, buffered `sum` / `avg` per item 2888) built ONE env per binding (item 3606 had already cut it from one per aggregate). It now takes the caller's run-level env, `buildGroups`' `keyEnv` (item 3665), which is already pointed at the binding before the key is read. `stepFolded` has that one caller.
+
+| Row                                                                                    | PRE (item 3666's state)           | POST                   |
+| -------------------------------------------------------------------------------------- | --------------------------------- | ---------------------- |
+| cEg2 `MATCH (n:P) WITH n, abs(1) AS one RETURN n.k AS k, sum(n.n), min(n.n), max(n.n)` | 68.7 / 81.2 ms, 1,404,484 objects | 65.9 / 62.8, 1,204,497 |
+| cEg1 `… RETURN n.k AS k, sum(n.n)` (no streaming fold: unchanged objects)              | 63.2 / 59.9, 1,203,507            | 56.9 / 62.3, 1,203,507 |
+| cEg3 `… RETURN avg(n.n)` (ungrouped, no fold: unchanged)                               | 54.4 / 81.6, 1,200,492            | 52.4 / 50.4, 1,200,491 |
+
+The same answers. Load rose to ~3.7-4.4 during the run; the objects are exact, the times are noise-wide.
+
+TEETH: the existing suite. The env is `keyEnv`, whose un-re-pointed mutant fails 1,610 tests (item 3665), and every grouped `min` / `max` / `count` on the general path reads its aggregate argument through it. Full gql suite 11787 / 0 with the change.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3666: SHIPPED (MEMORY -200k objects per 200,000 projected bindings, ~1.1-1.3x on cEg1, TS GQL; census cEg1-3) — the general path's per-row projection (`projectBinding`) built an env literal per call. `projectorOf` (`projection.ts`) projects a whole run through ONE env re-pointed per binding. Each item is evaluated synchronously into the fresh output `Map`, so nothing retains the env. It is used at the three per-row sites:
 
 - the plain non-aggregating projection;
