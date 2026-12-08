@@ -16,6 +16,7 @@ import {
   extend,
   hasAny,
   incLoops,
+  isEdge,
   isEmptyPlan,
   isVertex,
   type RunContext,
@@ -78,12 +79,81 @@ const coalesceFirstHop = (
 ): { kind: 'out' | 'in' | 'both'; labels: readonly string[] } | undefined =>
   plans.length === 0 ? undefined : optionalSingleHop(plans[0]);
 
+/**
+ * Item 3595: a `coalesce` whose every option is ONE step, a single-key `values(k)` or a `constant(c)`, picked per
+ * traverser without running a sub-plan. Each is a one-to-one map: `projectValues` yields `extend(t, props[k])` exactly
+ * when the traverser is an element and `k in props` (a stored `undefined` included), and `constant` always yields
+ * `extend(t, c)`. So the first option that yields is the first present key, or the first constant, and the general
+ * loop's eager sub-plan per option (a generator chain, a one-element source array and a spread per traverser) is pure
+ * overhead. `V().coalesce(values(k), constant(-1)).groupCount()` allocated 2.7M objects at 200,000 vertices.
+ */
+type PickOption = { key: string; value?: undefined } | { key?: undefined; value: unknown };
+
+const pickOptionsOf = (plans: readonly Plan[]): readonly PickOption[] | undefined => {
+  const options: PickOption[] = [];
+
+  for (const plan of plans) {
+    const [only] = plan.steps;
+
+    if (plan.steps.length !== 1) {
+      return undefined;
+    }
+
+    if (only.kind === 'values' && only.keys.length === 1) {
+      options.push({ key: only.keys[0] });
+    } else if (only.kind === 'constant') {
+      options.push({ value: only.value });
+    } else {
+      return undefined;
+    }
+  }
+
+  return options;
+};
+
+let pickedCoalesces = 0;
+
+/** How many `coalesce` steps took the picked arm (item 3595): a test's evidence of the route. */
+export const pickedCoalescesForTest = (): number => pickedCoalesces;
+
+const pickedCoalesce = function* (
+  stream: Iterable<Traverser<unknown>>,
+  options: readonly PickOption[],
+): Iterable<Traverser<unknown>> {
+  pickedCoalesces += 1;
+
+  for (const t of stream) {
+    const x = t.value;
+    const props = isVertex(x) || isEdge(x) ? x.properties : undefined;
+
+    for (const option of options) {
+      if (option.key === undefined) {
+        yield extend(t, option.value);
+        break;
+      }
+
+      if (props !== undefined && option.key in props) {
+        yield extend(t, props[option.key]);
+        break;
+      }
+    }
+  }
+};
+
 export const coalesceStep = function* (
   stream: Iterable<Traverser<unknown>>,
   plans: readonly Plan[],
   graph: Graph,
   ctx: RunContext,
 ): Iterable<Traverser<unknown>> {
+  const picked = pickOptionsOf(plans);
+
+  if (picked !== undefined) {
+    yield* pickedCoalesce(stream, picked);
+
+    return;
+  }
+
   const firstHop = coalesceFirstHop(plans);
 
   for (const t of stream) {

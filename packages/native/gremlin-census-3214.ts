@@ -122,6 +122,15 @@ const rows: [string, () => unknown][] = [
   ['BF3 where(out().has(k,1)).count()', () => t(V(), where(t(out('E'), has('k', 1))), count())],
   ['BF4 has(k,lt(10)).in().count()', () => t(V(), has('k', lt(10)), in_('E'), count())],
   [
+    'BFy1 coalesce(values(k), constant(-1)).sum()',
+    () => t(V(), coalesce(t(values('k')), t(constant(-1))), sum()),
+  ],
+  [
+    'BFy2 out().coalesce(values(k), constant(-1)).groupCount()',
+    () => t(V(), out('E'), coalesce(t(values('k')), t(constant(-1))), groupCount()),
+  ],
+  ['BFy3 values(k).groupCount()', () => t(V(), values('k'), groupCount())],
+  [
     'BF5 coalesce(values(k), constant(-1)).groupCount()',
     () => t(V(), coalesce(t(values('k')), t(constant(-1))), groupCount()),
   ],

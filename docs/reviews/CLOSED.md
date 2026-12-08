@@ -134151,6 +134151,55 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3595: SHIPPED (MEMORY 2.72M -> 601k objects, ~1.3-2.5x; TS Gremlin; census BF5, BFy1) — the general `coalesceStep` picks per traverser, without running a sub-plan, when every option is ONE step: a single-key `values(k)` or a `constant(c)` (`pickedCoalesce`, `iteration.ts`). Each is a one-to-one map: `projectValues` yields `extend(t, props[k])` exactly when the traverser is an element and `k in props` (a stored `undefined` included), and `constant` always yields. So the result is the first present key, or the first constant. The general loop paid, per traverser and per option tried, a generator chain, a one-element source array and an eager spread. In the BF family process:
+
+| Row                                                      | PRE                             | POST               |
+| -------------------------------------------------------- | ------------------------------- | ------------------ |
+| BFy1 `V().coalesce(values(k), constant(-1)).sum()`       | 34.8-38.2 ms, 2,715,210 objects | 14.6-15.3, 600,905 |
+| BF5 `V().coalesce(values(k), constant(-1)).groupCount()` | 36.6-37.8, 2,715,299            | 16.1-29.1, 601,021 |
+
+The same rows and paths.
+
+### WHAT IS LEFT
+
+The ~601k objects are the traversers themselves: a source traverser, a path and an `extend` per vertex. The one-hop and
+deeper forms already skip them (items 2911 / 2971 / 3070, BFy2 flat at ~16 ms with 1k objects). A zero-hop fused rung,
+`V()[filters].coalesce(…)` into a reducer, would remove them. That is OPEN, not taken here: it is a new rung, and the
+census rows already read ~15 ms.
+
+### TEETH (`coalesce-picked.test.ts`, 11 tests)
+
+Nine option lists are compared as full rows (Maps by entries) and paths, in order, against the same options each with
+an `identity()` appended (the general arm):
+
+- `values` / `constant` in both orders;
+- three options;
+- `constant(null)`;
+- a stored `undefined` (it stops the coalesce);
+- edges;
+- `path()`;
+- `sum()` (served by another rung, answer only).
+
+Each also checks the route (`pickedCoalescesForTest`). Two declines are checked against independent expectations: a
+multi-key `values` (it fans out), and a two-step `values(k).is(gt(1))`. Non-element traversers cannot reach the arm:
+`assertFrontierTypes` refuses `values` on a scalar frontier statically.
+
+| Mutant                             | Failures                                                                                                                        |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| no `break` after a value           | 5                                                                                                                               |
+| a constant not terminal            | 1                                                                                                                               |
+| the arm disabled                   | 7                                                                                                                               |
+| presence tested by `!== undefined` | 1 (SURVIVED until the stored-`undefined` case was added)                                                                        |
+| a multi-key `values` admitted      | 1 (SURVIVED until its decline test was added)                                                                                   |
+| two-step options admitted          | 1 (SURVIVED until its decline test was added: the `identity()` oracle is itself two steps and equivalent, so it could not tell) |
+
+MEASURED in the BF family process, two rounds alternated, load ~3.5-3.6. The arm was asserted in Python. The controls
+were flat: BFy2 (the one-hop coalesce, its own rung) 17.0 / 15.8 -> 16.2 / 16.2; BFy3 (`values(k).groupCount()`) 5.1 /
+4.8 -> 4.7 / 5.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11026 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3594: SHIPPED (~1.8x, MEMORY 2.24M -> ~590 objects, TS Gremlin; census BF opened, row BF10) — `normalizeEdgeMoveBeforeCount` (new, applied LAST in `normalizePlanForRun`) drops a bare `inV()` / `outV()` right before a global `count()` when the plan is the bare `E()` followed only by `has*` filters. Every edge has exactly one source and one target, and `edgeToVertex` emits exactly one vertex per edge for those two moves, so the count is unchanged. The plan then reaches the `E()`-filter count every rung already serves. In the BF family process:
 
 | Row                                         | PRE                              | POST                   |
@@ -134190,7 +134239,7 @@ missing key and a stored null. One test covers six declines, including the `V()`
 
 OPEN, by objects:
 
-- BF5 `coalesce(values(k), constant(-1)).groupCount()`: 35 ms, 2.7M objects.
+- ~~BF5 `coalesce(values(k), constant(-1)).groupCount()`: 35 ms, 2.7M objects.~~ Item 3595: 601k objects, ~16 ms.
 - BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.
 - BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.
 - BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.
