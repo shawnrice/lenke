@@ -43,6 +43,7 @@ import { topPositions } from './indexed-page.js';
 import type { InlineGate, InlinePred } from './inline-gate.js';
 import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
 import { labelExprSource, requiredLabels } from './label-expr-count.js';
+import { labelSetInterner } from './labels-index.js';
 import { effectiveLabel } from './labels.js';
 import {
   boundedTopKeyed,
@@ -92,42 +93,9 @@ let labelsGroupRuns = 0;
 export const labelsGroupRunsForTest = (): number => labelsGroupRuns;
 
 const labelsInterner = (): ((v: Vertex) => readonly string[]) => {
-  const empty: string[] = [];
-  const single = new Map<string, string[]>();
-  const joined = new Map<string, string[]>();
+  const intern = labelSetInterner();
 
-  return (v) => {
-    const { labelSet } = v;
-
-    if (labelSet.size === 0) {
-      return empty;
-    }
-
-    if (labelSet.size === 1) {
-      for (const only of labelSet) {
-        let list = single.get(only);
-
-        if (list === undefined) {
-          list = [only];
-          single.set(only, list);
-        }
-
-        return list;
-      }
-    }
-
-    const sorted = [...labelSet].sort();
-    const k = sorted.join('\u0000');
-    const hit = joined.get(k);
-
-    if (hit !== undefined) {
-      return hit;
-    }
-
-    joined.set(k, sorted);
-
-    return sorted;
-  };
+  return (v) => intern(v.labelSet);
 };
 
 /**

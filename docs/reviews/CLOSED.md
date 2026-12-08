@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3658: SHIPPED (~1.5-1.7x, MEMORY 400k / 200k -> ~400 objects, TS GQL; census G10 `labels(b)` grouping and cD11, item 3592's node route) — a `labels(<var>)` GROUP KEY interns its lists per run. The grouped chain fold (`detectChainGroupedFoldLevels`) compiles its key through `groupKeyFactory` (`labels-index.ts`), which for `labels(<var>)` makes a FRESH `labelSetInterner` per run. The fold keyed by it then builds one list per label combination, not `labels()`' sorted copy per reached vertex. Item 3592's node-scan interner moved to `labels-index.ts` as `labelSetInterner` and is shared, gaining the new TWO-label arm: a nested map looked up by the ordered pair, with no sorted copy or joined key. That arm is what took cD11's remaining 200k arrays, from its two-label P/Q vertices.
+
+SHARING IS SAFE ONLY BECAUSE EACH LIST REACHES AT MOST ONE OUTPUT ROW: one group, one row. The interner is per RUN, so no list outlives its query; a test mutates a returned list and re-runs.
+
+| Row                                                                  | PRE                             | POST             |
+| -------------------------------------------------------------------- | ------------------------------- | ---------------- |
+| G10 `MATCH (a:P)-[:E]->(b) RETURN labels(b) AS l, count(*)`          | 34.2 / 41.1 ms, 400,418 objects | 25.2 / 23.5, 437 |
+| cD11 `MATCH (n) RETURN labels(n) AS l, count(*)` (item 3592's route) | 19.4 / 18.7, 200,393            | 11.7 / 10.8, 400 |
+
+The same groups.
+
+### TEETH (`labels-group-key.test.ts`, 6 tests)
+
+The fixture's vertices carry 0, 1, 2 and 3 labels, with labels ADDED IN REVERSE order (`['Q', 'P']`, `['R', 'Q', 'P']`, `['S', 'A']`). The hop grouped count, a three-aggregate hop group and the node scan are each checked against a `WITH …, abs(1) AS one` oracle as multisets. The node route is pinned on `labelsGroupRunsForTest`. Non-vacuity checks that all four list sizes occur, that every list is sorted, and that `[P, Q]` from both insertion orders is ONE group. A returned list mutated after one run leaves the next run's answer unchanged.
+
+| Mutant (full gql suite)                                 | Failures      |
+| ------------------------------------------------------- | ------------- |
+| the pair arm keeps insertion order                      | 11            |
+| the pair list reversed                                  | 11            |
+| the interner shared across runs (built at compile time) | 1             |
+| a non-element key skips the general `labels()`          | 0: EQUIVALENT |
+
+The last is equivalent on every reachable shape: the grouped fold binds only vertices, and the one non-element a group key can see here is null, which `labels()` maps to null on both arms.
+
+ALSO SETTLED THIS ITEM: census cC9 read 211 ms in an isolated run taken while another project's test suite held the machine at load 23-47. Re-run quiet, it read 52.1 / 51.2 / 57.8, item 3575's 55. No regression. That same window contaminated the full census (`gql-census-full-3658.log`) for timings; its object counts stand.
+
+PRICED, NOT TAKEN (objects, from that census): Q9 `… WHERE e.w = 4 RETURN b.n ORDER BY b.n DESC LIMIT 5`, 560k objects, is `deferredHopOrder`'s key-plus-carrier row per passing edge. That is item 1062's design, keeping the hot walks untouched (item 159), and item 3421 already put its time at the floor.
+
+MEASURED: G10 / cD11 / ctl hop count, each row in its own process, two rounds alternated, load ~1.7. The arm was asserted with `grep -c` on `groupKeyFactory(projection.items` (0 / 1). ctl hop count was flat: 10.6 / 11.3 -> 10.6 / 10.0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11718 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3657: SHIPPED (~2.5x, MEMORY 6.4M -> 500k objects, TS GQL; census cA17 AS WRITTEN, the OPEN item 3546 left) — a SUBSCRIPT over an aggregate (`collect(b.n)[0]`) is inside `splitAggregateExpressions`' whitelist (`replaceAggregates`, new `index` case). `MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5` now splits into a grouped `WITH` of the bare `collect` and a `RETURN` of the subscript. Item 3546's start-keyed collect rung answers the `WITH` through item 2977's prefix, and the page runs on the output column (item 3250's rule). Item 3546 wrote "a post-aggregate projection over the rung's rows would take it". The split already WAS that projection, and only the subscript's AST kind was missing. Both the base and the index pass the same whitelist, so an index reading a variable (`collect(b.n)[a.k]`) still declines, and a list-literal base (`[0][0]`) declines.
 
 | Row                                                                  | PRE                                 | POST                   |

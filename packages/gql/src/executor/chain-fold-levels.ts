@@ -26,6 +26,7 @@ import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { indexedPage, rankKeysOf } from './indexed-page.js';
+import { groupKeyFactory } from './labels-index.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { elementColumn, sortRowsByColumns } from './ordered-rows.js';
@@ -1936,7 +1937,8 @@ export const detectChainGroupedFoldLevels = (
 
   const { startGate, farGate: gate } = gates;
 
-  const keyFn = compileExpr(projection.items[keyAt].expr);
+  // Item 3658: a `labels(<var>)` key interns its lists per run (`groupKeyFactory`).
+  const keyFnOf = groupKeyFactory(projection.items[keyAt].expr, compileExpr);
   const names = cret.projection.items.map((it) => it.name);
   // Item 3195: every aggregate a plain `count(*)` (`PRESENT`, not DISTINCT) is Σ u over the group: `starGroups`.
   const isKey = aggs.map((g) => g === undefined);
@@ -1960,6 +1962,7 @@ export const detectChainGroupedFoldLevels = (
     const binding = new Map<string, unknown>();
     const env: FoldEnv = { binding, params, graph };
     const groupId = objectKeyInterner();
+    const keyFn = keyFnOf();
 
     if (starOnly) {
       return starGroups({ order, u, binding, env, farVar, gate, keyFn, groupId, isKey, names });
