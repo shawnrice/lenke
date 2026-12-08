@@ -6270,6 +6270,11 @@ export const valueSet = (): { add: (v: unknown) => boolean } => {
  */
 export const groupIndex = (): {
   bump: (raw: unknown, by: number, rep: Vertex) => void;
+  /**
+   * Item 3592: bump a key the CALLER has already made canonical (equal values are one object), keyed by identity: no
+   * `valueKey` string per row. Never mixed with `bump` on one index (the two use separate containers).
+   */
+  bumpCanonical: (raw: object, by: number, rep: Vertex) => void;
   slots: readonly GroupSlot[];
 } => {
   const prim = new Map<unknown, GroupSlot>();
@@ -6289,7 +6294,20 @@ export const groupIndex = (): {
     return slot;
   };
 
+  let canonical: Map<object, GroupSlot> | undefined;
+
   return {
+    bumpCanonical: (raw: object, by: number, rep: Vertex): void => {
+      canonical ??= new Map();
+
+      const hit = canonical.get(raw);
+
+      if (hit === undefined) {
+        canonical.set(raw, open(raw, by, rep));
+      } else {
+        hit.n += by;
+      }
+    },
     bump: (raw: unknown, by: number, rep: Vertex): void => {
       // `null` is a primitive but `typeof null` is 'object', so it is tested first.
       if (raw === null || typeof raw !== 'object') {

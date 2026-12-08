@@ -134151,6 +134151,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3592: SHIPPED (~1.9x, MEMORY 1.4M -> 200k objects, TS GQL; census cD opened, row cD11) — `detectGroupedNodeCount` keys `labels(<the node>)` through ONE canonical sorted list per label combination (`labelsInterner`) and tallies it by identity (`groupIndex.bumpCanonical`, new). Census cD11 `MATCH (n) RETURN labels(n) AS l, count(*) AS c`, in the cD family process: 47.0-47.4 ms -> 24.5-25.1 (1,400,382 -> 200,381 objects; 1,000,005 strings were `valueKey` keys and sorted-array contents); the same rows
+
+### THE INTERNING
+
+The list is `labels()`'s own value: the label set, default-sorted.
+
+- No labels share one empty list.
+- ONE label is looked up by the label string (no allocation). Core shares a single-label `labelSet` between vertices,
+  but a multi-label set is per vertex, so identity cannot be the key there.
+- Two or more labels are sorted and joined into the interning key. That is the ~66k arrays left: one third of the
+  fixture's vertices carry `[P, Q]`.
+
+`bumpCanonical` is a separate identity-keyed container in `groupIndex`, never mixed with `bump` on one index.
+`HAVING`, sorting and paging read `groups.slots`, unchanged.
+
+### TEETH (`labels-group-count.test.ts`, 6 tests)
+
+Five spellings are compared as a multiset against the `WITH n, abs(1) AS one` oracle, each with the route
+(`labelsGroupRunsForTest`):
+
+- key first;
+- count first;
+- a labelled start;
+- a `WHERE` gate;
+- `ORDER BY … LIMIT`.
+
+A not-vacuous test checks that `[P, Q]` inserted in BOTH orders is ONE group of 16. The fixture also has no-label,
+single, and three-label vertices in two orders.
+
+| Mutant                               | Failures                                                          |
+| ------------------------------------ | ----------------------------------------------------------------- |
+| the multi-label list not sorted      | 6                                                                 |
+| the joined cache bypassed            | 6                                                                 |
+| a fresh single-label list per vertex | 4                                                                 |
+| the route disabled                   | 5 (after the route assertion was added; it SURVIVED first, 6 / 0) |
+
+### CENSUS cD (18 rows, `gql-census-3234.ts`)
+
+Most rows are already fused: OPTIONAL / EXISTS / NOT EXISTS counts, joined MATCH, labelled var-length, CASE in
+`WHERE`, `IN` lists, `UNION`, two-hop `count(DISTINCT)`, `collect(DISTINCT)`, pages and grouped averages. OPEN:
+cD18 `FOR i IN [1..5] MATCH (n:Q) WHERE n.k = i RETURN count(*)`: 100 ms, 1M objects.
+
+MEASURED in the cD family process, two rounds alternated, load ~3.2. The arm was asserted in Python. The control
+cD10 was flat: 4.9-5.6 / 4.1-6.3.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11116 / 0; gremlin 11008 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3591: SHIPPED (~2x steady state, TS Gremlin; census BE12's family, row BEz3) — `edgeKeyGroupCount` (item 3517) reads an unlabelled OUT-edge histogram from the type's cached FLAT edge array (`edge-flat.ts`, built in this walk's exact order), behind item 2016's second-ask policy in the shared `'e'` namespace. `V().outE(E).values(w).groupCount()` at 200,000 vertices / 1.6M edges, six consecutive runs in one process:
 
 ```text

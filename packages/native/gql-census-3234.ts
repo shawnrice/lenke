@@ -40,6 +40,47 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3592: census batch cD (OPTIONAL / EXISTS / NOT EXISTS, joined MATCHes, labelled var-length, CASE in WHERE,
+  // IN lists, UNION, two-hop count(DISTINCT), collect(DISTINCT), label grouping, WITH pipelines).
+  ['cD1 OPTIONAL far count', 'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN count(b) AS c'],
+  ['cD2 EXISTS filter count', 'MATCH (a:P) WHERE EXISTS { (a)-[:E]->(:Q) } RETURN count(*) AS c'],
+  [
+    'cD3 NOT EXISTS filter count',
+    'MATCH (a:P) WHERE NOT EXISTS { (a)-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
+  ['cD4 joined MATCH count', 'MATCH (a:Q)-[:E]->(b) MATCH (b)-[:E]->(c:Q) RETURN count(*) AS c'],
+  ['cD5 var-length labelled far count', 'MATCH (a:Q)-[:E]->{1,2}(b:Q) RETURN count(*) AS c'],
+  [
+    'cD6 CASE in WHERE count',
+    'MATCH (n:P) WHERE CASE WHEN n.k > 50 THEN true ELSE false END RETURN count(*) AS c',
+  ],
+  ['cD7 IN list hop count', 'MATCH (a:Q)-[:E]->(b) WHERE b.k IN [1, 2, 3] RETURN count(*) AS c'],
+  [
+    'cD8 UNION count',
+    'MATCH (n:Q) RETURN n.k AS k UNION MATCH (n:P) WHERE n.k < 5 RETURN n.k AS k',
+  ],
+  [
+    'cD9 two-hop count DISTINCT far',
+    'MATCH (a:Q)-[:E]->()-[:E]->(c) RETURN count(DISTINCT c) AS c',
+  ],
+  ['cD10 collect DISTINCT size', 'MATCH (n:Q) RETURN size(collect(DISTINCT n.k)) AS c'],
+  ['cD11 label group count', 'MATCH (n) RETURN labels(n) AS l, count(*) AS c'],
+  ['cD12 WITH filter on prop then count', 'MATCH (n:P) WITH n WHERE n.k = 3 RETURN count(*) AS c'],
+  ['cD13 hop min string', 'MATCH (a:Q)-[:E]->(b) RETURN min(b.s) AS m'],
+  [
+    'cD14 hop page two keys',
+    'MATCH (a:Q)-[:E]->(b) RETURN b.k AS k, b.n AS n ORDER BY k DESC, n LIMIT 5',
+  ],
+  ['cD15 node page SKIP', 'MATCH (n:P) RETURN n.n AS n ORDER BY n DESC SKIP 100 LIMIT 5'],
+  ['cD16 hop grouped avg', 'MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, avg(b.n) AS m'],
+  [
+    'cD17 OPTIONAL grouped count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c',
+  ],
+  [
+    'cD18 FOR range count',
+    'FOR i IN [1, 2, 3, 4, 5] MATCH (n:Q) WHERE n.k = i RETURN count(*) AS c',
+  ],
   // Item 3574: census batch cC (GQL twins of the Gremlin edge items 3564-3573: start-filtered edge reads, edge
   // DISTINCT / grouping / pages, CASE-branched hop counts, filtered chains).
   ['cC1 start-label edge sum', 'MATCH (a:Q)-[e:E]->() RETURN sum(e.w) AS s'],

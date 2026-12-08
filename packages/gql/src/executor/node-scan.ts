@@ -80,6 +80,57 @@ import { compareSort } from './values.js';
 import { isNullish, propOf } from './values.js';
 
 /**
+ * Item 3592: `labels(v)` per vertex as ONE canonical sorted list per label combination, so `RETURN labels(n), count(*)`
+ * tallies by identity (`bumpCanonical`) instead of a fresh sorted array and a `valueKey` string per vertex (census cD11:
+ * 1.4M objects at 200,000 vertices). The list is `labels()`'s own value: the label set, default-sorted. No labels share
+ * one empty list; ONE label is looked up by that label (no allocation); two or more are sorted and joined into the
+ * interning key.
+ */
+let labelsGroupRuns = 0;
+
+/** How many `labels(n)`-keyed tallies ran interned (item 3592): a test's evidence of the route. */
+export const labelsGroupRunsForTest = (): number => labelsGroupRuns;
+
+const labelsInterner = (): ((v: Vertex) => readonly string[]) => {
+  const empty: string[] = [];
+  const single = new Map<string, string[]>();
+  const joined = new Map<string, string[]>();
+
+  return (v) => {
+    const { labelSet } = v;
+
+    if (labelSet.size === 0) {
+      return empty;
+    }
+
+    if (labelSet.size === 1) {
+      for (const only of labelSet) {
+        let list = single.get(only);
+
+        if (list === undefined) {
+          list = [only];
+          single.set(only, list);
+        }
+
+        return list;
+      }
+    }
+
+    const sorted = [...labelSet].sort();
+    const k = sorted.join('\u0000');
+    const hit = joined.get(k);
+
+    if (hit !== undefined) {
+      return hit;
+    }
+
+    joined.set(k, sorted);
+
+    return sorted;
+  };
+};
+
+/**
  * Expression kinds that OPEN A NESTED SCOPE: a subquery. Admissible in a projected ITEM and never
  * in the predicate.
  *
@@ -1806,6 +1857,14 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
   const key =
     keySource.kind === 'prop' && keySource.variable === start.variable ? keySource.key : undefined;
   const keyFn = key === undefined ? compileExpr(keySource) : undefined;
+  // Item 3592: `labels(<the node>)` as the key, interned per label combination (`labelsOf`).
+  const byLabels =
+    keySource.kind === 'func' &&
+    keySource.name.toLowerCase() === 'labels' &&
+    !keySource.distinct &&
+    keySource.args.length === 1 &&
+    keySource.args[0].kind === 'var' &&
+    keySource.args[0].name === start.variable;
   const keyVar = start.variable;
   const countCol = items[countAt].alias ?? columnName(items[countAt].expr);
   const countFirst = countAt === 0;
@@ -1832,6 +1891,9 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
     // One binding map, reused: `inlineHolds` overwrites the node's own variable per vertex
     // and nothing else reads it, which is what `preds` being CLOSED buys.
     const binding = new Map<string, unknown>();
+    const labelsOf = byLabels ? labelsInterner() : undefined;
+
+    labelsGroupRuns += labelsOf === undefined ? 0 : 1;
 
     for (const v of vertices) {
       if (
@@ -1841,7 +1903,9 @@ export const detectGroupedNodeCount = (clauses: readonly Clause[]): ReachFn | nu
         continue;
       }
 
-      if (keyFn === undefined) {
+      if (labelsOf !== undefined) {
+        groups.bumpCanonical(labelsOf(v), 1, v);
+      } else if (keyFn === undefined) {
         groups.bump(propOf(v, key!), 1, v);
       } else {
         binding.set(keyVar, v);
