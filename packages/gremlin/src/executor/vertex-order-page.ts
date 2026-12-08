@@ -1,0 +1,101 @@
+/**
+ * Item 3632: `V()[.hasLabel(L)].order().by(k1)…by(km){cap}[.limit(n)].values(j)` — a capped multi-key page over the
+ * vertex SOURCE — fed to `orderStep`'s own capped heap (`topByBysCollector`, item 3632's split of `streamTopByBys`)
+ * with `forEach`, not a traverser per vertex. Every `by` is a plain key (`evalBy` reads it, so a missing key drops the
+ * vertex and an element-valued key raises exactly as the step does); arrival order is the pipeline's start order (the
+ * LABEL INDEX for a `hasLabel` start, item 3626), so the arrival tie-break is the same. The kept vertices' `j` values
+ * follow, `j in props` as `values` reads it. A single unkeyed-direction `by` never reaches here: item 3172's
+ * normalization turns `order().by(n).limit(k).values(n)` into a values page first.
+ *
+ * Census BA8 `V().order().by(k).by(n, desc).limit(5).values(n)` read ~12 ms and 368k objects (a traverser and an
+ * iterator result per vertex) where the one-key page reads 8 ms and ~600.
+ */
+import type { Graph, Vertex } from '@lenke/core';
+
+import type { By, Plan } from '../ast.js';
+import { topByBysCollector } from './aggregation.js';
+import type { RunContext } from './runtime.js';
+import { bare, headOf } from './walk-count-reduce.js';
+
+let vertexOrderPageRuns = 0;
+
+/** How many plans this rung answered: a test's evidence of the route. */
+export const vertexOrderPageRunsForTest = (): number => vertexOrderPageRuns;
+
+type Collector = ReturnType<typeof topByBysCollector<Vertex>>;
+
+/* The visitor's collector, set per call and read synchronously by `forEach`. */
+let scanCollector: Collector | undefined;
+
+const visit = (v: Vertex): void => {
+  scanCollector?.offer(v, v);
+};
+
+export const vertexOrderPage = (
+  plan: Plan,
+  graph: Graph,
+  ctx: RunContext,
+): unknown[] | undefined => {
+  const { steps } = plan;
+  const head = headOf(steps);
+
+  if (head === undefined || plan.readsPath) {
+    return undefined;
+  }
+
+  const [order, ...rest] = steps.slice(head.next);
+  const take = rest[0]?.kind === 'take' ? rest[0] : undefined;
+  const [read, ...extra] = take === undefined ? rest : rest.slice(1);
+
+  if (
+    order?.kind !== 'order' ||
+    order.scope === 'local' ||
+    order.key !== undefined ||
+    order.cap === undefined ||
+    order.tailCap !== undefined ||
+    order.bys === undefined ||
+    order.bys.length === 0 ||
+    !order.bys.every((by: By) => by.kind === 'key') ||
+    (take !== undefined && (take.scope === 'local' || !bare(take, ['n', 'scope']))) ||
+    read?.kind !== 'values' ||
+    read.keys.length !== 1 ||
+    !bare(read, ['keys']) ||
+    extra.length > 0
+  ) {
+    return undefined;
+  }
+
+  const cap = take === undefined ? order.cap : Math.min(order.cap, take.n);
+  const collector = topByBysCollector<Vertex>(
+    order.bys,
+    { desc: order.desc === true, cap },
+    graph,
+    ctx,
+  );
+
+  scanCollector = collector;
+
+  try {
+    if (head.label === undefined) {
+      graph.verticesById.forEach(visit);
+    } else {
+      graph.verticesByLabel.get(head.label)?.forEach(visit);
+    }
+  } finally {
+    scanCollector = undefined;
+  }
+
+  const kept = collector.finish();
+  const [key] = read.keys;
+  const out: unknown[] = [];
+
+  for (const v of kept) {
+    if (key in v.properties) {
+      out.push(v.properties[key]);
+    }
+  }
+
+  vertexOrderPageRuns += 1;
+
+  return out;
+};

@@ -134151,6 +134151,45 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3632: SHIPPED (~1.7-2x, MEMORY 342k / 134k -> ~900 objects, TS Gremlin; census BA8 / AO8, item 3514's "BA8 vertex-source two-key page") — `V()[.hasLabel(L)].order().by(k1)…by(km){cap}[.limit(n)].values(j)` with plain-key bys is a new rung (`vertex-order-page.ts`, chained after item 3627's in `index.ts`). `streamTopByBys` was split into a COLLECTOR (`topByBysCollector`: `offer(item, value)` then `finish()`). It keeps the same heap, the same arrival tie-break, the same NO_VALUE drop and the same element fault (raised at `finish`, after every key was evaluated). `streamTopByBys` is now a loop over it. The rung feeds the collector with `forEach` over the start view, in the pipeline's order (the label index for `hasLabel`, item 3626), then reads `j` off the kept vertices (`j in props`, as `values` does). A one-key page that projects its own key is still normalized to a values page first. In the BA family process, two rounds:
+
+| Row                                                    | PRE                           | POST           |
+| ------------------------------------------------------ | ----------------------------- | -------------- |
+| BA8 `V().order().by(k).by(n, desc).limit(5).values(n)` | 13.2 / 12.6 ms, ~343k objects | 7.7 / 7.5, 897 |
+| AO8 `hasLabel(Q).…` (same page)                        | 6.4 / 7.7, 134,402            | 3.9 / 3.2, 957 |
+
+The same pages.
+
+THE SPLIT'S OTHER CALLER IS UNCHANGED. A hop-fed two-key page still goes through `streamTopByBys` over traversers:
+`V().out(E).order().by(k).by(n, desc).limit(5).values(n)` at 200,000 vertices / fanout 4, median of 9 after 3 warm-ups,
+alternated, read 27.7 / 29.0 -> 28.2 / 28.2.
+
+### TEETH (`vertex-order-page.test.ts`, 100 tests)
+
+The cases cover two starts × five orders (two-key asc / desc mixes, a third key, a step-level desc, one key) × page sizes
+0 / 1 / 5 / 30 / 200 × two projected keys. Each is checked against an `identity()`-before-`order` oracle and the route
+counter. The fixture has heavy ties on the first key, missing and null keys, strings among numbers, -0 / 0, vertices
+without the projected key, and two late label joins.
+
+| Mutant (gremlin suite)     | Failures      |
+| -------------------------- | ------------- |
+| a missing read emitted     | 44            |
+| id order for a label start | 9             |
+| `take` ignored             | 0: EQUIVALENT |
+| `desc` ignored             | 0: EQUIVALENT |
+
+The two survivors are equivalent:
+
+- `take` ignored: `fuseOrderTake` sets the cap from that `take`, so taking their minimum changes nothing.
+- `desc` ignored: item 3508's `normalizeOrderDescIntoBys` folds a step-level `desc` into every `by` and clears it for any
+  keyed order, so the flag is never true here.
+
+MEASURED in the BA family process, two rounds alternated, load ~2.8-3.3. The arm was asserted in Python on
+`vertexOrderPage(plan, graph, ctx)` (0 / 1). The controls were flat: BA3 30.1 / 30.5 -> 31.0 / 30.6; BA9 2.6 / 2.7 -> 2.7 / 2.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11581 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3631: SHIPPED (~5.5x, MEMORY 401k -> ~800 objects, TS Gremlin; census AV8, item 3484's batch "at or near its floor" at 35.3, which was not the floor) — item 3363's `normalizeProjectSelectValues` drops the DISCARDED columns of a `project(…).select(k)` only when they cannot raise, which was a plain key, identity or an id / label token. It now also drops a bare `by(<out|in|both(labels)>.count())` over a VERTEX frontier (`vertexDegreeBy`): a vertex hop is valid on a vertex, and `count()` emits exactly one number. A vertex frontier means a `V()` head and no edge-moving step (`E` / `outE` / `inE` / `bothE`) in the pure prefix, so dropping the column cannot hide a static frontier error, such as a vertex hop on an edge. In the AV family process, two rounds:
 
 | Row                                                                                | PRE                             | POST           |
@@ -139285,7 +139324,7 @@ Each mutant was run against the whole gremlin suite.
 | BA3 `out().label().groupCount()`                  | 37       | 724                   |                                                           |
 | BA7 `out().out().has(k, lt(5)).count()`           | 28       | 27k                   |                                                           |
 | BA19 `out().has(k, gt(90)).in().count()`          | 20       | 200k `Object`         | OPEN (memory)                                             |
-| BA8 vertex-source two-key page                    | 13       | 349k                  |                                                           |
+| BA8 vertex-source two-key page                    | 13       | 349k                  | ~~OPEN~~ TAKEN item 3632 (7.6 ms, 897 objects)            |
 | the rest                                          | under 25 | under 1k              |                                                           |
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10842 / 0; gremlin 10775 / 0; `bun run fuzz` 57 / 0

@@ -176,6 +176,7 @@ import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { unionCountSplit, unionSumSplit } from './union-count-split.js';
 import { normalizeValuesIsToHas } from './values-is-has.js';
+import { vertexOrderPage } from './vertex-order-page.js';
 import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
 import { CURSOR_CHUNK } from './walk-cursor.js';
 import { weightedElementTopK } from './weighted-element-top-k.js';
@@ -4570,7 +4571,9 @@ const fusedHopChainGroupCount = (
     degreeWhereCount(plan, graph) ??
     localValueExtremum(plan, graph, ctx) ??
     // Item 3627: `coalesce(<one-step options>).sum|mean|min|max()` over the starts, picked and folded directly.
-    pickedCoalesceReduce(plan, graph);
+    pickedCoalesceReduce(plan, graph) ??
+    // Item 3632: a capped multi-key `order()` page over the vertex source, then `values(j)`.
+    vertexOrderPage(plan, graph, ctx);
 
   if (degreeFiltered !== undefined) {
     return degreeFiltered;

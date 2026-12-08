@@ -2146,14 +2146,18 @@ const streamTopByKey = <T>(
   return heap.map((e) => e.item);
 };
 
-const streamTopByBys = <T>(
-  stream: Iterable<T>,
-  project: (item: T) => unknown,
+/**
+ * Item 3632: `streamTopByBys`' heap as a COLLECTOR — `offer(item, value)` per element in arrival order, then
+ * `finish()` — so a caller that walks its source with `forEach` (no iterator result per element) feeds the same heap,
+ * with the same arrival tie-break, the same NO_VALUE drop and the same element fault (raised at `finish`, after every
+ * key was evaluated, as the stream loop raises after its last element).
+ */
+export const topByBysCollector = <T>(
   bys: readonly By[],
   opts: { readonly desc: boolean; readonly cap: number },
   graph: Graph,
   ctx: RunContext,
-): T[] => {
+): { offer: (item: T, value: unknown) => void; finish: () => T[] } => {
   const { desc, cap } = opts;
   const dirs = bys.map((by) => by.direction ?? (desc ? 'desc' : 'asc'));
 
@@ -2229,9 +2233,8 @@ const streamTopByBys = <T>(
   // Item 3345: one scratch key array, copied only when the candidate enters the heap.
   const keys: unknown[] = new Array(n);
 
-  for (const item of stream) {
+  const offer = (item: T, value: unknown): void => {
     // Evaluated FIRST and unconditionally: a throwing `by` must win over the element fault.
-    const value = project(item);
     let element = false;
     let missing = false;
 
@@ -2247,18 +2250,20 @@ const streamTopByBys = <T>(
 
     if (element) {
       sawElement = true;
-      continue;
+
+      return;
     }
 
     // TinkerPop: a `by()` yielding no value filters the item out of the ordering entirely.
     if (missing) {
-      continue;
+      return;
     }
 
     if (heap.length < cap) {
       heap.push({ item, keys: keys.slice(), at });
       up(heap.length - 1);
-      continue;
+
+      return;
     }
 
     if (cap > 0 && cmpKeys(heap[0], keys, at) > 0) {
@@ -2274,19 +2279,40 @@ const streamTopByBys = <T>(
 
       down();
     }
+  };
+
+  const finish = (): T[] => {
+    if (sawElement) {
+      throw new LenkeError(
+        `order() over graph elements is not supported — elements have no natural order; ` +
+          `use order().by('<key>')`,
+        { code: ErrorCode.Syntax },
+      );
+    }
+
+    heap.sort(cmp);
+
+    return heap.map((e) => e.item);
+  };
+
+  return { offer, finish };
+};
+
+const streamTopByBys = <T>(
+  stream: Iterable<T>,
+  project: (item: T) => unknown,
+  bys: readonly By[],
+  opts: { readonly desc: boolean; readonly cap: number },
+  graph: Graph,
+  ctx: RunContext,
+): T[] => {
+  const collector = topByBysCollector<T>(bys, opts, graph, ctx);
+
+  for (const item of stream) {
+    collector.offer(item, project(item));
   }
 
-  if (sawElement) {
-    throw new LenkeError(
-      `order() over graph elements is not supported — elements have no natural order; ` +
-        `use order().by('<key>')`,
-      { code: ErrorCode.Syntax },
-    );
-  }
-
-  heap.sort(cmp);
-
-  return heap.map((e) => e.item);
+  return collector.finish();
 };
 
 // `order` (global scope) materializes the stream, sorts the traversers by their
