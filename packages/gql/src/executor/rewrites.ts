@@ -5143,8 +5143,26 @@ const withPrefixOf = (linear: LinearQuery, source: readonly Clause[]): CLinear |
   const prefix = compileLinear({ ...linear, clauses: [m, { kind: 'return', projection }] });
   const [, ret] = prefix.clauses;
 
-  return ret?.kind === 'return' && (ret.projection.aggregating || distinctValues) ? prefix : null;
+  return ret?.kind === 'return' &&
+    (ret.projection.aggregating || distinctValues || sortedPageOf(projection))
+    ? prefix
+    : null;
 };
+
+/**
+ * Item 3654: a SORTED PAGE `WITH` of bare variables and property reads (`MATCH (a:Q) WITH a ORDER BY a.n DESC LIMIT 100
+ * MATCH …`). Its rows are `MATCH … RETURN <the same items> ORDER BY … LIMIT …`'s rows, in the same order, and the sorted
+ * page rungs answer that from a bounded heap: census S3 was 25 ms / 412k objects through the general loop (a binding
+ * per scanned vertex) against the `RETURN` form's 11 ms / 491. A LIMIT is required (a sort alone keeps every row, so no
+ * rung saves anything), and an item that computes (`abs(1) AS one`) declines. `sortReadsOnlyColumns` has already held.
+ */
+const sortedPageOf = (projection: Projection): boolean =>
+  !projection.distinct &&
+  projection.groupBy === undefined &&
+  projection.having === undefined &&
+  (projection.orderBy?.length ?? 0) > 0 &&
+  projection.limit !== undefined &&
+  projection.items.every((item) => item.expr.kind === 'var' || item.expr.kind === 'prop');
 
 /**
  * Item 3604: `MATCH … WITH <global aggregates> MATCH … [WHERE …] RETURN …`. A `WITH` whose every item is an aggregate,

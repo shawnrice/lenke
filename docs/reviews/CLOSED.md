@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3654: SHIPPED (~1.7x, MEMORY 412k -> 13.6k objects, TS GQL; census S3, item 3474's "a general-path `WITH … ORDER BY … LIMIT` over ~66k starts, unpriced") — `withPrefixOf` (item 2977's rung-answered `WITH` prefix) admits a SORTED PAGE of bare variables and property reads (`sortedPageOf`): `MATCH (a:Q) WITH a ORDER BY a.n DESC LIMIT 100 MATCH …`. Its rows are `MATCH … RETURN a ORDER BY a.n DESC LIMIT 100`'s rows in the same order, and the sorted-page rungs answer that from a bounded heap: 10.9 ms / 491 objects, against the general loop's binding per scanned vertex. A LIMIT is required, and a computed item declines. `sortReadsOnlyColumns` (item 3004) already ensured the sort reads only output columns.
+
+| Row                                                                                     | PRE                             | POST                |
+| --------------------------------------------------------------------------------------- | ------------------------------- | ------------------- |
+| S3 `MATCH (a:Q) WITH a ORDER BY a.n DESC LIMIT 100 MATCH (a)-[:E]->(b) RETURN count(*)` | 27.5 / 29.1 ms, 411,905 objects | 16.9 / 16.2, 13,578 |
+
+The same count.
+
+### TEETH (`with-sorted-page-prefix.test.ts`, 9 tests)
+
+Six shapes are covered: DESC; ASC; `NULLS LAST` with `SKIP`; two sort keys over an element plus a property column; a `WITH … WHERE`; and a property-only page. Each is checked against the same query with `, abs(1) AS one` in the `WITH` (refused by `sortedPageOf`), compared as a multiset of ids. The fixture has heavy TIES and NULLs, and a page cuts a tie group (the non-vacuity test asserts the top value has more than 5 holders), so WHICH tied vertices survive is compared too. Both routes keep the general path's scan-order tie break. Also covered: a positional ORDER BY after the prefix, and declines for no LIMIT, a computed item and `DISTINCT`.
+
+| Mutant (full gql suite)                       | Failures     |
+| --------------------------------------------- | ------------ |
+| a computed item admitted                      | 7            |
+| the gate removed (`sortedPageOf` never asked) | 6            |
+| a LIMIT not required                          | 1            |
+| `DISTINCT` admitted                           | 0: REDUNDANT |
+
+The `DISTINCT` survivor is redundant: `withPrefixOf` already returns `null` for a `DISTINCT` projection that is not all property reads, and an all-property `DISTINCT` is the `distinctValues` arm. It is kept so the gate states its own shape.
+
+MEASURED: S3 / S11 / ctl hop count, each row in its own process, two rounds alternated, load ~1.6. The arm was asserted with `grep -c` on `sortedPageOf(projection)` (0 / 1). Controls flat: S11 32.5 / 32.6 -> 33.4 / 34.9; ctl hop count 10.4 / 10.8 -> 10.7 / 10.4.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11438 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3653: SHIPPED (~1.3x, MEMORY 800k -> ~375 objects, TS GQL; census Q15, which item 3411 priced as "near the floor" on TIME without counting its objects) — a single-aggregate one-hop query whose argument reads the EDGE and is not a bare property (`sum(CASE WHEN e.w > 2 THEN b.n ELSE 0 END)`, `sum(e.w + b.n)`, `max(CASE …)`) rides `relBoundHopWalk`'s new values-only loop (`relBoundHopValues`, `rel-bound-values.ts`). `hopAggregate`'s `walkRows` reads only `row[VALUE_COL]` (item 3577's `shareRows`), and the unfiltered rel-bound walk built a row AND an env per edge through `projectRow` (2 objects an edge). Now one env serves the walk, the bare values go into the array, and the array is marked in `rawValueRows`; both `walkRows` consumers check the mark. A plain projection still gets rows. `relBoundHopWalk` moved to the new module whole (`hop-projection.ts`' code-line cap); a diff against the pristine function shows only the new branch.
 
 | Row                                                                            | PRE                               | POST                |
@@ -134323,7 +134349,7 @@ ALSO PRICED THIS TICK:
 - B7 / cB4 (`FOR`): already worked by item 3551, with the rest on the general path. B7's `sum(x * a.n)` folded
   algebraically would re-associate a float sum, which is not exact.
 - D12: item 3502's, on the TRAIL owner decision.
-- S3: a general-path `WITH … ORDER BY … LIMIT` over ~66k starts, unpriced.
+- ~~S3: a general-path `WITH … ORDER BY … LIMIT` over ~66k starts, unpriced.~~ TAKEN at item 3654 (28 -> 16.5 ms, 412k -> 13.6k objects).
 - The CSR build in L11's profile was first-run only: 264 ms, then 67-98 ms steady.
 
 ### TEETH
