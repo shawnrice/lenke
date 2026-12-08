@@ -3,6 +3,8 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
+import { denseWeights } from './dense-weights.js';
+import { edgeFilterWalkCount } from './edge-filter-walk-count.js';
 import { compileEdgeTests } from './edge-filtered-hop-values.js';
 import { startGatesOf } from './element-group-count.js';
 import type { Reducer } from './walk-count-reduce.js';
@@ -131,6 +133,30 @@ const segmentsOf = (
   return optional || filtered ? segments : undefined;
 };
 
+let preferredWalkRuns = 0;
+
+/** How many counts item 3643 handed to `edgeFilterWalkCount`: a test's evidence of the route. */
+export const preferredWalkRunsForTest = (): number => preferredWalkRuns;
+
+/**
+ * Item 3643: two or more segments, every one but the last a plain vertex hop (no edge test, no `optional`, no far
+ * gates), and the last a FILTERED directed edge segment: `<hops>.outE|inE(T).has(…).inV|outV()`.
+ */
+const lastOnlyFiltered = (segments: readonly Segment[]): boolean => {
+  const last = segments.at(-1);
+
+  return (
+    segments.length >= 2 &&
+    last?.test !== undefined &&
+    last.optional !== true &&
+    last.farGates === undefined &&
+    last.direction !== 'both' &&
+    segments
+      .slice(0, -1)
+      .every((g) => g.test === undefined && g.optional !== true && g.farGates === undefined)
+  );
+};
+
 /**
  * `V()[.hasLabel(L)].<segments>.count()` where some segment FILTERS ITS EDGES (`outE(T).has(k, p).inV()`), from
  * forward walk counts (item 2963): `C_0(s) = 1` for a start, and each edge a segment keeps adds its source's count
@@ -151,7 +177,25 @@ export const edgeFilteredChainCount = (plan: Plan, graph: Graph): unknown[] | un
     return undefined;
   }
 
-  const walked = forwardCounts(steps, steps.length - 1, graph);
+  // Item 3643: plain vertex hops then ONE filtered edge segment LAST is item 3265's per-edge tally shape
+  // (`edgeFilterWalkCount`), which answers it ~1.7x faster: census BDx5 `out().outE().has(w, 3).inV().count()` read
+  // 122 ms here against 72 there. It is asked first; when it declines, the forward counts answer as before.
+  let preferred: unknown[] | undefined;
+  const walked = forwardCounts(steps, steps.length - 1, graph, (segments) => {
+    if (!lastOnlyFiltered(segments)) {
+      return true;
+    }
+
+    preferred = edgeFilterWalkCount(plan, graph, denseWeights);
+
+    return preferred === undefined;
+  });
+
+  if (preferred !== undefined) {
+    preferredWalkRuns += 1;
+
+    return preferred;
+  }
 
   if (walked === undefined) {
     return undefined;
@@ -205,6 +249,8 @@ const forwardCounts = (
   steps: readonly Step[],
   end: number,
   graph: Graph,
+  /** Item 3643: a last say on the parsed segments; `false` declines before any table is built. */
+  admit?: (segments: readonly Segment[]) => boolean,
 ): { vtx: readonly Vertex[]; c: Float64Array; segments: readonly Segment[] } | undefined => {
   const [source, maybeLabel] = steps;
 
@@ -235,7 +281,8 @@ const forwardCounts = (
 
   if (
     segments === undefined ||
-    (graph.multiTypeEdgeCount !== 0 && segments.some((g) => g.labels.length !== 1))
+    (graph.multiTypeEdgeCount !== 0 && segments.some((g) => g.labels.length !== 1)) ||
+    (admit !== undefined && !admit(segments))
   ) {
     return undefined;
   }

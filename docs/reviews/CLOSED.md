@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3643: SHIPPED (~1.75x, TS Gremlin; census BDx5, a RUNG-PRECEDENCE gap) — `edgeFilteredChainCount` (item 2963, forward walk counts over filtered edge segments) sits above `edgeFilterWalkCount` (item 3265, one per-edge tally plus walk weights). It took `<plain vertex hops>.outE|inE(T).has(…).inV|outV().count()`, which the lower rung answers ~1.7x faster:
+
+- A probe with the chain rung disabled read BDx5 at 71.7 ms, against 124.3.
+- The chain rung now asks `edgeFilterWalkCount` first for exactly that shape (`lastOnlyFiltered`): two or more segments, every one but the last a plain vertex hop, the last a filtered directed (not `both`) edge segment. The question goes through a new `admit` hook on `forwardCounts`, checked before any table is built.
+- When the walk declines, the forward counts answer as before.
+
+In the BDx family process, two rounds:
+
+| Row                                         | PRE              | POST        |
+| ------------------------------------------- | ---------------- | ----------- |
+| BDx5 `out().outE().has(w, 3).inV().count()` | 132.5 / 133.8 ms | 76.2 / 75.2 |
+
+The same count. The other six BDx rows were flat: BDx1 54.2 / 51.8 -> 54.5 / 54.4; BDx7 29.9 / 32.3 -> 25.0 / 25.7; the
+rest within 1 ms.
+
+### TEETH (`edge-chain-prefers-walk.test.ts`, 5 tests)
+
+Each shape is checked against an `identity()`-in-the-chain oracle, and a route counter (`preferredWalkRunsForTest`)
+pins which shapes are handed on:
+
+- handed on: the census shape, a labelled two-hop `inE … outV`, and a `has(w, gt(0))` on another type;
+- not handed on: a key-presence `has(w)` (neither rung takes it, probed: both counters 0) and a TWO-filter chain.
+
+| Mutant (full gremlin suite)   | Failures      |
+| ----------------------------- | ------------- |
+| never handed on               | 3             |
+| filters allowed in the prefix | 0: EQUIVALENT |
+| a declined walk not refolded  | 0: SURVIVES   |
+
+The prefix-filter mutant is equivalent because `edgeFilterWalkCount` declines a chain with an earlier filter on its own
+(its hops must be plain vertex hops), so the chain refolds anyway; the guard saves the call.
+
+The refold mutant survives because no probed shape has the walk decline while the chain answers. Both read the same
+edge tests and the same start gates, so the fallback may be unreachable. It is kept as the safety net it is, so a
+future divergence in what the two rungs admit costs speed and not an answer.
+
+MEASURED in the BDx family process, two rounds alternated, load ~2.0-2.9. The arm was asserted in Python on
+`lastOnlyFiltered(segments)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3642: SHIPPED (~1.2x, MEMORY 1.6M -> ~1k objects ISOLATED, TS Gremlin; census W16) — `edgeFilterWalkCount`'s per-edge tally (item 3265: `<hops>.outE|inE|bothE().has(…).count()`, one scan of every edge, tallying each passing edge at the end(s) its step reads from) looped `for (const e of graph.edges)` with a calling body. That getter's fresh iterator built a `{ value, done }` per edge. It is now `graph.edgesById.forEach`: the same edges, and the tally is a count, so the visit order is free.
 
 | Row                                                | PRE                          | POST             |
