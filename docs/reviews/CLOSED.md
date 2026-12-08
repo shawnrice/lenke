@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3681: SHIPPED (~1.4x, MEMORY 134,865 -> ~1,170 objects, TS Gremlin; census AN13) — item 3632's `vertexOrderPage` required the `values(j)` read right after the page, so census AN13 `hasLabel(Q).order().by(n, desc).limit(5).out().values(n)` ran the generic capped `orderStep` at ~2 objects per start, only to hop from five vertices. The page now takes ONE optional bare vertex hop (`out|in|both([labels])`, `pageHopOf`) between the page and the read. It walks each kept vertex's adjacency with the generic hop's own `adjacentEdges` and reads the far end through `otherEndpoint`, the pair `traverseToVertex` uses (item 3061's argument). So the rows come in the generic order: kept vertices in page order, each one's edges in adjacency order. A missing read key drops the row, as before.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; AN13 measured twice per arm) | PRE                                                | POST                               |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------- |
+| AN13                                                                                                        | 9.3 / 9.8 / 8.8 / 11.6 ms, 134,864-134,866 objects | 6.5 / 7.4 / 7.9 / 5.9, 1,166-1,174 |
+| BI4 (control: item 3680's degree page, no hop)                                                              | 13.2 / 11.1, 955                                   | 12.2 / 10.9, 955                   |
+
+The same answers (40 rows).
+
+TEETH (`vertex-order-page-hop.test.ts`, 81 tests). Eighty pages are compared against an `identity()`-before-`order` oracle, each run three times, with the route count asserted:
+
+- starts: `V()` / `hasLabel(Q)`;
+- orders: `by(n, desc)` and `by(k).by(n)`;
+- hops: `out(E)`, `in(E)`, `both(E)`, `out()`, `both()`;
+- pages: 0, 1, 5, 200;
+- the fixture: tied keys, a self-loop, a TWO-type edge (an unlabelled hop counts it once), far ends without the read key, and kept vertices with no neighbour.
+
+A decline case asserts that two hops are not taken.
+
+| Mutant (full gremlin suite)            | Failures |
+| -------------------------------------- | -------- |
+| the far end always `edge.to`           | 36       |
+| the hop ignored (the kept vertex read) | 54       |
+| a labelled hop read unlabelled         | 22       |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.6-2.6. The arm was asserted with `grep -cF` on `const hop = pageHopOf(afterTake[0]);` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11972 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3680: SHIPPED (~1.1x, MEMORY 134k -> ~955 objects, TS Gremlin; census BI4 / BC16, OPEN since census BI) — item 3632's `vertexOrderPage` (`V()[.hasLabel(L)].order().by(<keys>){cap}[.limit(n)].values(j)`) admitted only property-key `by`s, so `hasLabel(Q).order().by(out().count(), desc).limit(k).values(n)` ran the generic capped `orderStep` at ~2 objects per start. The page now also admits a DEGREE `by`: `out|in|both(labels).count()`. The collector reads it through the same `evalBy` the generic `order` calls, and `evalBy` answers it from the adjacency buckets (item 2988) without a sub-pipeline. Admission goes through `vertexDegreeOf`, item 2987's soundness gate: one named type, or no edge carrying two. Summing buckets otherwise counts a two-type edge once per type, so that case keeps the generic path.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm) | PRE                             | POST               |

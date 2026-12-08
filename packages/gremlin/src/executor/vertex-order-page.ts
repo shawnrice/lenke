@@ -12,8 +12,9 @@
  */
 import type { Graph, Vertex } from '@lenke/core';
 
-import type { By, Plan } from '../ast.js';
+import type { By, Plan, Step } from '../ast.js';
 import { topByBysCollector } from './aggregation.js';
+import { adjacentEdges, otherEndpoint } from './movement.js';
 import { type RunContext, vertexDegreeOf } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -26,6 +27,14 @@ let vertexOrderPageRuns = 0;
  * Census BI4 / BC16 `hasLabel(Q).order().by(out().count(), desc).limit(k).values(n)` ran the generic `order` at ~2
  * objects per start (134k a run).
  */
+/** A bare `out|in|both([labels])` step, or `undefined`. */
+const pageHopOf = (
+  step: Step | undefined,
+): { readonly kind: 'out' | 'in' | 'both'; readonly labels: readonly string[] } | undefined =>
+  (step?.kind === 'out' || step?.kind === 'in' || step?.kind === 'both') && bare(step, ['labels'])
+    ? { kind: step.kind, labels: step.labels }
+    : undefined;
+
 const orderableBy = (by: By, graph: Graph): boolean =>
   by.kind === 'key' || (by.kind === 'traversal' && vertexDegreeOf(by.plan, graph) !== undefined);
 
@@ -55,7 +64,10 @@ export const vertexOrderPage = (
 
   const [order, ...rest] = steps.slice(head.next);
   const take = rest[0]?.kind === 'take' ? rest[0] : undefined;
-  const [read, ...extra] = take === undefined ? rest : rest.slice(1);
+  const afterTake = take === undefined ? rest : rest.slice(1);
+  // Item 3681: an optional bare vertex hop between the page and the read (census AN13 `….limit(5).out().values(n)`).
+  const hop = pageHopOf(afterTake[0]);
+  const [read, ...extra] = hop === undefined ? afterTake : afterTake.slice(1);
 
   if (
     order?.kind !== 'order' ||
@@ -100,8 +112,21 @@ export const vertexOrderPage = (
   const out: unknown[] = [];
 
   for (const v of kept) {
-    if (key in v.properties) {
-      out.push(v.properties[key]);
+    if (hop === undefined) {
+      if (key in v.properties) {
+        out.push(v.properties[key]);
+      }
+
+      continue;
+    }
+
+    // The generic hop's own edges, in its order, and its far end (`traverseToVertex` reads both the same way).
+    for (const edge of adjacentEdges(hop.kind, graph, v, hop.labels)) {
+      const far = otherEndpoint(hop.kind, edge, v);
+
+      if (key in far.properties) {
+        out.push(far.properties[key]);
+      }
     }
   }
 
