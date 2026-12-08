@@ -147,29 +147,48 @@ const keysOf = (v: Vertex, keys: readonly string[]): unknown[] | undefined => {
   return out;
 };
 
-/** Every reached vertex with its walk count, from the dense tables where they are exact, else the walk map. */
+/**
+ * Item 3633: `keysOf` into a SCRATCH tuple (`false` when a key is missing), so a vertex that never enters the page
+ * allocates nothing.
+ */
+const fillKeys = (v: Vertex, keys: readonly string[], into: unknown[]): boolean => {
+  const props = v.properties;
+
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!Object.hasOwn(props, keys[i])) {
+      return false;
+    }
+
+    into[i] = props[keys[i]];
+  }
+
+  return true;
+};
+
 /**
  * Item 3590: the reached vertices with their walk counts, WITHOUT a `[vertex, ways]` pair each: the dense arrays when
  * they exist (fed by index), else the sparse walk's own pairs. Census BE18 `hasLabel(Q).out().order().by(n).limit(3)`
  * built ~170k pairs here.
  */
-const forEachReached = (
+type Reached = { vtx: readonly Vertex[]; ways: Float64Array } | Map<Vertex, number>;
+
+/** Item 3633: the reached set ONCE (dense arrays, else the walk map), so the tie pass re-reads it without a re-walk. */
+const reachedOf = (
   graph: Graph,
   label: string | undefined,
   hops: NonNullable<ReturnType<typeof hopsOf>>,
-  visit: (v: Vertex, ways: number) => void,
-): void => {
-  const dense = denseWeights(graph, label, hops);
+): Reached => denseWeights(graph, label, hops) ?? walkWeights(graph, label, hops);
 
-  if (dense === undefined) {
-    for (const [v, ways] of walkWeights(graph, label, hops)) {
+const eachReached = (reached: Reached, visit: (v: Vertex, ways: number) => void): void => {
+  if (reached instanceof Map) {
+    for (const [v, ways] of reached) {
       visit(v, ways);
     }
 
     return;
   }
 
-  const { vtx, ways } = dense;
+  const { vtx, ways } = reached;
 
   for (let slot = 0; slot < vtx.length; slot += 1) {
     if (ways[slot] !== 0) {
@@ -220,7 +239,9 @@ const pageVertices = (
   const cmp = (a: readonly unknown[], b: readonly unknown[]): number => compareKeys(a, b, signs);
   // The `cap` best DISTINCT vertices, WORST at the root: each carries at least one walk, so the page lies among them.
   const heap: Entry[] = [];
-  const all: Entry[] = [];
+  // Item 3633: one scratch tuple; an entry (and its own key copy) only for a vertex that ENTERS the heap. Every reached
+  // vertex built both and was retained in `all` for the tie pass (census BE18: 341k objects at ~170k reached).
+  const scratch: unknown[] = new Array(keys.length);
   const down = (): void => {
     for (let i = 0; ;) {
       const l = i * 2 + 1;
@@ -248,19 +269,15 @@ const pageVertices = (
     }
   };
 
-  forEachReached(graph, head.label, hops, (v, ways) => {
-    const k = keysOf(v, keys);
+  const reached = reachedOf(graph, head.label, hops);
 
-    if (k === undefined) {
+  eachReached(reached, (v, ways) => {
+    if (!fillKeys(v, keys, scratch)) {
       return;
     }
 
-    const entry = { v, k, ways };
-
-    all.push(entry);
-
     if (heap.length < cap) {
-      heap.push(entry);
+      heap.push({ v, k: scratch.slice(), ways });
 
       for (let i = heap.length - 1; i > 0;) {
         const parent = (i - 1) >> 1;
@@ -275,8 +292,8 @@ const pageVertices = (
         heap[parent] = t;
         i = parent;
       }
-    } else if (cap > 0 && cmp(heap[0].k, entry.k) > 0) {
-      heap[0] = entry;
+    } else if (cap > 0 && cmp(heap[0].k, scratch) > 0) {
+      heap[0] = { v, k: scratch.slice(), ways };
       down();
     }
   });
@@ -294,7 +311,9 @@ const pageVertices = (
   }
 
   const members =
-    out.length === cap && last !== undefined ? tieMembers(all, last, out, signs) : undefined;
+    out.length === cap && last !== undefined
+      ? tieMembers(reached, keys, last, out, signs)
+      : undefined;
 
   if (members === undefined) {
     return skipped(out, page, plan, graph, run, undefined);
@@ -383,7 +402,8 @@ const skipped = (
  * the page is the generic order's arrival tie-break); else `undefined`.
  */
 const tieMembers = (
-  all: readonly Entry[],
+  reached: Reached,
+  keys: readonly string[],
   last: Entry,
   out: readonly Vertex[],
   signs: readonly number[],
@@ -391,13 +411,15 @@ const tieMembers = (
   let inPage = 0;
   let total = 0;
   const members = new Set<Vertex>();
+  const scratch: unknown[] = new Array(keys.length);
 
-  for (const e of all) {
-    if (compareKeys(e.k, last.k, signs) === 0) {
-      total += e.ways;
-      members.add(e.v);
+  // Item 3633: a second pass over the SAME reached set (no entry per vertex retained from the first).
+  eachReached(reached, (v, ways) => {
+    if (fillKeys(v, keys, scratch) && compareKeys(scratch, last.k, signs) === 0) {
+      total += ways;
+      members.add(v);
     }
-  }
+  });
 
   for (const v of out) {
     if (members.has(v)) {

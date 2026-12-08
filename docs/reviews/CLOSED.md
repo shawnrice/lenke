@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3633: SHIPPED (MEMORY 341k -> ~1.1k objects, ~1.1x, TS Gremlin; census BE18, the half item 3590 left OPEN) — `weightedElementTopK`'s `pageVertices` built a key ARRAY (`keysOf`) and an `Entry` for every reached vertex, and kept them all in `all` for `tieMembers`. Now:
+
+1. The keys are filled into one SCRATCH tuple (`fillKeys`). An entry, with its own key copy, is allocated only when the vertex ENTERS the heap: while the heap is filling, or when it strictly beats the root, the same condition as before.
+2. The reached set is captured ONCE (`reachedOf`: the dense arrays, else the walk map). `tieMembers` re-reads it in a second pass (`eachReached`) for the vertices whose key equals the page's last key. It sums their ways exactly as before, with no re-walk.
+
+In the BE family process, two rounds:
+
+| Row                                                       | PRE                             | POST               |
+| --------------------------------------------------------- | ------------------------------- | ------------------ |
+| BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)` | 24.4 / 23.1 ms, 341,142 objects | 21.1 / 20.9, 1,069 |
+
+The same (empty) page; the order, size and ties were checked by the suite.
+
+### TEETH
+
+The existing `weighted-element-top-k.test.ts` / `top-k-projection-tail.test.ts` families.
+
+| Mutant (full gremlin suite)             | Failures |
+| --------------------------------------- | -------- |
+| a pushed entry shares the scratch tuple | 853      |
+| a root replacement shares it            | 488      |
+| the tie pass ignores a missing key      | 14       |
+| the tie pass counts vertices, not ways  | 96       |
+
+MEASURED in the BE family process, two rounds alternated, load ~1.3-4.3. The arm was asserted in Python on
+`const reachedOf` (0 / 1). The controls were flat: BE9 13.3 / 12.2 -> 11.2 / 13.5; BE17 17.9 / 16.6 -> 16.9 / 17.4.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11581 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3632: SHIPPED (~1.7-2x, MEMORY 342k / 134k -> ~900 objects, TS Gremlin; census BA8 / AO8, item 3514's "BA8 vertex-source two-key page") — `V()[.hasLabel(L)].order().by(k1)…by(km){cap}[.limit(n)].values(j)` with plain-key bys is a new rung (`vertex-order-page.ts`, chained after item 3627's in `index.ts`). `streamTopByBys` was split into a COLLECTOR (`topByBysCollector`: `offer(item, value)` then `finish()`). It keeps the same heap, the same arrival tie-break, the same NO_VALUE drop and the same element fault (raised at `finish`, after every key was evaluated). `streamTopByBys` is now a loop over it. The rung feeds the collector with `forEach` over the start view, in the pipeline's order (the label index for `hasLabel`, item 3626), then reads `j` off the kept vertices (`j in props`, as `values` does). A one-key page that projects its own key is still normalized to a values page first. In the BA family process, two rounds:
 
 | Row                                                    | PRE                           | POST           |
@@ -136037,7 +136067,7 @@ OPEN rows:
 - ~~BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.~~ TAKEN item 3584 (12 ms, 834).
 - ~~BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.~~ TAKEN item 3587 (1,018 objects).
 - ~~BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.~~ TAKEN item 3585 (684 in the family process).
-- BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s. PARTLY TAKEN item 3590 (341k; keys + entries OPEN).
+- BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s. PARTLY TAKEN item 3590 (341k; ~~keys + entries OPEN~~ TAKEN item 3633: ~1.1k).
 - BE12 `hasLabel(Q).inE().values(w).groupCount()`: 91 ms.
 
 MEASURED one census row per process, two rounds alternated, load ~3.8-4.1. The arm was asserted in Python.
