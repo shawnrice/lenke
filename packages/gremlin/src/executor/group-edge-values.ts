@@ -97,6 +97,16 @@ const stepEdgeValue = (edge: Edge): void => {
   }
 };
 
+/*
+ * Item 3676: the dense read's `take`, ONE function for the module, reading the same `scanAcc` / `scanReducer`. `dense`
+ * calls it synchronously and returns before the next start, so nothing outlives the call. It replaces an arrow built
+ * per START (`(x) => stepGroupReducer(reducer, acc, x)`): a closure and its scope each, census AW3
+ * `hasLabel(Q).group().by(k).by(out().values(n).sum())` ~172k objects a run.
+ */
+const stepDenseValue = (x: number): void => {
+  stepGroupReducer(scanReducer, scanAcc, x);
+};
+
 /**
  * Fold one member's adjacent values into its bucket. ONE LOOP PER MODE, chosen once per member: a per-edge branch or
  * helper call in item 3015's edge-property loop measured that row 210 -> 326 ms, so the edge mode keeps its loop as
@@ -148,8 +158,13 @@ const foldAdjacent = (
     return;
   }
 
-  if (fold.dense?.(v, (x) => stepGroupReducer(reducer, acc, x)) === true) {
-    return;
+  if (fold.dense !== undefined) {
+    scanAcc = acc;
+    scanReducer = reducer;
+
+    if (fold.dense(v, stepDenseValue)) {
+      return;
+    }
   }
 
   for (const edge of adjacentEdges(kind, graph, v, labels)) {

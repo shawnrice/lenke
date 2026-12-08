@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3676: SHIPPED, MEMORY (172,335 -> 906 objects; ~1.1x; TS Gremlin; census AW3) — `foldAdjacent` (`group-edge-values.ts`, the sequential start fold behind item 3062's `groupEdgeValues`) handed item 3075's dense read a `take` built per START: `fold.dense?.(v, (x) => stepGroupReducer(reducer, acc, x))`. That is a closure and its scope each, 114k `JSLexicalEnvironment`s among ~172k objects a run for census AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())`. The dense `take` is now ONE module-level function, `stepDenseValue`. It reads the same `scanAcc` / `scanReducer` that item 3623's `stepEdgeValue` reads, set per start right before the call. `dense` calls it synchronously and returns before the next start, so nothing outlives it. This is item 3607's pattern for `localEdgeReduceOf`, applied to its group twin.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm)             | PRE                             | POST                   |
+| ------------------------------------------------------------------------------------------ | ------------------------------- | ---------------------- |
+| AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())`                                  | 35.8 / 36.7 ms, 172,335 objects | 32.6 / 33.6, 906       |
+| AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` (control: `memoizedSums`) | 283.1 / 291.9, 144,837          | 286.5 / 285.6, 144,840 |
+| BI16 `hasLabel(Q).group().by(k).by(out().count())` (control)                               | 8.1 / 8.7, 816                  | 8.4 / 8.0, 816         |
+
+The same answers.
+
+TEETH: the existing gremlin suite (items 3062 / 3075 / 3483's dense group tests).
+
+| Mutant (full gremlin suite)                                                     | Failures |
+| ------------------------------------------------------------------------------- | -------- |
+| the dense accumulator not set per start (every start folds into a stale bucket) | 144      |
+| the dense reducer not set per start                                             | 94       |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.7-2.2. The arm was asserted with `grep -c` on `fold.dense(v, stepDenseValue)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
+NEXT, PRICED HERE: AW4's 144,837 objects are `memoizedSums`' per-member `Partial` (`{ sum, folded, abs }`), one per DISTINCT member (~144k of ~180k vertices reached), held in a `Map<Vertex, Partial | null>`. Typed arrays keyed by a vertex slot would hold the same partials without an object each. AW4's 285 ms is also under the `groupCount` / group key-order decision.
+
 ## Item 3675: SHIPPED (~2.4-5.5x, MEMORY 200k / 67k `Set Iterator`s -> 0, TS Gremlin; item 3362's `local(<hop>.limit(1))` reducer, the residual item 3674 named) — `localFirstReduce` (`V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<sum|mean|min|max>()`) read each start's first neighbour by breaking out of a `for…of` over its adjacency Set, which keeps a `Set Iterator` per start. Once item 3134's `chainCsrWarm` admits the shape (already built, or asked for once before in this topology generation), the first neighbour is now the HEAD of the start's run in the typed CSR (`chainCsrFor`): an array read. `appendBucket` copies each Set in its iteration order, so a run's head IS the Set's first edge's far end. Slots number `verticesById` in order, so the unlabelled walk over slots visits the starts in the order the id map's iterator does. A labelled walk keeps its Set and maps each start through `slotOf`. A cold shape keeps the iterator walk, so a one-off query never pays O(E) to build the tables. The walk moved into `firstNeighbours` (the lint complexity cap).
 
 | Row (census fixture, one process per arm and round, dist rebuilt per arm; 3 reps) | PRE                                  | POST         |
