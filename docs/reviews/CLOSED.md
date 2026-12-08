@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3628: SHIPPED (~3.5x, MEMORY ~530k -> ~960 objects, TS Gremlin; census BF5, item 3627's groupCount twin) — `pickedCoalesceReduce` also takes a bare `groupCount()` terminal. Each start's picked value goes to `groupCountTally` (item 3517: `tallyGroupCount` / `groupCountResult`'s `groupKey` equality, first-seen order and original key) instead of `stepGroupReducer`. A picked null, or a stored `undefined`, is a KEY, as the step counts it. In the BF family process, two rounds:
+
+| Row                                                      | PRE                           | POST           |
+| -------------------------------------------------------- | ----------------------------- | -------------- |
+| BF5 `V().coalesce(values(k), constant(-1)).groupCount()` | 15.6 / 15.9 ms, ~530k objects | 4.4 / 4.8, 958 |
+
+The same map: keys, order and counts.
+
+### TEETH
+
+`picked-coalesce-reduce.test.ts` adds a groupCount reducer to every case: 122 tests, plus the -0 / 0 label-order tie.
+Each Map is compared entry by entry, in order, with `Object.is` on each key.
+
+| Mutant (gremlin suite)               | Failures      |
+| ------------------------------------ | ------------- |
+| the tally not used                   | 27            |
+| null keys dropped                    | 19            |
+| the tally not cleared after the call | 0: EQUIVALENT |
+
+The last survivor is equivalent because every call re-assigns `scanTally` before reading it; the clear only releases
+the Map early.
+
+One existing test MOVED. `coalesce-picked.test.ts`'s `V().coalesce(values(b), values(k), constant(x)).groupCount()`
+asserted item 3595's step-route counter, which this rung now pre-empts (its answer still matched). The case now runs
+over `E()`, where `headOf` declines, so the picked step stays reached under a groupCount. The first full-suite pass
+failed on exactly that counter. The "not cleared" mutant's single failure in the first round was that same counter,
+not a catch, and was re-run after the move.
+
+MEASURED in the BF family process, two rounds alternated, load ~2.3-2.5. The arm was asserted in Python on
+`groupCountTally()` (0 / 1). The controls were flat: BF4 11.7 / 10.2 -> 10.8 / 11.0; BFy1 3.8 / 3.7 -> 3.8 / 4.3.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11405 / 0 (after the move); `bun run
+fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3627: SHIPPED (~3.6x, MEMORY 720k -> ~850 objects, TS Gremlin; census BFy1, whose item 3595 left three objects per start) — `V()[.hasLabel(L)][<start gates>].coalesce(<one-step options>).sum|mean|min|max()` is a new rung (`picked-coalesce-reduce.ts`, chained after item 3626's in `index.ts`). It applies item 3595's per-traverser pick per START: the first option whose key is present (`k in props`, a stored `undefined` included, as the pipeline reads it), else the first constant. Each picked value steps the terminal through `stepGroupReducer`, whose rules are `aggregateNumber` / `aggregateComparable`'s: a null is skipped, `sum` / `mean` use `asNumber` (a non-number raises at the same value), `min` / `max` keep the first on a tie, and no value answers null. Starts come in the pipeline's order, the label index for a `hasLabel` start, so a float sum keeps its bits. `pickOptionsOf` / `PickOption` are exported from `iteration.ts` and are otherwise unchanged. In the BF family process, two rounds:
 
 | Row                                                | PRE                           | POST           |

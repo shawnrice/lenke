@@ -76,9 +76,11 @@ const CASES: [string, (c: ReturnType<typeof coalesce>) => ReturnType<typeof trav
       ['c', -1],
     ],
   ],
+  // Item 3628: over `V()` this shape is answered by `pickedCoalesceReduce` (its own test); `E()` keeps the step's
+  // picked arm reached under a groupCount.
   [
-    'V().coalesce(values(b), values(k), constant(x)).groupCount()',
-    (c) => traversal(V(), c, groupCount()),
+    'E().coalesce(values(b), values(k), constant(x)).groupCount()',
+    (c) => traversal(E(), c, groupCount()),
     [
       ['v', 'b'],
       ['v', 'k'],

@@ -1,5 +1,5 @@
 /**
- * Item 3627: `V()[.hasLabel(L)][<start gates>].coalesce(<one-step options>).sum|mean|min|max()` folded over the starts
+ * Item 3627: `V()[.hasLabel(L)][<start gates>].coalesce(<one-step options>).sum|mean|min|max|groupCount()` folded over the starts
  * with no traverser. Item 3595's picked `coalesce` already chooses each traverser's value without a sub-plan (the first
  * option whose key is present, `k in props`, a stored `undefined` included; else the first constant); this applies the
  * same pick per start and steps the terminal through `stepGroupReducer`, whose rules ARE `aggregateNumber` /
@@ -20,6 +20,7 @@ import {
 } from './aggregation.js';
 import { startGatesOf } from './element-group-count.js';
 import { pickOptionsOf, type PickOption } from './iteration.js';
+import { groupCountTally } from './projection.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 let pickedCoalesceReduceRuns = 0;
@@ -32,6 +33,17 @@ let scanOptions: readonly PickOption[] = [];
 let scanTest: ((v: Vertex) => boolean) | undefined;
 let scanKind: GroupReducerKind = 'sum';
 let scanAcc: GroupReducerAcc = newGroupReducerAcc();
+// Item 3628: a bare `groupCount()` terminal tallies each picked value instead (`groupCountTally`, groupCount's own
+// `groupKey` / first-seen / original-key rules; a picked null or stored `undefined` is a key, as the step counts it).
+let scanTally: ReturnType<typeof groupCountTally> | undefined;
+
+const take = (x: unknown): void => {
+  if (scanTally === undefined) {
+    stepGroupReducer(scanKind, scanAcc, x);
+  } else {
+    scanTally.add(x);
+  }
+};
 
 const visitStart = (v: Vertex): void => {
   if (scanTest !== undefined && !scanTest(v)) {
@@ -42,13 +54,13 @@ const visitStart = (v: Vertex): void => {
 
   for (const option of scanOptions) {
     if (option.key === undefined) {
-      stepGroupReducer(scanKind, scanAcc, option.value);
+      take(option.value);
 
       return;
     }
 
     if (option.key in props) {
-      stepGroupReducer(scanKind, scanAcc, props[option.key]);
+      take(props[option.key]);
 
       return;
     }
@@ -69,7 +81,8 @@ export const pickedCoalesceReduce = (plan: Plan, graph: Graph): unknown[] | unde
     (last?.kind !== 'sum' &&
       last?.kind !== 'mean' &&
       last?.kind !== 'min' &&
-      last?.kind !== 'max') ||
+      last?.kind !== 'max' &&
+      last?.kind !== 'groupCount') ||
     !bare(last)
   ) {
     return undefined;
@@ -84,8 +97,9 @@ export const pickedCoalesceReduce = (plan: Plan, graph: Graph): unknown[] | unde
 
   scanOptions = options;
   scanTest = start.startTest;
-  scanKind = last.kind;
+  scanKind = last.kind === 'groupCount' ? 'count' : last.kind;
   scanAcc = newGroupReducerAcc();
+  scanTally = last.kind === 'groupCount' ? groupCountTally() : undefined;
 
   try {
     if (head.label === undefined) {
@@ -100,5 +114,9 @@ export const pickedCoalesceReduce = (plan: Plan, graph: Graph): unknown[] | unde
 
   pickedCoalesceReduceRuns += 1;
 
-  return [finishGroupReducer(scanKind, scanAcc)];
+  const tally = scanTally;
+
+  scanTally = undefined;
+
+  return [tally === undefined ? finishGroupReducer(scanKind, scanAcc) : tally.result()];
 };

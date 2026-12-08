@@ -11,6 +11,7 @@ import {
   V,
   coalesce,
   constant,
+  groupCount,
   has,
   hasLabel,
   identity,
@@ -77,6 +78,8 @@ const REDUCERS: [string, () => Step][] = [
   ['mean', () => mean()],
   ['min', () => min()],
   ['max', () => max()],
+  // Item 3628: a bare groupCount, tallied per picked value (null and a stored `undefined` are keys).
+  ['groupCount', () => groupCount()],
 ];
 
 const outcome = (run: () => unknown[]): { ok: unknown[] } | { error: string } => {
@@ -107,7 +110,23 @@ const check = (g: Graph, start: Step[], pick: () => Step, reducer: () => Step): 
   // `Object.is` per element: a float sum's bits and the -0 / 0 tie.
   expect(rows.length).toBe(expected.ok.length);
   rows.forEach((x, i) => {
-    expect(Object.is(x, expected.ok[i])).toBe(true);
+    const want = expected.ok[i];
+
+    if (x instanceof Map && want instanceof Map) {
+      // Entry by entry, in order: first-seen key order, the original key (-0 / 0), the count.
+      const got = [...x.entries()];
+      const exp = [...want.entries()];
+
+      expect(got.length).toBe(exp.length);
+      got.forEach(([k, n], j) => {
+        expect(Object.is(k, exp[j][0])).toBe(true);
+        expect(n).toBe(exp[j][1]);
+      });
+
+      return;
+    }
+
+    expect(Object.is(x, want)).toBe(true);
   });
   expect(pickedCoalesceReduceRunsForTest() - before).toBe(1);
 };
@@ -135,7 +154,7 @@ describe('coalesce(<one-step options>) folded into a terminal reducer (item 3627
     t.addVertex({ id: 'b', labels: ['Q'], properties: { n: 0 } });
     t.getVertexById('a')!.labels = ['Q'];
 
-    for (const reducer of [max, min]) {
+    for (const reducer of [max, min, groupCount]) {
       check(
         t,
         [hasLabel('Q')],
