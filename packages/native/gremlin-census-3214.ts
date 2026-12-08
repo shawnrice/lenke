@@ -215,6 +215,18 @@ const rows: [string, () => unknown][] = [
       ),
   ],
   [
+    'BEy1 choose(has(k,1), values(n), constant(0)).sum()',
+    () => t(V(), choose(t(has('k', 1)), t(values('n')), t(constant(0))), sum()),
+  ],
+  [
+    'BEy2 hasLabel(Q).choose(has(k,1), values(n), constant(0)).sum()',
+    () => t(V(), hasLabel('Q'), choose(t(has('k', 1)), t(values('n')), t(constant(0))), sum()),
+  ],
+  [
+    'BEy3 out().choose(has(k,1), values(n), constant(0)).sum()',
+    () => t(V(), out('E'), choose(t(has('k', 1)), t(values('n')), t(constant(0))), sum()),
+  ],
+  [
     'BE18 hasLabel(Q).out().order().by(n).limit(3).values(k)',
     () => t(V(), hasLabel('Q'), out('E'), order().by('n'), limit(3), values('k')),
   ],

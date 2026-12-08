@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3589: SHIPPED (1.1-4x, MEMORY 200k-705k -> ~800 objects, TS Gremlin; census BEy1-3, item 3588's sibling check) — `chooseArmSum` (item 3225) had two per-vertex allocations, both removed:
+
+1. `termOf` returned a fresh `{ value, some }` per reached vertex. It is now `fillTerm(arm, v, graph, out)`, writing one scratch `Term` per query (`false` = decline).
+2. The ZERO-hop branch drove a generator yielding `[v, 1]` per start. It is now a `forEach` over the starts with a decline flag.
+
+In the BE family process, two rounds alternated, the same sums:
+
+| Census row                                                | Before                                | After             |
+| --------------------------------------------------------- | ------------------------------------- | ----------------- |
+| BEy1 `V().choose(has(k,1), values(n), constant(0)).sum()` | 10.8-11.3 ms, 702,062-705,281 objects | 5.2-5.6 ms, ~800  |
+| BEy2, the same behind `hasLabel(Q)`                       | 6.7-7.1 ms, 200,845                   | 1.6-1.7 ms, 833   |
+| BEy3 `out().choose(…).sum()`                              | 22.4-23.3 ms, 200,850                 | 19.3-20.7 ms, 850 |
+
+### HOW IT WAS FOUND
+
+Item 3588 left `orderedWalkWeights` in `choose-arm-sum.ts` as a sibling to check. That call turned out to be only the
+sparse fallback: the dense path already reads arrays (item 3347). The live costs were the zero-hop generator and the
+term object, which allocated on EVERY spelling, the dense hop path included (BEy3's 200k). All three rows reproduced
+twice before any change, and again in both PRE rounds.
+
+The sum is exact over safe integers, so the zero-hop `forEach` order cannot change the total, and a decline anywhere
+still declines the whole sum. The label bucket is the one the old generator read (no semantics change).
+
+### TEETH
+
+The existing `choose-arm-sum.test.ts`, `choose-gate-union.test.ts`, `choose-values-is-sum.test.ts` and
+`choose-arm-sum-start-gates.test.ts` (115 tests).
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| the constant arm marked as no term | 39       |
+| a missing value counted as a term  | 3        |
+| the zero-hop start gates ignored   | 11       |
+| a zero-hop decline ignored         | 3        |
+| the zero-hop label ignored         | 1        |
+
+MEASURED in the BE family process, load ~3.1-3.4. The arm was asserted in Python. The control BE11 (`where` count)
+was flat: 28.5-31.4 / 29.4-30.4.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 11003 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3588: SHIPPED (~1.35x, MEMORY 401k -> ~1,042 objects, TS Gremlin; census BEx3) — `groupOverWeighted` (item 2950) takes the DENSE walk arrays themselves (`vtx` / `seen` / `ways`, read by index in `seen`'s first-seen order) as well as pairs. `fusedHopChainGroup` hands it `denseOrderedArrays(…) ?? walkWeights(…)`, the same choice `orderedWalkWeights` made, made once. The dense path's generator had yielded a fresh `[vertex, ways]` pair per reached vertex, plus the iterator result. Census BEx3 `V().out(E).group().by(k).by(values(n).max())`, in the BE family process: 52.1-54.5 ms -> 38.8-40.7 (401,051 -> 1,042 objects); the same Maps
 
 ### REPRODUCED BEFORE IT WAS PRICED

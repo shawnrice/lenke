@@ -110,19 +110,28 @@ const gatesOf = (test: Plan): ((v: Vertex) => boolean)[] | undefined => {
  * walks), skipping a neighbour without `k`. `out().choose(has(k), out().values(n), constant(1)).sum()` ran the arm's
  * sub-plan per traverser (~3 s at 200,000 vertices / fanout 8).
  */
-const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boolean } | null => {
+/** Item 3589: one term, written in place: `fillTerm` reuses a scratch object instead of returning a fresh one. */
+type Term = { value: number; some: boolean };
+
+const fillTerm = (arm: Arm, v: Vertex, graph: Graph, out: Term): boolean => {
   if ('constant' in arm) {
-    return { value: arm.constant, some: true };
+    out.value = arm.constant;
+    out.some = true;
+
+    return true;
   }
 
   if (!('hop' in arm)) {
     const x = valueOf(v.properties, arm.key);
 
     if (x === null) {
-      return null;
+      return false;
     }
 
-    return x === undefined ? { value: 0, some: false } : { value: x, some: true };
+    out.value = x ?? 0;
+    out.some = x !== undefined;
+
+    return true;
   }
 
   const { kind, labels } = arm.hop;
@@ -140,7 +149,7 @@ const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boole
       const x = valueOf(e.to.properties, arm.key);
 
       if (x === null) {
-        return null;
+        return false;
       }
 
       if (x !== undefined) {
@@ -148,7 +157,7 @@ const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boole
         some = true;
 
         if (!Number.isSafeInteger(value)) {
-          return null;
+          return false;
         }
       }
     }
@@ -157,7 +166,7 @@ const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boole
       const x = valueOf(e.from.properties, arm.key);
 
       if (x === null) {
-        return null;
+        return false;
       }
 
       if (x !== undefined) {
@@ -165,19 +174,22 @@ const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boole
         some = true;
 
         if (!Number.isSafeInteger(value)) {
-          return null;
+          return false;
         }
       }
     }
 
-    return { value, some };
+    out.value = value;
+    out.some = some;
+
+    return true;
   }
 
   for (const edge of adjacentEdges(kind, graph, v, labels)) {
     const x = valueOf(otherEndpoint(kind, edge, v).properties, arm.key);
 
     if (x === null) {
-      return null;
+      return false;
     }
 
     if (x !== undefined) {
@@ -185,12 +197,15 @@ const termOf = (arm: Arm, v: Vertex, graph: Graph): { value: number; some: boole
       some = true;
 
       if (!Number.isSafeInteger(value)) {
-        return null;
+        return false;
       }
     }
   }
 
-  return { value, some };
+  out.value = value;
+  out.some = some;
+
+  return true;
 };
 
 /**
@@ -248,11 +263,12 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
   }
 
   const acc = { total: 0, terms: 0 };
+  // Item 3589: ONE scratch term per query (`fillTerm` writes it), not a `{ value, some }` per reached vertex: census
+  // BEy3 `out().choose(has(k,1), values(n), constant(0)).sum()` made 200k of them.
+  const term: Term = { value: 0, some: false };
   // `false` once a term declines (a non-safe-integer value, product or running total).
   const add = (v: Vertex, ways: number): boolean => {
-    const term = termOf(passesAll(gates, v) ? yes : no, v, graph);
-
-    if (term === null) {
+    if (!fillTerm(passesAll(gates, v) ? yes : no, v, graph, term)) {
       return false;
     }
 
@@ -281,21 +297,28 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
         return undefined;
       }
     }
-  } else {
-    const starts =
-      head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
-    const weights: Iterable<readonly [Vertex, number]> =
-      hops.length === 0
-        ? (function* () {
-            for (const v of starts) {
-              if (startTest === undefined || startTest(v)) {
-                yield [v, 1] as const;
-              }
-            }
-          })()
-        : orderedWalkWeights(graph, head.label, hops, startTest);
+  } else if (hops.length === 0) {
+    // Item 3589: each start at weight 1 through `forEach`, not a generator yielding `[v, 1]` per start (census BEy1
+    // `V().choose(has(k,1), values(n), constant(0)).sum()`, ~700k objects). The sum is exact over safe integers, so a
+    // decline anywhere declines it whole and the visit order cannot change the total.
+    let declined = false;
+    const visit = (v: Vertex): void => {
+      if (!declined && (startTest === undefined || startTest(v)) && !add(v, 1)) {
+        declined = true;
+      }
+    };
 
-    for (const [v, ways] of weights) {
+    if (head.label === undefined) {
+      graph.verticesById.forEach(visit);
+    } else {
+      graph.verticesByLabel.get(head.label)?.forEach(visit);
+    }
+
+    if (declined) {
+      return undefined;
+    }
+  } else {
+    for (const [v, ways] of orderedWalkWeights(graph, head.label, hops, startTest)) {
       if (!add(v, ways)) {
         return undefined;
       }
