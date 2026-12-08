@@ -2777,7 +2777,8 @@ export const detectGroupedNodeAggregate = (
    * only guard on its line.
    */
   const unfiltered = inlineOf(start) === undefined && m.where === undefined;
-  const picked = groupedAccs(ret.projection.items, proj.items, nodeVar, unfiltered);
+  // Item 3649: an aggregate argument may hold a subquery (`sum(COUNT { (a)-[:E]->() })`), as a projected item may.
+  const picked = groupedAccs(ret.projection.items, proj.items, nodeVar, unfiltered, itemLocal);
 
   if (picked === null) {
     return null;

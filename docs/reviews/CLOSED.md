@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3649: SHIPPED (~3.4x, MEMORY 537k -> ~960 objects, TS GQL; census Z5) — the grouped node aggregate (`detectGroupedNodeAggregate`, `node-scan.ts`) admits an aggregate ARGUMENT holding a subquery (`sum(COUNT { (a)-[:E]->() })`), as `detectNodeProjection` already admits one in a projected item (`itemLocal`, which stops at a subquery and accepts it). `groupedAccs` takes the argument predicate as a parameter, defaulting to `rowLocal`; only this single-NODE rung passes `itemLocal`. That is sound there for the same reason as in the item path: the binding holds exactly the node, as the general path's does at that point, and the scan visits in the general path's order, so a raising subquery raises on the same vertex. The subquery itself already had a degree fast path (`degreeCountSubquery`); the cost was the general grouping around it. In the Z family process, two rounds:
+
+| Row                                                                | PRE                             | POST             |
+| ------------------------------------------------------------------ | ------------------------------- | ---------------- |
+| Z5 `MATCH (a:Q) RETURN a.k AS k, sum(COUNT { (a)-[:E]->() }) AS s` | 37.9 / 41.8 ms, 536,915 objects | 11.6 / 11.8, 957 |
+
+The same groups. The ungrouped twin Z4 (item 3425's hop-count rewrite) was flat: 7.8 / 7.6 -> 8.4 / 7.8.
+
+ALSO SWEPT: `new Map(Object.entries(` (item 3648's pattern) has no other site in the gql executor. The correlated
+`CALL` tail's `Object.entries(row)` was left, because item 1818 kept it byte-identical against perturbation and no
+census row reaches it with volume. Census N4 `CALL { WITH a … }` raises `variable a is not defined`. Its body imports
+with the Cypher `WITH a` form, where ISO GQL's inline procedure call takes a variable-scope clause, so the row is
+not an engine bug and is noted rather than "fixed".
+
+### TEETH (`grouped-node-subquery-agg.test.ts`, 18 tests)
+
+The cases cover three heads (`(a:P)`, `(a:Q)`, a filtered `WHERE a.n > 4`) × five RETURNs: `sum` / `max` / `avg` over `COUNT { }`
+with and without an inner `WHERE` and in both directions, `sum(VALUE { … })`, and `count(EXISTS { })`. Each is checked
+against a `WITH a, abs(1) AS one` oracle, with the route pinned on the unfiltered heads. A FILTERED scan declines a
+values aggregate (`sum` / `avg`) by the rung's own seed-hazard rule, item 553, so those are answer-checked only. Also
+covered: a positional ORDER BY page, non-vacuity, and a raising `VALUE { }` (more than one row) raising identically.
+
+| Mutant (full gql suite)                                    | Failures    |
+| ---------------------------------------------------------- | ----------- |
+| the node rung kept on `rowLocal`                           | 10          |
+| the HOP rungs' default widened to admit a `COUNT` subquery | 0: SURVIVES |
+
+The hop rungs' default STAYS `rowLocal` on reasoning, not on a failing test: a hop rung's binding can omit a variable
+the general path binds, so a subquery reading it would see it as fresh. No test exercises a hop rung with a subquery
+argument, and that is recorded here as the gap it is.
+
+MEASURED in the Z family process, two rounds alternated, load ~1.4-2.7. The arm was asserted in Python on
+`unfiltered, itemLocal)` (0 / 1). The controls Z4 / Z6 were flat: Z6 15.1 / 17.3 -> 17.4 / 15.3.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11313 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3648: SHIPPED (~1.2x, MEMORY 1.11M -> 783k objects, TS GQL; census L11) — `withPrefixBindings` (item 2977: a rung-answered `MATCH … WITH <aggregate>` prefix becomes the bindings later clauses read) built each binding as `new Map(Object.entries(row))`: an entries array and a `[key, value]` pair per column, per row. Each binding is now filled by `for…in` over the row's OWN keys, in the order `Object.entries` lists them, and the `WITH … WHERE` is applied as each binding is built rather than as a second filtered array. In the L family process, two rounds:
 
 | Row                                                                                | PRE                               | POST                 |

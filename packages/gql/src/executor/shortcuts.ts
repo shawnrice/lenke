@@ -7062,6 +7062,13 @@ export const groupedAccs = (
    * same flag because a second condition for one name is a guard with no test.
    */
   unfiltered: boolean,
+  /**
+   * Item 3649: which aggregate ARGUMENTS this rung can evaluate. `rowLocal` for every hop rung (their bindings can omit
+   * a variable the general path binds, so a subquery there could read it as fresh); the single-NODE grouped rung passes
+   * `itemLocal`, which also admits a subquery (`COUNT { (a)-[:E]->() }`), sound there for the reason it is sound in
+   * `detectNodeProjection`'s items: the binding holds exactly the node, as the general path's does at that point.
+   */
+  argLocal: (e: Expr) => boolean = rowLocal,
 ): { accs: GroupAcc[]; keyExpr: Extract<Expr, { kind: 'prop' }>; keyCol: string } | null => {
   let keyExpr: Extract<Expr, { kind: 'prop' }> | undefined;
   let keyCol = '';
@@ -7102,7 +7109,7 @@ export const groupedAccs = (
     const fold = e.args.length === 1 ? foldFor(e.name, false, false) : undefined;
     const [argExpr] = e.args;
 
-    if (!rowLocal(argExpr)) {
+    if (!argLocal(argExpr)) {
       return null;
     }
 
