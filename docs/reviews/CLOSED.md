@@ -134151,6 +134151,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3600: SHIPPED, MEMORY ONLY (600k -> 200k objects in the family process; speed flat; TS Gremlin) — the sweep item 3599 opened. Four more per-vertex callbacks in `degree-where-count.ts` captured the vertex. Each now goes through a loop helper; two are new in the leaf `all-pass.ts`.
+
+| Site                                                      | Before                                              | Now                            |
+| --------------------------------------------------------- | --------------------------------------------------- | ------------------------------ |
+| a multi-gate branch test                                  | `checks.every((check) => check(v))`                 | `allPass`                      |
+| a 3+-branch `or`                                          | `branches.some((t) => t(v) === true)`               | `anyTrue`                      |
+| `zeroHopWhereCount`'s chain loop (two closures per start) | `checks.every(({ tests, want }) => tests.every(…))` | `everyCheckHolds` + `allEqual` |
+| `hopFilterWalk`'s multi-test keep                         | `tests.every((t) => t(v) === want)`                 | `allEqual`                     |
+
+The new helpers are index loops, because a calling `for…of` body can materialize a result object per element in a
+mixed process (memory: for-of-iterator-result-materializes).
+
+New census rows BH1-BH6 (`gremlin-census-3214.ts`), in the BH family process:
+
+| Row                                            | Before          | After   |
+| ---------------------------------------------- | --------------- | ------- |
+| BH3 `or(has(k,1), has(k,2), out()).count()`    | 600,752 objects | 200,750 |
+| BH4 `or(has(k,1).has(n,gt(5)), out()).count()` | 600,749         | 200,748 |
+
+Both speeds were flat (25-29 ms both arms). ISOLATED, BH3 read 748 objects. The remaining ~200k (one per vertex)
+appear only in the mixed process, from a site this item did not find. OPEN.
+
+The other rows:
+
+- BH1 / BH2 / BH6: flat (the dense slot route of item 3599 serves them).
+- BH5 `and(out(), in()).out().count()`: 216-232 ms, 3.68M objects, on the general path in both arms. OPEN, as a
+  route gap.
+
+### TEETH
+
+The gremlin suite (11,049) plus `existence-chain-negated.test.ts`, new: 12 tests. Six negated and mixed existence
+chains run first-ask and repeat-ask on fresh graphs, against an `identity()` oracle.
+
+| Mutant                                      | Failures                |
+| ------------------------------------------- | ----------------------- |
+| `allEqual` over the first test only         | 15                      |
+| `everyCheckHolds` over the first check only | 16                      |
+| `anyTrue` skips the last branch             | 1                       |
+| `allEqual` ignores `want` (`!== true`)      | 0: SURVIVES, documented |
+| `anyTrue` treats `undefined` as true        | 0: SURVIVES, documented |
+
+WHY THE TWO SURVIVORS STAND (item 1016's rule: document an unobservable guard):
+
+- `want: false` is built by `filterTests` for a `not`, but plan normalization turns every reachable `not(<hop>)` into a
+  positive test first. A trace in `everyCheckHolds` over the negated cases printed only `want: true` checks.
+- A branch test returns `undefined` only off a vertex frontier (`vertexDegreeTestOf` on a non-vertex), which these
+  zero-hop and walk routes never see.
+
+Both helpers keep the exact semantics of the code they replace, so the guards cost nothing and stay correct if a route
+starts admitting them.
+
+MEASURED in the BH family process, two rounds alternated, load ~3.0-3.9. The arm was asserted in Python on
+`anyTrue(branches, v)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11061 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3599: SHIPPED (~4.6x, MEMORY 600k -> 827 objects, TS Gremlin; census BFw2) — item 3598's fix in a sibling. `denseExistenceCount` (the zero-hop `not(<hop>)` / `where(<hop>)` count over the cached CSR degree tables) tested each slot with `checks.every(({ tables, want }) => tables.some((len) => len[v] > 0) === want)`. Both callbacks capture the slot, so every vertex built TWO closures, from the CACHED tables, on every run. `slotPassesChecks` does the same test with index loops. Census BFw2 `V().not(out(E)).count()`, in the BF family process: 4.7-4.9 ms -> 0.9-1.1 (600,829 -> 827 objects); the same count
 
 A standalone per-run probe separated garbage from retained objects (a forced GC before each snapshot). It showed

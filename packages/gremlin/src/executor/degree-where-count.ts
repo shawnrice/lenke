@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { allEqual, allPass, anyTrue } from './all-pass.js';
 import { chooseArmCount } from './choose-arm-count.js';
 import { chooseArmSum } from './choose-arm-sum.js';
 import { chooseConstantSum } from './choose-constant-sum.js';
@@ -340,6 +341,24 @@ const hopExistences = (step: Step): { hops: HopExistence[]; want: boolean } | un
 };
 
 /**
+ * Item 3600: every check's tests return its `want` on `v`. The loop form of
+ * `checks.every(({ tests, want }) => tests.every((test) => test(v) === want))`, two closures per start vertex.
+ */
+const everyCheckHolds = <V>(
+  checks: readonly { tests: readonly ((v: V) => boolean | undefined)[]; want: boolean }[],
+  v: V,
+): boolean => {
+  // eslint-disable-next-line prefer-for-of -- per start vertex, as `allEqual`
+  for (let c = 0; c < checks.length; c += 1) {
+    if (!allEqual(checks[c].tests, v, checks[c].want)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
  * Item 3598's fix in a sibling (item 3599): every existence check holds at `slot` (some table has a neighbour there, or
  * none does, as `want` says), by index loops. The `checks.every(({ tables, want }) => tables.some((len) => …))` form it
  * replaces captured the slot, so it built TWO closures per vertex: `not(out()).count()` allocated 400k `Function`s per
@@ -454,7 +473,8 @@ const branchTestOf = (
   const checks = gates as ((v: Vertex) => boolean)[];
 
   // One `has` (the common branch) is its own closure: no per-vertex `every` over a one-element list.
-  return checks.length === 1 ? checks[0] : (v) => checks.every((check) => check(v));
+  // Item 3600: `allPass`, not `checks.every((check) => check(v))`, whose callback was a closure per vertex.
+  return checks.length === 1 ? checks[0] : (v) => allPass(checks, v);
 };
 
 const filterTests = (
@@ -503,7 +523,7 @@ const filterTests = (
     const either =
       branches.length === 2
         ? (v: Vertex): boolean => first(v) === true || second(v) === true
-        : (v: Vertex): boolean => branches.some((t) => t(v) === true);
+        : (v: Vertex): boolean => anyTrue(branches, v);
 
     return { tests: [either], want: true };
   }
@@ -604,7 +624,7 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   }
 
   for (const v of starts) {
-    if (checks.every(({ tests, want }) => tests.every((test) => test(v) === want))) {
+    if (everyCheckHolds(checks, v)) {
       total += 1;
     }
   }
@@ -734,7 +754,7 @@ const hopFilterWalk = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const keep =
     tests.length === 1
       ? (v: Vertex): boolean => tests[0](v) === want
-      : (v: Vertex): boolean => tests.every((t) => t(v) === want);
+      : (v: Vertex): boolean => allEqual(tests, v, want);
   const dense = denseWeights(graph, head.label, hops, undefined, startTest);
   const pairs =
     dense === undefined ? walkWeights(graph, head.label, hops, startTest) : denseEntries(dense);

@@ -36,6 +36,7 @@ import {
   inE,
   Scope,
   and,
+  or,
   choose,
   coalesce,
   filter,
@@ -112,6 +113,25 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3600: per-vertex every/some closures in degree-where-count.ts (each row reaches one site).
+  [
+    'BH1 where(out()).where(in()).count()',
+    () => t(V(), where(t(out('E'))), where(t(in_('E'))), count()),
+  ],
+  ['BH2 and(out(), in()).count()', () => t(V(), and(t(out('E')), t(in_('E'))), count())],
+  [
+    'BH3 or(has(k,1), has(k,2), out()).count()',
+    () => t(V(), or(t(has('k', 1)), t(has('k', 2)), t(out('E'))), count()),
+  ],
+  [
+    'BH4 or(has(k,1).has(n,gt(5)), out()).count()',
+    () => t(V(), or(t(has('k', 1), has('n', gt(5))), t(out('E'))), count()),
+  ],
+  [
+    'BH5 and(out(), in()).out().count()',
+    () => t(V(), and(t(out('E')), t(in_('E'))), out('E'), count()),
+  ],
+  ['BH6 not(out()).not(in()).count()', () => t(V(), not(t(out('E'))), not(t(in_('E'))), count())],
   // Item 3597: hasNot sibling audit (each row paired with its has(k) twin).
   ['BG1a has(k).out().out().count()', () => t(V(), has('k'), out('E'), out('E'), count())],
   ['BG1b hasNot(k).out().out().count()', () => t(V(), hasNot('k'), out('E'), out('E'), count())],

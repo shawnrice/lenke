@@ -33,3 +33,30 @@ export const hasSomeKey = (
 
   return false;
 };
+
+/**
+ * Item 3600: does every test return exactly `want` on `x`? The loop form of `tests.every((t) => t(x) === want)`, which
+ * captured `x` once per element tested (`degree-where-count.ts`'s existence filters).
+ */
+export const allEqual = <T, R>(tests: readonly ((x: T) => R)[], x: T, want: R): boolean => {
+  // eslint-disable-next-line prefer-for-of -- a calling body: `for…of` can materialize `{ value, done }` per test
+  for (let i = 0; i < tests.length; i += 1) {
+    if (tests[i](x) !== want) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/** Item 3600: does any test return `true` on `x`? The loop form of `tests.some((t) => t(x) === true)`. */
+export const anyTrue = <T>(tests: readonly ((x: T) => boolean | undefined)[], x: T): boolean => {
+  // eslint-disable-next-line prefer-for-of -- as `allEqual`
+  for (let i = 0; i < tests.length; i += 1) {
+    if (tests[i](x) === true) {
+      return true;
+    }
+  }
+
+  return false;
+};
