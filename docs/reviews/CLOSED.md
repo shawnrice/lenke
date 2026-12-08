@@ -134151,6 +134151,17 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3691: PRICED, NOT BUILT (docs only; TS GQL; census L11, 492k objects after items 3648 / 3664)
+
+L11 `MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 1 RETURN b.n AS n ORDER BY n DESC LIMIT 5` now allocates, per distinct `b`, one grouped ROW from the rung-answered prefix (`fastPath`), then one binding `Map` and its backing store (`withPrefixBindings`, `clauses.ts`). That is ~164k of each a run, and they are RETAINED (an array of bindings handed to the general `RETURN`), so they are steady-state, not JIT-sinkable (item 3689's check).
+
+Two levers, both weighed:
+
+- A scratch `Map` for the `WITH … WHERE` test, with a fresh binding only for rows that pass. On this fixture 163,937 of 164,116 rows pass, so it saves ~0.1%. Not built.
+- Streaming the bindings into the `RETURN`'s single-key top-k (item 3664's `keyEnv` scan) with one reused `Map`, copying a binding only when the heap keeps it. That saves ~328k objects, but the general `RETURN` takes an ITERABLE of bindings and its top-k RETAINS the bindings it is handed. So the copy-on-keep contract would have to move into the general projection, and every consumer of `withPrefixBindings` would need to honour it. That is a structural change to the general path, not a rung. Its time is ~65-75 ms against the count spelling's 10.7 (item 3338), so the prize is real, and it is priced here for a dedicated item.
+
+No code change; no gates run.
+
 ## Item 3690: VERIFIED (docs only) — items 3678 / 3679 / 3683 / 3684's object reductions survive a DEEPER warm-up (item 3689's warning)
 
 Item 3689 found that a census `OBJS` reading, taken after ~4 warm runs, can count objects the optimizing JIT later scalar-replaces. This session's object-only items were measured that way, so four were re-measured. Item 3677's partials are RETAINED in a `Map` and cannot be sunk. The four files were swapped to their pre-item copies together (each confirmed equal to its item's POST copy first). Each shape ran in its own process at 4 and at 20 warm runs, PRE and POST, two rounds:
