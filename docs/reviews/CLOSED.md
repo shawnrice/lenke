@@ -134151,6 +134151,52 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3602: SHIPPED (~5.3x, MEMORY 5.8M -> 906 objects, TS Gremlin; census BHc2) — `zeroHopWhereCount` declined a LONE `and` before `count()` on purpose: the per-traverser path measured 102-105 ms on a cold first run against that function's closure loop's 121-137. Since item 3601, `vertexGateOf` reads such an `and` (every branch a gate chain or a one-hop gate), so `loneAndGatedCount` now counts it as ONE prebuilt gate per vertex. There are no tables and no per-vertex closures, and the walk is a `forEach` visitor, because a calling `for…of` over a Map / Set view materializes per element in a mixed process. An `and` the gate cannot read keeps the old decline. In the BH family process:
+
+| Row                                       | PRE                                | POST            |
+| ----------------------------------------- | ---------------------------------- | --------------- |
+| BHc2 `V().and(out(E), has(k, 1)).count()` | 130.7-135.2 ms (5,802,954 objects) | 24.5-25.7 (906) |
+
+### THE COLD RUN, WHICH THE OLD DECLINE WAS ABOUT
+
+A fresh process per arm, two rounds, three asks each (200,000 vertices / 1.6M edges):
+
+```text
+                                   ask 1        ask 2          ask 3
+  and(out(), has(k,1))   PRE   121.5-126.2  123.4-132.8   120.6-147.6
+                         POST   50.8-52.0    25.4-26.2     24.8-24.9
+  and(out(), in())       PRE   113.9-115.7  368.7-383.4    1.5-1.8    (ask 2 = the dense-table build)
+                         POST  110.0-110.3  358.0-364.2    1.5
+```
+
+So the cold ask is faster for the gate-readable `and`, and flat for the two-hop-existence `and` that item 3599's dense
+route serves warm.
+
+### TEETH (`and-start-gate.test.ts`, +4 tests: 13 / 0)
+
+Four lone-`and` shapes run on a fresh copy of the fixture three times each (cold, build, warm) against the `identity()`
+oracle, with the route (`loneAndGatedCountsForTest`):
+
+- `and(out(), has)`;
+- labelled `and(out(F), hasNot)`;
+- `and(in(), out().has)`;
+- a two-hop branch that DECLINES.
+
+| Mutant (full gremlin suite) | Failures |
+| --------------------------- | -------- |
+| the gate inverted           | 6        |
+| the start label ignored     | 1        |
+| the route disabled          | 3        |
+
+MEASURED in the BH family process, two rounds alternated, load ~3.9-4.8. The arm was asserted in Python on
+`loneAndGatedCount(chain[0]`. The controls were flat:
+
+- BH2 `and(out(), in()).count()` 1.4 / 1.5 -> 1.4 / 1.7;
+- BHc1 42.3 / 48.8 -> 41.4 / 41.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11074 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3601: SHIPPED (~2.7x, MEMORY 3.68M -> ~630 objects, TS Gremlin; census BH5, a SPELLING gap) — `and(p1, …, pn)` is now a vertex gate (`vertexGateOf`). On a vertex, `and` keeps it exactly when EVERY branch yields. Each branch here is either a gate chain, which yields when all its gates pass (item 3372), or a one-hop gate, which yields when some neighbour passes (item 3481), so the step is their conjunction. Any other branch declines the whole gate. `gatedWalkCount` admits an `and` start gate as it already did `where` / `not` (item 3481's `subGated`). In the BH family process:
 
 | Row                                                     | PRE                                | POST            |
@@ -134162,7 +134208,7 @@ Every `vertexGateOf` consumer gains the form. A route counter, `andStartGateWalk
 
 ### STILL OPEN (census BH rows)
 
-- BHc2 `and(out(), has(k,1)).count()` (zero hops): 130-144 ms, 5.8M objects, generic. `zeroHopWhereCount`
+- ~~BHc2 `and(out(), has(k,1)).count()` (zero hops): 130-144 ms, 5.8M objects, generic.~~ TAKEN item 3602 (25 ms). `zeroHopWhereCount`
   declines a lone `and` deliberately (`chain.length === 1 && chain[0].kind === 'and'`), and nothing else takes it.
 - BHx2 `and(out(), in()).values(n).sum()`: ~98 ms, 400-486k objects.
 

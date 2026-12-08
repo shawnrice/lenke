@@ -20,6 +20,7 @@ import {
   toArray,
   traversal,
 } from '../index.js';
+import { loneAndGatedCountsForTest } from './degree-where-count.js';
 import { andStartGateWalksForTest } from './gated-walk-count.js';
 
 const g = new Graph();
@@ -97,4 +98,43 @@ describe('and(…) as a start gate before hops (item 3601)', () => {
 
     expect(conj).not.toEqual(first);
   });
+});
+
+// Item 3602: a LONE `and` before `count()` (zero hops) is one prebuilt vertex gate per vertex (`loneAndGatedCount`).
+// Each query runs three times, so the cold ask, the dense-table build and the warm ask are all compared.
+describe('a lone and(…) under count (item 3602)', () => {
+  for (const [name, steps, routed] of [
+    ['and(out(), has(k, 1))', [and(t(out('E')), t(has('k', 1)))], true],
+    ['hasLabel(Q).and(out(F), hasNot(k))', [hasLabel('Q'), and(t(out('F')), t(hasNot('k')))], true],
+    ['and(in(), out().has(k, 2))', [and(t(in_('E')), t(out('E'), has('k', 2)))], true],
+    ['and(out().out(), has(k, 1)) (declines)', [and(t(out('E'), out('E')), t(has('k', 1)))], false],
+  ] as [string, Step[], boolean][]) {
+    test(name, () => {
+      const h = new Graph();
+
+      for (const v of g.verticesById.values()) {
+        h.addVertex({ id: v.id, labels: [...v.labelSet], properties: { ...v.properties } });
+      }
+
+      for (const e of g.edgesById.values()) {
+        h.addEdge({
+          id: e.id,
+          from: h.getVertexById(e.from.id)!,
+          to: h.getVertexById(e.to.id)!,
+          labels: [...e.labelSet],
+          properties: {},
+        });
+      }
+
+      const expected = toArray(t(V(), identity(), ...steps, count()), h);
+      const before = loneAndGatedCountsForTest();
+
+      for (let rep = 0; rep < 3; rep += 1) {
+        expect(toArray(t(V(), ...steps, count()), h)).toEqual(expected);
+      }
+
+      expect(loneAndGatedCountsForTest() > before).toBe(routed);
+      expect(expected[0]).toBeGreaterThan(0);
+    });
+  }
 });

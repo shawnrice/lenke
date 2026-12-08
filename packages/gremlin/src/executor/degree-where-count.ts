@@ -531,6 +531,43 @@ const filterTests = (
   return undefined;
 };
 
+let lonesAndGated = 0;
+
+/** How many lone-`and` zero-hop counts ran as one vertex gate (item 3602): a test's evidence of the route. */
+export const loneAndGatedCountsForTest = (): number => lonesAndGated;
+
+/** Item 3602: a lone `and` start gate's count, as ONE prebuilt vertex gate (see the call site), or `undefined`. */
+const loneAndGatedCount = (
+  step: Step,
+  label: string | undefined,
+  graph: Graph,
+): unknown[] | undefined => {
+  const gate = vertexGateOf(step);
+
+  if (gate === undefined) {
+    return undefined;
+  }
+
+  let n = 0;
+  // `forEach` with one visitor: a calling `for…of` over a Map / Set view materializes `{ value, done }` per vertex in a
+  // mixed process (items 3560 / 3587).
+  const visit = (v: Vertex): void => {
+    if (gate(v)) {
+      n += 1;
+    }
+  };
+
+  lonesAndGated += 1;
+
+  if (label === undefined) {
+    graph.verticesById.forEach(visit);
+  } else {
+    graph.verticesByLabel.get(label)?.forEach(visit);
+  }
+
+  return [n];
+};
+
 /**
  * Item 3177: a CHAIN of filters too — `where(out()).where(in())`, `filter(a).filter(b)`, `and(a, b)`, mixed with `not`.
  * A traverser survives the chain exactly when it passes each filter in turn, and every test here is a function of the
@@ -587,10 +624,12 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
 
   const chain = steps.slice(head.next, -1);
 
-  // A lone `and` keeps its existing fused per-traverser path while the tables are cold: it measured 102-105 ms on a
-  // first run against this closure loop's 121-137.
+  // A lone `and` kept its fused per-traverser path while the tables are cold: it measured 102-105 ms on a first run
+  // against this function's closure loop's 121-137. Item 3602: when `vertexGateOf` reads the `and` (item 3601: every
+  // branch a gate chain or a one-hop gate) it is ONE prebuilt test per vertex, no tables and no per-vertex closures.
+  // `V().and(out(), has(k, 1)).count()` read 130-144 ms / 5.8M objects on that per-traverser path.
   if (chain.length === 1 && chain[0].kind === 'and') {
-    return undefined;
+    return loneAndGatedCount(chain[0], head.label, graph);
   }
 
   const filters = chain.map((s) => filterTests(s, graph));
