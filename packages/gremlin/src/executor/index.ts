@@ -4896,7 +4896,14 @@ const fusedProjectedResidual = (
     ? fusableProjectedElementTopK(projected.rest)
     : undefined;
 
-  if (elementTopK !== undefined && graph !== undefined) {
+  // Item 3622: a far-end tail only over a walk with a CURSOR. Without one the heap reads `drain` and pays per element,
+  // which for census BJ2 `E().order().by(w, desc).limit(5).inV().values(n)` cost MORE than the pipeline (3.33M objects
+  // against 1.75M); the start-filtered walks that offer a cursor are where it wins (AQ12 147 -> 64 ms).
+  if (
+    elementTopK !== undefined &&
+    graph !== undefined &&
+    (elementTopK.tail.kind !== 'far' || projected.values.cursor !== undefined)
+  ) {
     return elementTopKProjectedWalk(projected.values, elementTopK, graph, ctx);
   }
 

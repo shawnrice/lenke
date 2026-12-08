@@ -1,4 +1,4 @@
-import { HAS_SURROGATE, isElement, type Graph } from '@lenke/core';
+import { type Edge, HAS_SURROGATE, isElement, type Graph } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { By, Predicate, Step } from '../ast.js';
@@ -2435,7 +2435,12 @@ export type ElementTopK = {
   readonly tail:
     | { readonly kind: 'none' }
     | { readonly kind: 'id' }
-    | { readonly kind: 'values'; readonly key: string };
+    | { readonly kind: 'values'; readonly key: string }
+    /**
+     * Item 3622: the kept EDGE's far end (`inV()` / `outV()`), optionally one of its properties (dropped when absent).
+     * A move on a vertex frontier is refused statically (`assertFrontierTypes`), so the kept elements are edges here.
+     */
+    | { readonly kind: 'far'; readonly move: 'inV' | 'outV'; readonly key: string | undefined };
 };
 
 export const fusableProjectedElementTopK = (rest: readonly Step[]): ElementTopK | undefined => {
@@ -2465,6 +2470,28 @@ export const fusableProjectedElementTopK = (rest: readonly Step[]): ElementTopK 
   }
 
   const [proj, ...extra] = tailSteps;
+
+  // Item 3622: `inV()` / `outV()`, then optionally one `values(j)`. Census AQ12
+  // `hasLabel(Q).outE().order().by(w, desc).limit(5).inV().values(n)` ran the traverser pipeline (147 ms, 1.7M objects)
+  // where the same page ending `values(w)` read 58 ms on this arm's sibling.
+  if ((proj?.kind === 'inV' || proj?.kind === 'outV') && Object.keys(proj).length === 1) {
+    const [read, ...beyond] = extra;
+
+    if (beyond.length > 0) {
+      return undefined;
+    }
+
+    const [by] = next.bys;
+    const desc = by.direction === undefined ? next.desc === true : by.direction === 'desc';
+
+    if (read === undefined) {
+      return { by, desc, cap, tail: { kind: 'far', move: proj.kind, key: undefined } };
+    }
+
+    return read.kind === 'values' && read.keys.length === 1 && Object.keys(read).length === 2
+      ? { by, desc, cap, tail: { kind: 'far', move: proj.kind, key: read.keys[0] } }
+      : undefined;
+  }
 
   if (extra.length > 0) {
     return undefined;
@@ -2554,6 +2581,15 @@ export const elementTopKProjectedWalk = (
 
     if (tail.kind === 'id') {
       out.push(element.id);
+    } else if (tail.kind === 'far') {
+      const edge = el as Edge;
+      const far = tail.move === 'inV' ? edge.to : edge.from;
+
+      if (tail.key === undefined) {
+        out.push(far);
+      } else if (tail.key in far.properties) {
+        out.push(far.properties[tail.key]);
+      }
     } else {
       const props = element.properties;
 

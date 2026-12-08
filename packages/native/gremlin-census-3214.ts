@@ -113,6 +113,19 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3622: AQ12's twins (an edge top-k by property, then the far end).
+  [
+    'BJ1 outE().order().by(w, desc).limit(5).inV().values(n)',
+    () => t(V(), outE('E'), order().by('w', Order.desc), limit(5), inV(), values('n')),
+  ],
+  [
+    'BJ2 E().order().by(w, desc).limit(5).inV().values(n)',
+    () => t(E(), order().by('w', Order.desc), limit(5), inV(), values('n')),
+  ],
+  [
+    'BJ3 hasLabel(Q).outE().order().by(w, desc).limit(5).values(w)',
+    () => t(V(), hasLabel('Q'), outE('E'), order().by('w', Order.desc), limit(5), values('w')),
+  ],
   // Item 3613: census batch BI (emit repeats, path counts, project rows, order by count pages, label groups after a hop,
   // inE sums, aggregate/cap, two-hop value dedups, choose over a hop, optional, mid-pipeline limit, order+range,
   // where(neq) with as).

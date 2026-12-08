@@ -134151,6 +134151,48 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3622: SHIPPED (~2.2x, MEMORY 1.2M -> ~3.1k objects, TS Gremlin; census AQ12, a SPELLING gap, from the refreshed full-census sweep) — item 3568's element top-k page (`fusableProjectedElementTopK`) admits a FAR-END tail: `inV()` / `outV()`, optionally then one `values(j)` (dropped when the far vertex lacks `j`). A move on a vertex frontier is refused statically, so the kept elements are edges. `orderStep`'s capped heap picks the page and the far ends are read off the kept edges. The same page ending `values(w)` (census BJ3) already read 58 ms on a sibling arm, while ending `inV().values(n)` ran the traverser pipeline. In the AQ family process, two rounds:
+
+| Row                                                                     | PRE                                 | POST               |
+| ----------------------------------------------------------------------- | ----------------------------------- | ------------------ |
+| AQ12 `hasLabel(Q).outE(E).order().by(w, desc).limit(5).inV().values(n)` | 141.3 / 142.9 ms, 1,201,113 objects | 63.6 / 67.4, 3,106 |
+| BJ1, unlabelled, isolated                                               | 316 ms, 3.6M                        | 74, 7,251          |
+
+The same page.
+
+### THE CURSOR GATE, AND A REGRESSION IT PREVENTS
+
+The first cut also admitted BJ2 `E().order().by(w, desc).limit(5).inV().values(n)`. Its edge walk offers no cursor, so
+the heap read `drain` and paid per element, MORE than the pipeline: 1.75M -> 3.33M objects, alternated. The far tail is
+therefore taken only over a walk with a CURSOR (`index.ts`, where the arm is chosen). A route probe confirmed BJ2 takes
+the arm on NO ask (0 0 0 0), and AQ12 from the second ask on (0 1 1 1: the flat-array build of item 2016's policy).
+
+BJ2's object count stays BIMODAL on IDENTICAL builds (1.75M or 3.33M across three runs of one build), so it is a
+measurement artifact unrelated to this route, recorded rather than chased.
+
+### TEETH (`element-top-k-far.test.ts`, 6 tests)
+
+Six pages are compared against an `identity()`-after-`outE` oracle (`orderStep` over traversers), each run THREE times
+(the cold ask, the build, the cursor read), including the tie order:
+
+- `inV().values(n)` descending;
+- `outV().values(n)` ascending;
+- a bare `inV()`;
+- two `hasLabel(Q)` starts;
+- a 40-row page that must drop far vertices without `n`.
+
+| Mutant (full gremlin suite)  | Failures                                     |
+| ---------------------------- | -------------------------------------------- |
+| the wrong endpoint           | 5                                            |
+| the `values(j)` read ignored | 3                                            |
+| a missing key emitted        | 1 (SURVIVED until the 40-row page was added) |
+
+MEASURED in the AQ family process, two rounds alternated, load ~2.1-2.7. The arm was asserted in Python on
+`kind: 'far'` (0 / 3). The controls were flat: AQ11 32.3 / 34.3 -> 34.8 / 34.0; AQ13 10.4 / 9.6 -> 9.6 / 10.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11145 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3621: SHIPPED (~1.2x, MEMORY 401k -> ~1.1k objects in the mixed process; TS Gremlin; census U12 / U13, from item 3616's sweep) — `hopFilterWalk` and `degreeWhereReduce` (`degree-where-count.ts`) read the dense walk through `denseEntries`, a generator yielding a `[vertex, ways]` pair per reached slot. That is items 3572 / 3588's pattern, a third time. Both now index `dense.vtx` / `dense.ways` directly; the sparse walk keeps its pairs, and `denseEntries` is gone. In the U family process, two rounds:
 
 | Row                                          | PRE                             | POST               |
