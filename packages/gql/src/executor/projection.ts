@@ -467,8 +467,13 @@ export const stepFolded = (
 
   seen.n += 1;
 
-  for (const [i, a] of foldedAggs.entries()) {
-    const v = a.argFn({ binding: b, params, graph });
+  // Item 3606: ONE env per binding and an index loop. `foldedAggs.entries()` built an `[i, a]` pair, and the literal a
+  // fresh env, per AGGREGATE per binding: `… RETURN n.k AS k, sum(n.n), min(n.n), max(n.n)` on the general path.
+  const env = { binding: b, params, graph };
+
+  for (let i = 0; i < foldedAggs.length; i += 1) {
+    const a = foldedAggs[i];
+    const v = a.argFn(env);
 
     // The array path folds over `nonNull` (and would then apply DISTINCT, which is why
     // `foldFor` refuses it), so the streaming step must skip nullish the SAME way — this is

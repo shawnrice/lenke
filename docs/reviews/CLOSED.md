@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3606: SHIPPED, MEMORY ONLY (-200k objects per aggregate at 200,000 bindings; speed within noise; TS GQL; the `entries()` sweep item 3605 opened) — `stepFolded`, the general aggregating projection's per-binding fold step, built an `[i, a]` pair (`foldedAggs.entries()`) AND a fresh `{ binding, params, graph }` env per AGGREGATE per binding. It now builds ONE env per binding (not one across bindings: a compiled function could hold on to it) and uses an index loop. In the cE family process (the general path forced by `WITH n, abs(1) AS one`):
+
+| Row                                    | PRE               | POST      |
+| -------------------------------------- | ----------------- | --------- |
+| cEg1 `… RETURN n.k AS k, sum(n.n)`     | 3,803,502 objects | 3,603,503 |
+| cEg2 the same with `min` and `max` too | 4,004,479         | 3,404,480 |
+| cEg3 `… RETURN avg(n.n)`               | 3,400,484         | 3,200,485 |
+
+Times were within noise: cEg1 93.5 / 106.0 -> 99.2 / 91.0, cEg2 108.0 / 107.5 -> 113.2 / 106.0. Speed is NOT claimed.
+
+### THE SWEEP, AND WHAT IS LEFT
+
+39 `for (… of x.entries())` loops are in the gql executor. Most iterate compile-time lists, or run once per GROUP or
+per result row (the `names.entries()` row builders in ~10 grouped-count detectors, which item 3605's pattern also fixes
+should a census row show them). The clause-level `ORDER BY` comparator (`clauses.ts`, a pair per key per COMPARISON) is
+the other per-element one, but the census spelling that would reach it (`MATCH … ORDER BY n.k, n.n RETURN …`) is served
+by a fast route (200k objects = the rows), so it is left unpriced. The general path's remaining ~16 objects per binding
+(per-binding Maps, closure scopes) are a different lever.
+
+### TEETH
+
+The gql suite.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| the last aggregate skipped             | 1,445    |
+| the first aggregate's function for all | 203      |
+
+MEASURED in the cE family process, two rounds alternated, load ~2.5-4.0. The arm was asserted in Python on
+`const v = a.argFn(env);`. The control cE12 (fused grouped max) was flat: 14.2 / 14.1 -> 16.5 / 14.1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11103 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3605: SHIPPED, MEMORY (267k -> 67k objects; speed within noise in the family process; TS GQL; census cE15) — `starGroups` (the `count(*)`-only grouped fold of `detectChainGroupedFoldLevels`) built each output row with `for (const [i, key] of isKey.entries())`, which allocates an `[i, key]` pair per column per GROUP. It is now an index loop. Census cE15 `MATCH (a)-[:E]->(b:Q) RETURN b.n AS n, count(a) AS d ORDER BY d DESC, n LIMIT 3` (66,667 groups):
 
 | Where                | PRE                                 | POST      |

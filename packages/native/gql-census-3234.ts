@@ -85,6 +85,13 @@ const rows: [string, string][] = [
     'cEz4 WITH count then compare',
     'MATCH (n:P) WITH count(*) AS m MATCH (x:Q) WHERE x.n > m RETURN count(*) AS c',
   ],
+  ['cEg1 general grouped sum', 'MATCH (n:P) WITH n, abs(1) AS one RETURN n.k AS k, sum(n.n) AS s'],
+  [
+    'cEg2 general grouped 3 aggs',
+    'MATCH (n:P) WITH n, abs(1) AS one RETURN n.k AS k, sum(n.n) AS s, min(n.n) AS lo, max(n.n) AS hi',
+  ],
+  ['cEg3 general global avg', 'MATCH (n:P) WITH n, abs(1) AS one RETURN avg(n.n) AS m'],
+  ['cEg4 clause ORDER BY two keys', 'MATCH (n:P) ORDER BY n.k, n.n RETURN n.n AS x'],
   [
     'cE13 WITH avg then compare',
     'MATCH (n:P) WITH avg(n.n) AS m MATCH (x:Q) WHERE x.n > m RETURN count(*) AS c',
