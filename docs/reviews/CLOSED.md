@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3587: SHIPPED (~1.1-1.5x, MEMORY 193k -> ~1,018 objects, TS Gremlin; census BE9) — `scanGroup` (item 3558) takes a leading `hasLabel(…)`: `V().hasLabel(L).group().by(k).by(values(v).<reducer|fold>())` scans the vertices carrying ANY of the labels, in scan order. Census BE9 `V().hasLabel(Q).group().by(k).by(values(n).max())`, in the BE family process: 17.5-18.9 ms -> 12.2-15.7 (193,703 -> 1,018 objects); BEx2 (`sum`) 16.6-17.2 -> 12.2-14.0 (193,699 -> 1,015); the same Maps, in order
+
+### REPRODUCED BEFORE IT WAS PRICED (item 3586's lesson)
+
+BE9's 191,084 `Object`s were read four times before any change: twice alone and twice in the family process. They
+reproduced again in both PRE rounds of the A/B (193,703).
+
+### THE CHANGE, AND THE CURSOR'S OWN TRAP
+
+- `fusedHopChainGroup` hands `scanGroup` `[V, hasLabel]` as well as `[V]`. `scanGroup` reads the optional filter itself,
+  which also keeps it within the 6-parameter cap.
+- `vertexScanWalk` takes the labels.
+- The first labelled cursor tested `hasAnyLabel` INSIDE the `Map` iterator's loop. That let each `next()` result escape
+  on the `sum` spelling (BEx2 201k, about one per VERTEX), item 3559's mechanism, while `max` stayed clean.
+- The kept vertices are now gathered once with `forEach` (`labelledScan`) and served by index.
+
+The label bucket (`verticesByLabel`) is deliberately NOT used. The memory notes record an open owner decision that the
+label index can disagree with the label setter, and the scan's test is the same `labelSet` the generic `hasLabel`
+reads. The ~6 ms left against the unlabelled scan is that test over all 200k vertices.
+
+### TEETH (`scan-group-label.test.ts`, 24 tests)
+
+Six reducers (`max`, `min`, `sum`, `mean`, `count`, `fold`) times four label sets (one label, two labels, a label nobody
+carries, a label every vertex carries) are compared as the Map's ENTRIES IN ORDER against an `identity()`-after-
+`hasLabel` oracle, each asserting `scanGroupRunsForTest`.
+
+| Mutant                               | Failures (with `scan-group.test.ts`) |
+| ------------------------------------ | ------------------------------------ |
+| `labelledScan` keeps every vertex    | 18                                   |
+| the labels not taken from the filter | 18                                   |
+| the cursor ignores the labels        | 18                                   |
+| the admission dropped                | 18                                   |
+
+MEASURED in the BE family process, two rounds alternated, load ~2.7-3.3. The arm was asserted in Python. The
+unlabelled controls were flat: BEx1 `max` 8.7-9.4 / 8.2-8.8, and BEx4 `sum` 6.1-6.3 / 6.0-6.4.
+
+OPEN: BEx3 `out().group().by(k).by(values(n).max())`: 52-57 ms, 401k objects, the hop form.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 11003 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3586: PRICED, NOT SHIPPED (docs + census rows only) — `with-count-fold.ts`'s `for (const w of walks)` (a V-length `Float64Array` sum), item 3585's typed-array sweep candidate. The allocation did NOT reproduce, and the index loop is not kept
 
 ### WHAT WAS MEASURED
@@ -134295,7 +134336,7 @@ BE18's 0 rows were checked against an `identity()` oracle, which also returns 0:
 OPEN rows:
 
 - ~~BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.~~ TAKEN item 3584 (12 ms, 834).
-- BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.
+- ~~BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.~~ TAKEN item 3587 (1,018 objects).
 - ~~BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.~~ TAKEN item 3585 (684 in the family process).
 - BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s.
 - BE12 `hasLabel(Q).inE().values(w).groupCount()`: 91 ms.

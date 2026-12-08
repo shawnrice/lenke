@@ -1,4 +1,4 @@
-import type { Graph } from '@lenke/core';
+import type { Graph, Vertex } from '@lenke/core';
 // Public API of the gremlin executor.
 //
 // `run(plan, graph)` is the primary entry point — runs a plan and yields the
@@ -91,6 +91,7 @@ import { hopValuesDedupe } from './hop-values-dedupe.js';
 import type { HopValues } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
+import { hasAnyLabel } from './label-any.js';
 import { localFirstReduce } from './local-first-reduce.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
@@ -4199,11 +4200,48 @@ export const weightedKeyOf = (
  * call alone was enough, and writing the same work inline removed it. The `{ value, done }` iterator result is the
  * object that is scalar-replaced only when nothing in the loop body escapes it; here the fill loop has no call.
  */
+/** Item 3587: the vertices carrying ANY of `labels`, in scan order, gathered with `forEach` (no iterator result each). */
+const labelledScan = (graph: Graph, labels: readonly string[]): Vertex[] => {
+  const kept: Vertex[] = [];
+
+  graph.verticesById.forEach((v) => {
+    if (hasAnyLabel(v.labelSet, labels)) {
+      kept.push(v);
+    }
+  });
+
+  return kept;
+};
+
 const vertexScanWalk = (
   graph: Graph,
+  /** Item 3587: keep only vertices carrying ANY of these labels (a leading `hasLabel`), in the same scan order. */
+  labels?: readonly string[],
 ): Iterable<unknown> & { cursor: () => (buf: unknown[]) => number } => ({
-  [Symbol.iterator]: () => graph.verticesById.values(),
+  [Symbol.iterator]: () =>
+    labels === undefined
+      ? graph.verticesById.values()
+      : labelledScan(graph, labels)[Symbol.iterator](),
   cursor: () => {
+    if (labels !== undefined) {
+      // A filtering test inside the `Map` iterator's loop let each `next()` result escape (200k objects on census BEx2):
+      // the kept vertices are gathered once and served by index instead.
+      const kept = labelledScan(graph, labels);
+      let at = 0;
+
+      return (buf) => {
+        let m = 0;
+
+        while (m < CURSOR_CHUNK && at < kept.length) {
+          buf[m] = kept[at];
+          m += 1;
+          at += 1;
+        }
+
+        return m;
+      };
+    }
+
     const it = graph.verticesById.values();
 
     return (buf) => {
@@ -4231,13 +4269,17 @@ let scanGroupRuns = 0;
 export const scanGroupRunsForTest = (): number => scanGroupRuns;
 
 const scanGroup = (
-  source: Step,
+  /** `[V]`, or item 3587's `[V, hasLabel(…)]`: the scan's source and its optional label filter. */
+  head: readonly Step[],
   keyBy: By,
   read: Step,
   reduce: Step,
   graph: Graph,
   ctx: RunContext,
 ): unknown[] | undefined => {
+  const [source, filter] = head;
+  const labels = filter?.kind === 'hasLabel' ? filter.labels : undefined;
+
   if (
     source.kind !== 'V' ||
     (source.ids?.length ?? 0) > 0 ||
@@ -4250,7 +4292,7 @@ const scanGroup = (
   scanGroupRuns += 1;
 
   if (reduce.kind === 'fold' && bareStep(reduce)) {
-    return [groupFoldOverWalk(vertexScanWalk(graph), keyBy, read.keys[0], graph, ctx)];
+    return [groupFoldOverWalk(vertexScanWalk(graph, labels), keyBy, read.keys[0], graph, ctx)];
   }
 
   if (!GROUP_REDUCERS.has(reduce.kind) || (reduce as { scope?: unknown }).scope !== undefined) {
@@ -4259,7 +4301,7 @@ const scanGroup = (
 
   return [
     groupOverWalk(
-      vertexScanWalk(graph),
+      vertexScanWalk(graph, labels),
       keyBy,
       read.keys[0],
       reduce.kind as GroupReducerKind,
@@ -4297,7 +4339,21 @@ export const fusedHopChainGroup = (
   // Item 3558: a bare `V().group()…` (no hop) folds `graph.vertices` directly, the same elements in the same order the
   // generic `groupStep` sees, through the same `groupOverWalk` / `groupFoldOverWalk` the hop chains use.
   if (plan.steps.length === 2) {
-    return scanGroup(plan.steps[0], keyBy, read, reduce, graph, ctx);
+    return scanGroup(plan.steps.slice(0, 1), keyBy, read, reduce, graph, ctx);
+  }
+
+  // Item 3587: the same scan behind a leading `hasLabel(…)`, filtered in scan order. Census BE9
+  // `V().hasLabel(Q).group().by(k).by(values(n).max())` ran the generic `groupStep` (191k objects per run), where the
+  // unlabelled spelling rode this scan (998).
+  const [, filter] = plan.steps;
+
+  if (
+    plan.steps.length === 3 &&
+    filter.kind === 'hasLabel' &&
+    bareStep(filter, ['labels']) &&
+    filter.labels.length > 0
+  ) {
+    return scanGroup(plan.steps.slice(0, 2), keyBy, read, reduce, graph, ctx);
   }
 
   // Item 3264: `values(<v>).fold()` per group, in walk order, over the fused walk (no weighted fold: a list keeps order).

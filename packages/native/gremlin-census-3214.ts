@@ -173,6 +173,48 @@ const rows: [string, () => unknown][] = [
   ],
   ['BEo18b ids', () => t(V(), hasLabel('Q'), out('E'), order().by('n'), limit(3), id())],
   [
+    'BEx1 group().by(k).by(values(n).max())',
+    () =>
+      t(
+        V(),
+        group()
+          .by('k')
+          .by(t(values('n'), max())),
+      ),
+  ],
+  [
+    'BEx2 hasLabel(Q).group().by(k).by(values(n).sum())',
+    () =>
+      t(
+        V(),
+        hasLabel('Q'),
+        group()
+          .by('k')
+          .by(t(values('n'), sum())),
+      ),
+  ],
+  [
+    'BEx3 out().group().by(k).by(values(n).max())',
+    () =>
+      t(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(t(values('n'), max())),
+      ),
+  ],
+  [
+    'BEx4 group().by(k).by(values(n).sum())',
+    () =>
+      t(
+        V(),
+        group()
+          .by('k')
+          .by(t(values('n'), sum())),
+      ),
+  ],
+  [
     'BE18 hasLabel(Q).out().order().by(n).limit(3).values(k)',
     () => t(V(), hasLabel('Q'), out('E'), order().by('n'), limit(3), values('k')),
   ],
